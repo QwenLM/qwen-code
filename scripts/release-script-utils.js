@@ -73,9 +73,23 @@ export function readOptionValue(argv, index, optionName) {
   return value;
 }
 
+function canonicalPath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export function isMainModule(importMetaUrl) {
-  const filename = fileURLToPath(importMetaUrl);
-  return process.argv[1] && path.resolve(process.argv[1]) === filename;
+  if (!process.argv[1]) {
+    return false;
+  }
+  return (
+    canonicalPath(process.argv[1]) ===
+    canonicalPath(fileURLToPath(importMetaUrl))
+  );
 }
 
 /**

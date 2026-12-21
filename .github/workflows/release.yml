@@ -1218,6 +1218,7 @@ jobs:
           ${{ needs.prepare.outputs.is_dry_run == 'false' }}
         env:
           GITHUB_TOKEN: '${{ github.token }}'
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_BRANCH: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
@@ -1253,10 +1254,12 @@ jobs:
         env:
           # CI_BOT_PAT required: GITHUB_TOKEN events cannot trigger downstream release-event workflows.
           GITHUB_TOKEN: '${{ secrets.CI_BOT_PAT }}'
+          RELEASE_SHA: '${{ needs.prepare.outputs.release_sha }}'
           RELEASE_BRANCH: "${{ format('release/{0}', needs.prepare.outputs.release_tag) }}"
           RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
           RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
           DRAFT_RELEASE_ID: '${{ steps.stage_github_release_draft.outputs.draft_release_id }}'
+          DRAFT_MANIFEST_SHA256: '${{ steps.stage_github_release_draft.outputs.draft_manifest_sha256 }}'
           HAS_MANAGED_RUNTIME: '${{ needs.build_managed_runtime.outputs.has_runtime }}'
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
         run: '.release-workflow/.github/scripts/run-release-step.sh create-github-release'

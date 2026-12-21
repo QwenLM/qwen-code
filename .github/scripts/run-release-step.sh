@@ -15,7 +15,13 @@ commit_release_version() {
   if git diff --staged --quiet; then
     echo "No version changes to commit"
   else
-    git commit -m "chore(release): ${RELEASE_TAG}"
+    # Preserve the source commit's committer timestamp so tag builds in
+    # release-managed-runtime.yml derive the exact same outputTimestamp as the
+    # parallel build_managed_runtime job on release_sha, keeping single-channel
+    # backfills bit-for-bit reproducible.
+    local source_commit_timestamp
+    source_commit_timestamp="$(git show -s --format=%cI HEAD)"
+    GIT_COMMITTER_DATE="${source_commit_timestamp}" git commit -m "chore(release): ${RELEASE_TAG}"
   fi
 }
 
@@ -140,56 +146,161 @@ setup_pinned_ossutil() {
   )
 }
 
-verify_draft_release_assets() {
-  local release_json="$1"
-  local has_runtime="$2"
-  local runtime_dir="$3"
-  local release_version="$4"
-  local verify_bytes="$5"
+draft_release_ownership_marker() {
+  local target_branch="$1"
+  local source_sha="$2"
+  printf '<!-- qwen-release-draft: workflow=release.yml target=%s source=%s -->' \
+    "${target_branch}" "${source_sha}"
+}
 
-  if [[ "${has_runtime}" != "true" ]]; then
-    return 0
+collect_release_assets() {
+  local has_runtime="$1"
+  local runtime_dir="$2"
+  local release_version="$3"
+  local had_nullglob=0
+  shopt -q nullglob && had_nullglob=1
+  shopt -s nullglob
+
+  RELEASE_ASSETS=()
+  if [[ ! -s dist/cli.js ]]; then
+    (( had_nullglob )) || shopt -u nullglob
+    echo "::error::Release asset missing or empty: dist/cli.js"
+    exit 1
   fi
+  RELEASE_ASSETS+=(dist/cli.js)
 
-  local base_name="qwen-managed-agent-server-${release_version}.jar"
-  local asset local_file expected_size matches asset_state actual_size asset_id expected_sha actual_sha
-  for asset in "${base_name}" "${base_name}.sha256"; do
-    local_file="${runtime_dir}/${asset}"
-    if [[ ! -f "${local_file}" ]]; then
-      echo "::error::Local Managed runtime asset missing: ${local_file}"
+  local -a standalone_archives=(dist/standalone/qwen-code-*)
+  if (( ${#standalone_archives[@]} == 0 )); then
+    (( had_nullglob )) || shopt -u nullglob
+    echo "::error::No standalone release archives matched dist/standalone/qwen-code-*"
+    exit 1
+  fi
+  local archive
+  for archive in "${standalone_archives[@]}"; do
+    if [[ ! -f "${archive}" || ! -s "${archive}" ]]; then
+      (( had_nullglob )) || shopt -u nullglob
+      echo "::error::Standalone archive missing or empty: ${archive}"
       exit 1
     fi
+    RELEASE_ASSETS+=("${archive}")
+  done
+
+  if [[ ! -s dist/standalone/SHA256SUMS ]]; then
+    (( had_nullglob )) || shopt -u nullglob
+    echo "::error::Release checksum file missing or empty: dist/standalone/SHA256SUMS"
+    exit 1
+  fi
+  RELEASE_ASSETS+=(dist/standalone/SHA256SUMS)
+
+  if [[ "${has_runtime}" == "true" ]]; then
+    local runtime_base="qwen-managed-agent-server-${release_version:?}.jar"
+    local runtime_jar="${runtime_dir:?}/${runtime_base}"
+    local runtime_sha="${runtime_jar}.sha256"
+    if [[ ! -s "${runtime_jar}" || ! -s "${runtime_sha}" ]]; then
+      (( had_nullglob )) || shopt -u nullglob
+      echo "::error::Managed runtime release asset missing or empty in ${runtime_dir}"
+      exit 1
+    fi
+    RELEASE_ASSETS+=("${runtime_jar}" "${runtime_sha}")
+  fi
+
+  (( had_nullglob )) || shopt -u nullglob
+}
+
+verify_draft_release_assets() {
+  local release_json="$1"
+  local out_manifest_file="$2"
+  local expected_manifest_file="$3"
+  shift 3
+  local -a assets=("$@")
+
+  if (( ${#assets[@]} == 0 )); then
+    echo "::error::Expected at least one release asset for ${RELEASE_TAG}."
+    exit 1
+  fi
+
+  local -a expected_basenames=()
+  local local_file asset_name
+  for local_file in "${assets[@]}"; do
+    if [[ ! -f "${local_file}" || ! -s "${local_file}" ]]; then
+      echo "::error::Local release asset missing or empty: ${local_file}"
+      exit 1
+    fi
+    expected_basenames+=("$(basename "${local_file}")")
+  done
+
+  local expected_names unique_expected_names actual_names
+  expected_names="$(printf '%s\n' "${expected_basenames[@]}" | sort)"
+  unique_expected_names="$(printf '%s\n' "${expected_basenames[@]}" | sort -u)"
+  if [[ "${expected_names}" != "${unique_expected_names}" ]]; then
+    echo "::error::Duplicate release asset basenames detected for ${RELEASE_TAG}."
+    exit 1
+  fi
+  actual_names="$(jq -r '(.assets // [])[].name' <<< "${release_json}" | sort)"
+  if [[ "${actual_names}" != "${expected_names}" ]]; then
+    echo "::error::Draft release ${RELEASE_TAG} assets do not match the expected asset set."
+    echo "Expected assets:" >&2
+    printf '%s\n' "${expected_names}" >&2
+    echo "Actual draft assets:" >&2
+    printf '%s\n' "${actual_names}" >&2
+    exit 1
+  fi
+
+  local manifest_entries=""
+  local entry expected_size matches asset_state actual_size asset_id local_digest remote_digest
+  for local_file in "${assets[@]}"; do
+    asset_name="$(basename "${local_file}")"
     expected_size="$(wc -c < "${local_file}" | tr -d '[:space:]')"
-    matches="$(jq -c --arg name "${asset}" '[(.assets // [])[] | select(.name == $name)]' <<< "${release_json}")"
+    matches="$(jq -c --arg name "${asset_name}" '[(.assets // [])[] | select(.name == $name)]' <<< "${release_json}")"
     if [[ "$(jq -r 'length' <<< "${matches}")" != "1" ]]; then
-      echo "::error::Draft release ${RELEASE_TAG} is missing unique asset ${asset}."
+      echo "::error::Draft release ${RELEASE_TAG} is missing unique asset ${asset_name}."
       exit 1
     fi
     asset_state="$(jq -r '.[0].state // ""' <<< "${matches}")"
     actual_size="$(jq -r '.[0].size // ""' <<< "${matches}")"
     asset_id="$(jq -r '.[0].id // ""' <<< "${matches}")"
     if [[ "${asset_state}" != "uploaded" ]]; then
-      echo "::error::Draft release asset ${asset} has state '${asset_state}', expected 'uploaded'."
+      echo "::error::Draft release asset ${asset_name} has state '${asset_state}', expected 'uploaded'."
       exit 1
     fi
     if [[ "${actual_size}" != "${expected_size}" ]]; then
-      echo "::error::Draft release asset ${asset} size mismatch: expected ${expected_size}, got ${actual_size}."
+      echo "::error::Draft release asset ${asset_name} size mismatch: expected ${expected_size}, got ${actual_size}."
       exit 1
     fi
-    if [[ "${verify_bytes}" == "true" ]]; then
-      if [[ -z "${asset_id}" ]]; then
-        echo "::error::Draft release asset ${asset} is missing an asset id."
-        exit 1
-      fi
-      expected_sha="$(compute_sha256_file "${local_file}")"
-      actual_sha="$(gh api -H 'Accept: application/octet-stream' "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" | compute_sha256_stdin)"
-      if [[ "${actual_sha}" != "${expected_sha}" ]]; then
-        echo "::error::Draft release asset ${asset} SHA-256 mismatch: expected ${expected_sha}, got ${actual_sha}."
-        exit 1
-      fi
-      echo "Verified draft GitHub Release asset ${asset} (${expected_size} bytes, sha256=${expected_sha})."
+    if [[ ! "${asset_id}" =~ ^[0-9]+$ ]]; then
+      echo "::error::Draft release asset ${asset_name} has invalid asset id '${asset_id}'."
+      exit 1
     fi
+    local_digest="sha256:$(compute_sha256_file "${local_file}")"
+    remote_digest="$(jq -r '.[0].digest // empty' <<< "${matches}")"
+    if [[ -z "${remote_digest}" ]]; then
+      remote_digest="sha256:$(gh api -H 'Accept: application/octet-stream' "repos/${GITHUB_REPOSITORY}/releases/assets/${asset_id}" | compute_sha256_stdin)"
+    fi
+    if [[ "${remote_digest}" != "${local_digest}" ]]; then
+      echo "::error::Draft release asset ${asset_name} digest mismatch: expected ${local_digest}, got ${remote_digest}."
+      exit 1
+    fi
+    entry="$(
+      jq -cn \
+        --arg name "${asset_name}" \
+        --argjson id "${asset_id}" \
+        --argjson size "${expected_size}" \
+        --arg digest "${remote_digest}" \
+        '{name: $name, id: $id, size: $size, digest: $digest}'
+    )"
+    manifest_entries+="${entry}"$'\n'
+    echo "Verified draft GitHub Release asset ${asset_name} (id=${asset_id}, ${expected_size} bytes, ${remote_digest})."
   done
+
+  jq -s 'sort_by(.name)' <<< "${manifest_entries}" > "${out_manifest_file}"
+
+  if [[ -n "${expected_manifest_file}" ]]; then
+    if ! diff -u "${expected_manifest_file}" "${out_manifest_file}" >/dev/null; then
+      echo "::error::Draft release ${RELEASE_TAG} assets changed between staging and final publish; refusing to publish."
+      diff -u "${expected_manifest_file}" "${out_manifest_file}" >&2 || true
+      exit 1
+    fi
+  fi
 }
 
 query_managed_agent_gate_runs() {
@@ -630,19 +741,45 @@ case "${step}" in
   stage-github-release-draft)
     if gh release view "${RELEASE_TAG}" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
       echo "::notice::Release ${RELEASE_TAG} already published; skipping draft staging."
-      echo "draft_release_id=" >> "${GITHUB_OUTPUT:?}"
+      {
+        echo "draft_release_id="
+        echo "draft_manifest_sha256="
+      } >> "${GITHUB_OUTPUT:?}"
       exit 0
     fi
 
-    # Clean up stale drafts from aborted attempts so only verified assets from
-    # this run are attached before publishing. Never delete a published release.
-    stale_draft_ids="$(
+    if [[ ! "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "::error::Valid 40-character RELEASE_SHA is required to track draft ownership."
+      exit 1
+    fi
+    ownership_marker="$(draft_release_ownership_marker "${RELEASE_BRANCH:?}" "${RELEASE_SHA}")"
+
+    # Only delete stale drafts that are explicitly owned by this workflow,
+    # target branch, and source commit. Preserve unknown/maintainer drafts and
+    # fail closed so human-authored notes or attachments are never lost.
+    existing_drafts="$(
       gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-      | jq -r --arg tag "${RELEASE_TAG}" '.[] | select(.draft == true and .tag_name == $tag) | .id'
+      | jq -c --arg tag "${RELEASE_TAG}" '[.[] | select(.draft == true and .tag_name == $tag)]'
     )"
+    unowned_drafts="$(
+      jq -c \
+        --arg branch "${RELEASE_BRANCH}" \
+        --arg marker "${ownership_marker}" \
+        '[.[] | select(.target_commitish != $branch or ((.body // "") | contains($marker) | not))]' \
+        <<< "${existing_drafts}"
+    )"
+    if [[ "$(jq -r 'length' <<< "${unowned_drafts}")" != "0" ]]; then
+      unowned_summary="$(
+        jq -r '[.[] | "id=\(.id) target=\(.target_commitish // "<none>") url=\(.html_url // "<none>")"] | join(", ")' \
+          <<< "${unowned_drafts}"
+      )"
+      echo "::error::Found existing draft GitHub Release(s) for ${RELEASE_TAG} not owned by this release run (${RELEASE_BRANCH} @ ${RELEASE_SHA}); preserving them instead of deleting. Confirm or remove manually before retrying: ${unowned_summary}"
+      exit 1
+    fi
+    stale_draft_ids="$(jq -r '.[].id' <<< "${existing_drafts}")"
     while IFS= read -r stale_id; do
       [[ -n "${stale_id}" ]] || continue
-      echo "::notice::Deleting stale draft release ${stale_id} for ${RELEASE_TAG} before re-staging."
+      echo "::notice::Deleting stale workflow-owned draft release ${stale_id} for ${RELEASE_TAG} (${RELEASE_BRANCH} @ ${RELEASE_SHA}) before re-staging."
       gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/${stale_id}"
     done <<< "${stale_draft_ids}"
 
@@ -673,23 +810,16 @@ case "${step}" in
       --previous-tag "${PREVIOUS_RELEASE_TAG}" \
       --repo "${GITHUB_REPOSITORY}" \
       --server-url "${GITHUB_SERVER_URL}"
+    printf '\n%s\n' "${ownership_marker}" >> "${notes_file}"
 
-    release_assets=(
-      dist/cli.js
-      dist/standalone/qwen-code-*
-      dist/standalone/SHA256SUMS
-    )
-    if [[ "${HAS_MANAGED_RUNTIME:-false}" == "true" ]]; then
-      runtime_base="qwen-managed-agent-server-${RELEASE_VERSION}.jar"
-      release_assets+=(
-        "${MANAGED_RUNTIME_DIR:?}/${runtime_base}"
-        "${MANAGED_RUNTIME_DIR:?}/${runtime_base}.sha256"
-      )
-    fi
+    collect_release_assets \
+      "${HAS_MANAGED_RUNTIME:-false}" \
+      "${MANAGED_RUNTIME_DIR:-}" \
+      "${RELEASE_VERSION:-}"
 
     # shellcheck disable=SC2086 # prerelease_flag is empty or the single --prerelease flag
     gh release create "${RELEASE_TAG}" \
-      "${release_assets[@]}" \
+      "${RELEASE_ASSETS[@]}" \
       --draft \
       --target "${RELEASE_BRANCH}" \
       --title "Release ${RELEASE_TAG}" \
@@ -710,19 +840,27 @@ case "${step}" in
       echo "::error::Staged draft release for ${RELEASE_TAG} has invalid id '${draft_release_id}'."
       exit 1
     fi
-    if ! jq -e --arg branch "${RELEASE_BRANCH:?}" '.target_commitish == $branch' <<< "${staged_draft}" >/dev/null; then
-      echo "::error::Staged draft release ${draft_release_id} for ${RELEASE_TAG} targets unexpected commitish."
+    if ! jq -e \
+      --arg branch "${RELEASE_BRANCH}" \
+      --arg marker "${ownership_marker}" \
+      '.target_commitish == $branch and ((.body // "") | contains($marker))' \
+      <<< "${staged_draft}" >/dev/null; then
+      echo "::error::Staged draft release ${draft_release_id} for ${RELEASE_TAG} failed target/ownership verification."
       exit 1
     fi
 
+    manifest_file="${RUNNER_TEMP:?}/draft-release-manifest.json"
     verify_draft_release_assets \
       "${staged_draft}" \
-      "${HAS_MANAGED_RUNTIME:-false}" \
-      "${MANAGED_RUNTIME_DIR:-}" \
-      "${RELEASE_VERSION:-}" \
-      "true"
+      "${manifest_file}" \
+      "" \
+      "${RELEASE_ASSETS[@]}"
+    draft_manifest_sha256="$(compute_sha256_file "${manifest_file}")"
 
-    echo "draft_release_id=${draft_release_id}" >> "${GITHUB_OUTPUT:?}"
+    {
+      echo "draft_release_id=${draft_release_id}"
+      echo "draft_manifest_sha256=${draft_manifest_sha256}"
+    } >> "${GITHUB_OUTPUT:?}"
     ;;
 
   create-github-release)
@@ -734,18 +872,51 @@ case "${step}" in
       echo "::error::Missing or invalid DRAFT_RELEASE_ID for ${RELEASE_TAG}; stage-github-release-draft must succeed before publishing."
       exit 1
     fi
-    draft_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}")"
-    if ! jq -e --arg tag "${RELEASE_TAG}" --arg branch "${RELEASE_BRANCH:?}" \
-      '.draft == true and .tag_name == $tag and .target_commitish == $branch' <<< "${draft_json}" >/dev/null; then
-      echo "::error::Release ${DRAFT_RELEASE_ID} is not a matching draft for ${RELEASE_TAG} (${RELEASE_BRANCH}); refusing to publish."
+    if [[ ! "${RELEASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+      echo "::error::Valid 40-character RELEASE_SHA is required before publishing draft ${DRAFT_RELEASE_ID}."
       exit 1
     fi
-    verify_draft_release_assets \
-      "${draft_json}" \
+    if [[ ! "${DRAFT_MANIFEST_SHA256:-}" =~ ^[a-f0-9]{64}$ ]]; then
+      echo "::error::Missing or invalid DRAFT_MANIFEST_SHA256 for ${RELEASE_TAG}; refusing to publish unverified draft."
+      exit 1
+    fi
+    manifest_file="${RUNNER_TEMP:?}/draft-release-manifest.json"
+    if [[ ! -s "${manifest_file}" ]]; then
+      echo "::error::Staged draft asset manifest missing at ${manifest_file}; refusing to publish."
+      exit 1
+    fi
+    actual_manifest_sha256="$(compute_sha256_file "${manifest_file}")"
+    if [[ "${actual_manifest_sha256}" != "${DRAFT_MANIFEST_SHA256}" ]]; then
+      echo "::error::Staged draft asset manifest SHA-256 mismatch: expected ${DRAFT_MANIFEST_SHA256}, got ${actual_manifest_sha256}."
+      exit 1
+    fi
+
+    ownership_marker="$(draft_release_ownership_marker "${RELEASE_BRANCH:?}" "${RELEASE_SHA}")"
+    draft_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}")"
+    if ! jq -e \
+      --arg tag "${RELEASE_TAG}" \
+      --arg branch "${RELEASE_BRANCH}" \
+      --arg marker "${ownership_marker}" \
+      '.draft == true and .tag_name == $tag and .target_commitish == $branch and ((.body // "") | contains($marker))' \
+      <<< "${draft_json}" >/dev/null; then
+      echo "::error::Release ${DRAFT_RELEASE_ID} is not a matching workflow-owned draft for ${RELEASE_TAG} (${RELEASE_BRANCH} @ ${RELEASE_SHA}); refusing to publish."
+      exit 1
+    fi
+
+    collect_release_assets \
       "${HAS_MANAGED_RUNTIME:-false}" \
       "${MANAGED_RUNTIME_DIR:-}" \
-      "${RELEASE_VERSION:-}" \
-      "false"
+      "${RELEASE_VERSION:-}"
+
+    fresh_manifest_file="$(mktemp "${RUNNER_TEMP}/draft-release-manifest-verify.XXXXXX")"
+    trap 'rm -f "${fresh_manifest_file}"' EXIT
+    verify_draft_release_assets \
+      "${draft_json}" \
+      "${fresh_manifest_file}" \
+      "${manifest_file}" \
+      "${RELEASE_ASSETS[@]}"
+    rm -f "${fresh_manifest_file}"
+    trap - EXIT
 
     published_url="$(
       gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/${DRAFT_RELEASE_ID}" \
@@ -1197,6 +1368,7 @@ BODY
       exit 1
     fi
 
+    rm -rf -- "${out_dir}"
     node "${scripts_dir}/managed-runtime-release.js" \
       --jar "${runtime_jar}" \
       --version "${RELEASE_VERSION}" \

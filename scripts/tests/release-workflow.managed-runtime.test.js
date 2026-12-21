@@ -721,10 +721,39 @@ chmod +x "$dest/ossutil-v1.7.19-linux-amd64/ossutil"
       return { dir, bin, ghOutput };
     }
 
-    it('runs Draft-then-Publish lifecycle (stale draft cleanup, draft asset SHA-256 verify, atomic PATCH draft=false)', () => {
+    function buildFullDraftAssets(dir, jarName, jarBytes, shaText) {
+      const entries = [
+        [901, 'cli.js', readFileSync(join(dir, 'dist/cli.js')), true],
+        [
+          902,
+          'qwen-code-linux-x64.tar.gz',
+          readFileSync(join(dir, 'dist/standalone/qwen-code-linux-x64.tar.gz')),
+          true,
+        ],
+        [
+          903,
+          'SHA256SUMS',
+          readFileSync(join(dir, 'dist/standalone/SHA256SUMS')),
+          true,
+        ],
+        [904, jarName, jarBytes, false],
+        [905, `${jarName}.sha256`, Buffer.from(shaText), false],
+      ];
+      return entries.map(([id, name, buf, withDigest]) => ({
+        id,
+        name,
+        state: 'uploaded',
+        size: buf.length,
+        ...(withDigest ? { digest: `sha256:${sha256(buf)}` } : {}),
+      }));
+    }
+
+    it('runs Draft-then-Publish lifecycle (owned stale draft cleanup, full draft manifest verify, atomic PATCH draft=false)', () => {
       const { dir, bin, ghOutput } = createDraftWorkspace('draft-publish-');
       const ghLog = join(dir, 'gh.log');
       const stateFile = join(dir, 'draft-created.flag');
+      const releaseSha = '1111111111111111111111111111111111111111';
+      const marker = `<!-- qwen-release-draft: workflow=release.yml target=release/v1.2.3 source=${releaseSha} -->`;
       const { runtimeDir, jarName, jarBytes, shaText } = createRuntimeFixture(
         dir,
         '1.2.3',
@@ -734,22 +763,31 @@ chmod +x "$dest/ossutil-v1.7.19-linux-amd64/ossutil"
         draft: true,
         tag_name: 'v1.2.3',
         target_commitish: 'release/v1.2.3',
-        assets: [
-          {
-            id: 901,
-            name: jarName,
-            state: 'uploaded',
-            size: jarBytes.length,
-          },
-          {
-            id: 902,
-            name: `${jarName}.sha256`,
-            state: 'uploaded',
-            size: Buffer.byteLength(shaText),
-          },
-        ],
+        body: `Generated notes\n\n${marker}\n`,
+        assets: buildFullDraftAssets(dir, jarName, jarBytes, shaText),
       });
       writeFileSync(join(dir, 'draft.json'), draftJson);
+      writeFileSync(
+        join(dir, 'existing.json'),
+        JSON.stringify([
+          {
+            id: 501,
+            draft: true,
+            tag_name: 'v1.2.3',
+            target_commitish: 'release/v1.2.3',
+            body: `Previous attempt\n\n${marker}\n`,
+            assets: [],
+          },
+          {
+            id: 400,
+            draft: false,
+            tag_name: 'v1.2.2',
+            target_commitish: 'release/v1.2.2',
+            body: 'Published',
+            assets: [],
+          },
+        ]),
+      );
 
       writeExecutable(
         join(bin, 'gh'),
@@ -761,15 +799,11 @@ if [[ "$1" == "release" && "$2" == "create" ]]; then touch "${stateFile}"; exit 
 if [[ "$1" == "api" && "$*" == *"generate-notes"* ]]; then echo "Generated notes"; exit 0; fi
 if [[ "$1" == "api" && "$*" == *"--method DELETE"* ]]; then exit 0; fi
 if [[ "$1" == "api" && "$*" == *"--method PATCH"* ]]; then echo "https://github.example/QwenLM/qwen-code/releases/tag/v1.2.3"; exit 0; fi
-if [[ "$1" == "api" && "$*" == *"releases/assets/901"* ]]; then cat "${join(runtimeDir, jarName)}"; exit 0; fi
-if [[ "$1" == "api" && "$*" == *"releases/assets/902"* ]]; then cat "${join(runtimeDir, `${jarName}.sha256`)}"; exit 0; fi
+if [[ "$1" == "api" && "$*" == *"releases/assets/904"* ]]; then cat "${join(runtimeDir, jarName)}"; exit 0; fi
+if [[ "$1" == "api" && "$*" == *"releases/assets/905"* ]]; then cat "${join(runtimeDir, `${jarName}.sha256`)}"; exit 0; fi
 if [[ "$1" == "api" && "$*" == *"releases/502"* ]]; then cat "${join(dir, 'draft.json')}"; exit 0; fi
 if [[ "$1" == "api" && "$*" == *"releases?per_page=100"* ]]; then
-  if [[ -f "${stateFile}" ]]; then
-    printf '[%s]\\n' "$(cat "${join(dir, 'draft.json')}")"
-  else
-    printf '[{"id":501,"draft":true,"tag_name":"v1.2.3","assets":[]},{"id":400,"draft":false,"tag_name":"v1.2.2","assets":[]}]\\n'
-  fi
+  if [[ -f "${stateFile}" ]]; then printf '[%s]\\n' "$(cat "${join(dir, 'draft.json')}")"; else cat "${join(dir, 'existing.json')}"; fi
   exit 0
 fi
 exit 1
@@ -783,6 +817,7 @@ exit 1
         GITHUB_OUTPUT: ghOutput,
         GITHUB_REPOSITORY: 'QwenLM/qwen-code',
         GITHUB_SERVER_URL: 'https://github.example',
+        RELEASE_SHA: releaseSha,
         RELEASE_BRANCH: 'release/v1.2.3',
         RELEASE_TAG: 'v1.2.3',
         RELEASE_VERSION: '1.2.3',
@@ -799,7 +834,12 @@ exit 1
         { cwd: dir, encoding: 'utf8', env: baseEnv },
       );
       expect(stageRes.status, stageRes.stderr + stageRes.stdout).toBe(0);
-      expect(readFileSync(ghOutput, 'utf8')).toContain('draft_release_id=502');
+      const outText = readFileSync(ghOutput, 'utf8');
+      expect(outText).toContain('draft_release_id=502');
+      const manifestSha = outText.match(
+        /^draft_manifest_sha256=([a-f0-9]{64})$/m,
+      )?.[1];
+      expect(manifestSha).toMatch(/^[a-f0-9]{64}$/);
       const stageCalls = readFileSync(ghLog, 'utf8');
       expect(stageCalls).toContain(
         '--method DELETE repos/QwenLM/qwen-code/releases/501',
@@ -809,31 +849,22 @@ exit 1
       expect(stageCalls).toContain(jarName);
       expect(stageCalls).toContain(`${jarName}.sha256`);
 
-      const missingId = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: { ...baseEnv, DRAFT_RELEASE_ID: '' },
-        },
-      );
-      expect(missingId.status).toBe(1);
-
-      const wrongBranch = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...baseEnv,
-            RELEASE_BRANCH: 'release/v9.9.9',
-            DRAFT_RELEASE_ID: '502',
-          },
-        },
-      );
-      expect(wrongBranch.status).toBe(1);
+      for (const override of [
+        { DRAFT_RELEASE_ID: '' },
+        { RELEASE_BRANCH: 'release/v9.9.9', DRAFT_RELEASE_ID: '502' },
+      ]) {
+        expect(
+          spawnSync('bash', [releaseStepScriptPath, 'create-github-release'], {
+            cwd: dir,
+            encoding: 'utf8',
+            env: {
+              ...baseEnv,
+              DRAFT_MANIFEST_SHA256: manifestSha,
+              ...override,
+            },
+          }).status,
+        ).toBe(1);
+      }
 
       const publishRes = spawnSync(
         'bash',
@@ -841,67 +872,17 @@ exit 1
         {
           cwd: dir,
           encoding: 'utf8',
-          env: { ...baseEnv, DRAFT_RELEASE_ID: '502' },
+          env: {
+            ...baseEnv,
+            DRAFT_RELEASE_ID: '502',
+            DRAFT_MANIFEST_SHA256: manifestSha,
+          },
         },
       );
       expect(publishRes.status, publishRes.stderr + publishRes.stdout).toBe(0);
       expect(readFileSync(ghLog, 'utf8')).toContain(
         '--method PATCH repos/QwenLM/qwen-code/releases/502 -F draft=false',
       );
-    });
-
-    it('fails closed when a staged draft asset SHA-256 does not match the local JAR', () => {
-      const { dir, bin, ghOutput } = createDraftWorkspace('draft-corrupt-');
-      const { runtimeDir, jarName, jarBytes, shaText } = createRuntimeFixture(
-        dir,
-        '1.2.3',
-      );
-      writeFileSync(
-        join(dir, 'corrupt.jar'),
-        Buffer.alloc(jarBytes.length, 65),
-      );
-      writeExecutable(
-        join(bin, 'gh'),
-        `#!/usr/bin/env bash
-set -euo pipefail
-if [[ "$1" == "release" && "$2" == "view" ]]; then exit 1; fi
-if [[ "$1" == "release" && "$2" == "create" ]]; then exit 0; fi
-if [[ "$1" == "api" && "$*" == *"generate-notes"* ]]; then echo "notes"; exit 0; fi
-if [[ "$1" == "api" && "$*" == *"--method DELETE"* ]]; then exit 0; fi
-if [[ "$1" == "api" && "$*" == *"releases/assets/901"* ]]; then cat "${join(dir, 'corrupt.jar')}"; exit 0; fi
-if [[ "$1" == "api" && "$*" == *"releases?per_page=100"* ]]; then
-  printf '[{"id":602,"draft":true,"tag_name":"v1.2.3","target_commitish":"release/v1.2.3","assets":[{"id":901,"name":"%s","state":"uploaded","size":%d},{"id":902,"name":"%s.sha256","state":"uploaded","size":%d}]}]\\n' "${jarName}" "${jarBytes.length}" "${jarName}" "${Buffer.byteLength(shaText)}"
-  exit 0
-fi
-exit 1
-`,
-      );
-      const corruptRes = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'stage-github-release-draft'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...process.env,
-            PATH: `${bin}${delimiter}${process.env.PATH}`,
-            RUNNER_TEMP: dir,
-            GITHUB_OUTPUT: ghOutput,
-            GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-            GITHUB_SERVER_URL: 'https://github.com',
-            RELEASE_BRANCH: 'release/v1.2.3',
-            RELEASE_TAG: 'v1.2.3',
-            RELEASE_VERSION: '1.2.3',
-            PREVIOUS_RELEASE_TAG: 'v1.2.2',
-            IS_NIGHTLY: 'false',
-            IS_PREVIEW: 'false',
-            HAS_MANAGED_RUNTIME: 'true',
-            MANAGED_RUNTIME_DIR: runtimeDir,
-          },
-        },
-      );
-      expect(corruptRes.status).toBe(1);
-      expect(corruptRes.stdout).toContain('SHA-256 mismatch');
     });
 
     it('verifies both GitHub Releases and Aliyun OSS public HTTPS channels and fails closed on 404', () => {

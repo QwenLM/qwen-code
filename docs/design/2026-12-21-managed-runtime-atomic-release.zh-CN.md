@@ -53,12 +53,15 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
   4. 导出渲染器 OSS 发布（hosted 回退路径）
   5. OIDC -> publish-managed-runtime-oss（--check-oss 预检、仅传缺失文件、公网 HTTPS 校验）
      [立即从 GITHUB_ENV 与进程环境擦除全部 9 个 Aliyun STS 变量]
-  6. 自动标注内部 CI PR + stage-github-release-draft（创建 --draft，一次附带全部资产：
-     cli.js、standalone/*、SHA256SUMS、managed runtime .jar 与 .sha256；经 GitHub Asset API
-     校验草稿资产状态、大小与逐字节 SHA-256）
+  6. 自动标注内部 CI PR + stage-github-release-draft（确认同 tag 下无非本工作流归属的草稿，
+     仅清理归属 workflow/target/source 全部匹配的旧草稿，创建 --draft 一次附带全部资产：
+     cli.js、standalone/*、SHA256SUMS、managed runtime .jar 与 .sha256；校验完整资产名集合、
+     状态、大小及 SHA-256 摘要（优先读取 GitHub digest 字段，缺失时流式下载核验），并落盘
+     钉死 SHA-256 的资产清单）
   7. npm 发布前再次校验导出渲染器（--verify-only）
   8. Publish npm packages（npm publish --provenance + pnpm -r publish）
-  9. 重新钉死 .release-workflow + Create GitHub Release and Tag（CI_BOT_PAT 原子 PATCH draft=false）
+  9. 重新钉死 .release-workflow + Create GitHub Release and Tag（复核草稿归属标记、完整资产集、
+     每个资产的 ID/大小/摘要与 npm 前钉死清单一致后，以 CI_BOT_PAT 原子执行 PATCH draft=false）
  10. verify-managed-runtime-channels（对 OSS 与 GitHub Releases 双公网 HTTPS 通道做逐字节校验）
  11. 触发 ECS runner qwen 更新（仅 latest）
 ```
@@ -92,6 +95,7 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
    - 运行在一次性 `ubuntu-latest` 上，仅声明 `permissions: { contents: 'read' }`。
    - 不绑定 `environment`、不申请 `id-token`、不接触任何 `secrets.*`、`OPENAI_*`、Aliyun/npm/GPG/Maven Central 凭证。
    - 检出 `needs.prepare.outputs.release_sha` 时设置 `persist-credentials: false`，所有辅助脚本仅从 `github.workflow_sha` 钉死的 `.release-workflow` 加载。
+   - `scripts/managed-runtime-release.js` 仅用 Node 内置能力完成精确 SemVer 校验（不依赖 `node_modules` / `semver` 包），因此独立干净 runner 无需执行 `pnpm install`。
    - 通过不可变 `artifact_id` 与 `asset_sha256` 作业输出交接产物；`publish` 按精确 `artifact_id` 下载并重新核验 SHA-256 与 `JarLauncher` 后才允许上传。
 2. **Aliyun OIDC STS 隔离**：
    - OIDC 角色扮演（`aliyun/configure-aliyun-credentials-action`）仅运行于 `publish`（`environment: production-release`、`github.repository == 'QwenLM/qwen-code'`、`is_dry_run == 'false'`），且位于 `push-release-branch` 成功之后。
@@ -105,19 +109,20 @@ publish（ubuntu-latest，environment: production-release，按渠道并发串�
 
 ### 5. Draft-then-Publish 失败语义、可续跑性与回滚/补发边界
 
-| 失败位置                                                             | 外部副作用                                                                                                                                      | 恢复 / 回滚策略                                                                                                                                              |
-| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `prepare`（`check-managed-agent-gate`）或 `build_managed_runtime`    | 零外部写入（无分支、无 OSS、无 GitHub Release、无 npm）。                                                                                       | 修复 `main` 或运行时构建后重跑。                                                                                                                             |
-| `verify-archives` 或 `verify-managed-runtime-artifact`               | 仅推送了 `release/v<ver>` 分支（无 OSS、无 GitHub Release、无 npm）。                                                                           | 修复后重跑（因未发 npm 且无公开 Release，可安全续跑）。                                                                                                      |
-| `publish-managed-runtime-oss`（预检字节不一致或上传/HTTPS 校验失败） | 未发 npm、未建 GitHub Release。OSS 上已有完全一致字节时幂等跳过；字节不一致则 fail-closed（`refusing overwrite`）。                             | 偶发 OSS 故障可直接 Re-run failed jobs（幂等跳过已传文件）；若报字节不一致则需人工核查，严禁静默覆盖不可变版本坐标。                                         |
-| `stage-github-release-draft`（资产上传或草稿 SHA-256 校验失败）      | OSS 已具备校验通过的字节；GitHub Release 仍为不可见草稿（或未创建）；**未发 npm**、未建 tag、未触发 `release: published`。                      | Re-run failed jobs：`push-release-branch` 在 `isDraft != false` 时允许续跑，`stage-github-release-draft` 会清理旧的 `draft == true` 草稿并重新生成干净草稿。 |
-| `Publish npm packages`（npm 偶发 5xx）                               | OSS（CLI 第一主通道）已就绪并通过公网校验；GitHub Release 仍为 **Draft**（`isDraft: true`，`push-release-branch` 允许续跑）。                   | Re-run failed jobs：自动跳过已发布 npm 包与已存在的同字节 OSS 文件，重建草稿，补齐剩余 npm 包，原子公开草稿并完成双通道校验。                                |
-| `Create GitHub Release and Tag` 或 `verify-managed-runtime-channels` | 单次原子 `PATCH draft=false` 令所有已校验资产同时公开（0 秒缺失窗口）。若公开后公网下载校验失败，`publish` 标红并立即经 `notify_failure` 告警。 | 排查 GitHub Release / OSS 状态；针对历史版本或单通道应急补发，手动通过 `workflow_dispatch` 触发 `.github/workflows/release-managed-runtime.yml`。            |
+| 失败位置                                                             | 外部副作用                                                                                                                                                                                                                                                                                                                                                                         | 恢复 / 回滚策略                                                                                                                                                                                                                                        |
+| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `prepare`（`check-managed-agent-gate`）或 `build_managed_runtime`    | 零外部写入（无分支、无 OSS、无 GitHub Release、无 npm）。                                                                                                                                                                                                                                                                                                                          | 修复 `main` 或运行时构建后重跑。                                                                                                                                                                                                                       |
+| `verify-archives` 或 `verify-managed-runtime-artifact`               | 仅推送了 `release/v<ver>` 分支（无 OSS、无 GitHub Release、无 npm）。                                                                                                                                                                                                                                                                                                              | 修复后重跑（因未发 npm 且无公开 Release，可安全续跑）。                                                                                                                                                                                                |
+| `publish-managed-runtime-oss`（预检字节不一致或上传/HTTPS 校验失败） | 未发 npm、未建 GitHub Release。OSS 上已有完全一致字节时幂等跳过；字节不一致则 fail-closed（`refusing overwrite`）。                                                                                                                                                                                                                                                                | 偶发 OSS 故障可直接 Re-run failed jobs（幂等跳过已传文件）；若报字节不一致则需人工核查，严禁静默覆盖不可变版本坐标。                                                                                                                                   |
+| `stage-github-release-draft`（资产上传或草稿 SHA-256 校验失败）      | OSS 已具备校验通过的字节；GitHub Release 仍为不可见草稿（或未创建）；**未发 npm**、未建 tag、未触发 `release: published`。                                                                                                                                                                                                                                                         | Re-run failed jobs：`push-release-branch` 在 `isDraft != false` 时允许续跑，`stage-github-release-draft` 仅清理归属标记（`workflow=release.yml`、`target`、`source`）完全匹配的旧草稿；遇到归属不明或维护者手写草稿则保留并 fail-closed 提示人工确认。 |
+| `Publish npm packages`（npm 偶发 5xx）                               | OSS（CLI 第一主通道）已就绪并通过公网校验；GitHub Release 仍为 **Draft**（`isDraft: true`，`push-release-branch` 允许续跑）。                                                                                                                                                                                                                                                      | Re-run failed jobs：自动跳过已发布 npm 包与已存在的同字节 OSS 文件，重建草稿，补齐剩余 npm 包，原子公开草稿并完成双通道校验。                                                                                                                          |
+| `Create GitHub Release and Tag` 或 `verify-managed-runtime-channels` | 在调用 `PATCH draft=false` 前，`create-github-release` 会重新核验草稿归属标记、完整资产集（`cli.js`、独立归档、`SHA256SUMS`、运行时 `.jar`/`.sha256`）以及每个资产的 ID、大小与 SHA-256 摘要是否与 npm 前钉死清单完全一致，随后通过单次原子 `PATCH draft=false` 令所有已校验资产同时公开（0 秒缺失窗口）。若公开后公网下载校验失败，`publish` 标红并立即经 `notify_failure` 告警。 | 排查 GitHub Release / OSS 状态；针对历史版本或单通道应急补发，手动通过 `workflow_dispatch` 触发 `.github/workflows/release-managed-runtime.yml`。                                                                                                      |
 
-### 6. 与 P0 / P2 的并行协作与合并后衔接边界
+### 6. 可复现单渠道补发与 P0 / P2 合并衔接边界
 
 - 在 P0、P1、P2 并行实施期间，本变更刻意**不修改**由 P0 负责的 `.github/workflows/release-managed-runtime.yml`。
-- **合并后需执行的衔接收口**：当前 `.github/workflows/release-managed-runtime.yml` 仍保留 `on: release: types: [published]` 触发器，并以 `chore(release): v<ver>` tag 提交的时间戳作为 `BUILD_TIMESTAMP`；而 `release.yml` 的 `build_managed_runtime` 并行运行于 `release_sha`（版本提交的父提交）。由于 JAR 内 ZIP 条目时间戳不同，在 P0 与 P1 合并之后、`release-managed-runtime.yml` 尚未移除 `on: release: types: [published]` 的过渡期内，自动触发的 `release-managed-runtime.yml` 会在预检阶段因 `refusing overwrite` 安全拒绝覆写（不破坏任何线上制品、不影响用户下载，也不影响 `release.yml` 状态）。待 P0 与 P1 均合入后，可在后续提交中移除 `release-managed-runtime.yml` 的 `on: release: types: [published]` 触发器，使其成为纯 `workflow_dispatch` 应急补发入口。
+- **共享可复现构建时间戳**：`commit_release_version` 在创建 `chore(release): v<ver>` 版本提交时保留源提交的提交者时间戳（`GIT_COMMITTER_DATE="$(git show -s --format=%cI HEAD)"`）。由此，`release-managed-runtime.yml`（从 tag 提交的 `%cI` 计算 `BUILD_TIMESTAMP`）与 `release.yml` 的 `build_managed_runtime`（从 `release_sha` 的 `%cI` 计算 `BUILD_TIMESTAMP`）得到完全一致的 `project.build.outputTimestamp`，在 JDK 21 + Maven 3.9.11 下实测两种 profile 产出**逐字节完全一致**的 `qwen-managed-agent-server-<ver>.jar`。因此，无论 OSS 完好而 GitHub 缺失、还是 GitHub 完好而 OSS 缺失，手动单渠道补发都会在完好通道命中 `present` 并仅补传缺失通道，绝不会触发 `refusing overwrite`。
+- **合入后精简**：待 P0 与 P1 均合入后，可在后续小 PR 中移除 `.github/workflows/release-managed-runtime.yml` 的 `on: release: types: [published]` 触发器，消除多余的发版后重复构建并保留 `workflow_dispatch` 作为手动单渠道补发与全量验证入口；即使在移除前的过渡期内，自动触发也会因重建出逐字节一致的产物而在双通道命中 `present` 幂等跳过，不会破坏线上制品或误报红灯。
 
 ## 验证与验收标准
 
