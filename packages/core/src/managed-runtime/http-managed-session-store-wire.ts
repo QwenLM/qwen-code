@@ -33,6 +33,8 @@ export interface WriterGrant {
   readonly bootLease: boolean;
   /** The Store applies `transactions:commit-batch`. */
   readonly commitBatches?: boolean;
+  /** The Store externalizes oversized private Session resources to OSS. */
+  readonly sessionResourceObjects: boolean;
   readonly actionParkIdleMs?: number;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
@@ -71,6 +73,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
     ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
+    sessionResourceObjects: record['sessionResourceObjects'] === true,
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
     record['actionParkIdleMs'] > 0

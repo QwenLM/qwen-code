@@ -47,6 +47,53 @@ test('Desktop double-click on a plain session title starts Rename @smoke', async
   await expect(rename).toHaveValue(LONG_SESSION_TITLE);
 });
 
+test('sidebar session drag appends a reference and waits for explicit send', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario();
+  const { workspaceCwd: cwd, sessionId, displayName } = scenario;
+  const sourceId = '615bc15c-be86-4b1a-9ceb-efebbdaffbaa';
+  scenario.capabilities.features.push(
+    'session_references',
+    'workspace_qualified_rest_core',
+  );
+  scenario.capabilities.workspaces = [
+    { id: 'primary', cwd, trusted: true, primary: true },
+  ];
+  scenario.sessions = [sessionId, sourceId].map((id) => ({
+    sessionId: id,
+    workspaceCwd: cwd,
+    displayName: id === sessionId ? displayName : 'Prior research',
+    lastUserPromptAt: '2026-07-03T00:00:00.000Z',
+  }));
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  const recent = page.getByTestId('recent-sessions');
+  await editor.fill('Continue from');
+  await recent.getByText(displayName).dragTo(editor);
+  await expect(editor).toHaveText('Continue from');
+  const source = recent.getByText('Prior research');
+  const remove = editor.getByRole('button', { name: 'Remove Prior research' });
+  await source.dragTo(editor);
+  await remove.click();
+  expect(await editor.textContent()).toBe('Continue from');
+  await source.dragTo(editor);
+  await expect(remove).toBeVisible();
+  expect(daemon.promptRequests()).toHaveLength(0);
+  await editor.press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  const reference = `@session:${sourceId}`;
+  expect(daemon.promptRequests()[0].body).toMatchObject({
+    prompt: [{ type: 'text', text: `Continue from ${reference}` }],
+    _meta: { inputAnnotations: [{ reference: { id: reference } }] },
+  });
+});
+
 test('Narrow drawers preserve fine-pointer width and use 85 percent only for touch @smoke', async ({
   page,
   context,
