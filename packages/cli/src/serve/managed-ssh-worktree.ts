@@ -350,6 +350,41 @@ function cleanBaseRef(baseRef: string): string {
     .replace(/^refs\/heads\//, '');
 }
 
+function hasInvalidBaseRefChar(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (
+      code <= 0x1f ||
+      (code >= 0x7f && code <= 0x9f) ||
+      '~^:@{\\'.includes(char)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validateBaseRef(baseRef: string): void {
+  const trimmed = baseRef.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 1024 ||
+    trimmed.startsWith('-') ||
+    trimmed.includes('..') ||
+    hasInvalidBaseRefChar(trimmed)
+  ) {
+    throw new SshWorktreeError(
+      'worktree_invalid_ref',
+      'Choose an existing branch, tag, or commit; revision expressions are not supported.',
+    );
+  }
+}
+
+function remoteBaseRef(baseRef: string): string {
+  validateBaseRef(baseRef);
+  return cleanBaseRef(baseRef.trim());
+}
+
 async function queryRemoteDefaultBranch(
   repoTop: string,
 ): Promise<string | null> {
@@ -465,7 +500,7 @@ async function resolveSourceCommit(
 ): Promise<string> {
   if (preferRemoteRef) {
     if (baseRef) {
-      const cleanRef = cleanBaseRef(baseRef);
+      const cleanRef = remoteBaseRef(baseRef);
       if (cleanRef === 'HEAD') {
         return resolveOriginHeadCommit(repoTop);
       }
@@ -476,6 +511,9 @@ async function resolveSourceCommit(
       ]);
     }
     return resolveOriginHeadCommit(repoTop);
+  }
+  if (baseRef) {
+    validateBaseRef(baseRef);
   }
   return runGit(repoTop, [
     'rev-parse',
@@ -573,7 +611,7 @@ export async function executeSshWorktreeOperation(
         );
       }
     }
-    const cleanRef = baseRef ? cleanBaseRef(baseRef) : undefined;
+    const cleanRef = baseRef ? remoteBaseRef(baseRef) : undefined;
     await runGit(repoTop, [
       'fetch',
       '--prune',
@@ -651,7 +689,8 @@ export async function executeSshWorktreeOperation(
     } catch (error) {
       if (
         error instanceof SshWorktreeError &&
-        error.code === 'worktree_remote_default_unresolved'
+        (error.code === 'worktree_remote_default_unresolved' ||
+          error.code === 'worktree_invalid_ref')
       ) {
         throw error;
       }

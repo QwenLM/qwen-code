@@ -491,6 +491,21 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     const trunkV3 = git(seedClone, ['rev-parse', 'HEAD']);
     git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/trunk']);
     git(seedClone, ['push', 'origin', ':main']);
+    await expect(
+      executeSshBootstrap({
+        ...mirrorRequest,
+        operation: 'worktree-source',
+        baseRef: 'origin/HEAD~1',
+        preferRemoteRef: true,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
+    await expect(
+      executeSshBootstrap({
+        ...mirrorRequest,
+        operation: 'worktree-source',
+        baseRef: 'origin/HEAD~1',
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
     const fetchedRenamed = await executeSshBootstrap({
       protocolVersion: 1,
       operation: 'mirror-fetch',
@@ -603,6 +618,24 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
           baseRef,
         }),
       ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
+    }
+    for (const baseRef of ['origin/HEAD~1', 'HEAD^', 'next..HEAD']) {
+      await expect(
+        executeSshBootstrap({
+          ...mirrorRequest,
+          operation: 'worktree-source',
+          baseRef,
+          preferRemoteRef: true,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
+      await expect(
+        executeSshBootstrap({
+          ...mirrorRequest,
+          repoUrl: bareUpstream,
+          operation: 'mirror-fetch',
+          baseRef,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_invalid_ref' });
     }
     await expect(
       executeSshBootstrap({
