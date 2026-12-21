@@ -18,7 +18,9 @@
  */
 
 import { promises as fs } from 'node:fs';
+import { resolve } from 'node:path';
 import { canUseRipgrep } from '@qwen-code/qwen-code-core/utils/ripgrepUtils.js';
+import { isCompiledBun } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   type DaemonStatusProvider,
   mapDomainErrorToErrorKind,
@@ -68,9 +70,8 @@ export function createDaemonStatusProvider(
 }
 
 /**
- * Daemon-side preflight cells for `GET /workspace/preflight`. Synchronous
- * cells (`node_version`, `cli_entry`) and async cells
- * (`workspace_dir` stat, `ripgrep` / `git` / `npm` PATH lookups) run in
+ * Daemon-side preflight cells for `GET /workspace/preflight`. The Node version
+ * check, CLI entry and workspace stats, and tool lookups run in
  * parallel via `Promise.allSettled`; a single failing cell becomes an
  * `error` cell rather than poisoning the whole response. The
  * corresponding ACP-side cells (auth, MCP, skills, providers,
@@ -133,26 +134,44 @@ async function buildDaemonPreflightCells(
 
   // Mirrors `defaultSpawnChannelFactory`'s lookup so the preflight cell
   // reflects the path the child would actually be spawned from.
-  const cliEntryCell = (): ServePreflightCell => {
-    const cliEntry = env['QWEN_CLI_ENTRY'] || process.argv[1] || '';
-    if (cliEntry) {
+  const cliEntryCell = async (): Promise<ServePreflightCell> => {
+    const compiled = isCompiledBun();
+    const override = env['QWEN_CLI_ENTRY'];
+    const cliEntry = compiled ? process.execPath : override || process.argv[1];
+    if (!cliEntry) {
       return {
         kind: 'cli_entry',
-        status: 'ok',
+        status: 'error',
+        errorKind: 'missing_binary',
+        error: 'Cannot determine CLI entry path for spawning the ACP child.',
+        hint: 'Set QWEN_CLI_ENTRY to the absolute path of the qwen entry script.',
         locality: 'daemon',
-        detail: {
-          path: cliEntry,
-          source: env['QWEN_CLI_ENTRY'] ? 'QWEN_CLI_ENTRY' : 'process.argv[1]',
-        },
       };
+    }
+    const detail = {
+      path: resolve(boundWorkspace, cliEntry),
+      source: compiled
+        ? 'process.execPath'
+        : override
+          ? 'QWEN_CLI_ENTRY'
+          : 'process.argv[1]',
+    };
+    const stat = await fs.stat(detail.path).catch(() => undefined);
+    if (stat?.isFile()) {
+      return { kind: 'cli_entry', status: 'ok', locality: 'daemon', detail };
     }
     return {
       kind: 'cli_entry',
       status: 'error',
       errorKind: 'missing_binary',
-      error: 'Cannot determine CLI entry path for spawning the ACP child.',
-      hint: 'Set QWEN_CLI_ENTRY to the absolute path of the qwen entry script.',
+      error:
+        'The ACP CLI entry is missing, inaccessible or not a regular file.',
+      hint:
+        detail.source === 'QWEN_CLI_ENTRY'
+          ? 'Unset QWEN_CLI_ENTRY or point it to the current CLI script.'
+          : 'Check the Qwen Code installation.',
       locality: 'daemon',
+      detail,
     };
   };
 

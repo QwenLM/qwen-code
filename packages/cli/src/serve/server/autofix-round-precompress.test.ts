@@ -809,6 +809,66 @@ describe('createCentralDriverPrecompressHook', () => {
     expect(admittedPrKeys).toEqual(['github.com/org/repo#A']);
   });
 
+  it('admits its own caller when an overlapping owner skips synchronously', async () => {
+    const admitted: Array<{ prKey: string; runtime: unknown }> = [];
+    const hook = createCentralDriverPrecompressHook({
+      readUserAutofixPrConfig: () => ({
+        autoCompressBeforeRound: true,
+        autoCompressContextRatio: 0.65,
+      }),
+      admitCompressPrompt: async ({ prKey, runtime }) => {
+        admitted.push({ prKey, runtime });
+      },
+    });
+    const runtimeAt = (ratio: number) => ({
+      bridge: {
+        getSessionSummary: () => ({
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }),
+        getSessionContextUsageStatus: async () => {
+          // Yield inside the probe so the below-threshold owner reaches its
+          // synchronous skip (and queues its cleanup) before the other resumes.
+          await Promise.resolve();
+          return {
+            usage: {
+              totalTokens: ratio * 200_000,
+              contextWindowSize: 200_000,
+            },
+          };
+        },
+      },
+    });
+
+    const lowRuntime = runtimeAt(0.1);
+    const highRuntime = runtimeAt(0.9);
+    const low = hook({
+      runtime: lowRuntime,
+      sessionId: 'sess-skip-owner',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#LOW',
+    });
+    const high = hook({
+      runtime: highRuntime,
+      sessionId: 'sess-skip-owner',
+      workspaceCwd: '/ws',
+      prKey: 'github.com/org/repo#HIGH',
+    });
+    const [lowResult, highResult] = await Promise.all([low, high]);
+
+    expect(lowResult).toMatchObject({
+      action: 'skipped',
+      reason: 'below_threshold',
+    });
+    // A reported compression must always correspond to a real admission using
+    // this caller's own prKey and runtime — never a silent success against a
+    // stale context, and never dispatching through the sibling's runtime.
+    expect(highResult).toMatchObject({ action: 'compressed' });
+    expect(admitted).toHaveLength(1);
+    expect(admitted[0]?.prKey).toBe('github.com/org/repo#HIGH');
+    expect(admitted[0]?.runtime).toBe(highRuntime);
+  });
+
   it('fails open as session_busy when bridge.getSessionSummary throws synchronously', async () => {
     const admitCompressPrompt = vi.fn(async () => {});
     const hook = createCentralDriverPrecompressHook({
