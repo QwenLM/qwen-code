@@ -30,14 +30,6 @@ function isExactReleaseVersion(version) {
   for (const part of core.split('.')) {
     if (Number(part) > Number.MAX_SAFE_INTEGER) return false;
   }
-  if (dashIndex !== -1) {
-    const prerelease = version.slice(dashIndex + 1);
-    for (const part of prerelease.split('.')) {
-      if (/^\d+$/.test(part) && Number(part) > Number.MAX_SAFE_INTEGER) {
-        return false;
-      }
-    }
-  }
   return true;
 }
 

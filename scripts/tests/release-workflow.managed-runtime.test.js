@@ -540,6 +540,7 @@ chmod +x "$dest/ossutil-v1.7.19-linux-amd64/ossutil"
       expect(readFileSync(ossLog, 'utf8')).not.toContain('\ncp ');
 
       // Tampering with stored OSS bytes causes preflight to fail closed (refusing overwrite).
+      writeFileSync(ossLog, '');
       writeFileSync(
         join(ossStore, `releases/qwen-code/v1.2.3/${jarName}`),
         'corrupted-bytes',
@@ -550,6 +551,14 @@ chmod +x "$dest/ossutil-v1.7.19-linux-amd64/ossutil"
         { encoding: 'utf8', env: baseEnv },
       );
       expect(conflict.status).toBe(1);
+      expect(conflict.stdout + conflict.stderr).toContain('refusing overwrite');
+      expect(readFileSync(ossLog, 'utf8')).not.toContain('\ncp ');
+      expect(
+        readFileSync(
+          join(ossStore, `releases/qwen-code/v1.2.3/${jarName}`),
+          'utf8',
+        ),
+      ).toBe('corrupted-bytes');
     });
 
     function createDraftWorkspace(prefix) {

@@ -461,6 +461,53 @@ cat "${join(dir, 'commit-msg.txt')}"
       });
       expect(truncated.status).toBe(1);
       expect(truncated.stdout).toContain('300-file truncation cap');
+
+      // Java file renamed out of a checked directory must be caught via previous_filename.
+      const renamedJava = runGateCheck({
+        releaseSha: shaC,
+        shaRuns: [
+          mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
+        ],
+        mainRuns: [
+          mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
+          mkRun(700, shaA, 'completed', 'success', '2026-12-21T01:00:00Z'),
+        ],
+        commitsByCursor,
+        jobsByRunId: { 702: NONE_JOBS, 700: FAST_JOBS },
+        compareResponses: {
+          [`${shaA}...${shaC}`]: {
+            status: 'ahead',
+            files: [
+              {
+                filename: 'docs/Moved.md',
+                previous_filename:
+                  'packages/managed-agent-server/server/src/main/java/Foo.java',
+              },
+            ],
+          },
+        },
+      });
+      expect(renamedJava.status).toBe(1);
+      expect(renamedJava.stdout).toContain('Uncovered Java-affecting changes');
+
+      // Non-ahead/non-identical compare status must fail closed instead of verifying coverage.
+      const badCompareStatus = runGateCheck({
+        releaseSha: shaC,
+        shaRuns: [
+          mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
+        ],
+        mainRuns: [
+          mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
+          mkRun(700, shaA, 'completed', 'success', '2026-12-21T01:00:00Z'),
+        ],
+        commitsByCursor,
+        jobsByRunId: { 702: NONE_JOBS, 700: FAST_JOBS },
+        compareResponses: {
+          [`${shaA}...${shaC}`]: { status: 'diverged', files: [] },
+        },
+      });
+      expect(badCompareStatus.status).toBe(1);
+      expect(badCompareStatus.stdout).toContain('Unexpected compare status');
     });
 
     it('paginates first-parent history past 30 pushes, skips pure-doc tier=none runs, and fails closed if none executed Java', () => {
@@ -657,6 +704,33 @@ cat "${join(dir, 'commit-msg.txt')}"
         skipCiByShaGreen.stderr + skipCiByShaGreen.stdout,
       ).toBe(0);
       expect(skipCiByShaGreen.stdout).toContain('skip-CI directive');
+
+      // [skip ci] on main with zero ancestor Java gates must fail closed.
+      const skipCiNoAncestor = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: 'main',
+        shaRuns: [],
+        commitMessage: 'chore(release): v0.30.9 [skip ci]',
+        mainRuns: [],
+      });
+      expect(skipCiNoAncestor.status).toBe(1);
+      expect(skipCiNoAncestor.stdout).toContain(
+        'executing SDK Java (fast|full)',
+      );
+
+      // ref=main must reject a commit that only has a pull_request run (no main push run).
+      const mainPrOnly = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: 'main',
+        shaRuns: [
+          mkRun(24, shaHead, 'completed', 'success', '2026-12-21T00:00:00Z', {
+            event: 'pull_request',
+            head_branch: 'feat/x',
+          }),
+        ],
+      });
+      expect(mainPrOnly.status).toBe(1);
+      expect(mainPrOnly.stdout).toContain('No managed-agent-gate.yml run');
 
       const hotfix = runGateCheck({
         releaseSha: shaHead,

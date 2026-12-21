@@ -265,13 +265,14 @@ fi
       expect(out).toContain('has_runtime=true');
       expect(out).toContain(`asset_sha256=${expectedSha}`);
 
-      // Verify invalid versions are still rejected without semver installed.
+      // Verify invalid versions are still rejected without semver installed,
+      // while matching semver's acceptance of large numeric prerelease identifiers.
       for (const badVersion of [
         'v0.30.10',
         '01.2.3',
         '1.2.3+build.1',
         '1.2.3-01',
-        '1.2.3-9007199254740992',
+        '9007199254740992.0.0',
         '../escape',
       ]) {
         const bad = spawnSync(
@@ -290,6 +291,40 @@ fi
         expect(bad.status, badVersion).not.toBe(0);
         expect(bad.stderr, badVersion).toContain('exact CLI release version');
       }
+
+      const largePre = spawnSync(
+        process.execPath,
+        [
+          join(dir, '.release-workflow/scripts/managed-runtime-release.js'),
+          '--jar',
+          fixtureJar,
+          '--version',
+          '1.2.3-9007199254740992',
+          '--out-dir',
+          join(dir, 'large-pre-out'),
+        ],
+        { cwd: dir, encoding: 'utf8', env },
+      );
+      expect(largePre.status, largePre.stderr).toBe(0);
+
+      // Build-side JarLauncher manifest enforcement must reject non-launcher JARs behaviorally.
+      writeFileSync(
+        fixtureJar,
+        createStoredZip({
+          'META-INF/MANIFEST.MF':
+            'Manifest-Version: 1.0\r\nMain-Class: com.example.NotLauncher\r\n',
+        }),
+      );
+      const nonLauncherRes = spawnSync(
+        'bash',
+        [
+          join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
+          'build-managed-runtime',
+        ],
+        { cwd: dir, encoding: 'utf8', env },
+      );
+      expect(nonLauncherRes.status).toBe(1);
+      expect(nonLauncherRes.stdout).toContain('JarLauncher');
     });
 
     it('rejects incomplete drafts, digest mismatches, swapped asset IDs, and tampered manifests before PATCH draft=false', () => {
@@ -425,92 +460,49 @@ exit 1
       )?.[1];
       expect(manifestSha).toMatch(/^[a-f0-9]{64}$/);
 
-      // 1. Draft containing only the two Managed runtime files (missing cli.js/standalone/SHA256SUMS) must fail.
-      writeFileSync(
-        draftPath,
-        JSON.stringify({
-          id: 700,
-          draft: true,
-          tag_name: 'v1.2.3',
-          target_commitish: 'release/v1.2.3',
-          body: `Release notes\n\n${marker}\n`,
-          assets: fullAssets.slice(3),
-        }),
-      );
-      writeFileSync(ghLog, '');
-      const partialRes = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
+      const writeDraft = (assets) =>
+        writeFileSync(
+          draftPath,
+          JSON.stringify({
+            id: 700,
+            draft: true,
+            tag_name: 'v1.2.3',
+            target_commitish: 'release/v1.2.3',
+            body: `Release notes\n\n${marker}\n`,
+            assets,
+          }),
+        );
+      const tryPublish = (expectedManifestSha = manifestSha) =>
+        spawnSync('bash', [releaseStepScriptPath, 'create-github-release'], {
           cwd: dir,
           encoding: 'utf8',
           env: {
             ...baseEnv,
             DRAFT_RELEASE_ID: '700',
-            DRAFT_MANIFEST_SHA256: manifestSha,
+            DRAFT_MANIFEST_SHA256: expectedManifestSha,
           },
-        },
-      );
+        });
+
+      // 1. Draft containing only the two Managed runtime files (missing cli.js/standalone/SHA256SUMS) must fail.
+      writeDraft(fullAssets.slice(3));
+      writeFileSync(ghLog, '');
+      const partialRes = tryPublish();
       expect(partialRes.status).toBe(1);
       expect(readFileSync(ghLog, 'utf8')).not.toContain('--method PATCH');
 
       // 2. Same size, wrong digest on cli.js must fail before PATCH.
-      writeFileSync(
-        draftPath,
-        JSON.stringify({
-          id: 700,
-          draft: true,
-          tag_name: 'v1.2.3',
-          target_commitish: 'release/v1.2.3',
-          body: `Release notes\n\n${marker}\n`,
-          assets: [
-            { ...fullAssets[0], digest: `sha256:${'f'.repeat(64)}` },
-            ...fullAssets.slice(1),
-          ],
-        }),
-      );
-      const badDigest = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...baseEnv,
-            DRAFT_RELEASE_ID: '700',
-            DRAFT_MANIFEST_SHA256: manifestSha,
-          },
-        },
-      );
+      writeDraft([
+        { ...fullAssets[0], digest: `sha256:${'f'.repeat(64)}` },
+        ...fullAssets.slice(1),
+      ]);
+      const badDigest = tryPublish();
       expect(badDigest.status).toBe(1);
       expect(badDigest.stdout).toContain('digest mismatch');
       expect(readFileSync(ghLog, 'utf8')).not.toContain('--method PATCH');
 
       // 3. Same digest & size, but swapped asset ID between staging and publish must fail before PATCH.
-      writeFileSync(
-        draftPath,
-        JSON.stringify({
-          id: 700,
-          draft: true,
-          tag_name: 'v1.2.3',
-          target_commitish: 'release/v1.2.3',
-          body: `Release notes\n\n${marker}\n`,
-          assets: [{ ...fullAssets[0], id: 999 }, ...fullAssets.slice(1)],
-        }),
-      );
-      const swappedId = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...baseEnv,
-            DRAFT_RELEASE_ID: '700',
-            DRAFT_MANIFEST_SHA256: manifestSha,
-          },
-        },
-      );
+      writeDraft([{ ...fullAssets[0], id: 999 }, ...fullAssets.slice(1)]);
+      const swappedId = tryPublish();
       expect(swappedId.status).toBe(1);
       expect(swappedId.stdout).toContain(
         'changed between staging and final publish',
@@ -518,33 +510,41 @@ exit 1
       expect(readFileSync(ghLog, 'utf8')).not.toContain('--method PATCH');
 
       // 4. Tampered draft-release-manifest.json on disk must fail before PATCH.
-      writeFileSync(
-        draftPath,
-        JSON.stringify({
-          id: 700,
-          draft: true,
-          tag_name: 'v1.2.3',
-          target_commitish: 'release/v1.2.3',
-          body: `Release notes\n\n${marker}\n`,
-          assets: fullAssets,
-        }),
-      );
+      writeDraft(fullAssets);
       writeFileSync(join(dir, 'draft-release-manifest.json'), '[]\n');
-      const tamperedManifest = spawnSync(
-        'bash',
-        [releaseStepScriptPath, 'create-github-release'],
-        {
-          cwd: dir,
-          encoding: 'utf8',
-          env: {
-            ...baseEnv,
-            DRAFT_RELEASE_ID: '700',
-            DRAFT_MANIFEST_SHA256: manifestSha,
-          },
-        },
-      );
+      const tamperedManifest = tryPublish();
       expect(tamperedManifest.status).toBe(1);
       expect(tamperedManifest.stdout).toContain('manifest SHA-256 mismatch');
+      expect(readFileSync(ghLog, 'utf8')).not.toContain('--method PATCH');
+
+      // 4b. Unexpected extra asset attached to the draft must fail closed before PATCH.
+      writeDraft([
+        ...fullAssets,
+        {
+          id: 199,
+          name: 'rogue.bin',
+          state: 'uploaded',
+          size: 4,
+          digest: `sha256:${'e'.repeat(64)}`,
+        },
+      ]);
+      writeFileSync(
+        join(dir, 'draft-release-manifest.json'),
+        JSON.stringify(
+          [...fullAssets]
+            .map(({ name, id, size, digest }) => ({ name, id, size, digest }))
+            .sort((a, b) => a.name.localeCompare(b.name)),
+          null,
+          2,
+        ) + '\n',
+      );
+      const extraAsset = tryPublish(
+        sha256(readFileSync(join(dir, 'draft-release-manifest.json'))),
+      );
+      expect(extraAsset.status).toBe(1);
+      expect(extraAsset.stdout).toContain(
+        'do not match the expected asset set',
+      );
       expect(readFileSync(ghLog, 'utf8')).not.toContain('--method PATCH');
 
       // 5. Missing digest field falls back to octet-stream download and catches byte corruption during staging.
