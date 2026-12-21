@@ -76,8 +76,8 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 - 单机本地模式 `qwen serve --managed --channel <name | all>`（同时支持默认 `--managed` 与 `--managed --managed-only`）直接监督每个选中通道对应的 `qwen channel managed <name>` 子进程，而不再退回 best-effort `ChannelBase` 桥接：
   - 在拉起 Java/Harness 之前 fail-fast 预检通道配置与 Managed 支持（已启用内置适配器或提供 `createManagedAdapter` 的已加载扩展），对未知或不支持类型（如纯出站 `generic-webhook`）直接报错拒绝。
   - 按需在 `state.json` 中持久化独立回环 `internalPort`（`requireInternalPort: true`，向后兼容既有 `state.json`），确保 `qwen.managed-agent.channels.enabled=true` 与 `qwen.managed-agent.internal-server.port` 跨重启保持稳定（维持 `HttpManagedChannelControlPlane.destinationKey` 与持久化通道账本不漂移），并将全部 `/internal/**` 消费方（Session Store、Hosted Harness、Runtime Broker、本地运维状态探针与 Managed 通道）统一路由至 `http://127.0.0.1:${internalPort}`，同时在公开入口阻断 `/internal/managed-channels`。
-  - 通过 `/api/agent/web-shell/v1/workspaces/create`（`localPath`）将每个通道的规范目录绑定至对应的 Managed Workspace：显式配置通道 `cwd` 或 `--workspace` 时不可导入即 fail-closed 报错；仅在两者均未显式提供（或 `--managed-only` 且通道未配 `cwd`）时回退至默认 Managed Workspace。
-  - 绝不向传统 Local Daemon 透传 `channelSelection`（单所有权不变量）；对通道子进程环境剥离数据库与控制面凭据同时保留用户 `QWEN_HOME`；启动期等待每个通道子进程的就绪标记，就绪后崩溃按有界退避重启；关停时先于 Harness 与 Java 终止通道子进程，确保每个适配器优雅调用 `/disconnect`。
+  - 通过 `/api/agent/web-shell/v1/workspaces/create`（`localPath`）将每个通道的规范目录绑定至对应的 Managed Workspace，仅缓存成功导入的规范目录：显式配置通道 `cwd` 或 `--workspace` 时不可导入即 fail-closed 报错；仅在两者均未显式提供（或 `--managed-only` 且通道未配 `cwd`）时为该通道回退至默认 Managed Workspace，回退结果不会泄漏给指向同一目录的其他通道。
+  - 绝不向传统 Local Daemon 透传 `channelSelection`（单所有权不变量）；对通道子进程环境剥离数据库与控制面凭据同时保留用户 `QWEN_HOME`；当配置的通道名不符合 Managed 通道 ID 规则（`[A-Za-z0-9._:@+-]{1,128}`）时，为子进程传入由通道名确定性派生的 `--channel-id`，同时保留原通道名用于配置查找与就绪输出；启动期等待每个通道子进程的就绪标记，就绪后崩溃按有界退避重启；关停时先于 Harness 与 Java 终止通道子进程，确保每个适配器优雅调用 `/disconnect`。
 
 ## 约束与不变量
 

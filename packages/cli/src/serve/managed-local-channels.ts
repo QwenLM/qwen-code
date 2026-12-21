@@ -15,7 +15,7 @@ import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js'
 import {
   getPlugin,
   isBuiltinChannelType,
-} from '../commands/channel/channel-registry.js';
+} from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   loadChannelsConfig,
   loadChannelsFromExtensions,
@@ -120,6 +120,21 @@ export function channelChildLogName(channelName: string): string {
   return `channel-${safe}-${digest}`;
 }
 
+const MANAGED_CHANNEL_ID_PATTERN = /^[A-Za-z0-9._:@+-]{1,128}$/u;
+
+export function managedChannelIdForName(channelName: string): string {
+  if (MANAGED_CHANNEL_ID_PATTERN.test(channelName)) return channelName;
+  const sanitized = channelName
+    .replace(/[^A-Za-z0-9._:@+-]+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 96);
+  const digest = createHash('sha256')
+    .update(channelName)
+    .digest('hex')
+    .slice(0, 16);
+  return `${sanitized.length > 0 ? sanitized : 'channel'}-${digest}`;
+}
+
 export function buildManagedChannelChildArgs(
   channel: Pick<ResolvedManagedLocalChannel, 'name'>,
   binding: ManagedLocalWorkspaceBinding,
@@ -136,6 +151,8 @@ export function buildManagedChannelChildArgs(
     'channel',
     'managed',
     channel.name,
+    '--channel-id',
+    managedChannelIdForName(channel.name),
     '--control-plane',
     input.internalUrl,
     '--tenant',
@@ -348,7 +365,6 @@ export async function bindManagedLocalChannelWorkspaces(
         writeStderrLine(
           `qwen serve --managed: channel "${channel.name}" launch directory "${canonicalCwd}" is outside Managed local-import roots; binding to the default Managed workspace.`,
         );
-        byCanonicalPath.set(canonicalCwd, input.defaultWorkspace);
         byChannel.set(channel.name, input.defaultWorkspace);
         continue;
       }

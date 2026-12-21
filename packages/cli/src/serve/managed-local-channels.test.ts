@@ -34,10 +34,13 @@ vi.mock('../commands/channel/runtime.js', () => ({
   loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
 }));
-vi.mock('../commands/channel/channel-registry.js', () => ({
-  getPlugin: mocks.getPlugin,
-  isBuiltinChannelType: mocks.isBuiltinChannelType,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mocks.getPlugin,
+    isBuiltinChannelType: mocks.isBuiltinChannelType,
+  }),
+);
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
 }));
@@ -50,6 +53,7 @@ import {
   buildManagedChannelChildArgs,
   buildManagedChannelChildEnv,
   channelChildLogName,
+  managedChannelIdForName,
   parseManagedLocalWorkspaceSummary,
   resolveManagedLocalChannels,
   startManagedLocalChannelChildren,
@@ -321,6 +325,57 @@ describe('bindManagedLocalChannelWorkspaces', () => {
     );
   });
 
+  it('does not let an implicit invalid_local_directory fallback leak to an explicit cwd for the same directory in either order', async () => {
+    const invalidDirFetch = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({ code: 'invalid_local_directory', message: 'bad' }),
+          { status: 400, headers: { 'content-type': 'application/json' } },
+        ),
+    );
+    const base = {
+      javaUrl: 'http://127.0.0.1:41001',
+      signingKey: 'a'.repeat(64),
+      tenantId: 'tenant-1',
+      actorId: 'local-user',
+      defaultWorkspace,
+      managedOnly: false,
+      explicitServeWorkspace: false,
+      realpathImpl: async () => '/real/repo',
+    };
+    const implicit = {
+      name: 'implicit',
+      type: 'feishu',
+      cwd: '/home/u',
+      explicitCwd: false,
+    };
+    const explicit = {
+      name: 'explicit',
+      type: 'feishu',
+      cwd: '.',
+      explicitCwd: true,
+    };
+
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: invalidDirFetch,
+        channels: [implicit, explicit],
+      }),
+    ).rejects.toThrow(/workspace admission for "\/real\/repo" failed/u);
+    expect(invalidDirFetch).toHaveBeenCalledTimes(2);
+
+    invalidDirFetch.mockClear();
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: invalidDirFetch,
+        channels: [explicit, implicit],
+      }),
+    ).rejects.toThrow(/workspace admission for "\/real\/repo" failed/u);
+    expect(invalidDirFetch).toHaveBeenCalledTimes(1);
+  });
+
   it('validates workspace summary shape', () => {
     expect(parseManagedLocalWorkspaceSummary({ workspaceId: 'ws-1' })).toEqual({
       workspaceId: 'ws-1',
@@ -347,6 +402,8 @@ describe('channel child args, env scrubbing, and supervision', () => {
       '/pkg/cli.js',
       'channel',
       'managed',
+      'lark',
+      '--channel-id',
       'lark',
       '--control-plane',
       'http://127.0.0.1:42001',
@@ -388,6 +445,36 @@ describe('channel child args, env scrubbing, and supervision', () => {
     expect(env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
     expect(env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
     expect(env['CUSTOM_DB_SECRET']).toBeUndefined();
+  });
+
+  it('derives stable valid channel ids for names outside the managed channel id rules', () => {
+    expect(managedChannelIdForName('lark-bot')).toBe('lark-bot');
+
+    const unicode = managedChannelIdForName('研发群');
+    expect(unicode).toMatch(/^[A-Za-z0-9._:@+-]{1,128}$/u);
+    expect(managedChannelIdForName('研发群')).toBe(unicode);
+    expect(managedChannelIdForName('研发群 2')).not.toBe(unicode);
+
+    const spaced = managedChannelIdForName('My Bot');
+    expect(spaced).toMatch(/^[A-Za-z0-9._:@+-]{1,128}$/u);
+    expect(spaced.startsWith('My-Bot-')).toBe(true);
+    expect(managedChannelIdForName('长'.repeat(200))).toMatch(
+      /^[A-Za-z0-9._:@+-]{1,128}$/u,
+    );
+
+    const args = buildManagedChannelChildArgs(
+      { name: '研发群' },
+      { workspaceId: 'ws-1', cwdRelative: '.' },
+      {
+        cliEntry: '/pkg/cli.js',
+        internalUrl: 'http://127.0.0.1:42001',
+        tenantId: 'tenant-1',
+        actorId: 'local-user',
+        configCwd: '/repo',
+      },
+    );
+    expect(args[3]).toBe('研发群');
+    expect(args[args.indexOf('--channel-id') + 1]).toBe(unicode);
   });
 
   it('waits for readiness, restarts post-ready crashes, and stops all children cleanly on stopAll', async () => {
