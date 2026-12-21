@@ -872,6 +872,22 @@ describe('ChatCompressionService', () => {
     expect(result.info.warning).toBeUndefined();
   });
 
+  it('reads a trailing empty pin on a main-model selector as the main route (#16573)', async () => {
+    // `main\0` is unpinned for the shared predicate, so the side-query rides
+    // the main route and the window guard stays out of it. The raw gate this
+    // PR replaced split the pin out as '' and took the selector for a cold
+    // one, so it warned and fell back to the main model.
+    vi.mocked(mockConfig.getCompactionModel).mockReturnValue('test-model\0');
+    vi.mocked(mockConfig.getAllConfiguredModels).mockReturnValue([
+      { id: 'test-model', contextWindowSize: 1 },
+    ] as never[]);
+    arrangeForced();
+
+    const result = await run({ force: true, originalTokenCount: 100 });
+
+    expect(result.info.warning).toBeUndefined();
+  });
+
   it("measures the pinned endpoint's window for a same-id compaction pin (#12760)", async () => {
     const history: Content[] = [
       { role: 'user', parts: [{ text: 'msg1' }] },
@@ -2278,7 +2294,7 @@ describe('ChatCompressionService.compress cache sharing', () => {
     // model the session already uses yields `openai:test-model` against
     // `getModel()`'s `test-model`. That selector is a different *string* but the
     // same *route*: the send layer resolves it to the main content generator
-    // (baseLlmClient.ts:861-871), so the ceiling reported by that endpoint
+    // (baseLlmClient.ts isMainRouteSelector + resolveForModel's early return), so the ceiling reported by that endpoint
     // describes this side-query and must bind. Sized against the inferred window
     // instead, the unclamped 20_000 reserve overflows the real ceiling and the
     // server rejects the recovery request itself.
@@ -2790,6 +2806,20 @@ describe('computeThresholds', () => {
     expect(t.hard).toBe(177_000); // ew - HARD_BUFFER = 180K - 3K
   });
 
+  it('caps auto and warn in tokens without raising earlier triggers', () => {
+    expect(computeThresholds(1_000_000, undefined, 150_000)).toMatchObject({
+      warn: 130_000,
+      auto: 150_000,
+      hard: 977_000,
+    });
+    expect(computeThresholds(1_000_000, 0.1, 150_000).auto).toBe(100_000);
+    expect(computeThresholds(100_000, undefined, 150_000).auto).toBe(67_000);
+    expect(computeThresholds(32_000, undefined, 10_000)).toMatchObject({
+      auto: 10_000,
+      hard: 30_200,
+    });
+  });
+
   it('1M window — proportional governs auto (85%), never crowds the ceiling', () => {
     // proportional(850K) < ceiling(967K) → auto = 850K, not ~97% of the window.
     const t = computeThresholds(1_000_000);
@@ -3258,6 +3288,37 @@ describe('ChatCompressionService.compress — single-turn Node REPL image regres
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
+    },
+  );
+
+  it.each([
+    { overhead: 9_000, autoCompactTokenLimit: undefined },
+    { overhead: 0, autoCompactTokenLimit: 4_000 },
+  ])(
+    'prepares the retry without images at overhead $overhead and limit $autoCompactTokenLimit',
+    async ({ overhead, autoCompactTokenLimit }) => {
+      const history = screenshotSession('Inspect the screenshot.', ['img-1']);
+      history.push(modelText('Done.'));
+      spySideQuery(
+        '<state_snapshot>Inspected.</state_snapshot>',
+        usage(5000, 100),
+      );
+      const prepareRetry = vi.fn((summary: Content[]) => ({
+        history: [...summary, userText('Continue.')],
+        overhead,
+      }));
+      const result = await compressWith(
+        fakeChat(history),
+        fakeConfig({
+          contextWindowSize: 16_000,
+          extra: { autoCompactTokenLimit },
+        }),
+        { originalTokenCount: 5_000, repetitiveToolCalls: true, prepareRetry },
+      );
+      expectCompressed(result);
+      expect(JSON.stringify(prepareRetry.mock.calls[0][0])).toContain('img-1');
+      expect(JSON.stringify(result.newHistory)).not.toContain('img-1');
+      expect(prepareRetry).toHaveBeenLastCalledWith(result.newHistory);
     },
   );
 

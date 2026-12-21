@@ -2,7 +2,7 @@
 
 [English](2026-11-15-speculation-tool-step.md) | [简体中文](2026-11-15-speculation-tool-step.zh-CN.md)
 
-- **状态**：为 #17045 的「Speculation PR 6b」块记录决策：speculation 保留自有工具步与自有投机循环；仅其模型轮运行在共享 loop 上（PR 6a，#17029）。本切片不改代码、不引入开关。
+- **状态**：为 #17045 的「Speculation PR 6b」块记录决策：speculation 保留自有工具步与自有投机循环；仅其模型轮运行在共享 loop 上（PR 6a，#17029）。本切片不改代码、不引入开关。第 5 步（由 #17284 跟踪）此后删除了 raw-chunk 轮次：模型轮不再取决于 `isUnifiedAgentLoopEnabled('speculation')`，单元套件只跑共享轮。正文保留为该决策的记录。
 - **日期**：2026-11-15。行号引用已在 `main` `b098616f2fb5` 上核实。
 - **行为来源**：`packages/core/src/followup/speculation.ts`（849 行）。
 - **相关**：[统一代理循环](2026-10-23-unified-agent-loop.zh-CN.md)（#15327）；[Event-bus 代理循环](2026-11-11-event-bus-agent-loop.zh-CN.md)；[Speculation 引擎设计](prompt-suggestion/speculation-design.md)（下文复述的工具门、路径重写与 boundary 处理）；跟踪 issue #17045（遗留项由 follow-up #17284 承载）；Hosted Harness 评估（[2026-11-14](2026-11-14-hosted-harness-loop-evaluation.zh-CN.md)）是 Hosted 工具步「保留自有」的同类决策。

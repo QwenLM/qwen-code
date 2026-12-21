@@ -990,7 +990,9 @@ describe('platform lanes — triggers', () => {
       // The nightly's alert fires only when the run completes; a lane hung
       // on a host-specific prompt otherwise sits out GitHub's default
       // timeout before it fails and anyone is told.
-      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(60);
+      expect(ci.jobs[lane]['timeout-minutes'], lane).toBe(
+        lane === 'test_windows' ? 120 : 60,
+      );
     });
   }
 
@@ -1477,6 +1479,9 @@ describe('post-merge push lane', () => {
       'fetch --no-tags --deepen=300 --filter=blob:none',
     );
     expect(fetchCode).toContain('git merge-base --all "${LINT_BASE_SHA}" HEAD');
+    expect(fetchCode).toContain(
+      '[ "${merge_base}" != "${LINT_BASE_SHA}" ] || return 0',
+    );
     expect(fetchCode).toContain('history_usable || state=$?');
     expect(fetchCode).toContain("reason='deepen fetch aborted'; break;");
     expect(fetchCode).toContain(
@@ -1588,13 +1593,32 @@ describe('post-merge push lane', () => {
   );
 
   it.each([
-    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted'],
-    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted'],
-    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached'],
-    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base'],
-    ['ambiguous after final deepen', 0, 99, 3, 3, 3, 'ambiguous merge base'],
-    ['already usable', 0, 0, 99, 0, 0, null],
-    ['shallow boundary recovered', 0, 1, 99, 1, 1, null],
+    ['first fetch aborts', 1, 99, 99, 1, 0, 'deepen fetch aborted', false],
+    ['third fetch aborts', 3, 99, 99, 3, 2, 'deepen fetch aborted', false],
+    ['cap exhausted', 0, 99, 99, 3, 3, 'deepen cap reached', false],
+    ['initially ambiguous', 0, 99, 0, 0, 0, 'ambiguous merge base', false],
+    [
+      'ambiguous after final deepen',
+      0,
+      99,
+      3,
+      3,
+      3,
+      'ambiguous merge base',
+      false,
+    ],
+    ['already usable', 0, 0, 99, 0, 0, null, false],
+    ['shallow boundary recovered', 0, 1, 99, 1, 1, null, false],
+    [
+      'base already merged despite shallow boundary',
+      0,
+      99,
+      99,
+      0,
+      0,
+      null,
+      true,
+    ],
   ])(
     'reports incremental history: %s',
     (
@@ -1605,6 +1629,7 @@ describe('post-merge push lane', () => {
       attempts,
       deepens,
       reason,
+      baseMerged,
     ) => {
       const dir = mkdtempSync(join(tmpdir(), 'qwen-lint-history-'));
       try {
@@ -1661,7 +1686,7 @@ describe('post-merge push lane', () => {
               ...process.env,
               LINT_BASE_SHA: 'a'.repeat(40),
               LINT_HEAD_SHA: 'b'.repeat(40),
-              MERGE_BASE: 'c'.repeat(40),
+              MERGE_BASE: (baseMerged ? 'a' : 'c').repeat(40),
               BOUNDARY: 'e'.repeat(40),
               SHALLOW_PATH: shallow,
               GITHUB_STEP_SUMMARY: summary,
@@ -1756,8 +1781,10 @@ ${run}`;
     // most likely to breach the 500 KB workflow limit), and the helper-checks
     // step IS the github_ci_only fast path.
     const ratchetStep = 'Check TypeScript file sizes';
+    const folderShapeStep = 'Check production folder shape';
     const FULL_PAYLOAD = [
       ratchetStep,
+      folderShapeStep,
       'Audit critical runtime dependencies',
       'Check lockfile',
       'Check package boundaries',
@@ -1838,24 +1865,31 @@ ${run}`;
       'Set up Node.js 22.x (hosted)',
       'Use pre-installed Node.js (self-hosted)',
       ratchetStep,
+      folderShapeStep,
       'Install dependencies',
     ];
     expect(
       [...stepByName.keys()].filter((name) => ratchetOrder.includes(name)),
     ).toEqual(ratchetOrder);
-    const tsFileSizeStep = stepByName.get(ratchetStep);
-    // Whole literal, not a substring: the step is pull_request-only, so a
-    // `github.event.before` or `merge_group.base_sha` arm here would mean a
-    // post-merge run reached it with PR_NUMBER empty and the bypass label it
-    // depends on unreachable.
-    expect(tsFileSizeStep?.env?.BASE_SHA).toBe(
-      '${{ github.event.pull_request.base.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.HEAD_SHA).toBe(
-      '${{ github.event.pull_request.head.sha }}',
-    );
-    expect(tsFileSizeStep?.env?.PR_NUMBER).toContain('pull_request.number');
-    expect(tsFileSizeStep?.env?.GITHUB_TOKEN).toContain('secrets.GITHUB_TOKEN');
+    for (const guardStepName of [ratchetStep, folderShapeStep]) {
+      const guardStep = stepByName.get(guardStepName);
+      // Whole literal, not a substring: the step is pull_request-only, so a
+      // `github.event.before` or `merge_group.base_sha` arm here would mean a
+      // post-merge run reached it with PR_NUMBER empty and the bypass label it
+      // depends on unreachable.
+      expect(guardStep?.env?.BASE_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.base.sha }}',
+      );
+      expect(guardStep?.env?.HEAD_SHA, guardStepName).toBe(
+        '${{ github.event.pull_request.head.sha }}',
+      );
+      expect(guardStep?.env?.PR_NUMBER, guardStepName).toContain(
+        'pull_request.number',
+      );
+      expect(guardStep?.env?.GITHUB_TOKEN, guardStepName).toContain(
+        'secrets.GITHUB_TOKEN',
+      );
+    }
     // Runner-local Prettier cache under XDG_CACHE_HOME replaces actions/cache:
     // cross-runner restores miss prettier --experimental-cli's absolute-path
     // cacheVersion and recursive hashFiles('**/...') globs cost ~34s per run.
@@ -1913,6 +1947,7 @@ ${run}`;
     // body containing that word would pass with its command unpinned.
     const LOAD_BEARING_RUN = {
       [ratchetStep]: 'node scripts/ts-file-size-ratchet.mjs',
+      [folderShapeStep]: 'node scripts/check-folder-shape.mjs',
       'Audit critical runtime dependencies': 'npm run audit:runtime:critical',
       'Check lockfile': 'npm run check:lockfile',
       'Check package boundaries': 'npm run check:serve-boundary &',
@@ -1948,21 +1983,23 @@ ${run}`;
     // next main push (#16958 item 3). It does NOT take docs_only — a
     // documentation-only change contains nothing ESLint opens. Both widened
     // gates still contain the `ci_profile == 'full'` substring, so both stay
-    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size
-    // check excludes Java-only changes, which use the full lint profile. It is
-    // also the one payload step deliberately narrowed to `pull_request`: it
-    // budgets growth per PR, `PR_NUMBER` (its only bypass source) exists on no
-    // other event, and a post-merge push spanning two compliant PRs would add
-    // their budgets together and redden main with no way to clear it.
+    // in FULL_PAYLOAD above; only the literals differ. The TypeScript size and
+    // folder-shape checks exclude Java-only changes, which use the full lint
+    // profile, and both are deliberately narrowed to `pull_request`: they
+    // budget growth per PR, `PR_NUMBER` (their only bypass source) exists on
+    // no other event, and a post-merge push spanning two compliant PRs would
+    // add their budgets together and redden main with no way to clear it.
     const FULL_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile == 'full' }}";
     const PRETTIER_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'docs_only' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
     const ESLINT_GATE =
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && (steps.ci_profile.outputs.ci_profile == 'full' || steps.ci_profile.outputs.ci_profile == 'github_ci_only') }}";
+    const PR_FULL_NON_JAVA_GATE =
+      "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}";
     const PROFILE_GATES = {
-      [ratchetStep]:
-        "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile == 'full' && steps.ci_profile.outputs.scripts_unit != 'true' }}",
+      [ratchetStep]: PR_FULL_NON_JAVA_GATE,
+      [folderShapeStep]: PR_FULL_NON_JAVA_GATE,
       'Run Prettier': PRETTIER_GATE,
       'Run ESLint': ESLINT_GATE,
     };
@@ -2162,11 +2199,8 @@ ${run}`;
                 ? `${sourceRepo || github.repository}-`
                 : '';
               const refPart = headRef || (isCi ? ref : github.ref_name);
-              // Only ci.yml gives each main push tip its own group; e2e.yml
-              // coalesces queued main pushes per ref to spare the macOS pool.
-              const bySha = isCi && perSha;
               expect(group).toBe(
-                `${workflow.name}-${event}-${repoPart}${bySha ? sha : refPart}`,
+                `${workflow.name}-${event}-${repoPart}${perSha ? sha : refPart}`,
               );
             }
           }
@@ -2482,6 +2516,9 @@ describe('platform lanes — a failing nightly is visible', () => {
     // live step discriminates a real timeout from a concurrency supersede.
     expect(cond).toContain(
       'contains(fromJSON(\'["failure","cancelled"]\'), github.event.workflow_run.conclusion)',
+    );
+    expect(cond).toContain(
+      "github.event.workflow.name == 'Managed Agent gate' && github.event.workflow_run.conclusion == 'failure'",
     );
   });
 });

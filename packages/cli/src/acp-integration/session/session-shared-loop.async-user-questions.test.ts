@@ -31,7 +31,7 @@ const request = {
   _meta: { 'qwen.asyncUserQuestions': true },
 };
 
-describe.each([false, true])('async questions (kernel=%s)', (kernel) => {
+describe('async questions', () => {
   setupSessionTests();
   const setWaiter = vi.fn<Config['setAsyncUserQuestionWaiter']>();
   const send = vi.fn();
@@ -39,8 +39,6 @@ describe.each([false, true])('async questions (kernel=%s)', (kernel) => {
   beforeEach(() => {
     setWaiter.mockReset().mockReturnValue(true);
     send.mockReset().mockImplementation(createEmptyStream);
-    mockConfig.isUnifiedAgentLoopEnabled = vi.fn(() => true);
-    mockConfig.isEventBusAgentLoopEnabled = vi.fn(() => kernel);
     mockConfig.getAsyncUserQuestionHostSupported = vi.fn(() => true);
     mockConfig.setAsyncUserQuestionWaiter = setWaiter;
     Object.assign(mockLlmClient, {
@@ -171,6 +169,7 @@ describe.each([false, true])('async questions (kernel=%s)', (kernel) => {
         expect(JSON.stringify(next)).not.toContain('ask_user_reply');
       }
       expect(setWaiter).toHaveBeenLastCalledWith(undefined);
+      expect(mockLlmClient.setTools).not.toHaveBeenCalled();
     },
   );
 });

@@ -47,6 +47,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.BooleanSupplier;
 
 /**
  * Multiplexed ACP v1 WebSocket transport on {@code /acp}. Coexists with the
@@ -65,7 +67,7 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
     private static final long PUMP_DRAIN_WAIT_MILLIS = 2_000L;
 
     private final ConcurrentHashMap<String, SocketState> sockets = new ConcurrentHashMap<>();
-    private final Object preInitLock = new Object();
+    private final ReentrantLock preInitLock = new ReentrantLock();
     private final Map<String, Integer> preInitByTenant = new HashMap<>();
     private int preInitTotal;
     private final ManagedAcpController controller;
@@ -117,8 +119,11 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
         sockets.put(session.getId(), state);
         ScheduledFuture<?> timer = scheduler.schedule(() -> {
             boolean timedOut;
-            synchronized (state.initLock) {
+            state.initLock.lock();
+            try {
                 timedOut = state.connection.get() == null && state.closed.compareAndSet(false, true);
+            } finally {
+                state.initLock.unlock();
             }
             if (timedOut) {
                 closeQuietly(session, new CloseStatus(1008, "ACP initialize timeout."));
@@ -263,13 +268,16 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
             return;
         }
         boolean stillOpen;
-        synchronized (state.initLock) {
+        state.initLock.lock();
+        try {
             stillOpen = !state.closed.get();
             if (stillOpen) {
                 state.connectionId.set(connId);
                 state.connectionHash.set(attachment.connection().hash());
                 state.connection.set(attachment.connection());
             }
+        } finally {
+            state.initLock.unlock();
         }
         cancelInitTimeout(state);
         releasePreInitSlot(state);
@@ -308,8 +316,12 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
                 stopSessionPump(state, sessionId);
             }
         };
+        AtomicBoolean leased = new AtomicBoolean(true);
         try {
             Future<?> future = executor.submit(() -> {
+                if (!leased.compareAndSet(true, false)) {
+                    return;
+                }
                 boolean cleanExit = false;
                 try {
                     controller.serveControlStream(attachment, null, sink);
@@ -322,19 +334,28 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
                     }
                 }
             });
-            state.controlPump.set(future);
-            if (state.closed.get()) {
+            Runnable cancelControl = () -> {
                 future.cancel(true);
+                if (leased.compareAndSet(true, false)) {
+                    store.releaseControlLease(attachment.connection().hash(), attachment.generation());
+                }
+            };
+            state.controlPump.set(cancelControl);
+            if (state.closed.get()) {
+                cancelControl.run();
             }
         } catch (RuntimeException rejected) {
-            store.releaseControlLease(attachment.connection().hash(), attachment.generation());
+            if (leased.compareAndSet(true, false)) {
+                store.releaseControlLease(attachment.connection().hash(), attachment.generation());
+            }
             cleanup(state.ws);
             closeQuietly(state.ws, CloseStatus.SERVER_ERROR);
         }
     }
 
     private void ensureSessionPump(SocketState state, String sessionId) {
-        synchronized (state.pumpLock) {
+        state.pumpLock.lock();
+        try {
             if (state.closed.get() || !state.ws.isOpen()) {
                 return;
             }
@@ -369,7 +390,20 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
                 LOG.warn("Failed to attach ACP WebSocket session pump for {}", sessionId, failure);
                 return;
             }
-            SessionPump pump = new SessionPump();
+            if (state.closed.get() || !state.ws.isOpen()) {
+                store.releaseSessionLease(attachment.connection().hash(), sessionId, attachment.generation());
+                return;
+            }
+            AtomicBoolean leased = new AtomicBoolean(true);
+            BooleanSupplier releaseIfUnstarted = () -> {
+                if (leased.compareAndSet(true, false)) {
+                    store.releaseSessionLease(attachment.connection().hash(), sessionId, attachment.generation());
+                    return true;
+                }
+                return false;
+            };
+            SessionPump pump = new SessionPump(releaseIfUnstarted,
+                    self -> state.sessionPumps.remove(sessionId, self));
             state.sessionPumps.put(sessionId, pump);
             ManagedAcpController.FrameSink sink = new ManagedAcpController.FrameSink() {
                 @Override
@@ -390,6 +424,11 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
             Long initialCursor = resumeAfter;
             try {
                 Future<?> future = executor.submit(() -> {
+                    if (!leased.compareAndSet(true, false)) {
+                        state.sessionPumps.remove(sessionId, pump);
+                        pump.done.countDown();
+                        return;
+                    }
                     try {
                         controller.serveSessionStream(attachment, initialCursor, sink);
                     } catch (RuntimeException failure) {
@@ -401,14 +440,16 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
                 });
                 pump.future.set(future);
                 if (state.closed.get() || pump.cancelled.get()) {
-                    future.cancel(true);
+                    pump.cancel();
                 }
             } catch (RuntimeException rejected) {
                 state.sessionPumps.remove(sessionId, pump);
-                store.releaseSessionLease(attachment.connection().hash(), sessionId, attachment.generation());
+                releaseIfUnstarted.getAsBoolean();
                 pump.done.countDown();
                 LOG.warn("Failed to submit ACP WebSocket session pump for {}", sessionId, rejected);
             }
+        } finally {
+            state.pumpLock.unlock();
         }
     }
 
@@ -435,14 +476,17 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
         if (state == null) {
             return;
         }
-        synchronized (state.initLock) {
+        state.initLock.lock();
+        try {
             state.closed.set(true);
+        } finally {
+            state.initLock.unlock();
         }
         cancelInitTimeout(state);
         releasePreInitSlot(state);
-        Future<?> control = state.controlPump.getAndSet(null);
+        Runnable control = state.controlPump.getAndSet(null);
         if (control != null) {
-            control.cancel(true);
+            control.run();
         }
         for (SessionPump pump : state.sessionPumps.values()) {
             pump.cancel();
@@ -476,14 +520,18 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
     }
 
     private static void sendPing(SocketState state) throws IOException {
-        synchronized (state.sendLock) {
+        state.sendLock.lock();
+        try {
             ensureOpen(state);
             state.ws.sendMessage(new PingMessage());
+        } finally {
+            state.sendLock.unlock();
         }
     }
 
     private AtomicBoolean tryAcquirePreInitSlot(String tenantId) {
-        synchronized (preInitLock) {
+        preInitLock.lock();
+        try {
             int tenantCount = preInitByTenant.getOrDefault(tenantId, 0);
             if (preInitTotal >= MAX_PRE_INIT_SOCKETS || tenantCount >= MAX_PRE_INIT_PER_TENANT) {
                 return null;
@@ -491,6 +539,8 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
             preInitTotal++;
             preInitByTenant.put(tenantId, tenantCount + 1);
             return new AtomicBoolean(true);
+        } finally {
+            preInitLock.unlock();
         }
     }
 
@@ -502,7 +552,8 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
         if (slot == null || !slot.compareAndSet(true, false)) {
             return;
         }
-        synchronized (preInitLock) {
+        preInitLock.lock();
+        try {
             if (preInitTotal > 0) {
                 preInitTotal--;
             }
@@ -514,6 +565,8 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
                     preInitByTenant.put(tenantId, count - 1);
                 }
             }
+        } finally {
+            preInitLock.unlock();
         }
     }
 
@@ -538,9 +591,12 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
 
     private void sendFrame(SocketState state, JsonNode frame) throws IOException {
         String payload = mapper.writeValueAsString(frame);
-        synchronized (state.sendLock) {
+        state.sendLock.lock();
+        try {
             ensureOpen(state);
             state.ws.sendMessage(new TextMessage(payload));
+        } finally {
+            state.sendLock.unlock();
         }
     }
 
@@ -566,15 +622,15 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
         private final WebSocketSession ws;
         private final TenantContext tenant;
         private final AtomicBoolean preInitSlot;
-        private final Object initLock = new Object();
-        private final Object pumpLock = new Object();
-        private final Object sendLock = new Object();
+        private final ReentrantLock initLock = new ReentrantLock();
+        private final ReentrantLock pumpLock = new ReentrantLock();
+        private final ReentrantLock sendLock = new ReentrantLock();
         private final AtomicBoolean closed = new AtomicBoolean(false);
         private final AtomicReference<ScheduledFuture<?>> initTimeout = new AtomicReference<>();
         private final AtomicReference<String> connectionId = new AtomicReference<>();
         private final AtomicReference<String> connectionHash = new AtomicReference<>();
         private final AtomicReference<Connection> connection = new AtomicReference<>();
-        private final AtomicReference<Future<?>> controlPump = new AtomicReference<>();
+        private final AtomicReference<Runnable> controlPump = new AtomicReference<>();
         private final AtomicReference<ManagedAcpClientFilesBridge> clientMcp = new AtomicReference<>();
         private final ConcurrentHashMap<String, SessionPump> sessionPumps = new ConcurrentHashMap<>();
 
@@ -589,12 +645,21 @@ public class ManagedAcpWebSocketHandler extends TextWebSocketHandler implements 
         private final AtomicBoolean cancelled = new AtomicBoolean(false);
         private final AtomicReference<Future<?>> future = new AtomicReference<>();
         private final CountDownLatch done = new CountDownLatch(1);
+        private final BooleanSupplier releaseIfUnstarted;
+        private final java.util.function.Consumer<SessionPump> removeSelf;
+
+        private SessionPump(BooleanSupplier releaseIfUnstarted,
+                java.util.function.Consumer<SessionPump> removeSelf) {
+            this.releaseIfUnstarted = releaseIfUnstarted;
+            this.removeSelf = removeSelf;
+        }
 
         private void cancel() {
             cancelled.set(true);
             Future<?> running = future.get();
-            if (running != null) {
-                running.cancel(true);
+            if (running != null && running.cancel(true) && releaseIfUnstarted.getAsBoolean()) {
+                removeSelf.accept(this);
+                done.countDown();
             }
         }
     }

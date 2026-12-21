@@ -142,10 +142,10 @@ describe('serve fast-path bundle check', () => {
   });
 
   it.each([
-    'packages/acp-bridge/src/session-control-plane.ts',
-    'packages/acp-bridge/dist/session-control-plane.js',
-    'packages/acp-bridge/src/channel-harness.ts',
-    'packages/acp-bridge/dist/channel-harness.js',
+    'packages/acp-bridge/src/session/session-control-plane.ts',
+    'packages/acp-bridge/dist/session/session-control-plane.js',
+    'packages/acp-bridge/src/channel/channel-harness.ts',
+    'packages/acp-bridge/dist/channel/channel-harness.js',
   ])('keeps extracted runtime %s out of the pre-listen closure', (input) => {
     const metafile = makeMetafile({
       'dist/chunks/run-qwen-serve.js': output({

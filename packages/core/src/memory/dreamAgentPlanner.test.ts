@@ -417,4 +417,38 @@ describe('dreamAgentPlanner', () => {
       planManagedAutoMemoryDreamByAgent(config, projectRoot),
     ).rejects.toThrow('Dream agent cancelled before completion');
   });
+
+  it('aligns incremental delta instructions with priority compaction targets when both are present', () => {
+    const prompt = buildConsolidationTaskPrompt('/tmp/mem', '/tmp/chats', {
+      runtimeManagedOperations: true,
+      delta: {
+        changed: ['project/a.md'],
+        removed: [],
+        transcripts: ['sess.jsonl'],
+      },
+      compactionPlan: {
+        metrics: {
+          activeTopics: 2,
+          totalBodyChars: 3_000,
+          indexChars: 120,
+          omittedTopics: 0,
+          oversizedTopics: 1,
+          hardOversizedTopics: 1,
+        },
+        candidates: [
+          {
+            relativePath: 'project/verbose.md',
+            bodyChars: 2_800,
+            reasons: ['hard_oversized'],
+          },
+        ],
+        totalCandidates: 1,
+        deferredCandidateCount: 0,
+      },
+    });
+    expect(prompt).toContain('## Priority compaction targets (bounded batch)');
+    expect(prompt).toContain(
+      'Inspect the priority compaction targets above, changed topics, and directly related duplicates.',
+    );
+  });
 });

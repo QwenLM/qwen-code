@@ -149,6 +149,9 @@ public class SessionWorktreeService {
 
     @Scheduled(scheduler = "sessionWorktreeScheduler", fixedDelayString = "${qwen.managed-agent.session-worktree.scan-delay:1000}")
     public void scan() {
+        if ("external-workspace".equals(properties.getRuntimeBroker().getProvisioner())) {
+            return;
+        }
         store.resumeStopped();
         for (String[] failure : store.failedInitialSessions()) {
             sessions.failWorktreeInitialTurns(failure[0], failure[1], failure[2] == null ? "worktree_unavailable" : failure[2]);

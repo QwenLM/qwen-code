@@ -32,6 +32,94 @@ describe('GET /usage/dashboard by local date', () => {
     vi.useRealTimers();
   });
 
+  it('updates current and future hours within the same day on a stale snapshot', async ({
+    onTestFinished,
+  }) => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, {
+      loadSources,
+      cacheTtlMs: 60_000,
+      staleWhileRevalidateMs: 600_000,
+    });
+    const spy = vi.spyOn(usage, 'loadUsageHourly');
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const get = () =>
+      request(app).get('/usage/dashboard?range=today').expect(200);
+    vi.setSystemTime(new Date(2025, 1, 28, 10, 59));
+    const before = await get();
+    expect(before.body.hourly.hours.slice(10, 12)).toMatchObject([
+      { status: 'current' },
+      { status: 'future' },
+    ]);
+    vi.setSystemTime(new Date(2025, 1, 28, 10, 59, 30));
+    await get();
+    expect(spy).toHaveBeenCalledTimes(1);
+    vi.setSystemTime(new Date(2025, 1, 28, 11, 1));
+    const after = await get();
+    expect(after.body.hourly.hours.slice(10, 12)).toMatchObject([
+      { status: 'past' },
+      { status: 'current' },
+    ]);
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(spy.mock.calls[1]![0]).toBe(spy.mock.calls[0]![0]);
+    expect(loadSources).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares pending hourly work across heatmap sizes and evicts only the oldest of 32 dates', async ({
+    onTestFinished,
+  }) => {
+    const app = express();
+    const loadSources = vi.fn(async () => ({
+      records: [],
+      ledgerDaily: new Map(),
+    }));
+    registerUsageStatsRoutes(app, { loadSources });
+    const load = usage.loadUsageHourly;
+    const spy = vi.spyOn(usage, 'loadUsageHourly');
+    onTestFinished(() => {
+      spy.mockRestore();
+    });
+    const get = (day: number, size = 30) => {
+      const date = usage.localDateKey(new Date(2025, 1, 28 - day).getTime());
+      return request(app)
+        .get(`/usage/dashboard?date=${date}&heatmapDays=${size}`)
+        .expect(200);
+    };
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    spy.mockImplementationOnce(async (...args) => {
+      await gate;
+      return load(...args);
+    });
+    const build = vi.spyOn(usage, 'buildUsageDashboard');
+    onTestFinished(() => {
+      build.mockRestore();
+    });
+    const pending = Promise.all([get(0), get(0, 60)]);
+    try {
+      await vi.waitFor(() => expect(build).toHaveBeenCalledTimes(2));
+      expect(spy).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await pending;
+    }
+    for (let i = 1; i <= 32; i++) await get(i);
+    expect(spy).toHaveBeenCalledTimes(33);
+    await get(1);
+    expect(spy).toHaveBeenCalledTimes(33);
+    await get(0);
+    expect(spy).toHaveBeenCalledTimes(34);
+    expect(loadSources).toHaveBeenCalledTimes(1);
+  });
+
   it('recomputes yesterday when hourly aggregation crosses midnight', async ({
     onTestFinished,
   }) => {

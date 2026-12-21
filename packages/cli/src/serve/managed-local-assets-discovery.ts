@@ -842,6 +842,9 @@ export function discoverUserHooks(
                 eventName: eventName as HookEventName,
                 ...(matcher !== undefined ? { matcher } : {}),
                 sequential,
+                ...(sequential
+                  ? { sequentialGroup: `${eventName}:${groupIndex}` }
+                  : {}),
                 onceKey: null,
                 failClosed,
                 async: isAsync,

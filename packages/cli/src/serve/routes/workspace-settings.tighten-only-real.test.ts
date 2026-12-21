@@ -81,11 +81,12 @@ describe('tighten-only clear against the real settings loader', () => {
       boundWorkspace: workspace,
       env: envOverride ?? { QWEN_HOME: join(home, '.qwen') },
       isWorkspaceTrusted: () => true,
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
       mutate: () => (_req, _res, next) => next(),
       safeBody: (req) =>
         req.body && typeof req.body === 'object' ? req.body : {},
       persistSetting,
-      syncImageModel: vi.fn().mockResolvedValue({ status: 'applied' }),
+      syncAuxModel: vi.fn().mockResolvedValue({ status: 'applied' }),
       updateSessionWorkflow: vi.fn().mockResolvedValue(undefined),
       updateSiblingSessionWorkflows: vi.fn().mockResolvedValue(undefined),
       broadcastSettingsChanged: vi.fn(),

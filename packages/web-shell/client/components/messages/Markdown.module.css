@@ -239,7 +239,7 @@
   align-items: center;
   justify-content: space-between;
   padding: 4px 12px;
-  background: var(--secondary);
+  background: var(--code-block-bg, var(--secondary));
 }
 
 .codeBlockLang {
@@ -282,7 +282,7 @@
   overflow-y: auto;
   font-size: var(--web-shell-text-code, 13px);
   line-height: 1.5;
-  background: var(--secondary);
+  background: var(--code-block-bg, var(--secondary));
   margin-top: 0;
 }
 

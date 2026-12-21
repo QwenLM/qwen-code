@@ -58,6 +58,7 @@ const VALID_AUDIT_PHASES = new Set<string>([
   'queued',
   'open_ended',
   'adversarial',
+  'real_verification',
   'findings_dispatched',
   'clean',
   'needs_human',
@@ -161,6 +162,26 @@ export function parseAutofixFleetAuditEntry(
       ? (rawVerdict as AutofixFleetAuditEntry['lastVerdict'])
       : undefined;
 
+  const rawEnv = rec['realEnv'];
+  let realEnv: AutofixFleetAuditEntry['realEnv'];
+  if (
+    rawEnv &&
+    typeof rawEnv === 'object' &&
+    'status' in rawEnv &&
+    'evidence' in rawEnv
+  ) {
+    const { status, evidence } = rawEnv;
+    if (
+      typeof evidence === 'string' &&
+      (status === 'passed' ||
+        status === 'failed' ||
+        status === 'blocked' ||
+        status === 'not_applicable' ||
+        status === 'inconclusive')
+    ) {
+      realEnv = { status, evidence: evidence.trim() };
+    }
+  }
   const targetHeadSha = asNonEmptyString(rec['targetHeadSha']);
   const auditedHeadSha = asNonEmptyString(rec['auditedHeadSha']);
   const auditSessionId = asNonEmptyString(rec['auditSessionId']);
@@ -174,6 +195,8 @@ export function parseAutofixFleetAuditEntry(
     sessionId,
     workspaceCwd,
     phase,
+    ...(typeof rec['strict'] === 'boolean' ? { strict: rec['strict'] } : {}),
+    ...(realEnv ? { realEnv } : {}),
     ...(targetHeadSha ? { targetHeadSha } : {}),
     ...(auditedHeadSha ? { auditedHeadSha } : {}),
     openEndedCleanRounds: asNonNegativeInt(rec['openEndedCleanRounds'], 0),
@@ -344,7 +367,10 @@ export function isAuditActivePhase(
   phase: PrWatchAuditPhase | undefined,
 ): boolean {
   return (
-    phase === 'queued' || phase === 'open_ended' || phase === 'adversarial'
+    phase === 'queued' ||
+    phase === 'open_ended' ||
+    phase === 'adversarial' ||
+    phase === 'real_verification'
   );
 }
 
@@ -374,7 +400,22 @@ export function getApplicableAuditEntry(
 export function isAuditBlockingReadyToMerge(
   audit: AutofixFleetAuditEntry | null | undefined,
   currentHeadSha?: string | null,
+  strictWatch = false,
 ): boolean {
+  if (strictWatch || audit?.strict === true) {
+    const head = normalizeSha(currentHeadSha);
+    return (
+      !head ||
+      audit?.strict !== true ||
+      audit.phase !== 'clean' ||
+      normalizeSha(audit.auditedHeadSha) !== head ||
+      (audit.targetHeadSha !== undefined &&
+        normalizeSha(audit.targetHeadSha) !== head) ||
+      (audit.realEnv?.status !== 'passed' &&
+        audit.realEnv?.status !== 'not_applicable') ||
+      !audit.realEnv.evidence.trim()
+    );
+  }
   const applicable = getApplicableAuditEntry(audit, currentHeadSha);
   if (!applicable) return false;
   return (
@@ -411,6 +452,7 @@ export function resolveAuditBadgeView(
       break;
     case 'open_ended':
     case 'adversarial':
+    case 'real_verification':
       tone = 'active';
       break;
     case 'clean':

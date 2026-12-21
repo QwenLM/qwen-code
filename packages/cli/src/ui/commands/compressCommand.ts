@@ -114,6 +114,7 @@ export const compressCommand: SlashCommand = {
             contextCompression: { phase: 'progress' as const },
           };
           const compressed = await doCompress();
+          if (abortSignal?.aborted) return;
           if (
             !compressed ||
             isCompressionFailureStatus(compressed.compressionStatus)
@@ -150,6 +151,7 @@ export const compressCommand: SlashCommand = {
             },
           };
         } catch (e) {
+          if (abortSignal?.aborted) return;
           yield {
             messageType: 'error' as const,
             content: t('Failed to compress chat history: {{error}}', {

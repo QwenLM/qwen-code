@@ -36,6 +36,7 @@ import type { HostedChildRunSession } from '../hosted-child-run-session.js';
 import type { HostedClientFilesSession } from '../hosted-client-files-session.js';
 import type { HostedContextCompression } from '../hosted-context-compression.js';
 import type { HostedCronSession } from '../hosted-cron-session.js';
+import type { HostedDeliverableTrackingState } from '../hosted-deliverable-publisher.js';
 import type { HostedChildExtensionAgent } from '../hosted-extension-agent.js';
 import type {
   HostedExtensionPackage,
@@ -69,6 +70,7 @@ import type {
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
 import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
+import type { HostedSessionTokenCountsAnchor } from '../hosted-turn-token-counts.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -118,6 +120,8 @@ export interface HostedSession {
   eventIngests?: Map<string, HostedEventIngest>;
   /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
   ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
+  /** Authoritative token count snapshot anchored to the last committed tail record. */
+  lastTurnTokenCounts?: HostedSessionTokenCountsAnchor;
   /**
    * `settling` is set once the Turn's result exists, and resolves when the
    * run releases the Session.
@@ -147,6 +151,7 @@ export interface HostedSession {
   toolProfile?: HostedWorkspaceToolProfile | typeof HOSTED_MCP_PROFILE;
   foregroundOnly?: boolean;
   publicChildAgentsVersion?: 1;
+  externalPackageChildren?: true;
   publicChildModelRoute?: PublicChildModelRoute;
   publicChildLaunchEnabled?: boolean;
   publication?: { owner: HttpToolPublicationOwner; captureBytes: number };
@@ -203,6 +208,8 @@ export interface HostedSession {
   childDepth?: number;
   /** Tool-arm results answered by a turn; flushed at that turn's settle. */
   readonly childConsumption: Set<string>;
+  /** Session-scoped workspace deliverable path cache for skipping untracked updateOnly probes. */
+  readonly deliverableTracking?: HostedDeliverableTrackingState;
   /** H5: the Session's channel routes and deliveries, on every profile. */
   channels?: HostedChannelSession;
   /** Pending channel reply-plan retries; live work that blocks suspension. */
