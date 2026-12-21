@@ -649,6 +649,69 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
     expect(status.getSummary.mock.calls.length).toBeGreaterThan(callsBefore);
   });
 
+  it('hides stale workspace actions when a later refresh returns workspace_not_found and restores on recovery', async () => {
+    const { provider, status } = createProvider();
+    let unavailable = false;
+    status.getSummary.mockImplementation(
+      async (query?: { workspaceId?: string }) => {
+        if (query?.workspaceId === 'ws-other' && unavailable) {
+          throw new JavaManagedAgentHttpError(
+            404,
+            'workspace_not_found',
+            'The requested workspace was not found.',
+          );
+        }
+        return summaryForWorkspace(query?.workspaceId);
+      },
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-workspace-404-recovery"
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await selectWorkspace('ws-other');
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-email"]'),
+    ).not.toBeNull();
+
+    unavailable = true;
+    const clickRefresh = async () => {
+      const button = Array.from(host!.querySelectorAll('button')).find(
+        (candidate) => candidate.textContent === 'Refresh',
+      );
+      expect(button).toBeDefined();
+      await act(async () => {
+        button!.click();
+        await Promise.resolve();
+      });
+    };
+    await clickRefresh();
+    let text = host!.textContent ?? '';
+    expect(text).toContain(
+      'The selected workspace is unavailable. Choose another workspace or retry.',
+    );
+    expect(text).not.toContain('Email Bot');
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-email"]'),
+    ).toBeNull();
+
+    unavailable = false;
+    await clickRefresh();
+    text = host!.textContent ?? '';
+    expect(text).not.toContain(
+      'The selected workspace is unavailable. Choose another workspace or retry.',
+    );
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-email"]'),
+    ).not.toBeNull();
+  });
+
   it('ends loading and shows unavailable when the status endpoint is unsupported', async () => {
     const { provider, status } = createProvider();
     status.getSummary.mockImplementation(

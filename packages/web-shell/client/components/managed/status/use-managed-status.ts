@@ -36,11 +36,19 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+function isWorkspaceNotFoundError(error: unknown): boolean {
+  return (
+    error instanceof JavaManagedAgentHttpError &&
+    error.status === 404 &&
+    error.code === 'workspace_not_found'
+  );
+}
+
 function isUnsupportedStatusError(error: unknown): boolean {
   return (
     error instanceof JavaManagedAgentHttpError &&
     (error.status === 405 ||
-      (error.status === 404 && error.code !== 'workspace_not_found'))
+      (error.status === 404 && !isWorkspaceNotFoundError(error)))
   );
 }
 
@@ -129,6 +137,14 @@ export function useManagedStatusSummary({
           controller.signal.aborted ||
           isAbortError(err)
         ) {
+          return;
+        }
+        if (isWorkspaceNotFoundError(err)) {
+          unsupportedRef.current = false;
+          setUnsupported(false);
+          setSummary(undefined);
+          setSummaryScope(undefined);
+          setError(toError(err));
           return;
         }
         if (isUnsupportedStatusError(err)) {

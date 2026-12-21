@@ -38,6 +38,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -52,6 +53,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
         "spring.datasource.username=sa",
         "spring.datasource.password=",
         "qwen.managed-agent.harness.enabled=false",
+        "qwen.managed-agent.child-workspace.scan-delay=1h",
         "qwen.managed-agent.trusted-actor-header=X-Qwen-Actor-Id"
 })
 @AutoConfigureMockMvc
@@ -187,6 +189,7 @@ class ManagedStatusApiTest {
 
     @Test
     void summaryEnforcesTenantIsolationOwnerOnlyPrivacyZeroLeakageAndZeroIdleProbe() throws Exception {
+        clearInvocations(runtimeWarmer);
         MvcResult readerResult = mvc.perform(post(BASE + "/summary")
                         .header(TenantContextFilter.HEADER, tenantA)
                         .header(ACTOR_HEADER, actorReader)
