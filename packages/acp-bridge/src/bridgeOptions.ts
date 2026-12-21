@@ -23,25 +23,25 @@ import {
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { SessionExecutionEngine } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
-import type { ChannelFactory } from './channel.js';
-import type { PermissionPolicy } from './permission.js';
-import type { PermissionAuditPublisher } from './permissionMediator.js';
+import type { ChannelFactory } from './channel/channel.js';
+import type { PermissionPolicy } from './permission/permission.js';
+import type { PermissionAuditPublisher } from './permission/permissionMediator.js';
 import type {
   ServePreflightCell,
   ServeSessionWorkflowTaskStatus,
   ServeWorkspaceEnvStatus,
 } from './status.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import type { JournalGrowthSessionLimit } from './replayWindowLimits.js';
-import type { PromptLedgerRecord } from './prompt-ledger.js';
-import type { SharedSessionReaper } from './shared-session-reaper.js';
+import type { JournalGrowthSessionLimit } from './replay/replayWindowLimits.js';
+import type { PromptLedgerRecord } from './replay/prompt-ledger.js';
+import type { SharedSessionReaper } from './session/shared-session-reaper.js';
 import type {
   BridgeSpawnRequest,
   BridgeRestoreSessionRequest,
   BridgeSessionTranscriptPage,
   BridgeSessionTranscriptPageRequest,
 } from './bridgeTypes.js';
-import type { WorkflowAncestorTrustHandler } from './workflow-ancestor-trust.js';
+import type { WorkflowAncestorTrustHandler } from './session/workflow-ancestor-trust.js';
 
 export type BridgeExecutionEngine = SessionExecutionEngine;
 // The ACP host writes this receipt and the Bridge checks it: one definition.
