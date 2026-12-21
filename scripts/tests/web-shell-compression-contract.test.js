@@ -36,11 +36,31 @@ function numberConstant(source, name) {
   return Number(match[1]);
 }
 
+function suffixMap(source, name) {
+  const match = source.match(
+    new RegExp(`${name}(?:\\s*:[^=]+)? = \\{([\\s\\S]*?)\\}`),
+  );
+  expect(match).not.toBeNull();
+  const entries = [...match[1].matchAll(/(\w+)\s*:\s*'([^']+)'/g)].map(
+    ([, key, value]) => [key, value],
+  );
+  expect(entries.length).toBeGreaterThan(0);
+  return Object.fromEntries(entries);
+}
+
 describe('Web Shell build/serve compression contract parity', () => {
   it('keeps compressible extensions identical in the build plugin and serve negotiation', () => {
     expect(extensionSet(buildSource, 'COMPRESSIBLE_EXTENSIONS')).toEqual(
       extensionSet(serveSource, 'NEGOTIABLE_STATIC_EXTENSIONS'),
     );
+  });
+
+  it('keeps companion file suffixes identical in the build plugin and serve negotiation', () => {
+    expect(suffixMap(buildSource, 'COMPANION_SUFFIXES')).toEqual(
+      suffixMap(serveSource, 'ENCODING_FILE_SUFFIX'),
+    );
+    expect(buildSource).toContain('${filePath}${COMPANION_SUFFIXES.br}');
+    expect(buildSource).toContain('${filePath}${COMPANION_SUFFIXES.gzip}');
   });
 
   it('keeps the minimum compression size and managed HTML Brotli quality in sync', () => {

@@ -211,7 +211,13 @@ describe('staticCompression Vite plugin', () => {
     expect(emittedAssets).toContain(`${entryJs}.br`);
     expect(emittedAssets).toContain(`${entryJs}.gz`);
 
+    // Pre-seed dryOutDir with a compressible asset above MIN_COMPRESS_BYTES so
+    // the test genuinely fails if the `config.build.write !== false` guard is
+    // removed (an empty/missing dryOutDir would pass vacuously via ENOENT).
     const dryOutDir = join(projectDir, 'dry-dist');
+    await mkdir(dryOutDir, { recursive: true });
+    const seededDryAsset = join(dryOutDir, 'old-abc12345.js');
+    await writeFile(seededDryAsset, 'export const stale = 1;\n'.repeat(100));
     await build({
       configFile: false,
       root: projectDir,
@@ -220,7 +226,9 @@ describe('staticCompression Vite plugin', () => {
       build: { outDir: dryOutDir, write: false },
     });
 
-    expect(existsSync(dryOutDir)).toBe(false);
+    expect(existsSync(seededDryAsset)).toBe(true);
+    expect(existsSync(`${seededDryAsset}.br`)).toBe(false);
+    expect(existsSync(`${seededDryAsset}.gz`)).toBe(false);
   });
 
   it('is enabled in vite.config.ts only for build commands, not dev serve', () => {

@@ -4,8 +4,8 @@
 
 ## 状态
 
-- **日期**：2026-12-20
-- **分支**：`feat/web-shell-weak-net-s1-static-compression`
+- **日期**：2026-12-21
+- **状态**：已随 PR [#21605](https://github.com/QwenLM/qwen-code/pull/21605) 合入 `main`（`8e968fed7d5a`）。
 - **已实现**：构建期 Brotli/Gzip 预压缩插件（`packages/web-shell/static-compression-build.ts` 并接入 `packages/web-shell/vite.config.ts`）、`scripts/copy_bundle_assets.js` 随包复制根文件 `.br`/`.gz` 伴随产物、`scripts/prepare-package.js` 在 `--host-runtime` 桌面运行时打包中裁剪 `.br` 仅保留 `.gz` + 原文以稳居 161 MiB 上限之下、`packages/cli/src/serve/web-shell-static.ts` 中的 RFC 9110 静态内容协商、以及 `packages/web-shell/client/index.html` 中的两阶段慢网/离线 Boot Watchdog。
 - **已验证**：单元测试（`packages/web-shell`：8 个套件 / 217 条用例；`packages/cli`：5 个套件 / 331 条用例；`scripts/tests/package-assets.test.js`）、双包生产构建、`node scripts/copy_bundle_assets.js` 产出的 `dist/web-shell/` 伴随文件逐字节核对、TypeScript 类型检查、`oxlint`/`eslint`/`prettier`、`verify-publish-artifacts.mjs`、隔离真实 daemon 上的 `curl` 线上传输字节与条件请求校验，以及真实 Chromium CDP 弱网限速下的前后双臂 A/B 对比验证。
 

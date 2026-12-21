@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createServer, request as httpRequest } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -22,47 +20,10 @@ import {
   negotiateStaticEncoding,
   preferredStaticEncodings,
 } from './web-shell-static.js';
+import { rawHttpRequest } from './web-shell-static-test-helpers.js';
 
-vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
-  writeStderrLine: vi.fn(),
-}));
-
-async function rawHttpRequest(
-  targetApp: express.Express,
-  method: 'GET' | 'HEAD',
-  rawPath: string,
-  headers: Record<string, string> = {},
-): Promise<{
-  status: number;
-  headers: Record<string, string | string[] | undefined>;
-  body: Buffer;
-}> {
-  const server = createServer(targetApp);
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const { port } = server.address() as AddressInfo;
-  try {
-    return await new Promise((resolve, reject) => {
-      const req = httpRequest(
-        { host: '127.0.0.1', port, method, path: rawPath, headers },
-        (res) => {
-          const chunks: Buffer[] = [];
-          res.on('data', (chunk: Buffer) => chunks.push(chunk));
-          res.on('end', () =>
-            resolve({
-              status: res.statusCode ?? 0,
-              headers: res.headers,
-              body: Buffer.concat(chunks),
-            }),
-          );
-        },
-      );
-      req.on('error', reject);
-      req.end();
-    });
-  } finally {
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}
+const stderr = vi.hoisted(() => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => stderr);
 
 describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Range parity', () => {
   let directory: string;
@@ -98,6 +59,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
   });
 
   afterEach(async () => {
+    stderr.writeStderrLine.mockReset();
     await rm(directory, { recursive: true, force: true });
   });
 
@@ -252,24 +214,23 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
         body: expectedBody,
       });
 
-      // RFC 9110 §13.1.5: managed HTML only has a weak ETag (no strong
-      // validator), so even a matching weak If-Range falls back to 200 full body.
-      if (label === 'managed') {
-        const ifRangeWeak = await rawHttpRequest(targetApp, 'GET', '/', {
-          'Accept-Encoding': 'identity',
-          Range: 'bytes=1-5',
-          'If-Range': etag,
-        });
-        expect({
-          label,
-          status: ifRangeWeak.status,
-          body: ifRangeWeak.body.toString('utf8'),
-        }).toEqual({
-          label,
-          status: 200,
-          body: expectedBody,
-        });
-      }
+      // RFC 9110 §13.1.5: both static and managed HTML expose a weak ETag (no
+      // strong validator), so even a matching weak If-Range must ignore Range
+      // and return 200 full body.
+      const ifRangeWeak = await rawHttpRequest(targetApp, 'GET', '/', {
+        'Accept-Encoding': 'identity',
+        Range: 'bytes=1-5',
+        'If-Range': etag,
+      });
+      expect({
+        label,
+        status: ifRangeWeak.status,
+        body: ifRangeWeak.body.toString('utf8'),
+      }).toEqual({
+        label,
+        status: 200,
+        body: expectedBody,
+      });
 
       // RFC 9110 §13.2.2: If-None-Match takes precedence over Range -> 304.
       const ifNoneMatch = await rawHttpRequest(targetApp, 'GET', '/', {
@@ -344,6 +305,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
     );
     expect(unsatisfiable.status).toBe(416);
     expect(unsatisfiable.headers['content-range']).toBe(`bytes */${assetSize}`);
+    expect(unsatisfiable.body.byteLength).toBe(0);
 
     const precondition = await rawHttpRequest(
       app,
@@ -352,5 +314,7 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       { 'If-Match': '"stale"' },
     );
     expect(precondition.status).toBe(412);
+    expect(precondition.body.byteLength).toBe(0);
+    expect(stderr.writeStderrLine).not.toHaveBeenCalled();
   });
 });
