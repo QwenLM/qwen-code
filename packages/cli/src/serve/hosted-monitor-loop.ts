@@ -358,6 +358,15 @@ export class HostedMonitorLoop {
     this.idle = undefined;
   }
 
+  // Superseded-placement eviction drops local tracking without sending a remote
+  // broker monitor-stop (which could kill a watch adopted by a live successor);
+  // Broker lease expiry / Workspace cascade and cold-open recovery reclaim it.
+  abandonLocal(): void {
+    this.ended = true;
+    this.settled = true;
+    this.disarm();
+  }
+
   private onLine(line: string): void {
     if (this.ended) return;
     this.buffered.push(line);

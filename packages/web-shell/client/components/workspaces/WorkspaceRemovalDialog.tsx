@@ -46,6 +46,11 @@ export function WorkspaceRemovalDialog({
             ? t('sidebar.removeWorkspaceBusy', { name: candidate.cwd })
             : t('sidebar.removeWorkspaceConfirm', { name: candidate.cwd })}
         </p>
+        {candidate.startup && (
+          <p className={styles.confirmDescription}>
+            {t('sidebar.removeWorkspaceStartupNotice')}
+          </p>
+        )}
         {activity && (
           <ul className={styles.activityList}>
             <li>

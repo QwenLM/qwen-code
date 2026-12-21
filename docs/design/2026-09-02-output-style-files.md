@@ -52,13 +52,14 @@ works in both.
   treats a home directory that cannot be read at all (`os.homedir()` throws) as
   absent, so a catalog under an **absolute** `QWEN_HOME` degrades to the styles
   it can still read instead of throwing, and reports the dropped root through
-  the same debug log a skipped file uses. That guard covers the second confine
-  root only: earlier `os.homedir()` reads are unguarded —
-  `Storage.getGlobalQwenDir()` and `getUserOutputStylesRoot()` when `QWEN_HOME`
-  is unset, `Storage.resolvePath()` for a `~/...` spelling — so those
-  configurations still throw before the guard is reached. A tilde spelling
-  expands through the very home that cannot be read, so no guard on this root
-  can recover it. The project level keeps its single root. A relocated
+  the same debug log a skipped file uses. `resolveUserStyleLevel()` guards the
+  user level as a whole: `getUserOutputStylesRoot()` falls back to
+  `homeDirOrEmpty()`, and the reads that still throw — `Storage.getGlobalQwenDir()`
+  when `QWEN_HOME` is unset, `Storage.resolvePath()` for a `~/...` spelling — are
+  caught, so the level is skipped instead of the catalog throwing and the
+  built-ins plus the project level stay available. A tilde spelling expands
+  through the very home that cannot be read, so that configuration still has no
+  user styles to read; the skip is reported through the same debug log. The project level keeps its single root. A relocated
   `QWEN_HOME` should stay exclusively user-writable: on a shared or system
   directory, whoever can write there can name a file in the invoking user's
   home, and its body reaches the model.

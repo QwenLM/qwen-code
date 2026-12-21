@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from '@playwright/test';
+import { expect, test, type Locator } from './utils/test';
 import {
   assistantTextEvent,
   createWebShellDaemonScenario,
@@ -30,7 +30,9 @@ async function expectTimelineVerticallyCentered(
   viewport: Locator,
 ) {
   const railViewport = rail.locator(':scope > div').first();
-  const action = rail.locator(':scope > button[title]');
+  const action = rail.getByRole('button', {
+    name: /Search & outline|搜索与目录|Search this conversation|搜索当前会话/,
+  });
   await expect(action).toBeVisible();
   await expect
     .poll(async () => {
@@ -57,6 +59,9 @@ for (const navigation of [true, false]) {
     page,
     baseURL,
   }, testInfo) => {
+    // The width/height sweeps plus the re-hover preview settles need headroom
+    // beyond the default 60s on slow runners.
+    test.setTimeout(120_000);
     await page.setViewportSize({ width: 1600, height: 900 });
     const scenario = createWebShellDaemonScenario({
       events: Array.from({ length: 6 }, (_, index) => [
@@ -117,6 +122,21 @@ for (const navigation of [true, false]) {
     await expect(rail).toBeVisible();
 
     const viewport = page.locator('[data-history-viewport]');
+    const expectTurnPreview = async (target: Locator) => {
+      const preview = page.locator(
+        navigation
+          ? '[data-slot="tooltip-content"]'
+          : '#session-timeline-detail-tooltip',
+      );
+      // Hover can land while the layout is still settling, opening the preview
+      // with empty content that never fills; re-hover until the label lands.
+      await expect
+        .poll(async () => {
+          await target.hover();
+          return preview.innerText().catch(() => '');
+        })
+        .toContain('What is the weather?');
+    };
     const messageList = page.locator('[data-web-shell-message-list]');
     const message = messageList
       .locator('[data-web-shell-message-row]')
@@ -147,15 +167,18 @@ for (const navigation of [true, false]) {
     await expect.soft(scrollToBottom).toHaveCSS('border-top-width', '1px');
     await expect(scrollToBottom).toHaveCSS(
       'background-color',
-      'color(srgb 1 1 1 / 0.96)',
+      'color(srgb 0.972549 0.976471 0.984314 / 0.96)',
     );
     await scrollToBottom.click();
     for (const width of [
-      1600, 1500, 1444, 1400, 1300, 1116, 1000, 802, 700, 609, 607, 599, 575,
-      390,
+      1600, 1500, 1444, 1400, 1300, 1116, 1000, 802, 700, 609, 607, 601, 600,
+      599, 575, 390,
     ]) {
       await page.setViewportSize({ width, height: 900 });
       await expectSameEdges(message, composer);
+      const padding = width <= 600 ? '12px' : '20px';
+      await expect(messageList).toHaveCSS('padding-left', padding);
+      await expect(messageList).toHaveCSS('padding-right', padding);
       await expect
         .poll(async () => {
           const scrollBox = await messageList.boundingBox();
@@ -236,6 +259,7 @@ for (const navigation of [true, false]) {
       const button = rail.locator('button').first();
       const tick = button.locator(':scope > span').first();
       await button.hover();
+      await expectTurnPreview(button);
       await expect
         .poll(async () => {
           const tickBox = await tick.boundingBox();
@@ -309,6 +333,7 @@ for (const navigation of [true, false]) {
             const button = rail.locator('button').first();
             const tick = button.locator(':scope > span').first();
             await button.hover();
+            await expectTurnPreview(button);
             await expect
               .poll(async () => (await tick.boundingBox())?.width ?? 0)
               .toBeGreaterThan(27);
@@ -341,6 +366,7 @@ for (const navigation of [true, false]) {
       const button = rail.locator('button').first();
       const tick = button.locator(':scope > span').first();
       await button.hover();
+      await expectTurnPreview(button);
       await expect
         .poll(async () => (await tick.boundingBox())?.width ?? 0)
         .toBeGreaterThan(27);

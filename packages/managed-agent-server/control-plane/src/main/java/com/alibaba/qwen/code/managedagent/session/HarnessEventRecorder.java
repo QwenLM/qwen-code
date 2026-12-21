@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector.SourceEvent;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.AssistantTextReconciliation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
@@ -64,6 +65,15 @@ final class HarnessEventRecorder {
             // read but has not recorded yet.
             flush();
             Map<?, ?> retraction = source.data() instanceof Map<?, ?> data ? data : Map.of();
+            Object rawMessageId = retraction.get("messageId");
+            String messageId = null;
+            if (rawMessageId != null) {
+                if (!(rawMessageId instanceof String id) || id.isEmpty() || id.length() > 128
+                        || id.endsWith(" ") || id.indexOf(':') >= 0) {
+                    throw new IllegalStateException("Invalid Hosted retraction messageId");
+                }
+                messageId = id;
+            }
             if (retraction.containsKey("throughSequence")) {
                 Object through = retraction.get("throughSequence");
                 Object sourceBoot = retraction.get("sourceBootId");
@@ -73,10 +83,12 @@ final class HarnessEventRecorder {
                 }
                 store.retractHarnessTurnOutput(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
                         eventEpoch, retractionFromSequence(source), source.id(),
-                        (String) sourceBoot, (String) sourceEpoch, ((Number) through).longValue());
+                        (String) sourceBoot, (String) sourceEpoch,
+                        ((Number) through).longValue(), messageId);
             } else {
                 store.retractHarnessTurnOutput(turn.tenantId(), turn.sessionId(), turn.turnId(), owner,
-                        eventEpoch, retractionFromSequence(source), source.id());
+                        eventEpoch, retractionFromSequence(source), source.id(),
+                        null, null, null, messageId);
             }
 
             // The replay's first chunk is the new first visible text:
@@ -85,15 +97,29 @@ final class HarnessEventRecorder {
             return false;
         }
         ProjectedEvent projection = projector.project(source, turn.turnId());
-        HarnessEvent event = new HarnessEvent(source.id(),
-                bootId + ":" + eventEpoch + ":" + source.id(), projection);
-        if (projection != null && !isTextDelta(projection)) {
+        HarnessEvent event = source.ephemeralDelta()
+                ? new HarnessEvent(source.id(), source.deltaSeq(),
+                        bootId + ":" + eventEpoch + ":d:" + source.messageId()
+                                + ":" + source.deltaSeq() + ":" + source.id(),
+                        projection)
+                : new HarnessEvent(source.id(),
+                        bootId + ":" + eventEpoch + ":" + source.id(),
+                        projection, parseTextReconciliation(source));
+        if (firstTextAtOnce && projection != null && !isTextDelta(projection)) {
             flush();
             record(List.of(event));
             return projection.terminal();
         }
+        int size = estimatedBytes(projection);
+        if (!firstTextAtOnce && !batch.isEmpty() && batchBytes + size > batchMaxBytes) {
+            flush();
+        }
         batch.add(event);
-        batchBytes += estimatedBytes(projection);
+        batchBytes += size;
+        if (projection != null && projection.terminal()) {
+            flush();
+            return true;
+        }
         if (projection != null && flushFirstVisibleText) {
             flush();
             flushFirstVisibleText = false;
@@ -102,6 +128,20 @@ final class HarnessEventRecorder {
             flush();
         }
         return false;
+    }
+
+    /** Advances the Turn cursor past filtered trailing envelopes in the same batch. */
+    void advanceThrough(long throughSequence) {
+        if (acceptedThrough >= throughSequence) {
+            return;
+        }
+        acceptedThrough = throughSequence;
+        batch.add(new HarnessEvent(throughSequence,
+                bootId + ":" + eventEpoch + ":" + throughSequence, null));
+        batchBytes += estimatedBytes(null);
+        if (batch.size() >= batchMaxEvents || batchBytes >= batchMaxBytes) {
+            flush();
+        }
     }
 
     void flush() {
@@ -116,15 +156,26 @@ final class HarnessEventRecorder {
         return batch.isEmpty();
     }
 
-    /** The last source event accepted for the Turn; once flushed, the Turn's cursor has reached it. */
-    long acceptedThrough() {
-        return acceptedThrough;
-    }
-
     private void record(List<HarnessEvent> events) {
         beforeWrite.run();
         store.recordHarnessEvents(turn.tenantId(), turn.sessionId(),
                 turn.turnId(), owner, eventEpoch, events);
+    }
+
+    private static AssistantTextReconciliation parseTextReconciliation(
+            SourceEvent source) {
+        if (source.metadata() == null
+                || !(source.metadata().get("reconcileAssistantText") instanceof Map<?, ?> raw)) {
+            return null;
+        }
+        Object messageId = raw.get("messageId");
+        Object text = raw.get("text");
+        if (!(messageId instanceof String id) || id.isEmpty() || id.length() > 128
+                || id.endsWith(" ") || id.indexOf(':') >= 0
+                || !(text instanceof String body) || body.isEmpty()) {
+            return null;
+        }
+        return new AssistantTextReconciliation(id, body);
     }
 
     private static boolean isTextDelta(ProjectedEvent event) {

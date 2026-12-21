@@ -2,9 +2,9 @@
 
 [English](2026-11-22-managed-action-parking-coverage.md) | [简体中文](2026-11-22-managed-action-parking-coverage.zh-CN.md)
 
-状态：截至 2026-11-26，阶段 0–5 已在 `main` 的 `6aadde9b6e` 实现。逐切片 CI 验收和放量测量仍待完成（§§6–8）。
+状态：截至 2026-12-12，阶段 0–5 的实现与必跑层级 Linux/MySQL 8.4 CI 验收均已在 `main` 的 `ea0d575675` 通过，[#18149](https://github.com/QwenLM/qwen-code/issues/18149) 已关闭。Hosted 放量测量与启用门槛仍在 [#20037](https://github.com/QwenLM/qwen-code/issues/20037) 中跟踪（§§6–8）。
 
-本文写于 2026-11-22，接续[审批停靠设计](2026-11-21-managed-action-parking.zh-CN.md)（第四阶段，#18115 已合入）。它逐项处理首个增量排除的等待形态，回答其开放问题 4，以及除团队计划审批外的开放问题 3。[#18149](https://github.com/QwenLM/qwen-code/issues/18149) 跟踪 §6 的各个切片。除另行注明外，基线代码引用与开工前问题均对应 `5714ee4c53`。
+本文写于 2026-11-22，接续[审批停靠设计](2026-11-21-managed-action-parking.zh-CN.md)（第四阶段，#18115 已合入）。它逐项处理首个增量排除的等待形态，回答其开放问题 4，以及除团队计划审批外的开放问题 3。[#18149](https://github.com/QwenLM/qwen-code/issues/18149) 跟踪了 §6 的各个切片（已于 2026-12-12 关闭）；[#20037](https://github.com/QwenLM/qwen-code/issues/20037) 跟踪剩余的 §7 放量门槛。除另行注明外，基线代码引用与开工前问题均对应 `5714ee4c53`。
 
 ## 1. 问题与现状
 
@@ -173,7 +173,7 @@
    - 像排队消息那样把改写后的第一条 Prompt 也提交，会改变之后每个 Turn 的历史。这属于后续工作，不在本设计范围内。
 8. **public children 的 Shell 等待继续停靠，无需临时拒绝（S8a）。** S8a 开始时，这类等待已能停靠。[G3 扩展设计](2026-11-24-managed-shell-action-parking.zh-CN.md)已完成该路径的审查。
    - 停靠没有引入新的恢复路径。Harness 在等待中死亡时，走的本来就是同一条冷恢复，所以决策 1 仍然成立。
-   - 停靠让每个闲置的 Shell 审批都走这条路径。S8a 用例仍是启用 `action-parking.enabled` 的门槛（§8）。定向验收结果与剩余 CI 证据见 §7。
+   - 停靠让每个闲置的 Shell 审批都走这条路径。S8a 用例仍是启用 `action-parking.enabled` 的门槛（§8）。必跑层级 CI 验收结果见 §7。
 9. **S5 与 S6b 一起合入（#18236）。** S5 单独放开的等待很少（§4.5），而目标形态，即同时带 Hooks 和 MCP 的 MCP profile Session，无论如何都需要 S6。S6 还必须放宽 S5 的 owner 条件，因为在那里 Hook owner 就是 MCP owner。回收守卫 S6a 先单独合入。
 
 ## 6. 推荐顺序与测量
@@ -187,7 +187,7 @@
 | 4           | S6a MCP 回收守卫，随后一并交付 S5 Hooks 和 S6b MCP           | #18234、#18236         |
 | 5           | S8a 开工前检查、G3 扩展设计和 Shell 实现                     | #18231、#18279、#18303 |
 
-[CLI/daemon 埋点分析](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7121083917)为切片排序提供了依据。Hosted 放量仍需完成父设计的 [§7 测量](2026-11-21-managed-action-parking.zh-CN.md#7-测量启用门槛)，包括目标负载下的停靠率和延迟。
+[CLI/daemon 埋点分析](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7121083917)为切片排序提供了依据。Hosted 放量仍需完成父设计的 [§7 测量](2026-11-21-managed-action-parking.zh-CN.md#7-测量启用门槛)，包括目标负载下的停靠率和延迟，现由 [#20037](https://github.com/QwenLM/qwen-code/issues/20037) 跟踪。
 
 ## 7. 验证计划
 
@@ -205,7 +205,7 @@
 - **S8a**（已经能停靠的 public children Shell；决策 8）：Shell 审批分别经由 Allow、Deny、到期，以及代用户放行的审批模式变更完成，每种都要覆盖停靠之后和 Harness 在等待中死亡之后两种情况。Allow 和模式变更用保存的 reservation 重新 prepare，并恰好执行一次；Deny 和到期执行零次。后台 Shell（`is_background`）的审批要么能停靠并恢复、不启动第二个进程，要么在捕获时和停靠资格判断时都以带类型的原因拒绝。
 - **真实进程与 MySQL 8.4**：每个切片至少一个"停靠 → 换代 Harness → 决定"用例进入必跑 CI 层级；H2 结果不能替代。
 
-截至 2026-11-26，[Linux/MySQL 8.4 定向验收](https://github.com/QwenLM/qwen-code/actions/runs/45668596047/job/139397399975)通过 10 个用例，覆盖 public-children Shell、两条通道的版本 0 Shell，以及 Hooks + MCP。S1、S7、S2、S3、S4 和 S4b 的必跑层级真实进程证据仍待补齐。[#18410](https://github.com/QwenLM/qwen-code/pull/18410)另外补充已停靠 Shell Action 的健康池接管覆盖，当日仍在评审。
+截至 2026-12-12，全部切片的必跑层级 Linux/MySQL 8.4 真实进程验收已补齐：[#18276](https://github.com/QwenLM/qwen-code/pull/18276) 与 [#18353](https://github.com/QwenLM/qwen-code/pull/18353) 覆盖 public-children Shell、两条通道的版本 0 Shell 以及 Hooks + MCP；[#18410](https://github.com/QwenLM/qwen-code/pull/18410) 覆盖已停靠 Shell Action 的健康池接管；[#18419](https://github.com/QwenLM/qwen-code/pull/18419) 与 [#18453](https://github.com/QwenLM/qwen-code/pull/18453) 在 `hosted-harness-mysql` 中补充并稳定了 S1、S7、S2、S3、S4 和 S4b 用例。全部逐切片用例已在 `main`（`fa1267553c`，2026-12-10）的 [`SDK Java` 运行 48632455044](https://github.com/QwenLM/qwen-code/actions/runs/48632455044) 全部通过。本地 macOS MySQL 8.4 受控基线已记录于 [#18149](https://github.com/QwenLM/qwen-code/issues/18149#issuecomment-7438443880)；剩余父设计 §7 启用测量、三段延迟拆解埋点以及无监听 pull 模式下的 `suspensionStats` 暴露由 [#20037](https://github.com/QwenLM/qwen-code/issues/20037) 跟踪。
 
 ## 8. 验收标准
 

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -703,7 +703,134 @@ test('touch caret right reveals a caret that programmatic selection alone leaves
   );
 });
 
+test('@smoke touch caret reuses one layout read while focused and re-measures on focus style changes', async ({
+  page,
+}, testInfo) => {
+  const textarea = await openLayoutComposer(page, testInfo.project.use.baseURL);
+  await textarea.fill('word '.repeat(50));
+  await textarea.evaluate((el: HTMLTextAreaElement) => {
+    el.style.setProperty('width', '140px', 'important');
+    el.style.setProperty('height', '60px', 'important');
+    el.style.setProperty('max-height', '60px', 'important');
+    el.style.fontFamily = 'monospace';
+    el.style.fontSize = '16px';
+    el.style.lineHeight = '20px';
+  });
+
+  const result = await page.evaluate(() => {
+    const el = document.querySelector<HTMLTextAreaElement>(
+      'textarea[data-web-shell-composer-editor]',
+    )!;
+    const downBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-caret-down]',
+    )!;
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    const origStringify = JSON.stringify.bind(JSON);
+
+    let counting = false;
+    let styleCalls = 0;
+    let stringifyCalls = 0;
+
+    window.getComputedStyle = ((target: Element, pseudo?: string | null) => {
+      if (counting && target === el) styleCalls += 1;
+      return origGetComputedStyle(target, pseudo);
+    }) as typeof window.getComputedStyle;
+    JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+      if (counting) stringifyCalls += 1;
+      return origStringify(...args);
+    }) as typeof JSON.stringify;
+
+    const styleEl = document.createElement('style');
+    try {
+      const press = () => {
+        styleCalls = 0;
+        stringifyCalls = 0;
+        counting = true;
+        downBtn.click();
+        counting = false;
+        return {
+          styleCalls,
+          stringifyCalls,
+          caret: el.selectionStart,
+          mirror: document.querySelector<HTMLElement>(
+            '[data-web-shell-caret-mirror]',
+          ),
+        };
+      };
+
+      el.focus();
+      el.setSelectionRange(2, 2);
+      const cold = press();
+      const warm = press();
+
+      // Now add a focus-linked style rule and start from an unfocused textarea.
+      // Position the caret before blurring: WebKit focuses on setSelectionRange.
+      styleEl.textContent =
+        'textarea[data-web-shell-composer-editor]:focus { font-size: 20px !important; line-height: 26px !important; }';
+      document.head.appendChild(styleEl);
+      el.setSelectionRange(2, 2);
+      el.blur();
+      const wasFocusedBeforePress = document.activeElement === el;
+      const preFocusFontSize = origGetComputedStyle(el).fontSize;
+      const unfocused = press();
+
+      return {
+        cold: {
+          styleCalls: cold.styleCalls,
+          stringifyCalls: cold.stringifyCalls,
+          caret: cold.caret,
+          mirrorFontSize: cold.mirror?.style.fontSize ?? null,
+        },
+        warm: {
+          styleCalls: warm.styleCalls,
+          stringifyCalls: warm.stringifyCalls,
+          caret: warm.caret,
+          sameMirror: warm.mirror === cold.mirror,
+        },
+        unfocused: {
+          wasFocusedBeforePress,
+          preFocusFontSize,
+          styleCalls: unfocused.styleCalls,
+          stringifyCalls: unfocused.stringifyCalls,
+          caret: unfocused.caret,
+          mirrorFontSize: unfocused.mirror?.style.fontSize ?? null,
+          mirrorChanged: unfocused.mirror !== warm.mirror,
+        },
+      };
+    } finally {
+      styleEl.remove();
+      window.getComputedStyle = origGetComputedStyle;
+      JSON.stringify = origStringify;
+    }
+  });
+
+  expect(result.cold.styleCalls).toBe(1);
+  expect(result.cold.stringifyCalls).toBe(1);
+  expect(result.cold.caret).toBeGreaterThan(2);
+  expect(result.cold.mirrorFontSize).toBe('16px');
+
+  expect(result.warm.styleCalls).toBe(1);
+  expect(result.warm.stringifyCalls).toBe(1);
+  expect(result.warm.caret).toBeGreaterThan(result.cold.caret);
+  expect(result.warm.sameMirror).toBe(true);
+
+  expect(result.unfocused.wasFocusedBeforePress).toBe(false);
+  expect(result.unfocused.preFocusFontSize).toBe('16px');
+  expect(result.unfocused.styleCalls).toBe(2);
+  expect(result.unfocused.stringifyCalls).toBe(2);
+  expect(result.unfocused.caret).toBeGreaterThan(2);
+  expect(result.unfocused.mirrorFontSize).toBe('20px');
+  expect(result.unfocused.mirrorChanged).toBe(true);
+});
+
 async function openLayoutComposer(page: Page, baseURL: unknown) {
+  // The dev module graph can fill Chrome's default 250-entry Resource Timing
+  // buffer and evict early module URLs that the touch-caret helpers resolve.
+  await page.addInitScript(() => {
+    if (typeof performance.setResourceTimingBufferSize === 'function') {
+      performance.setResourceTimingBufferSize(2000);
+    }
+  });
   const scenario = createWebShellDaemonScenario();
   const daemon = await installMockDaemon(page, scenario, {
     baseURL: String(baseURL),

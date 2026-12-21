@@ -5,13 +5,14 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
+import request from 'supertest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import type { SettingScope } from '../config/settings.js';
+import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -24,6 +25,7 @@ import {
   getServeAppLifecycle,
   ServeAppLifecycleController,
 } from './serve-app-lifecycle.js';
+import type { WorkspaceManagementHandle } from './routes/workspace-management.js';
 
 const retentionHarness = vi.hoisted(() => ({
   controllers: [] as Array<{ stop: () => Promise<void> }>,
@@ -47,6 +49,29 @@ vi.mock('./server/worktree-retention.js', async (importOriginal) => {
         }
         retentionHarness.controllers.push(controller);
         return controller;
+      },
+    ),
+  };
+});
+
+const workspaceManagementHarness = vi.hoisted(() => ({
+  finishDrain: undefined as ReturnType<typeof vi.fn> | undefined,
+}));
+vi.mock('./routes/workspace-management.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./routes/workspace-management.js')>();
+  return {
+    ...actual,
+    registerWorkspaceManagementRoutes: vi.fn(
+      (
+        ...args: Parameters<typeof actual.registerWorkspaceManagementRoutes>
+      ) => {
+        const handle = actual.registerWorkspaceManagementRoutes(...args);
+        workspaceManagementHarness.finishDrain = vi.spyOn(
+          handle,
+          'finishDrain',
+        );
+        return handle;
       },
     ),
   };
@@ -103,6 +128,26 @@ function makeBridge() {
 }
 
 describe('createServeApp workspace service wiring', () => {
+  it('lets the external lifecycle owner finish claims without a second bridge drain', async () => {
+    const lifecycle = new ServeAppLifecycleController();
+    lifecycle.setAppDrain(vi.fn(async () => {}));
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: '/workspace',
+      bridge: makeBridge(),
+      serveAppLifecycle: lifecycle,
+    } as never);
+    const handle = (
+      app.locals as { workspaceManagementHandle: WorkspaceManagementHandle }
+    ).workspaceManagementHandle;
+
+    await expect(
+      handle.finishDrain?.({ bridgeShutdownErrors: [] }),
+    ).resolves.toEqual([]);
+    expect(workspaceManagementHarness.finishDrain).toHaveBeenCalledOnce();
+    await getServeAppLifecycle(app).close();
+    expect(workspaceManagementHarness.finishDrain).toHaveBeenCalledOnce();
+  });
+
   it.each([false, true])(
     'drains Hosted preparation with an externally supplied lifecycle: %s',
     async (supplied) => {
@@ -125,6 +170,20 @@ describe('createServeApp workspace service wiring', () => {
           ...(supplied ? { serveAppLifecycle: lifecycle } : {}),
         } as never,
       );
+      // Trigger lazy mounting of the hosted-harness subsystem before closing.
+      const caps = await request(app)
+        .get('/capabilities')
+        .set('Host', '127.0.0.1:4170')
+        .set('Authorization', 'Bearer hosted-secret');
+      const bootId = caps.body?.hostedHarness?.bootId as string;
+      const triggerRes = await request(app)
+        .post('/session/s1/prompt')
+        .set('Host', '127.0.0.1:4170')
+        .set('Authorization', 'Bearer hosted-secret')
+        .set('X-Qwen-Harness-Protocol-Version', '1')
+        .set('X-Qwen-Harness-Boot-Id', bootId)
+        .send({});
+      expect(triggerRes.status).toBe(404);
       await getServeAppLifecycle(app).close();
       expect(stopPackagePreparation).toHaveBeenCalledOnce();
       if (supplied) expect(drain).toHaveBeenCalledOnce();
@@ -146,15 +205,7 @@ describe('createServeApp workspace service wiring', () => {
       if (order === 'after') lifecycle.setAppDrain(drain);
       await getServeAppLifecycle(app).close();
       expect(drain).toHaveBeenCalledOnce();
-      for (const [
-        index,
-        [options],
-      ] of mockCreateSkillsProvider.mock.calls.entries()) {
-        if (options.autoDiscover)
-          expect(
-            mockCreateSkillsProvider.mock.results[index]!.value.dispose,
-          ).toHaveBeenCalledOnce();
-      }
+      expect(mockCreateSkillsProvider).not.toHaveBeenCalled();
     },
   );
 
@@ -162,13 +213,49 @@ describe('createServeApp workspace service wiring', () => {
     'disposes both automatic catalogs with an externally supplied lifecycle: %s',
     async (supplied) => {
       mockCreateSkillsProvider.mockClear();
+      const makeWsRuntime = (
+        workspaceId: string,
+        workspaceCwd: string,
+        trusted: boolean,
+        primary: boolean,
+      ): WorkspaceRuntime =>
+        ({
+          workspaceId,
+          workspaceCwd,
+          trusted,
+          primary,
+          removable: !primary,
+          bridge: makeBridge(),
+          workspaceService: {},
+          routeFileSystemFactory: {},
+        }) as unknown as WorkspaceRuntime;
+      const { createWorkspaceRegistry } = await import(
+        './workspace-registry.js'
+      );
+      const primaryBridge = makeBridge();
+      const untrustedId = 'deadbeefdeadbeef';
+      const workspaceRegistry = createWorkspaceRegistry([
+        {
+          ...makeWsRuntime('primary', '/workspace', true, true),
+          bridge: primaryBridge as unknown as WorkspaceRuntime['bridge'],
+        },
+        makeWsRuntime(untrustedId, '/untrusted', false, false),
+      ]);
       const app = createServeApp(baseOpts, undefined, {
         boundWorkspace: '/workspace',
-        bridge: makeBridge(),
+        bridge: primaryBridge,
+        workspaceRegistry,
         ...(supplied
           ? { serveAppLifecycle: new ServeAppLifecycleController() }
           : {}),
       } as never);
+      // Trigger both trusted and untrusted lazy automatic catalogs via HTTP.
+      await request(app)
+        .get('/workspace/config/skills')
+        .set('Host', '127.0.0.1:4170');
+      await request(app)
+        .get(`/workspaces/${untrustedId}/config/skills`)
+        .set('Host', '127.0.0.1:4170');
       const automatic = mockCreateSkillsProvider.mock.calls.flatMap(
         ([options], index) =>
           options.autoDiscover

@@ -926,7 +926,7 @@ if !ERRORLEVEL! NEQ 0 (
 )
 set "QWEN_ARCHIVE_FILE=!ARCHIVE_FILE!"
 set "QWEN_EXTRACT_DIR=!EXTRACT_DIR!"
-powershell -NoProfile -ExecutionPolicy Bypass -Command "$ProgressPreference = 'SilentlyContinue'; Expand-Archive -LiteralPath $env:QWEN_ARCHIVE_FILE -DestinationPath $env:QWEN_EXTRACT_DIR -Force"
+powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.IO.Compression.FileSystem; [IO.Compression.ZipFile]::ExtractToDirectory($env:QWEN_ARCHIVE_FILE, $env:QWEN_EXTRACT_DIR)"
 set "PS_STATUS=!ERRORLEVEL!"
 set "QWEN_ARCHIVE_FILE="
 set "QWEN_EXTRACT_DIR="

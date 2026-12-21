@@ -38,7 +38,9 @@ const {
 vi.mock('@qwen-code/qwen-code-core/agents/workspace-agents/store.js', () => ({
   issueAgentHostEnrollment: issueEnrollment,
 }));
-vi.mock('../../utils/stdioHelpers.js', () => ({ writeStderrLine }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine,
+}));
 vi.mock('../agent-host-client.js', () => ({
   startAgentHostConnection: startConnection,
   stopAgentHostConnection: stopConnection,

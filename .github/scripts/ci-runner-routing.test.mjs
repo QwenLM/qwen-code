@@ -14,12 +14,10 @@
 // pins the gate's association-gated routing AND that ubuntu_runner keeps the
 // association gate for the test/integration lanes.
 //
-// test_windows carries a deliberately different policy. A pull_request run
-// executes the workflow YAML from the PR's own merge commit, so any trust
-// clause a PR can read it can also rewrite. The matrix evaluates the real
-// expression text and asserts the only enforceable shape: every pull request
-// stays hosted, and only the merge queue, schedule and dispatch reach the
-// persistent pool.
+// test_windows stays unconditionally on GitHub-hosted windows-2022 while no
+// self-hosted ecs-win runner is provisioned, so scheduled/merge-queue/dispatch
+// runs do not stall in queued state and no pull request can reach a persistent
+// Windows pool.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import {
@@ -53,8 +51,7 @@ const serveAbDoc = parse(
 const TRUSTED = ['OWNER', 'MEMBER', 'COLLABORATOR'];
 const ECS = '["self-hosted", "linux", "x64", "ecs-qwen"]';
 const HOSTED = '["ubuntu-latest"]';
-const WIN_ECS = ['self-hosted', 'Windows', 'X64', 'ecs-win'];
-const WIN_HOSTED = ['windows-2022'];
+const WIN_HOSTED = 'windows-2022';
 
 const classifyRunsOn = String(ciDoc.jobs.classify_pr['runs-on']);
 const windowsRunsOn = String(ciDoc.jobs.test_windows['runs-on']);
@@ -195,6 +192,7 @@ function evalRunsOn(expression, inputs) {
 // Executes the real pick_runner shell with the same inputs and returns the
 // selected runners exactly as CI would publish them.
 function runPickRunnerOutputs({
+  repoName = 'QwenLM/qwen-code',
   ecsDisabled,
   sameRepo,
   assoc,
@@ -206,6 +204,7 @@ function runPickRunnerOutputs({
   const outputFile = join(tmp, 'github_output');
   const result = spawnSync('bash', ['-c', pickRunner.run], {
     env: {
+      GITHUB_REPOSITORY: repoName,
       SAME_REPO: sameRepo ? 'true' : 'false',
       AUTHOR_ASSOCIATION: assoc,
       ECS_DISABLED: ecsDisabled ? 'true' : '',
@@ -428,6 +427,30 @@ describe('ci.yml classify_pr runner routing', () => {
       HOSTED,
       'kill-switch must revert even trusted runs to hosted',
     );
+  });
+
+  it('keeps all three downstream runners hosted inside a fork', () => {
+    const repoName = 'alice/qwen-code';
+    const arm64 = '["self-hosted", "linux", "arm64"]';
+    const dispatch = 'workflow_dispatch';
+    const all = (r) => ({ ubuntuRunner: r, lintRunner: r, prTestRunner: r });
+    for (const [expected, inputs] of [
+      [ECS, { eventName: 'pull_request', sameRepo: true, assoc: 'OWNER' }],
+      [ECS, { eventName: 'push' }],
+      [ECS, { eventName: 'merge_group' }],
+      [ECS, { eventName: dispatch, dispatch: 'self-hosted' }],
+      [arm64, { eventName: 'push', fleet: 'arm64' }],
+      [arm64, { eventName: dispatch, dispatch: 'self-hosted-arm64' }],
+    ]) {
+      assert.deepEqual(runPickRunnerOutputs(inputs), all(expected));
+      assert.deepEqual(
+        runPickRunnerOutputs({ ...inputs, repoName }),
+        all(HOSTED),
+        inputs.eventName,
+      );
+    }
+    const untrusted = { repoName, eventName: 'pull_request', assoc: 'NONE' };
+    assert.deepEqual(runPickRunnerOutputs(untrusted), all(HOSTED));
   });
 
   it('routes the push classifier and downstream jobs to the same pool', () => {
@@ -3138,44 +3161,40 @@ describe('credential-free jobs on the disposable pool', () => {
         label: 'a runtime comparison error preserves the base and its warning',
       });
     }
-    // Both passes write to FIXED paths under runner.temp, which on the
-    // persistent fleet outlives the job. Derive the dir set from the captures'
-    // own env rather than hardcoding a pair, so a renamed or newly added output
-    // dir cannot escape the clearing step. The clear must be UNCONDITIONAL (a
+    // The cached baseline lives in the workspace and the head in runner.temp.
+    // Both can outlive the job. The clear must be UNCONDITIONAL (a
     // gate reopens the hole on exactly the arm that needs it) and sit above both
     // renders: the after pass is continue-on-error, the base pass is skipped on a
     // failed merge-base/checkout/install, and compose has no `if:` — so an
     // inherited capture set would be diffed as THIS PR's baseline and uploaded
     // as its preview. serve-ab.yml carries the same step for the same reason.
-    const outputDirs = new Set();
-    for (const s of steps) {
-      const dir = s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR;
-      if (dir === undefined) continue;
-      const under = String(dir).match(/^\$\{\{\s*runner\.temp\s*\}\}\/(.+)$/);
-      assert.ok(under, `capture output must live under runner.temp: ${dir}`);
-      outputDirs.add(under[1]);
-    }
-    assert.equal(
-      outputDirs.size,
-      2,
-      'expected the after and before output dirs',
-    );
+    const outputDirs = steps
+      .map((s) => s.env?.WEB_SHELL_VISUALS_OUTPUT_DIR)
+      .filter((dir) => dir !== undefined);
+    const outputs = new Map([
+      [
+        '${{ runner.temp }}/web-shell-visuals',
+        '"${RUNNER_TEMP:?}/web-shell-visuals"',
+      ],
+      [
+        '${{ github.workspace }}/.web-shell-before',
+        '"${GITHUB_WORKSPACE:?}/.web-shell-before"',
+      ],
+    ]);
+    assert.deepEqual(new Set(outputDirs), new Set(outputs.keys()));
     const clear = steps.find((s) => {
       const run = String(s.run || '');
       return run.includes('rm -rf') && run.includes('RUNNER_TEMP');
     });
-    assert.ok(
-      clear,
-      'the capture must clear inherited runner.temp output dirs',
-    );
+    assert.ok(clear, 'the capture must clear inherited output dirs');
     assert.equal(
       clear.if,
       undefined,
       'the clear must be unconditional — gating it reopens the stale-baseline hole',
     );
-    for (const dir of outputDirs) {
+    for (const dir of outputs.values()) {
       assert.ok(
-        String(clear.run).includes(`"\${RUNNER_TEMP:?}/${dir}"`),
+        String(clear.run).includes(dir),
         `the clear must remove ${dir}, with the :? guard against an unset variable`,
       );
     }
@@ -3462,64 +3481,17 @@ describe('ci.yml web_shell_e2e_smoke runner routing', () => {
 });
 
 describe('ci.yml test_windows runner routing', () => {
-  it('keeps every pull request hosted, whoever opens it', () => {
-    // A pull_request run executes the workflow YAML from the PR's own merge
-    // commit: any PR this lane admits could rewrite `runs-on` in the same
-    // diff (editing this file is what classifies it platform-sensitive), so
-    // no trust clause evaluated on that event is enforceable. The enforceable
-    // shape is unconditional — pull requests never reach the persistent pool.
-    for (const sameRepo of [true, false]) {
-      for (const assoc of ASSOCIATIONS) {
-        assert.deepEqual(
-          evalRunsOn(windowsRunsOn, {
-            ecsDisabled: false,
-            eventName: 'pull_request',
-            sameRepo,
-            assoc,
-          }),
-          WIN_HOSTED,
-          `pull_request sameRepo=${sameRepo} assoc='${assoc}' must stay hosted`,
-        );
-      }
-    }
-  });
-
-  it('keeps the pool for every non-pull-request trigger', () => {
-    // The denial form exists so the queue, the nightly and dispatch runs stay
-    // on the pool without a pull_request context to read; an && / || flip in
-    // the gate must not exile them to hosted runners.
-    for (const eventName of ['merge_group', 'schedule', 'workflow_dispatch']) {
-      assert.deepEqual(
-        evalRunsOn(windowsRunsOn, {
-          ecsDisabled: false,
-          eventName,
-          sameRepo: false,
-          assoc: '',
-        }),
-        WIN_ECS,
-        `${eventName} must keep the pool`,
-      );
-    }
-  });
-
-  it('the kill-switch wins on every event', () => {
-    for (const eventName of [
-      'pull_request',
-      'merge_group',
-      'schedule',
-      'workflow_dispatch',
-    ]) {
-      assert.deepEqual(
-        evalRunsOn(windowsRunsOn, {
-          ecsDisabled: true,
-          eventName,
-          sameRepo: true,
-          assoc: 'OWNER',
-        }),
-        WIN_HOSTED,
-        `kill-switch must win on ${eventName}`,
-      );
-    }
+  it('routes every event to hosted windows-2022 while no ecs-win runner is provisioned', () => {
+    assert.equal(
+      windowsRunsOn,
+      WIN_HOSTED,
+      'test_windows must stay on hosted windows-2022 until ecs-win runners are provisioned',
+    );
+    assert.doesNotMatch(
+      windowsRunsOn,
+      /ecs-win|self-hosted/,
+      'test_windows must not reference an unprovisioned self-hosted Windows pool',
+    );
   });
 });
 
@@ -4523,6 +4495,7 @@ describe('credential-free release fanout routing (#15465)', () => {
       'prepare',
       ['release', 'workflow_dispatch'],
     ],
+    ['sync-release-to-oss.yml', 'prepare', ['release', 'workflow_dispatch']],
   ]) {
     const doc = parse(readFileSync(join(workflowsDir, file), 'utf8'));
     const job = doc.jobs[jobId];

@@ -203,6 +203,10 @@ function daemonEnv(workspace: string, qwenHome: string): NodeJS.ProcessEnv {
     QWEN_CODE_NO_RELAUNCH: '1',
     QWEN_CODE_SUPPRESS_YOLO_WARNING: '1',
     QWEN_HOME: qwenHome,
+    QWEN_CODE_SYSTEM_SETTINGS_PATH: path.join(qwenHome, 'system.json'),
+    QWEN_CODE_SYSTEM_DEFAULTS_PATH: path.join(qwenHome, 'defaults.json'),
+    // The host's environment and .env files must not override the fixture.
+    QWEN_MC_KEEP_RECENT: '1',
     QWEN_RUNTIME_DIR: workspace,
     QWEN_SERVE_RATE_LIMIT: '0',
     NO_PROXY: '127.0.0.1,localhost',

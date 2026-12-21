@@ -222,6 +222,12 @@ describe('compareWithAllowlist', () => {
 });
 
 const reExport = (path) => `export * from '@qwen-code/serve/support/${path}';`;
+const settingsReExport = (path) =>
+  `export * from '@qwen-code/settings/${path}';`;
+const noneMoved = {
+  'packages/serve/src/support': 0,
+  'packages/settings/src': 0,
+};
 const header = [
   '/**',
   ' * @license',
@@ -232,7 +238,7 @@ const header = [
 ].join('\n');
 
 describe('checkMovedModules', () => {
-  it('does nothing until packages/serve/src/support exists', () => {
+  it('does nothing until a package a module moves to exists', () => {
     const root = makeTree({
       'packages/cli/src/runtime/a.ts': '',
       'packages/cli/src/runtime/a.test.ts': "vi.mock('./a.js');",
@@ -240,6 +246,7 @@ describe('checkMovedModules', () => {
 
     expect(checkMovedModules(root)).toEqual({
       moved: 0,
+      movedTo: noneMoved,
       notReExports: [],
       mocks: [],
     });
@@ -250,14 +257,21 @@ describe('checkMovedModules', () => {
       'packages/serve/src/support/runtime/a.ts': '',
       'packages/serve/src/support/ui/b.tsx': '',
       'packages/serve/src/support/written-in-serve.ts': '',
+      'packages/settings/src/config/c.ts': '',
+      'packages/settings/src/written-in-settings.ts': '',
       'packages/cli/src/runtime/a.ts': `${header}${reExport('runtime/a.js')}\n`,
       'packages/cli/src/ui/b.tsx': `${header}${reExport('ui/b.js')} // b\n`
         .split('\n')
         .join('\r\n'),
+      'packages/cli/src/config/c.ts': `${header}${settingsReExport('config/c.js')}\n`,
     });
 
     expect(checkMovedModules(root)).toEqual({
-      moved: 2,
+      moved: 3,
+      movedTo: {
+        'packages/serve/src/support': 2,
+        'packages/settings/src': 1,
+      },
       notReExports: [],
       mocks: [],
     });
@@ -278,34 +292,51 @@ describe('checkMovedModules', () => {
         '',
       ].join('\n'),
     };
-    const root = makeTree(
-      Object.fromEntries(
+    const root = makeTree({
+      ...Object.fromEntries(
         Object.entries(files).flatMap(([name, content]) => [
           [`packages/serve/src/support/${name}.ts`, ''],
           [`packages/cli/src/${name}.ts`, content],
         ]),
       ),
-    );
+      // A settings module whose old path re-exports the serve package.
+      'packages/settings/src/f.ts': '',
+      'packages/cli/src/f.ts': `${header}${reExport('f.js')}\n`,
+    });
 
     const { moved, notReExports } = checkMovedModules(root);
 
-    expect(moved).toBe(5);
-    expect(notReExports.map(({ oldPath }) => oldPath)).toEqual(
-      Object.keys(files).map((name) => `packages/cli/src/${name}.ts`),
-    );
+    expect(moved).toBe(6);
+    expect(notReExports.map(({ oldPath }) => oldPath)).toEqual([
+      ...Object.keys(files).map((name) => `packages/cli/src/${name}.ts`),
+      'packages/cli/src/f.ts',
+    ]);
     expect(notReExports[0]).toEqual({
       oldPath: 'packages/cli/src/a.ts',
       newPath: 'packages/serve/src/support/a.ts',
       reExport: reExport('a.js'),
     });
+    expect(notReExports[5]).toEqual({
+      oldPath: 'packages/cli/src/f.ts',
+      newPath: 'packages/settings/src/f.ts',
+      reExport: settingsReExport('f.js'),
+    });
   });
 
-  it('reports a vi.mock or vi.doMock of an old path in the CLI, in serve and in the integration tests', () => {
+  it('reports a vi.mock or vi.doMock of an old path in the CLI, serve, settings and the integration tests', () => {
     const root = makeTree({
       'packages/serve/src/support/runtime/a.ts': '',
       'packages/serve/src/support/runtime/dir/index.ts': '',
+      'packages/settings/src/config/s.ts': '',
       'packages/cli/src/runtime/a.ts': reExport('runtime/a.js'),
       'packages/cli/src/runtime/dir/index.ts': reExport('runtime/dir/index.js'),
+      'packages/cli/src/config/s.ts': settingsReExport('config/s.js'),
+      'packages/cli/src/config/s.test.ts': [
+        "vi.mock('./s.js');",
+        "vi.mock('@qwen-code/settings/config/s.js');",
+      ].join('\n'),
+      'packages/settings/src/config/s.test.ts':
+        "vi.mock('../../../cli/src/config/s.js');",
       'packages/cli/src/acp-integration/x.test.ts': [
         "import { a } from '../runtime/a.js';",
         "vi.mock('../runtime/a.js');",
@@ -329,11 +360,14 @@ describe('checkMovedModules', () => {
       ),
     ).toEqual([
       'packages/cli/src/acp-integration/x.test.ts:2 vi.mock packages/cli/src/runtime/a.ts',
+      'packages/cli/src/config/s.test.ts:1 vi.mock packages/cli/src/config/s.ts',
       'packages/cli/src/runtime/z.test.ts:1 vi.doMock packages/cli/src/runtime/dir/index.ts',
       'packages/serve/src/support/runtime/a.test.ts:2 vi.mock packages/cli/src/runtime/a.ts',
+      'packages/settings/src/config/s.test.ts:1 vi.mock packages/cli/src/config/s.ts',
       'integration-tests/y.test.ts:1 vi.mock packages/cli/src/runtime/a.ts',
     ]);
     expect(mocks[0].newPath).toBe('packages/serve/src/support/runtime/a.ts');
+    expect(mocks[1].newPath).toBe('packages/settings/src/config/s.ts');
   });
 
   it('does not see vi.mock(import(...)), which the scanner reads as a dynamic import', () => {
@@ -371,7 +405,8 @@ describe('runCheck', () => {
       'scanned 1 files; serve imports 1 modules of the CLI package; the allowlist has 1',
     );
     expect(output).toContain(
-      'modules moved to packages/serve/src/support whose old path exists: 0',
+      'modules moved to packages/serve/src/support whose old path exists: 0\n' +
+        '  modules moved to packages/settings/src whose old path exists: 0\n',
     );
   });
 

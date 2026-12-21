@@ -23,6 +23,7 @@ import {
   getCachedGitBranches,
   invalidateGitBranchesCache,
 } from './git-branches-cache.js';
+import { invalidateWorktreeGitCache } from './worktree-git-cache.js';
 import type { SendBridgeError } from '../server/error-response.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -354,10 +355,63 @@ async function readHead(
  * character and leave a lone surrogate that JSON carries and a browser draws
  * as a replacement glyph. Drop the orphan.
  */
+function sliceWellFormed(text: string, max: number): string {
+  const sliced = text.slice(0, max);
+  const last = sliced.charCodeAt(sliced.length - 1);
+  return last >= 0xd800 && last <= 0xdbff ? sliced.slice(0, -1) : sliced;
+}
+
 function boundForClient(full: string): string {
-  const bounded = full.slice(0, GIT_ERROR_MESSAGE_MAX);
-  const last = bounded.charCodeAt(bounded.length - 1);
-  return last >= 0xd800 && last <= 0xdbff ? bounded.slice(0, -1) : bounded;
+  return sliceWellFormed(full, GIT_ERROR_MESSAGE_MAX);
+}
+
+function findLastDiagnosticLineStart(text: string): number {
+  let lineStart = 0;
+  let last = -1;
+  while (lineStart < text.length) {
+    const nl = text.indexOf('\n', lineStart);
+    const prefix = text.slice(lineStart, lineStart + 7).toLowerCase();
+    if (prefix === 'fatal: ' || prefix === 'error: ') {
+      last = lineStart;
+    }
+    if (nl === -1) break;
+    lineStart = nl + 1;
+  }
+  return last;
+}
+
+// Keep the final `fatal:`/`error:` line visible when earlier fetch listings,
+// gc.log warnings, or git advice push it past the 512-char client bound.
+// Classification's loose keyword arms continue reading `boundForClient(full)`
+// so trailing attacker-controlled values cannot pull keywords into scope.
+function boundGitFailureForClient(full: string): string {
+  if (full.length <= GIT_ERROR_MESSAGE_MAX) return full;
+  const tailStart = findLastDiagnosticLineStart(full);
+  if (tailStart === -1) return boundForClient(full);
+  const nl = full.indexOf('\n', tailStart);
+  const tailLineEnd = nl === -1 ? full.length : nl;
+  if (tailLineEnd <= GIT_ERROR_MESSAGE_MAX) return boundForClient(full);
+  const tail = full.slice(tailStart);
+  const ellipsis = '\n...\n';
+  const headBudget = GIT_ERROR_MESSAGE_MAX - ellipsis.length - tail.length;
+  if (headBudget <= 0) {
+    // An oversized final diagnostic line cannot fit whole beside the head.
+    // Keep a bounded head prefix (where stash-pull recovery notices live)
+    // plus the start of that diagnostic line inside the client cap.
+    const bodyBudget = GIT_ERROR_MESSAGE_MAX - ellipsis.length;
+    const headRegion = full.slice(0, tailStart).replace(/\r?\n$/, '');
+    const head = sliceWellFormed(headRegion, Math.floor(bodyBudget / 2));
+    if (!head) return boundForClient(tail);
+    const tailPart = sliceWellFormed(tail, bodyBudget - head.length);
+    return `${head}${ellipsis}${tailPart}`;
+  }
+  let head = full.slice(0, headBudget);
+  const last = head.charCodeAt(head.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    head = head.slice(0, -1);
+  }
+  if (!head) return boundForClient(tail);
+  return `${head}${ellipsis}${tail}`;
 }
 
 /**
@@ -415,6 +469,7 @@ export async function sendGitError(
   cwd: string,
 ): Promise<void> {
   const { full: fullMessage, message } = await gitErrorText(err, cwd);
+  const clientMessage = boundGitFailureForClient(fullMessage);
 
   // git's remote config-write failures echo the name as `remote.<name>`
   // (no space) and the URL verbatim. Every remote-shape branch below is
@@ -433,15 +488,19 @@ export async function sendGitError(
       fullMessage,
     )
   ) {
-    res.status(409).json({ error: 'git_config_write_failed', message });
+    res
+      .status(409)
+      .json({ error: 'git_config_write_failed', message: clientMessage });
     return;
   }
   if (/^(?:error|fatal): remote .+ already exists\.?\s*$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_already_exists', message });
+    res
+      .status(409)
+      .json({ error: 'remote_already_exists', message: clientMessage });
     return;
   }
   if (/^(?:error|fatal): No such remote: /i.test(fullMessage)) {
-    res.status(404).json({ error: 'no_such_remote', message });
+    res.status(404).json({ error: 'no_such_remote', message: clientMessage });
     return;
   }
   // Our own removal-verification throw (a plain Error, no git prefix):
@@ -450,7 +509,9 @@ export async function sendGitError(
   // row is still listed, so the panel's stale-list re-read is a
   // harmless no-op there).
   if (/^remote still configured after removal$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_still_configured', message });
+    res
+      .status(409)
+      .json({ error: 'remote_still_configured', message: clientMessage });
     return;
   }
   // Our own remove pre-flight refusal (a plain Error, no git prefix):
@@ -458,13 +519,18 @@ export async function sendGitError(
   // and spawning rm would destroy the tracking refs and upstream keys
   // before failing — so nothing was mutated.
   if (/^remote section lives in an included config file$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_section_in_included_file', message });
+    res.status(409).json({
+      error: 'remote_section_in_included_file',
+      message: clientMessage,
+    });
     return;
   }
   // git dies parsing a configured fetch refspec before mutating anything:
   // the row stays, nothing was destroyed, and the cause is nameable.
   if (/^(?:error|fatal): invalid refspec/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_config_unparsable', message });
+    res
+      .status(409)
+      .json({ error: 'remote_config_unparsable', message: clientMessage });
     return;
   }
   // Our own add AND remove pre-flight refusal (a plain Error, no git
@@ -473,7 +539,23 @@ export async function sendGitError(
   // would destroy the local half first while the survivor keeps the name
   // resolving.
   if (/^remote already configured in an inherited scope$/i.test(fullMessage)) {
-    res.status(409).json({ error: 'remote_shadows_inherited', message });
+    res
+      .status(409)
+      .json({ error: 'remote_shadows_inherited', message: clientMessage });
+    return;
+  }
+  // `git pull` appends these exact fatal lines at the end of stderr after
+  // fetch updates, gc.log warnings, and advice lines that routinely push them
+  // past the 512-char client slice; end-anchor so a newline-bearing URL echoed
+  // mid-stderr cannot steer an unrelated error into `diverged`, and classify
+  // before the loose keyword arms so a fetched branch name like `dirty`
+  // cannot misclassify it.
+  if (
+    /(?:^|\n)fatal: (?:Need to specify how to reconcile divergent branches|Not possible to fast-forward, aborting)\.?[\r\n]*$/i.test(
+      fullMessage,
+    )
+  ) {
+    res.status(409).json({ error: 'diverged', message: clientMessage });
     return;
   }
   // The loose keyword branches match the BOUNDED slice, not the full
@@ -484,34 +566,42 @@ export async function sendGitError(
     /not a git repository/i.test(message) ||
     /invalid reference/i.test(message)
   ) {
-    res.status(404).json({ error: 'not_a_git_repository', message });
+    res
+      .status(404)
+      .json({ error: 'not_a_git_repository', message: clientMessage });
     return;
   }
   if (
     /dirty|uncommitted|would be overwritten|would lose untracked/i.test(message)
   ) {
-    res.status(409).json({ error: 'dirty_working_tree', message });
+    res
+      .status(409)
+      .json({ error: 'dirty_working_tree', message: clientMessage });
     return;
   }
   if (/already exists/i.test(message)) {
-    res.status(409).json({ error: 'branch_already_exists', message });
+    res
+      .status(409)
+      .json({ error: 'branch_already_exists', message: clientMessage });
     return;
   }
   if (/nothing to commit/i.test(message)) {
-    res.status(400).json({ error: 'nothing_to_commit', message });
+    res
+      .status(400)
+      .json({ error: 'nothing_to_commit', message: clientMessage });
     return;
   }
   if (/detached HEAD/i.test(message)) {
-    res.status(409).json({ error: 'detached_head', message });
+    res.status(409).json({ error: 'detached_head', message: clientMessage });
     return;
   }
   if (/no upstream|no tracking information/i.test(message)) {
-    res.status(400).json({ error: 'no_upstream', message });
+    res.status(400).json({ error: 'no_upstream', message: clientMessage });
     return;
   }
   // Unclassified failure: keep the operator log line but forward a redacted
   // message so the raw git output never reaches the client.
-  sendBridgeError(res, new Error(message), { route });
+  sendBridgeError(res, new Error(clientMessage), { route });
 }
 
 async function handleBranches(
@@ -586,13 +676,23 @@ async function handleCheckout(
   }
   try {
     const result = await gitCheckout(cwd, ref.trim(), { stash, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     if (err instanceof GitCheckoutFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
       // it can offer next. A kept stash entry rides along as data so the
       // client can render its whereabouts as a standing warning.
+      // Checkout refusals lead with that kept-stash-entry notice, so they
+      // keep head-only slicing instead of pull's tail-preserving bound.
       res.status(409).json({
         error: err.code,
         message: await redactGitMessage(err.message, cwd),
@@ -601,8 +701,6 @@ async function handleCheckout(
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -646,11 +744,17 @@ async function handleCreateBranch(
   }
   try {
     const result = await gitCreateBranch(cwd, name, startPoint, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -683,11 +787,17 @@ async function handlePush(
   const force = body['force'] === true;
   try {
     const result = await gitPush(cwd, { setUpstream, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -748,25 +858,35 @@ async function handlePull(
   }
   try {
     const result = await gitPull(cwd, { rebase, fetchOnly, stash, force }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     // A successful stash pull can still carry git's notice about a failed
     // restore, which embeds absolute paths like any other git output.
     res
       .status(200)
       .json({ ...result, output: await redactGitPaths(result.output, cwd) });
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     if (err instanceof GitPullFailure) {
       // A typed refusal or a failure the core already recovered from: the
       // repository is in a known state and the code tells the client what
-      // it can offer next.
+      // it can offer next. Pull failures may append Git's trailing
+      // `fatal:`/`error:` line after a leading recovery notice, so preserve
+      // both head and tail instead of checkout's head-only slice.
       res.status(409).json({
         error: err.code,
-        message: await redactGitMessage(err.message, cwd),
+        message: boundGitFailureForClient(
+          await redactGitPaths(err.message, cwd),
+        ),
       });
       return;
     }
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 
@@ -795,11 +915,17 @@ async function handleCommit(
   const all = body['all'] === true;
   try {
     const result = await gitCommit(cwd, message.trim(), { all }, env);
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     res.status(200).json(result);
   } catch (err) {
+    await Promise.all([
+      invalidateGitBranchesCache(cwd),
+      invalidateWorktreeGitCache(cwd),
+    ]);
     await sendGitError(res, err, route, sendBridgeError, cwd);
-  } finally {
-    invalidateGitBranchesCache(cwd);
   }
 }
 

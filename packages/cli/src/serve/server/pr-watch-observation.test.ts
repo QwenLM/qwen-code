@@ -28,6 +28,7 @@ import {
   observeWorkspacePrBindings,
   prWatchIdentityFromUrl,
   runPrWatchObservationTick,
+  summarizePrWatchCommentSignal,
   PR_WATCH_RATE_LIMIT_BACKOFF_MS,
   PR_WATCH_TERMINAL_BACKOFF_MS,
   PR_WATCH_TRANSIENT_BACKOFF_BASE_MS,
@@ -78,6 +79,56 @@ const T3 = '2026-11-08T00:15:00.000Z';
 function types(transitions: Array<{ type: string }>): string[] {
   return transitions.map((t) => t.type);
 }
+
+describe('pending check snapshots', () => {
+  const previous: PrWatchState = {
+    pr: identity,
+    observedAt: T0,
+    headSha: 'a'.repeat(40),
+    checks: 'pending',
+    pendingChecks: ['CI / queued'],
+    pendingChecksTotal: 3,
+  };
+
+  it('keeps persisted Strict proof scoped to its original HEAD on refresh', () => {
+    const audit = {
+      phase: 'clean' as const,
+      strict: true,
+      auditedHeadSha: previous.headSha,
+      openEndedCleanRounds: 2,
+      totalRounds: 4,
+      realEnv: { status: 'passed' as const, evidence: 'HTTP 200' },
+    };
+    const next = detectPrTransitions(
+      identity,
+      { ...previous, audit },
+      obs({ headSha: 'b'.repeat(40) }),
+      T1,
+    );
+    expect(next.state.audit).toEqual(audit);
+    expect(next.state.headSha).not.toBe(audit.auditedHeadSha);
+  });
+
+  it('clears pending fields only for an authoritative non-pending observation', () => {
+    const cleared = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'none', pendingChecks: [] }),
+      T1,
+    );
+    expect(cleared.state.pendingChecks).toBeUndefined();
+    expect(cleared.state.pendingChecksTotal).toBeUndefined();
+
+    const unnamedPending = detectPrTransitions(
+      identity,
+      previous,
+      obs({ checks: 'pending', pendingChecks: [], pendingChecksTotal: 3 }),
+      T1,
+    );
+    expect(unnamedPending.state.pendingChecks).toBeUndefined();
+    expect(unnamedPending.state.pendingChecksTotal).toBe(3);
+  });
+});
 
 describe('detectPrTransitions language', () => {
   const previous: PrWatchState = {
@@ -297,7 +348,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: 'b'.repeat(40) }),
       T1,
     );
-    expect(types(next.transitions)).toEqual(['head_change']);
+    expect(types(next.transitions)).toEqual(['head_change', 'checks_passed']);
     expect(next.transitions[0].key).toContain('head_change');
     expect(next.transitions[0].summary).toContain('b'.repeat(40));
   });
@@ -479,7 +530,7 @@ describe('detectPrTransitions', () => {
       obs({ headSha: headA, checks: 'passing' }),
       T2,
     );
-    expect(s2.transitions).toEqual([]);
+    expect(types(s2.transitions)).toEqual(['checks_passed']);
     const s3 = detectPrTransitions(
       identity,
       s2.state,
@@ -695,6 +746,7 @@ describe('detectPrTransitions', () => {
         state,
         obs({ headSha: `${i}`.padStart(40, '0') }),
         at(i + 1),
+        new Set(['head_change']),
       ).state;
     }
     expect(state.pending).toHaveLength(PR_WATCH_PENDING_CAP);
@@ -729,6 +781,34 @@ describe('detectPrTransitions', () => {
     );
     expect(state.lastBoundAt).toBe(T0);
     expect(state.delivered).toEqual(previous.delivered);
+  });
+
+  it('filters CI noise and distinguishes known 0->1 from unknown->2', () => {
+    const step = (
+      p: PrWatchState | undefined,
+      o: Partial<PrWatchObservation>,
+      t: string,
+    ) => detectPrTransitions(identity, p, obs(o), t);
+    const s0 = step(undefined, {}, T0).state;
+    const n1 = step(s0, { checks: 'failing', failingChecks: ['route'] }, T1);
+    expect(n1.transitions).toEqual([]);
+    expect(n1.state.ciFired).toBeUndefined();
+    const n2 = step(
+      n1.state,
+      { checks: 'failing', failingChecks: ['route', 'CI / t'] },
+      T2,
+    );
+    expect(types(n2.transitions)).toEqual(['ci_failure']);
+    expect(n2.transitions[0]?.summary).toBe('CI failing: CI / t');
+    const z = step(undefined, { unresolvedReviewThreads: 0 }, T0).state;
+    const o = step(z, { unresolvedReviewThreads: 1 }, T1).state;
+    const u = step(undefined, { unresolvedReviewThreads: 2 }, T1).state;
+    expect(summarizePrWatchCommentSignal(z, o).zeroToPositiveTransition).toBe(
+      true,
+    );
+    expect(
+      summarizePrWatchCommentSignal(undefined, u).zeroToPositiveTransition,
+    ).toBe(false);
   });
 });
 
@@ -772,6 +852,7 @@ function okResult(
       state: 'open',
       checks: 'passing',
       failingChecks: [],
+      pendingChecks: [],
       ...overrides,
     },
   };
@@ -839,7 +920,10 @@ describe('observeWorkspacePrBindings', () => {
     const after = await readPrWatchState(dir, id);
     expect(after.kind).toBe('state');
     if (after.kind === 'state') {
-      expect(after.state.pending?.map((p) => p.type)).toEqual(['head_change']);
+      expect(after.state.pending?.map((p) => p.type)).toEqual([
+        'head_change',
+        'checks_passed',
+      ]);
     }
   });
 
@@ -962,6 +1046,61 @@ describe('observeWorkspacePrBindings', () => {
     if (recovered.kind === 'state') {
       expect(recovered.state.failingChecks).toBeUndefined();
       expect(recovered.state.failingChecksTotal).toBeUndefined();
+    }
+  });
+
+  it('persists pending details beside failing checks and clears both on recovery', async () => {
+    const view = vi.fn(async (url: string) =>
+      okResult(url, {
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        pendingChecks: [
+          'CI / queued\u0007',
+          'CI / lint\nline2',
+          'CI / build\u0085\u202eevil\u2066\u200b\ufeff',
+          'CI / e2e',
+          'CI / types',
+          'CI / extra-6',
+          'CI / extra-7',
+          'CI / extra-8',
+        ],
+      }),
+    );
+    await observeWorkspacePrBindings([binding(42)], makeDeps(view));
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const mixed = await readPrWatchState(dir, id);
+    expect(mixed.kind).toBe('state');
+    if (mixed.kind === 'state') {
+      expect(mixed.state.checks).toBe('failing');
+      expect(mixed.state.failingChecks).toEqual(['CI / unit']);
+      expect(mixed.state.pendingChecks).toEqual([
+        'CI / queued',
+        'CI / lintline2',
+        'CI / buildevil',
+        'CI / e2e',
+        'CI / types',
+      ]);
+      expect(mixed.state.pendingChecksTotal).toBe(8);
+    }
+
+    view.mockImplementation(async (url: string) =>
+      okResult(url, {
+        checks: 'passing',
+        failingChecks: [],
+        pendingChecks: [],
+      }),
+    );
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      makeDeps(view, { now: () => Date.parse(T2) }),
+    );
+    const recovered = await readPrWatchState(dir, id);
+    expect(recovered.kind).toBe('state');
+    if (recovered.kind === 'state') {
+      expect(recovered.state.failingChecks).toBeUndefined();
+      expect(recovered.state.failingChecksTotal).toBeUndefined();
+      expect(recovered.state.pendingChecks).toBeUndefined();
+      expect(recovered.state.pendingChecksTotal).toBeUndefined();
     }
   });
 
@@ -1899,6 +2038,19 @@ describe('observeWorkspacePrBindings', () => {
     );
     expect(result.consumed).toBe(0);
     expect(view).not.toHaveBeenCalled();
+  });
+
+  it('requires an owner-scoped observation even after a sibling viewed the PR', async () => {
+    const view = vi.fn(async (url: string) => okResult(url));
+    const id = prWatchIdentityFromUrl(prUrl(42))!;
+    const keys = new Set([`${id.host}/${id.repo}#${id.number}`]);
+    const onAutofixObservation = vi.fn().mockResolvedValue(undefined);
+    await observeWorkspacePrBindings(
+      [binding(42)],
+      { ...makeDeps(view), nativeKeys: keys, onAutofixObservation },
+      { viewedThisTick: keys },
+    );
+    expect(onAutofixObservation).toHaveBeenCalledTimes(1);
   });
 
   it('skips a PR already viewed this tick (cross-workspace dedup)', async () => {

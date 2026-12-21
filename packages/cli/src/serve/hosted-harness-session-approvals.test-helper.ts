@@ -18,10 +18,6 @@ import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
 
 function useToolApprovals() {
   beforeEach(async () => {
-    vi.spyOn(
-      HostedWorkspaceBroker.prototype,
-      'workspaceContext',
-    ).mockResolvedValue([]);
     state.root = await mkdtemp(path.join(tmpdir(), 'hosted-harness-test-'));
     state.model.mockReset();
     vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({

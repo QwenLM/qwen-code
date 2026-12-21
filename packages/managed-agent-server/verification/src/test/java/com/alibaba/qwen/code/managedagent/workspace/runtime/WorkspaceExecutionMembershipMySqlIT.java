@@ -90,7 +90,7 @@ class WorkspaceExecutionMembershipMySqlIT {
         var runtime = fixture.runtime("held-guard");
         try (var pool = Executors.newSingleThreadExecutor(); var blocker = lock(
                 "SELECT tenant_id FROM ma_tenant_guard WHERE tenant_id = ?"
-                        + " AND guard_domain = 'runtime_placement' FOR UPDATE",
+                        + " AND guard_domain = 'placement' FOR UPDATE",
                 fixture.tenant)) {
             try {
                 pool.submit(() -> {

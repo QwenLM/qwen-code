@@ -8,7 +8,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,6 +19,7 @@ import { E2E_MEMORY_SETTINGS_DEFAULTS } from '../e2e-memory-defaults.js';
 import { startFakeOpenAIServer } from '../fake-openai-server.js';
 import { pickE2eRenderer, resolveE2eCliCommand } from '../renderer-matrix.js';
 import { InteractiveSession } from './interactive-session.js';
+import { listFiles } from './list-files.js';
 import { createUntil } from './wait.js';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
@@ -48,14 +48,7 @@ type JournalRow = {
   message?: { parts?: Array<{ text?: string }> };
 };
 const journalFiles = (directory: string): string[] =>
-  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const file = join(directory, entry.name);
-    return entry.isDirectory()
-      ? journalFiles(file)
-      : file.endsWith('.jsonl')
-        ? [file]
-        : [];
-  });
+  listFiles(directory).filter((file) => file.endsWith('.jsonl'));
 const journalRows = (directory: string): JournalRow[] =>
   journalFiles(directory).flatMap((file) => {
     const bytes = readFileSync(file, 'utf8');

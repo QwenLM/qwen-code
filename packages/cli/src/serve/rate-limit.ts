@@ -90,6 +90,9 @@ function resolveTier(
     return 'prompt';
 
   if (method === 'POST' && /^\/sessions\/catalog$/i.test(p)) return 'read';
+  // This is a read-only streaming search, just like its POST siblings.
+  if (method === 'POST' && /^\/sessions\/search\/stream$/i.test(p))
+    return 'read';
   if (method === 'POST' && /^\/sessions\/live-state$/i.test(p)) return 'read';
   if (method === 'POST' && /^\/autofix-pr\/watches$/i.test(p)) return 'read';
 
@@ -367,4 +370,37 @@ export function getRateLimiter(app: {
   locals: Record<string, unknown>;
 }): RateLimiterInstance | undefined {
   return app.locals[RATE_LIMITER_KEY] as RateLimiterInstance | undefined;
+}
+
+export function getRateLimitRejectedTotal(
+  apps: Array<{ locals: Record<string, unknown> } | undefined>,
+): number {
+  const seen = new Set<{ locals: Record<string, unknown> }>();
+  let total = 0;
+  for (const app of apps) {
+    if (!app || seen.has(app)) continue;
+    seen.add(app);
+    const hits = getRateLimiter(app)?.getHitCounts();
+    if (hits) total += hits.prompt + hits.mutation + hits.read;
+  }
+  return total;
+}
+
+export function disposeRateLimiters(
+  apps: Array<{ locals: Record<string, unknown> } | undefined>,
+  onError?: (error: unknown) => void,
+): void {
+  const seen = new Set<{ locals: Record<string, unknown> }>();
+  for (const app of apps) {
+    if (!app || seen.has(app)) continue;
+    seen.add(app);
+    const limiter = getRateLimiter(app);
+    if (!limiter) continue;
+    try {
+      limiter.setDraining(true);
+      limiter.dispose();
+    } catch (error) {
+      onError?.(error);
+    }
+  }
 }

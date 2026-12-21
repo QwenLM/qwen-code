@@ -13,8 +13,8 @@ import lockfile from 'proper-lockfile';
 import {
   getGlobalQwenDirLite,
   resolveConfigPathLite,
-} from '../config/storage-paths-lite.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+} from '@qwen-code/settings/config/storage-paths-lite.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export type DaemonLogLevel = 'INFO' | 'WARN' | 'ERROR';
 export type DaemonLogMode = 'stable' | 'fallback' | 'stderr-only';

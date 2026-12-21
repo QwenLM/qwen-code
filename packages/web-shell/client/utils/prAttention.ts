@@ -9,6 +9,7 @@ import type {
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
   DaemonSessionPrReviewDecision,
+  DaemonSessionPrVerification,
 } from '@qwen-code/sdk/daemon';
 
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';
@@ -38,14 +39,23 @@ export interface PrAttentionState {
   hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
+  pendingChecksCount: number;
+  pendingChecks: string[];
   isMergeReady: boolean;
   isBehind: boolean;
   isMergeBlocked: boolean;
   unresolvedReviewThreadsCount: number;
   unresolvedReviewThreadsTruncated: boolean;
   reviewDecision?: DaemonSessionPrReviewDecision;
+  approvedByCount: number;
+  approvedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
+  /** True when `verification.headSha` matches the PR's current `headSha` (case-insensitive). */
+  verificationMatchesHead: boolean;
+  /** True when `verification` matches the current `headSha` and `status === 'failed'`. */
+  hasFailingVerification: boolean;
   hasRemoteUpdate: boolean;
   headSha?: string;
   observedAt?: string;
@@ -540,12 +550,18 @@ export function derivePrAttention(
       hasPendingCi: false,
       failingChecksCount: 0,
       failingChecks: [],
+      pendingChecksCount: 0,
+      pendingChecks: [],
       isMergeReady: false,
       isBehind: false,
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      approvedByCount: 0,
+      approvedBy: [],
       hasNewComment: false,
+      verificationMatchesHead: false,
+      hasFailingVerification: false,
       hasRemoteUpdate: false,
       commentsStale: false,
     };
@@ -600,6 +616,24 @@ export function derivePrAttention(
     activity.failingChecksTotal ?? 0,
     failingChecks.length,
   );
+  const pendingChecks = activity.pendingChecks ?? [];
+  const pendingChecksCount = Math.max(
+    activity.pendingChecksTotal ?? 0,
+    pendingChecks.length,
+  );
+  // The approver list is only replaced by a later comment read, so it can
+  // outlive the approval it describes. GitHub's own decision — the part a
+  // newer changes-requested review or `dismiss_stale_reviews` does change —
+  // decides whether the names still hold.
+  const approvedBy =
+    activity.reviewDecision === 'approved' ||
+    activity.reviewDecision === 'review_required'
+      ? (activity.approvedBy ?? [])
+      : [];
+  const approvedByCount =
+    approvedBy.length > 0
+      ? Math.max(activity.approvedByTotal ?? 0, approvedBy.length)
+      : 0;
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay
@@ -639,6 +673,20 @@ export function derivePrAttention(
   const isMergeBlocked = Boolean(
     noOtherMergeBlocker && activity.mergeStateStatus === 'blocked',
   );
+  const verification = activity.verification;
+  // The wire contract permits 7-64 hex chars on either side, so a short sha is
+  // the same commit when it prefixes the other (case-insensitive).
+  const verificationHead = verification?.headSha?.toLowerCase();
+  const activityHead = activity.headSha?.toLowerCase();
+  const verificationMatchesHead = Boolean(
+    verificationHead &&
+      activityHead &&
+      (verificationHead.startsWith(activityHead) ||
+        activityHead.startsWith(verificationHead)),
+  );
+  const hasFailingVerification = Boolean(
+    verificationMatchesHead && verification?.status === 'failed',
+  );
   return {
     isDraft,
     hasConflict,
@@ -646,6 +694,8 @@ export function derivePrAttention(
     hasPendingCi,
     failingChecksCount,
     failingChecks,
+    pendingChecksCount,
+    pendingChecks,
     isMergeReady,
     isBehind,
     isMergeBlocked,
@@ -654,8 +704,13 @@ export function derivePrAttention(
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
+    approvedByCount,
+    approvedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
+    ...(verification ? { verification } : {}),
+    verificationMatchesHead,
+    hasFailingVerification,
     hasRemoteUpdate,
     ...(activity.headSha ? { headSha: activity.headSha } : {}),
     observedAt: activity.observedAt,

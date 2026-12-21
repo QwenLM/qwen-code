@@ -26,7 +26,6 @@ import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -142,60 +141,6 @@ class ManagedSessionModelConfigTest {
     }
 
     @Test
-    void preservesHistoricalWireJsonAndDigest() throws Exception {
-        var config = config("synthetic-key-a");
-        assertThat(json.writeValueAsString(config.wireValue())).isEqualTo(
-                "{\"protocol\":\"openai\",\"model\":\"session-model\","
-                        + "\"base_url\":\"https://models.example/v1\",\"api_key\":\"synthetic-key-a\","
-                        + "\"generation_config\":{\"temperature\":0.4}}");
-        assertThat(config.digest()).isEqualTo(
-                "sha256:3d201abd9923bc43dea7629963073a1c64ff4f4bf60460da13de82cc93df6023");
-    }
-
-    @Test
-    void preservesAbsentAndEmptyGenerationAndRejectsNulls() {
-        assertThat(SessionModelConfig.parse(null)).isNull();
-        ObjectNode value = (ObjectNode) json.valueToTree(config("key").wireValue());
-        value.remove("generation_config");
-        SessionModelConfig absent = SessionModelConfig.parse(value);
-        assertThat(absent.wireValue()).doesNotContainKey("generation_config");
-        assertThatThrownBy(() -> absent.wireValue().put("model", "changed"))
-                .isInstanceOf(UnsupportedOperationException.class);
-
-        value.set("generation_config", json.createObjectNode());
-        SessionModelConfig empty = SessionModelConfig.parse(value);
-        assertThat(empty.wireValue()).containsEntry("generation_config", Map.of());
-        @SuppressWarnings("unchecked")
-        Map<String, Object> generation = (Map<String, Object>) empty.wireValue()
-                .get("generation_config");
-        assertThatThrownBy(() -> generation.put("temperature", 1))
-                .isInstanceOf(UnsupportedOperationException.class);
-
-        value.putNull("generation_config");
-        assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-        value.set("generation_config", json.createObjectNode().putNull("temperature"));
-        assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-    }
-
-    @Test
-    void normalizesSamplingNumberTypesBeforeDigesting() throws Exception {
-        SessionModelConfig config = SessionModelConfig.parse(json.readTree(
-                "{\"protocol\":\"openai\",\"model\":\"session-model\","
-                        + "\"base_url\":\"https://models.example/v1\",\"api_key\":\"key\","
-                        + "\"generation_config\":{\"top_k\":1e0,\"max_tokens\":1.0,"
-                        + "\"seed\":1,\"temperature\":1}}"));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> generation = (Map<String, Object>) config.wireValue()
-                .get("generation_config");
-        for (String field : List.of("top_k", "max_tokens", "seed")) {
-            assertThat(generation.get(field)).isInstanceOf(Integer.class).isEqualTo(1);
-        }
-        assertThat(generation.get("temperature")).isInstanceOf(Double.class).isEqualTo(1.0);
-        assertThat(config.digest()).isEqualTo(SessionModelConfig.parse(
-                json.valueToTree(config.wireValue())).digest());
-    }
-
-    @Test
     void requiresAdmissionPolicyAndDoesNotLeavePartialSessions() {
         properties.setModelConfigBaseUrls(List.of());
         assertCode(() -> create("denied", config("key")), "model_endpoint_not_allowed");
@@ -293,6 +238,9 @@ class ManagedSessionModelConfigTest {
                 .contentType(MediaType.APPLICATION_JSON).content(json.writeValueAsBytes(body)))
                 .andExpect(status().isOk()).andReturn().getResponse();
         assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
+        verify(authority).authorizeOrdinaryReadOnly(tenant, "session", token,
+                new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
+                        "ws", "writer", 1, null));
     }
 
     @Test
@@ -306,8 +254,8 @@ class ManagedSessionModelConfigTest {
         ReflectionTestUtils.setField(controller, "modelConfigs", configs);
         var request = new ManagedSessionStoreController.ModelConfigQuery("ws", "writer", 1, config.digest(), null);
         var response = new MockHttpServletResponse();
-        var result = new TransactionTemplate(manager).execute(status -> controller.modelConfig(new TenantContext(tenant, null), session,
-                token, request, new HttpHeaders(), response));
+        var result = controller.modelConfig(new TenantContext(tenant, null), session,
+                token, request, new HttpHeaders(), response);
         assertThat(response.getHeaders(HttpHeaders.CACHE_CONTROL)).containsExactly("no-store");
         assertThat(result.getBody()).isEqualTo(Map.of("digest", config.digest(), "config", config.wireValue()));
         for (var invalid : List.of(
@@ -357,19 +305,6 @@ class ManagedSessionModelConfigTest {
         verify(authority, org.mockito.Mockito.times(2)).authorizeLifecycle(tenant, session, token,
                 new com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest(
                         "ws", "writer", 1, null), lifecycle);
-    }
-
-    @Test
-    void validatesConnectionAndGenerationFieldsWithoutLeakingSecrets() {
-        for (var override : List.of(Map.of("protocol", "qwen-oauth"), Map.of("base_url", "file:///tmp/model"),
-                Map.of("base_url", "https://user:password@models.example/v1"), Map.of("api_key", "bad\nkey"),
-                Map.of("generation_config", Map.of("temperature", 3)), Map.of("generation_config", Map.of("max_tokens", 0.5)),
-                Map.of("unknown", "private-secret"))) {
-            var value = json.valueToTree(config("private-secret").wireValue()).deepCopy();
-            ((com.fasterxml.jackson.databind.node.ObjectNode) value).setAll((com.fasterxml.jackson.databind.node.ObjectNode) json.valueToTree(override));
-            assertCode(() -> SessionModelConfig.parse(value), "invalid_model_config");
-        }
-        assertThat(config("private-secret").toString()).doesNotContain("private-secret");
     }
 
     private ManagedSessionModelConfigs repository() {

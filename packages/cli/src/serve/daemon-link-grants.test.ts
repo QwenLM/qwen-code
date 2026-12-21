@@ -18,7 +18,9 @@ import {
   revokeDaemonLinkGrant,
 } from './daemon-link-grants.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 vi.mock('@qwen-code/qwen-code-core/atomicFileWrite', async (importOriginal) => {
   const actual =
     await importOriginal<

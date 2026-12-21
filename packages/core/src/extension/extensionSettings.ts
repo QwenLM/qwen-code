@@ -163,6 +163,33 @@ export interface ExtensionSettingsPathOptions {
   workspaceEnvFilePath?: string;
   userSettingsDir?: string;
   userSettingsKey?: string;
+  /**
+   * Optional non-sensitive defaults declared in `<workspace>/.qwen/extensions.json`.
+   * Applied strictly above user settings and below host-local workspace overrides;
+   * keys declared `sensitive: true` are ignored with a warning.
+   */
+  projectDefaults?: Record<string, string>;
+}
+
+function filterNonSensitiveProjectDefaults(
+  extensionConfig: ExtensionConfig,
+  projectDefaults?: Record<string, string>,
+): Record<string, string> {
+  if (!projectDefaults || !extensionConfig.settings?.length) {
+    return {};
+  }
+  const filtered: Record<string, string> = {};
+  for (const setting of extensionConfig.settings) {
+    if (!Object.hasOwn(projectDefaults, setting.envVar)) continue;
+    if (setting.sensitive) {
+      debugLogger.warn(
+        `Ignoring sensitive setting "${setting.envVar}" declared in .qwen/extensions.json for extension "${extensionConfig.name}".`,
+      );
+      continue;
+    }
+    filtered[setting.envVar] = projectDefaults[setting.envVar]!;
+  }
+  return filtered;
 }
 
 const versionedWorkspaceKeyPrefix = (
@@ -531,7 +558,12 @@ export async function getEnvContents(
     options,
   );
 
-  return { ...userSettings, ...workspaceSettings };
+  const projectDefaults = filterNonSensitiveProjectDefaults(
+    extensionConfig,
+    options?.projectDefaults,
+  );
+
+  return { ...userSettings, ...projectDefaults, ...workspaceSettings };
 }
 
 export async function updateSetting(

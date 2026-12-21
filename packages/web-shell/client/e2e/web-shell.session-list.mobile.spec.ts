@@ -1,9 +1,10 @@
-import { devices, expect, test, type Locator } from '@playwright/test';
+import { devices, expect, test, type Locator } from './utils/test';
 import {
   createSessionListDensityScenario,
   LONG_SESSION_TITLE,
 } from './utils/sessionListDensityFixture';
 import {
+  FIXED_CAPTURE_TIME,
   gotoSession,
   installScenario,
   resolveBaseURL,
@@ -20,8 +21,15 @@ function expectWrappedMetadataLayout(
   row: Rectangle,
   more: Rectangle,
   label: string,
+  title: Rectangle,
 ): void {
   expect(more.height, label).toBeCloseTo(26, 1);
+  // Containment alone passes for a slot stretched across both lines. The
+  // actions belong to line 1, so the button's centre must sit on the title's.
+  expect(
+    Math.abs(more.y + more.height / 2 - (title.y + title.height / 2)),
+    `${label}: More actions must be centred on the title line`,
+  ).toBeLessThanOrEqual(BROWSER_LAYOUT_TOLERANCE_PX);
   for (const box of [...boxes, more]) {
     expect(box.x, label).toBeGreaterThanOrEqual(
       row.x - BROWSER_LAYOUT_TOLERANCE_PX,
@@ -68,6 +76,229 @@ async function closeMenuWithEscape(menu: Locator) {
   await menu.press('Escape');
 }
 
+test('Compact drawer truncates long worktree names beside the PR @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 350, height: 812 });
+  const scenario = createSessionListDensityScenario();
+  const session = scenario.sessions[0]!;
+  session.hasRunningBackgroundTasks = true;
+  session.prs![0]!.activity = {
+    observedAt: FIXED_CAPTURE_TIME.toISOString(),
+    headSha: 'a'.repeat(40),
+    checks: 'pending',
+    pendingChecks: ['CI'],
+    pendingChecksTotal: 6,
+    unresolvedReviewThreads: 3,
+  };
+  session.worktree = {
+    slug: 'wt',
+    path: '/tmp/wt',
+    branch: 'feature/'.repeat(30),
+  };
+  scenario.sessions.push({
+    sessionId: 'density-approval-child',
+    workspaceCwd: session.workspaceCwd,
+    createdAt: FIXED_CAPTURE_TIME.toISOString(),
+    updatedAt: FIXED_CAPTURE_TIME.toISOString(),
+    displayName: 'approval child',
+    parentSessionId: session.sessionId,
+    isWaitingForPermission: true,
+  });
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const meta = page.locator('[data-web-shell-session-secondary-meta]:visible');
+  await expect(meta).toHaveCount(1);
+  await expect(meta.locator('[data-web-shell-pr-badge]')).toBeVisible();
+  const ciPending = meta.locator('[data-pr-signal="ci_pending"]');
+  await expect(ciPending).toBeVisible();
+  await expect(ciPending).toContainText('6');
+  const threads = meta.locator('[data-pr-signal="unresolved_threads"]');
+  await expect(threads).toBeVisible();
+  await expect(threads).toContainText('3');
+  const text = meta.locator('[data-web-shell-session-worktree] > span');
+  await expect(text).toBeVisible();
+  await expect(text).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await text.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(
+    true,
+  );
+  await expect(meta).toHaveCSS('height', '36px');
+  expect(await meta.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  const toggle = page.locator('[data-web-shell-session-tree-count]:visible');
+  await expect(toggle).toHaveAttribute('data-child-status', 'approval');
+  expect(
+    await toggle.evaluate((el) => getComputedStyle(el).backgroundColor),
+  ).not.toBe('rgba(0, 0, 0, 0)');
+});
+
+test('Detailed session rows keep PR actions and time on one metadata line @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createSessionListDensityScenario();
+  const session = scenario.sessions[0]!;
+  session.worktree = {
+    slug: 'wt',
+    path: '/tmp/wt',
+    branch: 'feat/'.repeat(50) + 'restore',
+  };
+  session.needsContinuation = true;
+  scenario.sessions.push(
+    {
+      sessionId: 'branch-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'branch-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 45 * 60_000,
+      ).toISOString(),
+      worktree: {
+        slug: 'wt-nav',
+        path: '/tmp/wt-nav',
+        branch: 'fix/web-shell-mobile-navigation',
+      },
+    },
+    {
+      sessionId: 'continue-only',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'continue-only',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 50 * 60_000,
+      ).toISOString(),
+      needsContinuation: true,
+    },
+    {
+      sessionId: 'plain',
+      workspaceCwd: session.workspaceCwd,
+      displayName: 'plain',
+      updatedAt: new Date(
+        FIXED_CAPTURE_TIME.getTime() - 60 * 60_000,
+      ).toISOString(),
+    },
+    { ...session, sessionId: 'older', displayName: 'older' },
+  );
+  session.updatedAt = new Date(
+    FIXED_CAPTURE_TIME.getTime() - 42 * 60_000,
+  ).toISOString();
+  await page.addInitScript(() =>
+    localStorage.setItem('web-shell:session-layout', 'detailed'),
+  );
+  const daemon = await installScenario(
+    page,
+    scenario,
+    resolveBaseURL(testInfo),
+  );
+  await gotoSession(page, scenario, daemon, 'dark');
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const title = page
+    .locator('[data-web-shell-session-title]:visible')
+    .filter({ hasText: LONG_SESSION_TITLE })
+    .first();
+  const row = title.locator('..');
+  const meta = row.locator('[data-web-shell-session-secondary-meta]');
+  await expect(meta.locator('time')).toBeVisible();
+  await expect(meta.locator('time')).toHaveText('42m');
+  await expect(meta.locator('time')).toHaveAttribute('title', '42 min ago');
+  const branch = meta.locator('[data-web-shell-session-worktree]');
+  await expect(branch).toHaveAttribute('title', 'feat/'.repeat(50) + 'restore');
+  expect(
+    await branch.evaluate((el) => {
+      const text = el.querySelector('bdi bdi')!.firstChild!;
+      const tail = document.createRange();
+      tail.setStart(text, text.textContent!.length - 4);
+      tail.setEnd(text, text.textContent!.length);
+      const box = tail.getBoundingClientRect();
+      const bounds = el.getBoundingClientRect();
+      return (
+        box.width > 0 &&
+        box.left >= bounds.left &&
+        box.right <= bounds.right + 1
+      );
+    }),
+  ).toBe(true);
+  expect(
+    await meta.evaluate((el) => {
+      const badge = el.querySelector('[data-web-shell-session-worktree]')!;
+      const time = el.querySelector('time')!;
+      return (
+        time.getBoundingClientRect().left - badge.getBoundingClientRect().right
+      );
+    }),
+  ).toBeGreaterThanOrEqual(6);
+  expect(
+    await meta
+      .locator('time')
+      .evaluate((el) => el.scrollWidth <= el.clientWidth),
+  ).toBe(true);
+  await expect(meta.locator('[class*="sessionContinuation"]')).toBeVisible();
+  const pr = meta.locator('[data-web-shell-pr-badge]');
+  await expect(pr).toHaveCSS('height', '36px');
+  await expect(row).toHaveCSS('height', '56px');
+  const titles = page.locator(
+    '[data-sidebar-workspace] [data-web-shell-session-title]:visible',
+  );
+  await expect(titles).toHaveCount(5);
+  const branchOnlyBadge = titles
+    .nth(1)
+    .locator('..')
+    .locator('[data-web-shell-session-worktree]');
+  expect((await branchOnlyBadge.boundingBox())!.width).toBeGreaterThan(140);
+  const continueOnlyTime = titles.nth(2).locator('..').locator('time');
+  await expect(continueOnlyTime).toHaveText('50m');
+  await expect(continueOnlyTime).toHaveAttribute('title', '50 min ago');
+  const plainTitle = titles.nth(3);
+  const plainTime = plainTitle.locator('..').locator('time');
+  await expect(plainTime).toHaveText('1h ago');
+  const date = titles.nth(4).locator('..').locator('time');
+  await expect(date).toBeVisible();
+  expect(await date.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true,
+  );
+  expect((await plainTime.boundingBox())!.x).toBe(
+    (await plainTitle.boundingBox())!.x,
+  );
+  const heading = (await title.boundingBox())!;
+  const badge = (await pr.boundingBox())!;
+  expect(heading.y + heading.height).toBeLessThanOrEqual(badge.y);
+  const time = (await meta.locator('time').boundingBox())!;
+  expect(time.y + time.height / 2 - heading.y - heading.height / 2).toBeCloseTo(
+    21,
+  );
+  expect(
+    await titles.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const sessionRow = node.parentElement!;
+        const line = getComputedStyle(sessionRow, '::before');
+        return [
+          sessionRow.offsetHeight,
+          line.height === '1px' && line.content !== 'none',
+        ];
+      }),
+    ),
+  ).toEqual([
+    [56, false],
+    [56, true],
+    [56, true],
+    [56, true],
+    [56, false],
+  ]);
+  expect(
+    await meta.evaluate((el) => [
+      el.scrollWidth <= el.clientWidth,
+      el.scrollHeight <= el.clientHeight,
+    ]),
+  ).toEqual([true, true]);
+  await pr.tap();
+  await expect(
+    page.locator('[data-web-shell-session-action-sheet]'),
+  ).toBeVisible();
+});
+
 test.describe('Chromium CDP drawer gestures', () => {
   test.skip(
     ({ browserName }) => browserName === 'webkit',
@@ -108,6 +339,7 @@ test.describe('Chromium CDP drawer gestures', () => {
       });
       await expect(sidebar).toBeVisible();
       await expect(sidebar).not.toHaveAttribute('data-narrow');
+      await expect(sidebar).not.toHaveAttribute('data-ultra-narrow');
       const wideRow = sidebar
         .locator('[data-web-shell-session-title]')
         .filter({ hasText: 'Wide coarse continuation metadata' })
@@ -115,7 +347,7 @@ test.describe('Chromium CDP drawer gestures', () => {
       await expect(
         wideRow.locator('[class*="sessionContinuation"]'),
       ).toBeVisible();
-      await expect(wideRow).toHaveCSS('flex-wrap', 'nowrap');
+      await expect(wideRow).toHaveCSS('flex-wrap', 'wrap');
       const row = sidebar
         .locator('[data-web-shell-session-title]')
         .filter({ hasText: LONG_SESSION_TITLE })
@@ -124,19 +356,26 @@ test.describe('Chromium CDP drawer gestures', () => {
         .locator('[data-web-shell-session-title]')
         .boundingBox();
       if (!titleBox) throw new Error('The long session title is not laid out.');
-      expect(titleBox.width).toBeGreaterThan(110);
-      const prLink = row.locator('a[href]');
-      await prLink.evaluate((link) => {
-        link.addEventListener('click', (event) => event.preventDefault());
-      });
-      await prLink.dblclick();
-      await expect(
-        sidebar.getByRole('textbox', { name: /^Rename:/ }),
-      ).toHaveCount(0);
+      expect(titleBox.width).toBeGreaterThan(150);
+      const prButton = row.locator('button[data-web-shell-pr-badge]');
+      await expect(prButton).toBeVisible();
+      // Double-click rename is disabled on touch rows, and the badge only
+      // becomes a button on touch, so a rename assertion here cannot fail —
+      // the badge's dblclick exclusion is witnessed on the fine-pointer anchor
+      // branch in WebShellSidebar.session-pinning.test.tsx instead. What this
+      // spec can pin is that the gesture opens the sheet without navigating to
+      // another session; drawer survival is asserted after Escape below, since
+      // the modal sheet marks the drawer aria-hidden while it is open.
+      const sheet = page.locator('[data-web-shell-session-action-sheet]');
+      const hrefBefore = page.url();
+      await prButton.dblclick();
+      await expect(sheet).toBeVisible();
+      expect(page.url()).toBe(hrefBefore);
+      await sheet.press('Escape');
+      await expect(sheet).toHaveCount(0);
       await row
         .getByRole('button', { name: 'More actions', exact: true })
         .tap();
-      const sheet = page.locator('[data-web-shell-session-action-sheet]');
       await expect(sheet).toBeVisible();
       await sheet.press('Escape');
       await expect(sheet).toHaveCount(0);
@@ -367,13 +606,10 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: 'Embedded narrow row with PR and goal metadata' })
       .locator('..');
-    const previewPr = row.getByRole('link', { name: /Pull Request/ });
+    const previewPr = row.locator('button[data-web-shell-pr-badge]');
     await expect(previewPr).toBeVisible();
     await expect(previewPr).toHaveText('#52484 +1');
-    await expect(previewPr).toHaveAttribute(
-      'href',
-      'https://github.com/o/r/pull/52484',
-    );
+    await expect(previewPr).toHaveAttribute('aria-haspopup', 'dialog');
     await expect(row.getByTestId('session-goal-marker')).toBeVisible();
     await expect(row.locator('[class*="sessionGitIcon"]')).toBeHidden();
     const more = row.getByRole('button', { name: 'More actions', exact: true });
@@ -413,7 +649,9 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       exact: true,
     });
     await expect(attention).toBeVisible();
-    await expect(crowdedRow.locator('[class*="sessionLoading"]')).toBeVisible();
+    await expect(crowdedRow.locator('[class*="sessionLoading"]')).toHaveCount(
+      0,
+    );
     const scheduledMarker = crowdedRow.locator(
       '[data-web-shell-scheduled-task-session]',
     );
@@ -446,34 +684,24 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     expect(scheduledBox.height).toBeCloseTo(20, 1);
     expect(scheduledDotBox.y + scheduledDotBox.height / 2).toBeCloseTo(
       scheduledTitleBox.y + scheduledTitleBox.height / 2,
-      1,
+      2,
     );
-    const crowdedPr = crowdedRow.getByRole('link', {
-      name: /Pull Request/,
-    });
+    const crowdedPr = crowdedRow.locator('button[data-web-shell-pr-badge]');
     await expect(crowdedPr).toHaveText('#52484 +1');
-    const [
-      goalBox,
-      attentionBox,
-      crowdedMoreBox,
-      crowdedRowBox,
-      crowdedPrBox,
-      crowdedLoadingBox,
-    ] = await Promise.all([
-      goal.boundingBox(),
-      attention.boundingBox(),
-      crowdedMore.boundingBox(),
-      crowdedRow.boundingBox(),
-      crowdedPr.boundingBox(),
-      crowdedRow.locator('[class*="sessionLoading"]').boundingBox(),
-    ]);
+    const [goalBox, attentionBox, crowdedMoreBox, crowdedRowBox, crowdedPrBox] =
+      await Promise.all([
+        goal.boundingBox(),
+        attention.boundingBox(),
+        crowdedMore.boundingBox(),
+        crowdedRow.boundingBox(),
+        crowdedPr.boundingBox(),
+      ]);
     if (
       !goalBox ||
       !attentionBox ||
       !crowdedMoreBox ||
       !crowdedRowBox ||
-      !crowdedPrBox ||
-      !crowdedLoadingBox
+      !crowdedPrBox
     )
       throw new Error('The embedded crowded row is not laid out.');
     await testInfo.attach('embedded-crowded-layout', {
@@ -482,35 +710,28 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
         attentionBox,
         crowdedMoreBox,
         crowdedPrBox,
-        crowdedLoadingBox,
       }),
       contentType: 'application/json',
     });
     expectWrappedMetadataLayout(
-      [
-        scheduledBox,
-        scheduledTitleBox,
-        crowdedPrBox,
-        goalBox,
-        attentionBox,
-        crowdedLoadingBox,
-      ],
+      [scheduledBox, scheduledTitleBox, crowdedPrBox, goalBox, attentionBox],
       crowdedRowBox,
       crowdedMoreBox,
       'embedded-crowded-density',
+      scheduledTitleBox,
     );
     // The capsule's right edge is clickable at its centre, not its corners.
     const position = {
       x: crowdedPrBox.width - 2,
       y: crowdedPrBox.height / 2,
     };
-    const countHit = await crowdedPr.evaluate((link, position) => {
-      const bounds = link.getBoundingClientRect();
+    const countHit = await crowdedPr.evaluate((button, position) => {
+      const bounds = button.getBoundingClientRect();
       const point = { x: bounds.x + position.x, y: bounds.y + position.y };
       const target = document.elementFromPoint(point.x, point.y);
       return {
         point,
-        isLink: target ? link.contains(target) : false,
+        isBadgeButton: target ? button.contains(target) : false,
         target: target
           ? {
               html: target.outerHTML.slice(0, 600),
@@ -518,9 +739,9 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
               pointerEvents: getComputedStyle(target).pointerEvents,
             }
           : null,
-        link: {
+        button: {
           rect: bounds.toJSON(),
-          pointerEvents: getComputedStyle(link).pointerEvents,
+          pointerEvents: getComputedStyle(button).pointerEvents,
         },
         bodyPointerEvents: getComputedStyle(document.body).pointerEvents,
       };
@@ -530,8 +751,8 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       contentType: 'application/json',
     });
     expect(
-      countHit.isLink,
-      'the stacked PR count must remain a real link hit',
+      countHit.isBadgeButton,
+      'the stacked PR count must remain a real badge button hit',
     ).toBe(true);
     await crowdedPr.click({ trial: true, position });
     await page.screenshot({
@@ -563,16 +784,16 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     await expect(continuation).toBeVisible();
     await expect(continuation).toHaveCSS('opacity', '1');
     await expect(
-      continuationRow.locator('[class*="sessionMetaSlotReserved"]'),
-    ).toHaveCSS('display', 'contents');
+      continuationRow.locator('[data-web-shell-session-secondary-meta]'),
+    ).toBeVisible();
     const continuationGoal = continuationRow.getByTestId('session-goal-marker');
     const continuationMore = continuationRow.getByRole('button', {
       name: 'More actions',
       exact: true,
     });
-    const continuationPr = continuationRow.getByRole('link', {
-      name: /Pull Request/,
-    });
+    const continuationPr = continuationRow.locator(
+      'button[data-web-shell-pr-badge]',
+    );
     await expect(continuationPr).toHaveText('#52484 +1');
     const [
       rowBounds,
@@ -620,6 +841,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       rowBounds,
       moreBounds,
       'embedded-continuation-density',
+      titleBounds,
     );
     await continuationGoal.click({ trial: true });
     await continuationMore.tap();
@@ -638,10 +860,12 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: /^Loading only$/ })
       .locator('..');
-    const loadingOnlyMarker = loadingOnlyRow.locator(
-      '[class*="sessionLoading"]',
-    );
-    await expect(loadingOnlyMarker).toBeVisible();
+    await expect(
+      loadingOnlyRow.locator('[data-web-shell-session-running]'),
+    ).toBeVisible();
+    await expect(
+      loadingOnlyRow.locator('[class*="sessionLoading"]'),
+    ).toHaveCount(0);
     await expect(
       loadingOnlyRow.locator('[class*="sessionAttention"]'),
     ).toHaveCount(0);
@@ -649,13 +873,13 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       loadingOnlyRow.locator('[class*="sessionContinuation"]'),
     ).toHaveCount(0);
     await expect(
-      loadingOnlyRow.locator('[class*="sessionMetaSlotReserved"]'),
-    ).toHaveCSS('display', 'contents');
+      loadingOnlyRow.locator('[data-web-shell-session-secondary-meta]'),
+    ).toBeVisible();
     await expect(loadingOnlyRow).toHaveCSS('flex-wrap', 'wrap');
     await loadingOnlyRow.scrollIntoViewIfNeeded();
-    const loneLoadingPr = loadingOnlyRow.getByRole('link', {
-      name: /Pull Request/,
-    });
+    const loneLoadingPr = loadingOnlyRow.locator(
+      'button[data-web-shell-pr-badge]',
+    );
     const loneLoadingGoal = loadingOnlyRow.getByTestId('session-goal-marker');
     await expect(loneLoadingPr).toHaveText('#52484 +1');
     await expect(loneLoadingGoal).toBeVisible();
@@ -664,14 +888,12 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       loadingOnlyTitle,
       loneLoadingPrBox,
       loneLoadingGoalBox,
-      loneLoadingMarkerBox,
       loneLoadingMoreBox,
     ] = await Promise.all([
       loadingOnlyRow.boundingBox(),
       loadingOnlyRow.locator('[data-web-shell-session-title]').boundingBox(),
       loneLoadingPr.boundingBox(),
       loneLoadingGoal.boundingBox(),
-      loadingOnlyMarker.boundingBox(),
       loadingOnlyRow
         .getByRole('button', { name: 'More actions', exact: true })
         .boundingBox(),
@@ -681,20 +903,15 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       !loadingOnlyTitle ||
       !loneLoadingPrBox ||
       !loneLoadingGoalBox ||
-      !loneLoadingMarkerBox ||
       !loneLoadingMoreBox
     )
       throw new Error('The loading-only row is not fully laid out.');
     expectWrappedMetadataLayout(
-      [
-        loadingOnlyTitle,
-        loneLoadingPrBox,
-        loneLoadingGoalBox,
-        loneLoadingMarkerBox,
-      ],
+      [loadingOnlyTitle, loneLoadingPrBox, loneLoadingGoalBox],
       loadingOnlyBox,
       loneLoadingMoreBox,
       'embedded-loading-only-density',
+      loadingOnlyTitle,
     );
 
     const statusOnlyTitle = recent
@@ -710,8 +927,11 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
     const statusOnlyRow = statusOnlyTitle.locator('..');
     await expect(statusOnlyRow).toBeVisible();
     await expect(
-      statusOnlyRow.locator('[class*="sessionLoading"]'),
+      statusOnlyRow.locator('[data-web-shell-session-running]'),
     ).toBeVisible();
+    await expect(
+      statusOnlyRow.locator('[class*="sessionLoading"]'),
+    ).toHaveCount(0);
     await expect(
       statusOnlyRow.locator('[class*="sessionAttention"]'),
     ).toHaveCount(0);
@@ -719,7 +939,7 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       statusOnlyRow.locator('[class*="sessionContinuation"]'),
     ).toHaveCount(0);
     await expect(
-      statusOnlyRow.getByRole('link', { name: /Pull Request/ }),
+      statusOnlyRow.locator('[data-web-shell-pr-badge]'),
     ).toHaveCount(0);
     await expect(statusOnlyRow.getByTestId('session-goal-marker')).toHaveCount(
       0,
@@ -751,67 +971,48 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
       host.style.width = '280px';
     });
     await expect(sidebar).toHaveAttribute('data-narrow', '');
+    await expect(sidebar).toHaveAttribute('data-ultra-narrow', '');
     const fitRow = sidebar
       .getByTestId('recent-sessions')
       .locator('[data-web-shell-session-title]')
       .filter({ hasText: /^A$/ })
       .locator('..');
-    const fitPr = fitRow.getByRole('link', { name: /Pull Request/ });
-    const fitRunning = fitRow.locator('[class*="sessionLoading"]');
+    const fitPr = fitRow.locator('button[data-web-shell-pr-badge]');
     await expect(fitPr).toHaveText('#1');
     await expect(fitRow.getByTestId('session-goal-marker')).toHaveCount(0);
-    await expect(fitRunning).toBeVisible();
     await expect(
-      fitRow.locator('[class*="sessionMetaSlotReserved"]'),
-    ).toHaveCSS('display', 'contents');
+      fitRow.locator('[data-web-shell-session-running]'),
+    ).toBeVisible();
+    await expect(fitRow.locator('[class*="sessionLoading"]')).toHaveCount(0);
+    await expect(
+      fitRow.locator('[data-web-shell-session-secondary-meta]'),
+    ).toBeVisible();
     const fitMore = fitRow.getByRole('button', {
       name: 'More actions',
       exact: true,
     });
     await fitRow.scrollIntoViewIfNeeded();
-    const [
+    const [fitRowBox, fitTitleBox, fitPrBox, fitMoreBox, fitActionBox] =
+      await Promise.all([
+        fitRow.boundingBox(),
+        fitRow.locator('[data-web-shell-session-title]').boundingBox(),
+        fitPr.boundingBox(),
+        fitMore.boundingBox(),
+        fitRow.locator('[class*="sessionActions"]').boundingBox(),
+      ]);
+    if (!fitRowBox || !fitTitleBox || !fitPrBox || !fitMoreBox || !fitActionBox)
+      throw new Error('The two-line marked row is not fully laid out.');
+    expect(fitPrBox.y).toBeGreaterThanOrEqual(
+      fitTitleBox.y + fitTitleBox.height - BROWSER_LAYOUT_TOLERANCE_PX,
+    );
+    expectWrappedMetadataLayout(
+      [fitTitleBox, fitPrBox],
       fitRowBox,
-      fitTitleBox,
-      fitPrBox,
-      fitRunningBox,
       fitMoreBox,
-      fitActionBox,
-    ] = await Promise.all([
-      fitRow.boundingBox(),
-      fitRow.locator('[data-web-shell-session-title]').boundingBox(),
-      fitPr.boundingBox(),
-      fitRunning.boundingBox(),
-      fitMore.boundingBox(),
-      fitRow.locator('[class*="sessionActions"]').boundingBox(),
-    ]);
-    if (
-      !fitRowBox ||
-      !fitTitleBox ||
-      !fitPrBox ||
-      !fitRunningBox ||
-      !fitMoreBox ||
-      !fitActionBox
-    )
-      throw new Error('The single-line marked row is not fully laid out.');
-    const firstLineCenters = [fitTitleBox, fitPrBox, fitRunningBox].map(
-      (box) => box.y + box.height / 2,
+      'embedded-280-two-line',
+      fitTitleBox,
     );
-    expect(
-      Math.max(...firstLineCenters) - Math.min(...firstLineCenters),
-      'fixture must remain a genuinely single-line row',
-    ).toBeLessThanOrEqual(1);
-    for (const box of [fitTitleBox, fitPrBox, fitRunningBox]) {
-      expect(
-        rectanglesAreDisjoint(box, fitMoreBox, BROWSER_LAYOUT_TOLERANCE_PX),
-      ).toBe(true);
-    }
-    expect(fitActionBox.height).toBeCloseTo(fitRowBox.height - 4, 1);
-    expect(fitActionBox.y).toBeCloseTo(fitRowBox.y + 2, 1);
     expect(fitMoreBox.height).toBeCloseTo(26, 1);
-    expect(fitMoreBox.y + fitMoreBox.height / 2).toBeCloseTo(
-      fitRowBox.y + fitRowBox.height / 2,
-      1,
-    );
     expect(fitActionBox.y + fitActionBox.height).toBeLessThanOrEqual(
       fitRowBox.y + fitRowBox.height + BROWSER_LAYOUT_TOLERANCE_PX,
     );
@@ -823,6 +1024,9 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
 test('Recent touch rows keep actions reachable and preserve pointer focus @smoke', async ({
   browser,
 }, testInfo) => {
+  // This spec walks every dense row through tap, sheet, Escape and re-open
+  // cycles; measured at ~120s locally, above the 60s default.
+  test.setTimeout(180_000);
   const baseURL = resolveBaseURL(testInfo);
   const context = await browser.newContext({
     ...devices['iPhone 13'],
@@ -949,7 +1153,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
       'auto',
     );
     await expect(row.locator('[class*="sessionGitIcon"]')).toBeHidden();
-    await expect(row.getByRole('link', { name: /Pull Request/ })).toBeVisible();
+    await expect(row.locator('button[data-web-shell-pr-badge]')).toBeVisible();
     await expect(row.getByTestId('session-goal-marker')).toBeVisible();
     const runningRow = recent
       .locator('[data-web-shell-session-title]')
@@ -959,7 +1163,7 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
     const runningSpinner = runningRow.locator('[class*="sessionLoading"]');
     const runningDot = runningRow.locator('[data-web-shell-session-running]');
     await expect(runningGoal).toBeVisible();
-    await expect(runningSpinner).toBeVisible();
+    await expect(runningSpinner).toHaveCount(0);
     await expect(runningDot).toBeVisible();
     await row.scrollIntoViewIfNeeded();
     await runningRow.scrollIntoViewIfNeeded();
@@ -1005,8 +1209,12 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
     expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(
       sidebarBox.x + sidebarBox.width + BROWSER_LAYOUT_TOLERANCE_PX,
     );
+    const rowTitleBox = await row
+      .locator('[data-web-shell-session-title]')
+      .boundingBox();
+    if (!rowTitleBox) throw new Error('The Recent row title is not laid out.');
     expect(buttonBox.y + buttonBox.height / 2).toBeCloseTo(
-      rowBox.y + rowBox.height / 2,
+      rowTitleBox.y + rowTitleBox.height / 2,
       1,
     );
     expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(
@@ -1018,11 +1226,11 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
     expect(
       runningStatusSlotBox.y + runningStatusSlotBox.height / 2,
     ).toBeCloseTo(runningTitleBox.y + runningTitleBox.height / 2, 1);
-    const [runningGoalBox, runningSpinnerBox] = await Promise.all([
+    const [runningGoalBox, runningDotBox] = await Promise.all([
       runningGoal.boundingBox(),
-      runningSpinner.boundingBox(),
+      runningDot.boundingBox(),
     ]);
-    if (!runningGoalBox || !runningSpinnerBox)
+    if (!runningGoalBox || !runningDotBox)
       throw new Error('The running Recent row is not laid out.');
     expect(runningMore.x + runningMore.width).toBeLessThanOrEqual(
       runningRowBox.x + runningRowBox.width + BROWSER_LAYOUT_TOLERANCE_PX,
@@ -1032,17 +1240,17 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         runningRowBox,
         runningGoalBox,
         runningMore,
-        runningSpinnerBox,
+        runningDotBox,
       }),
       contentType: 'application/json',
     });
     expect(
       rectanglesAreDisjoint(
-        runningSpinnerBox,
+        runningDotBox,
         runningGoalBox,
         BROWSER_LAYOUT_TOLERANCE_PX,
       ),
-      'running and goal must not overlap in either dimension',
+      'running indicator and goal must not overlap in either dimension',
     ).toBe(true);
     await runningGoal.click({ trial: true });
     for (const metadata of statusRows) {
@@ -1050,47 +1258,61 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         .locator('[data-web-shell-session-title]')
         .filter({ hasText: metadata.displayName })
         .locator('..');
-      const pr = candidateRow.getByRole('link', { name: /Pull Request/ });
+      const pr = candidateRow.locator('button[data-web-shell-pr-badge]');
       const goal = candidateRow.getByTestId('session-goal-marker');
-      const status = candidateRow.locator(`[class*="${metadata.statusClass}"]`);
-      await expect(status).toBeVisible();
+      // Every dense row merges its running indicator into the left slot, so the
+      // right spinner must be gone on all of them — and a running row must still
+      // carry the left dot, or the merge silently dropped the state entirely.
+      await expect(
+        candidateRow.locator('[class*="sessionLoading"]'),
+      ).toHaveCount(0);
+      if (metadata.state.hasActivePrompt) {
+        await expect(
+          candidateRow.locator('[data-web-shell-session-running]'),
+        ).toBeVisible();
+      } else {
+        await expect(
+          candidateRow.locator('[data-web-shell-session-running]'),
+        ).toHaveCount(0);
+      }
+      if (metadata.statusClass !== 'sessionLoading') {
+        const status = candidateRow.locator(
+          `[class*="${metadata.statusClass}"]`,
+        );
+        await expect(status).toBeVisible();
+      }
       const statuses = candidateRow.locator(
-        '[class*="sessionAttention"], [class*="sessionContinuation"], [class*="sessionLoading"]',
+        '[class*="sessionAttention"], [class*="sessionContinuation"]',
       );
-      await expect(statuses).toHaveCount(
-        metadata.statusClass === 'sessionAttention' ? 2 : 1,
-      );
+      const expectedStatusCount =
+        metadata.statusClass === 'sessionLoading' ? 0 : 1;
+      await expect(statuses).toHaveCount(expectedStatusCount);
       for (const marker of await statuses.all()) {
         await expect(marker).toBeVisible();
         await expect(marker).toHaveCSS('opacity', '1');
       }
       await expect(pr).toHaveText(/#52484 \+1/);
       await expect(pr).toHaveAttribute('aria-label', /2 total.*Closed/);
-      await expect(pr).toHaveAttribute(
-        'href',
-        'https://github.com/o/r/pull/52484',
-      );
+      await expect(pr).toHaveAttribute('aria-haspopup', 'dialog');
       await expect(goal).toBeVisible();
       await expect(
-        candidateRow.locator('[class*="sessionMetaSlotReserved"]'),
-      ).toHaveCSS('display', 'contents');
+        candidateRow.locator('[data-web-shell-session-secondary-meta]'),
+      ).toBeVisible();
       const candidateMore = candidateRow.getByRole('button', {
         name: 'More actions',
         exact: true,
       });
       await candidateRow.scrollIntoViewIfNeeded();
-      const [rowBox, titleBox, prBox, goalBox, statusBox, moreBox] =
-        await Promise.all([
-          candidateRow.boundingBox(),
-          candidateRow.locator('[data-web-shell-session-title]').boundingBox(),
-          pr.boundingBox(),
-          goal.boundingBox(),
-          status.boundingBox(),
-          candidateMore.boundingBox(),
-        ]);
-      if (!rowBox || !titleBox || !prBox || !goalBox || !statusBox || !moreBox)
+      const [rowBox, titleBox, prBox, goalBox, moreBox] = await Promise.all([
+        candidateRow.boundingBox(),
+        candidateRow.locator('[data-web-shell-session-title]').boundingBox(),
+        pr.boundingBox(),
+        goal.boundingBox(),
+        candidateMore.boundingBox(),
+      ]);
+      if (!rowBox || !titleBox || !prBox || !goalBox || !moreBox)
         throw new Error(`${metadata.sessionId} is not laid out.`);
-      const statusBoxes: NonNullable<typeof statusBox>[] = [];
+      const statusBoxes: NonNullable<typeof prBox>[] = [];
       for (const marker of await statuses.all()) {
         const markerBox = await marker.boundingBox();
         if (!markerBox)
@@ -1103,7 +1325,6 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
           titleBox,
           prBox,
           goalBox,
-          statusBox,
           statusBoxes,
           moreBox,
         }),
@@ -1115,15 +1336,17 @@ test('Recent touch rows keep actions reachable and preserve pointer focus @smoke
         rowBox,
         moreBox,
         metadata.sessionId,
+        titleBox,
       );
       const actionBox = await candidateRow
         .locator('[class*="sessionActions"]')
         .boundingBox();
       if (!actionBox) throw new Error('The action layer is not laid out.');
       expect(actionBox.height).toBeCloseTo(moreBox.height, 1);
+      const secondLineBox = statusBoxes[0] ?? prBox;
       const point = {
         x: rowBox.x + rowBox.width - 4,
-        y: statusBox.y + statusBox.height / 2,
+        y: secondLineBox.y + secondLineBox.height / 2,
       };
       expect(point.y).toBeGreaterThan(moreBox.y + moreBox.height);
       const hitBeforeTap = await page.evaluate(({ x, y }) => {

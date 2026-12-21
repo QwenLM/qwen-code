@@ -18,8 +18,11 @@
   border-radius: 18px;
   background: color-mix(in srgb, var(--background) 92%, transparent);
   box-shadow: 0 10px 28px color-mix(in srgb, #000 9%, transparent);
-  font-size: 14px;
-  line-height: 1.2;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   white-space: nowrap;
   backdrop-filter: blur(8px);
 }
@@ -165,7 +168,10 @@
   align-items: center;
   gap: 8px;
   min-width: 0;
-  font-size: 14px;
+  font-size: var(
+    --web-shell-text-base,
+    calc(14px * var(--web-shell-font-scale, 1))
+  );
   line-height: 1.45;
 }
 
@@ -174,7 +180,10 @@
   align-items: center;
   justify-content: center;
   color: var(--muted-foreground);
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .loadingIcon {

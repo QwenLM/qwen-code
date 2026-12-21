@@ -338,7 +338,14 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/session\/([^/]+)\/artifacts$/,
     mapping: {
       method: '_qwen/session/artifacts',
-      extractParams: (segs) => ({ sessionId: segs[0] }),
+      extractParams: (segs, _body, _method, q) => {
+        const turnIds = q?.getAll('turnIds');
+        return {
+          sessionId: segs[0],
+          ...strParam(q, 'turnId'),
+          ...(turnIds?.length ? { turnIds } : {}),
+        };
+      },
     },
   },
   // GET /session/:id/attachments → _qwen/session/attachments
@@ -482,6 +489,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
       method: '_qwen/session/tasks',
       extractParams: (segs, _body, _method, query) => ({
         sessionId: segs[0],
+        ...boolParam(query, 'includeMonitorEvents'),
         ...boolParam(query, 'includeWorkflows'),
       }),
     },
@@ -659,7 +667,7 @@ export const ROUTE_TABLE: readonly RouteEntry[] = [
     pattern: /^\/workspace\/voice\/?$/,
     mapping: {
       method: '_qwen/workspace/voice',
-      extractParams: () => ({}),
+      extractParams: (_s, _b, _m, q) => boolParam(q, 'includeModels'),
     },
   },
   // POST /workspace/voice → _qwen/workspace/voice/set

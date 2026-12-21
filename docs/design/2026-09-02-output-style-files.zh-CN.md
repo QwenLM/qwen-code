@@ -42,11 +42,12 @@ kebab-case：它们正是为其他 CLI agent 编写的样式文件已经在用�
   `any configured root`。`homeDirOrEmpty()` 把根本读不出来的 home 目录
   （`os.homedir()` 抛错）视为缺失，因此**绝对路径** `QWEN_HOME` 下的 catalog 会
   降级到它仍能读到的样式，而不是抛错，并经与跳过文件相同的 debug 日志报告被丢弃
-  的根。该守卫只覆盖第二个 confine 根：更早的 `os.homedir()` 读取都没有守卫——
-  `QWEN_HOME` 未设置时是 `Storage.getGlobalQwenDir()` 与
-  `getUserOutputStylesRoot()`，写作 `~/...` 时是 `Storage.resolvePath()`——因此这些
-  配置仍会在到达该守卫之前抛错。波浪号写法要展开的正是那个读不出来
-  的 home，所以在本根上加任何守卫都救不回这一路。project 级保持单根。迁移后的
+  的根。`resolveUserStyleLevel()` 把 user 级整体守住：`getUserOutputStylesRoot()`
+  回落到 `homeDirOrEmpty()`，而仍会抛错的那几条读取——`QWEN_HOME` 未设置时的
+  `Storage.getGlobalQwenDir()`、写作 `~/...` 时的 `Storage.resolvePath()`——会被接住，
+  于是跳过该级而不是把异常抛出 catalog，内置样式与 project 级保持可用。波浪号写法要
+  展开的正是那个读不出来的 home，所以这一路仍然没有 user 级样式可读；跳过本身经同一条
+  debug 日志报告。project 级保持单根。迁移后的
   `QWEN_HOME` 应当仅由该用户可写：在共享或系统目录上，任何能写该目录的人都能指名
   调用用户 home 内的文件，而其正文会送达模型。
 - **`--bare` 与 `--safe-mode` 只保留内置样式。** 这两种模式本就忽略该设置并拒绝
