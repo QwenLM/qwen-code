@@ -5,11 +5,13 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceToolProfi
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.SessionRecovery;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCancelRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellChangeModelRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCommandOperation;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellConfirmExternalReattachRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellCreateRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellExportPage;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellExportRequest;
@@ -44,6 +46,7 @@ import com.alibaba.qwen.code.managedagent.model.SessionModelConfig;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationKind;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.session.ContextCompressionService;
+import com.alibaba.qwen.code.managedagent.session.ExternalOwnerRecoveryService;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.alibaba.qwen.code.managedagent.session.ManagedEventStreamService;
 import com.alibaba.qwen.code.managedagent.session.ManagedTaskCancelService;
@@ -174,6 +177,31 @@ public class WebShellAgentController {
             @Valid @RequestBody WebShellRecoveryRecheckRequest request) {
         return ResponseEntity.accepted().body(recovery.recheck(tenant.tenantId(),
                 tenant.actorId(), request.sessionId(), request.turnId()));
+    }
+
+    private ExternalOwnerRecoveryService externalOwnerRecovery;
+
+    @Autowired(required = false)
+    void setExternalOwnerRecovery(ExternalOwnerRecoveryService externalOwnerRecovery) {
+        this.externalOwnerRecovery = externalOwnerRecovery;
+    }
+
+    @PostMapping("/session-recovery/confirm-reattach")
+    public ResponseEntity<ExternalReattachResult> confirmExternalReattach(TenantContext tenant,
+            @Valid @RequestBody WebShellConfirmExternalReattachRequest request,
+            HttpServletRequest httpRequest, HttpServletResponse httpResponse) {
+        RequestIdFilter.useClientId(httpRequest, httpResponse, request.requestId());
+        if (externalOwnerRecovery == null) {
+            throw new ManagedAgentException(409, "external_owner_recovery_unavailable",
+                    "Owner-confirmed external recovery is unavailable.");
+        }
+        ExternalReattachResult result = externalOwnerRecovery.confirmReattach(
+                tenant.tenantId(), tenant.actorId(), request.sessionId(),
+                request.idempotencyKey(), request.reason());
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .header("X-Qwen-Idempotent-Replay", Boolean.toString(result.replayed()))
+                .body(result);
     }
 
     @PostMapping("/sessions/rename")

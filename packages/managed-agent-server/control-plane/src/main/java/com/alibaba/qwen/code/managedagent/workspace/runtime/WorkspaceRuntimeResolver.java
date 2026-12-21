@@ -44,6 +44,8 @@ public final class WorkspaceRuntimeResolver {
     private final boolean privateRootEnabled;
     private final boolean measuredTools;
     private final boolean webTerminal;
+    private final boolean externalWorkspaceEnabled;
+    private final boolean externalWebTerminal;
     private final boolean externalExecutionConfigured;
     private final ManagedAgentSettings.ManagedExtensions managedExtensions;
     // The capability hints use the Session's recorded binding, not its next resolved placement.
@@ -73,6 +75,8 @@ public final class WorkspaceRuntimeResolver {
         this.externalExecutionConfigured = properties.isExternalWorkspaceExecutionConfigured();
         this.measuredTools = properties.getRuntimeBroker().isToolMeasurements();
         this.webTerminal = properties.getRuntimeBroker().isWebTerminal();
+        this.externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
+        this.externalWebTerminal = properties.getRuntimeBroker().isExternalWebTerminal();
         if (managedExtensions.isEnabled() && !properties.getExtensions().isEnabled()) {
             throw new IllegalStateException("Managed extension execution requires extensions to be enabled");
         }
@@ -154,6 +158,9 @@ public final class WorkspaceRuntimeResolver {
             if (confined) {
                 throw WorkspaceExecutionProfile.confinementDenied();
             }
+            if (!externalWorkspaceEnabled) {
+                throw WorkspaceExecutionStore.unavailable();
+            }
             boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
             if (executable && !externalExecutionConfigured || hook && !executable
                     || externalRegistrations == null || !Set.of("session", "workspace").contains(boundSessionIsolationClass)) {
@@ -220,12 +227,34 @@ public final class WorkspaceRuntimeResolver {
      * path, so ssh and extension placements can never attach; the capability
      * hint must not advertise a terminal they would always refuse.
      */
+    public boolean isExternalBinding(ContextBinding binding) {
+        return authority.isExternal(binding);
+    }
+
     public boolean terminalCapable(SessionRecord session) {
-        if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
-            return false;
-        }
         ContextBinding binding = session.workspace();
         if (binding == null) {
+            return false;
+        }
+        if (authority.isExternal(binding)) {
+            if (!externalWebTerminal || !externalWorkspaceEnabled
+                    || !(WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                            || WorkspaceToolProfiles.isExternalShell(session.toolProfile()))) {
+                return false;
+            }
+            var repository = bindingRepository;
+            if (repository == null) {
+                return externalRegistrations != null
+                        && externalRegistrations.find(session.tenantId(), binding.getStorageId()).isPresent();
+            }
+            var latest = latestReadyBinding(repository, session);
+            return latest != null
+                    && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
+                            latest.getRequest().getProvisionerKind())
+                    && WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                            latest.getRequest().getScope().getCapabilityDigest());
+        }
+        if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
             return false;
         }
         if (ssh != null && ssh.runtimeStorage(binding) != null) {

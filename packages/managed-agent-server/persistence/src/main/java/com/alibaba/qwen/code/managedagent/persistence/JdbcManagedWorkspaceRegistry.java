@@ -361,8 +361,10 @@ public class JdbcManagedWorkspaceRegistry
         // An out-of-enum stored value (only reachable by an out-of-band
         // write past V53's CHECK) fails closed exactly like a revoked
         // grant, never into valueOf's IllegalArgumentException.
-        return roles.isEmpty() ? WorkspaceAccess.NONE
-                : WorkspaceAccess.valueOf(roles.getFirst());
+        if (roles.isEmpty() || !ExternalPrivateWorkspaceGuard.admitsWorkspace(jdbc, tenantId, actorId, workspaceId)) {
+            return WorkspaceAccess.NONE;
+        }
+        return WorkspaceAccess.valueOf(roles.getFirst());
     }
 
     /** The read half of {@link #accessOf}: one grant read per decision. */
@@ -382,6 +384,8 @@ public class JdbcManagedWorkspaceRegistry
                         + " WHERE r.tenant_id = ? AND a.actor_id = ? AND a.role IN ('READER', 'OPERATOR', 'OWNER')"
                         + " AND r.workspace_id > ? ORDER BY r.workspace_id LIMIT ?",
                 (result, row) -> workspaceRow(result), tenantId, actorId, after, limit);
+        rows = ExternalPrivateWorkspaceGuard.filterAdmitted(
+                jdbc, tenantId, actorId, rows, WorkspaceRow::storageId, WorkspaceRow::storageKind);
         return withDefaults(tenantId, summarize(tenantId, rows));
     }
 
@@ -400,6 +404,8 @@ public class JdbcManagedWorkspaceRegistry
                         + " AND a.actor_id = ? AND a.role IN ('READER',"
                         + " 'OPERATOR', 'OWNER')",
                 (result, row) -> workspaceRow(result), tenantId, workspaceId, actorId);
+        rows = ExternalPrivateWorkspaceGuard.filterAdmitted(
+                jdbc, tenantId, actorId, rows, WorkspaceRow::storageId, WorkspaceRow::storageKind);
         return rows.isEmpty() ? null : findOneReadable(tenantId, rows.getFirst());
     }
 
@@ -438,6 +444,8 @@ public class JdbcManagedWorkspaceRegistry
                         + " AND a.actor_id = ? AND a.role IN ('READER',"
                         + " 'OPERATOR', 'OWNER')",
                 (result, row) -> workspaceRow(result), arguments.toArray());
+        rows = ExternalPrivateWorkspaceGuard.filterAdmitted(
+                jdbc, tenantId, actorId, rows, WorkspaceRow::storageId, WorkspaceRow::storageKind);
         return readableGrants(tenantId, rows);
     }
 
@@ -670,7 +678,8 @@ public class JdbcManagedWorkspaceRegistry
                 (result, row) -> new AccessRow(WorkspaceAccess.valueOf(
                         result.getString("role"))), tenantId,
                 workspaceId, actorId);
-        if (access.isEmpty() || !access.getFirst().value().canRead()) {
+        if (access.isEmpty() || !access.getFirst().value().canRead()
+                || !ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, tenantId, actorId, record.getStorageId())) {
             if (selection == null) {
                 throw workspaceRequired();
             }

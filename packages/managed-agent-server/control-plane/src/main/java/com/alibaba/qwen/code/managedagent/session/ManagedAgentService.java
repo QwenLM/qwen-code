@@ -182,7 +182,9 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     @Autowired
     void configureTerminal(ManagedAgentSettings properties) {
-        terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal();
+        terminalEnabled = () -> properties.getRuntimeBroker().isWebTerminal()
+                || (properties.getRuntimeBroker().isExternalWorkspaceEnabled()
+                        && properties.getRuntimeBroker().isExternalWebTerminal());
         externalUserShellEnabled = () -> properties.getRuntimeBroker().isExternalUserShell();
     }
 
@@ -224,9 +226,11 @@ public class ManagedAgentService implements UserMessagePolicy {
     void configureExternalFiles(ManagedAgentSettings properties) {
         externalFilesConfiguration = RuntimeProviderKinds.EXTERNAL_WORKSPACE
                 .equals(properties.getRuntimeBroker().getProvisioner());
+        externalWorkspaceEnabled = properties.getRuntimeBroker().isExternalWorkspaceEnabled();
         externalExecutionConfiguration = properties.isExternalWorkspaceExecutionConfigured();
     }
 
+    private boolean externalWorkspaceEnabled;
     private boolean externalExecutionConfiguration;
 
     @Autowired(required = false)
@@ -593,7 +597,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         if (profile == null) {
             return;
         }
-        if (!externalFilesConfiguration || !harness.supportsLifecycle(profile)) {
+        if ((!externalFilesConfiguration && !externalWorkspaceEnabled) || !harness.supportsLifecycle(profile)) {
             throw new ManagedAgentException(409, "unsupported_feature",
                     "The requested Hosted Workspace tool profile is unavailable.");
         }
