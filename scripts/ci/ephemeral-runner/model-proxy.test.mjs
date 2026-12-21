@@ -276,3 +276,30 @@ test('slot model proxy streams SSE, rejects oversized bodies with 413, and abort
   await new Promise((resolve) => setTimeout(resolve, 100));
   assert.equal(upstreamAborted, true);
 });
+
+test('slot model proxy close reports success only once teardown is confirmed', async (t) => {
+  const upstream = await startFakeUpstream(t, (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ ok: true }));
+  });
+  const proxy = await startSlotModelProxy({
+    bindHost: '127.0.0.1',
+    upstreamBaseUrl: upstream.baseUrl,
+    apiKey: 'real-key',
+  });
+  t.after(() => proxy.close().catch(() => {}));
+
+  // Two closes racing the same listener: the loser must not report a teardown
+  // it never confirmed, or the manager drops the slot's handle and replenishes
+  // while the listener may still be up.
+  const results = await Promise.allSettled([proxy.close(), proxy.close()]);
+  assert.equal(
+    results.filter((result) => result.status === 'fulfilled').length,
+    1,
+  );
+  const rejected = results.find((result) => result.status === 'rejected');
+  assert.equal(rejected.reason.code, 'ERR_SERVER_NOT_RUNNING');
+
+  // Once teardown is confirmed, close stays idempotent.
+  await proxy.close();
+});

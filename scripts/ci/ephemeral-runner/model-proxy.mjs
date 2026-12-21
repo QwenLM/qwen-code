@@ -360,11 +360,14 @@ export async function startSlotModelProxy(options) {
   const close = async () => {
     revoke();
     if (closed) return;
-    closed = true;
     server.closeAllConnections?.();
     await new Promise((resolveClose, rejectClose) => {
       server.close((err) => (err ? rejectClose(err) : resolveClose()));
     });
+    // Only after teardown is confirmed: the manager keeps the slot's proxy
+    // handle until close() resolves, so latching this early would let a
+    // failed teardown be reported as done and the slot be replenished.
+    closed = true;
   };
 
   return {
