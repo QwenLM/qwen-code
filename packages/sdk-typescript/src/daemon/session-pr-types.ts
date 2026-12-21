@@ -76,7 +76,7 @@ export interface DaemonSessionPrActivity {
   latestComment?: DaemonSessionPrCommentActivity;
   verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
-  unresolvedReviewThreadsTruncated?: boolean;
+  unresolvedReviewThreadsTruncated?: true;
 }
 
 export type DaemonSessionPrRole = 'review' | 'verify' | 'fix';

@@ -53,7 +53,14 @@ function parseTimestamp(value: string | undefined): number {
   return Number.isFinite(ms) ? ms : NaN;
 }
 
-function activityFreshnessMs(activity: DaemonSessionPrActivity): number {
+export type MergeablePrActivity = Omit<
+  DaemonSessionPrActivity,
+  'unresolvedReviewThreadsTruncated'
+> & {
+  unresolvedReviewThreadsTruncated?: boolean;
+};
+
+function activityFreshnessMs(activity: MergeablePrActivity): number {
   const observed = parseTimestamp(activity.observedAt);
   const comments = parseTimestamp(activity.commentsObservedAt);
   if (!Number.isFinite(observed) && !Number.isFinite(comments)) return NaN;
@@ -61,6 +68,18 @@ function activityFreshnessMs(activity: DaemonSessionPrActivity): number {
     Number.isFinite(observed) ? observed : -Infinity,
     Number.isFinite(comments) ? comments : -Infinity,
   );
+}
+
+function normalizeMergedPrActivity(
+  activity: MergeablePrActivity | undefined,
+): DaemonSessionPrActivity | undefined {
+  if (!activity) return undefined;
+  if (activity.unresolvedReviewThreadsTruncated !== false) {
+    return activity as DaemonSessionPrActivity;
+  }
+  const { unresolvedReviewThreadsTruncated: _cleared, ...normalized } =
+    activity;
+  return normalized;
 }
 
 function pickFresherVerification(
@@ -87,19 +106,10 @@ function pickFresherVerification(
   return left;
 }
 
-/**
- * Merge two PR activity snapshots when they describe the same HEAD (or one
- * side omits HEAD): defined fields on the newer snapshot take precedence while
- * missing fields from the other snapshot are preserved. Verification is
- * chosen by its own `updatedAt`, an explicit `reviewDecision: null` clears a
- * stale cached approval on tie, and differing HEADs keep the newer snapshot.
- * A fresh non-draft merge state or complete thread sample also clears stale
- * draft/truncation markers omitted by older slim responses.
- */
-export function mergeSameHeadPrActivity(
-  primary: DaemonSessionPrActivity | undefined,
-  fallback: DaemonSessionPrActivity | undefined,
-): DaemonSessionPrActivity | undefined {
+function mergeSameHeadPrActivityRaw(
+  primary: MergeablePrActivity | undefined,
+  fallback: MergeablePrActivity | undefined,
+): MergeablePrActivity | undefined {
   if (!primary) return fallback;
   if (!fallback) return primary;
   const primaryMs = activityFreshnessMs(primary);
@@ -123,8 +133,8 @@ export function mergeSameHeadPrActivity(
   const baseMs = preferPrimary ? fallbackMs : primaryMs;
   const overlayDefined = Object.fromEntries(
     Object.entries(overlay).filter(([, value]) => value !== undefined),
-  ) as Partial<DaemonSessionPrActivity>;
-  const merged: DaemonSessionPrActivity = { ...base, ...overlayDefined };
+  ) as Partial<MergeablePrActivity>;
+  const merged: MergeablePrActivity = { ...base, ...overlayDefined };
   if (
     (!comparable || primaryMs === fallbackMs) &&
     (primary.reviewDecision === null || fallback.reviewDecision === null)
@@ -142,18 +152,48 @@ export function mergeSameHeadPrActivity(
   ) {
     merged.isDraft = false;
   }
+  const overlayCommentsMs = parseTimestamp(overlay.commentsObservedAt);
+  const baseCommentsMs = parseTimestamp(base.commentsObservedAt);
   if (
-    merged.unresolvedReviewThreadsTruncated === true &&
-    overlay.unresolvedReviewThreadsTruncated === undefined
+    Number.isFinite(baseCommentsMs) &&
+    Number.isFinite(overlayCommentsMs) &&
+    baseCommentsMs > overlayCommentsMs
   ) {
-    const overlayCommentsMs = parseTimestamp(overlay.commentsObservedAt);
-    const baseCommentsMs = parseTimestamp(base.commentsObservedAt);
-    if (
-      Number.isFinite(overlayCommentsMs) &&
-      (!Number.isFinite(baseCommentsMs) || overlayCommentsMs >= baseCommentsMs)
-    ) {
+    merged.commentsObservedAt = base.commentsObservedAt;
+    if (base.unresolvedReviewThreads !== undefined) {
+      merged.unresolvedReviewThreads = base.unresolvedReviewThreads;
+    } else {
+      delete merged.unresolvedReviewThreads;
+    }
+    if (base.unresolvedReviewThreadsTruncated !== undefined) {
+      merged.unresolvedReviewThreadsTruncated =
+        base.unresolvedReviewThreadsTruncated;
+    } else {
+      delete merged.unresolvedReviewThreadsTruncated;
+    }
+    if (base.latestComment !== undefined) {
+      merged.latestComment = base.latestComment;
+    } else {
+      delete merged.latestComment;
+    }
+  } else if (
+    Number.isFinite(overlayCommentsMs) &&
+    (!Number.isFinite(baseCommentsMs) || overlayCommentsMs > baseCommentsMs)
+  ) {
+    if (overlay.unresolvedReviewThreads === undefined) {
+      delete merged.unresolvedReviewThreads;
+    }
+    if (overlay.unresolvedReviewThreadsTruncated !== true) {
       merged.unresolvedReviewThreadsTruncated = false;
     }
+  } else if (
+    overlay.unresolvedReviewThreadsTruncated === false ||
+    (base.unresolvedReviewThreadsTruncated === false &&
+      (!comparable || primaryMs === fallbackMs) &&
+      (!Number.isFinite(overlayCommentsMs) ||
+        overlayCommentsMs === baseCommentsMs))
+  ) {
+    merged.unresolvedReviewThreadsTruncated = false;
   }
   const verification = pickFresherVerification(
     primary.verification,
@@ -169,15 +209,33 @@ export function mergeSameHeadPrActivity(
 }
 
 /**
+ * Merge two PR activity snapshots when they describe the same HEAD (or one
+ * side omits HEAD): defined fields on the newer snapshot take precedence while
+ * missing fields from the other snapshot are preserved. Verification is
+ * chosen by its own `updatedAt`, an explicit `reviewDecision: null` clears a
+ * stale cached approval on tie, and differing HEADs keep the newer snapshot.
+ * A fresh non-draft merge state or complete thread sample also clears stale
+ * draft/truncation markers omitted by older slim responses.
+ */
+export function mergeSameHeadPrActivity(
+  primary: MergeablePrActivity | undefined,
+  fallback: MergeablePrActivity | undefined,
+): DaemonSessionPrActivity | undefined {
+  return normalizeMergedPrActivity(
+    mergeSameHeadPrActivityRaw(primary, fallback),
+  );
+}
+
+/**
  * Resolve the freshest activity across several snapshots (e.g. watch row
  * session cache, fresh `/pr-links` bindings, and catalog sessions). Equal
  * timestamps prefer earlier arguments.
  */
 export function mergePrActivitySnapshots(
-  snapshots: ReadonlyArray<DaemonSessionPrActivity | undefined>,
+  snapshots: ReadonlyArray<MergeablePrActivity | undefined>,
 ): DaemonSessionPrActivity | undefined {
   const present = snapshots.filter(
-    (snapshot): snapshot is DaemonSessionPrActivity => snapshot !== undefined,
+    (snapshot): snapshot is MergeablePrActivity => snapshot !== undefined,
   );
   if (present.length === 0) return undefined;
   const sorted = [...present].sort((a, b) => {
@@ -188,11 +246,11 @@ export function mergePrActivitySnapshots(
     if (!Number.isFinite(bMs)) return 1;
     return aMs - bMs;
   });
-  let merged: DaemonSessionPrActivity | undefined;
+  let merged: MergeablePrActivity | undefined;
   for (const snapshot of sorted) {
-    merged = mergeSameHeadPrActivity(merged, snapshot);
+    merged = mergeSameHeadPrActivityRaw(merged, snapshot);
   }
-  return merged;
+  return normalizeMergedPrActivity(merged);
 }
 
 const STORAGE_KEY = 'qwen.webShell.prAttentionAck.v1';

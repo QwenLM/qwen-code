@@ -11,7 +11,10 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
-import { mergeSameHeadPrActivity } from '../../utils/prAttention';
+import {
+  mergeSameHeadPrActivity,
+  type MergeablePrActivity,
+} from '../../utils/prAttention';
 
 export interface LinkedPrSession {
   sessionId: string;
@@ -21,7 +24,7 @@ export interface LinkedPrSession {
 export interface RawPrLinkRecord {
   url: string;
   sessionId: string;
-  activity?: DaemonSessionPrActivity;
+  activity?: MergeablePrActivity;
 }
 
 function shortSessionLabel(sessionId: string, title?: string): string {
@@ -99,9 +102,9 @@ export function mergePrSessionLinkMaps(
 
 function pickNewerActivity(
   current: DaemonSessionPrActivity | undefined,
-  candidate: DaemonSessionPrActivity,
+  candidate: MergeablePrActivity,
 ): DaemonSessionPrActivity {
-  return mergeSameHeadPrActivity(current, candidate) ?? candidate;
+  return mergeSameHeadPrActivity(current, candidate)!;
 }
 
 export function indexPrActivitiesFromLinks(

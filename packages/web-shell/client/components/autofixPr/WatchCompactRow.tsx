@@ -26,7 +26,11 @@ import {
   type AutofixPrWatchPhase,
 } from '../../utils/autofixPrWatches';
 import { formatRelativeTime } from '../../utils/formatRelativeTime';
-import { hasFailingVerificationForHead } from '../../utils/prAttention';
+import {
+  hasFailingVerificationForHead,
+  mergePrActivitySnapshots,
+  type MergeablePrActivity,
+} from '../../utils/prAttention';
 import { PrLinkGroup } from '../dialogs/PrLinkGroup';
 import {
   AutofixPrWatchSummary,
@@ -62,7 +66,7 @@ export interface WatchCompactRowLink {
   sessionId: string;
   kind: 'binding' | 'verify';
   role?: 'review' | 'verify' | 'fix';
-  activity?: DaemonSessionPrActivity;
+  activity?: MergeablePrActivity;
   cwd: string;
 }
 
@@ -242,13 +246,7 @@ function phaseTone(
 function latestActivity(
   links: ReadonlyArray<WatchCompactRowLink>,
 ): DaemonSessionPrActivity | undefined {
-  const observed = (activity: DaemonSessionPrActivity) => {
-    const ms = Date.parse(activity.observedAt);
-    return Number.isFinite(ms) ? ms : -Infinity;
-  };
-  return links
-    .flatMap((link) => (link.activity ? [link.activity] : []))
-    .sort((a, b) => observed(b) - observed(a))[0];
+  return mergePrActivitySnapshots(links.map((link) => link.activity));
 }
 
 function catalogStatus(

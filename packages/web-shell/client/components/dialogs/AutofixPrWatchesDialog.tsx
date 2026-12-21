@@ -134,13 +134,7 @@ interface AutofixPrWatchesDialogProps {
 
 type PrGroup = ReturnType<typeof usePrGroups>['groups'][number];
 function latestActivity(links: PrGroup['links']) {
-  const time = (value: string) => {
-    const ms = Date.parse(value);
-    return Number.isFinite(ms) ? ms : -Infinity;
-  };
-  return links
-    .flatMap((link) => link.activity ?? [])
-    .sort((a, b) => time(b.observedAt) - time(a.observedAt))[0];
+  return mergePrActivitySnapshots(links.map((link) => link.activity));
 }
 
 type VisibleCard = {

@@ -10,14 +10,15 @@ import {
   matchesHexShaPrefix,
   mergePrActivitySnapshots,
   mergeSameHeadPrActivity,
+  type MergeablePrActivity,
 } from './prAttention';
 const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
 const T0 = '2026-12-19T10:00:00Z';
 const T1 = '2026-12-19T10:05:00Z';
 const activity = (
-  overrides: Partial<DaemonSessionPrActivity> = {},
-): DaemonSessionPrActivity => ({
+  overrides: Partial<MergeablePrActivity> = {},
+): MergeablePrActivity => ({
   observedAt: T0,
   headSha: HEAD_A,
   ...overrides,
@@ -138,37 +139,53 @@ describe('mergeSameHeadPrActivity', () => {
         ?.reviewDecision,
     ).toBeNull();
     const staleMarkers = activity({
-      observedAt: T0,
+      commentsObservedAt: T0,
       isDraft: true,
       mergeStateStatus: 'draft',
+      unresolvedReviewThreads: 2,
       unresolvedReviewThreadsTruncated: true,
     });
-    expect(
-      mergePrActivitySnapshots([
-        activity({
-          observedAt: T1,
-          commentsObservedAt: T1,
-          reviewDecision: 'approved',
-          mergeStateStatus: 'clean',
-        }),
-        staleMarkers,
-      ]),
-    ).toMatchObject({
-      isDraft: false,
-      unresolvedReviewThreadsTruncated: false,
-    });
+    const t1 = (overrides: Partial<MergeablePrActivity>) =>
+      activity({ observedAt: T1, commentsObservedAt: T1, ...overrides });
+    const clearedFromMerge = mergePrActivitySnapshots([
+      t1({ reviewDecision: 'approved', mergeStateStatus: 'clean' }),
+      staleMarkers,
+    ]);
+    expect([
+      clearedFromMerge?.isDraft,
+      clearedFromMerge?.unresolvedReviewThreads,
+      clearedFromMerge?.unresolvedReviewThreadsTruncated,
+    ]).toEqual([false, undefined, undefined]);
+    const threeWay = mergePrActivitySnapshots([
+      t1({
+        isDraft: false,
+        unresolvedReviewThreads: 0,
+        unresolvedReviewThreadsTruncated: false,
+      }),
+      t1({ unresolvedReviewThreadsTruncated: true }),
+      staleMarkers,
+    ]);
+    expect([
+      threeWay?.isDraft,
+      threeWay?.unresolvedReviewThreadsTruncated,
+    ]).toEqual([false, undefined]);
     expect(
       mergeSameHeadPrActivity(
         activity({
-          observedAt: T1,
-          isDraft: false,
+          observedAt: '2026-12-19T10:10:00Z',
+          commentsObservedAt: T0,
+          unresolvedReviewThreads: 0,
           unresolvedReviewThreadsTruncated: false,
         }),
-        staleMarkers,
+        t1({
+          unresolvedReviewThreads: 3,
+          unresolvedReviewThreadsTruncated: true,
+        }),
       ),
     ).toMatchObject({
-      isDraft: false,
-      unresolvedReviewThreadsTruncated: false,
+      commentsObservedAt: T1,
+      unresolvedReviewThreads: 3,
+      unresolvedReviewThreadsTruncated: true,
     });
   });
 });

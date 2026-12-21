@@ -358,9 +358,7 @@ function isDaemonSessionPrActivity(
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true)
   );
 }
 
