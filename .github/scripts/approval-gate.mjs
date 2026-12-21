@@ -477,10 +477,30 @@ export function runMergeGroup({
   return { skipped: false, state: 'success', description, headSha };
 }
 
+export const MANAGED_SCHEMA_APPROVERS = ['doudouOUC'];
+const MANAGED_SCHEMA_APPROVER_LOGINS = new Set(
+  MANAGED_SCHEMA_APPROVERS.map((login) => login.toLowerCase()),
+);
+const MANAGED_SCHEMA_PROTECTED_PATH =
+  /^(?:packages\/managed-agent-server\/persistence\/src\/main\/resources\/db\/managed-schema\/|scripts\/(?:check-flyway-migrations\.js|check-immutable-managed-schema\.js|flyway-migration-utils\.js|recheck-managed-schema-reset\.js)$|\.github\/workflows\/managed-schema-reset-(?:signal|recheck)\.yml$)/;
 const SENSITIVE_PATH =
   /^(?:\.github\/(?:workflows\/|scripts\/|actions\/|CODEOWNERS$)|packages\/core\/src\/)/;
 const NON_PRODUCTION =
   /^(?:docs\/)|(?:^|\/)(?:__tests__|tests|generated)\/|\.(?:md|mdx|(?:test|spec|generated)\.[cm]?[jt]sx?|schema\.(?:ts|json))$/;
+
+export function needsManagedSchemaOwner(files) {
+  for (const { filename, previous_filename } of files) {
+    const paths = previous_filename
+      ? [filename, previous_filename]
+      : [filename];
+    if (
+      paths.some((path) => path && MANAGED_SCHEMA_PROTECTED_PATH.test(path))
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
 
 export function needsMaintainer(files) {
   let lines = 0;
@@ -488,7 +508,16 @@ export function needsMaintainer(files) {
     const paths = previous_filename
       ? [filename, previous_filename]
       : [filename];
-    if (paths.some((path) => !path || SENSITIVE_PATH.test(path))) return true;
+    if (
+      paths.some(
+        (path) =>
+          !path ||
+          SENSITIVE_PATH.test(path) ||
+          MANAGED_SCHEMA_PROTECTED_PATH.test(path),
+      )
+    ) {
+      return true;
+    }
     if (paths.every((path) => NON_PRODUCTION.test(path))) continue;
     if (!Number.isSafeInteger(changes) || changes < 0) return true;
     lines += changes;
@@ -995,18 +1024,63 @@ function evaluatePull({ repo, pr, pull, teams, permissionToken, gh, sleep }) {
     );
   }
   const counted = [...countedCurrent, ...preserved.map((r) => r.user.login)];
+  const requiresSchemaOwner =
+    !blocked &&
+    needsManagedSchemaOwner(files) &&
+    !MANAGED_SCHEMA_APPROVER_LOGINS.has((pull.user?.login ?? '').toLowerCase());
+  let missingSchemaOwnerApproval = false;
+  if (requiresSchemaOwner) {
+    const ownerInCounted = counted.some((login) =>
+      MANAGED_SCHEMA_APPROVER_LOGINS.has(login.toLowerCase()),
+    );
+    if (!ownerInCounted) {
+      const ownerReviews = allReviews.filter(({ user }) =>
+        MANAGED_SCHEMA_APPROVER_LOGINS.has(user?.login?.toLowerCase()),
+      );
+      const ownerCurrent = approvers(
+        ownerReviews,
+        headSha,
+        pull.user?.login ?? '',
+      ).filter((login) =>
+        WRITE_PERMISSIONS.has(
+          readPermission({ repo, login, permissionToken, gh, sleep }),
+        ),
+      );
+      const ownerPreserved =
+        ownerCurrent.length === 0
+          ? preservedApprovalReviews({
+              repo,
+              pr,
+              pull,
+              reviews: ownerReviews,
+              permissionToken,
+              gh,
+              sleep,
+              hashes: diffHashes,
+            })
+          : [];
+      missingSchemaOwnerApproval =
+        ownerCurrent.length === 0 && ownerPreserved.length === 0;
+    }
+  }
 
   const { ok, summary } = evaluate(counted, {
     tier,
     preserved:
       preserved.length > 0 && countedCurrent.length < REQUIRED_APPROVALS,
   });
-  const state = !blocked && ok ? 'success' : 'pending';
+  const state =
+    !blocked && ok && !missingSchemaOwnerApproval ? 'success' : 'pending';
+  const schemaApproverList = MANAGED_SCHEMA_APPROVERS.map(
+    (login) => `@${login}`,
+  ).join(' / ');
   const description = touchesSignal
     ? 'PR changes the approval-gate signal; needs an admin merge'
     : listingIncomplete
       ? `File listing incomplete (${files.length}/${pull.changed_files}); needs an admin merge`
-      : summary;
+      : missingSchemaOwnerApproval
+        ? `Waiting for Managed schema approval from ${schemaApproverList}`
+        : summary;
   return { state, description, counted };
 }
 
