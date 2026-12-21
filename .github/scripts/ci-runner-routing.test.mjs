@@ -156,6 +156,7 @@ function evalExpression(
     ],
     // review-trust classifies the resolved PR head, including on comment events.
     [/needs\.review-trust\.outputs\.untrusted != 'true'/, String(sameRepo)],
+    [/needs\.review-trust\.outputs\.untrusted == 'true'/, String(!sameRepo)],
     [/github\.event\.pull_request(?!\.)/, String(hasPullRequestPayload)],
     [
       /contains\(fromJSON\('\["OWNER","MEMBER","COLLABORATOR"\]'\), github\.event\.pull_request\.author_association\)/,
@@ -3875,14 +3876,15 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
     );
     const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
     const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
+    const EPHEMERAL_REVIEW_LABELS = ['self-hosted', 'ecs-review-ephemeral'];
     const HOSTED_LABELS = ['ubuntu-latest'];
 
     const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
     const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
     const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
 
-    // Write verification admits fork requests to authorization, but their
-    // review still runs on a GitHub-hosted runner.
+    // Write verification admits fork requests to authorization; untrusted
+    // review jobs route to the dedicated disposable ECS review pool.
     assert.deepEqual(
       evalRunsOn(reviewAuth, {
         ecsDisabled: false,
@@ -3899,7 +3901,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
         sameRepo: false,
         verifiedWrite: true,
       }),
-      HOSTED_LABELS,
+      EPHEMERAL_REVIEW_LABELS,
     );
     assert.deepEqual(
       evalRunsOn(triageAuth, {
@@ -3911,8 +3913,9 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
       ECS_LABELS,
     );
 
-    // Unverified fork pull_request_target stays hosted on all three gates.
-    for (const expr of [reviewAuth, reviewJob, triageAuth]) {
+    // Unverified fork pull_request_target stays hosted on the authorization
+    // gates, while review-pr targets the dedicated ephemeral ECS review pool.
+    for (const expr of [reviewAuth, triageAuth]) {
       assert.deepEqual(
         evalRunsOn(expr, {
           ecsDisabled: false,
@@ -3923,6 +3926,15 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
         HOSTED_LABELS,
       );
     }
+    assert.deepEqual(
+      evalRunsOn(reviewJob, {
+        ecsDisabled: false,
+        eventName: 'pull_request_target',
+        sameRepo: false,
+        verifiedWrite: false,
+      }),
+      EPHEMERAL_REVIEW_LABELS,
+    );
 
     // Authorization can use ECS for these events regardless of the PR head.
     for (const eventName of [
@@ -3948,8 +3960,8 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
           sameRepo: false,
           verifiedWrite: false,
         }),
-        HOSTED_LABELS,
-        `review-pr must isolate fork heads on ${eventName}`,
+        EPHEMERAL_REVIEW_LABELS,
+        `review-pr must isolate fork heads on ${eventName} in ecs-review-ephemeral`,
       );
       assert.deepEqual(
         evalRunsOn(reviewJob, {

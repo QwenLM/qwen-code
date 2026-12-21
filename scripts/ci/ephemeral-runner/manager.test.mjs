@@ -3875,3 +3875,175 @@ test('remote ssh disk-check parse failure names the host and df line', async (t)
     return true;
   });
 });
+
+test('modelProxy rejects shared ecs-qwen-ephemeral label and missing dockerHost bindHost', async (t) => {
+  const f = await fixture(t);
+  const keyFile = join(f.config.stateDir, 'model.key');
+  await writeFile(keyFile, 'real-key\n', { mode: 0o600 });
+
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        labels: ['self-hosted', 'ecs-qwen-ephemeral'],
+        modelProxy: {
+          upstreamBaseUrl: 'https://example.invalid/v1',
+          upstreamApiKeyFile: keyFile,
+        },
+      }),
+    /ecs-qwen-ephemeral/,
+  );
+
+  assert.throws(
+    () =>
+      createManager({
+        ...f.config,
+        labels: ['self-hosted', 'ecs-review-ephemeral'],
+        dockerHost: 'ssh://runner-ctl@hz15',
+        modelProxy: {
+          upstreamBaseUrl: 'https://example.invalid/v1',
+          upstreamApiKeyFile: keyFile,
+        },
+      }),
+    /modelProxy\.bindHost is required/,
+  );
+});
+
+test('modelProxy injects distinct per-slot short tokens and revokes on cleanup', async (t) => {
+  const f = await fixture(t);
+  const keyFile = join(f.config.stateDir, 'model.key');
+  await writeFile(keyFile, 'real-upstream-key\n', { mode: 0o600 });
+
+  const started = [];
+  let proxySeq = 0;
+  const startModelProxy = async (opts) => {
+    proxySeq += 1;
+    const handle = {
+      port: 41000 + proxySeq,
+      bindHost: opts.bindHost,
+      clientHost: opts.clientHost,
+      baseUrl: `http://${opts.clientHost}:${41000 + proxySeq}`,
+      token: `slot-token-${proxySeq}`,
+      revoked: false,
+      closed: false,
+      revoke() {
+        this.revoked = true;
+      },
+      async close() {
+        this.revoked = true;
+        this.closed = true;
+      },
+    };
+    started.push({ opts, handle });
+    return handle;
+  };
+
+  const command = async (program, args, options) => {
+    if (
+      program === 'docker' &&
+      args[0] === 'network' &&
+      args[1] === 'inspect' &&
+      args.includes('{{(index .IPAM.Config 0).Gateway}}')
+    ) {
+      return '172.29.0.1\n';
+    }
+    return f.command(program, args, options);
+  };
+
+  const manager = createManager(
+    {
+      ...f.config,
+      labels: ['self-hosted', 'ecs-review-ephemeral'],
+      modelProxy: {
+        upstreamBaseUrl: 'https://example.invalid/v1',
+        upstreamApiKeyFile: keyFile,
+        maxRequests: 250,
+        maxConcurrent: 4,
+      },
+    },
+    { command, startModelProxy },
+  );
+
+  await manager.cycle(1);
+  await manager.cycle(1);
+
+  assert.equal(started.length, 2);
+  assert.equal(started[0].opts.bindHost, '172.29.0.1');
+  assert.equal(started[0].opts.apiKey, 'real-upstream-key');
+  assert.equal(started[0].handle.revoked, true);
+  assert.equal(started[0].handle.closed, true);
+  assert.equal(started[1].handle.revoked, true);
+  assert.equal(started[1].handle.closed, true);
+
+  const createCalls = f.calls.filter(
+    (c) => c.program === 'docker' && c.args[0] === 'create',
+  );
+  assert.equal(createCalls.length, 2);
+  assert.equal(
+    createCalls[0].options.env.QWEN_EPHEMERAL_MODEL_PROXY_TOKEN,
+    'slot-token-1',
+  );
+  assert.equal(
+    createCalls[1].options.env.QWEN_EPHEMERAL_MODEL_PROXY_TOKEN,
+    'slot-token-2',
+  );
+  assert.equal(
+    createCalls[0].options.env.QWEN_EPHEMERAL_MODEL_PROXY_URL,
+    'http://172.29.0.1:41001',
+  );
+  assert.ok(createCalls[0].args.includes('--security-opt'));
+  assert.ok(createCalls[0].args.includes('no-new-privileges:true'));
+  assert.notEqual(
+    createCalls[0].options.env.OPENAI_API_KEY,
+    'real-upstream-key',
+  );
+});
+
+test('modelProxy fails closed when proxy close fails during cleanup', async (t) => {
+  const f = await fixture(t);
+  const keyFile = join(f.config.stateDir, 'model.key');
+  await writeFile(keyFile, 'real-upstream-key\n', { mode: 0o600 });
+
+  let failClose = true;
+  const startModelProxy = async (opts) => ({
+    port: 42001,
+    bindHost: opts.bindHost,
+    clientHost: opts.clientHost,
+    baseUrl: `http://${opts.clientHost}:42001`,
+    token: 'ephemeral-token',
+    revoke() {},
+    async close() {
+      if (failClose) throw new Error('proxy close failure');
+    },
+  });
+
+  const command = async (program, args, options) => {
+    if (
+      program === 'docker' &&
+      args[0] === 'network' &&
+      args[1] === 'inspect' &&
+      args.includes('{{(index .IPAM.Config 0).Gateway}}')
+    ) {
+      return '172.29.0.1\n';
+    }
+    return f.command(program, args, options);
+  };
+
+  const manager = createManager(
+    {
+      ...f.config,
+      labels: ['self-hosted', 'ecs-review-ephemeral'],
+      modelProxy: {
+        upstreamBaseUrl: 'https://example.invalid/v1',
+        upstreamApiKeyFile: keyFile,
+      },
+    },
+    { command, startModelProxy },
+  );
+
+  await assert.rejects(manager.cycle(1), /proxy close failure/);
+  // Next cycle must still enter cleanup and refuse to replenish until close succeeds.
+  await assert.rejects(manager.cycle(1), /proxy close failure/);
+  failClose = false;
+  await manager.cycle(1);
+});
