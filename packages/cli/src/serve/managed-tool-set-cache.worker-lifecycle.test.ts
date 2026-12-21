@@ -14,7 +14,6 @@ import { performance } from 'node:perf_hooks';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { compileManagedExtensionPackage } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
@@ -40,6 +39,7 @@ import {
   createManagedToolSet,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
+import { ManagedWorkerToolConfig } from './managed-runtime-toolset.js';
 import {
   WORKSPACE_ACTIVATION_ROUTE,
   WORKSPACE_CAPABILITY_DIGEST,
@@ -574,7 +574,10 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
     );
     tempDirs.push(ws);
     const cache = new ManagedToolSetCache();
-    const caSpy = vi.spyOn(Config.prototype, 'getCommitAttributionService');
+    const caSpy = vi.spyOn(
+      ManagedWorkerToolConfig.prototype,
+      'getCommitAttributionService',
+    );
     const controller = new AbortController();
     try {
       const toolSet = cache.getOrCreate({
@@ -599,7 +602,9 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
         expect(fs.readFileSync(target, 'utf8')).toBe(`v2-${i}`);
       }
 
-      const cachedConfig = caSpy.mock.contexts[0] as Config | undefined;
+      const cachedConfig = caSpy.mock.contexts[0] as
+        | ManagedWorkerToolConfig
+        | undefined;
       expect(cachedConfig).toBeDefined();
       expect(
         cachedConfig!.getCommitAttributionService().getAttributions().size,
