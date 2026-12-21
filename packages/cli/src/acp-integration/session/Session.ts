@@ -16234,12 +16234,14 @@ export class Session implements SessionContext {
               isDenialFallbackReason(outcome.reason) ||
               outcome.reason === 'classifier_unavailable' ||
               outcome.reason === 'external_write' ||
+              outcome.reason === 'external_read' ||
               outcome.reason === 'external_directory';
 
             if (
               outcome.message &&
               (outcome.reason === 'classifier_unavailable' ||
                 outcome.reason === 'external_write' ||
+                outcome.reason === 'external_read' ||
                 outcome.reason === 'external_directory' ||
                 isDenialFallbackReason(outcome.reason) ||
                 (outcome.reason === 'safety_check' &&
