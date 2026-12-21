@@ -122,11 +122,20 @@ describe('daemon log redaction escape boundaries', () => {
     const spaceCookieHeader =
       'Cookie: api key=spaceCookieApiKey; session=spaceCookieSessionSecret';
     const mixedQuoteRun3 = String.raw`{\"password\":\"prefix${rq(3, "'")},\"host\":\"mixedQuoteRun3Secret\",\"user\":\"BENIGN\"}`;
+    const cookieTailShapes = [
+      String.raw`Cookie: a=\"directCookieTail note=directTailNoteSecret\"`,
+      String.raw`Set-Cookie: a=\"directSetCookieTail status=directTailStatusSecret\"`,
+      String.raw`Cookie: a=\"directClosedTail note=directClosedSecret\" noteKept=ok`,
+      'Cookie: a=\\"directTabTail\tx=directTabSecret\\"',
+      'Cookie: a b c d e f=longSpaceCookieSecret; sid=longSpaceCookieSidSecret status=200',
+      'Set-Cookie: a b c d e f g=longSpaceSetCookieSecret; path=/',
+    ];
     const reviewShapesOut = [
       ...truncFieldShapes,
       ...unknownSchemeShapes,
       spaceCookieHeader,
       mixedQuoteRun3,
+      ...cookieTailShapes,
     ]
       .map((line) => redactDaemonLogText(line))
       .join('\n');
@@ -145,10 +154,19 @@ describe('daemon log redaction escape boundaries', () => {
       'spaceCookieApiKey',
       'spaceCookieSessionSecret',
       'mixedQuoteRun3Secret',
+      'directTailNoteSecret',
+      'directTailStatusSecret',
+      'directClosedSecret',
+      'directTabSecret',
+      'longSpaceCookieSecret',
+      'longSpaceCookieSidSecret',
+      'longSpaceSetCookieSecret',
     ]) {
       expect(reviewShapesOut).not.toContain(secret);
     }
     expect(reviewShapesOut).toContain('Cookie: [REDACTED]');
+    expect(reviewShapesOut).toContain('noteKept=ok');
+    expect(reviewShapesOut).toContain('status=200');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );

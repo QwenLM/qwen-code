@@ -71,11 +71,10 @@ const AUTH_HEADER_UNQUOTED_RE =
 const AUTH_HEADER_UNKNOWN_SCHEME_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|\\+["']|\\+u002[27])([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*[ \t]+)([^\r\n]+)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
-// without crossing into subsequent space-separated log fields. Cookie names
-// may contain up to four space-separated words (`api key`, `x api key`), kept
-// bounded so a long wordy header stays linear.
-const COOKIE_PAIR_NAME = `[^\\s,;="'&}\\]]+(?:[ \\t]+[^\\s,;="'&}\\]]+){0,4}`;
-const COOKIE_PAIR = `(?:${COOKIE_PAIR_NAME}=${ESCAPED_QUOTED_VALUE}|${COOKIE_PAIR_NAME}=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
+// without crossing into subsequent space-separated log fields. Space-containing
+// cookie pair names (`api key`, multi-word keys of any length) are handled
+// fail-closed by the Cookie pre-pass before this pattern runs.
+const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
@@ -486,50 +485,162 @@ function isUnescapedQuote(line: string, index: number, quote: string): boolean {
   );
 }
 
-function findQuotedFieldEnd(line: string, position: number): number {
-  let open = position - 1;
-  while (open >= 0 && !isUnescapedQuote(line, open, '"')) {
-    open -= 1;
+function collectUnescapedDoubleQuotes(line: string): number[] {
+  const positions: number[] = [];
+  for (let i = 0; i < line.length; i += 1) {
+    if (line[i] === '"' && countPrecedingBackslashes(line, i) % 2 === 0) {
+      positions.push(i);
+    }
   }
+  return positions;
+}
+
+function findQuoteBefore(quotes: number[], position: number): number {
+  let lo = 0;
+  let hi = quotes.length - 1;
+  let result = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (quotes[mid]! < position) {
+      result = quotes[mid]!;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return result;
+}
+
+function findQuoteAtOrAfter(quotes: number[], position: number): number {
+  let lo = 0;
+  let hi = quotes.length - 1;
+  let result = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (quotes[mid]! >= position) {
+      result = quotes[mid]!;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
+  }
+  return result;
+}
+
+function findQuotedFieldEnd(
+  line: string,
+  position: number,
+  unescapedQuotes: number[],
+): number {
+  const open = findQuoteBefore(unescapedQuotes, position);
   if (open < 1 || line[open - 1] !== '=') return -1;
-  for (let i = position; i < line.length; i += 1) {
-    if (isUnescapedQuote(line, i, '"')) return i;
+  return findQuoteAtOrAfter(unescapedQuotes, position);
+}
+
+function firstEscapedTokenAtOrAfter(
+  tokens: EscapedQuoteToken[],
+  position: number,
+): number {
+  let lo = 0;
+  let hi = tokens.length - 1;
+  let result = tokens.length;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (tokens[mid]!.start >= position) {
+      result = mid;
+      hi = mid - 1;
+    } else {
+      lo = mid + 1;
+    }
   }
-  return -1;
+  return result;
 }
 
 // For a direct (non-field) Cookie header, find where its `;`-separated pairs
 // stop before a following space-separated `key=` log field. Escaped quote
-// tokens and plain-quoted values stay inside the header value.
-function findUnquotedCookieHeaderEnd(line: string, start: number): number {
-  let inQuote: string | null = null;
+// token spans and plain-quoted values stay inside the header value. Also
+// reports whether any pair name before `=` contains inner whitespace.
+function findUnquotedCookieHeaderEnd(
+  line: string,
+  start: number,
+  escapedTokens: EscapedQuoteToken[],
+): { end: number; spacedKey: boolean } {
+  let inPlainQuote: string | null = null;
+  let openEscaped: EscapedQuoteToken | null = null;
   let segmentHasEquals = false;
+  let inKey = true;
+  let keyChars = 0;
+  let keyPendingSpace = false;
+  let spacedKey = false;
   const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
-  for (let i = start; i < line.length; i += 1) {
+  let tokenIndex = firstEscapedTokenAtOrAfter(escapedTokens, start);
+  let i = start;
+  while (i < line.length) {
+    const token = escapedTokens[tokenIndex];
+    if (token && token.start === i) {
+      if (openEscaped === null) {
+        openEscaped = token;
+      } else if (
+        token.run === openEscaped.run &&
+        token.unicode === openEscaped.unicode &&
+        token.char === openEscaped.char
+      ) {
+        openEscaped = null;
+      }
+      i = token.end;
+      tokenIndex += 1;
+      continue;
+    }
+    if (openEscaped !== null) {
+      i = token && token.start > i ? token.start : i + 1;
+      continue;
+    }
     const ch = line[i]!;
-    if (inQuote !== null) {
-      if (isUnescapedQuote(line, i, inQuote)) inQuote = null;
+    if (inPlainQuote !== null) {
+      if (isUnescapedQuote(line, i, inPlainQuote)) inPlainQuote = null;
+      i += 1;
       continue;
     }
     if (ch === '"' || ch === "'") {
-      if (isUnescapedQuote(line, i, ch)) inQuote = ch;
+      if (isUnescapedQuote(line, i, ch)) {
+        inPlainQuote = ch;
+        inKey = false;
+      }
+      i += 1;
       continue;
     }
     if (ch === '=') {
+      inKey = false;
       segmentHasEquals = true;
+      i += 1;
       continue;
     }
     if (ch === ';') {
       segmentHasEquals = false;
+      inKey = true;
+      keyChars = 0;
+      keyPendingSpace = false;
+      i += 1;
       continue;
     }
     if (ch === ' ' || ch === '\t') {
-      if (!segmentHasEquals) continue;
-      fieldAfter.lastIndex = i;
-      if (fieldAfter.test(line)) return i;
+      if (segmentHasEquals) {
+        fieldAfter.lastIndex = i;
+        if (fieldAfter.test(line)) return { end: i, spacedKey };
+      } else if (inKey && keyChars > 0) {
+        keyPendingSpace = true;
+      }
+      i += 1;
+      continue;
     }
+    if (inKey) {
+      if (keyPendingSpace && keyChars > 0) spacedKey = true;
+      keyChars += 1;
+      keyPendingSpace = false;
+    }
+    i += 1;
   }
-  return line.length;
+  return { end: line.length, spacedKey };
 }
 
 function hasCookieEscapedQuote(
@@ -540,10 +651,22 @@ function hasCookieEscapedQuote(
   return COOKIE_ESCAPED_QUOTE_TOKEN_RE.test(line.slice(start, end));
 }
 
+function hasSpacedCookieHeaderPair(
+  line: string,
+  start: number,
+  end: number,
+): boolean {
+  if (end <= start) return false;
+  return /(?:^|;)[ \t]*[^\s,;="'&}\]]+(?:[ \t]+[^\s,;="'&}\]]+)+(?=[ \t]*=)/.test(
+    line.slice(start, end),
+  );
+}
+
 // A Cookie/Set-Cookie header value written through JSON.stringify spells its
 // inner quotes as escaped tokens; the plain pair pattern would replace only
-// the leading backslash and leave the value visible. A quoted writer field
-// bounds redaction to that field, and a direct header is bounded to its
+// the leading backslash and leave the value visible. Space-containing pair
+// names of any word count also redact the whole header here. A quoted writer
+// field bounds redaction to that field, and a direct header is bounded to its
 // `;`-separated pairs so later note/status fields and the message survive;
 // any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
@@ -551,6 +674,10 @@ const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
 function redactEscapedCookieHeaders(line: string): string {
   let out = '';
   let cursor = 0;
+  let unescapedQuotes: number[] | null = null;
+  let escapedTokens: EscapedQuoteToken[] | null = null;
+  let hasBackslash: boolean | null = null;
+  let hasDoubleQuote: boolean | null = null;
   COOKIE_HEADER_PREFIX_RE.lastIndex = 0;
   for (
     let match = COOKIE_HEADER_PREFIX_RE.exec(line);
@@ -559,10 +686,28 @@ function redactEscapedCookieHeaders(line: string): string {
   ) {
     if (match.index < cursor) continue;
     const end = match.index + match[0].length;
-    const quotedEnd = findQuotedFieldEnd(line, match.index);
-    const headerEnd =
-      quotedEnd >= 0 ? quotedEnd : findUnquotedCookieHeaderEnd(line, end);
-    if (!hasCookieEscapedQuote(line, end, headerEnd)) {
+    hasDoubleQuote ??= line.includes('"');
+    unescapedQuotes ??= hasDoubleQuote
+      ? collectUnescapedDoubleQuotes(line)
+      : [];
+    const quotedEnd = findQuotedFieldEnd(line, match.index, unescapedQuotes);
+    let headerEnd: number;
+    let spacedKey: boolean;
+    if (quotedEnd >= 0) {
+      headerEnd = quotedEnd;
+      spacedKey = hasSpacedCookieHeaderPair(line, end, headerEnd);
+    } else {
+      hasBackslash ??= line.includes('\\');
+      escapedTokens ??= hasBackslash ? collectEscapedQuoteTokens(line) : [];
+      const direct = findUnquotedCookieHeaderEnd(line, end, escapedTokens);
+      headerEnd = direct.end;
+      spacedKey = direct.spacedKey;
+    }
+    hasBackslash ??= line.includes('\\');
+    const shouldRedact =
+      spacedKey ||
+      (hasBackslash && hasCookieEscapedQuote(line, end, headerEnd));
+    if (!shouldRedact) {
       COOKIE_HEADER_PREFIX_RE.lastIndex = headerEnd;
       continue;
     }
