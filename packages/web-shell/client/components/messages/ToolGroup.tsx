@@ -2595,7 +2595,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               <ThinkingDoneIcon />
             ) : commands ? (
-              <Spinner className="motion-reduce:animate-none" />
+              <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
             ) : (
