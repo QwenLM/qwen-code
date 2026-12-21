@@ -83,6 +83,7 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   // Edit tool — "Edit" is also a meta-category covering edit + write_file
   edit: 'edit',
   Edit: 'edit',
+  EditFile: 'edit',
   EditTool: 'edit',
 
   // Notebook Edit tool — also matched by "Edit" meta-category rules
@@ -1691,6 +1692,15 @@ function realpathNearestExisting(filePath: string): string | undefined {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * Normalize a DNS hostname for permission matching by lowercasing and
+ * stripping a trailing DNS root dot (e.g. "Example.COM." → "example.com").
+ */
+export function normalizeDomainHostname(hostname: string): string {
+  const normalized = hostname.trim().toLowerCase();
+  return normalized.endsWith('.') ? normalized.slice(0, -1) : normalized;
+}
+
+/**
  * Match a domain against a WebFetch domain specifier.
  *
  * Specifier format: `domain:example.com`
@@ -1710,12 +1720,12 @@ export function matchesDomainPattern(
     ? specifier.substring(7).trim()
     : specifier.trim();
 
-  if (!pattern || !domain) {
+  const normalizedDomain = normalizeDomainHostname(domain);
+  const normalizedPattern = normalizeDomainHostname(pattern);
+
+  if (!normalizedPattern || !normalizedDomain) {
     return false;
   }
-
-  const normalizedDomain = domain.toLowerCase();
-  const normalizedPattern = pattern.toLowerCase();
 
   // Exact match
   if (normalizedDomain === normalizedPattern) {
