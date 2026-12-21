@@ -45,7 +45,7 @@ const call = (
     id,
   );
 
-test('collapsed live command rows never render terminal output or a line count', async ({
+test('collapsed live command rows never render terminal output or a line count @smoke', async ({
   page,
 }) => {
   const scenario = createWebShellDaemonScenario({

@@ -208,6 +208,15 @@ describe('shell result presentation', () => {
       ).not.toContain('shellBodyWaiting');
     },
   );
+  it('keeps output styling and spacing once a running card has output', () => {
+    render(tool('health OK', { status: 'in_progress' }));
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
+  });
   it.each([
     ['cancelled', null],
     ['timed_out', null],

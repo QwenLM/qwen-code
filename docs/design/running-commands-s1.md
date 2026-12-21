@@ -34,9 +34,10 @@ no output. The shared tool-group padding is untouched.
 
 A collapsed group whose summary is a live Shell row dims its expansion chevron
 slightly, so the affordance is visible without competing with the row content.
-The hint applies only while collapsed and only to live Shell rows; hovering or
-focusing the group restores full opacity, and expanding switches to the
-down chevron.
+The hint applies only while collapsed and only when the live Shell rows are the
+summary actually shown: a streaming thought takes over the header, and the hint
+goes away with the rows. Hovering or focusing the group restores full opacity,
+and expanding switches to the down chevron.
 
 ## Acceptance and open questions
 
@@ -44,6 +45,8 @@ Pin in a browser against the built bundle that no output text, credential or
 line count reaches the collapsed row even when `rawOutput` carries them, while
 the derived facts and clocks are still rendered, and that the page does not
 scroll horizontally at phone width. Pin in component tests that the tighter
-expanded spacing applies only to the active-with-no-output state, and that the
-chevron hint is present only for a collapsed running Shell group. Check the
-document size gate. No open protocol questions.
+expanded spacing applies only to the active-with-no-output state — including
+that a running card which already has output keeps the regular styling — and
+that the chevron hint is present only for a collapsed running Shell group with
+no streaming thought. The browser pin carries `@smoke` so PR CI executes it.
+Check the document size gate. No open protocol questions.

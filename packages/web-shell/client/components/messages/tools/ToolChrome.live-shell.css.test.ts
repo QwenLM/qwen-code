@@ -47,7 +47,12 @@ describe('waiting shell card and live chevron styling', () => {
   });
 
   it('compacts the waiting output placeholder', () => {
+    expect(declsOf('.expandedOutput').get('padding')).toBe('0');
     expect(declsOf('.shellWaiting').get('padding')).toBe('4px 0');
+    // Same specificity as the base output rule, so it only wins by coming later.
+    expect(ruleOrder('.shellWaiting')).toBeGreaterThan(
+      ruleOrder('.expandedOutput'),
+    );
   });
 
   it('dims the collapsed live chevron without hiding it', () => {

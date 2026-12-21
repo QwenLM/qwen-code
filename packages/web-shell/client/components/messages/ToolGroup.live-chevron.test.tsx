@@ -48,7 +48,10 @@ describe('live command group chevron', () => {
     }
   });
 
-  function renderGroup(tool: ACPToolCall): HTMLElement {
+  function renderGroup(
+    tool: ACPToolCall,
+    thoughts?: { id: string; content: string; isStreaming: boolean }[],
+  ): HTMLElement {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
@@ -57,7 +60,7 @@ describe('live command group chevron', () => {
       root.render(
         <I18nProvider language="en">
           <WebShellCustomizationProvider value={{}}>
-            <ToolGroup tools={[tool]} />
+            <ToolGroup tools={[tool]} thoughts={thoughts} />
           </WebShellCustomizationProvider>
         </I18nProvider>,
       );
@@ -81,5 +84,17 @@ describe('live command group chevron', () => {
     act(() => (running.querySelector('button') as HTMLButtonElement).click());
     expect(running.querySelector('[class*="chatChevronDown"]')).not.toBeNull();
     expect(running.querySelector('[class*="chatChevronRightLive"]')).toBeNull();
+  });
+
+  it('drops the live hint while a streaming thought replaces the live rows', () => {
+    const thinking = renderGroup(
+      shellTool({ status: 'in_progress', startTime: Date.now() }),
+      [{ id: 't1', content: 'Pondering', isStreaming: true }],
+    );
+    expect(thinking.textContent).toContain('Thinking');
+    expect(thinking.querySelector('time')).toBeNull();
+    expect(
+      thinking.querySelector('[class*="chatChevronRight"]')?.className,
+    ).not.toContain('chatChevronRightLive');
   });
 });
