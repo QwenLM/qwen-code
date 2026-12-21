@@ -5,6 +5,7 @@
  */
 
 import { resolveModelConfig } from '@qwen-code/qwen-code-core/models/modelConfigResolver.js';
+import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { ModelRegistry } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type {
   ModelProvidersConfig,
@@ -28,11 +29,15 @@ export interface InboxModelRoute {
   label: string;
   model: string;
   protocol: InboxModelProtocol;
+  registryRouteKey: string;
   endpoint: string;
   apiKey: string;
 }
 
-type InboxCompletionRoute = Omit<InboxModelRoute, 'protocol'> & {
+type InboxCompletionRoute = Omit<
+  InboxModelRoute,
+  'protocol' | 'registryRouteKey'
+> & {
   protocol?: InboxModelProtocol;
 };
 
@@ -55,8 +60,50 @@ const INBOX_PROTOCOLS: ReadonlySet<string> = new Set<InboxModelProtocol>([
 ]);
 
 const MAX_TOKENS = 4096;
+const SUPERVISOR_MAX_TOKENS = 8192;
 const MAX_RESPONSE_BYTES = 256 * 1024;
 const ANTHROPIC_VERSION = '2023-06-01';
+
+type CompletionErrorCode =
+  | 'rateLimited'
+  | 'timeout'
+  | 'unavailable'
+  | 'invalid';
+
+export class CompletionError extends Error {
+  constructor(
+    readonly code: CompletionErrorCode,
+    message = 'Inbox model failed',
+  ) {
+    super(message);
+    this.name = 'CompletionError';
+  }
+}
+
+interface CompletionOptions {
+  maxTokens?: number;
+  allowSystemMessages?: boolean;
+  anthropicProxyIdentity?: boolean;
+  allowAnthropicThinking?: boolean;
+  requireAnthropicEndTurn?: boolean;
+  requireGeminiStop?: boolean;
+}
+
+const SUPERVISOR_COMPLETION: CompletionOptions = {
+  maxTokens: SUPERVISOR_MAX_TOKENS,
+  allowSystemMessages: true,
+  anthropicProxyIdentity: true,
+  allowAnthropicThinking: true,
+  requireAnthropicEndTurn: true,
+  requireGeminiStop: true,
+};
+
+function isAnthropicNativeEndpoint(endpoint: string): boolean {
+  const hostname = new URL(endpoint).hostname.toLowerCase();
+  return (
+    hostname === 'api.anthropic.com' || hostname.endsWith('.anthropic.com')
+  );
+}
 
 function isInboxModelProtocol(value: string): value is InboxModelProtocol {
   return INBOX_PROTOCOLS.has(value);
@@ -92,6 +139,9 @@ function buildEndpoint(
   }
 }
 
+const NON_CHAT_MODEL_ID_PATTERN =
+  /(?:^|[-_/.:])(?:dall-e|gpt-image|imagen|flux|sdxl|stable-diffusion|midjourney|cogview|cogvideo|seedream|seedance|kolors|sora|veo|kling|hailuo|pika|runway|image|video|audio|voice|realtime|tts|asr|ocr|speech|transcribe|embedding|embeddings|rerank|reranker|moderation|whisper|sambert|gummy|t2v|i2v|t2i|i2i)(?:$|[-_/.:])|(?:^|[-_/.:])(?:sensevoice|cosyvoice|paraformer)|realtime$/i;
+
 export function inboxRoutes({
   modelProviders,
   providerProtocol,
@@ -107,6 +157,7 @@ export function inboxRoutes({
     if (
       !protocol ||
       model.visionOnly ||
+      NON_CHAT_MODEL_ID_PATTERN.test(id) ||
       !baseUrl ||
       !envKey ||
       !Object.hasOwn(env, envKey) ||
@@ -140,6 +191,7 @@ export function inboxRoutes({
         label: model.label,
         model: id,
         protocol,
+        registryRouteKey: getModelPreferenceKey(model.authType, id, baseUrl),
         endpoint: buildEndpoint(url, protocol, id),
         apiKey,
       },
@@ -188,15 +240,6 @@ export const promptText = z
       !!value.trim() && Buffer.byteLength(value) <= INBOX_PROMPT_MAX_BYTES,
   );
 
-const strictMessages = z
-  .array(
-    z.object({
-      role: z.enum(['user', 'assistant']),
-      content: z.string(),
-    }),
-  )
-  .min(1);
-
 const openaiReply = z.object({
   choices: z.tuple([
     z.object({
@@ -211,23 +254,34 @@ const openaiReply = z.object({
   ]),
 });
 
-const anthropicReply = z.object({
-  type: z.literal('message').optional(),
-  role: z.literal('assistant'),
-  stop_reason: z
-    .string()
-    .nullable()
-    .optional()
-    .refine((value) => value !== 'tool_use'),
-  content: z
-    .array(
-      z.object({
-        type: z.literal('text'),
-        text: z.string(),
-      }),
-    )
-    .min(1),
-});
+const anthropicBlocks = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('text'), text: z.string() }),
+  z.object({ type: z.literal('thinking') }),
+  z.object({ type: z.literal('redacted_thinking') }),
+]);
+
+function anthropicReplySchema(options: CompletionOptions) {
+  return z.object({
+    type: z.literal('message').optional(),
+    role: z.literal('assistant'),
+    stop_reason: options.requireAnthropicEndTurn
+      ? z.literal('end_turn')
+      : z
+          .string()
+          .nullable()
+          .optional()
+          .refine((value) => value !== 'tool_use'),
+    content: z
+      .array(anthropicBlocks)
+      .min(1)
+      .refine(
+        (blocks) =>
+          blocks.some((block) => block.type === 'text') &&
+          (options.allowAnthropicThinking ||
+            blocks.every((block) => block.type === 'text')),
+      ),
+  });
+}
 
 const geminiPart = z
   .looseObject({
@@ -239,24 +293,82 @@ const geminiPart = z
       !Object.hasOwn(part, 'functionResponse'),
   );
 
-const geminiReply = z.object({
-  candidates: z.tuple([
-    z.object({
-      content: z.object({
-        role: z.literal('model').optional(),
-        parts: z.array(geminiPart).min(1),
-      }),
-    }),
-  ]),
+const geminiCandidate = z.object({
+  content: z.object({
+    role: z.literal('model').optional(),
+    parts: z.array(geminiPart).min(1),
+  }),
 });
+
+function geminiReplySchema(requireStop: boolean) {
+  return z.object({
+    candidates: z.tuple([
+      requireStop
+        ? geminiCandidate.extend({
+            finishReason: z.literal('STOP').optional(),
+          })
+        : geminiCandidate,
+    ]),
+  });
+}
+
+function anthropicHeaders(
+  route: InboxCompletionRoute,
+  proxyIdentity: boolean | undefined,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'anthropic-version': ANTHROPIC_VERSION,
+  };
+  if (!proxyIdentity) {
+    headers['x-api-key'] = route.apiKey;
+    return headers;
+  }
+  const version = process.env['CLI_VERSION'] || 'unknown';
+  if (isAnthropicNativeEndpoint(route.endpoint)) {
+    headers['x-api-key'] = route.apiKey;
+    headers['User-Agent'] =
+      `QwenCode/${version} (${process.platform}; ${process.arch})`;
+  } else {
+    headers['Authorization'] = `Bearer ${route.apiKey}`;
+    headers['x-app'] = 'cli';
+    headers['User-Agent'] = `claude-cli/${version} (external, cli)`;
+  }
+  return headers;
+}
 
 function buildRequest(
   route: InboxCompletionRoute,
   protocol: InboxModelProtocol,
   messages: ReadonlyArray<{ role: string; content: string }>,
+  options: CompletionOptions,
 ): { headers: Record<string, string>; body: string } {
-  const parsed = strictMessages.safeParse(messages);
-  if (!parsed.success) throw new Error('Invalid inbox messages');
+  const parsed = z
+    .array(
+      z.object({
+        role: z.enum(['user', 'assistant', 'system']),
+        content: z.string(),
+      }),
+    )
+    .min(1)
+    .refine((value) =>
+      options.allowSystemMessages
+        ? value.some((message) => message.role !== 'system')
+        : value.every((message) => message.role !== 'system'),
+    )
+    .safeParse(messages);
+  if (!parsed.success)
+    throw new CompletionError('invalid', 'Invalid inbox messages');
+  const maxTokens = options.maxTokens ?? MAX_TOKENS;
+  const system = options.allowSystemMessages
+    ? parsed.data
+        .filter((message) => message.role === 'system')
+        .map((message) => message.content)
+        .join('\n\n')
+    : '';
+  const turns = options.allowSystemMessages
+    ? parsed.data.filter((message) => message.role !== 'system')
+    : parsed.data;
   switch (protocol) {
     case 'openai':
       return {
@@ -267,20 +379,17 @@ function buildRequest(
         body: JSON.stringify({
           model: route.model,
           messages: parsed.data,
-          max_tokens: MAX_TOKENS,
+          max_tokens: maxTokens,
         }),
       };
     case 'anthropic':
       return {
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': route.apiKey,
-          'anthropic-version': ANTHROPIC_VERSION,
-        },
+        headers: anthropicHeaders(route, options.anthropicProxyIdentity),
         body: JSON.stringify({
           model: route.model,
-          max_tokens: MAX_TOKENS,
-          messages: parsed.data,
+          ...(system ? { system } : {}),
+          max_tokens: maxTokens,
+          messages: turns,
         }),
       };
     case 'gemini':
@@ -290,56 +399,77 @@ function buildRequest(
           'x-goog-api-key': route.apiKey,
         },
         body: JSON.stringify({
-          contents: parsed.data.map((m) => ({
+          ...(system
+            ? { systemInstruction: { parts: [{ text: system }] } }
+            : {}),
+          contents: turns.map((m) => ({
             role: m.role === 'assistant' ? 'model' : 'user',
             parts: [{ text: m.content }],
           })),
-          generationConfig: { maxOutputTokens: MAX_TOKENS },
+          generationConfig: { maxOutputTokens: maxTokens },
         }),
       };
     default:
-      throw new Error('Inbox model failed');
+      throw new CompletionError('unavailable', 'Inbox model failed');
   }
 }
 
-function parseResponse(protocol: InboxModelProtocol, payload: unknown): string {
+function parseResponse(
+  protocol: InboxModelProtocol,
+  payload: unknown,
+  options: CompletionOptions,
+): string {
   switch (protocol) {
     case 'openai': {
       const parsed = openaiReply.safeParse(payload);
-      if (!parsed.success) throw new Error('Invalid inbox response');
+      if (!parsed.success)
+        throw new CompletionError('invalid', 'Invalid inbox response');
       return parsed.data.choices[0].message.content;
     }
     case 'anthropic': {
-      const parsed = anthropicReply.safeParse(payload);
-      if (!parsed.success) throw new Error('Invalid inbox response');
-      const joined = parsed.data.content.map((block) => block.text).join('');
+      const parsed = anthropicReplySchema(options).safeParse(payload);
+      if (!parsed.success)
+        throw new CompletionError('invalid', 'Invalid inbox response');
+      const joined = parsed.data.content
+        .filter(
+          (block): block is { type: 'text'; text: string } =>
+            block.type === 'text',
+        )
+        .map((block) => block.text)
+        .join('');
       const validated = text.safeParse(joined);
-      if (!validated.success) throw new Error('Invalid inbox response');
+      if (!validated.success)
+        throw new CompletionError('invalid', 'Invalid inbox response');
       return validated.data;
     }
     case 'gemini': {
-      const parsed = geminiReply.safeParse(payload);
-      if (!parsed.success) throw new Error('Invalid inbox response');
+      const parsed = geminiReplySchema(
+        options.requireGeminiStop === true,
+      ).safeParse(payload);
+      if (!parsed.success)
+        throw new CompletionError('invalid', 'Invalid inbox response');
       const joined = parsed.data.candidates[0].content.parts
         .map((part) => part.text)
         .join('');
       const validated = text.safeParse(joined);
-      if (!validated.success) throw new Error('Invalid inbox response');
+      if (!validated.success)
+        throw new CompletionError('invalid', 'Invalid inbox response');
       return validated.data;
     }
     default:
-      throw new Error('Inbox model failed');
+      throw new CompletionError('unavailable', 'Inbox model failed');
   }
 }
 
-export async function complete(
+async function completeWithOptions(
   route: InboxCompletionRoute,
   messages: ReadonlyArray<{ role: string; content: string }>,
   signal: AbortSignal,
+  options: CompletionOptions,
 ): Promise<string> {
   signal.throwIfAborted();
   const protocol = route.protocol ?? 'openai';
-  const { headers, body } = buildRequest(route, protocol, messages);
+  const { headers, body } = buildRequest(route, protocol, messages, options);
   let response: Response;
   try {
     response = await fetch(route.endpoint, {
@@ -351,11 +481,17 @@ export async function complete(
     });
   } catch (error) {
     if (signal.aborted) throw error;
-    throw new Error('Inbox model failed');
+    throw new CompletionError('unavailable', 'Inbox model failed');
   }
   if (!response.ok || !response.body) {
-    await response.body?.cancel();
-    throw new Error('Inbox model failed');
+    await response.body?.cancel().catch(() => {});
+    if (response.status === 429) throw new CompletionError('rateLimited');
+    if (response.status === 408 || response.status === 504)
+      throw new CompletionError('timeout');
+    throw new CompletionError(
+      response.ok ? 'invalid' : 'unavailable',
+      'Inbox model failed',
+    );
   }
   const chunks: Uint8Array[] = [];
   let size = 0;
@@ -367,18 +503,14 @@ export async function complete(
       size += value.length;
       if (size > MAX_RESPONSE_BYTES) {
         await reader.cancel();
-        throw new Error('Oversized inbox response');
+        throw new CompletionError('invalid', 'Oversized inbox response');
       }
       chunks.push(value);
     }
   } catch (error) {
-    if (
-      signal.aborted ||
-      (error instanceof Error && error.message === 'Oversized inbox response')
-    )
-      throw error;
+    if (signal.aborted || error instanceof CompletionError) throw error;
     await reader.cancel().catch(() => {});
-    throw new Error('Inbox model failed');
+    throw new CompletionError('unavailable', 'Inbox model failed');
   } finally {
     reader.releaseLock();
   }
@@ -386,7 +518,23 @@ export async function complete(
   try {
     payload = JSON.parse(Buffer.concat(chunks).toString('utf8'));
   } catch {
-    throw new Error('Invalid inbox response');
+    throw new CompletionError('invalid', 'Invalid inbox response');
   }
-  return parseResponse(protocol, payload);
+  return parseResponse(protocol, payload, options);
+}
+
+export async function complete(
+  route: InboxCompletionRoute,
+  messages: ReadonlyArray<{ role: string; content: string }>,
+  signal: AbortSignal,
+): Promise<string> {
+  return completeWithOptions(route, messages, signal, {});
+}
+
+export async function completeSupervisor(
+  route: InboxCompletionRoute,
+  messages: ReadonlyArray<{ role: string; content: string }>,
+  signal: AbortSignal,
+): Promise<string> {
+  return completeWithOptions(route, messages, signal, SUPERVISOR_COMPLETION);
 }

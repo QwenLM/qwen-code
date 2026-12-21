@@ -10,6 +10,7 @@ import { TURN_BOOKMARKS_MESSAGES_RU } from './components/turn-bookmarks-messages
 import { TRAJECTORY_EXECUTION_MESSAGES_RU } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_RU } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_RU } from './components/artifacts/token-usage-messages.js';
+import { COMPOSER_COMPRESSION_STRIP_MESSAGES_RU } from './components/composer/composer-compression-strip-messages.js';
 import { CONTEXT_COMPRESSION_MODES_MESSAGES_RU } from './components/composer/context-compression-modes-messages.js';
 import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
@@ -24,9 +25,11 @@ import { READ_ALOUD_MESSAGES_RU } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_RU } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_RU } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU } from './components/artifacts/workspace-artifact-library-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_RU } from './components/context-compression-ux-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
@@ -43,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
@@ -76,6 +80,7 @@ export const RU: Messages = {
   ...RU_REMAINDER,
   ...FILES_MESSAGES_RU,
   ...TOKEN_USAGE_MESSAGES_RU,
+  ...COMPOSER_COMPRESSION_STRIP_MESSAGES_RU,
   ...CONTEXT_COMPRESSION_MODES_MESSAGES_RU,
   ...MESSAGE_DELETION_MESSAGES_RU,
   ...TURN_BOOKMARKS_MESSAGES_RU,
@@ -91,6 +96,7 @@ export const RU: Messages = {
   ...WORKSPACE_REGISTRATION_MESSAGES_RU,
   ...ARTIFACT_LIBRARY_MESSAGES_RU,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_RU,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_RU,
   ...MANAGED_MCP_MESSAGES_RU,
   ...TRAJECTORY_EXECUTION_MESSAGES_RU,
   ...TRAJECTORY_FILTER_MESSAGES_RU,
@@ -98,6 +104,9 @@ export const RU: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
   ...SESSION_STACK_MESSAGES_RU,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_RU),
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
@@ -114,6 +123,7 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,
@@ -124,4 +134,6 @@ export const RU: Messages = {
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Открыть пул-реквест #${v?.number ?? ''} на GitHub`,
 };

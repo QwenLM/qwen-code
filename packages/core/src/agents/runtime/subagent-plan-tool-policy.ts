@@ -87,6 +87,10 @@ export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
   // chain — a subagent would read the parent's context, not its own
   // (#17320 F1). The full fix (per-turn chat handle) is a follow-up.
   ToolNames.GET_CONTEXT_REMAINING,
+  // Event subscriptions wake the main session, and reading consumes its
+  // unread events.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**
@@ -200,6 +204,9 @@ export const EXCLUDED_TOOLS_FOR_TEAMMATES: ReadonlySet<string> = new Set([
   // Same base-session hazard as the subagent set: the tool reports the
   // leader's chat through the deriveConfig prototype chain (#17320 R6-1).
   ToolNames.GET_CONTEXT_REMAINING,
+  // Event subscriptions belong to the leader's session.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**

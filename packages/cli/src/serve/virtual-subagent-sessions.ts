@@ -31,7 +31,7 @@ import {
 } from '@qwen-code/acp-bridge/eventBus';
 import { createTranscriptMessageUpdate } from '@qwen-code/acp-bridge/transcriptReplay';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
-import { replayTranscriptRecordPage } from '../acp-integration/session/history-replay-page.js';
+import { replayTranscriptRecordPage } from '@qwen-code/serve/support/acp-integration/session/history-replay-page.js';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 
 const PREFIX = 'subagent.';

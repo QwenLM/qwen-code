@@ -44,6 +44,8 @@ import {
   type LlmPreparedRequest,
   type LlmPreparedRequestCallback,
 } from './llm-chat.js';
+import { getActiveTurnTiming } from './turn-timing-tracker.js';
+import { bindRetryWaitObserver } from '../utils/retry-wait.js';
 import type { RetryInfo } from '../utils/rateLimit.js';
 import type { RetryDiagnostics } from '../utils/retryErrorClassification.js';
 import {
@@ -51,7 +53,8 @@ import {
   getThoughtText,
   type ThoughtSummary,
 } from '../utils/thoughtUtils.js';
-import type { LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { type LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { StalledToolError } from './stalled-tool-guard.js';
 import type {
   GoalSnapshotV2,
   GoalStateCause,
@@ -545,6 +548,7 @@ export type CompactionTriggerReason =
   | 'image_overflow'
   | 'payload_overflow'
   | 'repetitive_tool_calls'
+  | 'stalled_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
@@ -763,6 +767,8 @@ function getDisplayContentParts(
 // A turn manages the agentic loop turn within the server context.
 /** Options for one {@link Turn.run} a surface sends on its own `LlmChat`. */
 export interface TurnRunOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   /** Request fields the round sends, such as its tools. */
   requestConfig?: Pick<GenerateContentConfig, 'tools' | 'maxOutputTokens'>;
   /**
@@ -823,6 +829,7 @@ export class Turn {
       // inferred from "went through Turn": background rounds built on Turn
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
+        ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.onPreparedRequest
           ? { onPreparedRequest: this.onPreparedRequest }
@@ -868,7 +875,14 @@ export class Turn {
           );
 
       runOptions?.onStreamReady?.();
-      for await (const streamEvent of responseStream) {
+      const turnTiming = getActiveTurnTiming(this.prompt_id);
+      const observedStream = turnTiming
+        ? bindRetryWaitObserver(
+            (event) => turnTiming.onRetryWait(event),
+            responseStream,
+          )
+        : responseStream;
+      for await (const streamEvent of observedStream) {
         if (signal?.aborted) {
           yield { type: LlmEventType.UserCancelled };
           return;
@@ -945,6 +959,7 @@ export class Turn {
           usageMetadata: resp.usageMetadata,
         });
         if (thoughtSummary) {
+          turnTiming?.markMilestone('ttft');
           yield {
             type: LlmEventType.Thought,
             value: thoughtSummary,
@@ -955,6 +970,10 @@ export class Turn {
         const displayParts = getDisplayContentParts(resp);
         const hasImage = displayParts.some((part) => 'inlineData' in part);
         if (text || hasImage) {
+          turnTiming?.markMilestone('ttft');
+          if (text.length > 0) {
+            turnTiming?.markMilestone('firstVisibleText');
+          }
           yield {
             type: LlmEventType.Content,
             value: text,
@@ -964,6 +983,7 @@ export class Turn {
 
         if (this.yieldsToolCallPreparations) {
           for (const preparation of getToolCallPreparations(resp)) {
+            turnTiming?.markMilestone('ttft');
             yield {
               type: LlmEventType.ToolCallPreparation,
               value: preparation,
@@ -976,6 +996,7 @@ export class Turn {
         for (const fnCall of functionCalls) {
           const event = this.handlePendingFunctionCall(fnCall);
           if (event) {
+            turnTiming?.markMilestone('ttft');
             yield event;
           }
         }
@@ -1062,6 +1083,13 @@ export class Turn {
         return;
       }
 
+      if (e instanceof StalledToolError) {
+        yield {
+          type: LlmEventType.LoopDetected,
+          value: { loopType: LoopType.STALLED_TOOL_CALLS },
+        };
+        return;
+      }
       const originalStatus = getErrorStatus(e);
       // Resolve against the raw caught error: toFriendlyError() below can
       // return a different Error that no longer carries the SDK's `.headers`,

@@ -162,7 +162,6 @@ export default {
   Auth: 'Аутентификация',
   Model: 'Модель',
   'Fast Model': 'Быстрая модель',
-  'Agent Loop': 'Цикл агента',
   Sandbox: 'Песочница',
   'Session ID': 'ID сессии',
   'Base URL': 'Base URL',
@@ -259,6 +258,8 @@ export default {
     'Не удаётся откатиться к сжатому ходу. Попробуйте более недавний ход.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Не удаётся откатить диалог к этому ходу: он больше не соответствует истории модели (например, после повторной попытки). Попробуйте более недавний ход.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Безопасное восстановление {{files}} невозможно. Файлы изменились или их история неполна.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'Восстановление файлов недоступно для этого хода (нет записанных изменений или ход был до текущей сессии).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1092,11 +1093,12 @@ export default {
     'Не найдено совпадающих записей автопамяти: {{query}}',
   'Bind a GitHub pull request to this session':
     'Привязать pull request GitHub к этой сессии',
-  'Usage: /pr <number | url>': 'Использование: /pr <номер | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'No PRs bound to this session.': 'К этой сессии не привязан ни один PR.',
   'Bound PRs: {{list}}': 'Привязанные PR: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Недопустимая ссылка на PR. Использование: /pr <номер | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Недопустимая ссылка на PR. Использование: /pr [номер | url | ~номер | unbind <номер | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Не удалось определить PR #{{number}} через gh. Укажите полный URL PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1106,6 +1108,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Не удалось привязать PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Не удалось привязать PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} отвязан от этой сессии: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} не привязан к этой сессии.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'PR #{{number}} привязан к другому URL в этой сессии: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Не удалось отвязать PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Не удалось прочитать привязки PR этой сессии.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':
@@ -2615,6 +2625,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'Выйти из Worktree',
   'toolDisplayName.Workflow': 'Рабочий процесс',
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
+  'toolDisplayName.McpEvents': 'Просмотр событий MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',

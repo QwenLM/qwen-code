@@ -1197,6 +1197,9 @@ test('keeps voice controls reachable on an extra-narrow touch viewport @smoke', 
       },
     });
   });
+  await page.routeWebSocket(/\/voice\/stream(?:\?|$)/, (ws) => {
+    ws.send(JSON.stringify({ type: 'ready' }));
+  });
   const scenario = createWebShellDaemonScenario({
     capabilities: {
       features: ['voice_transcribe', 'workspace_voice'],

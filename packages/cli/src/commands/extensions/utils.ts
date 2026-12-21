@@ -21,7 +21,6 @@ import {
   requestConsentNonInteractive,
   requestChoicePluginNonInteractive,
 } from './consent.js';
-import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import * as os from 'node:os';
 import chalk from 'chalk';
 import stripAnsi from 'strip-ansi';
@@ -32,9 +31,11 @@ import {
   resolveLanguageSetting,
 } from '../../i18n/index.js';
 
-export async function getExtensionManager(): Promise<ExtensionManager> {
-  const workspaceDir = process.cwd();
-  const settings = loadSettings(workspaceDir).merged;
+export async function getExtensionManager(
+  workspaceDir: string = process.cwd(),
+): Promise<ExtensionManager> {
+  const loadedSettings = loadSettings(workspaceDir);
+  const settings = loadedSettings.merged;
   await initializeI18n(
     resolveLanguageSetting(settings.general?.language as string),
   );
@@ -46,7 +47,7 @@ export async function getExtensionManager(): Promise<ExtensionManager> {
       requestConsentNonInteractive,
     ),
     requestChoicePlugin: requestChoicePluginNonInteractive,
-    isWorkspaceTrusted: isWorkspaceTrusted(settings).isTrusted === true,
+    isWorkspaceTrusted: loadedSettings.isTrusted === true,
     usageStatisticsEnabled: resolveUsageStatisticsEnabled(
       settings.privacy?.usageStatisticsEnabled,
     ),

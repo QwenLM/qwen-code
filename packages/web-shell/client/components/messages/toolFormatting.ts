@@ -61,6 +61,8 @@ export const TOOL_DISPLAY_NAMES: Record<string, string> = {
   tool_search: 'ToolSearch',
   tool_call: 'ToolCall',
   read_mcp_resource: 'ReadMcpResource',
+  mcp_events: 'McpEvents',
+  subscribe_mcp_event: 'SubscribeMcpEvent',
   enter_worktree: 'EnterWorktree',
   exit_worktree: 'ExitWorktree',
   enter_plan_mode: 'EnterPlanMode',

@@ -5,6 +5,11 @@
  */
 
 import type {
+  DaemonModelHealthResponse,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
+import type {
   ManagedPackagePreparationRequest,
   ManagedPackagePreparation,
 } from './managed-extension-package-types.js';
@@ -28,8 +33,10 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
+import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
 import * as InboxAgent from './inbox-agent.js';
+import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,
@@ -140,6 +147,8 @@ import type {
   DaemonSessionAgentsStatus,
   DaemonAgentTrace,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
+  DaemonArtifactLibrarySessionEnvelope,
   DaemonContinueSessionResult,
   DaemonSessionContextUsageStatus,
   DaemonSessionConfigOptionResult,
@@ -237,6 +246,7 @@ import type {
   DaemonGitCheckoutResult,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -407,12 +417,11 @@ import type {
   DaemonWorkspacePermissionsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
   DaemonModelPreferences,
   DaemonModelPreferencesPatch,
   DaemonModelProviderRuntimeSyncResult,
-  DaemonModelConfigurationUpdateResult,
   DaemonModelDeleteRequest,
-  DaemonModelDeleteResult,
   DaemonVoiceAudioInput,
   DaemonWorkspaceVoiceStatus,
   DaemonWorkspaceVoiceTranscribeOptions,
@@ -790,7 +799,13 @@ export interface CreateSessionRequest {
    * Requires the workspace to be a git repository. Worktree sessions
    * are always created with `sessionScope: 'thread'`.
    */
-  worktree?: { slug?: string };
+  worktree?: {
+    slug?: string;
+    /** Optional branch, tag, or commit SHA; defaults to workspace HEAD. */
+    baseRef?: string;
+    /** Optional new branch name; defaults to a detached checkout. */
+    branch?: string;
+  };
   /**
    * Create a new git branch and check it out before starting the
    * session. The session runs in the same working directory but on
@@ -1664,6 +1679,30 @@ export class DaemonClient {
     );
   }
 
+  async daemonModelHealth(options?: {
+    refresh?: boolean;
+    signal?: AbortSignal;
+  }): Promise<DaemonModelHealthResponse> {
+    const q = options?.refresh ? '?refresh=1' : '';
+    return this.jsonRequest<DaemonModelHealthResponse>(
+      `/daemon/model-health${q}`,
+      'GET /daemon/model-health',
+      { mode: 'rest', ...(options?.signal ? { signal: options.signal } : {}) },
+    );
+  }
+
+  async reportProviderModelHealth(
+    payload:
+      | DaemonProviderModelHealthInput
+      | { routes: readonly DaemonProviderModelHealthInput[] },
+  ): Promise<DaemonProviderModelHealthPushResponse> {
+    return this.jsonRequest<DaemonProviderModelHealthPushResponse>(
+      '/daemon/model-health/provider',
+      'POST /daemon/model-health/provider',
+      { method: 'POST', body: payload, mode: 'rest' },
+    );
+  }
+
   /** Download and verify the checked release without activating it. */
   async prepareDaemonUpdate(): Promise<DaemonUpdateStatus> {
     return await this.jsonRequest<DaemonUpdateStatus>(
@@ -1682,6 +1721,26 @@ export class DaemonClient {
     );
   }
 
+  triageSessions(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorRequest,
+    signal?: AbortSignal,
+  ) {
+    const send = this.jsonRequest.bind(this);
+    return Supervisor.triageSessions(send, workspaceId, req, signal);
+  }
+
+  followUpSession(
+    workspaceId: string,
+    req: Supervisor.SessionSupervisorFollowUpRequest,
+    signal?: AbortSignal,
+  ): Promise<'sent' | 'stale'> {
+    const send = this.jsonRequest.bind(this);
+    const is409 = (e: unknown) =>
+      e instanceof DaemonHttpError && e.status === 409;
+    return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
+  }
+
   getInboxAgent(
     signal?: AbortSignal,
   ): Promise<InboxAgent.DaemonInboxAgentState> {
@@ -1696,7 +1755,7 @@ export class DaemonClient {
   }
 
   executeInboxActions(
-    request: { actionIds: string[]; confirmed: true },
+    request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
     signal?: AbortSignal,
   ): Promise<InboxAgent.DaemonInboxExecuteResult> {
     return this.jsonRequest(
@@ -1710,6 +1769,15 @@ export class DaemonClient {
   ): Promise<InboxAgent.DaemonInboxUndoResult> {
     return this.jsonRequest(
       ...InboxAgent.undoInboxActionRequest(request, signal),
+    );
+  }
+
+  setInboxAutopilot(
+    request: { enabled: boolean },
+    signal?: AbortSignal,
+  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
+    return this.jsonRequest(
+      ...InboxAgent.setInboxAutopilotRequest(request, signal),
     );
   }
 
@@ -4268,6 +4336,7 @@ export class DaemonClient {
       {
         clientId: opts.clientId,
         mode: 'rest',
+        conditionalGet: true,
       },
     );
   }
@@ -4291,7 +4360,7 @@ export class DaemonClient {
     return await this.jsonRequest<DaemonSessionTurnIndexPage>(
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -6683,70 +6752,47 @@ export class DaemonClient {
     );
   }
 
-  updateModelPreferences(
-    patch: DaemonModelPreferencesPatch,
-  ): Promise<DaemonModelPreferences> {
-    return this.jsonRequest(
-      '/workspace/model-preferences',
-      'PATCH /workspace/model-preferences',
-      {
-        method: 'PATCH',
-        body: patch,
-        mode: 'rest',
-      },
-    );
+  updateModelPreferences(patch: DaemonModelPreferencesPatch) {
+    return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
   async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
     return this.jsonRequest('/workspace/models', 'GET /workspace/models');
   }
 
-  async updateModelContextWindow(
-    key: string,
-    contextWindowSize: number | null,
-  ): Promise<DaemonModelConfigurationUpdateResult> {
-    return this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/models`,
-      {
-        method: 'PATCH',
-        headers: this.headers({ 'Content-Type': 'application/json' }),
-        body: JSON.stringify({ key, contextWindowSize }),
-      },
-      async (res) => {
-        if (!res.ok)
-          throw await this.failOnError(res, 'PATCH /workspace/models');
-        return (await res.json()) as DaemonModelConfigurationUpdateResult;
-      },
-      this.hasExplicitFetchTimeout
+  /** @internal */
+  sendModelMutation<T>(
+    req: modelConfigRequests.ModelMutationRequest,
+  ): Promise<T> {
+    const timeoutMs =
+      req.providerTimeout === false || this.hasExplicitFetchTimeout
         ? undefined
-        : DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS,
-    );
+        : DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS;
+    return this.jsonRequest(req.path, req.label, { ...req, timeoutMs });
   }
 
-  async deleteModel(
-    target: DaemonModelDeleteRequest,
+  updateModelConfiguration(
+    key: string,
+    patch: DaemonModelConfigurationPatch,
     opts?: { clientId?: string },
-  ): Promise<DaemonModelDeleteResult> {
-    return await this.fetchWithTimeout(
-      `${this.baseUrl}/workspace/models`,
-      {
-        method: 'DELETE',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify(target),
-      },
-      async (res) => {
-        if (!res.ok) {
-          throw await this.failOnError(res, 'DELETE /workspace/models');
-        }
-        return (await res.json()) as DaemonModelDeleteResult;
-      },
-      this.hasExplicitFetchTimeout
-        ? undefined
-        : DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS,
-    );
+  ) {
+    return modelConfigRequests.updatePrimaryModelConfig(this, key, patch, opts);
+  }
+
+  updateModelContextWindow(
+    key: string,
+    contextWindowSize: number | null,
+    opts?: { clientId?: string },
+  ) {
+    return this.updateModelConfiguration(key, { contextWindowSize }, opts);
+  }
+
+  testModelConnection(key: string, opts?: { clientId?: string }) {
+    return modelConfigRequests.testPrimaryModelConn(this, key, opts);
+  }
+
+  deleteModel(target: DaemonModelDeleteRequest, opts?: { clientId?: string }) {
+    return modelConfigRequests.deletePrimaryModel(this, target, opts);
   }
 
   async workspaceVoice(
@@ -8972,6 +9018,7 @@ export class DaemonClient {
           const body = (await res.json()) as {
             displayName?: unknown;
             prs?: unknown;
+            unboundPr?: unknown;
           };
           const result: SessionMetadataResult = {};
           if (typeof body.displayName === 'string') {
@@ -8980,9 +9027,13 @@ export class DaemonClient {
           if (Array.isArray(body.prs)) {
             // Per-entry gate: a buggy or hostile daemon response cannot
             // surface a non-http(s) url or malformed number downstream (the
-            // tooltip renders these as links). Valid entries survive.
+            // tooltip renders these as links). Valid entries survive; an
+            // explicit empty array (last binding removed) is preserved.
             const valid = body.prs.filter(isDaemonSessionPrInfo);
-            if (valid.length > 0) result.prs = valid;
+            if (valid.length > 0 || body.prs.length === 0) result.prs = valid;
+          }
+          if (isDaemonSessionPrInfo(body.unboundPr)) {
+            result.unboundPr = body.unboundPr;
           }
           return result;
         }
@@ -9523,6 +9574,47 @@ export class WorkspaceDaemonClient {
     return this.get('/models', 'GET /workspaces/:workspace/models');
   }
 
+  updateModelConfiguration(
+    key: string,
+    patch: DaemonModelConfigurationPatch,
+    opts?: { clientId?: string },
+  ) {
+    const sel = this.workspaceSelector;
+    return modelConfigRequests.updateWorkspaceModelConfig(
+      this.client,
+      sel,
+      key,
+      patch,
+      opts,
+    );
+  }
+
+  updateModelContextWindow(
+    key: string,
+    contextWindowSize: number | null,
+    opts?: { clientId?: string },
+  ) {
+    return this.updateModelConfiguration(key, { contextWindowSize }, opts);
+  }
+
+  testModelConnection(key: string, opts?: { clientId?: string }) {
+    return modelConfigRequests.testWorkspaceModelConn(
+      this.client,
+      this.workspaceSelector,
+      key,
+      opts,
+    );
+  }
+
+  deleteModel(target: DaemonModelDeleteRequest, opts?: { clientId?: string }) {
+    return modelConfigRequests.deleteWorkspaceModel(
+      this.client,
+      this.workspaceSelector,
+      target,
+      opts,
+    );
+  }
+
   async workspaceVoice(
     clientId?: string,
     options?: { refreshModels?: boolean; includeModels?: boolean },
@@ -9805,6 +9897,17 @@ export class WorkspaceDaemonClient {
       `/git/worktrees/status?path=${urlEncode(path)}`,
       'GET /workspaces/:workspace/git/worktrees/status',
       { mode: 'rest' },
+    );
+  }
+
+  workspaceGitWorktreeStatuses(
+    paths: string[],
+  ): Promise<DaemonGitWorktreeStatusesResult> {
+    return this.client.workspaceJsonRequest<DaemonGitWorktreeStatusesResult>(
+      this.workspaceSelector,
+      '/git/worktrees/statuses',
+      'POST /workspaces/:workspace/git/worktrees/statuses',
+      { method: 'POST', body: { paths }, mode: 'rest' },
     );
   }
 
@@ -10481,7 +10584,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/transcript${transcriptPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/transcript',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -10521,7 +10624,7 @@ export class WorkspaceDaemonClient {
       this.workspaceSelector,
       `/session/${urlEncode(sessionId)}/turn-index${turnIndexPageSuffix(opts)}`,
       'GET /workspaces/:workspace/session/:id/turn-index',
-      { clientId: opts.clientId, mode: 'rest' },
+      { clientId: opts.clientId, mode: 'rest', conditionalGet: true },
     );
   }
 
@@ -11228,6 +11331,32 @@ export class WorkspaceDaemonClient {
       '/file/delete',
       'POST /workspaces/:workspace/file/delete',
       { method: 'POST', body: { path: filePath }, clientId, mode: 'rest' },
+    );
+  }
+
+  /** Reads live or historical context without loading the target session. */
+  sessionContext(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonWorkspaceSessionContext> {
+    return this.client.workspaceJsonRequest<DaemonWorkspaceSessionContext>(
+      this.workspaceSelector,
+      `/session/${urlEncode(sessionId)}/context`,
+      'GET /workspaces/:workspace/session/:id/context',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
+    );
+  }
+
+  /** Reads the workspace artifact library for a single live or persisted session. */
+  sessionArtifactLibrary(
+    sessionId: string,
+    opts?: { signal?: AbortSignal; clientId?: string },
+  ): Promise<DaemonArtifactLibrarySessionEnvelope> {
+    return this.client.workspaceJsonRequest<DaemonArtifactLibrarySessionEnvelope>(
+      this.workspaceSelector,
+      `/session/${urlEncode(sessionId)}/artifact-library`,
+      'GET /workspaces/:workspace/session/:id/artifact-library',
+      { mode: 'rest', signal: opts?.signal, clientId: opts?.clientId },
     );
   }
 

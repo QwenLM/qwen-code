@@ -303,6 +303,8 @@ export default {
   'toolDisplayName.ExitWorktree': '退出 Worktree',
   'toolDisplayName.Workflow': '工作流',
   'toolDisplayName.ReadMcpResource': '读取 MCP 资源',
+  'toolDisplayName.McpEvents': '查看 MCP 事件',
+  'toolDisplayName.SubscribeMcpEvent': '订阅 MCP 事件',
   'toolDisplayName.ImageGen': '图像生成',
   'toolDisplayName.DownsampleImage': '降采样图像',
   'toolDisplayName.DownscaleVideo': '降采样视频',
@@ -412,7 +414,6 @@ export default {
   Auth: '认证',
   Model: '模型',
   'Fast Model': '快速模型',
-  'Agent Loop': 'Agent 循环',
   Sandbox: '沙箱',
   'Session ID': '会话 ID',
   'Base URL': 'Base URL',
@@ -508,6 +509,8 @@ export default {
     '无法回退到已被压缩的轮次，请尝试更近一些的轮次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '无法将对话回退到该轮次：它已无法与模型历史对应（例如经过重试）。请尝试更近一些的轮次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '无法安全恢复 {{files}}。文件已更改或历史记录不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '该轮次无法恢复文件（没有捕获到文件变更，或该轮次属于本次会话之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1458,11 +1461,12 @@ export default {
     '没有匹配的托管自动记忆条目：{{query}}',
   'Bind a GitHub pull request to this session':
     '将 GitHub 拉取请求绑定到本会话',
-  'Usage: /pr <number | url>': '用法：/pr <编号 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'No PRs bound to this session.': '本会话尚未绑定 PR。',
   'Bound PRs: {{list}}': '已绑定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '无效的 PR 引用。用法：/pr <编号 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '无效的 PR 引用。用法：/pr [编号 | url | ~编号 | unbind <编号 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '无法通过 gh 解析 PR #{{number}}。请改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1472,6 +1476,14 @@ export default {
   'Failed to bind PR #{{number}}.': '绑定 PR #{{number}} 失败。',
   'Failed to bind PR #{{number}}: {{message}}':
     '绑定 PR #{{number}} 失败：{{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    '已取消绑定本会话的 PR #{{number}}：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} 未绑定到本会话。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    '本会话上的 PR #{{number}} 绑定的是其他 URL：{{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    '取消绑定 PR #{{number}} 失败：{{message}}',
   'Could not read the PR bindings for this session.':
     '无法读取本会话的 PR 绑定。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

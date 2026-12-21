@@ -196,7 +196,7 @@ describe('deferred-channel-webhook-auth', () => {
 describe('loadChannelWebhookConfigRuntime', () => {
   afterEach(() => {
     vi.doUnmock('../commands/channel/runtime.js');
-    vi.doUnmock('../commands/channel/config-utils.js');
+    vi.doUnmock('@qwen-code/serve/support/commands/channel/config-utils.js');
     vi.resetModules();
   });
 
@@ -208,9 +208,12 @@ describe('loadChannelWebhookConfigRuntime', () => {
       if (attempts === 1) throw new Error('chunk missing');
       return { loadChannelsConfig: () => ({ dingtalk: {} }) };
     });
-    vi.doMock('../commands/channel/config-utils.js', () => ({
-      parseChannelWebhookConfig: () => ({ sources: {} }),
-    }));
+    vi.doMock(
+      '@qwen-code/serve/support/commands/channel/config-utils.js',
+      () => ({
+        parseChannelWebhookConfig: () => ({ sources: {} }),
+      }),
+    );
     const { loadChannelWebhookConfigRuntime: load } = await import(
       './deferred-channel-webhook-auth.js'
     );
@@ -233,9 +236,12 @@ describe('loadChannelWebhookConfigRuntime', () => {
       attempts += 1;
       return { loadChannelsConfig: () => ({}) };
     });
-    vi.doMock('../commands/channel/config-utils.js', () => ({
-      parseChannelWebhookConfig: () => ({ sources: {} }),
-    }));
+    vi.doMock(
+      '@qwen-code/serve/support/commands/channel/config-utils.js',
+      () => ({
+        parseChannelWebhookConfig: () => ({ sources: {} }),
+      }),
+    );
     const { loadChannelWebhookConfigRuntime: load } = await import(
       './deferred-channel-webhook-auth.js'
     );

@@ -713,7 +713,10 @@ export abstract class BaseJsonOutputAdapter {
         break;
       }
       case LlmEventType.ChatCompressed:
-        if (event.value?.triggerReason === 'repetitive_tool_calls') {
+        if (
+          event.value?.triggerReason === 'repetitive_tool_calls' ||
+          event.value?.triggerReason === 'stalled_tool_calls'
+        ) {
           this.emitSystemMessage('chat_compressed', {
             triggerReason: event.value.triggerReason,
             originalTokenCount: event.value.originalTokenCount,

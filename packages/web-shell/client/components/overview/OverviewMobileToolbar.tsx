@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState, type Dispatch, type SetStateAction } from 'react';
+import {
+  useRef,
+  useState,
+  type Dispatch,
+  type ReactNode,
+  type SetStateAction,
+} from 'react';
 import type { SortingState } from '@tanstack/react-table';
 import {
   ActivityIcon,
@@ -124,6 +130,8 @@ export interface OverviewMobileToolbarProps {
   readonly onInspectDaemonResource?: (
     target: DaemonResourceInspectTarget,
   ) => void;
+  readonly viewSwitch?: ReactNode;
+  readonly managedOnlyHint?: string;
 }
 
 export { countActiveOverviewFilters } from './OverviewFilterSheet';
@@ -161,6 +169,8 @@ export function OverviewMobileToolbar({
   resourceHeadroom,
   language,
   onInspectDaemonResource,
+  viewSwitch,
+  managedOnlyHint,
 }: OverviewMobileToolbarProps) {
   const { t } = useI18n();
   const [sheetOpen, setSheetOpen] = useState(false);
@@ -235,6 +245,8 @@ export function OverviewMobileToolbar({
             </button>
           )}
         </div>
+
+        {viewSwitch}
 
         {resourceHeadroom?.hasAny &&
           onInspectDaemonResource &&
@@ -330,6 +342,15 @@ export function OverviewMobileToolbar({
           </Button>
         )}
       </div>
+
+      {managedOnlyHint && (
+        <div
+          className={styles.managedHint}
+          data-testid="overview-view-managed-hint"
+        >
+          {managedOnlyHint}
+        </div>
+      )}
 
       {showQuickFilters && (
         <div

@@ -20,6 +20,8 @@
 8197 audio-capture-prebuilds.yml
 9023 auto-minimize-spam.yml
 11494 build-and-publish-image.yml
+2289 bun-aot-candidate.yml
+8481 bun-aot-preview-release.yml
 60307 cd-cua-driver.yml
 2222 cd-mobile-mcp.yml
 899 ci-weekly-report.yml
@@ -38,8 +40,10 @@
 2981 macos-native-helpers-sign.yml
 14543 managed-agent-gate.yml
 7194 managed-agent-loop.yml
+2750 managed-schema-reset-recheck.yml
+2166 managed-schema-reset-signal.yml
 65666 main-ci-failure-issue.yml
-9992 main-ci-failure-resolve.yml
+18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
 4716 pnpm-store.yml
 7060 pnpm-worktree-smoke.yml
@@ -50,11 +54,10 @@
 369 qwen-autofix-pr.yml
 461115 qwen-autofix.yml
 70473 qwen-ci-flaky-rerun.yml
-330901 qwen-code-pr-review.yml
+339076 qwen-code-pr-review.yml
 107075 qwen-fleet-shepherd.yml
 22680 qwen-issue-followup-bot.yml
 11687 qwen-pr-safety-precheck.yml
-3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
 468717 qwen-triage.yml
 36383 qwen-verify-cancel-on-close.yml

@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStor
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore.TaskCancelOutcome;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ActionParkingMetrics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
@@ -62,6 +63,7 @@ import java.util.Optional;
 public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentStateStore {
     private final AgentEventJournal eventJournal;
     private final AgentMessageProjection messageProjection;
+    private final MessageHandoffReader messageHandoffReader;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionQueries sessionQueries;
@@ -126,7 +128,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
             @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
-            @Lazy @Nullable JdbcManagedExtensionRecordStore configRecords, ManagedSessionModelConfigs modelConfigs,
+            @Lazy @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics,
             @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
@@ -135,11 +137,14 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
-        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.eventJournal(),
+        super(assembly.sessionCommands(), assembly.sessionQueries(), assembly.sessionContentSearch(),
+                assembly.eventJournal(),
                 assembly.messageProjection(), assembly.turnExecution(), assembly.turnHandOff(), assembly.storeRows(),
-                assembly.sessionPolicies(), assembly.lifecycleOperations(), assembly.executionOperations());
+                assembly.turnPhaseTimings(), assembly.sessionPolicies(), assembly.lifecycleOperations(),
+                assembly.executionOperations());
         this.eventJournal = assembly.eventJournal();
         this.messageProjection = assembly.messageProjection();
+        this.messageHandoffReader = assembly.messageHandoffReader();
         this.sessionPolicies = assembly.sessionPolicies();
         this.sessionCommands = assembly.sessionCommands();
         this.sessionQueries = assembly.sessionQueries();
@@ -609,6 +614,13 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.findMessagePage(tenantId, sessionId, cursor, limit, backward, afterSequence);
     }
 
+    @Override
+    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true,
+            isolation = Isolation.REPEATABLE_READ)
+    public StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId, String cursor, int limit) {
+        return messageHandoffReader.findMessageHandoffPage(tenantId, sessionId, cursor, limit);
+    }
+
     @Transactional
     public ReplayWindow advanceReplayFloor(String tenantId, String sessionId, long floorSequence) {
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
@@ -628,14 +640,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public Optional<TurnRecord> claimTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
         return turnExecution.claimTurn(tenantId, sessionId, turnId, owner, leaseDuration);
-    }
-
-    public boolean renewTurn(String tenantId, String sessionId, String turnId, String owner, Duration leaseDuration) {
-        return turnExecution.renewTurn(tenantId, sessionId, turnId, owner, leaseDuration);
-    }
-
-    public void releaseTurnLease(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.releaseTurnLease(tenantId, sessionId, turnId, owner);
     }
 
     @Override
@@ -701,10 +705,6 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             String turnId, String owner, String expectedHarnessBootId,
             String harnessBootId) {
         return turnExecution.bindRecoveredHarness(tenantId, sessionId, turnId, owner, expectedHarnessBootId, harnessBootId);
-    }
-
-    public void markSubmissionAttempted(String tenantId, String sessionId, String turnId, String owner) {
-        turnExecution.markSubmissionAttempted(tenantId, sessionId, turnId, owner);
     }
 
     @Transactional
@@ -840,6 +840,11 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
     public static ContextBinding readBinding(ResultSet result)
             throws SQLException {
         return AgentStoreRows.readBinding(result);
+    }
+
+    @Override
+    public void mergeTurnPhaseTimings(String tenantId, String sessionId, String turnId, TurnPhaseTimings timings) {
+        turnPhaseTimings().mergeTurnPhaseTimings(tenantId, sessionId, turnId, timings);
     }
 
     @Override

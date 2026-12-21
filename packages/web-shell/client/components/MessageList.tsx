@@ -10,7 +10,6 @@ import {
   useCallback,
   useMemo,
   useState,
-  useTransition,
   type CSSProperties,
   type ReactNode,
   type FocusEvent as ReactFocusEvent,
@@ -59,10 +58,7 @@ import { formatDuration } from './messages/StatsMessage';
 import { useWebShellPortalRoot } from '../portalRoot';
 import { useTranscriptRenderMode } from '../transcriptRenderMode';
 import { useAssistantFeedback } from '../hooks/useAssistantFeedback';
-import {
-  prefersReducedMotion,
-  resolveScrollBehavior,
-} from '../hooks/usePrefersReducedMotion';
+import { resolveScrollBehavior } from '../hooks/usePrefersReducedMotion';
 import {
   feedbackUserMessageOf,
   notifyAssistantFeedback,
@@ -128,6 +124,7 @@ import {
 } from '../toolRevealContext';
 import {
   deriveDesktopTurnSummary,
+  getTurnLayout,
   isFocusVisibleElement,
   TurnCollapseLabel,
   TurnTooltipProvider,
@@ -151,7 +148,6 @@ export { shouldAdjustVirtualScrollPosition } from './useMessageLocate';
 
 const noopTurnOutputAction = () => undefined;
 const RELOAD_TRANSCRIPT_DELAY_MS = 15_000;
-const TURN_LAYOUT_ANIMATION_MS = 180;
 const AGENT_SUMMARY_COLLAPSE_DELAY_MS = 400;
 // A reconciled-terminal sibling whose completion notification is delayed (not
 // lost) lands within moments; bound the unmatched-completion hold so a truly
@@ -2954,16 +2950,6 @@ export function shouldUseVirtualScroll(
   return totalCount > threshold;
 }
 
-/**
- * Matches `@container turn-status (max-width: 599px)` on the normal path
- * (600 px + 40 px `.list` horizontal padding). In deletion mode,
- * `.deletionMode [data-web-shell-message-row]` adds 32 px of inline-start
- * padding on the container itself, so the CSS narrow tier fires 32 px earlier
- * (at list `clientWidth` 640–671 px) while JS keeps wide markup — failing safe
- * because icon markup can never render without the narrow container rules.
- */
-const NARROW_TURN_HEADER_LIST_WIDTH = 640;
-
 function hasNonDurationMetrics(collapse: TurnCollapseHead): boolean {
   return (
     (collapse.inputTokens !== undefined &&
@@ -2976,7 +2962,7 @@ interface TurnCollapseRowProps {
   tools: ACPToolCall[];
   turnCollapse: TurnCollapseHead;
   onToggleCollapse: (turnId: string, nextExpanded: boolean) => void;
-  narrow?: boolean;
+  layout: ReturnType<typeof getTurnLayout>;
 }
 
 function hasTurnMetadataRow(turn: TurnCollapseHead): boolean {
@@ -2991,9 +2977,12 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   tools,
   turnCollapse,
   onToggleCollapse,
-  narrow = false,
+  layout,
 }: TurnCollapseRowProps) {
-  const { t } = useI18n();
+  const narrow =
+    layout === 'phone' ||
+    (layout === 'compact' && turnCollapse.liveStartedAt !== undefined);
+  const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
   const liveStartedAt = turnCollapse.liveStartedAt;
   const showMetadataRow = hasTurnMetadataRow(turnCollapse);
@@ -3033,7 +3022,13 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   };
   const turnSummaryData =
     !narrow || hasToggle
-      ? deriveDesktopTurnSummary(tools, turnCollapse, displayElapsedMs, t)
+      ? deriveDesktopTurnSummary(
+          tools,
+          turnCollapse,
+          displayElapsedMs,
+          t,
+          language,
+        )
       : undefined;
   const desktopSummaryData = !narrow ? turnSummaryData : undefined;
 
@@ -3103,6 +3098,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
         displayElapsedMs={displayElapsedMs}
         isLive={liveStartedAt !== undefined}
         narrow={narrow}
+        compact={layout === 'compact'}
         interactiveParent={hasToggle}
         rowFocusVisible={!narrow && rowFocusVisible}
         desktopSummaryData={desktopSummaryData}
@@ -4415,11 +4411,11 @@ export const MessageList = memo(
       sessionId: sourceSessionId,
       options: assistantFeedback,
     });
-    const [narrowTurnHeader, setNarrowTurnHeader] = useState(false);
+    const [turnLayout, setTurnLayout] =
+      useState<TurnCollapseRowProps['layout']>('wide');
     const syncNarrowTurnHeader = useCallback((el: HTMLElement | null) => {
       if (!el) return;
-      const width = el.clientWidth;
-      setNarrowTurnHeader(width > 0 && width < NARROW_TURN_HEADER_LIST_WIDTH);
+      setTurnLayout(getTurnLayout(el.clientWidth));
     }, []);
     // Kept in a ref so a host passing the options object inline does not
     // invalidate the handler (and therefore every rendered message) per render.
@@ -4538,11 +4534,6 @@ export const MessageList = memo(
     const pendingPaginationTurnCompares = useRef(
       new Map<number, { ids: Set<string>; resolved: boolean }>(),
     );
-    const [turnLayoutPending, startTurnLayoutTransition] = useTransition();
-    const turnLayoutTransitionStarted = useRef(false);
-    const turnLayoutRowTops = useRef(new Map<string, number>());
-    const turnLayoutAnimationTimer = useRef<number | undefined>(undefined);
-    const turnLayoutAnimations = useRef<Animation[]>([]);
     const shouldFollow = useRef(true);
     if (frozenViewport) shouldFollow.current = false;
     const followPausedByUserRef = useRef(false);
@@ -4638,16 +4629,6 @@ export const MessageList = memo(
         pendingFollowRecheckFrame.current = undefined;
       }
       pendingFollowRecheck.current = false;
-      if (turnLayoutAnimationTimer.current !== undefined) {
-        window.clearTimeout(turnLayoutAnimationTimer.current);
-        turnLayoutAnimationTimer.current = undefined;
-      }
-      turnLayoutTransitionStarted.current = false;
-      turnLayoutRowTops.current.clear();
-      for (const animation of turnLayoutAnimations.current) {
-        animation.cancel();
-      }
-      turnLayoutAnimations.current = [];
       followPausedByUserRef.current = false;
       initialBottomFollowPending.current = true;
       pendingPaginationTurnCompares.current.clear();
@@ -5173,50 +5154,17 @@ export const MessageList = memo(
 
     const handleToggleCollapse = useCallback(
       (turnId: string, nextExpanded: boolean) => {
-        // Expanding/collapsing a turn is an explicit reading action. Pause
-        // follow so streaming output does not yank the viewport back to the
-        // tail while the user is inspecting history.
-        const el = containerRef.current;
-        // If there is no scrollbar yet, there is no meaningful "not at
-        // bottom" state to report. The toggle may create overflow though, so
-        // re-check after the expanded/collapsed rows have been laid out.
-        if (!el || el.scrollHeight > el.clientHeight + 1) {
-          followPausedByUserRef.current = true;
-          setShouldFollow(false);
-        }
-        scheduleFollowRecheck();
-        if (turnLayoutAnimationTimer.current !== undefined) {
-          window.clearTimeout(turnLayoutAnimationTimer.current);
-        }
-        turnLayoutRowTops.current.clear();
-        containerRef.current
-          ?.querySelectorAll<HTMLElement>('[data-message-row-key]')
-          .forEach((row) => {
-            const key = row.dataset.messageRowKey;
-            if (key) {
-              turnLayoutRowTops.current.set(
-                key,
-                row.getBoundingClientRect().top,
-              );
-            }
-          });
-        turnLayoutTransitionStarted.current = true;
-        startTurnLayoutTransition(() => {
-          // An explicit toggle is the user's own decision: it wins over the
-          // pagination keep-open and returns the turn to normal collapse
-          // semantics.
-          setPaginatedExpandedTurns((prev) => {
-            if (!prev.has(turnId)) return prev;
-            const next = new Set(prev);
-            next.delete(turnId);
-            return next;
-          });
-          setCollapseOverrides((prev) => {
-            const next = new Map(prev);
-            next.set(turnId, nextExpanded);
-            return next;
-          });
+        // Commit the rows with the click so the follow check sees the new layout.
+        followPausedByUserRef.current = true;
+        setShouldFollow(false);
+        setPaginatedExpandedTurns((prev) => {
+          if (!prev.has(turnId)) return prev;
+          const next = new Set(prev);
+          next.delete(turnId);
+          return next;
         });
+        setCollapseOverrides((prev) => new Map(prev).set(turnId, nextExpanded));
+        scheduleFollowRecheck();
       },
       [scheduleFollowRecheck, setShouldFollow],
     );
@@ -5243,68 +5191,6 @@ export const MessageList = memo(
         });
       },
       [scheduleFollowRecheck, setShouldFollow],
-    );
-
-    useLayoutEffect(() => {
-      if (turnLayoutPending || !turnLayoutTransitionStarted.current) return;
-      turnLayoutTransitionStarted.current = false;
-      for (const animation of turnLayoutAnimations.current) {
-        animation.cancel();
-      }
-      turnLayoutAnimations.current = [];
-      const reduceMotion = prefersReducedMotion();
-      if (!reduceMotion) {
-        containerRef.current
-          ?.querySelectorAll<HTMLElement>('[data-message-row-key]')
-          .forEach((row) => {
-            if (typeof row.animate !== 'function') return;
-            const key = row.dataset.messageRowKey;
-            const previousTop = key
-              ? turnLayoutRowTops.current.get(key)
-              : undefined;
-            if (previousTop === undefined) {
-              turnLayoutAnimations.current.push(
-                row.animate([{ opacity: 0 }, { opacity: 1 }], {
-                  duration: TURN_LAYOUT_ANIMATION_MS,
-                  easing: 'ease-out',
-                }),
-              );
-              return;
-            }
-            const delta = previousTop - row.getBoundingClientRect().top;
-            if (Math.abs(delta) < 1) return;
-            turnLayoutAnimations.current.push(
-              row.animate(
-                [{ translate: `0 ${delta}px` }, { translate: '0 0' }],
-                {
-                  duration: TURN_LAYOUT_ANIMATION_MS,
-                  easing: 'ease-out',
-                },
-              ),
-            );
-          });
-      }
-      turnLayoutRowTops.current.clear();
-      turnLayoutAnimationTimer.current = window.setTimeout(
-        () => {
-          turnLayoutAnimationTimer.current = undefined;
-          scheduleFollowRecheck();
-        },
-        reduceMotion ? 0 : TURN_LAYOUT_ANIMATION_MS,
-      );
-    }, [scheduleFollowRecheck, turnLayoutPending]);
-
-    useEffect(
-      () => () => {
-        if (turnLayoutAnimationTimer.current !== undefined) {
-          window.clearTimeout(turnLayoutAnimationTimer.current);
-        }
-        for (const animation of turnLayoutAnimations.current) {
-          animation.cancel();
-        }
-        turnLayoutAnimations.current = [];
-      },
-      [],
     );
 
     const handleDisclosureClickCapture = useCallback(
@@ -6610,8 +6496,8 @@ export const MessageList = memo(
       if (messages.length === 0) {
         // Without this a stale pre-clear snapshot survives into the next
         // session and can mislabel a complete turn as keep-open (block ids
-        // are per-session ordinals), and an old follow recheck or turn-layout
-        // timer reads the next transcript's geometry as a user reading pause.
+        // are per-session ordinals), and an old follow recheck reads the
+        // next transcript's geometry as a user reading pause.
         resetSessionScopedViewState();
         pendingBottomFollowAfterCooldown.current = false;
         setShouldFollow(true);
@@ -6680,9 +6566,6 @@ export const MessageList = memo(
     useLayoutEffect(() => {
       if (loadingTranscript) {
         pendingTranscriptBottomScroll.current = true;
-        if (pendingScrollRef.current === null) {
-          followPausedByUserRef.current = false;
-        }
         return;
       }
       if (!pendingTranscriptBottomScroll.current) return;
@@ -6851,7 +6734,7 @@ export const MessageList = memo(
                 tools={displayItem.tools}
                 turnCollapse={displayItem.turnCollapse}
                 onToggleCollapse={handleToggleCollapse}
-                narrow={narrowTurnHeader}
+                layout={turnLayout}
               />
             );
           }
@@ -7117,7 +7000,7 @@ export const MessageList = memo(
         onRetryFailedPrompt,
         onBranchSession,
         handleToggleCollapse,
-        narrowTurnHeader,
+        turnLayout,
         handleToggleBackgroundRoundCollapse,
         sourceSessionId,
         onOpenArtifact,

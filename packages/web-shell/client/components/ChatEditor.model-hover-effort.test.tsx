@@ -509,6 +509,129 @@ describe('ChatEditor model hover card and mobile slider', () => {
     }
   });
 
+  it('keeps re-syncing hover card placement across a resize when reasoning prop identity changes', () => {
+    const originalInnerWidth = window.innerWidth;
+    const originalInnerHeight = window.innerHeight;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1024,
+    });
+    Object.defineProperty(window, 'innerHeight', {
+      configurable: true,
+      writable: true,
+      value: 768,
+    });
+    let pickerLeft = 452;
+    const makeRect = (
+      left: number,
+      top: number,
+      width: number,
+      height: number,
+    ) =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+        toJSON() {
+          return this;
+        },
+      }) as DOMRect;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.hasAttribute('data-web-shell-model-picker')) {
+          return makeRect(pickerLeft, 335, 280, 78);
+        }
+        if (this.hasAttribute('data-web-shell-root')) {
+          return makeRect(0, 0, 1024, 768);
+        }
+        if (this.matches('[data-model-id="reasoning-model"]')) {
+          return makeRect(504, 371, 232, 34);
+        }
+        return originalRect.call(this);
+      });
+    const originalRaf = window.requestAnimationFrame;
+    const originalCancelRaf = window.cancelAnimationFrame;
+    const frames = new Map<number, FrameRequestCallback>();
+    let nextFrameId = 1;
+    window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+      const id = nextFrameId++;
+      frames.set(id, callback);
+      return id;
+    }) as typeof window.requestAnimationFrame;
+    window.cancelAnimationFrame = ((id: number) => {
+      frames.delete(id);
+    }) as typeof window.cancelAnimationFrame;
+
+    try {
+      const reasoning: DaemonReasoningControls = {
+        enabled: true,
+        effort: 'medium',
+        efforts: ['low', 'medium', 'high'],
+      };
+      const props: RenderProps = {
+        visibleToolbarActions: ['model'],
+        currentModel: 'reasoning-model',
+        availableModels: [{ id: 'reasoning-model', label: 'Reasoning Model' }],
+        modelPickerScope: scope,
+        reasoning,
+      };
+      const container = renderChatEditor(props);
+      open(container);
+      act(() => row('reasoning-model').focus());
+      const card = document.querySelector<HTMLElement>(
+        '[data-web-shell-model-hover-card]',
+      )!;
+      expect(card.style.left).toBe('144px');
+
+      act(() => {
+        window.dispatchEvent(new Event('resize'));
+      });
+      expect(card.style.left).toBe('144px');
+      expect(frames.size).toBeGreaterThan(0);
+
+      // A parent re-render may hand down a fresh equivalent reasoning object
+      // while the picker is still transitioning after the resize.
+      act(() => {
+        rerenderChatEditor(container, {
+          ...props,
+          reasoning: { ...reasoning },
+        });
+      });
+      expect(frames.size).toBeGreaterThan(0);
+
+      pickerLeft = 496;
+      act(() => {
+        for (const [id, callback] of [...frames]) {
+          frames.delete(id);
+          callback(0);
+        }
+      });
+      expect(card.style.left).toBe('188px');
+    } finally {
+      rectSpy.mockRestore();
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCancelRaf;
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: originalInnerWidth,
+      });
+      Object.defineProperty(window, 'innerHeight', {
+        configurable: true,
+        writable: true,
+        value: originalInnerHeight,
+      });
+    }
+  });
+
   it('keeps the mobile sheet open when changing the discrete slider and closes on Done', async () => {
     const restoreMedia = mockCoarsePointerMedia();
     try {

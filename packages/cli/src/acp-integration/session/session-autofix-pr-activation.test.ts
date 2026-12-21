@@ -9,16 +9,14 @@ import {
   createEmptyStream,
   mockChat,
   mockConfig,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
 
-describe('Session autofix_pr prompt auto-activation (legacy ACP loop)', () => {
+describe('Session autofix_pr prompt auto-activation', () => {
   setupSessionTests();
 
   it('activates autofix_pr before sending a /autofix-pr user prompt to the model', async () => {
-    pinLegacyLoop();
     const enableSpy = vi.fn().mockResolvedValue(undefined);
     mockConfig.enableAutofixPrToolForPrompt = enableSpy;
     mockChat.sendMessageStream = vi.fn().mockResolvedValue(createEmptyStream());
@@ -39,7 +37,6 @@ describe('Session autofix_pr prompt auto-activation (legacy ACP loop)', () => {
   });
 
   it('activates autofix_pr before sending a scheduled /autofix-pr tick prompt to the model', async () => {
-    pinLegacyLoop();
     const enableSpy = vi.fn().mockResolvedValue(undefined);
     mockConfig.enableAutofixPrToolForPrompt = enableSpy;
     let triggerCron:

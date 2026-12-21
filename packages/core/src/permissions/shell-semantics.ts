@@ -39,7 +39,10 @@ import {
   stripShellWrapper,
 } from '../utils/shell-utils.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
-import { splitCompoundCommandSegments } from './rule-parser.js';
+import {
+  normalizeDomainHostname,
+  splitCompoundCommandSegments,
+} from './rule-parser.js';
 
 const shellSemanticsDebugLogger = createDebugLogger('SHELL_SEMANTICS');
 
@@ -862,7 +865,7 @@ function listOps(
 function webOp(url: string): ShellOperation | null {
   try {
     const normalized = url.includes('://') ? url : `https://${url}`;
-    const domain = new URL(normalized).hostname;
+    const domain = normalizeDomainHostname(new URL(normalized).hostname);
     return domain ? { virtualTool: 'web_fetch', domain } : null;
   } catch {
     return null;

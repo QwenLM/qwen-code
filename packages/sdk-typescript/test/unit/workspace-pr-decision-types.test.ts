@@ -47,6 +47,22 @@ function validComment(): Record<string, unknown> {
   };
 }
 
+function validVerification(): Record<string, unknown> {
+  return {
+    status: 'passed',
+    reason: 'merge_ready',
+    headSha: 'a'.repeat(40),
+    assertionsPassed: 8,
+    assertionsFailed: 0,
+    assertionsTotal: 8,
+    updatedAt: '2026-12-17T00:00:00Z',
+    commentId: 'IC_verify',
+    isStale: false,
+    url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
+    body: 'Sandboxed verification passed.',
+  };
+}
+
 function validDecision(): Record<string, unknown> {
   return {
     viewerPermission: 'write',
@@ -150,6 +166,40 @@ describe('workspace pr decision wire types', () => {
         ],
         automationReportsError: 'report failed',
       }),
+    ).toBe(true);
+
+    expect(
+      isDaemonGitHubPrDecisionResponse(
+        withDecision({ verification: validVerification() }),
+      ),
+    ).toBe(true);
+    expect(
+      isDaemonGitHubPrDecisionResponse(
+        withDecision({
+          verification: {
+            status: 'running',
+            updatedAt: '2026-12-17T00:00:00Z',
+            isStale: false,
+          },
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      isDaemonGitHubPrDecisionResponse(
+        withDecision({
+          verification: {
+            ...validVerification(),
+            reason: undefined,
+            assertionsPassed: undefined,
+            assertionsFailed: undefined,
+            assertionsTotal: undefined,
+            commentId: undefined,
+            url: undefined,
+            body: undefined,
+            bodyTruncated: true,
+          },
+        }),
+      ),
     ).toBe(true);
 
     expect(
@@ -355,6 +405,34 @@ describe('workspace pr decision wire types', () => {
       withComment({ state: 1 }),
       withComment({ bodyExcerpt: undefined }),
       withComment({ url: 1 }),
+    ];
+    for (const sample of invalid) {
+      expect(isDaemonGitHubPrDecisionResponse(sample)).toBe(false);
+    }
+  });
+
+  it('rejects malformed verification payloads', () => {
+    const base = validVerification();
+    const invalid: unknown[] = [
+      withDecision({ verification: 'passed' }),
+      withDecision({ verification: { ...base, status: 'ok' } }),
+      withDecision({ verification: { ...base, reason: 'done' } }),
+      withDecision({ verification: { ...base, headSha: 'xyz' } }),
+      withDecision({ verification: { ...base, headSha: 123 } }),
+      withDecision({ verification: { ...base, assertionsPassed: undefined } }),
+      withDecision({
+        verification: { ...base, assertionsFailed: 2, assertionsTotal: 9 },
+      }),
+      withDecision({ verification: { ...base, assertionsPassed: -1 } }),
+      withDecision({ verification: { ...base, assertionsTotal: 100_001 } }),
+      withDecision({ verification: { ...base, updatedAt: 1 } }),
+      withDecision({ verification: { ...base, commentId: '' } }),
+      withDecision({ verification: { ...base, commentId: 'x'.repeat(257) } }),
+      withDecision({ verification: { ...base, isStale: undefined } }),
+      withDecision({ verification: { ...base, isStale: 'false' } }),
+      withDecision({ verification: { ...base, url: 1 } }),
+      withDecision({ verification: { ...base, body: 1 } }),
+      withDecision({ verification: { ...base, bodyTruncated: 'yes' } }),
     ];
     for (const sample of invalid) {
       expect(isDaemonGitHubPrDecisionResponse(sample)).toBe(false);
