@@ -195,6 +195,7 @@ describe('ManagedTelegramAdapter', () => {
     let sendFail: TelegramSendFailure | undefined;
     let sendSeq = 100;
     let omitProviderMessageId = false;
+    let lockReleases = 0;
 
     const deps: ManagedTelegramAdapterDeps = {
       getMe: async () => me,
@@ -213,7 +214,9 @@ describe('ManagedTelegramAdapter', () => {
       },
       lock: async (_dir, onCompromised) => {
         triggerCompromise = onCompromised;
-        return async () => {};
+        return async () => {
+          lockReleases += 1;
+        };
       },
       now: () => currentNow,
       log: (line) => logs.push(line),
@@ -254,6 +257,7 @@ describe('ManagedTelegramAdapter', () => {
       setMe: (next: TelegramUser) => {
         me = next;
       },
+      lockReleases: () => lockReleases,
       compromise: () => triggerCompromise!(),
       setSendFail: (err?: TelegramSendFailure) => {
         sendFail = err;
@@ -277,6 +281,19 @@ describe('ManagedTelegramAdapter', () => {
     );
     const { logs } = setup({ pollInterval: 10 });
     expect(logs.some((l) => l.includes('pollInterval 10'))).toBe(true);
+  });
+
+  it('rejects connect when getMe returns an invalid identity, registers nothing, and releases the lock', async () => {
+    const { adapter, plane, setMe, lockReleases } = setup();
+    setMe({ id: 0, is_bot: true } as unknown as TelegramUser);
+    await expect(adapter.connect()).rejects.toThrow(/invalid bot identity/);
+    expect(plane.registrations).toEqual([]);
+    expect(lockReleases()).toBe(1);
+
+    setMe({ is_bot: true } as unknown as TelegramUser);
+    await expect(adapter.connect()).rejects.toThrow(/invalid bot identity/);
+    expect(plane.registrations).toEqual([]);
+    expect(lockReleases()).toBe(2);
   });
 
   it('registers numeric botId (never token), admits private text once, and logs all skipped kinds', async () => {

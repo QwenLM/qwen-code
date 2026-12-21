@@ -247,17 +247,24 @@ export function splitTelegramHtmlAtLimit(
   const chunks: string[] = [];
   const openTags: Array<{ name: string; html: string }> = [];
   let current = '';
+  let currentLength = 0;
   let hasContent = false;
-  const closingTags = () =>
-    [...openTags]
+  // Tag suffixes are cached and rebuilt only when the tag stack changes,
+  // keeping per-token work O(1) instead of O(token × open-tag depth).
+  let closingTags = '';
+  let reopenedTags = '';
+  const refreshTagSuffixes = () => {
+    closingTags = [...openTags]
       .reverse()
       .map(({ name }) => `</${name}>`)
       .join('');
-  const reopenedTags = () => openTags.map(({ html }) => html).join('');
+    reopenedTags = openTags.map(({ html: tagHtml }) => tagHtml).join('');
+  };
   const flush = () => {
     if (!hasContent) return false;
-    chunks.push(`${current}${closingTags()}`);
-    current = reopenedTags();
+    chunks.push(`${current}${closingTags}`);
+    current = reopenedTags;
+    currentLength = reopenedTags.length;
     hasContent = false;
     return true;
   };
@@ -266,10 +273,14 @@ export function splitTelegramHtmlAtLimit(
     const closingMatch = token.match(/^<\/([a-z\d]+)/iu);
     if (closingMatch) {
       current += token;
+      currentLength += token.length;
       const index = openTags.findLastIndex(
         ({ name }) => name === closingMatch[1]?.toLowerCase(),
       );
-      if (index !== -1) openTags.splice(index, 1);
+      if (index !== -1) {
+        openTags.splice(index, 1);
+        refreshTagSuffixes();
+      }
       continue;
     }
 
@@ -277,25 +288,30 @@ export function splitTelegramHtmlAtLimit(
     const isSelfClosing = /^<br\b|\/>$/iu.test(token);
     if (openingMatch && !isSelfClosing) {
       const tag = { name: openingMatch[1].toLowerCase(), html: token };
-      const required = `${current}${token}</${tag.name}>${closingTags()}`;
-      if (required.length > limit && !flush()) return undefined;
-      if (`${current}${token}</${tag.name}>${closingTags()}`.length > limit) {
-        return undefined;
-      }
+      const closingForTagLength = tag.name.length + 3;
+      const requiredLength = () =>
+        currentLength + token.length + closingForTagLength + closingTags.length;
+      if (requiredLength() > limit && !flush()) return undefined;
+      if (requiredLength() > limit) return undefined;
       current += token;
+      currentLength += token.length;
       openTags.push(tag);
+      refreshTagSuffixes();
       continue;
     }
 
-    if (`${current}${token}${closingTags()}`.length > limit && !flush()) {
+    if (currentLength + token.length + closingTags.length > limit && !flush()) {
       return undefined;
     }
-    if (`${current}${token}${closingTags()}`.length > limit) return undefined;
+    if (currentLength + token.length + closingTags.length > limit) {
+      return undefined;
+    }
     current += token;
+    currentLength += token.length;
     hasContent = true;
   }
 
-  if (hasContent) chunks.push(`${current}${closingTags()}`);
+  if (hasContent) chunks.push(`${current}${closingTags}`);
   return chunks;
 }
 

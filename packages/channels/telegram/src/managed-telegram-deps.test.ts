@@ -12,6 +12,7 @@ import {
   filterNonEmptyTelegramChunks,
   isDefinitiveTelegramError,
   isTelegramHtmlParseError,
+  splitTelegramHtmlAtLimit,
   stripTelegramHtmlToPlainText,
 } from './telegram-protocol.js';
 import { createManagedTelegramClient } from './managed-telegram-deps.js';
@@ -93,6 +94,33 @@ describe('telegram-protocol error helpers', () => {
     ).toEqual([
       { text: '<b>&lt;ok&gt;</b>', isHtml: true },
       { text: '0', isHtml: false },
+    ]);
+  });
+});
+
+describe('telegram-protocol HTML splitting', () => {
+  it('splits within limits while reopening nested tags and tracking closed tags', () => {
+    expect(
+      splitTelegramHtmlAtLimit(`<b><i>${'a'.repeat(30)}</i></b>`, 16),
+    ).toEqual(Array.from({ length: 15 }, () => '<b><i>aa</i></b>'));
+
+    // Closing </i> before the split must drop </i> from the cached suffix.
+    expect(
+      splitTelegramHtmlAtLimit(`<b><i>ab</i>${'c'.repeat(20)}</b>`, 20),
+    ).toEqual([
+      '<b><i>ab</i>cccc</b>',
+      `<b>${'c'.repeat(13)}</b>`,
+      '<b>ccc</b>',
+    ]);
+
+    // A stray closing tag is kept verbatim without corrupting the tag stack.
+    expect(
+      splitTelegramHtmlAtLimit(`<b>xxxxxxxx</i>${'y'.repeat(20)}</b>`, 16),
+    ).toEqual([
+      '<b>xxxxxxxx</i></b>',
+      '<b>yyyyyyyyy</b>',
+      '<b>yyyyyyyyy</b>',
+      '<b>yy</b>',
     ]);
   });
 });
@@ -204,6 +232,37 @@ describe('createManagedTelegramClient against real local HTTP server', () => {
       text: '<b>bold</b> reply',
       parse_mode: 'HTML',
     });
+  });
+
+  it('rejects ok:true HTTP 200 read responses with malformed results for getMe and getUpdates', async () => {
+    const replies: Array<Record<string, unknown>> = [
+      { ok: true, result: {} },
+      { ok: true, result: { id: '123' } },
+      { ok: true, result: { id: 0 } },
+      { ok: true, result: {} },
+      { ok: true, result: null },
+    ];
+    const { apiBaseUrl } = await startFakeTelegram((_req, seq) => ({
+      status: 200,
+      body: replies[seq - 1]!,
+    }));
+    const client = createManagedTelegramClient({
+      token: TEST_TOKEN,
+      apiBaseUrl,
+    });
+
+    for (let i = 0; i < 3; i++) {
+      await expect(client.getMe()).rejects.toMatchObject({
+        message: 'Telegram getMe returned an invalid bot identity.',
+        definitive: false,
+      });
+    }
+    for (let i = 0; i < 2; i++) {
+      await expect(client.getUpdates()).rejects.toMatchObject({
+        message: 'Telegram getUpdates returned a non-array result.',
+        definitive: false,
+      });
+    }
   });
 
   it('falls back to plain text on HTTP 400 parse-entities refusal before classifying', async () => {
