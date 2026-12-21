@@ -844,6 +844,11 @@ public enum SurfaceRegistry {
                     + "/transactions:commit-v2",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
             EnumSet.of(Capability.STORE_TRANSACTION_COMMIT)),
+    INTERNAL_TRANSACTION_COMMIT_BATCH(Method.POST,
+            "/internal/managed-session-store/v1/sessions/{sessionId}"
+                    + "/transactions:commit-batch",
+            Surface.INTERNAL, RuleClass.INTERNAL_WRITER,
+            EnumSet.of(Capability.STORE_TRANSACTION_COMMIT)),
     INTERNAL_RECOVERY_IMAGE_GET(Method.GET,
             "/internal/managed-session-store/v1/sessions/{sessionId}/recovery-images/{imageId}",
             Surface.INTERNAL, RuleClass.INTERNAL_WRITER,

@@ -11,6 +11,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ACPToolCall } from '../../adapters/types';
 import { I18nProvider } from '../../i18n';
 import { WebShellCustomizationProvider } from '../../customization';
+import styles from './tools/ToolChrome.module.css';
 
 vi.mock('../../WebShellContexts', async () => {
   const { createContext } = await import('react');
@@ -72,18 +73,28 @@ describe('live command group chevron', () => {
     const running = renderGroup(
       shellTool({ status: 'in_progress', startTime: Date.now() }),
     );
+    const runningChevron = running.querySelector('[class*="chatChevronRight"]');
+    expect(runningChevron?.classList.contains(styles.chatChevronRight)).toBe(
+      true,
+    );
     expect(
-      running.querySelector('[class*="chatChevronRight"]')?.className,
-    ).toContain('chatChevronRightLive');
+      runningChevron?.classList.contains(styles.chatChevronRightLive),
+    ).toBe(true);
 
     const completed = renderGroup(shellTool());
+    const completedChevron = completed.querySelector(
+      '[class*="chatChevronRight"]',
+    );
+    expect(completedChevron?.classList.contains(styles.chatChevronRight)).toBe(
+      true,
+    );
     expect(
-      completed.querySelector('[class*="chatChevronRight"]')?.className,
-    ).not.toContain('chatChevronRightLive');
+      completedChevron?.classList.contains(styles.chatChevronRightLive),
+    ).toBe(false);
 
     act(() => (running.querySelector('button') as HTMLButtonElement).click());
-    expect(running.querySelector('[class*="chatChevronDown"]')).not.toBeNull();
-    expect(running.querySelector('[class*="chatChevronRightLive"]')).toBeNull();
+    expect(running.querySelector(`.${styles.chatChevronDown}`)).not.toBeNull();
+    expect(running.querySelector(`.${styles.chatChevronRightLive}`)).toBeNull();
   });
 
   it('drops the live hint while a streaming thought replaces the live rows', () => {
@@ -93,8 +104,14 @@ describe('live command group chevron', () => {
     );
     expect(thinking.textContent).toContain('Thinking');
     expect(thinking.querySelector('time')).toBeNull();
+    const thinkingChevron = thinking.querySelector(
+      '[class*="chatChevronRight"]',
+    );
+    expect(thinkingChevron?.classList.contains(styles.chatChevronRight)).toBe(
+      true,
+    );
     expect(
-      thinking.querySelector('[class*="chatChevronRight"]')?.className,
-    ).not.toContain('chatChevronRightLive');
+      thinkingChevron?.classList.contains(styles.chatChevronRightLive),
+    ).toBe(false);
   });
 });

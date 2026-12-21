@@ -1846,6 +1846,9 @@ export class HostedWorkspaceToolTurn {
   private readonly memory?: HostedMemorySession;
   private readonly memoryOnly: boolean;
 
+  /** The batch's last result: the model attempt that sends it commits next. */
+  private holdToolResult = false;
+
   private get broker(): HostedWorkspaceBroker {
     if (!this.runtimeBroker)
       throw new HostedToolRecoveryRequiredError(
@@ -1990,6 +1993,7 @@ export class HostedWorkspaceToolTurn {
         'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
       >,
       diagnostics?: readonly ManagedInvocationObservation[],
+      batchWithNext?: boolean,
     ) => Promise<string>,
     private readonly messageFitsInline: (
       type: 'assistant' | 'tool_result',
@@ -2220,6 +2224,9 @@ export class HostedWorkspaceToolTurn {
           session.authority.sessionHeader.sessionKey,
           hostedRuntimeSessionId(promptId),
         ));
+    if (this.runtimeBroker)
+      this.runtimeBroker.beforeRequest = () =>
+        session.authority.sendHeldCommits();
     if (
       extras?.recoveryBroker &&
       (this.memoryOnly ||
@@ -4022,6 +4029,7 @@ export class HostedWorkspaceToolTurn {
     parts: Part[],
     model: string,
     identity?: Pick<ChatRecord, 'uuid' | 'timestamp' | 'clientInitiatedSkills'>,
+    batchWithNext?: boolean,
   ): Promise<string> {
     if (type === 'assistant') this.resetDiagnosticBatch();
     const facts =
@@ -4050,6 +4058,7 @@ export class HostedWorkspaceToolTurn {
             }
           : undefined),
       facts,
+      batchWithNext ?? (type === 'tool_result' && this.holdToolResult),
     );
   }
 
@@ -5776,7 +5785,7 @@ export class HostedWorkspaceToolTurn {
       if (!this.hooks) await startPublisher(requests);
       messageId =
         restored?.saved.plan.batchId ??
-        (await this.commit('assistant', parts, model, skillOrigin));
+        (await this.commit('assistant', parts, model, skillOrigin, true));
       this.nativeBatch = {
         messageId,
         model,
@@ -6589,6 +6598,9 @@ export class HostedWorkspaceToolTurn {
           continue;
         }
         for (const { index, request } of executionBatch.calls) {
+          this.holdToolResult =
+            executionBatch === executionBatches.at(-1) &&
+            index === executionBatch.calls.at(-1)!.index;
           if (request.memory) {
             const committed = journaledMemory.find(
               (part) =>
@@ -6650,6 +6662,7 @@ export class HostedWorkspaceToolTurn {
           }
         }
       }
+      this.holdToolResult = false;
       if (paths.length) {
         const state = await this.broker.fileHistory({
           kind: 'raw-file-history',
@@ -6665,6 +6678,7 @@ export class HostedWorkspaceToolTurn {
       this.uncertain = false;
       return responses;
     } catch (cause) {
+      this.holdToolResult = false;
       if (renewTimer) {
         clearInterval(renewTimer);
         renewTimer = undefined;

@@ -296,6 +296,7 @@ function ManagedWorkspaceGroup({
           (onOpenArtifactLibrary && canOpenLibrary)) ? (
           <div
             className={`${sidebarStyles.workspaceHeaderActions} invisible group-hover/managed-workspace:visible group-focus-within/managed-workspace:visible [@media(pointer:coarse)]:visible`}
+            data-workspace-actions=""
           >
             {onOpenGitHubPrs && (
               <button
