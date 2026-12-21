@@ -256,6 +256,8 @@ The feature is off by default and works in the interactive terminal UI and in AC
 
 Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)).
 
+For a shared MCP connection in ACP (stdio and WebSocket by default), enable `experimental.mcpEvents` in both the ACP process's startup settings and the session settings. To enable it at startup, set it in your user settings or in the workspace where `qwen serve` or `qwen --acp` starts, then restart that process. A setting in a different workspace opened by the session controls the session's tools. The shared connection follows the startup setting.
+
 How it works:
 
 - Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.

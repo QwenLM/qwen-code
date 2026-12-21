@@ -24,7 +24,7 @@ MCP Events (P2, #21630) work only in the interactive TUI. ACP sessions — the `
 
 - In ACP sessions with the setting on, the model can list event types, subscribe with a person's approval, be woken when events arrive, read them and stop, with the same tools, limits and approval rules as in the TUI.
 - Background notices have one policy, written down once in core, that every surface applies.
-- Subscriptions work on the daemon's pool connections, shared or not, and survive a reconnect.
+- Subscriptions work on shared and unpooled connections and survive a reconnect. Shared connections require Events to be enabled in the ACP process's startup settings as well as in the session settings.
 
 ## Non-goals
 
@@ -65,11 +65,11 @@ The ACP monitor callback asks the policy instead of returning on every running n
 
 ### 4. The daemon's connection pool
 
-- **Declaring Events.** The pool already receives the daemon's `Config`. When Events are active for that config, a shared connection's `McpClient` carries the Events extension, like an unpooled one. The pool's placeholder tool registry passes the flag; it still throws on any registration. Unpooled connections need no change.
+- **Declaring Events.** Shared connections take `experimental.mcpEvents` from the ACP process's startup `Config` through the pool's placeholder tool registry, which still throws on registration. Unpooled connections use the session's tool registry. If Events is enabled only in a different workspace opened by the session, the session can register both Events tools while the shared connection still has Events disabled.
 - **Finding a session's Events client.** `getEventsClients()` also returns the Events clients of the session's pool handles, shared or unpooled, keyed by server name.
 - **Subscriptions on a shared connection.** Subscriptions stay per session: each session has its own `McpEventSubscriptions`, and each subscription is one SDK subscription on the shared Events client. A session that ends cancels its own subscriptions only.
 - **Reconnect.** Pool entries publish their status in the process-wide status map, and the pool itself watches that map to notice a dropped connection. Subscriptions keep following it, as in P2: a disconnect waits, a reconnect subscribes again from the cursor. A pool restart reconnects the same `McpClient`. If an entry fails and the session acquires a new one, the subscription continues only when the new connection has the same configuration: the approval is tied to `connectionId`, a fingerprint of the server's configuration. The new entry reports its connection before the session holds the new handle, so a reported connection that the session does not hold yet is not taken as one without Events: the subscription checks again for up to 30 s, then ends with "reconnected without events". An earlier draft had subscriptions follow the session's pool handle instead; that would have duplicated what the status map already gives, for no case the map gets wrong in one daemon.
-- A pool entry declares Events from when it is created. Changing the setting needs a daemon restart, as the setting already says (`requiresRestart`).
+- The Events declaration is set when a pool entry is created. Changing the startup setting requires restarting the process that owns the pool (`qwen serve` or `qwen --acp`).
 
 ### 5. Approval
 
@@ -93,9 +93,9 @@ The ACP task snapshot forwards a monitor's optional `source` (`{ type: 'mcp_even
 
 - **Setting off (the default):** no change. The policy module returns today's behavior for every existing notice kind, and tests pin each row.
 - **TUI:** no behavior change; the interval and wait function move to core.
-- **ACP, setting on:** two more tools; Events notices start turns, at most one per 10 s per queue front; the daemon's connections declare Events, so a 2026-07-28 server that offers the extension sees it.
+- **ACP, session setting on:** two more tools. Events notices start turns, at most once every 10 s when an Events notice leads the queue.
 - **ACP, ordinary monitors:** unchanged — interim pulses are still dropped.
-- **Pool:** a shared entry created while Events are active declares them for every session that shares it; sessions without subscriptions are not affected beyond the declaration. Unpooled HTTP and SSE connections declare them per session.
+- **Pool:** a shared entry declares Events for every session that shares it when the setting is on at process startup. Unpooled HTTP and SSE connections declare Events according to the session settings.
 
 ## Risks
 
@@ -114,8 +114,8 @@ The ACP task snapshot forwards a monitor's optional `source` (`{ type: 'mcp_even
 
 ## Acceptance criteria
 
-- With the setting on, on a shared stdio connection and on an unpooled HTTP connection, a Web Shell session can subscribe after approval, is woken by an event and reads it, and the subscription continues after a server restart.
-- With the setting off, the daemon and Web Shell behave as before, and no connection declares Events.
+- A Web Shell session with Events enabled can subscribe after approval, wake up and read events, and continue its subscription after a server restart. Shared stdio also requires the setting in the ACP process's startup settings. For unpooled HTTP, the session setting is sufficient.
+- With Events disabled in both the ACP process's startup settings and the session settings, the daemon and Web Shell behave as before, and no connection declares Events.
 - The TUI behaves as before.
 
 ## Open questions
