@@ -818,6 +818,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'toolName.list_sub_sessions': '列出子會話',
   'toolName.wait_sub_sessions': '等待子會話',
   'toolName.read_mcp_resource': '讀取 MCP 資源',
+  'toolName.mcp_events': '查看 MCP 事件',
+  'toolName.subscribe_mcp_event': '訂閱 MCP 事件',
   'toolName.artifact': '產物',
   'toolName.record_artifact': '記錄產物',
   'toolName.record_source': '記錄來源',
