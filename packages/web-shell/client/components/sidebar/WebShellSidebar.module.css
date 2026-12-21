@@ -2682,11 +2682,12 @@ button.livePendingSession:hover {
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label. */
+/* Keep the full PR hit area below the title while raising its label.
+   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
 .sidebar[data-action-sheet]
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionSecondaryMeta
-  > * {
+  > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 
