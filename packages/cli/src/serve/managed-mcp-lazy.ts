@@ -144,6 +144,7 @@ export function createLazyManagedMcpRuntime(
       );
     },
     invokeTool(runtimeSessionId: string, input: unknown) {
+      parseManagedMcpControl(input);
       return controller.withRuntime(runtimeSessionId, (runtime) =>
         runtime.invokeTool(runtimeSessionId, input),
       );

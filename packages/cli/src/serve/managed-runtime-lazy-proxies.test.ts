@@ -26,6 +26,7 @@ const gates = vi.hoisted(() => {
     provider: makeGate(),
     mcp: makeGate(),
     mcpCalls: { invoke: 0, cancel: 0 },
+    providerHandler: undefined as ((body: unknown) => void) | undefined,
   };
 });
 
@@ -48,6 +49,7 @@ vi.mock('./managed-runtime-provider-worker.js', async () => {
         status: (code: number) => { json: (body: unknown) => void };
       },
     ) => {
+      gates.providerHandler?.(req.body);
       res.status(200).json({ ok: true, body: req.body });
     },
   };
@@ -176,6 +178,7 @@ afterEach(async () => {
   );
   gates.mcpCalls.invoke = 0;
   gates.mcpCalls.cancel = 0;
+  gates.providerHandler = undefined;
   vi.clearAllMocks();
 });
 
@@ -233,6 +236,59 @@ describe('lazy runtime proxy load-window fences', () => {
       );
     } finally {
       gates.provider.release();
+      await executor.close();
+    }
+  });
+
+  it('does not fence a release during its own first provider load', async () => {
+    gates.provider.release();
+    const executor = new ManagedToolExecutor(async () => {
+      throw new Error('unused');
+    }, undefined);
+    gates.providerHandler = (body) => {
+      const runtimeSessionId = (
+        body as { session: { runtimeSessionId: string } }
+      ).session.runtimeSessionId;
+      executor.closeSessionAdmission(runtimeSessionId);
+    };
+    const app = express();
+    registerLazyManagedRuntimeProviderRoute(app, boot, executor, async () => ({
+      directory: '/tmp',
+      workspaceRoot: '/tmp',
+      preapproved: true,
+    }));
+    const server = await new Promise<Server>((resolve) => {
+      const listening = app.listen(0, '127.0.0.1', () => resolve(listening));
+    });
+    servers.push(server);
+    const { port } = server.address() as AddressInfo;
+    const response = await fetch(
+      `http://127.0.0.1:${port}${MANAGED_RUNTIME_PROVIDER_ROUTE.path}`,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          authorization: `Bearer ${boot.token}`,
+          'cache-control': 'no-store',
+          'x-qwen-managed-lease-id': boot.leaseId,
+          'x-qwen-managed-lease-epoch': String(boot.epoch),
+        },
+        body: JSON.stringify({
+          protocolVersion: 1,
+          providerProtocol: 'managed-runtime-provider/1',
+          session: {
+            harnessSessionId: 'harness-2',
+            runtimeSessionId: 'runtime-s-release',
+            turnKind: 'bootstrap',
+          },
+          operation: { kind: 'release' },
+        }),
+      },
+    );
+    try {
+      expect(response.status).toBe(200);
+      expect(executor.hasActiveSession('runtime-s-release')).toBe(false);
+    } finally {
       await executor.close();
     }
   });

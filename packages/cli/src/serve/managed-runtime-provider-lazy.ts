@@ -24,8 +24,16 @@ type ProviderWorkerModule =
 
 const PROVIDER_SESSION_ID = /^[A-Za-z0-9._-]{1,512}$/;
 
-function providerRequestSessionId(body: unknown): string | undefined {
+function providerAcquireSessionId(body: unknown): string | undefined {
   if (!body || typeof body !== 'object' || Array.isArray(body))
+    return undefined;
+  const operation = (body as Record<string, unknown>)['operation'];
+  if (
+    !operation ||
+    typeof operation !== 'object' ||
+    Array.isArray(operation) ||
+    (operation as Record<string, unknown>)['kind'] !== 'acquire'
+  )
     return undefined;
   const session = (body as Record<string, unknown>)['session'];
   if (!session || typeof session !== 'object' || Array.isArray(session))
@@ -154,7 +162,9 @@ export function registerLazyManagedRuntimeProviderRoute(
       MANAGED_RUNTIME_PROVIDER_ROUTE.requestBodyLimitBytes,
     ),
     async (req: Request, res: Response) => {
-      const runtimeSessionId = providerRequestSessionId(req.body);
+      // Only acquire claims a Session synchronously in the eager provider;
+      // other operations must not make their own load window look active.
+      const runtimeSessionId = providerAcquireSessionId(req.body);
       trackPendingStart(runtimeSessionId);
       let handlePromise: Promise<void> | undefined;
       try {
