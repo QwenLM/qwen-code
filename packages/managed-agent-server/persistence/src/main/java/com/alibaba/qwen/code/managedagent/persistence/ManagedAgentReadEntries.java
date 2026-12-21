@@ -358,5 +358,8 @@ class ManagedAgentReadEntries {
     public Optional<OperationRecord> findOperation(String tenantId, String sessionId, String operationId) {
         return lifecycleOperations.findOperation(tenantId, sessionId, operationId);
     }
+    public Optional<OperationRecord> findTurnCommandOperation(String tenantId, String sessionId, String operationId) {
+        return lifecycleOperations.findTurnCommandOperation(tenantId, sessionId, operationId);
+    }
     public List<OperationTarget> findDeliverableOperations(int limit) { return lifecycleOperations.findDeliverableOperations(limit); }
 }
