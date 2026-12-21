@@ -89,13 +89,7 @@ export function usePrGroups(
           const loading = new Set(sameScope ? previous.loading : undefined);
           loading.delete(id);
           if (snapshot) {
-            const previousSnapshot = snapshots.get(id);
-            snapshots.set(
-              id,
-              previousSnapshot && snapshot.partial
-                ? { ...previousSnapshot, partial: true }
-                : { ...snapshot, cwd },
-            );
+            snapshots.set(id, { ...snapshot, cwd });
             failed.delete(id);
           } else {
             failed.add(id);

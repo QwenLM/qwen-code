@@ -897,7 +897,7 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
     await renderDialog(makeCtx(lists(), { fleet }));
     expectNoMerge();
     hoisted.actions.listPrLinks.mockResolvedValueOnce({
-      partial: false,
+      partial: true,
       links: [link('2026-12-17T00:00:00Z', 'approved')],
     });
     await renderDialog(makeCtx(lists(), { fleet }));
