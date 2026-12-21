@@ -1897,8 +1897,8 @@ describe('SDK Java self-hosted workflow guards', () => {
         '              cd ../../managed-agent-server || mvn_status=$?\n' +
         '              if [ "${mvn_status}" -eq 0 ]; then\n' +
         '                if [ "${TIER}" = "fast" ]; then\n' +
-        "                  mvn_stage='managed-agent compile and class-size ratchet'\n" +
-        '                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
+        "                  mvn_stage='managed-agent compile, class-size ratchet, and surface capture'\n" +
+        '                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?\n' +
         '                else\n' +
         "                  mvn_stage='runtime-broker suite'\n" +
         `                  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test || mvn_status=$?\n` +
@@ -5945,7 +5945,7 @@ exec /usr/bin/find "$@"
     expect(block).toContain("TIER: '${{ inputs.tier }}'");
     expect(hosted.run).toContain(
       'if [ "${TIER}" = "fast" ]; then\n' +
-        '  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
+        '  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test\n' +
         'else\n' +
         `  mvn --batch-mode --no-transfer-progress '-Dtest=${brokerTestPattern}' clean test\n` +
         'fi',

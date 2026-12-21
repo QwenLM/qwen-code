@@ -10,6 +10,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, forwardRef, useImperativeHandle } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
+import {
+  mockComposerPointerDevice,
+  restoreComposerPointerDevice,
+} from '../test/composerHarness';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
@@ -24,7 +28,10 @@ import {
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
-import { useDaemonFollowupSuggestion as useRealFollowup } from '../daemon/useDaemonFollowupSuggestion.js';
+import {
+  SUGGESTION_DELAY_MS,
+  useDaemonFollowupSuggestion as useRealFollowup,
+} from '../daemon/useDaemonFollowupSuggestion.js';
 import type { DaemonPromptSettledEvent } from '../daemon/session/types.js';
 import {
   clearSidechannelFollowupSuggestion,
@@ -744,6 +751,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  vi.useRealTimers();
   clearSidechannelFollowupSuggestion();
   container?.remove();
   root = null;
@@ -3733,25 +3741,23 @@ describe('ChatPane', () => {
     expect(testid('pane-followup')?.textContent).toBe('next idea');
   });
 
+  const chips = () =>
+    Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-followup-chip]',
+      ),
+    );
+  const chipTexts = () => chips().map((chip) => chip.textContent);
+
   it('fills the pane draft once for a live suggestion without sending', async () => {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     renderRealChatEditor = true;
     const sessionId: string = connectionState.sessionId;
     const promptId = 'admitted-turn';
     messagesState = [
-      {
-        id: 'answer',
-        role: 'assistant',
-        content: 'Ready',
-        promptId,
-      },
+      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
     const settlement: DaemonPromptSettledEvent = {
       sessionId,
       promptId,
@@ -3779,13 +3785,19 @@ describe('ChatPane', () => {
         ],
       });
     act(pushRanked);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
+    expect(chipTexts()).toEqual([
       'Show totals',
       'Cafe\u0301   details',
       'Compare costs',
     ]);
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
+    expect(chipTexts()).toEqual(['Cafe\u0301   details', 'Compare costs']);
+    expect(latestChatEditorProps.followupState).toMatchObject({
+      suggestion: 'Show totals',
+      isVisible: true,
+    });
     await act(async () => {
-      const chosen = chips()[2];
+      const chosen = chips()[1];
       chosen.click();
       chosen.click();
     });
@@ -3797,14 +3809,18 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
   });
 
-  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+  function renderFollowups(
+    promptId: string,
+    suggestions = ['Show totals', 'Compare costs'],
+    options?: { readOnly: boolean },
+  ) {
+    vi.useFakeTimers();
     renderRealFollowup = true;
     const sessionId: string = connectionState.sessionId;
-    const promptId = 'blocked-turn';
     messagesState = [
       { id: 'answer', role: 'assistant', content: 'Ready', promptId },
     ];
-    render();
+    render(options);
     act(() =>
       settleFollowup?.({
         sessionId,
@@ -3817,16 +3833,16 @@ describe('ChatPane', () => {
       publishSidechannelFollowupSuggestion({
         sessionId,
         daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
+        suggestions,
       }),
     );
-    const chips = () =>
-      Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[data-web-shell-followup-chip]',
-        ),
-      );
-    expect(chips()).toHaveLength(2);
+    act(() => void vi.advanceTimersByTime(SUGGESTION_DELAY_MS));
+  }
+
+  it('syncs follow-up disabled state with ChatEditor onSubmitBlockedChange', () => {
+    renderFollowups('blocked-turn');
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
     expect(chips().every((chip) => !chip.disabled)).toBe(true);
 
     act(() => latestChatEditorProps.onSubmitBlockedChange?.(true));
@@ -3840,32 +3856,37 @@ describe('ChatPane', () => {
     expect(chips()).toHaveLength(0);
     pendingPermission = null;
     rerender();
-    expect(chips()).toHaveLength(2);
+    expect(chips()).toHaveLength(1);
+    expect(chips()[0]?.textContent).toBe('Compare costs');
+  });
+
+  it('keeps the first follow-up in the list when the draft does not match it', () => {
+    renderFollowups('mismatch-turn', [
+      'Show totals',
+      'Compare costs',
+      'Open diff',
+    ]);
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('zzz'));
+    expect(chipTexts()).toEqual(['Show totals', 'Compare costs', 'Open diff']);
+    act(() => latestChatEditorProps.onInputTextChange('Show'));
+    expect(chipTexts()).toEqual(['Compare costs', 'Open diff']);
+  });
+
+  it('passes the full multi-option array on touch without a multi ghost', () => {
+    mockComposerPointerDevice(true);
+    try {
+      renderFollowups('touch-turn');
+      expect(chipTexts()).toEqual(['Show totals', 'Compare costs']);
+      expect(latestChatEditorProps.followupState?.isVisible).toBe(false);
+      expect(latestChatEditorProps.followupState?.suggestion).toBe(null);
+    } finally {
+      restoreComposerPointerDevice();
+    }
   });
 
   it('hides follow-up suggestions in readOnly panes', () => {
-    renderRealFollowup = true;
-    const sessionId: string = connectionState.sessionId;
-    const promptId = 'ro-turn';
-    messagesState = [
-      { id: 'answer', role: 'assistant', content: 'Ready', promptId },
-    ];
-    render({ readOnly: true });
-    act(() =>
-      settleFollowup?.({
-        sessionId,
-        promptId,
-        outcome: 'completed',
-        stopReason: 'end_turn',
-      }),
-    );
-    act(() =>
-      publishSidechannelFollowupSuggestion({
-        sessionId,
-        daemonPromptId: promptId,
-        suggestions: ['Show totals', 'Compare costs'],
-      }),
-    );
+    renderFollowups('ro-turn', undefined, { readOnly: true });
     expect(
       container!.querySelector('[data-web-shell-followup-chips]'),
     ).toBeNull();

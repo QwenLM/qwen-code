@@ -200,6 +200,8 @@ beforeEach(() => {
     getBareMode: vi.fn().mockReturnValue(false),
     getShellExecutionSandbox: vi.fn().mockReturnValue(undefined),
     setImageModel: vi.fn(),
+    setFastModel: vi.fn(),
+    setCompactionModel: vi.fn(),
     refreshAuth: vi.fn().mockResolvedValue(undefined),
     getWorkspaceContext: vi.fn().mockReturnValue({}),
     getDebugMode: vi.fn().mockReturnValue(false),
@@ -281,6 +283,8 @@ function makeInnerConfig() {
       },
     ),
     setImageModel: vi.fn(),
+    setFastModel: vi.fn(),
+    setCompactionModel: vi.fn(),
     refreshAuth: vi.fn().mockResolvedValue(undefined),
     getModel: vi.fn().mockReturnValue('m'),
     storage: {
