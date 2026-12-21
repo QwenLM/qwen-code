@@ -157,7 +157,10 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
   宿主提供：宿主接口提供版本号和默认容器镜像，CLI 在入口处装上自己的宿主，bundle 在构建时
   为 serve 的默认宿主定义这两个值。managed npm update 模块留在 CLI，因为它建在 CLI 的安装信息
   和 npm 运行时模块之上：daemon 通过宿主的自更新接口持有当前运行版本的租约、清理旧版本；
-  没有自更新的宿主没有需要持有或清理的受管版本。`i18n/index.ts` 在自己旁边
+  没有自更新的宿主没有需要持有或清理的受管版本。channel runtime 通过扩展管理器加载扩展
+  channel，而扩展管理器由 CLI 用自己的确认提示和设置构建，所以这也由宿主提供：宿主加载 CLI 的
+  扩展支持，返回构建管理器的函数。宿主不提供时，加载扩展 channel 会失败，而不是报告没有扩展
+  channel。`i18n/index.ts` 在自己旁边
   找内置语言包，它和语言包一起原样搬：包构建把语言包拷到 serve 编译产物旁边，bundle 和
   npm 包从新路径取。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。

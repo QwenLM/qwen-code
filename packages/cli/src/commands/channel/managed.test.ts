@@ -42,7 +42,7 @@ const mocks = vi.hoisted(() => ({
   managedQqAdapterCtor: vi.fn(),
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
   loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
