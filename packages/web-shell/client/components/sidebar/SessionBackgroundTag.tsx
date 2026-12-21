@@ -14,8 +14,10 @@ import styles from './WebShellSidebar.module.css';
 
 export function SessionBackgroundTag({
   variant,
+  iconOnly,
 }: {
   variant: SidebarBackgroundTagVariant;
+  iconOnly: boolean;
 }) {
   const { t } = useI18n();
   const keys = getSidebarBackgroundTagKeys(variant);
@@ -29,8 +31,8 @@ export function SessionBackgroundTag({
       aria-label={t(keys.ariaKey)}
       title={t(keys.ariaKey)}
     >
-      <TerminalIcon size={10} aria-hidden="true" />
-      <span>{t(keys.shortKey)}</span>
+      <TerminalIcon size={iconOnly ? 12 : 10} aria-hidden="true" />
+      {!iconOnly && <span>{t(keys.shortKey)}</span>}
     </span>
   );
 }

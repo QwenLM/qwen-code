@@ -14,14 +14,22 @@ const mocks = vi.hoisted(() => ({
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
-  resolveProxyUrl: vi.fn<() => string | undefined>(
-    () => 'http://proxy.internal:8080',
-  ),
+  resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
+  createScopedProxyFetch: vi.fn(() => vi.fn()),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  weixinConnect: vi.fn(async () => undefined),
+  weixinDisconnect: vi.fn(async () => undefined),
+  createManagedWeixinDeps: vi.fn(() => ({})),
+  weixinSettings: vi.fn(() => ({
+    token: 'wx-token',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    accountId: 'wx-user-1',
+    pollInterval: 2000,
+  })),
   qqConnect: vi.fn(async () => undefined),
   qqDisconnect: vi.fn(async () => undefined),
   createManagedQqDeps: vi.fn(() => ({})),
@@ -51,6 +59,7 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
 }));
 vi.mock('./proxy.js', () => ({
   resolveProxyUrl: mocks.resolveProxyUrl,
+  createScopedProxyFetch: mocks.createScopedProxyFetch,
 }));
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),
@@ -75,6 +84,15 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     clientSecret: 'sec_a',
     pollInterval: 2000,
   })),
+}));
+vi.mock('@qwen-code/channel-weixin', () => ({
+  ManagedWeixinAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.weixinConnect,
+    disconnect: mocks.weixinDisconnect,
+    generation: 1,
+  })),
+  createManagedWeixinDeps: mocks.createManagedWeixinDeps,
+  weixinSettings: mocks.weixinSettings,
 }));
 vi.mock('@qwen-code/channel-qqbot', () => ({
   ManagedQqAdapter: mocks.managedQqAdapterCtor.mockImplementation(() => ({
@@ -160,6 +178,38 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     );
     expect(mocks.feishuConnect).toHaveBeenCalledTimes(1);
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('dispatches weixin channels with resolved credentials and proxy through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'wx-main',
+        config: {
+          type: 'weixin',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('wx-main'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(mocks.weixinSettings).toHaveBeenCalledWith({
+      type: 'weixin',
+      cwd: '/workspace',
+    });
+    expect(mocks.createManagedWeixinDeps).toHaveBeenCalledWith({
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      token: 'wx-token',
+      fetchImpl: expect.any(Function),
+    });
+    expect(mocks.weixinConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.weixinDisconnect).toHaveBeenCalledTimes(1);
   });
 
   it('dispatches gitlab channels with rawConfig and scoped proxy fetch through the unified entry', async () => {
@@ -259,7 +309,7 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, qq, gitlab/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, gitlab/,
     );
   });
 
