@@ -184,6 +184,7 @@ describe('session-pr-merge-route', () => {
       baseRefName: 'main',
       mergeable: 'mergeable' as const,
       mergeStateStatus: 'clean' as const,
+      isMergeQueueEnabled: true,
       allowedMergeMethods: ['squash' as const, 'merge' as const],
       autoMergeAllowed: true,
       autoMergeRequest: null,
@@ -197,6 +198,7 @@ describe('session-pr-merge-route', () => {
     expect(res.status).toBe(200);
     expect(res.body.allowedMergeMethods).toEqual(['squash', 'merge']);
     expect(res.body.headSha).toBe(headSha);
+    expect(res.body.isMergeQueueEnabled).toBe(true);
     expect(getMergeInfo).toHaveBeenCalledWith(
       'https://github.com/QwenLM/qwen-code/pull/42',
       secondary.workspaceCwd,

@@ -2768,6 +2768,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'يحتوي طلب السحب هذا على تعارضات دمج يجب حلها قبل الدمج.',
   'sidebar.sessionPrMergeBlockedHint':
     'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. لا يتوفر الدمج التلقائي في هذه الحالة — يمكنك الدمج الآن أو الانتظار حتى تكتمل هذه الفحوصات.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. فعّل الدمج التلقائي لإضافة طلب السحب هذا إلى قائمة انتظار الدمج للفرع الأساسي.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -3781,6 +3785,10 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'model.pin': 'إضافة إلى المفضلة',
   'model.unpin': 'إزالة من المفضلة',
   'model.section': 'النموذج',
+  'model.alias': 'اسم محلي',
+  'model.samples': 'عينات غير كافية',
+  'model.success': 'نسبة النجاح',
+  'model.ttft': (v) => `متوسط زمن أول رمز ${v?.['ms']} مللي ثانية`,
   'model.search': 'البحث عن النماذج',
   'reasoning.options': 'الخيارات',
   'reasoning.thinking': 'التفكير',
