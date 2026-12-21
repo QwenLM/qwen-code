@@ -330,6 +330,164 @@ it('retries and revokes the prior blob URL when token or src changes', async () 
   expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-2');
 });
 
+it('falls back to page-origin /image-proxy on cross-site native browser connections without leaking the remote token', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }),
+  );
+
+  // Page origin is http://localhost:3000 in jsdom; 127.0.0.1 is cross-site.
+  // Case 1: page origin has no Bearer token -> direct same-origin <img>, zero
+  // fetch calls, remote token is never sent to the page origin.
+  const openPage = renderMd(
+    '![cross](https://example.com/cross.png)',
+    'interactive',
+    {
+      baseUrl: 'http://127.0.0.1:4171',
+      token: 'remote-daemon-secret',
+    },
+  );
+  expect(fetchSpy).not.toHaveBeenCalled();
+  expect(openPage.container.querySelector('img')?.getAttribute('src')).toBe(
+    `/image-proxy?url=${encodeURIComponent('https://example.com/cross.png')}`,
+  );
+  openPage.unmount();
+
+  // Case 2: page origin has its own Bearer token -> fetch page-origin
+  // /image-proxy with pageOriginToken only, never remote-daemon-secret.
+  const authedPage = renderMd(
+    '![cross](https://example.com/cross.png)',
+    'interactive',
+    {
+      baseUrl: 'http://127.0.0.1:4171',
+      token: 'remote-daemon-secret',
+      pageOriginToken: 'page-origin-secret',
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchSpy.mock.calls[0]!;
+  expect(url).toBe(
+    `/image-proxy?url=${encodeURIComponent('https://example.com/cross.png')}`,
+  );
+  expect(new Headers(init?.headers).get('Authorization')).toBe(
+    'Bearer page-origin-secret',
+  );
+  expect(authedPage.container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-1',
+  );
+  authedPage.unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+});
+
+it('keeps target daemon /image-proxy for same-site cross-port native browser connections', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+      status: 200,
+      headers: { 'content-type': 'image/png' },
+    }),
+  );
+
+  const pageUrl = new URL(window.location.href);
+  const sameSiteOtherPort = `${pageUrl.protocol}//${pageUrl.hostname}:4179`;
+  const { container, unmount } = renderMd(
+    '![same-site](https://example.com/samesite.png)',
+    'interactive',
+    {
+      baseUrl: sameSiteOtherPort,
+      token: 'other-port-token',
+      pageOriginToken: 'page-origin-secret',
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchSpy.mock.calls[0]!;
+  expect(url).toBe(
+    `${sameSiteOtherPort}/image-proxy?url=${encodeURIComponent('https://example.com/samesite.png')}`,
+  );
+  expect(new Headers(init?.headers).get('Authorization')).toBe(
+    'Bearer other-port-token',
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-1',
+  );
+  unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+});
+
+it('recovers from an image decode onError when host replaces fetch for the same URL and token', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  const badFetch = vi.fn(
+    async () =>
+      new Response(new Uint8Array([0x00, 0x01, 0x02]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+  );
+  const goodFetch = vi.fn(
+    async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+  );
+
+  const { container, rerender, unmount } = renderMd(
+    '![shot](https://example.com/decode.png)',
+    'interactive',
+    {
+      baseUrl: window.location.origin,
+      token: 'same-token',
+      fetch: badFetch,
+    },
+  );
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  const firstImg = container.querySelector('img');
+  expect(firstImg?.getAttribute('src')).toBe('blob:test-image-1');
+
+  // Simulate browser decode failure on the first blob URL.
+  act(() => {
+    firstImg?.dispatchEvent(new Event('error'));
+  });
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('[class*="imageFallback"]')?.textContent).toBe(
+    'shot',
+  );
+
+  // Swap only the host-provided fetch (same URL, same baseUrl, same token).
+  rerender('![shot](https://example.com/decode.png)', {
+    baseUrl: window.location.origin,
+    token: 'same-token',
+    fetch: goodFetch,
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+  expect(goodFetch).toHaveBeenCalledTimes(1);
+  expect(container.querySelector('[class*="imageFallback"]')).toBeNull();
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-2',
+  );
+
+  unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-2');
+});
+
 it('leaves remote image URLs untouched in readonly transcript mode', () => {
   const { container, unmount } = renderMd(
     '![shot](https://cdn.example.com/a.png)',

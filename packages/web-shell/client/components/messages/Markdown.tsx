@@ -47,8 +47,7 @@ import { rehypeFootnoteCards } from './rehype-footnote-cards';
 import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
 import {
-  resolveImageProxyRequestUrl,
-  shouldFetchImageProxyAsBlob,
+  resolveImageProxyTarget,
   useImageProxyConfig,
 } from './image-proxy-auth';
 import {
@@ -1104,7 +1103,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const renderMode = useTranscriptRenderMode();
   const proxyConfig = useImageProxyConfig();
   const { t } = useI18n();
-  const [failedKey, setFailedKey] = useState<string>();
+  const [failedSrc, setFailedSrc] = useState<string>();
   const [blobState, setBlobState] = useState<ProxiedBlobState>();
   const documentMode = renderMode === 'document';
   const localPath = isLocalFilePath(src);
@@ -1117,20 +1116,20 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     !localPath &&
     !!src &&
     /^https?:\/\//i.test(src);
-  const proxyToken = proxyConfig?.token?.trim() || undefined;
-  const proxyRequestUrl = proxied
-    ? resolveImageProxyRequestUrl(src, proxyConfig?.baseUrl)
+  const proxyTarget = proxied
+    ? resolveImageProxyTarget(src, proxyConfig)
     : undefined;
-  const fetchAsBlob = proxied && shouldFetchImageProxyAsBlob(proxyConfig);
+  const proxyToken = proxyTarget?.token;
+  const proxyRequestUrl = proxyTarget?.requestUrl;
+  const customFetch = proxyTarget?.fetch;
+  const fetchAsBlob = Boolean(proxyTarget?.fetchAsBlob);
   const fetchKey =
     fetchAsBlob && proxyRequestUrl
       ? `${proxyRequestUrl}\0${proxyToken ?? ''}`
       : undefined;
-  const currentErrorKey = fetchKey ?? src;
 
   useEffect(() => {
     if (!fetchAsBlob || !proxyRequestUrl || !fetchKey) return;
-    const customFetch = proxyConfig?.fetch;
     if (
       (!customFetch && typeof globalThis.fetch !== 'function') ||
       typeof URL.createObjectURL !== 'function'
@@ -1175,6 +1174,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
           return;
         }
         createdObjectUrl = objectUrl;
+        setFailedSrc(undefined);
         setBlobState({ key: fetchKey, kind: 'loaded', objectUrl });
       } catch {
         if (cancelled || controller.signal.aborted) return;
@@ -1196,7 +1196,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
         }
       }
     };
-  }, [fetchAsBlob, fetchKey, proxyConfig?.fetch, proxyRequestUrl, proxyToken]);
+  }, [customFetch, fetchAsBlob, fetchKey, proxyRequestUrl, proxyToken]);
 
   const activeBlobState =
     fetchAsBlob && blobState?.key === fetchKey ? blobState : undefined;
@@ -1210,11 +1210,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       ? src
       : undefined;
 
-  if (
-    fetchAsBlob &&
-    !activeBlobState &&
-    (!currentErrorKey || failedKey !== currentErrorKey)
-  ) {
+  if (fetchAsBlob && !activeBlobState) {
     const loadingText = alt || t('common.loading');
     return (
       <span
@@ -1234,7 +1230,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
     localPath ||
     !safeSrc ||
     activeBlobState?.kind === 'failed' ||
-    (currentErrorKey !== undefined && failedKey === currentErrorKey)
+    failedSrc === safeSrc
   ) {
     // The export builder rewrites remote images upstream, but urlTransform
     // passes https through and hidden copy sources render raw markdown in
@@ -1278,7 +1274,7 @@ function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
       alt={alt || ''}
       className={styles.image}
       data-markdown-image-src={documentMode ? undefined : src}
-      onError={documentMode ? undefined : () => setFailedKey(currentErrorKey)}
+      onError={documentMode ? undefined : () => setFailedSrc(safeSrc)}
     />
   );
 }

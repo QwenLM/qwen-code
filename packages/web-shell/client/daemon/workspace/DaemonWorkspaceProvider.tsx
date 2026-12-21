@@ -27,7 +27,7 @@ import { setBoundedMapEntry } from '../../utils/bounded-map.js';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
 import {
   ImageProxyContext,
-  type ImageProxyConfig,
+  useMergedImageProxyConfig,
 } from '../../components/messages/image-proxy-auth.js';
 import type {
   DaemonWorkspaceContextValue,
@@ -758,13 +758,10 @@ export function DaemonWorkspaceProvider({
     workspaceActions,
   ]);
 
-  const imageProxyConfig = useMemo<ImageProxyConfig>(
-    () => ({
-      baseUrl,
-      token,
-      fetch: effectiveRestFetch,
-    }),
-    [baseUrl, token, effectiveRestFetch],
+  const imageProxyConfig = useMergedImageProxyConfig(
+    baseUrl,
+    token,
+    effectiveRestFetch,
   );
 
   return (
