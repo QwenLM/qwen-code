@@ -617,13 +617,36 @@ public class ManagedStatusQueryStore implements StatusQueryStore {
     }
 
     @Override
+    public boolean fillPendingDeliveryRetryReceiptResultIfAbsent(
+            String tenantId,
+            String actorId,
+            String channelId,
+            String idempotencyKey,
+            String requestDigest,
+            String resultJson,
+            long nowMs) {
+        String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
+        int updated = jdbc.update(
+                "UPDATE ma_request_receipt SET result_json = ?, gmt_modified = ?"
+                        + " WHERE receipt_key = ? AND state = 'PENDING'"
+                        + " AND result_json IS NULL AND actor_id = ? AND request_digest = ?",
+                resultJson,
+                nowMs,
+                receiptKey,
+                actorId,
+                requestDigest);
+        return updated > 0;
+    }
+
+    @Override
     public void deletePendingDeliveryRetryReceipt(
             String tenantId,
             String channelId,
             String idempotencyKey) {
         String receiptKey = receiptKey(tenantId, channelId, idempotencyKey);
         jdbc.update(
-                "DELETE FROM ma_request_receipt WHERE receipt_key = ? AND state = 'PENDING'",
+                "DELETE FROM ma_request_receipt WHERE receipt_key = ? AND state = 'PENDING'"
+                        + " AND result_json IS NULL",
                 receiptKey);
     }
 

@@ -40,6 +40,7 @@ interface ManagedStatusOverviewTabProps {
   clientId: string;
   summary: ManagedStatusSummary | undefined;
   pendingRetries: ManagedStatusRetryStore;
+  scopeComplete: boolean;
   loading: boolean;
   error: Error | null;
   onRefresh: () => void;
@@ -65,6 +66,7 @@ export function ManagedStatusOverviewTab({
   clientId,
   summary,
   pendingRetries,
+  scopeComplete,
   loading,
   error,
   onRefresh,
@@ -92,8 +94,9 @@ export function ManagedStatusOverviewTab({
       pendingRetries,
       retryScopePrefix,
       summary.channels,
+      scopeComplete,
     );
-  }, [pendingRetries, retryScopePrefix, summary]);
+  }, [pendingRetries, retryScopePrefix, scopeComplete, summary]);
 
   if (!summary && loading) {
     return <div className={styles.stateText}>{msg.loading}</div>;

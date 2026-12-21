@@ -1,9 +1,12 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.TenantContextFilter;
+import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryBatchRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.status.TenantQuotaStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
+import com.alibaba.qwen.code.managedagent.model.TenantContext;
+import com.alibaba.qwen.code.managedagent.session.ManagedStatusService;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -24,11 +27,18 @@ import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -80,6 +90,9 @@ class ManagedStatusApiTest {
 
     @Autowired
     private ObjectMapper objectMapper;
+
+    @Autowired
+    private ManagedStatusService statusService;
 
     @MockitoSpyBean
     private RuntimeWarmer runtimeWarmer;
@@ -934,6 +947,71 @@ class ManagedStatusApiTest {
                 resumed.getResponse().getContentAsString(StandardCharsets.UTF_8));
         assertThat(body.path("acceptedCount").asInt()).isEqualTo(1);
         assertThat(body.path("replayed").asBoolean()).isFalse();
+    }
+
+    @Test
+    void concurrentLegacyRecoveryKeepsFirstSavedPlanAndExcludesLaterFailure()
+            throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String key = "idem-batch-race-" + suffix;
+        String lateId = "aa-race-late-" + suffix;
+        String batchDigest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantA, channelA, "auto");
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantA, actorOperator, channelA, key, batchDigest, null, now)).isTrue();
+
+        CountDownLatch racerAtTargets = new CountDownLatch(1);
+        CountDownLatch releaseRacer = new CountDownLatch(1);
+        doAnswer(invocation -> {
+            if ("legacy-racer".equals(Thread.currentThread().getName())) {
+                racerAtTargets.countDown();
+                assertThat(releaseRacer.await(10, TimeUnit.SECONDS)).isTrue();
+            }
+            return invocation.callRealMethod();
+        }).when(statusQueryStore).listRetryableDeliveryIds(
+                eq(tenantA), eq(actorOperator), eq(channelA), anyInt());
+
+        ExecutorService pool = Executors.newSingleThreadExecutor(
+                runnable -> new Thread(runnable, "legacy-racer"));
+        Future<ChannelDeliveryBatchRetryResult> racerResult;
+        try {
+            racerResult = pool.submit(() -> statusService.retryChannelDeliveries(
+                    new TenantContext(tenantA, actorOperator), channelA, null, key));
+            assertThat(racerAtTargets.await(10, TimeUnit.SECONDS)).isTrue();
+
+            MvcResult first = mvc.perform(post(BASE + "/channel-deliveries/retry")
+                            .header(TenantContextFilter.HEADER, tenantA)
+                            .header(ACTOR_HEADER, actorOperator)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"channelId\":\"" + channelA
+                                    + "\",\"idempotencyKey\":\"" + key + "\"}"))
+                    .andExpect(status().isOk())
+                    .andReturn();
+            JsonNode firstBody = objectMapper.readTree(
+                    first.getResponse().getContentAsString(StandardCharsets.UTF_8));
+            assertThat(firstBody.path("acceptedCount").asInt()).isEqualTo(1);
+
+            insertDelivery(tenantA, channelA, lateId, sessionShared, "rejected", now + 20);
+            releaseRacer.countDown();
+            ChannelDeliveryBatchRetryResult racer = racerResult.get(10, TimeUnit.SECONDS);
+            assertThat(racer.acceptedCount()).isEqualTo(1);
+        } finally {
+            releaseRacer.countDown();
+            pool.shutdownNow();
+        }
+
+        String lateState = jdbc.queryForObject(
+                "SELECT transport_state FROM ma_delivery WHERE tenant_id = ? AND delivery_id = ?",
+                String.class, tenantA, lateId);
+        assertThat(lateState).isEqualTo("rejected");
+        Integer planned = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_delivery WHERE tenant_id = ? AND source_scope_id = ?"
+                        + " AND transport_state = 'planned'",
+                Integer.class, tenantA, channelA);
+        assertThat(planned).isEqualTo(1);
+        StatusQueryStore.DeliveryRetryReceipt receipt = statusQueryStore
+                .findDeliveryRetryReceipt(tenantA, channelA, key).orElseThrow();
+        assertThat(receipt.resultJson()).contains(deliveryFailed).doesNotContain(lateId);
     }
 
     @Test

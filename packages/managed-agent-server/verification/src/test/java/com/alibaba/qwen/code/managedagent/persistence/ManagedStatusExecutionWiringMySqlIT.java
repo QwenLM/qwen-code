@@ -7,6 +7,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUsageRollupRepository.RollupDelta;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterEach;
@@ -277,5 +278,58 @@ class ManagedStatusExecutionWiringMySqlIT {
         assertThat(opsQueryStore.queryRecoveryInbox(null, 20).bindings()).isNotNull();
         assertThat(opsQueryStore.queryTopTenants("turns", 10)).isNotEmpty();
         assertThat(opsQueryStore.queryQueuesSummary().operationsByState()).isNotNull();
+    }
+
+    @Test
+    void realMySqlLegacyReceiptPlanFillIsAtomicAndDeleteGuardPreservesPlan() throws Exception {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String tenantId = "tenant-receipt-" + suffix;
+        String actorId = "actor-receipt-" + suffix;
+        String channelId = "ch-receipt-" + suffix;
+        String key = "idem-receipt-" + suffix;
+        long now = Instant.now().toEpochMilli();
+        String digest = ManagedSchemaKeys.key(
+                "status-channel-batch-retry", tenantId, channelId, "auto");
+        assertThat(statusQueryStore.tryReserveDeliveryRetryReceipt(
+                tenantId, actorId, channelId, key, digest, null, now)).isTrue();
+
+        String planA = "{\"result\":null,\"targetDeliveryIds\":[\"del-a\"]}";
+        String planB = "{\"result\":null,\"targetDeliveryIds\":[\"del-b\"]}";
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch go = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Boolean> first = pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return statusQueryStore.fillPendingDeliveryRetryReceiptResultIfAbsent(
+                        tenantId, actorId, channelId, key, digest, planA, now + 1);
+            });
+            Future<Boolean> second = pool.submit(() -> {
+                ready.countDown();
+                go.await();
+                return statusQueryStore.fillPendingDeliveryRetryReceiptResultIfAbsent(
+                        tenantId, actorId, channelId, key, digest, planB, now + 1);
+            });
+            assertThat(ready.await(5, TimeUnit.SECONDS)).isTrue();
+            go.countDown();
+            boolean firstUpdated = first.get(10, TimeUnit.SECONDS);
+            boolean secondUpdated = second.get(10, TimeUnit.SECONDS);
+            assertThat(firstUpdated ^ secondUpdated).isTrue();
+        } finally {
+            go.countDown();
+            pool.shutdownNow();
+        }
+
+        var stored = statusQueryStore.findDeliveryRetryReceipt(tenantId, channelId, key)
+                .orElseThrow();
+        assertThat(stored.resultJson()).isIn(planA, planB);
+        statusQueryStore.deletePendingDeliveryRetryReceipt(tenantId, channelId, key);
+        var afterDelete = statusQueryStore.findDeliveryRetryReceipt(tenantId, channelId, key)
+                .orElseThrow();
+        assertThat(afterDelete.resultJson()).isEqualTo(stored.resultJson());
+        assertThat(statusQueryStore.fillPendingDeliveryRetryReceiptResultIfAbsent(
+                tenantId, actorId, channelId, key, digest,
+                "{\"result\":null,\"targetDeliveryIds\":[\"del-c\"]}", now + 2)).isFalse();
     }
 }

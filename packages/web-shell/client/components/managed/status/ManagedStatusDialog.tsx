@@ -145,8 +145,12 @@ export const ManagedStatusDialog = forwardRef<
     pollIntervalMs: MANAGED_STATUS_OPEN_TAB_POLL_MS,
   });
 
-  const activeSummary =
-    scopedSummary.summary ?? (!workspaceId ? initialSummary : undefined);
+  const summaryMatchesScope =
+    scopedSummary.summary === undefined ||
+    scopedSummary.summaryScope === workspaceId;
+  const activeSummary = summaryMatchesScope
+    ? (scopedSummary.summary ?? (!workspaceId ? initialSummary : undefined))
+    : undefined;
 
   // Preserve the union of authorized workspaces so selecting a single workspace
   // does not drop sibling options from the scope picker.
@@ -360,7 +364,8 @@ export const ManagedStatusDialog = forwardRef<
               clientId={clientId}
               summary={activeSummary}
               pendingRetries={pendingRetries}
-              loading={scopedSummary.loading}
+              scopeComplete={!workspaceId && summaryMatchesScope}
+              loading={scopedSummary.loading || !summaryMatchesScope}
               error={scopedSummary.error}
               onRefresh={() => void scopedSummary.refresh()}
               onNavigateTab={setTab}

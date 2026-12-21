@@ -49,6 +49,7 @@ function toError(error: unknown): Error {
 
 export interface ManagedStatusSummaryState {
   summary: ManagedStatusSummary | undefined;
+  summaryScope: string | undefined;
   loading: boolean;
   error: Error | null;
   unsupported: boolean;
@@ -76,6 +77,7 @@ export function useManagedStatusSummary({
   pollIntervalMs?: number;
 }): ManagedStatusSummaryState {
   const [summary, setSummary] = useState<ManagedStatusSummary | undefined>();
+  const [summaryScope, setSummaryScope] = useState<string | undefined>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
   const [unsupported, setUnsupported] = useState(false);
@@ -94,6 +96,7 @@ export function useManagedStatusSummary({
     unsupportedRef.current = false;
     setUnsupported(false);
     setSummary(undefined);
+    setSummaryScope(undefined);
     setError(null);
   }, [statusProvider, workspaceId]);
 
@@ -117,6 +120,7 @@ export function useManagedStatusSummary({
         unsupportedRef.current = false;
         setUnsupported(false);
         setSummary(next);
+        setSummaryScope(workspaceId ?? '');
         setError(null);
       } catch (err: unknown) {
         if (
@@ -195,7 +199,7 @@ export function useManagedStatusSummary({
     await fetchOnce(true);
   }, [fetchOnce]);
 
-  return { summary, loading, error, unsupported, refresh };
+  return { summary, summaryScope, loading, error, unsupported, refresh };
 }
 
 export function buildManagedStatusUsageRequest(

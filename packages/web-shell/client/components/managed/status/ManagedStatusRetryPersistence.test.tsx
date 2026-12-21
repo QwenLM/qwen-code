@@ -57,6 +57,17 @@ function makeSummary(): ManagedStatusSummary {
         runningTurns: 0,
         queuedMessages: 0,
       },
+      {
+        workspaceId: 'ws-other',
+        displayName: 'Other Repo',
+        role: 'OWNER',
+        runtimeState: 'READY',
+        storageState: 'REGISTERED',
+        isolationLevel: 'CONTAINER',
+        activeSessions: 0,
+        runningTurns: 0,
+        queuedMessages: 0,
+      },
     ],
     channels: [
       {
@@ -72,6 +83,19 @@ function makeSummary(): ManagedStatusSummary {
         failedDeliveryIds: ['del-1', 'del-2'],
         canRetryDeliveries: true,
       },
+      {
+        channelId: 'ch-email',
+        displayName: 'Email Bot',
+        kind: 'email',
+        workspaceId: 'ws-other',
+        role: 'OPERATOR',
+        connected: true,
+        state: 'degraded',
+        pendingDeliveries: 0,
+        failedDeliveries: 2,
+        failedDeliveryIds: ['del-3', 'del-4'],
+        canRetryDeliveries: true,
+      },
     ],
     schedulesSummary: {
       enabledCount: 0,
@@ -85,9 +109,32 @@ function makeSummary(): ManagedStatusSummary {
     attentionCounts: {
       pendingApprovals: 0,
       recoveryBlocked: 0,
-      failedDeliveries: 2,
+      failedDeliveries: 4,
       quotaPressured: 0,
       scheduleGateFailures: 0,
+    },
+  };
+}
+
+function summaryForWorkspace(workspaceId?: string): ManagedStatusSummary {
+  const summary = makeSummary();
+  if (!workspaceId) return summary;
+  const workspaces = summary.workspaces.filter(
+    (workspace) => workspace.workspaceId === workspaceId,
+  );
+  const channels = summary.channels.filter(
+    (channel) => channel.workspaceId === workspaceId,
+  );
+  return {
+    ...summary,
+    workspaces,
+    channels,
+    attentionCounts: {
+      ...summary.attentionCounts,
+      failedDeliveries: channels.reduce(
+        (total, channel) => total + channel.failedDeliveries,
+        0,
+      ),
     },
   };
 }
@@ -123,7 +170,9 @@ function makeUsage(): ManagedStatusUsageResponse {
 
 function createProvider() {
   const status = {
-    getSummary: vi.fn(async () => makeSummary()),
+    getSummary: vi.fn(async (query?: { workspaceId?: string }) =>
+      summaryForWorkspace(query?.workspaceId),
+    ),
     queryUsage: vi.fn(async () => makeUsage()),
     queryPerformance: vi.fn(async () => ({
       window: '1h',
@@ -180,14 +229,30 @@ async function mount(node: React.ReactNode) {
   });
 }
 
-async function clickRetry() {
-  const row = host!.querySelector('[data-managed-status-channel="ch-gh"]')!;
+async function clickRetry(channelId = 'ch-gh') {
+  const row = host!.querySelector(
+    `[data-managed-status-channel="${channelId}"]`,
+  )!;
   const button = Array.from(row.querySelectorAll('button')).find(
     (candidate) => candidate.textContent === 'Retry failed',
   );
   expect(button).toBeDefined();
   await act(async () => {
     button!.click();
+  });
+}
+
+async function selectWorkspace(workspaceId: string) {
+  const select = host!.querySelector(
+    '[data-managed-status-workspace-select]',
+  ) as HTMLSelectElement;
+  await act(async () => {
+    select.value = workspaceId;
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  await act(async () => {
+    await Promise.resolve();
   });
 }
 
@@ -199,6 +264,98 @@ afterEach(async () => {
 });
 
 describe('ManagedStatus retry idempotency across unmounts', () => {
+  it('keeps the pending key when filtering directly to the channel workspace', async () => {
+    const { provider, status } = createProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-workspace-direct"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    await selectWorkspace('ws-owner');
+    await clickRetry();
+
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+      status.retryChannelDeliveries.mock.calls[0]![0],
+    );
+    expect(status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey).toBe(
+      firstOptions.idempotencyKey,
+    );
+  });
+
+  it('keeps the pending key when returning from another workspace to all workspaces', async () => {
+    const { provider, status } = createProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-workspace-all"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    await selectWorkspace('ws-other');
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-gh"]'),
+    ).toBeNull();
+    await selectWorkspace('');
+    await clickRetry();
+
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+      status.retryChannelDeliveries.mock.calls[0]![0],
+    );
+    expect(status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey).toBe(
+      firstOptions.idempotencyKey,
+    );
+  });
+
+  it('keeps the pending key after switching through another workspace and back', async () => {
+    const { provider, status } = createProvider();
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-workspace-roundtrip"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    await selectWorkspace('ws-other');
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-gh"]'),
+    ).toBeNull();
+    await selectWorkspace('ws-owner');
+    await clickRetry();
+
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(status.retryChannelDeliveries.mock.calls[1]![0]).toEqual(
+      status.retryChannelDeliveries.mock.calls[0]![0],
+    );
+    expect(status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey).toBe(
+      firstOptions.idempotencyKey,
+    );
+  });
+
   it('keeps the same pending key and payload after switching tabs and back', async () => {
     const { provider, status } = createProvider();
     status.retryChannelDeliveries.mockRejectedValueOnce(

@@ -593,6 +593,8 @@ public class ManagedStatusService {
                 "status-channel-batch-retry", tenant.tenantId(), cleanChannelId, digestBasis);
         Optional<DeliveryRetryReceipt> existing = queryStore.findDeliveryRetryReceipt(
                 tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
+        List<String> targetIds = null;
+        String planJson = null;
         if (existing.isPresent()) {
             DeliveryRetryReceipt receipt = existing.get();
             if ("PENDING".equalsIgnoreCase(receipt.state()) && receipt.resultJson() == null) {
@@ -603,28 +605,33 @@ public class ManagedStatusService {
                             "idempotency_conflict",
                             "The idempotencyKey is bound to another actor or retry request.");
                 }
-                // A legacy reservation without a persisted plan is abandoned; re-plan atomically.
-                queryStore.deletePendingDeliveryRetryReceipt(
+                targetIds = resolveBatchTargets(
+                        tenant.tenantId(), actorId, cleanChannelId, normalizedExplicit);
+                planJson = serializeBatchRetryResult(null, targetIds);
+                if (queryStore.fillPendingDeliveryRetryReceiptResultIfAbsent(
+                        tenant.tenantId(), actorId, cleanChannelId, cleanIdempotencyKey,
+                        requestDigest, planJson, clock.millis())) {
+                    return executeBatchTargets(
+                            tenant, cleanChannelId, cleanIdempotencyKey, targetIds);
+                }
+                Optional<DeliveryRetryReceipt> replanned = queryStore.findDeliveryRetryReceipt(
                         tenant.tenantId(), cleanChannelId, cleanIdempotencyKey);
+                if (replanned.isPresent()) {
+                    return resumeOrReplayBatch(
+                            tenant, actorId, cleanChannelId, cleanIdempotencyKey,
+                            replanned.get(), requestDigest);
+                }
             } else {
                 return resumeOrReplayBatch(
                         tenant, actorId, cleanChannelId, cleanIdempotencyKey,
                         receipt, requestDigest);
             }
         }
-        List<String> targetIds;
-        try {
-            targetIds = normalizedExplicit != null
-                    ? normalizedExplicit
-                    : queryStore.listRetryableDeliveryIds(
-                            tenant.tenantId(), actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
-        } catch (ManagedAgentException domainError) {
-            throw domainError;
-        } catch (RuntimeException unexpected) {
-            throw new ManagedAgentException(
-                    500, "delivery_retry_failed", "Failed to schedule channel delivery retry.");
+        if (targetIds == null) {
+            targetIds = resolveBatchTargets(
+                    tenant.tenantId(), actorId, cleanChannelId, normalizedExplicit);
+            planJson = serializeBatchRetryResult(null, targetIds);
         }
-        String planJson = serializeBatchRetryResult(null, targetIds);
         long now = clock.millis();
         boolean reserved = queryStore.tryReserveDeliveryRetryReceipt(
                 tenant.tenantId(), actorId, cleanChannelId,
@@ -640,6 +647,24 @@ public class ManagedStatusService {
         }
         return executeBatchTargets(
                 tenant, cleanChannelId, cleanIdempotencyKey, targetIds);
+    }
+
+    private List<String> resolveBatchTargets(
+            String tenantId,
+            String actorId,
+            String cleanChannelId,
+            List<String> normalizedExplicit) {
+        try {
+            return normalizedExplicit != null
+                    ? normalizedExplicit
+                    : queryStore.listRetryableDeliveryIds(
+                            tenantId, actorId, cleanChannelId, DEFAULT_PAGE_LIMIT);
+        } catch (ManagedAgentException domainError) {
+            throw domainError;
+        } catch (RuntimeException unexpected) {
+            throw new ManagedAgentException(
+                    500, "delivery_retry_failed", "Failed to schedule channel delivery retry.");
+        }
     }
 
     private ChannelTargetRow requireChannelOperator(
@@ -891,8 +916,10 @@ public class ManagedStatusService {
                     tenantId, delivery.channelId(), cleanIdempotencyKey, resultJson, clock.millis());
             return outcome;
         } catch (ManagedAgentException domainError) {
-            queryStore.deletePendingDeliveryRetryReceipt(
-                    tenantId, delivery.channelId(), cleanIdempotencyKey);
+            if (domainError.getStatus() < 500) {
+                queryStore.deletePendingDeliveryRetryReceipt(
+                        tenantId, delivery.channelId(), cleanIdempotencyKey);
+            }
             throw domainError;
         } catch (RuntimeException unexpected) {
             throw new ManagedAgentException(

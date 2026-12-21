@@ -100,6 +100,14 @@ afterEach(() => {
 });
 
 describe('UsageDashboardView (neutral)', () => {
+  it('derives the heatmap month label from the returned heatmapDays window', () => {
+    renderView(makeSnapshot({ heatmapDays: 183 }));
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain('recent 6 months');
+    expect(text).not.toContain('recent 12 months');
+  });
+
   it('displays honest unavailable state for cacheHitUnknown summary and model rows without fabricating 0%', () => {
     renderView(makeSnapshot(), {
       cacheUnavailableLabel: 'Cache: unavailable',

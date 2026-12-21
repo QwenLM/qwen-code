@@ -37,6 +37,7 @@ export function pruneManagedStatusRetries(
   store: ManagedStatusRetryStore,
   scopePrefix: string,
   channels: ManagedStatusSummary['channels'],
+  scopeComplete: boolean,
 ): void {
   for (const key of Array.from(store.keys())) {
     if (!key.startsWith(scopePrefix)) continue;
@@ -44,7 +45,11 @@ export function pruneManagedStatusRetries(
     const channel = channels.find(
       (candidate) => candidate.channelId === channelId,
     );
-    if (!channel || channel.failedDeliveries === 0) {
+    if (channel) {
+      if (channel.failedDeliveries === 0) {
+        store.delete(key);
+      }
+    } else if (scopeComplete) {
       store.delete(key);
     }
   }

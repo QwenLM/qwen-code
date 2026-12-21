@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.channel.ManagedChannelService;
 import com.alibaba.qwen.code.managedagent.contracts.channel.ChannelAdapterModels.ResendResponse;
+import com.alibaba.qwen.code.managedagent.contracts.status.ManagedStatusModels.ChannelDeliveryRetryResult;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.ChannelDeliveryRow;
 import com.alibaba.qwen.code.managedagent.contracts.status.StatusQueryStore.ChannelTargetRow;
@@ -114,6 +115,85 @@ class ManagedStatusRetryReceiptTest {
         verify(store, times(1)).tryReserveDeliveryRetryReceipt(
                 eq(tenantId), eq(actorId), eq(channelId), eq(idempotencyKey),
                 anyString(), isNull(), anyLong());
+        verify(store, never()).deletePendingDeliveryRetryReceipt(
+                anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void keepsPendingReceiptForUncertainHostedFailureAndRecoversAfterLateDelivery() {
+        String tenantId = "tenant-uncertain";
+        String actorId = "operator-uncertain";
+        String channelId = "ch-uncertain";
+        String deliveryId = "delivery-uncertain";
+        String workspaceId = "ws-uncertain";
+        String idempotencyKey = "retry-uncertain";
+        String requestDigest = ManagedSchemaKeys.key(
+                "status-delivery-retry", tenantId, channelId, deliveryId);
+        ChannelDeliveryRow unknownRow = new ChannelDeliveryRow(
+                channelId, deliveryId, "sess-uncertain", "seg-0", 0, 1,
+                "unknown", "{}", 123L);
+        ChannelDeliveryRow deliveredRow = new ChannelDeliveryRow(
+                channelId, deliveryId, "sess-uncertain", "seg-0", 0, 1,
+                "delivered", "{}", 123L);
+
+        StatusQueryStore store = mock(StatusQueryStore.class);
+        when(store.listReadableWorkspaces(tenantId, actorId, workspaceId))
+                .thenReturn(List.of(new ReadableWorkspaceRow(
+                        workspaceId, "Uncertain WS", "ACTIVE", "LOCAL", "REGISTERED",
+                        WorkspaceAccess.OPERATOR)));
+        when(store.findChannelTarget(tenantId, channelId))
+                .thenReturn(Optional.of(new ChannelTargetRow(channelId, workspaceId, "CONNECTED")));
+        when(store.findChannelDelivery(tenantId, channelId, deliveryId))
+                .thenReturn(Optional.of(unknownRow), Optional.of(deliveredRow));
+        when(store.isSessionHiddenByOwnerOnly(tenantId, "sess-uncertain", actorId))
+                .thenReturn(false);
+        when(store.findDeliveryRetryReceipt(tenantId, channelId, idempotencyKey))
+                .thenReturn(
+                        Optional.empty(),
+                        Optional.of(new DeliveryRetryReceipt(
+                                requestDigest, null, "PENDING", actorId)));
+        when(store.tryReserveDeliveryRetryReceipt(
+                eq(tenantId), eq(actorId), eq(channelId), eq(idempotencyKey),
+                anyString(), isNull(), anyLong())).thenReturn(true);
+
+        ManagedChannelService channelService = mock(ManagedChannelService.class);
+        when(channelService.resend(eq(tenantId), eq(channelId), eq(deliveryId), anyString()))
+                .thenThrow(new ManagedAgentException(
+                        503, "channel_operation_failed", "Harness connection dropped."))
+                .thenReturn(new ResendResponse(
+                        deliveryId + ":stable-" + idempotencyKey, deliveryId, true, null));
+        ManagedAgentSettings settings = mock(ManagedAgentSettings.class);
+        ManagedAgentSettings.Harness harness = mock(ManagedAgentSettings.Harness.class);
+        when(settings.getHarness()).thenReturn(harness);
+        when(harness.isEnabled()).thenReturn(true);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<ManagedChannelService> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(channelService);
+
+        ManagedStatusService service = new ManagedStatusService(
+                store, mock(TenantQuotaStore.class), settings, provider, new ObjectMapper());
+
+        assertThatThrownBy(() -> service.retryChannelDelivery(
+                new TenantContext(tenantId, actorId), channelId, deliveryId, idempotencyKey))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> assertThat(((ManagedAgentException) error).getStatus())
+                        .isEqualTo(503));
+        verify(store, never()).deletePendingDeliveryRetryReceipt(
+                anyString(), anyString(), anyString());
+        verify(store, never()).completeDeliveryRetryReceipt(
+                anyString(), anyString(), anyString(), anyString(), anyLong());
+
+        ChannelDeliveryRetryResult recovered = service.retryChannelDelivery(
+                new TenantContext(tenantId, actorId), channelId, deliveryId, idempotencyKey);
+        assertThat(recovered.resentDeliveryId())
+                .isEqualTo(deliveryId + ":stable-" + idempotencyKey);
+        assertThat(recovered.replayed()).isFalse();
+        ArgumentCaptor<String> resendKeys = ArgumentCaptor.forClass(String.class);
+        verify(channelService, times(2)).resend(
+                eq(tenantId), eq(channelId), eq(deliveryId), resendKeys.capture());
+        assertThat(resendKeys.getAllValues()).containsExactly(idempotencyKey, idempotencyKey);
+        verify(store, times(1)).completeDeliveryRetryReceipt(
+                eq(tenantId), eq(channelId), eq(idempotencyKey), anyString(), anyLong());
         verify(store, never()).deletePendingDeliveryRetryReceipt(
                 anyString(), anyString(), anyString());
     }

@@ -208,6 +208,15 @@ public interface StatusQueryStore {
             String resultJson,
             long nowMs);
 
+    boolean fillPendingDeliveryRetryReceiptResultIfAbsent(
+            String tenantId,
+            String actorId,
+            String channelId,
+            String idempotencyKey,
+            String requestDigest,
+            String resultJson,
+            long nowMs);
+
     void deletePendingDeliveryRetryReceipt(
             String tenantId,
             String channelId,
