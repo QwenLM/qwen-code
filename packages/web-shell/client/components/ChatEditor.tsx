@@ -25,6 +25,7 @@ import type {
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
+import { useSessionReferenceDrop } from '../hooks/useSessionReferenceDrop';
 import { prefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
@@ -101,10 +102,14 @@ import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
-import { POPOVER_MIN_HEIGHT, popoverTopEdge } from '../utils/popoverRoom';
+import {
+  POPOVER_MIN_HEIGHT,
+  popoverVerticalBounds,
+} from '../utils/popoverRoom';
 import {
   isCoarsePointerDevice,
   MODEL_SHEET_QUERY,
@@ -471,6 +476,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
+  onShellModeChange?: (shellMode: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1977,6 +1985,7 @@ export const ChatEditor = memo(
       composerScopeKey,
       addMenuScopeKey,
       disableLegacyHistoryFallback,
+      onShellModeChange,
       shellModeEnabled = true,
       oneShotShellMode,
       workspaceFeaturesEnabled = true,
@@ -1991,6 +2000,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2188,6 +2199,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2216,6 +2229,12 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    useLayoutEffect(() => {
+      if (!core.shellMode) return;
+      onShellModeChange?.(true);
+      return () => onShellModeChange?.(false);
+    }, [core.shellMode, onShellModeChange]);
 
     const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
     const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
@@ -2311,6 +2330,8 @@ export const ChatEditor = memo(
           );
       }
     };
+    const { sessionDragActive, clearSessionDrag, handleSessionDrag } =
+      useSessionReferenceDrop(core, atWorkspaceCwd);
     const [uploadDragActive, setUploadDragActive] = useState(false);
     const uploadDragDepthRef = useRef(0);
     const uploadDropEnabled =
@@ -2341,11 +2362,17 @@ export const ChatEditor = memo(
       },
       [uploadDropEnabled, disabled],
     );
-    const handleUploadDragLeave = useCallback(() => {
+    function handleDragLeave(event: ReactDragEvent<HTMLDivElement>) {
+      if (
+        !(event.relatedTarget instanceof Node) ||
+        !event.currentTarget.contains(event.relatedTarget)
+      ) {
+        clearSessionDrag();
+      }
       if (uploadDragDepthRef.current === 0) return;
       uploadDragDepthRef.current = Math.max(0, uploadDragDepthRef.current - 1);
       if (uploadDragDepthRef.current === 0) setUploadDragActive(false);
-    }, []);
+    }
     const clearUploadDragState = useCallback(() => {
       uploadDragDepthRef.current = 0;
       setUploadDragActive(false);
@@ -2572,14 +2599,23 @@ export const ChatEditor = memo(
     }, [uploadEnabled]);
 
     useEffect(() => {
-      if (!uploadDragActive) return;
-      window.addEventListener('dragend', clearUploadDragState);
-      window.addEventListener('blur', clearUploadDragState);
-      return () => {
-        window.removeEventListener('dragend', clearUploadDragState);
-        window.removeEventListener('blur', clearUploadDragState);
+      if (!uploadDragActive && !sessionDragActive) return;
+      const clearDragState = () => {
+        clearUploadDragState();
+        clearSessionDrag();
       };
-    }, [clearUploadDragState, uploadDragActive]);
+      window.addEventListener('dragend', clearDragState);
+      window.addEventListener('blur', clearDragState);
+      return () => {
+        window.removeEventListener('dragend', clearDragState);
+        window.removeEventListener('blur', clearDragState);
+      };
+    }, [
+      clearUploadDragState,
+      clearSessionDrag,
+      uploadDragActive,
+      sessionDragActive,
+    ]);
     useEffect(() => {
       if (disabled || !uploadDropEnabled) clearUploadDragState();
     }, [clearUploadDragState, disabled, uploadDropEnabled]);
@@ -3160,8 +3196,8 @@ export const ChatEditor = memo(
 
     // The panel opens upward from the composer; a soft keyboard can leave less
     // room above it than the panel needs, which would slide the search box
-    // under the header. When the room is smaller than the panel, the panel
-    // overlaps the top of the composer instead. The two custom properties are
+    // under the header. Prefer opening below a top-pinned mobile composer
+    // before falling back to overlap. The custom properties are
     // written straight to the panel node: they change on every frame the
     // composer moves, and publishing them through state would re-render the
     // whole composer each time.
@@ -3175,15 +3211,20 @@ export const ChatEditor = memo(
       if (!panel) return undefined;
       let frame: number | null = null;
       const update = () => {
-        const room =
-          container.getBoundingClientRect().top - popoverTopEdge(container) - 8;
+        const rect = container.getBoundingClientRect();
+        const bounds = popoverVerticalBounds(container);
+        const room = rect.top - bounds.top - 8;
         // The panel's height is content-driven — with no matches it is just
         // the search bar — so measure it instead of always charging the
         // minimum height. jsdom reports 0, hence the fallback.
         const panelHeight = panel.offsetHeight || POPOVER_MIN_HEIGHT;
+        const below = bounds.bottom - rect.bottom - 8;
+        const openBelow =
+          isMobile && room < panelHeight && below >= panelHeight;
+        panel.toggleAttribute('data-open-below', openBelow);
         panel.style.setProperty(
           '--chat-editor-search-room',
-          `${Math.max(panelHeight, room)}px`,
+          `${openBelow ? below : Math.max(panelHeight, room)}px`,
         );
         panel.style.setProperty(
           '--chat-editor-search-shift',
@@ -3203,15 +3244,20 @@ export const ChatEditor = memo(
       // The panel is absolutely positioned, so a change in match count does
       // not resize the container; observe it directly to re-fit.
       resizeObserver.observe(panel);
+      const viewport = window.visualViewport;
+      viewport?.addEventListener('resize', scheduleUpdate);
+      viewport?.addEventListener('scroll', scheduleUpdate);
       window.addEventListener('resize', scheduleUpdate);
       window.addEventListener('scroll', scheduleUpdate, true);
       return () => {
         if (frame !== null) window.cancelAnimationFrame(frame);
         resizeObserver.disconnect();
+        viewport?.removeEventListener('resize', scheduleUpdate);
+        viewport?.removeEventListener('scroll', scheduleUpdate);
         window.removeEventListener('resize', scheduleUpdate);
         window.removeEventListener('scroll', scheduleUpdate, true);
       };
-    }, [searchMode, searchUiRef]);
+    }, [isMobile, searchMode, searchUiRef]);
 
     const renderComposerTagContent = (tag: WebShellComposerTag) => {
       const custom = renderComposerTag?.({
@@ -4862,6 +4908,7 @@ export const ChatEditor = memo(
           tabIndex={-1}
           data-at-panel-open={hasAtMenu || undefined}
           data-upload-drag-active={uploadDragActive || undefined}
+          data-session-drag-active={sessionDragActive || undefined}
           data-image-drag-active={
             (core.imageDragActive && !uploadDragActive) || undefined
           }
@@ -4869,8 +4916,15 @@ export const ChatEditor = memo(
           {...core.imageTransferHandlers}
           onDragEnter={handleUploadDragEnter}
           onDragOver={handleUploadDragOver}
-          onDragLeave={handleUploadDragLeave}
-          onDropCapture={handleUploadDrop}
+          onDragOverCapture={(event) => {
+            if (!handleSessionDrag(event)) {
+              core.imageTransferHandlers.onDragOverCapture(event);
+            }
+          }}
+          onDragLeave={handleDragLeave}
+          onDropCapture={(event) => {
+            if (!handleSessionDrag(event)) handleUploadDrop(event);
+          }}
           // Preserve the legacy marker for composers with the glow enabled.
           data-dac-glow={composerGlowEnabled || undefined}
           onClick={(event) => {
@@ -5318,8 +5372,14 @@ export const ChatEditor = memo(
                     aria-label={t('composerMobile.history')}
                     title={t('composerMobile.history')}
                     data-web-shell-mobile-history
+                    aria-expanded={searchMode}
+                    onTouchStart={(event) => event.stopPropagation()}
                     onMouseDown={(event) => event.preventDefault()}
-                    onClick={() => core.searchState.openHistorySearch()}
+                    onClick={() =>
+                      searchMode
+                        ? closeSearch(true)
+                        : core.searchState.openHistorySearch()
+                    }
                   >
                     <HistoryIcon />
                   </button>
@@ -5419,6 +5479,7 @@ export const ChatEditor = memo(
                   type="button"
                   className={styles.toolBtn}
                   data-web-shell-mobile-followup-dismiss
+                  disabled={!core.onDismissFollowup}
                   aria-label={t('composerMobile.dismissFollowup')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -5426,13 +5487,25 @@ export const ChatEditor = memo(
                     // focus handler: that would focus the empty textarea and
                     // pop the keyboard for a user who only ignored a hint.
                     event.stopPropagation();
-                    core.onDismissFollowup();
+                    core.onDismissFollowup?.();
                   }}
                 >
                   <XIcon />
                 </button>
               </div>
             )}
+            {!disabled &&
+              core.shellMode &&
+              !core.hasContent &&
+              (core.shellHistoryQuickItems?.length ?? 0) > 0 && (
+                <ShellHistoryQuickStrip
+                  commands={core.shellHistoryQuickItems ?? []}
+                  onSelect={(command) =>
+                    core.fillShellHistoryCommand?.(command)
+                  }
+                  t={t}
+                />
+              )}
             <div
               className={styles.inputRow}
               data-web-shell-simple-editing={simpleEditing || undefined}

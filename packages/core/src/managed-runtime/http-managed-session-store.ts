@@ -73,7 +73,7 @@ import { VerifiedResourceCache } from './http-managed-session-store-resource-cac
 import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
-  parseManagedStatisticsEnvelope,
+  validateManagedStatisticsEnvelope,
 } from './managed-model-statistics.js';
 import type {
   HostedHarnessPlacement,
@@ -298,6 +298,14 @@ export interface ManagedDeliverableRecord {
   readonly mime_type?: string;
 }
 
+export interface ManagedDeliverableContentProvenance {
+  readonly turnId: string;
+  readonly source: 'tool' | 'hook';
+  readonly toolName?: string;
+  readonly toolCallId?: string;
+  readonly hookEventName?: string;
+}
+
 export interface ManagedDeliverableStoreClient {
   recordDeliverables(request: {
     readonly promptId?: string;
@@ -314,6 +322,7 @@ export interface ManagedDeliverableStoreClient {
     readonly expectedRevision?: number;
     readonly sha256?: string;
     readonly mimeType?: string;
+    readonly provenance?: ManagedDeliverableContentProvenance;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord>;
 }
@@ -1051,6 +1060,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     this.client = client;
   }
 
+  get supportsExternalObjects(): boolean {
+    return this.client?.supportsSessionResourceObjects() ?? false;
+  }
+
   async publish(
     kind: string,
     source: Buffer,
@@ -1402,6 +1415,10 @@ class ManagedSessionStoreHttpClient {
     return this.grant?.ephemeralTextDeltas === true;
   }
 
+  supportsSessionResourceObjects(): boolean {
+    return this.grant?.sessionResourceObjects === true;
+  }
+
   readonly sessionKey: ManagedSessionKey;
   private readonly baseUrl: string;
   readonly writerId: string;
@@ -1532,7 +1549,8 @@ class ManagedSessionStoreHttpClient {
   }
 
   async memory(query: ManagedMemoryQuery): Promise<unknown> {
-    await this.assertWritable();
+    // Admission checks the writer and its lease under the head lock.
+    await this.ensureWriter();
     return this.withRetry(false, 'POST', '/memory:query', async (timeoutMs) => {
       const response = await this.request(
         '/memory:query',
@@ -3623,6 +3641,7 @@ class ManagedSessionStoreHttpClient {
     readonly expectedRevision?: number;
     readonly sha256?: string;
     readonly mimeType?: string;
+    readonly provenance?: ManagedDeliverableContentProvenance;
     readonly signal?: AbortSignal;
   }): Promise<ManagedDeliverableRecord> {
     request.signal?.throwIfAborted();
@@ -3650,6 +3669,16 @@ class ManagedSessionStoreHttpClient {
     }
     if (request.mimeType) {
       query.set('mimeType', request.mimeType);
+    }
+    if (request.provenance) {
+      const { turnId, source, toolName, toolCallId, hookEventName } =
+        request.provenance;
+      query.set('turnId', turnId);
+      query.set('source', source);
+      if (toolName !== undefined) query.set('toolName', toolName);
+      if (toolCallId !== undefined) query.set('toolCallId', toolCallId);
+      if (hookEventName !== undefined)
+        query.set('hookEventName', hookEventName);
     }
     const routePath = `/deliverables/${encodeURIComponent(request.deliverableId)}/content:upload`;
     const isStream = !(request.body instanceof Uint8Array);
@@ -4242,6 +4271,7 @@ class ManagedSessionStoreHttpClient {
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
+        sessionResourceObjects: renewed.sessionResourceObjects,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
       this.grantedLeaseMs = leaseMillis;
@@ -5133,7 +5163,7 @@ export function collectNestedResourceRefs(
   if (MANAGED_MODEL_STATISTICS_RESOURCE_KINDS.has(ref.kind)) {
     if (ref.schemaVersion !== 1)
       throw corrupt('diagnostics resource schema is unsupported.');
-    parseManagedStatisticsEnvelope(
+    validateManagedStatisticsEnvelope(
       ref.kind,
       parseManagedSessionRecordJson(bytes.toString('utf8'), 64 * 1024),
     );

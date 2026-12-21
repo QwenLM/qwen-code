@@ -18,8 +18,11 @@ export type {
   DaemonInboxAnalysis,
   DaemonInboxAuditEntry,
   DaemonInboxAuditStatus,
+  DaemonInboxAutopilotResult,
+  DaemonInboxAutopilotStatus,
   DaemonInboxEvent,
   DaemonInboxExecuteResult,
+  DaemonInboxExecutionSource,
   DaemonInboxPlanStats,
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
@@ -614,7 +617,14 @@ export type {
   DaemonWorkspaceSettingsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationScope,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestCode,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
   DaemonModelPreference,
   DaemonModelPreferenceEffort,
   DaemonModelPreferenceField,
@@ -767,6 +777,8 @@ export type {
   DaemonSessionPrEnableAutoMergeOptions,
   DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
@@ -815,6 +827,7 @@ export type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,
@@ -863,6 +876,9 @@ export type {
 export type {
   ManagedLocalLogSource,
   ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
   ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
   ManagedLocalOpsRuntimeConfig,
@@ -1236,6 +1252,7 @@ export {
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
 } from './capabilities.js';
 export {
   isDaemonPrAutomationReport,
@@ -1254,6 +1271,7 @@ export {
   type DaemonGitHubPrDecision,
   type DaemonGitHubPrDecisionResponse,
   type DaemonGitHubPrRecentComment,
+  type DaemonGitHubPrVerification,
   type DaemonGitHubRepoPermission,
 } from './workspace-pr-decision-types.js';
 export {
@@ -1294,6 +1312,22 @@ export {
   type DaemonWorkspacePrDecisionOptions,
   type DaemonWorkspacePrSelectorOptions,
 } from './workspace-pr-decision.js';
+export {
+  isDaemonGitHubPrDiscussionResponse,
+  isDaemonWorkspacePrCreateCommentResult,
+  type DaemonGitHubPrDiscussion,
+  type DaemonGitHubPrDiscussionComment,
+  type DaemonGitHubPrDiscussionResponse,
+  type DaemonGitHubPrReviewThread,
+  type DaemonGitHubPrReviewThreadComment,
+  type DaemonWorkspacePrCreateCommentRequest,
+  type DaemonWorkspacePrCreateCommentResult,
+} from './workspace-pr-discussion-types.js';
+export {
+  createWorkspaceGitHubPrComment,
+  fetchWorkspaceGitHubPrDiscussion,
+  type DaemonWorkspacePrDiscussionOptions,
+} from './workspace-pr-discussion.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,

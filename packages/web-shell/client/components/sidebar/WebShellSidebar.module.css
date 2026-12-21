@@ -1428,6 +1428,17 @@ button.livePendingSession:hover {
   color: var(--session-running-color, var(--agent-blue-500));
 }
 
+/* Neutral counts only, so status-tinted toggles (approval/error/running/unread)
+   keep their fill and border on phones. */
+.sidebar.mobileOpen .sessionTreeToggle:not([data-child-status]) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sidebar.mobileOpen .sessionTreeToggle:active {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .sessionTreeCountBadgeDot {
   width: 5px;
   height: 5px;
@@ -2488,6 +2499,12 @@ button.livePendingSession:hover {
   padding-block: 2px 6px;
 }
 
+.sidebar.mobileOpen .sessionRowTwoLine .sessionWorktreeBadge {
+  flex: 1 1 5em;
+  min-width: 0;
+  max-width: max-content;
+}
+
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -2527,6 +2544,16 @@ button.livePendingSession:hover {
   height: 26px;
   /* Keep the 26px hit target out of the 18px title track's intrinsic size. */
   margin-block: -4px;
+}
+
+/* The background tag occupies its own trailing grid column so the meta slot
+   keeps row 1 instead of being auto-placed into an implicit third row. */
+.sessionRow.detailedRow:has(.sessionBackgroundTag) {
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+}
+
+.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot {
+  grid-column: 4;
 }
 
 .detailedRow .sessionStatusSlot {
@@ -2655,11 +2682,12 @@ button.livePendingSession:hover {
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label. */
+/* Keep the full PR hit area below the title while raising its label.
+   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
 .sidebar[data-action-sheet]
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionSecondaryMeta
-  > * {
+  > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 
@@ -2689,6 +2717,20 @@ button.livePendingSession:hover {
 
 .sidebar[data-action-sheet] .detailedRow .sessionSecondaryMeta {
   grid-column: 1 / 3;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:has(.sessionBackgroundTag):not(.currentSession)::before,
+.sidebar[data-action-sheet]
+  .detailedRow:has(.sessionBackgroundTag)
+  .sessionSecondaryMeta {
+  grid-column: 1 / 4;
+}
+
+.sidebar[data-action-sheet]
+  .detailedRow:not(:has(.sessionTreeToggle))
+  .sessionBackgroundTag {
+  align-self: end;
 }
 
 .sidebar[data-action-sheet] .detailedRow:has(.sessionTreeToggle) {
@@ -4006,6 +4048,27 @@ button.livePendingSession:hover {
 
 .sessionQuestionDot {
   color: var(--session-question-color);
+}
+
+.sessionBackgroundTag {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: 0 0 auto;
+  height: calc(16px * var(--web-shell-font-scale, 1));
+  padding: 0 5px;
+  border-radius: 999px;
+  font-size: var(--web-shell-text-3xs, 10px);
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 15%, transparent);
+}
+
+.sessionBackgroundTagConcurrent {
+  color: var(--muted-foreground);
+  background: var(--sidebar-accent);
 }
 
 /* Hover-gated: touch devices get no hover reveal, and a sticky tap-hover on

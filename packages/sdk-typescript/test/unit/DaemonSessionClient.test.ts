@@ -2041,8 +2041,13 @@ describe('DaemonSessionClient', () => {
     expect(session.replayDegraded).toBe(true);
   });
 
-  it('surfaces restoredArtifacts from workspace load/resume and standalone load/resume', async () => {
+  it('surfaces restoredArtifacts from load/resume and restoredFollowupSuggestion from workspace and standalone load', async () => {
     const artifacts = [{ id: 'a1', title: 'T' }];
+    const followupSuggestion = {
+      suggestion: 'Run the tests',
+      suggestions: ['Run the tests', 'Open a PR'],
+      promptId: 'p-1',
+    };
     const payload = (standalone: boolean) => ({
       sessionId: 's-1',
       workspaceCwd: '/work/a',
@@ -2052,6 +2057,7 @@ describe('DaemonSessionClient', () => {
       compactedReplay: [],
       liveJournal: [],
       artifacts,
+      followupSuggestion,
       ...(standalone
         ? {
             sourceType: 'standalone',
@@ -2074,6 +2080,7 @@ describe('DaemonSessionClient', () => {
       workspaceCwd: '/work/a',
     });
     expect(ws.restoredArtifacts).toEqual(artifacts);
+    expect(ws.restoredFollowupSuggestion).toEqual(followupSuggestion);
     const wr = await DaemonSessionClient.resume(makeClient(false), 's-1', {
       workspaceCwd: '/work/a',
     });
@@ -2083,6 +2090,7 @@ describe('DaemonSessionClient', () => {
       's-1',
     );
     expect(ls.restoredArtifacts).toEqual(artifacts);
+    expect(ls.restoredFollowupSuggestion).toEqual(followupSuggestion);
     const rs = await DaemonSessionClient.resumeStandalone(
       makeClient(true),
       's-1',

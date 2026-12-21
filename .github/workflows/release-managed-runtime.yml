@@ -85,7 +85,10 @@ jobs:
     needs: ['prepare']
     if: "${{ needs.prepare.outputs.eligible == 'true' }}"
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 90
+    # Full isolated verification (-DforkCount=1 -DreuseForks=false) reached ~87m on
+    # v0.30.9 and timed out at 90m on v0.30.9-nightly; keep 2x headroom without
+    # loosening per-class fork isolation or risking OOM on older release tags.
+    timeout-minutes: 180
     permissions:
       contents: 'read'
     env:
@@ -152,9 +155,10 @@ jobs:
       - name: 'Verify the executable JAR and publication profile'
         run: |-
           # shellcheck disable=SC2086
-          mvn --batch-mode --no-transfer-progress ${MAVEN_RETRY_FLAGS} -f packages/managed-agent-server/pom.xml clean verify -Pcentral-release -Dgpg.skip=true -DforkCount=1 -DreuseForks=false -Dproject.build.outputTimestamp="${BUILD_TIMESTAMP}"
-          runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"
-          # Older release tags shipped the executable as the main artifact.
+          mvn --batch-mode --no-transfer-progress ${MAVEN_RETRY_FLAGS} -f packages/managed-agent-server/pom.xml clean verify -Pcentral-release,managed-local-aot -Dgpg.skip=true -DforkCount=1 -DreuseForks=false -Dproject.build.outputTimestamp="${BUILD_TIMESTAMP}"
+          runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${CLI_VERSION}-exec.jar"
+          # Older release tags shipped the full server executable or main artifact before server-local was split out.
+          if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi
           if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi
           if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${CLI_VERSION}.jar"; fi
           unzip -p "${runtime_jar}" META-INF/MANIFEST.MF | tr -d '\r' | grep -Fx 'Main-Class: org.springframework.boot.loader.launch.JarLauncher'
@@ -322,7 +326,14 @@ jobs:
           jar="qwen-managed-agent-server-${CLI_VERSION}.jar"
           for base in "https://github.com/QwenLM/qwen-code/releases/download/${RELEASE_TAG}" "${OSS_PUBLIC_BASE_URL}/releases/qwen-code/${RELEASE_TAG}"; do
             for asset in "${jar}" "${jar}.sha256"; do
-              [[ "$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}")" == 'present' ]]
+              if ! state=$(node .qwen/managed-release-tools/scripts/managed-runtime-release.js --check-url "${base}/${asset}" --file "dist/managed-runtime/${asset}" --wait-seconds 180); then
+                echo "Verification failed for ${base}/${asset}." >&2
+                exit 1
+              fi
+              if [[ "${state}" != 'present' ]]; then
+                echo "Expected published release artifact at ${base}/${asset} to be present, got '${state}'." >&2
+                exit 1
+              fi
             done
           done
 

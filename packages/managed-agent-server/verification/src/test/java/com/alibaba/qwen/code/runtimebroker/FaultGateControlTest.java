@@ -40,12 +40,15 @@ class FaultGateControlTest {
                 FaultGateRig.Provisioner.LOCAL_PROCESS);
         assertEquals("READY", broker.warm(HARNESS).object()
                 .getString("state"), rig.logs());
-        // The provisioner attests the worker it started, then the service
-        // attests it again before it records the binding READY.
-        assertEquals(2, proxy.count("attest"));
+        // Warm attests the worker once during startup; the service validates
+        // that returned attestation without issuing a duplicate round trip.
+        assertEquals(1, proxy.count("attest"),
+                "Warm must reuse the provisioner's startup attestation; verify the "
+                        + "Broker runs freshly built reactor classes with -am\n"
+                        + rig.diagnostics() + rig.logs());
         broker.acquire(HARNESS, SESSION).requireOk();
         // A later use of the in-memory lease re-proves its identity.
-        assertEquals(3, proxy.count("attest"));
+        assertEquals(2, proxy.count("attest"));
         String execution = broker.create(HARNESS, SESSION, "key-1",
                 FaultGateRig.shell("call-1", "echo ran >> control"))
                 .object().getString("executionCallId");

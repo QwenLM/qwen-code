@@ -29,6 +29,7 @@ import { CONTEXT_COMPRESSION_UX_MESSAGES_RU } from './components/context-compres
 import { ARCHIVED_SESSIONS_MESSAGES_RU } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_RU } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_RU } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_RU } from './components/background-status-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_RU } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_RU } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_RU } from './components/dialogs/daemon-status-messages.js';
@@ -45,6 +46,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
@@ -102,6 +104,9 @@ export const RU: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_RU,
   ...PR_ATTENTION_MESSAGES_RU,
   ...SESSION_STACK_MESSAGES_RU,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_RU),
   ...WORKSPACE_PAGINATION_MESSAGES_RU,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_RU,
   ...DAEMON_STATUS_MESSAGES_RU,
@@ -118,6 +123,7 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,
@@ -128,4 +134,6 @@ export const RU: Messages = {
   ...EVENT_INBOX_MESSAGES_RU,
   ...CHANNELS_HUB_MESSAGES_RU,
   ...WORKSPACE_REMOVAL_MESSAGES_RU,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Открыть пул-реквест #${v?.number ?? ''} на GitHub`,
 };
