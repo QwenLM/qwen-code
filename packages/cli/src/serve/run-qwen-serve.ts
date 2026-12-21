@@ -295,6 +295,7 @@ import {
 } from './workspace-registration-store.js';
 import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
+  BridgeOptions,
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
   ChannelDeliverySingleHostResult,
@@ -6222,6 +6223,7 @@ async function runQwenServeImpl(
       key: string,
       value: unknown,
       assertGenerationOpen?: () => void,
+      options?: { throwOnWriteFailure?: boolean },
     ) =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
@@ -6243,7 +6245,7 @@ async function runQwenServeImpl(
             assertGenerationOpen,
           );
         } else {
-          fresh.setValue(scope, key, value, assertGenerationOpen);
+          fresh.setValue(scope, key, value, assertGenerationOpen, options);
         }
         bumpVoiceCacheVersion();
         return fresh;
@@ -6340,6 +6342,23 @@ async function runQwenServeImpl(
       getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
       getArchive: getSubSessionArchiveCoordinator,
     });
+    const bindSessionReference = (receiver: {
+      current?: WorkspaceRuntime;
+    }): BridgeOptions['onSessionReference'] => {
+      if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return;
+      return async (request) => {
+        const registry = workspaceRegistryForPersistence.current;
+        if (!registry || !receiver.current) return;
+        const { readWorkspaceSessionReference } = await import(
+          './workspace-session-reference.js'
+        );
+        return readWorkspaceSessionReference(
+          registry,
+          receiver.current,
+          request,
+        );
+      };
+    };
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6479,6 +6498,7 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        onSessionReference: bindSessionReference(primaryRef),
         onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
           primaryGenerationGuard,
@@ -7134,6 +7154,7 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        onSessionReference: bindSessionReference(secondaryRef),
         onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
           secondaryGenerationGuard,
@@ -7918,6 +7939,7 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          onSessionReference: bindSessionReference(wsRef),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(

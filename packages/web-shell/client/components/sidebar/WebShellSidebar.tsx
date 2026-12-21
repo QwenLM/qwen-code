@@ -15,6 +15,11 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
+import { isSessionReferenceSource } from '../../hooks/useAtMentionSources';
+import {
+  SESSION_DRAG_TYPE,
+  SessionDragContext,
+} from '../../hooks/useComposerWorkspace.js';
 import {
   classifySessionBackgroundState,
   getSidebarBackgroundTagVariant,
@@ -1455,6 +1460,7 @@ export function WebShellSidebar({
   const actions = useActions();
   const workspaceActions = useWorkspaceActions();
   const workspace = useWorkspace();
+  const sessionDrag = useContext(SessionDragContext);
   const autofixPrCtx = useAutofixPrOptional();
   const prWatchSummary = useMemo(
     () =>
@@ -1850,6 +1856,7 @@ export function WebShellSidebar({
   );
   const workspaceFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
+  const canDragSessions = workspaceFeatures?.includes('session_references');
   const workspaceGitPrs =
     projectFeaturesEnabled &&
     (workspaceFeatures?.includes('workspace_github_prs') ||
@@ -2572,8 +2579,11 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
-    if (!searchOpen) onSearchQueryChange?.('');
-  }, [onSearchQueryChange, searchOpen]);
+    setSearchOpen(false);
+  }, [sectionView]);
+  useEffect(() => {
+    if (!searchOpen || sectionView) onSearchQueryChange?.('');
+  }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -7650,8 +7660,24 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           worktreeLabel,
         });
+      const draggable =
+        canDragSessions &&
+        sessionDrag &&
+        !isEditing &&
+        !detailsReadOnly &&
+        isSessionReferenceSource(session);
       return withDetails(
         <SessionRowContainer
+          draggable={draggable || undefined}
+          onDragStart={(event) => {
+            if (!draggable) return;
+            sessionDrag.current = session;
+            event.dataTransfer.effectAllowed = 'copy';
+            event.dataTransfer.setData(SESSION_DRAG_TYPE, session.sessionId);
+          }}
+          onDragEnd={() => {
+            if (sessionDrag) sessionDrag.current = null;
+          }}
           // Always allow touch long-press on actionable rows (useLongPress
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
@@ -7961,6 +7987,8 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
+      canDragSessions,
+      sessionDrag,
       editingRecent,
       selectionMode,
       refreshSelectedSession,
@@ -9579,14 +9607,18 @@ export function WebShellSidebar({
           activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
           managedLoading={searchManagedSnapshot?.searchLoading}
           managedFailed={searchManagedSnapshot?.searchFailed}
+          managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
+          onManagedSearchScopeChange={
+            searchManagedSnapshot?.onSearchScopeChange
+          }
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />
             ) : undefined
           }
           onQueryChange={(query) => {
-            onSearchQueryChange?.(query);
+            onSearchQueryChange?.(sectionView ? '' : query);
           }}
           onClose={() => {
             setSearchOpen(false);
