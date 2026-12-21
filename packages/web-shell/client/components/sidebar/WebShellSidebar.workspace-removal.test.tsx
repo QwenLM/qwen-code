@@ -3969,8 +3969,8 @@ describe('WebShellSidebar workspace removal', () => {
     act(() => click(trigger!));
     // Positive half first: the menu really opened with the surviving actions.
     expect(menuItemLabels()).toEqual([
-      'Copy path',
       'New session',
+      'Copy path',
       'Move up',
       'Move down',
       'Reload runtime',
@@ -4051,10 +4051,10 @@ describe('WebShellSidebar workspace removal', () => {
     });
     renderSidebar();
     act(() => click(workspaceAction('/tmp/other')!));
-    const rename = document.body.querySelector<HTMLElement>(
-      '[role="menuitem"][data-highlighted], [role="menuitem"]',
-    );
-    expect(rename?.textContent).toBe('Rename…');
+    const rename = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((element) => element.textContent === 'Rename…');
+    expect(rename).toBeDefined();
     act(() => click(rename!));
 
     const input = document.querySelector<HTMLInputElement>(

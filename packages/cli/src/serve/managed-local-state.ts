@@ -24,11 +24,14 @@ import { createServer } from 'node:net';
 import lockfile from 'proper-lockfile';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getServeHost } from '@qwen-code/serve/host.js';
+import type { ManagedLocalDatabaseConfig } from './managed-local-database.js';
 import {
+  archiveAndResetManagedLocalDatabase,
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
   prepareManagedLocalStorageForStartup,
   recordManagedLocalStorageReady,
+  type ArchiveAndResetManagedLocalDatabaseResult,
   type ManagedLocalStartupStorageResult,
   type ManagedLocalStorageDiagnosis,
   type ManagedLocalStorageMeta,
@@ -247,6 +250,8 @@ export interface OpenManagedLocalStateOptions {
   cliVersion?: string;
   serverJarPath?: string;
   runtimeFingerprint?: string;
+  database?: ManagedLocalDatabaseConfig;
+  redactedSecrets?: readonly string[];
 }
 
 export interface ManagedLocalStateHandle {
@@ -837,6 +842,94 @@ async function ensureManagedLocalGitignore(canonical: string): Promise<void> {
   }
 }
 
+async function readValidatedManagedLocalStateFile(
+  canonical: string,
+): Promise<ManagedLocalState> {
+  const file = path.join(canonical, 'state.json');
+  const metadata = await lstat(file);
+  if (
+    !metadata.isFile() ||
+    metadata.isSymbolicLink() ||
+    metadata.size > 16 * 1024 ||
+    (metadata.mode & 0o077) !== 0
+  ) {
+    throw new Error(
+      'Managed state.json must be a private regular file (mode 0600).',
+    );
+  }
+  return validateManagedLocalState(JSON.parse(await readFile(file, 'utf8')));
+}
+
+export interface ResetManagedLocalStorageResult
+  extends ArchiveAndResetManagedLocalDatabaseResult {
+  directory: string;
+}
+
+export async function resetManagedLocalStorageBeforeStartup(
+  directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
+  options?: { reasonNote?: string; now?: () => Date },
+): Promise<ResetManagedLocalStorageResult> {
+  const requested = resolveManagedLocalDataDirectory(directory);
+  const preCreateCanonical = await canonicalizeBeforeCreate(requested);
+  await validateGitAncestors(preCreateCanonical);
+  let requestedStats;
+  try {
+    requestedStats = await lstat(requested);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return {
+        directory: preCreateCanonical,
+        archivePath: undefined,
+        archivedFiles: [],
+        databaseReset: false,
+        workspacesReset: false,
+      };
+    }
+    throw error;
+  }
+  if (requestedStats.isSymbolicLink()) {
+    throw new Error('Managed data directory cannot be a symbolic link.');
+  }
+  if (!requestedStats.isDirectory()) {
+    throw new Error('Managed data directory must be a private directory.');
+  }
+  const canonical = await realpath(requested);
+  if (canonical !== preCreateCanonical) {
+    await validateGitAncestors(canonical);
+  }
+  const existing = await readdir(canonical);
+  if (existing.length === 0) {
+    return {
+      directory: canonical,
+      archivePath: undefined,
+      archivedFiles: [],
+      databaseReset: false,
+      workspacesReset: false,
+    };
+  }
+  const hasStateFile = existing.includes('state.json');
+  const hasNonLockEntries = existing.some(
+    (entry) => entry !== '.launcher.lock',
+  );
+  if (hasNonLockEntries && !hasStateFile) {
+    throw new Error(
+      'Managed data has no state.json; restore the original state and database together.',
+    );
+  }
+  const result = await archiveAndResetManagedLocalDatabase(canonical, {
+    reasonNote:
+      options?.reasonNote ?? 'Explicit --reset-local-storage archive and reset',
+    now: options?.now,
+    ...(hasStateFile
+      ? { validateStateBeforeReset: readValidatedManagedLocalStateFile }
+      : {}),
+  });
+  return {
+    directory: canonical,
+    ...result,
+  };
+}
+
 export async function openManagedLocalState(
   directory = path.join(Storage.getGlobalQwenDir(), 'managed-local'),
   options?: OpenManagedLocalStateOptions,
@@ -879,20 +972,7 @@ export async function openManagedLocalState(
     let state: ManagedLocalState;
     const entries = await readdir(canonical);
     if (entries.includes('state.json')) {
-      const metadata = await lstat(file);
-      if (
-        !metadata.isFile() ||
-        metadata.isSymbolicLink() ||
-        metadata.size > 16 * 1024 ||
-        (metadata.mode & 0o077) !== 0
-      ) {
-        throw new Error(
-          'Managed state.json must be a private regular file (mode 0600).',
-        );
-      }
-      state = validateManagedLocalState(
-        JSON.parse(await readFile(file, 'utf8')),
-      );
+      state = await readValidatedManagedLocalStateFile(canonical);
     } else {
       if (entries.some((name) => name !== '.launcher.lock')) {
         throw new Error(
@@ -926,22 +1006,13 @@ export async function openManagedLocalState(
     if (ambientGitAncestors.length > 0) {
       await ensureManagedLocalGitignore(canonical);
     }
-    for (const child of [
-      'database',
-      'runtime',
-      'worker-home',
-      'harness',
-      'workspaces',
-      'legacy',
-      'logs',
-    ]) {
-      const target = path.join(canonical, child);
-      await mkdir(target, { recursive: true, mode: 0o700 });
-      const metadata = await lstat(target);
-      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
-        throw new Error(`Managed ${child} must be a private directory.`);
-      }
-      await chmod(target, 0o700);
+    const database = options?.database ?? { engine: 'h2' as const };
+    const databaseTarget =
+      database.engine === 'mysql' ? database.displayTarget : undefined;
+    if (database.engine === 'h2' && canonical.includes(';')) {
+      throw new Error(
+        'Managed data directory path cannot contain ";" because it is embedded in the local H2 JDBC URL.',
+      );
     }
     const cliVersion =
       options?.cliVersion ?? (await getServeHost().getVersion());
@@ -953,8 +1024,31 @@ export async function openManagedLocalState(
       {
         cliVersion,
         runtimeFingerprint,
+        databaseEngine: database.engine,
+        databaseTarget,
       },
     );
+    const subdirectories =
+      database.engine === 'mysql'
+        ? ['runtime', 'worker-home', 'harness', 'workspaces', 'legacy', 'logs']
+        : [
+            'database',
+            'runtime',
+            'worker-home',
+            'harness',
+            'workspaces',
+            'legacy',
+            'logs',
+          ];
+    for (const child of subdirectories) {
+      const target = path.join(canonical, child);
+      await mkdir(target, { recursive: true, mode: 0o700 });
+      const metadata = await lstat(target);
+      if (!metadata.isDirectory() || metadata.isSymbolicLink()) {
+        throw new Error(`Managed ${child} must be a private directory.`);
+      }
+      await chmod(target, 0o700);
+    }
     return {
       directory: canonical,
       state,
@@ -964,6 +1058,8 @@ export async function openManagedLocalState(
         recordManagedLocalStorageReady(canonical, {
           cliVersion,
           runtimeFingerprint,
+          databaseEngine: database.engine,
+          databaseTarget,
           backupPath: storageBackup.backupPath,
           backupCreatedAt: storageBackup.backupCreatedAt,
           backupReason: storageBackup.backupReason,
@@ -980,6 +1076,9 @@ export async function openManagedLocalState(
           backupPath:
             storageBackup.backupPath ?? storageBackup.latestBackupPath,
           originalError,
+          databaseEngine: database.engine,
+          databaseTarget,
+          redactedSecrets: options?.redactedSecrets,
         }),
       release,
     };

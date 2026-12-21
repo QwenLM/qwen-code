@@ -830,6 +830,17 @@ describe('serve fast path argument parsing', () => {
       ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
+      ['reset-local-storage', ['--reset-local-storage']],
+      [
+        'managed-db-url',
+        ['--managed-db-url', 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'],
+      ],
+      ['managed-db-username', ['--managed-db-username', 'qwen']],
+      ['managed-db-password', ['--managed-db-password', 'secret']],
+      [
+        'managed-db-password-file',
+        ['--managed-db-password-file', '/tmp/mysql.pw'],
+      ],
       [
         'managed-web-config',
         ['--managed-web-config', '/etc/qwen-web/gateway.json'],
@@ -978,6 +989,11 @@ describe('serve fast path argument parsing', () => {
       'managed-only',
       'managed-data-dir',
       'managed-approval-mode',
+      'reset-local-storage',
+      'managed-db-url',
+      'managed-db-username',
+      'managed-db-password',
+      'managed-db-password-file',
       'managed-web-config',
       'profile',
       'hosted-harness-capability-digest',
@@ -4012,7 +4028,7 @@ describe('serve fast path environment bootstrap', () => {
         '@qwen-code/qwen-code-core',
         '@qwen-code/settings/config/settings.js',
         './server.js',
-        '../commands/channel/runtime.js',
+        '@qwen-code/serve/support/commands/channel/runtime.js',
       ] as const;
 
       vi.resetModules();
@@ -4093,7 +4109,7 @@ describe('serve fast path environment bootstrap', () => {
       '@qwen-code/qwen-code-core',
       '@qwen-code/settings/config/settings.js',
       './server.js',
-      '../commands/channel/runtime.js',
+      '@qwen-code/serve/support/commands/channel/runtime.js',
     ] as const;
 
     vi.resetModules();

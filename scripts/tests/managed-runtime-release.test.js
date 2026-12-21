@@ -372,7 +372,10 @@ describe('Managed runtime publication gates', () => {
       'Verify the executable JAR and publication profile',
     ).run;
     expect(verification).toContain(
-      'qwen-managed-agent-server-${CLI_VERSION}-exec.jar',
+      'runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${CLI_VERSION}-exec.jar"',
+    );
+    expect(verification).toContain(
+      'if [[ ! -f "${runtime_jar}" ]]; then runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${CLI_VERSION}-exec.jar"; fi',
     );
     expect(verification).toContain(
       'Main-Class: org.springframework.boot.loader.launch.JarLauncher',
@@ -544,12 +547,18 @@ describe('Managed runtime publication gates', () => {
   });
 
   it('isolates server test classes without filtering or bypassing release verification', () => {
+    expect(workflow.jobs.release['timeout-minutes']).toBeGreaterThanOrEqual(
+      180,
+    );
+    expect(workflow.jobs.release['timeout-minutes']).toBeLessThanOrEqual(360);
     const verification = step(
       'Verify the executable JAR and publication profile',
     ).run;
     expect(verification).toContain('-DforkCount=1');
     expect(verification).toContain('-DreuseForks=false');
-    expect(verification).toContain('clean verify -Pcentral-release');
+    expect(verification).toContain(
+      'clean verify -Pcentral-release,managed-local-aot',
+    );
     expect(verification).not.toMatch(
       /-D(?:test=|groups=|excludedGroups=|skipTests|maven\.test\.(?:skip|failure\.ignore)|surefire\.(?:includes|excludes|rerunFailingTestsCount))/,
     );
@@ -621,6 +630,35 @@ describe('Managed runtime publication gates', () => {
     expect(javadocStep['continue-on-error']).toBeUndefined();
   });
 
+  it('runs ManagedSurfaceCaptureTest in the PR fast tier (sdk-java.yml) on both self-hosted and GitHub-hosted runners', () => {
+    expect(
+      fs.existsSync(
+        path.join(
+          root,
+          'packages/managed-agent-server/verification/src/test/java/com/alibaba/qwen/code/managedagent/api/ManagedSurfaceCaptureTest.java',
+        ),
+      ),
+    ).toBe(true);
+    const sdkWorkflow = parse(
+      fs.readFileSync(
+        path.join(root, '.github/workflows/sdk-java.yml'),
+        'utf8',
+      ),
+    );
+    for (const stepName of [
+      'Run Java SDK tests (self-hosted)',
+      'Run Runtime Broker state tests',
+    ]) {
+      const testStep = sdkWorkflow.jobs.test.steps.find(
+        (s) => s.name === stepName,
+      );
+      expect(testStep, stepName).toBeDefined();
+      expect(testStep.run).toMatch(
+        /if \[ "\$\{TIER\}" = "fast" \]; then[\s\S]*?-pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire\.failIfNoSpecifiedTests=false clean test[\s\S]*?else/,
+      );
+    }
+  });
+
   it('ships a single executable JAR and keeps the Central release plugins', () => {
     const pom = fs.readFileSync(
       path.join(root, 'packages/managed-agent-server/pom.xml'),
@@ -648,6 +686,52 @@ describe('Managed runtime publication gates', () => {
       '<classifier>exec</classifier>',
       '<classifier>exec</classifier>',
     ]);
+    const managedLocalAotProfiles = [];
+    for (const pomRelPath of [
+      'packages/managed-agent-server/server/pom.xml',
+      'packages/managed-agent-server/server-local/pom.xml',
+    ]) {
+      const targetPom = fs.readFileSync(path.join(root, pomRelPath), 'utf8');
+      expect(targetPom, pomRelPath).toContain(
+        '<forceCreation>true</forceCreation>',
+      );
+      expect(targetPom, pomRelPath).toContain('<id>managed-local-aot</id>');
+      expect(targetPom, pomRelPath).toContain('<goal>process-aot</goal>');
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoint.health.access=unrestricted</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoint.health.probes.enabled=true</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoints.web.exposure.include=health,info</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--management.endpoints.web.exposure.exclude=</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--qwen.managed-agent.telemetry.enabled=false</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<argument>--qwen.managed-agent.telemetry.metrics-export-enabled=false</argument>',
+      );
+      expect(targetPom, pomRelPath).toContain(
+        '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
+      );
+      const aotProfile = targetPom.match(
+        /<profile>\s*<id>managed-local-aot<\/id>[\s\S]*?<\/profile>/,
+      )?.[0];
+      expect(
+        aotProfile,
+        `${pomRelPath} managed-local-aot profile`,
+      ).toBeDefined();
+      managedLocalAotProfiles.push(aotProfile);
+    }
+    expect(managedLocalAotProfiles).toHaveLength(2);
+    expect(
+      managedLocalAotProfiles[0],
+      'server vs server-local AOT profile',
+    ).toBe(managedLocalAotProfiles[1]);
   });
 });
 

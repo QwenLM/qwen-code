@@ -1552,6 +1552,8 @@ export interface DaemonSessionMoveResult {
   sessionId: string;
   /** The target workspace, which now owns the session. */
   workspaceCwd: string;
+  /** The requested session and its moved descendants. Omitted for a single move. */
+  movedSessionIds?: string[];
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -3538,6 +3540,21 @@ export interface DaemonSessionContextStatus {
   };
 }
 
+export type DaemonWorkspaceSessionContext =
+  | ({ source: 'live' } & DaemonSessionContextStatus)
+  | {
+      v: 1;
+      source: 'persisted';
+      sessionId: string;
+      workspaceCwd: string;
+      /** Historical metadata only. Absent fields were not recorded. */
+      persisted: {
+        modelId?: string;
+        /** Display only; not an execution permission or live configuration. */
+        approvalMode?: string;
+      };
+    };
+
 export type DaemonContinueSessionResult =
   | {
       accepted: true;
@@ -4615,19 +4632,17 @@ export type {
   DaemonSettingUpdateResult,
 } from './settings-types.js';
 
-export interface DaemonModelConfiguration {
-  key: string;
-  authType: string;
-  modelId: string;
-  name?: string;
-  baseUrl?: string;
-  envKey?: string;
-  contextWindowSize?: number;
-  canEditContextWindow?: boolean;
-  purpose: 'chat' | 'image' | 'voice' | 'realtime';
-  imageModel?: string;
-  advisorModel?: string;
-}
+export type {
+  DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationScope,
+  DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestCode,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
+} from './model-configuration-types.js';
 
 export type DaemonModelPreferenceScope = 'user' | 'workspace';
 export type DaemonModelPreferenceEffort = Exclude<
@@ -4693,12 +4708,6 @@ export interface DaemonModelPreferencesPatch {
   }>;
 }
 
-export interface DaemonModelConfigurationUpdateResult {
-  updated: true;
-  requiresRestart: boolean;
-  runtimeSync?: DaemonModelProviderRuntimeSyncResult;
-}
-
 /** Identifies a configured model to remove from `modelProviders`. */
 export interface DaemonModelDeleteRequest {
   key?: string;
@@ -4733,6 +4742,7 @@ export interface DaemonVoiceModelDescriptor {
   contextWindow?: number;
   id: string;
   authType?: string;
+  channelKey?: string;
   transport: DaemonVoiceTransport;
 }
 

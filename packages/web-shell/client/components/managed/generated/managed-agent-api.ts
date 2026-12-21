@@ -17,6 +17,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["webShellSearchSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/get": {
         parameters: {
             query?: never;
@@ -1440,6 +1456,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/session-turn-timings/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Persisted sanitized Turn phase timings and optional W3C traceId. Self scope; no Runtime acquisition or discovery. Requires an authenticated actor and current Session/Workspace read access. */
+        post: operations["querySessionDiagnosticTurnTimings"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/workspace-extensions/imports": {
         parameters: {
             query?: never;
@@ -1869,6 +1902,48 @@ export interface components {
             archiveState?: "unarchived" | "archived" | "all";
             /** @description Case-insensitive literal title substring, with surrounding whitespace stripped. Empty means no title filter; %, _ and backslash are literal. Applied before pagination. Cursors are bound to the stripped query and archiveState; listing is not a snapshot across title or archive changes. */
             titleQuery?: string | null;
+        };
+        WebShellSessionSearchRequest: {
+            /** @description Case-insensitive literal search query matched against session titles and user/assistant message text. */
+            query: string;
+            /**
+             * @description Filter by session archive state. Omission defaults to all readable, undeleted sessions.
+             * @default all
+             * @enum {string|null}
+             */
+            archiveState?: "unarchived" | "archived" | "all" | null;
+            /** @description Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly. */
+            workspaceId?: string | null;
+            /**
+             * @description When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId.
+             * @default false
+             */
+            unassignedOnly?: boolean | null;
+            /** @default 20 */
+            limit?: number | null;
+        };
+        WebShellSessionSearchMatch: {
+            /** @enum {string} */
+            field: "title" | "content";
+            /** @description Plain-text excerpt around the content match, or null for title matches. */
+            snippet?: string | null;
+            /** @description Inclusive UTF-16 char offset of the match start within snippet, or null for title matches. */
+            matchStart?: number | null;
+            /** @description Exclusive UTF-16 char offset of the match end within snippet, or null for title matches. */
+            matchEnd?: number | null;
+            /**
+             * @description Message role for content matches, or null for title matches.
+             * @enum {string|null}
+             */
+            role?: "user" | "assistant" | null;
+        };
+        WebShellSessionSearchHit: {
+            session: components["schemas"]["WebShellSession"];
+            match: components["schemas"]["WebShellSessionSearchMatch"];
+        };
+        WebShellSessionSearchResponse: {
+            data: components["schemas"]["WebShellSessionSearchHit"][];
+            truncated: boolean;
         };
         WebShellSessionRequest: {
             /** Format: uuid */
@@ -3692,6 +3767,12 @@ export interface components {
                 generationCount: number;
                 totalGenerationMs: number;
                 throughputOutputTokens: number;
+                /** @description Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs. */
+                totalTimedGenerationMs?: number;
+                /** @description Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed. */
+                totalOutputSpeedTokens?: number;
+                /** @description Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed. */
+                totalOutputSpeedDurationMs?: number;
             };
             failures: {
                 http: number;
@@ -3702,8 +3783,8 @@ export interface components {
             backoffRetries: number;
         };
         ManagedModelStatisticsSnapshot: {
-            /** @constant */
-            version: 1;
+            /** @enum {integer} */
+            version: 1 | 2;
             snapshotRevision: number;
             observedAt: number;
             coverage: {
@@ -3834,6 +3915,8 @@ export interface components {
             coverageReasons: string[];
             sourceSequence: string | null;
             rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
+            /** @description Authoritative user turn count recorded for this Session in ma_turn. */
+            promptCount?: number;
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
@@ -3968,6 +4051,45 @@ export interface components {
             cursor?: string | null;
             limit?: number | null;
         };
+        WebShellTurnTimingsQueryRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            /** @description Optional list of Turn identifiers to fetch. Mutually exclusive with cursor; supplying both returns HTTP 400 (invalid_cursor). */
+            turnIds?: string[] | null;
+            /** @description Opaque pagination cursor from a previous response. Mutually exclusive with turnIds; supplying both returns HTTP 400 (invalid_cursor). */
+            cursor?: string | null;
+            /** @description Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with nextCursor omitted and hasMore set to true only when matches exceed limit. */
+            limit?: number | null;
+        };
+        ManagedTurnPhaseTimings: {
+            claimWaitMs?: number;
+            harnessQueueWaitMs?: number;
+            harnessExecutionMs?: number;
+            environmentProvisionMs?: number;
+            dispatchAttempts?: number;
+        };
+        ManagedToolPhaseTimings: {
+            approvalWaitMs?: number;
+            runtimeWaitMs?: number;
+            brokerDispatchMs?: number;
+            deliveryMs?: number;
+        };
+        ManagedDiagnosticTurnTimingItem: {
+            turnId: string;
+            promptId: string | null;
+            phaseTimings: components["schemas"]["ManagedTurnPhaseTimings"] | null;
+            traceId: string | null;
+        };
+        ManagedDiagnosticTurnTimingsPage: {
+            /** @constant */
+            schemaVersion: 1;
+            sessionId: string;
+            /** @enum {string} */
+            availability: "available" | "partial" | "not_recorded" | "unsupported";
+            items: components["schemas"]["ManagedDiagnosticTurnTimingItem"][];
+            hasMore: boolean;
+            nextCursor: string | null;
+        };
         ManagedDiagnosticDecimalCounter: string;
         ManagedActivityTimingTotals: {
             executionDurationMs: components["schemas"]["ManagedDiagnosticDecimalCounter"];
@@ -4045,6 +4167,8 @@ export interface components {
             taskState?: string;
             taskRuntimeState?: string | null;
             measurements?: components["schemas"]["ManagedActivityMeasurement"];
+            phaseTimings?: components["schemas"]["ManagedToolPhaseTimings"] | null;
+            traceId?: string | null;
         };
         ManagedActivityStatistics: {
             tools: components["schemas"]["ManagedActivityMetrics"];
@@ -4699,6 +4823,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellSessionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSearchSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Authorized WebShell sessions matching the query by title or message content. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionSearchResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -7467,6 +7619,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ManagedDiagnosticActivityPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+        };
+    };
+    querySessionDiagnosticTurnTimings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellTurnTimingsQueryRequest"];
+            };
+        };
+        responses: {
+            /** @description Bounded Turn phase timing diagnostics. */
+            200: {
+                headers: {
+                    /** @description private, no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ManagedDiagnosticTurnTimingsPage"];
                 };
             };
             400: components["responses"]["BadRequest"];

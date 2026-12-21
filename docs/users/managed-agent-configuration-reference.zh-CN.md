@@ -26,7 +26,7 @@ mvn -f packages/managed-agent-server/pom.xml -DskipTests clean process-classes &
 | `server.port` | `SERVER_PORT` | 整数 | `8080` | 公共监听端口，API 和 `/actuator/health` 都在该端口上提供。Spring Boot 从 `SERVER_PORT` 读取。 |
 | `spring.datasource.druid.max-active` | `QWEN_MANAGED_AGENT_DB_MAX_POOL_SIZE` | 整数 | `20` | 控制面 Druid 数据库连接池最多可持有的连接数。连接全部占用时，获取连接的请求最多等待 30 秒，随后失败。`managed-local` profile 下不生效，其连接池固定为 20。 |
 | `spring.datasource.password` | `SPRING_DATASOURCE_PASSWORD` | 字符串 | *（空）* | `spring.datasource.username` 的密码。属于机密：应放在 `server.env` 这类私有环境文件中，不要写在命令行上。 |
-| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | 字符串 | `jdbc:mysql://127.0.0.1:3306/qwen_managed_agent` | 存放控制面状态的 MySQL 8 数据库的 JDBC URL；启动时 Flyway 会对其执行 schema 迁移。`managed-local` profile 改用私有 H2 文件数据库，其他 URL 启动时拒绝。对 `jdbc:mysql:` URL，服务端会开启 Connector/J 的语句解析缓存：以连接属性加上 `cachePrepStmts=true`、`prepStmtCacheSize=512` 和 `prepStmtCacheSqlLimit=8192`，每一项只在该 URL 和 Druid 连接属性（`spring.datasource.druid.connect-properties` 或 `connection-properties`）都没有设置它时才加；任一处提到 `useServerPrepStmts` 或 `useCursorFetch` 时，无论取值如何，一项都不加，因为二者都可能让 Connector/J 在服务端准备语句。在 URL 里写 `cachePrepStmts=false` 即可关闭缓存。 |
+| `spring.datasource.url` | `SPRING_DATASOURCE_URL` | 字符串 | `jdbc:mysql://127.0.0.1:3306/qwen_managed_agent` | 存放控制面状态的 MySQL 8 数据库的 JDBC URL；启动时 Flyway 会对其执行 schema 迁移。`managed-local` profile 默认改用私有 H2 文件数据库；除此之外只接受经过校验、带显式非空用户名的 `jdbc:mysql://` 或 `jdbc:mysql+srv://` URL，并拒绝内嵌凭据、MySQL 系统库与高危 Connector/J 参数。对 `jdbc:mysql:` URL，服务端会开启 Connector/J 的语句解析缓存：以连接属性加上 `cachePrepStmts=true`、`prepStmtCacheSize=512` 和 `prepStmtCacheSqlLimit=8192`，每一项只在该 URL 和 Druid 连接属性（`spring.datasource.druid.connect-properties` 或 `connection-properties`）都没有设置它时才加；任一处提到 `useServerPrepStmts` 或 `useCursorFetch` 时，无论取值如何，一项都不加，因为二者都可能让 Connector/J 在服务端准备语句。在 URL 里写 `cachePrepStmts=false` 即可关闭缓存。 |
 | `spring.datasource.username` | `SPRING_DATASOURCE_USERNAME` | 字符串 | `qwen` | 控制面连接数据库所用的用户。除控制面数据库的权限外，还需要 `performance_schema.user_variables_by_thread` 的 `SELECT` 权限，预检 `--check` 会校验该权限。 |
 
 ## `qwen.managed-agent`
@@ -137,6 +137,14 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | `oss-key-prefix` | `QWEN_MANAGED_AGENT_DELIVERABLES_OSS_KEY_PREFIX` | 字符串 | `managed-deliverables/` | 在 `ToolPublicationObjectStore` 中用于将交付产物二进制对象与工具输出捕获键隔离的对象存储键前缀。 |
 | `read-revalidation-interval` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL` | 时长 | `5s` | 进行中的交付产物内容下载重新校验调用方 Session 读取权限的间隔；`PT0S` 表示每个数据块前都校验。不带单位的数字按秒解析。 |
 | `read-timeout` | `QWEN_MANAGED_AGENT_DELIVERABLES_READ_TIMEOUT` | 时长 | `2m` | 单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。 |
+
+## `qwen.managed-agent.diagnostics`
+
+只读 Session 诊断接口控制项，包括是否在 Turn 与 Tool 诊断响应中暴露持久化的 W3C trace ID。
+
+| 属性 | 环境变量 | 类型 | 默认值 | 说明 |
+| --- | --- | --- | --- | --- |
+| `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
 
 ## `qwen.managed-agent.dispatch`
 

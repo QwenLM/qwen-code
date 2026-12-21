@@ -136,6 +136,21 @@ export type ManagedDiagnosticResources =
   components['schemas']['ManagedDiagnosticResources'];
 export type ManagedDiagnosticAgentTrace =
   components['schemas']['ManagedDiagnosticAgentTrace'];
+export type ManagedTurnPhaseTimings =
+  components['schemas']['ManagedTurnPhaseTimings'];
+export type ManagedToolPhaseTimings =
+  components['schemas']['ManagedToolPhaseTimings'];
+export type ManagedDiagnosticTurnTimingItem =
+  components['schemas']['ManagedDiagnosticTurnTimingItem'];
+export type ManagedDiagnosticTurnTimingsPage =
+  components['schemas']['ManagedDiagnosticTurnTimingsPage'];
+export type ManagedDiagnosticToolActivity =
+  components['schemas']['ManagedActivityInvocation'];
+export type ManagedDiagnosticTurnTimingsQuery = ManagedAgentRequestOptions & {
+  turnIds?: readonly string[];
+  cursor?: string;
+  limit?: number;
+};
 
 /**
  * Thrown by a {@link ManagedDiagnosticsProvider} when a diagnostic envelope's
@@ -157,6 +172,10 @@ export interface ManagedDiagnosticsProvider {
       limit?: number;
     },
   ): Promise<components['schemas']['ManagedDiagnosticActivityPage']>;
+  listTurnTimings?(
+    sessionId: string,
+    options?: ManagedDiagnosticTurnTimingsQuery,
+  ): Promise<ManagedDiagnosticTurnTimingsPage>;
   getContextUsage(
     sessionId: string,
     options: ManagedAgentRequestOptions,
@@ -513,6 +532,8 @@ export interface ManagedAgentProvider {
   readonly canCancel: boolean;
   /** Present when the provider can filter the complete Session history by title. */
   readonly titleSearch?: boolean;
+  /** Present when the provider supports full-text Session title + message content search. */
+  readonly contentSearch?: boolean;
   readonly recovery?: {
     query(
       sessionId: string,
@@ -898,6 +919,15 @@ export interface ManagedAgentProvider {
     sessions: ManagedAgentSessionSummary[];
     nextCursor?: string;
   }>;
+  searchSessions?(
+    options: ManagedAgentRequestOptions & {
+      query: string;
+      archiveState?: 'unarchived' | 'archived' | 'all';
+      workspaceId?: string;
+      unassignedOnly?: boolean;
+      limit?: number;
+    },
+  ): Promise<ManagedSessionSearchResult>;
   getSession(
     sessionId: string,
     options: ManagedAgentRequestOptions,
@@ -955,6 +985,24 @@ export interface ManagedAgentProvider {
       onAlive?(): void;
     },
   ): AsyncIterable<ManagedAgentSessionEvent>;
+}
+
+export interface ManagedSessionSearchMatch {
+  readonly field: 'title' | 'content';
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly role?: 'user' | 'assistant';
+}
+
+export interface ManagedSessionSearchHit {
+  readonly session: ManagedAgentSessionSummary;
+  readonly match: ManagedSessionSearchMatch;
+}
+
+export interface ManagedSessionSearchResult {
+  readonly hits: ManagedSessionSearchHit[];
+  readonly truncated: boolean;
 }
 
 export interface ManagedAgentWorkspace {

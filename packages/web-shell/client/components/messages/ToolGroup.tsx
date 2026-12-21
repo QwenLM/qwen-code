@@ -35,6 +35,7 @@ import { SubAgentPanel } from './tools/SubAgentPanel';
 import { ParallelAgentsGroup } from './tools/ParallelAgentsGroup';
 import { DiffView } from './tools/DiffView';
 import { buildUnifiedDiff } from '../../utils/unifiedDiff';
+import { Spinner } from '../ui/spinner';
 import { LiveCommandSummary, liveCommands } from './LiveCommandSummary';
 import { ShellToolOutput } from './tools/ShellToolOutput';
 import { projectShellHistory, ShellHistory } from './ShellHistory';
@@ -2593,6 +2594,8 @@ export const ToolGroup = memo(function ToolGroup({
           >
             {streamingThought ? (
               <ThinkingDoneIcon />
+            ) : commands ? (
+              <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
             ) : (
@@ -2601,9 +2604,11 @@ export const ToolGroup = memo(function ToolGroup({
           </span>
           <span
             className={
-              animateSummary
-                ? `${styles.chatSummaryText} ${styles.chatSummaryTextActive}`
-                : styles.chatSummaryText
+              commands && !streamingThought
+                ? `${styles.chatSummaryText} ${styles.liveCommands}`
+                : animateSummary
+                  ? `${styles.chatSummaryText} ${styles.chatSummaryTextActive}`
+                  : styles.chatSummaryText
             }
           >
             {streamingThought ? (
@@ -2634,7 +2639,9 @@ export const ToolGroup = memo(function ToolGroup({
             className={
               showGroupContent
                 ? styles.chatChevronDown
-                : styles.chatChevronRight
+                : commands && !streamingThought
+                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                  : styles.chatChevronRight
             }
             aria-hidden="true"
           />

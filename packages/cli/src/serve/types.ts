@@ -58,6 +58,11 @@ export interface ServeArgs {
   'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
+  'reset-local-storage'?: boolean;
+  'managed-db-url'?: string;
+  'managed-db-username'?: string;
+  'managed-db-password'?: string;
+  'managed-db-password-file'?: string;
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
@@ -685,6 +690,7 @@ export interface CapabilitiesEnvelope {
     trusted: boolean;
     /** New whenever the workspace is registered again; routing only. */
     workspaceGeneration?: string;
+    crossWorkspaceSessionReferences?: boolean;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;

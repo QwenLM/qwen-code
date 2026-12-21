@@ -3277,4 +3277,6 @@ it('labels a user shell row with its command and exit status', async () => {
   ] as unknown as DaemonEvent[];
   const container = await render(async () => page(events));
   expect(text(container)).toContain('make test · exit 7');
+  expect(text(container)).toContain('Turn 1');
+  expect(text(container)).not.toContain('Turn 1 (continued)');
 });

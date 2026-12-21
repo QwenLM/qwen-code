@@ -16,6 +16,7 @@ import { TRAJECTORY_FILTER_MESSAGES_RU } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_RU } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_RU } from './voice/messages.js';
 import { LIVE_MESSAGES_RU } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_RU } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_RU } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_RU } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_RU } from './settings/messages.js';
@@ -46,6 +47,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_RU } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_RU } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_RU } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_RU } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_RU } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_RU } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_RU } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_RU } from './components/managed/managed-local-ops-messages.js';
@@ -87,6 +89,7 @@ export const RU: Messages = {
   ...READ_ALOUD_MESSAGES_RU,
   ...MCP_APP_MESSAGES_RU,
   ...VOICE_MESSAGES_RU,
+  ...SHELL_MODE_MESSAGES_RU,
   ...LIVE_MESSAGES_RU,
   ...COLLAB_MESSAGES_RU,
   ...SETTINGS_MESSAGES_RU,
@@ -122,6 +125,7 @@ export const RU: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_RU,
   ...WORKSPACE_PRS_S3_MESSAGES_RU,
   ...WORKSPACE_PRS_S4_MESSAGES_RU,
+  ...PR_PANEL_MESSAGES_RU,
   ...WATCH_FLEET_MESSAGES_RU,
   ...WATCH_FIX_CHECK_MESSAGES_RU,
   ...MANAGED_LOCAL_OPS_MESSAGES_RU,

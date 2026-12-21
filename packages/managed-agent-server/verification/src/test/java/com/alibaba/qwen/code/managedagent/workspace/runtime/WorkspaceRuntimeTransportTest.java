@@ -822,6 +822,25 @@ class WorkspaceRuntimeTransportTest {
                 fixture.bindings(), fixture.sessions(), runtime, record, fixture.lease(), session);
     }
 
+    @Test
+    void scratchLocalSessionForwardsAcknowledgeV2Directly() throws Exception {
+        var fixture = fixture();
+        var scratchScope = new RuntimeScope("tenant", "ws", "1", "/tmp/scratch",
+                "sha256:" + "0".repeat(64), "session");
+        var scratchSession = new RuntimeSession("harness-scratch", "runtime-scratch",
+                "bootstrap", scratchScope);
+        Map<String, Object> reference = Map.of("callId", "scratch-call");
+        when(fixture.http().acknowledgeV2(fixture.lease(), scratchSession, reference))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        fixture.transport().acknowledgeV2(fixture.lease(), scratchSession, reference)
+                .toCompletableFuture().join();
+
+        verify(fixture.http()).acknowledgeV2(fixture.lease(), scratchSession, reference);
+        verify(fixture.resolver(), never()).resolve(any(), any());
+        verifyNoInteractions(fixture.ownership());
+    }
+
     private record Fixture(WorkspaceRuntimeTransport transport, HttpRuntimeTransport http, WorkspaceRuntimeResolver resolver,
             JdbcWorkspaceExecutionStore ownership, RuntimeBindingRepository bindings, RuntimeSessionRepository sessions,
             RuntimeBindingRecord runtime, RuntimeSessionRecord record, RuntimeLease lease, RuntimeSession session) {

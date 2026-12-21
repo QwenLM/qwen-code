@@ -4,13 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RecordFileEdit } from '../services/file-rewind.js';
 import { measureToolOutput } from './tool-output-size.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
-import { ApprovalMode, type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -3183,6 +3185,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     const display = this.makeSedEditDisplay(edit);
     let fileHistoryBackupRecorded = false;
+    let recordFileEdit: RecordFileEdit | undefined;
     const userModifiedSedContent = this.confirmedSedNewContent !== undefined;
 
     try {
@@ -3190,7 +3193,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         return this.sedEditCancelledResult(signal, effectiveTimeout);
       }
       try {
-        await this.waitForSedOperation(
+        recordFileEdit = await this.waitForSedOperation(
           () => this.config.getFileHistoryService().trackEdit(edit.filePath),
           signal,
         );
@@ -3216,6 +3219,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         toolWriteOrigin: 'shell_sed_edit',
         _meta: edit.meta,
       });
+      await recordFileEdit?.(edit.originalContent, edit.newContent, edit.meta);
 
       if (!userModifiedSedContent) {
         try {
