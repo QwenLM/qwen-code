@@ -7,7 +7,7 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import JSZip from 'jszip';
-import { expect, test } from './utils/test';
+import { expect, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -137,16 +137,20 @@ test('keeps HTML export and waits for an explicit bundle download', async ({
   await expect(dialog.getByText('History exported')).toBeVisible();
 });
 
-test('imports only to the selected workspace and keeps results readable on narrow screens', async ({
-  page,
-}) => {
+async function openImport(page: Page) {
   const workspace = page.locator(`[data-sidebar-workspace="${workspaceCwd}"]`);
   await workspace.locator('button[aria-expanded]').first().hover();
   await workspace
     .getByRole('button', { name: 'Workspace actions', exact: true })
     .click();
   await page.getByRole('menuitem', { name: 'Import sessions' }).click();
-  const dialog = page.getByRole('dialog', { name: 'Import sessions' });
+  return page.getByRole('dialog', { name: 'Import sessions' });
+}
+
+test('imports only to the selected workspace and keeps results readable on narrow screens', async ({
+  page,
+}) => {
+  const dialog = await openImport(page);
   await dialog.getByRole('combobox').click();
   await page.getByRole('option', { name: /import-project/ }).click();
   const requests: string[] = [];
@@ -207,14 +211,123 @@ test('imports only to the selected workspace and keeps results readable on narro
   expect(
     await dialog.evaluate((el) => el.scrollWidth - el.clientWidth),
   ).toBeLessThanOrEqual(1);
-  await dialog.getByLabel('Select the original file to retry').setInputFiles({
+  await dialog.getByLabel('Choose a replacement file').setInputFiles({
     name: replacement + '.jsonl',
     mimeType: 'text/plain',
     buffer: nativeHistory(replacement),
   });
-  await dialog.getByRole('button', { name: 'Retry failed items' }).click();
+  await dialog
+    .getByRole('button', { name: 'Retry ' + replacement + '.jsonl' })
+    .click();
   await expect(
     dialog.getByRole('button', { name: 'Open session' }),
   ).toHaveCount(3);
   expect(requests).toEqual(['report.zip', sourceFile, replacement + '.jsonl']);
+});
+
+test('replaces only the ZIP rejected after preview and uses a fresh operation', async ({
+  page,
+}) => {
+  const keys: string[] = [];
+  const zip = await bundle();
+  await page.route(/\/workspaces\/a\/session-imports$/, async (route) => {
+    const operationId = route.request().headers()['idempotency-key'];
+    keys.push(operationId);
+    if (keys.length === 1) {
+      await route.fulfill({
+        status: 422,
+        json: { code: 'invalid_session_bundle', error: 'Broken ZIP' },
+      });
+      return;
+    }
+    await route.fulfill({
+      json: {
+        operationId,
+        status: 'succeeded',
+        sessionId: keys.length === 2 ? sourceFile.slice(0, -6) : sessionId,
+        workspaceId: 'a',
+        workspaceCwd,
+        artifacts: [],
+      },
+    });
+  });
+  const dialog = await openImport(page);
+  const file = { name: 'report.zip', mimeType: 'application/zip', buffer: zip };
+  await dialog.locator('input[type="file"]').setInputFiles([
+    { ...file, buffer: zip.subarray(0, -22) },
+    {
+      name: sourceFile,
+      mimeType: 'text/plain',
+      buffer: nativeHistory(sourceFile.slice(0, -6)),
+    },
+  ]);
+  await expect(dialog.getByText('Original report')).toBeVisible();
+  await dialog.getByRole('button', { name: 'Import sessions' }).click();
+  await expect(dialog.getByText('Broken ZIP')).toBeVisible();
+  const open = dialog.getByRole('button', { name: 'Open session' });
+  await expect(open).toHaveCount(1);
+  await dialog.getByLabel('Choose a replacement file').setInputFiles(file);
+  await dialog.getByRole('button', { name: 'Retry report.zip' }).click();
+  await expect(open).toHaveCount(2);
+  expect(keys).toHaveLength(3);
+  expect(new Set(keys).size).toBe(3);
+});
+
+test('checks an unconfirmed import when reopened without reloading the page', async ({
+  page,
+}) => {
+  const uploads: string[] = [];
+  const lookups: string[] = [];
+  await page.route(/\/workspaces\/a\/session-imports$/, async (route) => {
+    uploads.push(route.request().headers()['idempotency-key']);
+    await route.fulfill({ status: 503, json: { error: 'Response lost' } });
+  });
+  await page.route(
+    /\/workspaces\/a\/session-imports\/[^/]+$/,
+    async (route) => {
+      const operationId = new URL(route.request().url()).pathname
+        .split('/')
+        .at(-1)!;
+      lookups.push(operationId);
+      if (lookups.length === 1) {
+        await route.fulfill({ status: 503, json: { error: 'Offline' } });
+        return;
+      }
+      await route.fulfill({
+        json: {
+          operationId,
+          status: 'succeeded',
+          sessionId,
+          workspaceId: 'a',
+          workspaceCwd,
+          artifacts: [],
+        },
+      });
+    },
+  );
+  const dialog = await openImport(page);
+  await dialog.locator('input[type="file"]').setInputFiles({
+    name: sourceFile,
+    mimeType: 'text/plain',
+    buffer: nativeHistory(sourceFile.slice(0, -6)),
+  });
+  await dialog
+    .getByRole('checkbox', { name: 'Generate new session IDs' })
+    .check();
+  await dialog.getByRole('button', { name: 'Import sessions' }).click();
+  await expect(dialog.getByText(/Could not confirm import/)).toBeVisible();
+  expect(lookups).toEqual([uploads[0]]);
+  await dialog
+    .getByRole('button', { name: 'close', exact: true })
+    .last()
+    .click();
+  await expect(dialog).toBeHidden();
+  const reopened = await openImport(page);
+  await expect(
+    reopened.getByRole('button', { name: 'Open session' }),
+  ).toBeVisible();
+  expect(uploads).toHaveLength(1);
+  // Strict Mode can repeat the lookup when the dialog mounts.
+  expect(lookups.length).toBeGreaterThan(1);
+  expect(new Set(lookups)).toEqual(new Set(uploads));
 });

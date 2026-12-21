@@ -101,6 +101,33 @@ describe('portable sessions', () => {
     });
   });
 
+  it('can recover in the same tab when browser storage rejects writes', async () => {
+    const write = vi
+      .spyOn(Storage.prototype, 'setItem')
+      .mockImplementationOnce(() => {
+        throw new DOMException('Storage blocked', 'SecurityError');
+      });
+    try {
+      updateImports(baseUrl, 'w', { operationId: 'blocked', regenerate: true });
+    } finally {
+      write.mockRestore();
+    }
+    const getSessionImport = vi.fn().mockResolvedValue({
+      operationId: 'blocked',
+      status: 'succeeded',
+      workspaceId: 'w',
+      workspaceCwd: '/w',
+      sessionId: 'saved',
+    });
+    await mount({ kind: 'import', workspace }, { getSessionImport });
+    expect(getSessionImport).toHaveBeenCalledExactlyOnceWith(
+      'blocked',
+      expect.any(AbortSignal),
+    );
+    await act(async () => button('close').click());
+    expect(resumeImports(baseUrl, [workspace])).toBeUndefined();
+  });
+
   it('downloads only on request and lets the user retry an interrupted export', async () => {
     const exportSessionBundle = vi
       .fn()
@@ -209,7 +236,7 @@ describe('portable sessions', () => {
       [expect.objectContaining({ file: files[1] })],
       expect.objectContaining({ includeArtifacts: false }),
     );
-    await act(async () => button('Retry failed items').click());
+    await act(async () => button('Retry').click());
     expect(importSessions).toHaveBeenCalledTimes(3);
     expect(importSessions.mock.calls[2]?.[0]).toEqual(
       importSessions.mock.calls[0]?.[0],
@@ -217,6 +244,44 @@ describe('portable sessions', () => {
     await act(async () => button('Open session').click());
     expect(onOpenSession).toHaveBeenCalledWith('new-id', '/w');
     expect(resumeImports(baseUrl, [workspace])).toBeUndefined();
+  });
+
+  it('retries just the selected failure with its original key, file and ID policy', async () => {
+    const importSessions = vi.fn(async ([item]: DaemonSessionImportItem[]) => [
+      {
+        operationId: item.operationId,
+        status: 'failed',
+        error: { code: 'session_id_conflict', message: 'ID conflict' },
+      },
+    ]);
+    await mount({ kind: 'import', workspace }, { importSessions });
+    const picker =
+      document.querySelector<HTMLInputElement>('input[type=file]')!;
+    const files = [new File(['a'], 'a.zip'), new File(['b'], 'b.zip')];
+    Object.defineProperty(picker, 'files', { value: files });
+    await act(async () => {
+      picker.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('button[role=checkbox]')!
+        .click(),
+    );
+    await act(async () => button('Import sessions').click());
+    expect(importSessions).toHaveBeenCalledTimes(2);
+    const second = document.querySelectorAll('li')[1]!;
+    const retry = Array.from(second.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Retry',
+    );
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(importSessions).toHaveBeenCalledTimes(3);
+    expect(importSessions.mock.calls[2]).toEqual(importSessions.mock.calls[1]);
+    expect(importSessions).toHaveBeenNthCalledWith(
+      3,
+      [expect.objectContaining({ file: files[1] })],
+      expect.objectContaining({ idPolicy: 'regenerate' }),
+    );
   });
 
   it('queries an interrupted import after refresh without uploading the file again', async () => {
@@ -275,7 +340,7 @@ describe('portable sessions', () => {
       picker.dispatchEvent(new Event('change', { bubbles: true }));
     });
     await act(async () => button('Import sessions').click());
-    expect(document.body.textContent).not.toContain('Retry failed items');
+    expect(document.body.textContent).not.toContain('Retry');
     expect(document.body.textContent).not.toContain('Open session');
     const { operationId } = importSessions.mock.calls[0][0][0];
     expect(resumeImports(baseUrl, [workspace])).toMatchObject({
@@ -331,7 +396,7 @@ describe('portable sessions', () => {
     await act(async () => {
       picker.dispatchEvent(new Event('change', { bubbles: true }));
     });
-    await act(async () => button('Retry failed items').click());
+    await act(async () => button('Retry').click());
     expect(importSessions).toHaveBeenCalledExactlyOnceWith(
       [{ file, operationId: 'unreceived' }],
       expect.objectContaining({

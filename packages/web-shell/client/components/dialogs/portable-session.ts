@@ -49,11 +49,18 @@ function storageKey(baseUrl: string, workspaceId: string) {
   return `qwen:session-imports:${url.origin}${url.pathname}:${workspaceId}`;
 }
 
-function pendingImports(baseUrl: string, workspaceId: string): PendingImport[] {
+// Some hosts disable sessionStorage. Keep unconfirmed operations until this page closes.
+const unsavedImports = new Map<string, PendingImport[]>();
+
+export function pendingImports(
+  baseUrl: string,
+  workspaceId: string,
+): PendingImport[] {
   try {
-    const items: unknown = JSON.parse(
-      sessionStorage.getItem(storageKey(baseUrl, workspaceId)) ?? '[]',
-    );
+    const key = storageKey(baseUrl, workspaceId);
+    const unsaved = unsavedImports.get(key);
+    if (unsaved) return unsaved;
+    const items: unknown = JSON.parse(sessionStorage.getItem(key) ?? '[]');
     if (Array.isArray(items))
       return items.filter(
         (item: PendingImport) =>
@@ -72,25 +79,24 @@ export function updateImports(
   workspaceId: string,
   change: PendingImport | { finished: string[] },
 ) {
+  const key = storageKey(baseUrl, workspaceId);
+  const pending = pendingImports(baseUrl, workspaceId);
+  const completed = new Set(
+    'finished' in change ? change.finished : [change.operationId],
+  );
+  const remaining = pending.filter((item) => !completed.has(item.operationId));
+  if ('operationId' in change)
+    remaining.push({
+      operationId: change.operationId,
+      regenerate: change.regenerate,
+    });
   try {
-    const key = storageKey(baseUrl, workspaceId);
-    const pending = pendingImports(baseUrl, workspaceId);
-    const completed = new Set(
-      'finished' in change ? change.finished : [change.operationId],
-    );
-    const remaining = pending.filter(
-      (item) => !completed.has(item.operationId),
-    );
-    if ('operationId' in change)
-      remaining.push({
-        operationId: change.operationId,
-        regenerate: change.regenerate,
-      });
     if (remaining.length)
       sessionStorage.setItem(key, JSON.stringify(remaining));
     else sessionStorage.removeItem(key);
+    unsavedImports.delete(key);
   } catch {
-    // The daemon still tracks the import if storage is unavailable.
+    unsavedImports.set(key, remaining);
   }
 }
 

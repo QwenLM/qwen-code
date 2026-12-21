@@ -17,6 +17,7 @@ import { extractTodosFromToolCall } from '../utils/todos.js';
 import { formatAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
 import { groupParallelAgents } from './parallelAgentGrouping.js';
 import { attachTurnOutputs } from '../components/artifacts/attach-turn-outputs.js';
+import { mergeCompactToolGroups } from '../components/messages/compactToolGroups.js';
 import {
   assistantBlockRendersAsSystemNotice,
   transcriptBlocksToDaemonMessages,
@@ -456,6 +457,35 @@ describe('transcriptBlocksToDaemonMessages', () => {
       { turnId: 'q3', artifacts: [], omittedArtifacts: [omitted] },
     ]);
   });
+
+  it('keeps a tool-only omission marker when compact view folds a preceding thought', () => {
+    const omitted = {
+      title: 'report.md',
+      artifactId: 'one',
+      reason: 'excluded',
+    };
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('q1', 'user', 'Write a report', 1),
+      textBlock('th1', 'thought', 'Save the report', 2),
+      toolBlock('write', 'tool-1', 'completed', 3, {
+        toolName: 'write_file',
+        rawOutput: { _portableArtifacts: [omitted] },
+      }),
+    ]);
+    const compact = mergeCompactToolGroups(messages, null);
+    expect(compact).toMatchObject([
+      { role: 'user' },
+      { role: 'tool_group', thoughts: [{ id: 'th1' }] },
+    ]);
+    const outputs = attachTurnOutputs(
+      groupParallelAgents(compact),
+      false,
+    ).filter((item) => item.type === 'turn_outputs');
+    expect(outputs).toMatchObject([
+      { turnId: 'q1', artifacts: [], omittedArtifacts: [omitted] },
+    ]);
+  });
+
   it('keeps producer identity across live/history projections and separates identical tool results', () => {
     const output = {
       resultDisplay: { type: 'mcp_app', documentId: 'same-content' },

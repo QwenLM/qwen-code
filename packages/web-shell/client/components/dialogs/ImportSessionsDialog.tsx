@@ -26,6 +26,7 @@ import {
   SelectValue,
 } from '../ui/select';
 import {
+  pendingImports,
   updateImports,
   type PortableAction,
   type PortableProps,
@@ -39,6 +40,12 @@ interface ImportRow {
   invalid?: string;
   result?: DaemonSessionImportResult;
   error?: string;
+}
+
+function canUpload(row: ImportRow) {
+  return Boolean(
+    row.file && !row.invalid && (!row.result || row.result.status === 'failed'),
+  );
 }
 
 async function inspect(
@@ -67,11 +74,13 @@ export function ImportSessionsDialog({
   const { t } = useI18n();
   const [target, setTarget] = useState(action.workspace);
   const [regenerate, setRegenerate] = useState(false);
-  const [rows, setRows] = useState<ImportRow[]>(action.pending ?? []);
-  const [submitted, setSubmitted] = useState(Boolean(action.pending));
+  const [rows, setRows] = useState<ImportRow[]>(
+    () => action.pending ?? pendingImports(baseUrl, action.workspace.id),
+  );
+  const [submitted, setSubmitted] = useState(rows.length > 0);
   const [busy, setBusy] = useState(false);
   const [lookupIds, setLookupIds] = useState(() =>
-    action.pending?.map((row) => row.operationId),
+    rows.length ? rows.map((row) => row.operationId) : undefined,
   );
   const upload = useRef<AbortController | undefined>(undefined);
   useEffect(() => () => upload.current?.abort(), []);
@@ -81,12 +90,7 @@ export function ImportSessionsDialog({
       ws.id === target.id &&
       ws.workspaceGeneration === target.workspaceGeneration,
   );
-  const eligible = rows.filter(
-    (row) =>
-      row.file &&
-      !row.invalid &&
-      (!row.result || row.result.status === 'failed'),
-  );
+  const eligible = rows.filter(canUpload);
   const unresolved = rows.filter(
     (row) =>
       !row.invalid &&
@@ -153,31 +157,29 @@ export function ImportSessionsDialog({
 
   const reselect = async (row: ImportRow, file: File) => {
     setBusy(true);
-    const { title, invalid } = await inspect(file, row.operationId);
+    // A rejected bundle has a receipt bound to the original bytes.
+    const replace = row.result?.error?.code === 'invalid_session_bundle';
+    const selected = await inspect(
+      file,
+      replace ? randomUUID() : row.operationId,
+    );
+    if (replace)
+      updateImports(baseUrl, target.id, { finished: [row.operationId] });
     setRows((previous) =>
       previous.map((item) =>
-        item === row
-          ? {
-              ...item,
-              file,
-              title,
-              invalid,
-              error: undefined,
-              result: undefined,
-            }
-          : item,
+        item === row ? { ...selected, regenerate: item.regenerate } : item,
       ),
     );
     setBusy(false);
   };
 
-  const submit = async () => {
+  const submit = async (batch: ImportRow[]) => {
     const controller = new AbortController();
     upload.current = controller;
     setBusy(true);
     setSubmitted(true);
     const api = client.workspaceById(target.id);
-    for (const { file, operationId, regenerate: savedPolicy } of eligible) {
+    for (const { file, operationId, regenerate: savedPolicy } of batch) {
       if (!file) continue;
       const newId = savedPolicy ?? regenerate;
       updateImports(baseUrl, target.id, { operationId, regenerate: newId });
@@ -235,7 +237,14 @@ export function ImportSessionsDialog({
             disabled={busy || submitted}
             onValueChange={(id) => {
               const workspace = workspaces.find((ws) => ws.id === id);
-              if (workspace) setTarget(workspace);
+              if (!workspace) return;
+              setTarget(workspace);
+              const saved = pendingImports(baseUrl, workspace.id);
+              if (saved.length) {
+                setRows(saved);
+                setSubmitted(true);
+                setLookupIds(saved.map((row) => row.operationId));
+              }
             }}
           >
             <SelectTrigger
@@ -313,6 +322,9 @@ export function ImportSessionsDialog({
               result.workspaceCwd === target.cwd &&
               result.sessionId;
             const failure = row.invalid || row.error || result?.error?.message;
+            const rejected =
+              result?.status === 'failed' &&
+              result.error?.code === 'invalid_session_bundle';
             return (
               <li
                 key={row.operationId}
@@ -367,11 +379,28 @@ export function ImportSessionsDialog({
                     {t('portable.open')}
                   </Button>
                 )}
+                {submitted && !busy && !rejected && canUpload(row) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={checking || !current}
+                    aria-label={`${t('portable.retry')} ${row.file?.name}`}
+                    onClick={() => void submit([row])}
+                  >
+                    {t('portable.retry')}
+                  </Button>
+                )}
                 {submitted &&
                   (row.invalid ||
+                    rejected ||
                     (!row.file && result?.status === 'failed')) && (
                     <label className="flex w-full min-w-0 flex-wrap items-center gap-2 text-xs">
-                      {t('portable.reselect')}
+                      {t(
+                        row.invalid || rejected
+                          ? 'portable.replace'
+                          : 'portable.reselect',
+                      )}
                       <input
                         type="file"
                         accept=".zip,.jsonl"
@@ -405,13 +434,13 @@ export function ImportSessionsDialog({
               {t('portable.check')}
             </Button>
           )}
-          {(!submitted || eligible.length > 0) && (
+          {!submitted && (
             <Button
               type="button"
               disabled={!current || busy || checking || !eligible.length}
-              onClick={() => void submit()}
+              onClick={() => void submit(eligible)}
             >
-              {t(submitted ? 'portable.retryFailed' : 'portable.import')}
+              {t('portable.import')}
             </Button>
           )}
         </div>
