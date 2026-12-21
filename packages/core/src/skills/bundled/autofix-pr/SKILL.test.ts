@@ -368,11 +368,11 @@ describe('bundled autofix-pr skill', () => {
       body.indexOf('## Arguments'),
     );
     // The steps and codes as the helpers define them: read from their source,
-    // as core does not import the CLI.
+    // as core imports neither the CLI nor the serve package.
     const source = fs.readFileSync(
       path.join(
         path.dirname(fileURLToPath(import.meta.url)),
-        '../../../../../cli/src/commands/autofix-pr/refusal.ts',
+        '../../../../../serve/src/support/commands/autofix-pr/refusal.ts',
       ),
       'utf8',
     );

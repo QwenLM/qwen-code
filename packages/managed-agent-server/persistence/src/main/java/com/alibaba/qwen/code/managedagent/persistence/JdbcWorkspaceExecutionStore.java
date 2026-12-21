@@ -44,7 +44,7 @@ import static com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionSt
 @Repository
 public class JdbcWorkspaceExecutionStore
         implements WorkspaceExecutionStore {
-    private static final int PREDICATE_PLACEMENT_TIMEOUT_SECONDS = 10;
+    private static final int NO_PLACEMENT_TIMEOUT = 0;
     private WorktreeFiles worktreeFiles;
     @Autowired
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
@@ -270,19 +270,20 @@ public class JdbcWorkspaceExecutionStore
         }
         return external(context, binding, repository, session.getSession().getScope(),
                 session.getSession().getHarnessSessionId(), false, false, false,
-                PREDICATE_PLACEMENT_TIMEOUT_SECONDS, (connection, owner, current) ->
+                JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS, (connection, owner, current) ->
                         JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, false));
     }
 
     public void assertHeld(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
-            RuntimeBindingRepository repository) {
+            RuntimeBindingRepository repository, boolean afterClaim) {
         if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(binding.getRequest())) {
             assertHeld(context, session);
             return;
         }
         external(context, binding, repository, session.getSession().getScope(),
                 session.getSession().getHarnessSessionId(), true, false, false,
-                PREDICATE_PLACEMENT_TIMEOUT_SECONDS, (connection, owner, current) -> {
+                afterClaim ? NO_PLACEMENT_TIMEOUT : JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS,
+                (connection, owner, current) -> {
                     if (!JdbcExternalWorkspaceOwnership.held(connection, owner, current, session, true)) {
                         throw busy();
                     }
@@ -307,7 +308,7 @@ public class JdbcWorkspaceExecutionStore
     public void assertOriginalExternal(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), false, false, true, 0,
+                session.getSession().getHarnessSessionId(), false, false, true, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS,
                 (connection, owner, current) -> {
                 JdbcExternalWorkspaceOwnership.assertOriginalMember(connection, owner, current, session);
                 return null;
@@ -317,7 +318,7 @@ public class JdbcWorkspaceExecutionStore
     public void releaseStopped(ContextBinding context, RuntimeSessionRecord session, RuntimeBindingRecord binding,
             RuntimeBindingRepository repository) {
         external(context, binding, repository, session.getSession().getScope(),
-                session.getSession().getHarnessSessionId(), false, true, true, 0,
+                session.getSession().getHarnessSessionId(), false, true, true, NO_PLACEMENT_TIMEOUT,
                 (connection, owner, current) -> {
                     JdbcExternalWorkspaceOwnership.releaseStopped(connection, owner, current, binding, session);
                     return null;
@@ -326,7 +327,7 @@ public class JdbcWorkspaceExecutionStore
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,
             RuntimeScope scope, String harnessSessionId, boolean acquiring, ExternalWork<T> work) {
-        return external(context, binding, repository, scope, harnessSessionId, acquiring, false, false, 0, work);
+        return external(context, binding, repository, scope, harnessSessionId, acquiring, false, false, NO_PLACEMENT_TIMEOUT, work);
     }
 
     private <T> T external(ContextBinding context, RuntimeBindingRecord binding, RuntimeBindingRepository repository,

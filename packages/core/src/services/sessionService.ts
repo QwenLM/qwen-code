@@ -218,6 +218,7 @@ import {
   parseSessionCursor,
   prepareRustCatalogEntries,
 } from './session-cursor-utils.js';
+import { lookupCachedSessionIdInChatsDirs } from './session-dir-index-cache.js';
 export {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
@@ -1997,7 +1998,17 @@ export class SessionService {
    */
   async findSessionIdIgnoringCase(
     sessionId: string,
+    locate = this.getSessionLocation.bind(this),
   ): Promise<string | undefined> {
+    const cachedLookup = await lookupCachedSessionIdInChatsDirs(
+      this.getChatsDirForState('active'),
+      this.getChatsDirForState('archived'),
+      sessionId,
+      locate,
+    );
+    if (cachedLookup.kind === 'resolved') {
+      return cachedLookup.sessionId;
+    }
     const expectedFileName = `${sessionId}.jsonl`.toLowerCase();
     const candidates = new Map<string, Set<SessionArchiveState>>();
     for (const state of ['active', 'archived'] as const) {
@@ -2028,7 +2039,7 @@ export class SessionService {
       state: SessionArchiveState;
     }> = [];
     for (const candidateSessionId of candidates.keys()) {
-      const location = await this.getSessionLocation(candidateSessionId);
+      const location = await locate(candidateSessionId);
       if (location === 'conflict') {
         throw new SessionIdCaseConflictError(sessionId, candidateSessionId);
       }
@@ -4370,6 +4381,29 @@ export class SessionService {
       mtimeMs: identity.mtimeMs,
       ctimeMs: identity.ctimeMs,
     };
+  }
+
+  async readPersistedSessionContext(sessionId: string) {
+    let storedId: string | undefined;
+    try {
+      storedId = await this.findSessionIdIgnoringCase(sessionId, (candidate) =>
+        this.getMaintainableSessionLocation(candidate),
+      );
+    } catch (error) {
+      if (error instanceof SessionIdCaseConflictError)
+        return 'conflict' as const;
+      throw error;
+    }
+    if (!storedId) return undefined;
+    const location = await this.getMaintainableSessionLocation(storedId);
+    if (!location || location === 'conflict') return location;
+    return this.transcriptReader.readPersistedContext(
+      storedId,
+      location,
+      (record) =>
+        record.sessionId.toLowerCase() === sessionId.toLowerCase() &&
+        this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   async readSessionArtifactSnapshot(sessionId: string) {

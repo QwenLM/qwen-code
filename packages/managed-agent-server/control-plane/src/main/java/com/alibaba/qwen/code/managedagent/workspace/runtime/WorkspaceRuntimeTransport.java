@@ -190,7 +190,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
                             .thenCompose(activated -> verifyExternalAcquisition.apply(context.runtime()))
                             .thenAccept(verified -> {
                                 context(lease, session, true);
-                                assertHeld(context);
+                                ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true);
                             }).exceptionally(error -> { throw acquireUncertain(error); });
                 } catch (RuntimeException error) {
                     throw acquireUncertain(error);
@@ -343,6 +343,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     @Override
     public CompletionStage<Void> acknowledgeV2(RuntimeLease lease, RuntimeSession session,
             Map<String, Object> reference) {
+        if (!managed(session)) {
+            return delegate.acknowledgeV2(lease, session, reference);
+        }
         Context context = requireOriginalRuntime(lease, session);
         if (external(context)) {
             ownership.assertOriginalExternal(context.binding(), context.session(), context.runtime(), bindings);
@@ -807,7 +810,7 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
             return verifyExternalAcquisition.apply(context.runtime()).thenRun(() -> {
                 context(lease, session, true);
                 ownership.claim(context.binding(), context.session(), context.runtime(), bindings);
-                assertHeld(context);
+                ownership.assertHeld(context.binding(), context.session(), context.runtime(), bindings, true);
             });
         }
         return reclaimLocalMount(context);

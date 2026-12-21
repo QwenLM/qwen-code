@@ -358,7 +358,7 @@ class WorkspaceRuntimeTransportTest {
         org.mockito.Mockito.doAnswer(invocation -> {
             events.add("assertHeld");
             return null;
-        }).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        }).when(fixture.ownership()).assertHeld(any(), any(), any(), any(), org.mockito.ArgumentMatchers.eq(true));
         when(fixture.http().installContext(any(), any(), any(), any())).thenAnswer(invocation -> {
             events.add("install");
             return CompletableFuture.completedFuture(Map.of());
@@ -468,6 +468,7 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership(), never()).requireExternalExecution(any());
         verify(fixture.ownership(), never()).claim(any(), any(), any(), any());
         verify(fixture.ownership(), never()).assertHeld(any(), any(), any(), any());
+        verify(fixture.ownership(), never()).assertHeld(any(), any(), any(), any(), org.mockito.ArgumentMatchers.anyBoolean());
 
         when(fixture.ownership().isHeld(any(), any(), any(), any())).thenReturn(false);
         fixture.transport().reclaimMount(fixture.lease(), lifecycleSession).toCompletableFuture().join();
@@ -476,6 +477,22 @@ class WorkspaceRuntimeTransportTest {
         verify(fixture.ownership()).claim(any(),
                 org.mockito.ArgumentMatchers.argThat(record -> authority.equals(record.getSession().getScope().getLifecycleAuthority())),
                 same(fixture.runtime()), same(fixture.bindings()));
+    }
+
+    @Test
+    void placementContentionRetainsItsCodeBeforeWorkerDispatch() throws Exception {
+        var fixture = externalFixture(runtime -> CompletableFuture.completedFuture(null));
+        var contention = new RuntimeBrokerException(503, "tenant_guard_contended", "retry", true);
+        doThrow(contention).when(fixture.ownership()).assertHeld(any(), any(), any(), any());
+        when(fixture.ownership().isHeld(any(), any(), any(), any())).thenThrow(contention);
+
+        var result = fixture.transport().execute(fixture.lease(), fixture.session(), Map.of("toolName", "read_file"))
+                .toCompletableFuture().join();
+        assertThat(result).containsEntry("executionStatus", "not_started");
+        assertThat(((Map<?, ?>) result.get("error")).get("type")).isEqualTo("tenant_guard_contended");
+        assertThatThrownBy(() -> fixture.transport().control(fixture.lease(), fixture.session(),
+                Map.of("kind", "raw-file-history", "action", "snapshot"))).isSameAs(contention);
+        verifyNoInteractions(fixture.http());
     }
 
     @Test
@@ -820,6 +837,25 @@ class WorkspaceRuntimeTransportTest {
                 .thenReturn(new WorkspaceRuntimeResolver.Resolved(binding, scope));
         return new Fixture(fixture.transport(), fixture.http(), fixture.resolver(), fixture.ownership(),
                 fixture.bindings(), fixture.sessions(), runtime, record, fixture.lease(), session);
+    }
+
+    @Test
+    void scratchLocalSessionForwardsAcknowledgeV2Directly() throws Exception {
+        var fixture = fixture();
+        var scratchScope = new RuntimeScope("tenant", "ws", "1", "/tmp/scratch",
+                "sha256:" + "0".repeat(64), "session");
+        var scratchSession = new RuntimeSession("harness-scratch", "runtime-scratch",
+                "bootstrap", scratchScope);
+        Map<String, Object> reference = Map.of("callId", "scratch-call");
+        when(fixture.http().acknowledgeV2(fixture.lease(), scratchSession, reference))
+                .thenReturn(CompletableFuture.completedFuture(null));
+
+        fixture.transport().acknowledgeV2(fixture.lease(), scratchSession, reference)
+                .toCompletableFuture().join();
+
+        verify(fixture.http()).acknowledgeV2(fixture.lease(), scratchSession, reference);
+        verify(fixture.resolver(), never()).resolve(any(), any());
+        verifyNoInteractions(fixture.ownership());
     }
 
     private record Fixture(WorkspaceRuntimeTransport transport, HttpRuntimeTransport http, WorkspaceRuntimeResolver resolver,

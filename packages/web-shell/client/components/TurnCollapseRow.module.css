@@ -52,6 +52,18 @@
   min-height: 19px;
 }
 
+.desktopSummaryTrigger:has(> .desktopActions) {
+  flex-wrap: nowrap;
+}
+
+.desktopActions {
+  color: color-mix(in srgb, currentColor 75%, var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .desktopSummaryTrigger:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
@@ -256,8 +268,13 @@
 }
 
 .chevronDown {
-  transform: rotate(45deg);
-  margin-top: -3px;
+  transform: translateY(-1.5px) rotate(45deg);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .collapseRowClickable .collapseIcon > span {
+    transition: transform 150ms ease-out;
+  }
 }
 
 .backgroundRoundRow {

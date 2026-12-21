@@ -26,6 +26,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.SQLTimeoutException;
+import java.sql.SQLTransactionRollbackException;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -68,7 +70,18 @@ public final class JdbcExternalWorkspaceOwnership {
         var request = binding.getRequest();
         String tenant = request.getScope().getTenantId();
         String storage = request.getStorageId();
-        JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant, placementTimeoutSeconds);
+        try {
+            JdbcRuntimeBindingRepository.lockPlacementDomain(connection, tenant, placementTimeoutSeconds);
+        } catch (SQLException contention) {
+            // Some drivers report lock wait timeout and deadlock only by MySQL error code.
+            if (placementTimeoutSeconds == 0 || !(contention instanceof SQLTimeoutException
+                    || contention instanceof SQLTransactionRollbackException
+                    || contention.getErrorCode() == 1205 || contention.getErrorCode() == 1213)) {
+                throw contention;
+            }
+            throw new RuntimeBrokerException(503, "tenant_guard_contended",
+                    "Tenant placement guard is contended; retry.", true, contention);
+        }
         RegisteredExternalStorage registration;
         boolean fenced;
         try (var statement = connection.prepareStatement(

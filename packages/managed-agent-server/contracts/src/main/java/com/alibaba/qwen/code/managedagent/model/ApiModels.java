@@ -338,6 +338,22 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellSessionSearchRequest(String query, String archiveState,
+            String workspaceId, Boolean unassignedOnly, Integer limit) {
+    }
+
+    public record WebShellSessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record WebShellSessionSearchHit(WebShellSession session,
+            WebShellSessionSearchMatch match) {
+    }
+
+    public record WebShellSessionSearchResponse(List<WebShellSessionSearchHit> data,
+            boolean truncated) {
+    }
+
     public record WebShellSessionRequest(@NotBlank String sessionId) {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {
@@ -1079,6 +1095,17 @@ public final class ApiModels {
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException(
                     "Unknown diagnostic statistics request field: " + name);
+        }
+    }
+
+    public record WebShellTurnTimingsQueryRequest(@NotBlank String sessionId,
+            @Size(max = 100) List<@NotBlank @Size(max = 128) String> turnIds,
+            @Size(max = 1024) String cursor,
+            @Min(1) @Max(100) Integer limit) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown turn timings request field: " + name);
         }
     }
 
