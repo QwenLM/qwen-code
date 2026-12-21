@@ -16,6 +16,7 @@ import {
   isDefinitiveTelegramError,
   isTelegramHtmlParseError,
   splitAttributedTelegramHtml,
+  splitAttributedTelegramText,
   splitTelegramHtmlAtLimit,
   stripTelegramHtmlToPlainText,
 } from './telegram-protocol.js';
@@ -144,6 +145,16 @@ describe('telegram-protocol HTML splitting', () => {
       expect(
         longChunks?.every((chunk) => chunk.length <= TELEGRAM_MESSAGE_LIMIT),
       ).toBe(true);
+    }
+  });
+
+  it('never stalls when a surrogate pair cannot fit a one-character chunk budget', () => {
+    const label = 'x'.repeat(TELEGRAM_MESSAGE_LIMIT - 2);
+    const chunks = splitAttributedTelegramText('\uD83D\uDE00', label);
+    expect(chunks).toHaveLength(2);
+    for (const chunk of chunks) {
+      expect(chunk.length).toBeLessThanOrEqual(TELEGRAM_MESSAGE_LIMIT);
+      expect(chunk.startsWith(`${label} `)).toBe(true);
     }
   });
 

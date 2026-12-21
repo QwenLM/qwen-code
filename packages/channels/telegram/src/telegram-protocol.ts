@@ -345,6 +345,7 @@ export function splitAttributedTelegramText(
     let end = Math.min(offset + contentLimit, text.length);
     if (
       end < text.length &&
+      end - 1 > offset &&
       /[\uD800-\uDBFF]/u.test(text[end - 1] ?? '') &&
       /[\uDC00-\uDFFF]/u.test(text[end] ?? '')
     ) {
