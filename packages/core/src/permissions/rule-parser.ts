@@ -148,6 +148,14 @@ export const TOOL_NAME_ALIASES: Readonly<Record<string, string>> = {
   ReadMcpResource: 'read_mcp_resource',
   ReadMcpResourceTool: 'read_mcp_resource',
 
+  // MCP Events tools
+  mcp_events: 'mcp_events',
+  McpEvents: 'mcp_events',
+  McpEventsTool: 'mcp_events',
+  subscribe_mcp_event: 'subscribe_mcp_event',
+  SubscribeMcpEvent: 'subscribe_mcp_event',
+  SubscribeMcpEventTool: 'subscribe_mcp_event',
+
   // Advisor tool
   advisor: 'advisor',
   Advisor: 'advisor',

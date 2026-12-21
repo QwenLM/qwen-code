@@ -342,6 +342,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'خروج من Worktree',
   'toolDisplayName.Workflow': 'سير العمل',
   'toolDisplayName.ReadMcpResource': 'قراءة مورد MCP',
+  'toolDisplayName.McpEvents': 'عرض أحداث MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'الاشتراك في حدث MCP',
   'toolDisplayName.ImageGen': 'توليد صورة',
   'toolDisplayName.DownsampleImage': 'تقليل دقة الصورة',
   'toolDisplayName.DownscaleVideo': 'تقليل دقة الفيديو',

@@ -897,6 +897,8 @@ export const ZH: Messages = {
   'toolName.list_sub_sessions': '列出子会话',
   'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
+  'toolName.mcp_events': '查看 MCP 事件',
+  'toolName.subscribe_mcp_event': '订阅 MCP 事件',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
   'toolName.record_source': '记录来源',

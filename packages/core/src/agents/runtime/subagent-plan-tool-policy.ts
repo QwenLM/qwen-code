@@ -84,6 +84,10 @@ export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
   // Recall state and shared memory writes belong to the parent session.
   ToolNames.SEARCH_MEMORY,
   ToolNames.MANAGE_MEMORY,
+  // Event subscriptions wake the main session, and reading consumes its
+  // unread events.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**
@@ -195,6 +199,9 @@ export const EXCLUDED_TOOLS_FOR_TEAMMATES: ReadonlySet<string> = new Set([
   // Teammates also share the leader's memory state.
   ToolNames.SEARCH_MEMORY,
   ToolNames.MANAGE_MEMORY,
+  // Event subscriptions belong to the leader's session.
+  ToolNames.MCP_EVENTS,
+  ToolNames.SUBSCRIBE_MCP_EVENT,
 ]);
 
 /**
