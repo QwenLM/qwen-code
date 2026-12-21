@@ -224,7 +224,7 @@ function parsePlan(raw: unknown): PlanInput {
     commonIdentity: req('commonIdentity'),
     baseRef:
       typeof map['baseRef'] === 'string' && map['baseRef'].trim().length > 0
-        ? map['baseRef'].trim()
+        ? map['baseRef']
         : undefined,
     baseCommit: req('baseCommit'),
     branch: req('branch'),
@@ -344,10 +344,12 @@ async function verifyTarget(
 }
 
 function cleanBaseRef(baseRef: string): string {
-  return baseRef
-    .replace(/^refs\/remotes\/origin\//, '')
-    .replace(/^origin\//, '')
-    .replace(/^refs\/heads\//, '');
+  for (const prefix of ['refs/remotes/origin/', 'origin/', 'refs/heads/']) {
+    if (baseRef.startsWith(prefix)) {
+      return baseRef.slice(prefix.length);
+    }
+  }
+  return baseRef;
 }
 
 function hasInvalidBaseRefChar(value: string): boolean {
@@ -365,13 +367,12 @@ function hasInvalidBaseRefChar(value: string): boolean {
 }
 
 function validateBaseRef(baseRef: string): void {
-  const trimmed = baseRef.trim();
   if (
-    trimmed.length === 0 ||
-    trimmed.length > 1024 ||
-    trimmed.startsWith('-') ||
-    trimmed.includes('..') ||
-    hasInvalidBaseRefChar(trimmed)
+    baseRef.trim().length === 0 ||
+    baseRef.length > 1024 ||
+    baseRef.startsWith('-') ||
+    baseRef.includes('..') ||
+    hasInvalidBaseRefChar(baseRef)
   ) {
     throw new SshWorktreeError(
       'worktree_invalid_ref',
@@ -382,7 +383,7 @@ function validateBaseRef(baseRef: string): void {
 
 function remoteBaseRef(baseRef: string): string {
   validateBaseRef(baseRef);
-  return cleanBaseRef(baseRef.trim());
+  return cleanBaseRef(baseRef);
 }
 
 async function queryRemoteDefaultBranch(
@@ -585,7 +586,7 @@ export async function executeSshWorktreeOperation(
     const baseRef =
       typeof request['baseRef'] === 'string' &&
       request['baseRef'].trim().length > 0
-        ? request['baseRef'].trim()
+        ? request['baseRef']
         : undefined;
     const topRaw = await runGit(canonicalRoot, [
       'rev-parse',
@@ -660,7 +661,7 @@ export async function executeSshWorktreeOperation(
     const baseRef =
       typeof request['baseRef'] === 'string' &&
       request['baseRef'].trim().length > 0
-        ? request['baseRef'].trim()
+        ? request['baseRef']
         : undefined;
     const cwd = resolveContainedPath(canonicalRoot, cwdRelative);
     let topRaw: string;
