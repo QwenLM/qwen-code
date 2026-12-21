@@ -311,14 +311,18 @@ servers with non-idempotent startup side effects, single-owner locks or PID
 files, or slow initialize handshakes.
 
 For an HTTP server, Qwen Code first asks the server which protocol it speaks.
-A server without the 2026-07-28 protocol is connected with the legacy
-handshake, including one that does not answer within half of its discovery
-budget (2.5 seconds by default, at most five seconds), answers with an error
-page, or drops the request. A server that rejects the request as unauthorized
-fails as it would without negotiation. On the 2026-07-28 protocol, Qwen Code keeps the server's change
-stream open, reopening it when it ends, and shows the server as disconnected
-when the stream cannot be reopened. Servers configured with `url` (SSE) always
-use the legacy handshake.
+Qwen Code tries the legacy handshake if the server returns an error page,
+drops the request, or takes more than half the discovery budget to respond
+(2.5 seconds by default, capped at five seconds). If the SDK rejects a mixed
+version list (`-32022`) during the 2026-07-28 probe, a retry requires a 2025
+version both sides support. HTTP 401 and 403 do not trigger fallback.
+SSE (`url`) uses the legacy handshake. If you set both `httpUrl` and `url`,
+Qwen Code uses `httpUrl` and can negotiate.
+
+On 2026-07-28 connections, Qwen Code tries to reopen the change stream when
+it ends. If the server explicitly refuses, Qwen Code logs a warning and keeps
+the server connected. After three consecutive transport failures while
+reopening the stream, Qwen Code marks the server disconnected.
 
 ### When a server changes its tools
 
@@ -532,7 +536,7 @@ Optional:
 | `env`                  | object                                        | Environment variables for the server process. Values can reference environment variables using `$VAR_NAME` or `${VAR_NAME}` syntax                                                                                                                                |
 | `cwd`                  | string                                        | Working directory for Stdio transport                                                                                                                                                                                                                             |
 | `timeout`              | number<br>(default: 600,000)                  | Request timeout in milliseconds (default: 600,000ms = 10 minutes)                                                                                                                                                                                                 |
-| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. For HTTP (`httpUrl`) servers, `"auto"` probes first and falls back to the legacy handshake. The default `"legacy"` uses the legacy handshake only.                    |
+| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | `"auto"` probes a disposable stdio process or a Streamable HTTP server (`httpUrl`) before connecting. SSE (`url`) uses the legacy handshake. `httpUrl` takes precedence over `url`. The default `"legacy"` skips negotiation.                                     |
 | `trust`                | boolean<br>(default: false)                   | When `true`, bypasses tool call confirmations for this server in a trusted workspace (default: `false`)                                                                                                                                                           |
 | `includeTools`         | array                                         | List of tool names to include from this MCP server. When specified, only the tools listed here will be available from this server (allowlist behavior). If not specified, all tools from the server are enabled by default.                                       |
 | `excludeTools`         | array                                         | List of tool names to exclude from this MCP server. Tools listed here will not be available to the model, even if they are exposed by the server.<br>Note: `excludeTools` takes precedence over `includeTools` - if a tool is in both lists, it will be excluded. |

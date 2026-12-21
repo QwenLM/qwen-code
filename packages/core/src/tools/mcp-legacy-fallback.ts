@@ -8,17 +8,16 @@ import {
   SdkError,
   SdkErrorCode,
   StreamableHTTPClientTransport,
+  SUPPORTED_PROTOCOL_VERSIONS,
+  UnsupportedProtocolVersionError,
   type Client,
   type ConnectOptions,
   type Transport,
 } from '@modelcontextprotocol/client';
 
 /**
- * Connects `client` over `transport`. The SDK falls back to the 2025
- * `initialize` handshake by itself only when a Streamable HTTP server answers
- * the version probe with an error. When the probe times out, gets a 5xx or an
- * unusable reply, or loses its connection, this closes the transport and
- * connects again, without a probe, over the one `freshTransport` returns.
+ * Retries a failed Streamable HTTP probe on a fresh transport with a single
+ * legacy handshake when the SDK did not already fall back.
  * `freshTransport` throws the error it is given when the caller no longer
  * wants the connection.
  */
@@ -47,6 +46,17 @@ export async function connectWithLegacyFallback(
 }
 
 function isProbeFailure(error: unknown): boolean {
+  if (error instanceof UnsupportedProtocolVersionError) {
+    // The SDK can reject a mixed list because its modern versions do not
+    // overlap. Never retry a rejection of the legacy initialize itself.
+    return (
+      error.requested === '2026-07-28' &&
+      SUPPORTED_PROTOCOL_VERSIONS.some(
+        (version) =>
+          version.startsWith('2025-') && error.supported.includes(version),
+      )
+    );
+  }
   if (!(error instanceof SdkError)) return false;
   if (error.code === SdkErrorCode.EraNegotiationFailed) return true;
   // The code covers every request timeout. A slow `initialize` after the SDK
