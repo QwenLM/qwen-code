@@ -20,6 +20,7 @@ import {
   buildManagedWorkspaceLabelMap,
   fetchManagedSessionCatalogOrSearch,
   filterManagedNavigationSessionsForQuery,
+  matchesManagedSearchQuery,
   shouldHideManagedWorkspaces,
   shouldResetArchivedWorkspaceFilter,
   toManagedWorkspaceFilterValue,
@@ -496,6 +497,35 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     });
     expect(listSessions).toHaveBeenCalledWith(
       expect.objectContaining({ titleQuery: 'cirrus' }),
+    );
+  });
+
+  it('matches content snippets symmetrically across NBSP (U+00A0) and ideographic spaces (U+3000)', () => {
+    const nbspCandidate = {
+      sessionId: 'm-nbsp',
+      title: 'Unrelated title',
+      snippet: '…deploy\u00A0canary rollout completed…',
+    };
+    const ideographicCandidate = {
+      sessionId: 'm-ideo',
+      title: 'Unrelated title',
+      snippet: '…发布\u3000清单已确认…',
+    };
+
+    expect(matchesManagedSearchQuery(nbspCandidate, 'deploy\u00A0canary')).toBe(
+      true,
+    );
+    expect(matchesManagedSearchQuery(nbspCandidate, 'deploy canary')).toBe(
+      true,
+    );
+    expect(
+      matchesManagedSearchQuery(ideographicCandidate, '发布\u3000清单'),
+    ).toBe(true);
+    expect(matchesManagedSearchQuery(ideographicCandidate, '发布 清单')).toBe(
+      true,
+    );
+    expect(matchesManagedSearchQuery(nbspCandidate, 'absent phrase')).toBe(
+      false,
     );
   });
 
