@@ -4259,11 +4259,14 @@ export class GitWorktreeService {
    * session without the worktree's tracked edits (R13-1).
    */
   async createStashSnapshot(checkoutPath: string): Promise<string> {
-    const { simpleGit } = await loadSimpleGit();
-    const git = simpleGit(checkoutPath, {
-      errors: carryApplyErrorDetection,
-    }).env(gitEnv());
-    return (await git.stash(['create'])).trim();
+    const captured = await captureStashCreateSafe(
+      checkoutPath,
+      carryApplyErrorDetection,
+    );
+    if (captured.captureError !== null) {
+      throw new Error(captured.captureError);
+    }
+    return captured.stashCommit;
   }
 
   /**

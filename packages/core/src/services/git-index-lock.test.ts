@@ -7,9 +7,32 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import type { SimpleGitOptions } from 'simple-git';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const hoistedSimpleGit = vi.hoisted(() => vi.fn());
+const hoistedDebugLogger = vi.hoisted(() => ({
+  isEnabled: vi.fn(() => true),
+  debug: vi.fn(),
+  info: vi.fn(),
+  warn: vi.fn(),
+  error: vi.fn(),
+}));
+
+vi.mock('../utils/load-simple-git.js', () => ({
+  loadSimpleGit: vi.fn(async () => ({
+    simpleGit: hoistedSimpleGit,
+    CheckRepoActions: { IS_REPO_ROOT: 'is-repo-root' },
+  })),
+}));
+
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: vi.fn(() => hoistedDebugLogger),
+}));
+
 import {
   DEFAULT_STALE_LOCK_AGE_MS,
+  captureStashCreateSafe,
   classifyGitIndexLockFailure,
   formatGitLockAge,
   formatSafeGitLockPath,
@@ -638,5 +661,202 @@ describe('inspectGitIndexLock', () => {
       lockPath: '.git/index.lock',
       stale: false,
     });
+  });
+});
+
+describe('captureStashCreateSafe silent exit-1 self-heal and error normalization', () => {
+  let tmpDir: string;
+  let fakeIndexPath: string;
+
+  const plainErrorDetector: NonNullable<SimpleGitOptions['errors']> = (
+    error,
+    result,
+  ) => {
+    if (error) return error;
+    if (result.exitCode === 0) return undefined;
+    const message = Buffer.concat([...result.stdOut, ...result.stdErr])
+      .toString('utf8')
+      .trim();
+    return new Error(message || `git exited with code ${result.exitCode}`);
+  };
+
+  interface SimulatedAttempt {
+    exitCode: number;
+    stdOut?: string[];
+    stdErr?: string[];
+    priorError?: Error;
+    output?: string;
+  }
+
+  function installSimulatedSimpleGit(attempts: SimulatedAttempt[]) {
+    let callIndex = 0;
+    const capturedEnvs: Array<Record<string, string | undefined>> = [];
+    const stash = vi.fn(async () => {
+      const attempt = attempts[callIndex++];
+      if (!attempt) {
+        throw new Error('Unexpected extra stash call');
+      }
+      const errorsCallback = lastErrorsCallback;
+      const detected = errorsCallback
+        ? errorsCallback(attempt.priorError, {
+            exitCode: attempt.exitCode,
+            stdOut: (attempt.stdOut ?? []).map((s) => Buffer.from(s)),
+            stdErr: (attempt.stdErr ?? []).map((s) => Buffer.from(s)),
+          })
+        : attempt.priorError;
+      if (detected !== undefined) {
+        // Mirror simple-git's errorDetectionPlugin + GitExecutorChain.onFatalException:
+        // a Buffer becomes a native GitError with the exact message, whereas a
+        // plain Error is wrapped with String(e), adding a duplicate "Error: " prefix.
+        if (Buffer.isBuffer(detected)) {
+          throw new Error(detected.toString('utf8'));
+        }
+        if (detected === attempt.priorError) {
+          throw detected;
+        }
+        throw new Error(String(detected));
+      }
+      return attempt.output ?? '';
+    });
+
+    let lastErrorsCallback: SimpleGitOptions['errors'];
+    hoistedSimpleGit.mockImplementation(
+      (_cwd: string, options?: Partial<SimpleGitOptions>) => {
+        lastErrorsCallback = options?.errors;
+        const instance = {
+          env(envObj: Record<string, string | undefined>) {
+            capturedEnvs.push(envObj);
+            return instance;
+          },
+          stash,
+        };
+        return instance;
+      },
+    );
+
+    return { stash, capturedEnvs };
+  }
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-stash-safe-unit-'));
+    const gitDir = path.join(tmpDir, '.git');
+    await fs.mkdir(gitDir, { recursive: true });
+    fakeIndexPath = path.join(gitDir, 'index');
+    await fs.writeFile(fakeIndexPath, 'DIRC');
+  });
+
+  afterEach(async () => {
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('retries once on the same captureGit instance after a silent exit 1 and logs recovery', async () => {
+    const { stash, capturedEnvs } = installSimulatedSimpleGit([
+      { exitCode: 1 },
+      { exitCode: 0, output: '\n' },
+    ]);
+
+    const result = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+      knownIndexPath: fakeIndexPath,
+      knownRepoTop: tmpDir,
+    });
+
+    expect(result).toEqual({
+      stashCommit: '',
+      captureError: null,
+      gitLock: null,
+      statRefreshRecovered: true,
+    });
+    expect(hoistedSimpleGit).toHaveBeenCalledTimes(1);
+    expect(stash).toHaveBeenCalledTimes(2);
+    expect(capturedEnvs).toHaveLength(1);
+    expect(capturedEnvs[0]?.['GIT_INDEX_FILE']).toBeTruthy();
+    expect(hoistedDebugLogger.info).toHaveBeenCalledWith(
+      expect.stringMatching(
+        /usedTempIndex=true durationMs=\d+ statRefreshRecovered=true/,
+      ),
+    );
+    expect(hoistedDebugLogger.warn).not.toHaveBeenCalled();
+    // Temporary index copy directory is removed in finally.
+    await expect(
+      fs.lstat(path.dirname(capturedEnvs[0]!['GIT_INDEX_FILE']!)),
+    ).rejects.toThrow();
+  });
+
+  it('fails closed after a single retry on persistent silent exit 1 without duplicate Error: prefix', async () => {
+    const { stash, capturedEnvs } = installSimulatedSimpleGit([
+      { exitCode: 1 },
+      { exitCode: 1 },
+    ]);
+
+    const result = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+      knownIndexPath: fakeIndexPath,
+      knownRepoTop: tmpDir,
+    });
+
+    expect(result).toEqual({
+      stashCommit: '',
+      captureError: 'git exited with code 1',
+      gitLock: null,
+      statRefreshRecovered: false,
+    });
+    expect(hoistedSimpleGit).toHaveBeenCalledTimes(1);
+    expect(stash).toHaveBeenCalledTimes(2);
+    expect(hoistedDebugLogger.info).not.toHaveBeenCalled();
+    expect(hoistedDebugLogger.warn).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'stage=stash_create usedTempIndex=true retried=true exitCode=1',
+      ),
+    );
+    await expect(
+      fs.lstat(path.dirname(capturedEnvs[0]!['GIT_INDEX_FILE']!)),
+    ).rejects.toThrow();
+  });
+
+  it('does not retry when exit 1 has output, when exit code is not 1, or when a prior error existed', async () => {
+    const withStderr = installSimulatedSimpleGit([
+      { exitCode: 1, stdErr: ['fatal: index corrupted\n'] },
+    ]);
+    const res1 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+      knownIndexPath: fakeIndexPath,
+      knownRepoTop: tmpDir,
+    });
+    expect(res1).toEqual({
+      stashCommit: '',
+      captureError: 'fatal: index corrupted',
+      gitLock: null,
+      statRefreshRecovered: false,
+    });
+    expect(withStderr.stash).toHaveBeenCalledTimes(1);
+
+    const nonOneSilent = installSimulatedSimpleGit([{ exitCode: 128 }]);
+    const res2 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+      knownIndexPath: fakeIndexPath,
+      knownRepoTop: tmpDir,
+    });
+    expect(res2).toEqual({
+      stashCommit: '',
+      captureError: 'git exited with code 128',
+      gitLock: null,
+      statRefreshRecovered: false,
+    });
+    expect(nonOneSilent.stash).toHaveBeenCalledTimes(1);
+
+    const priorRejection = installSimulatedSimpleGit([
+      { exitCode: 1, priorError: new Error('Abort signal received') },
+    ]);
+    const res3 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+      knownIndexPath: fakeIndexPath,
+      knownRepoTop: tmpDir,
+    });
+    expect(res3).toEqual({
+      stashCommit: '',
+      captureError: 'Abort signal received',
+      gitLock: null,
+      statRefreshRecovered: false,
+    });
+    expect(priorRejection.stash).toHaveBeenCalledTimes(1);
+    expect(hoistedDebugLogger.warn).not.toHaveBeenCalled();
+    expect(hoistedDebugLogger.info).not.toHaveBeenCalled();
   });
 });

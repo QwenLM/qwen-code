@@ -11,12 +11,14 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import type { SimpleGitOptions } from 'simple-git';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 import { gitEnv } from '../utils/git-branches.js';
 import { NO_EXEC_CONFIG } from '../utils/gitUtils.js';
 import { loadSimpleGit } from '../utils/load-simple-git.js';
 
 const execFileAsync = promisify(execFile);
+const debugLogger = createDebugLogger('GIT_INDEX_LOCK');
 
 export const WORKTREE_GIT_LOCKED_CODE = 'worktree_git_locked';
 export const DEFAULT_STALE_LOCK_AGE_MS = 5 * 60 * 1000;
@@ -1250,15 +1252,23 @@ export async function prepareTemporaryIndexCopy(
   }
 }
 
-export async function captureStashCreateSafe(
-  cwd: string,
-  errors: SimpleGitOptions['errors'],
-  options?: { knownIndexPath?: string; knownRepoTop?: string | null },
-): Promise<{
+export interface CaptureStashCreateOptions {
+  knownIndexPath?: string;
+  knownRepoTop?: string | null;
+}
+
+export interface CaptureStashCreateResult {
   stashCommit: string;
   captureError: string | null;
   gitLock: WorktreeGitLockDetails | null;
-}> {
+  statRefreshRecovered: boolean;
+}
+
+export async function captureStashCreateSafe(
+  cwd: string,
+  errors: SimpleGitOptions['errors'],
+  options?: CaptureStashCreateOptions,
+): Promise<CaptureStashCreateResult> {
   const prep = await prepareTemporaryIndexCopy(cwd, options);
   if (prep.kind === 'locked') {
     const repoTop =
@@ -1278,36 +1288,105 @@ export async function captureStashCreateSafe(
       stashCommit: '',
       captureError: formatWorktreeGitLockedMessage(gitLock),
       gitLock,
+      statRefreshRecovered: false,
     };
   }
 
+  let lastResult: {
+    exitCode: number;
+    hasOutput: boolean;
+    hadPriorError: boolean;
+  } | null = null;
+  const getLastResult = () => lastResult;
+  const observedErrors: NonNullable<SimpleGitOptions['errors']> = (
+    error,
+    result,
+  ) => {
+    const hasOutput =
+      Buffer.concat([...result.stdOut, ...result.stdErr])
+        .toString('utf8')
+        .trim().length > 0;
+    lastResult = {
+      exitCode: result.exitCode,
+      hasOutput,
+      hadPriorError: error !== undefined,
+    };
+    const detected = errors ? errors(error, result) : error;
+    // simple-git wraps non-GitError instances via `new GitError(task, String(e))`,
+    // which prepends a duplicate "Error: " prefix. Returning a Buffer lets
+    // errorDetectionPlugin build a native GitError with the exact message.
+    if (
+      detected !== error &&
+      detected instanceof Error &&
+      detected.constructor === Error &&
+      detected.message.length > 0
+    ) {
+      return Buffer.from(detected.message, 'utf8');
+    }
+    return detected;
+  };
+
   const { simpleGit } = await loadSimpleGit();
+  const usedTempIndex = prep.kind === 'ready';
+  const startedAt = Date.now();
   try {
-    if (prep.kind === 'ready') {
-      const captureGit = simpleGit(cwd, {
-        errors,
-        config: ['core.splitIndex=false'],
-        allowConfig: ['core.splitIndex'],
-        allowEnvironment: ['GIT_INDEX_FILE'],
-      }).env({ ...gitEnv(), GIT_INDEX_FILE: prep.tempIndexPath });
+    const captureGit =
+      prep.kind === 'ready'
+        ? simpleGit(cwd, {
+            errors: observedErrors,
+            config: ['core.splitIndex=false'],
+            allowConfig: ['core.splitIndex'],
+            allowEnvironment: ['GIT_INDEX_FILE'],
+          }).env({ ...gitEnv(), GIT_INDEX_FILE: prep.tempIndexPath })
+        : simpleGit(cwd, { errors: observedErrors }).env(gitEnv());
+
+    try {
+      const stashCommit = (await captureGit.stash(['create'])).trim();
       return {
-        stashCommit: (await captureGit.stash(['create'])).trim(),
+        stashCommit,
         captureError: null,
         gitLock: null,
+        statRefreshRecovered: false,
       };
+    } catch (firstError) {
+      const firstResult = getLastResult();
+      if (
+        !firstResult ||
+        firstResult.exitCode !== 1 ||
+        firstResult.hasOutput ||
+        firstResult.hadPriorError
+      ) {
+        throw firstError;
+      }
+      // `git stash create` exits 1 with empty output when the index carries
+      // stale stat metadata on an otherwise clean tree, after refreshing
+      // $GIT_INDEX_FILE in place. Re-run once against that refreshed index;
+      // persistent failures stay fail-closed.
+      lastResult = null;
+      try {
+        const stashCommit = (await captureGit.stash(['create'])).trim();
+        debugLogger.info(
+          `captureStashCreateSafe recovered after silent exit 1: usedTempIndex=${usedTempIndex} durationMs=${Date.now() - startedAt} statRefreshRecovered=true`,
+        );
+        return {
+          stashCommit,
+          captureError: null,
+          gitLock: null,
+          statRefreshRecovered: true,
+        };
+      } catch (retryError) {
+        debugLogger.warn(
+          `captureStashCreateSafe retry failed: stage=stash_create usedTempIndex=${usedTempIndex} retried=true exitCode=${getLastResult()?.exitCode ?? 'unknown'}`,
+        );
+        throw retryError;
+      }
     }
-
-    const captureGit = simpleGit(cwd, { errors }).env(gitEnv());
-    return {
-      stashCommit: (await captureGit.stash(['create'])).trim(),
-      captureError: null,
-      gitLock: null,
-    };
   } catch (error) {
     return {
       stashCommit: '',
       captureError: error instanceof Error ? error.message : String(error),
       gitLock: null,
+      statRefreshRecovered: false,
     };
   } finally {
     if (prep.kind === 'ready') {
