@@ -54,8 +54,9 @@
 
 `scripts/check-serve-boundary.mjs`（`npm run check:serve-boundary`）收集 serve 引用的
 CLI 包模块：源码和测试文件中的静态 import、仅类型 import、动态 import、re-export、
-`require()` 和 `vi.mock` 一族。serve 指 `packages/cli/src/serve`，以及将来建立的
-`packages/serve`。相对路径解析到 `packages/cli` 内、且不在引用方所在的 serve 目录里时计入
+`require()` 和 `vi.mock` 一族。serve 指 `packages/serve`，以及块 M 把 daemon 搬走之前的
+`packages/cli/src/serve`；`packages/serve` 不存在时检查失败。相对路径解析到 `packages/cli`
+内、且不在引用方所在的 serve 目录里时计入
 （从 `packages/serve` 出发，`packages/cli` 里的任何文件都算）；裸 specifier 写的是 CLI
 包名时计入。
 
