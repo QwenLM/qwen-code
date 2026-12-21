@@ -37,6 +37,10 @@ const debugLogger = createDebugLogger('WORKTREE_SESSION_SERVICE');
 
 const RUNTIME_STATUS_SCAN_MAX_DIRS = 5000;
 const WORKTREE_SESSION_SIDECAR_MAX_BYTES = 64 * 1024;
+const RUNTIME_BASE_CACHE_MAX_BASES = 32;
+const RUNTIME_DIR_SETTLE_NS = 2_000_000_000n;
+const RUNTIME_BASE_SCAN_CONCURRENCY = 32;
+const RUNTIME_STATUS_SUFFIX = '.runtime.json';
 const RUNTIME_STATUS_SCAN_SKIP_DIRS = new Set([
   '.git',
   '.hg',
@@ -647,10 +651,83 @@ export type SessionRuntimeLivenessInspection =
   | SessionRuntimeLiveness
   | 'missing';
 
+interface RuntimeBaseSnapshot {
+  readonly pathsBySessionKey: ReadonlyMap<string, readonly string[]>;
+  readonly hasUnreadableDir: boolean;
+}
+
+/**
+ * Per-sweep shared snapshot of `*.runtime.json` locations across runtime
+ * bases. Reusing one instance across multiple `inspectSessionRuntimeLiveness`
+ * calls scans each runtime base's `projects/` tree once instead of once per
+ * sidecar, while still verifying live PID status on every matched file.
+ */
+export interface SessionRuntimeBaseIndex {
+  getBaseSnapshot(runtimeBase: string): Promise<RuntimeBaseSnapshot>;
+  /**
+   * Supplies an already-read `chats/` directory listing from the current sweep
+   * so snapshot construction avoids redundantly re-reading that directory.
+   */
+  seedChatsDirectory(chatsDir: string, entries: readonly string[]): void;
+}
+
+interface CachedProjectDirEntry {
+  kind: 'chats' | 'project-no-chats';
+  dev: bigint;
+  ino: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  verifiedAtMonoNs: bigint;
+  settled: boolean;
+  runtimeFiles: readonly string[];
+}
+
+interface CachedRuntimeBase {
+  entries: Map<string, CachedProjectDirEntry>;
+}
+
+const runtimeBaseDirCache = new Map<string, CachedRuntimeBase>();
+
+export function clearRuntimeBaseCacheForTesting(): void {
+  runtimeBaseDirCache.clear();
+}
+
+export function createSessionRuntimeBaseIndex(): SessionRuntimeBaseIndex {
+  const snapshots = new Map<string, Promise<RuntimeBaseSnapshot>>();
+  const seededChatsDirs = new Map<string, readonly string[]>();
+  return {
+    seedChatsDirectory(chatsDir: string, entries: readonly string[]): void {
+      const resolved = path.resolve(chatsDir);
+      seededChatsDirs.set(resolved, entries);
+      const real = resolveExistingOrAncestor(resolved);
+      if (real !== resolved) {
+        seededChatsDirs.set(real, entries);
+      }
+    },
+    getBaseSnapshot(runtimeBase: string): Promise<RuntimeBaseSnapshot> {
+      const key = path.resolve(runtimeBase);
+      let pending = snapshots.get(key);
+      if (!pending) {
+        pending = syncRuntimeBaseSnapshot(key, seededChatsDirs).catch(
+          (error) => {
+            snapshots.delete(key);
+            throw error;
+          },
+        );
+        snapshots.set(key, pending);
+      }
+      return pending;
+    },
+  };
+}
+
 export async function inspectSessionRuntimeLiveness(
   sessionId: string,
   projectRoots: string | readonly string[],
-  options?: { scanProjectRoots?: boolean },
+  options?: {
+    scanProjectRoots?: boolean;
+    runtimeBaseIndex?: SessionRuntimeBaseIndex;
+  },
 ): Promise<SessionRuntimeLivenessInspection> {
   const roots = uniquePaths(
     (Array.isArray(projectRoots) ? projectRoots : [projectRoots]).map((root) =>
@@ -660,15 +737,17 @@ export async function inspectSessionRuntimeLiveness(
   const runtimeBases = getRuntimeBaseCandidates(roots);
   let sawDeadRuntimeStatus = false;
   let sawUnknownRuntimeStatus = false;
+  const checkedPaths = new Set<string>();
 
   for (const runtimeBase of runtimeBases) {
     for (const projectRoot of roots) {
       // Pass runtimeBase directly instead of Storage.runWithRuntimeBaseDir,
       // which is intentionally a no-op inside pinned workspace storage scopes.
-      const statusPath = new Storage(
-        projectRoot,
-        runtimeBase,
-      ).getRuntimeStatusPath(sessionId);
+      const statusPath = path.resolve(
+        new Storage(projectRoot, runtimeBase).getRuntimeStatusPath(sessionId),
+      );
+      if (checkedPaths.has(statusPath)) continue;
+      checkedPaths.add(statusPath);
       const statusState = await getRuntimeStatusPathState(
         statusPath,
         sessionId,
@@ -680,7 +759,12 @@ export async function inspectSessionRuntimeLiveness(
       sawUnknownRuntimeStatus ||= statusState === 'unknown';
     }
 
-    const baseState = await getRuntimeStatusStateInBase(runtimeBase, sessionId);
+    const baseState = await getRuntimeStatusStateInBase(
+      runtimeBase,
+      sessionId,
+      options?.runtimeBaseIndex,
+      checkedPaths,
+    );
     if (baseState === 'active') {
       return 'active';
     }
@@ -689,7 +773,12 @@ export async function inspectSessionRuntimeLiveness(
   }
 
   if (options?.scanProjectRoots !== false) {
-    const scanResult = await scanRuntimeStatusUnderRoots(roots, sessionId);
+    const scanResult = await scanRuntimeStatusUnderRoots(
+      roots,
+      sessionId,
+      options?.runtimeBaseIndex,
+      checkedPaths,
+    );
     if (scanResult === 'active') {
       return 'active';
     }
@@ -773,34 +862,335 @@ function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
 
 type RuntimeStatusState = 'active' | 'dead' | 'unknown' | 'missing';
 
-async function getRuntimeStatusStateInBase(
-  runtimeBase: string,
-  sessionId: string,
-): Promise<RuntimeStatusState> {
-  const projectsDir = path.join(runtimeBase, 'projects');
+function runtimeSessionLookupKey(sessionId: string): string {
+  return process.platform === 'win32' || process.platform === 'darwin'
+    ? sessionId.toLowerCase()
+    : sessionId;
+}
+
+function sameStatFingerprint(
+  cached: Pick<CachedProjectDirEntry, 'dev' | 'ino' | 'mtimeNs' | 'ctimeNs'>,
+  stat: nodeFs.BigIntStats,
+): boolean {
+  return (
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.mtimeNs === stat.mtimeNs &&
+    cached.ctimeNs === stat.ctimeNs
+  );
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function getOrCreateRuntimeBaseCache(resolvedBase: string): CachedRuntimeBase {
+  let cache = runtimeBaseDirCache.get(resolvedBase);
+  if (cache) {
+    runtimeBaseDirCache.delete(resolvedBase);
+    runtimeBaseDirCache.set(resolvedBase, cache);
+    return cache;
+  }
+  if (runtimeBaseDirCache.size >= RUNTIME_BASE_CACHE_MAX_BASES) {
+    const oldestKey = runtimeBaseDirCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      runtimeBaseDirCache.delete(oldestKey);
+    }
+  }
+  cache = { entries: new Map() };
+  runtimeBaseDirCache.set(resolvedBase, cache);
+  return cache;
+}
+
+async function refreshProjectRuntimeEntry(
+  projectsDir: string,
+  projectName: string,
+  baseCache: CachedRuntimeBase,
+): Promise<{ files: readonly string[]; unreadable: boolean }> {
+  const projDir = path.join(projectsDir, projectName);
+  const chatsDir = path.join(projDir, 'chats');
+  const cached = baseCache.entries.get(projectName);
+  const checkMonoNs = process.hrtime.bigint();
+
+  if (cached?.kind === 'project-no-chats') {
+    let projStat: nodeFs.BigIntStats;
+    try {
+      projStat = await fs.lstat(projDir, { bigint: true });
+    } catch (error) {
+      baseCache.entries.delete(projectName);
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        return { files: [], unreadable: false };
+      }
+      return { files: [], unreadable: true };
+    }
+    if (!projStat.isDirectory()) {
+      baseCache.entries.delete(projectName);
+      return { files: [], unreadable: false };
+    }
+    if (cached.settled && sameStatFingerprint(cached, projStat)) {
+      return { files: [], unreadable: false };
+    }
+    try {
+      const chatsStat = await fs.stat(chatsDir, { bigint: true });
+      if (!chatsStat.isDirectory()) {
+        baseCache.entries.delete(projectName);
+        return { files: [], unreadable: true };
+      }
+      return await readAndCacheChatsDir(
+        chatsDir,
+        projectName,
+        chatsStat,
+        undefined,
+        checkMonoNs,
+        baseCache,
+      );
+    } catch (error) {
+      if (isNodeError(error) && error.code === 'ENOENT') {
+        const same = sameStatFingerprint(cached, projStat);
+        const settled =
+          same &&
+          checkMonoNs - cached.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
+        baseCache.entries.set(projectName, {
+          kind: 'project-no-chats',
+          dev: projStat.dev,
+          ino: projStat.ino,
+          mtimeNs: projStat.mtimeNs,
+          ctimeNs: projStat.ctimeNs,
+          verifiedAtMonoNs: same
+            ? cached.verifiedAtMonoNs
+            : process.hrtime.bigint(),
+          settled,
+          runtimeFiles: [],
+        });
+        return { files: [], unreadable: false };
+      }
+      baseCache.entries.delete(projectName);
+      return { files: [], unreadable: true };
+    }
+  }
+
+  let chatsStat: nodeFs.BigIntStats;
+  try {
+    chatsStat = await fs.stat(chatsDir, { bigint: true });
+  } catch (error) {
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      try {
+        const projStat = await fs.lstat(projDir, { bigint: true });
+        if (projStat.isDirectory()) {
+          baseCache.entries.set(projectName, {
+            kind: 'project-no-chats',
+            dev: projStat.dev,
+            ino: projStat.ino,
+            mtimeNs: projStat.mtimeNs,
+            ctimeNs: projStat.ctimeNs,
+            verifiedAtMonoNs: process.hrtime.bigint(),
+            settled: false,
+            runtimeFiles: [],
+          });
+        } else {
+          baseCache.entries.delete(projectName);
+        }
+        return { files: [], unreadable: false };
+      } catch (projError) {
+        baseCache.entries.delete(projectName);
+        if (isNodeError(projError) && projError.code === 'ENOENT') {
+          return { files: [], unreadable: false };
+        }
+        return { files: [], unreadable: true };
+      }
+    }
+    baseCache.entries.delete(projectName);
+    return { files: [], unreadable: true };
+  }
+
+  if (!chatsStat.isDirectory()) {
+    baseCache.entries.delete(projectName);
+    return { files: [], unreadable: true };
+  }
+
+  if (
+    cached?.kind === 'chats' &&
+    cached.settled &&
+    sameStatFingerprint(cached, chatsStat)
+  ) {
+    return { files: cached.runtimeFiles, unreadable: false };
+  }
+
+  return readAndCacheChatsDir(
+    chatsDir,
+    projectName,
+    chatsStat,
+    cached?.kind === 'chats' ? cached : undefined,
+    checkMonoNs,
+    baseCache,
+  );
+}
+
+async function readAndCacheChatsDir(
+  chatsDir: string,
+  projectName: string,
+  chatsStat: nodeFs.BigIntStats,
+  previousChatsEntry: CachedProjectDirEntry | undefined,
+  checkMonoNs: bigint,
+  baseCache: CachedRuntimeBase,
+): Promise<{ files: readonly string[]; unreadable: boolean }> {
+  let names: string[];
+  try {
+    names = await fs.readdir(chatsDir);
+  } catch (error) {
+    baseCache.entries.delete(projectName);
+    if (isNodeError(error) && error.code === 'ENOENT') {
+      return { files: [], unreadable: false };
+    }
+    return { files: [], unreadable: true };
+  }
+
+  const runtimeFiles = names
+    .filter((name) => name.endsWith(RUNTIME_STATUS_SUFFIX))
+    .sort();
+  const same =
+    previousChatsEntry !== undefined &&
+    sameStatFingerprint(previousChatsEntry, chatsStat) &&
+    sameStringArray(previousChatsEntry.runtimeFiles, runtimeFiles);
+  const settled =
+    same &&
+    checkMonoNs - previousChatsEntry.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
+  baseCache.entries.set(projectName, {
+    kind: 'chats',
+    dev: chatsStat.dev,
+    ino: chatsStat.ino,
+    mtimeNs: chatsStat.mtimeNs,
+    ctimeNs: chatsStat.ctimeNs,
+    verifiedAtMonoNs: same
+      ? previousChatsEntry.verifiedAtMonoNs
+      : process.hrtime.bigint(),
+    settled,
+    runtimeFiles,
+  });
+  return { files: runtimeFiles, unreadable: false };
+}
+
+async function syncRuntimeBaseSnapshot(
+  resolvedBase: string,
+  seededChatsDirs?: ReadonlyMap<string, readonly string[]>,
+): Promise<RuntimeBaseSnapshot> {
+  const projectsDir = path.join(resolvedBase, 'projects');
   let entries: Array<import('node:fs').Dirent>;
   try {
     entries = await fs.readdir(projectsDir, { withFileTypes: true });
   } catch (error) {
+    runtimeBaseDirCache.delete(resolvedBase);
     if (isNodeError(error) && error.code === 'ENOENT') {
-      return 'missing';
+      return { pathsBySessionKey: new Map(), hasUnreadableDir: false };
     }
     throw error;
   }
 
-  let sawDeadRuntimeStatus = false;
-  let sawUnknownRuntimeStatus = false;
+  const projectNames: string[] = [];
+  const presentNames = new Set<string>();
   for (const entry of entries) {
     if (!entry.isDirectory()) {
       continue;
     }
-    const statusPath = path.join(
-      projectsDir,
-      entry.name,
-      'chats',
-      `${sessionId}.runtime.json`,
+    projectNames.push(entry.name);
+    presentNames.add(entry.name);
+  }
+
+  const baseCache = getOrCreateRuntimeBaseCache(resolvedBase);
+  for (const cachedName of baseCache.entries.keys()) {
+    if (!presentNames.has(cachedName)) {
+      baseCache.entries.delete(cachedName);
+    }
+  }
+
+  const results = new Array<{
+    files: readonly string[];
+    unreadable: boolean;
+  }>(projectNames.length);
+  let cursor = 0;
+  const workerCount = Math.min(
+    RUNTIME_BASE_SCAN_CONCURRENCY,
+    projectNames.length,
+  );
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (cursor < projectNames.length) {
+        const index = cursor++;
+        const projectName = projectNames[index]!;
+        const seeded = seededChatsDirs?.get(
+          path.resolve(projectsDir, projectName, 'chats'),
+        );
+        if (seeded !== undefined) {
+          results[index] = {
+            files: seeded
+              .filter((name) => name.endsWith(RUNTIME_STATUS_SUFFIX))
+              .sort(),
+            unreadable: false,
+          };
+          continue;
+        }
+        results[index] = await refreshProjectRuntimeEntry(
+          projectsDir,
+          projectName,
+          baseCache,
+        );
+      }
+    }),
+  );
+
+  const pathsBySessionKey = new Map<string, string[]>();
+  let hasUnreadableDir = false;
+  for (let i = 0; i < projectNames.length; i++) {
+    const result = results[i];
+    if (!result) continue;
+    if (result.unreadable) {
+      hasUnreadableDir = true;
+    }
+    if (result.files.length === 0) continue;
+    const chatsDir = path.join(projectsDir, projectNames[i]!, 'chats');
+    for (const fileName of result.files) {
+      const id = fileName.slice(0, -RUNTIME_STATUS_SUFFIX.length);
+      if (!id) continue;
+      const key = runtimeSessionLookupKey(id);
+      let list = pathsBySessionKey.get(key);
+      if (!list) {
+        list = [];
+        pathsBySessionKey.set(key, list);
+      }
+      list.push(path.join(chatsDir, fileName));
+    }
+  }
+
+  return { pathsBySessionKey, hasUnreadableDir };
+}
+
+async function getRuntimeStatusStateInBase(
+  runtimeBase: string,
+  sessionId: string,
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
+  checkedPaths?: Set<string>,
+): Promise<RuntimeStatusState> {
+  const resolvedBase = path.resolve(runtimeBase);
+  const snapshot = runtimeBaseIndex
+    ? await runtimeBaseIndex.getBaseSnapshot(resolvedBase)
+    : await syncRuntimeBaseSnapshot(resolvedBase);
+
+  let sawDeadRuntimeStatus = false;
+  let sawUnknownRuntimeStatus = snapshot.hasUnreadableDir;
+  const matchedPaths =
+    snapshot.pathsBySessionKey.get(runtimeSessionLookupKey(sessionId)) ?? [];
+  for (const statusPath of matchedPaths) {
+    const resolvedPath = path.resolve(statusPath);
+    if (checkedPaths?.has(resolvedPath)) continue;
+    checkedPaths?.add(resolvedPath);
+    const statusState = await getRuntimeStatusPathState(
+      resolvedPath,
+      sessionId,
     );
-    const statusState = await getRuntimeStatusPathState(statusPath, sessionId);
     if (statusState === 'active') {
       return 'active';
     }
@@ -816,13 +1206,22 @@ type RuntimeStatusScanResult = 'active' | 'dead' | 'unknown' | 'not-found';
 async function scanRuntimeStatusUnderRoots(
   roots: readonly string[],
   sessionId: string,
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
+  checkedPaths?: Set<string>,
 ): Promise<RuntimeStatusScanResult> {
   const seen = new Set<string>();
   const state = { dirs: 0 };
   let sawDeadRuntimeStatus = false;
   let sawUnknownRuntimeStatus = false;
   for (const root of roots) {
-    const result = await scanRuntimeStatusDir(root, sessionId, seen, state);
+    const result = await scanRuntimeStatusDir(
+      root,
+      sessionId,
+      seen,
+      state,
+      runtimeBaseIndex,
+      checkedPaths,
+    );
     if (result === 'active') {
       return result;
     }
@@ -838,6 +1237,8 @@ async function scanRuntimeStatusDir(
   sessionId: string,
   seen: Set<string>,
   state: { dirs: number },
+  runtimeBaseIndex?: SessionRuntimeBaseIndex,
+  checkedPaths?: Set<string>,
 ): Promise<RuntimeStatusScanResult> {
   if (state.dirs >= RUNTIME_STATUS_SCAN_MAX_DIRS) {
     return 'unknown';
@@ -868,7 +1269,12 @@ async function scanRuntimeStatusDir(
     }
     const child = path.join(dir, entry.name);
     if (entry.name === 'projects') {
-      const baseState = await getRuntimeStatusStateInBase(dir, sessionId);
+      const baseState = await getRuntimeStatusStateInBase(
+        dir,
+        sessionId,
+        runtimeBaseIndex,
+        checkedPaths,
+      );
       if (baseState === 'active') {
         return 'active';
       }
@@ -879,7 +1285,14 @@ async function scanRuntimeStatusDir(
     if (shouldSkipRuntimeStatusScanDir(entry.name, dir)) {
       continue;
     }
-    const result = await scanRuntimeStatusDir(child, sessionId, seen, state);
+    const result = await scanRuntimeStatusDir(
+      child,
+      sessionId,
+      seen,
+      state,
+      runtimeBaseIndex,
+      checkedPaths,
+    );
     if (result === 'active') return 'active';
     sawDeadRuntimeStatus ||= result === 'dead';
     sawUnknownRuntimeStatus ||= result === 'unknown';
@@ -900,11 +1313,19 @@ async function getRuntimeStatusPathState(
   statusPath: string,
   sessionId: string,
 ): Promise<RuntimeStatusState> {
+  try {
+    await fs.lstat(statusPath);
+  } catch (error) {
+    return isNodeError(error) && error.code === 'ENOENT'
+      ? 'missing'
+      : 'unknown';
+  }
   const status = await readRuntimeStatus(statusPath);
   if (!status) {
-    // Distinguish genuine absence (ENOENT) from an unreadable, corrupt, or
-    // newer-schema record so callers that allow work on 'missing' stay
-    // fail-closed whenever a record file exists or cannot be inspected.
+    // Distinguish genuine absence (ENOENT from a concurrent unlink) from an
+    // unreadable, corrupt, or newer-schema record so callers that allow work
+    // on 'missing' stay fail-closed whenever a record file exists or cannot
+    // be inspected.
     try {
       await fs.lstat(statusPath);
       return 'unknown';

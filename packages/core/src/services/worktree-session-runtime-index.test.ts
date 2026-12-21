@@ -1,0 +1,415 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import { writeRuntimeStatus } from '../utils/runtimeStatus.js';
+import {
+  clearRuntimeBaseCacheForTesting,
+  createSessionRuntimeBaseIndex,
+  inspectSessionRuntimeLiveness,
+} from './worktreeSessionService.js';
+
+const fsObserver = vi.hoisted(() => ({
+  enabled: false,
+  readdirPaths: [] as string[],
+  readFilePaths: [] as string[],
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readdir: ((...args: Parameters<typeof actual.readdir>) => {
+      if (fsObserver.enabled) {
+        fsObserver.readdirPaths.push(path.resolve(String(args[0])));
+      }
+      return (actual.readdir as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readdir,
+    readFile: ((...args: Parameters<typeof actual.readFile>) => {
+      if (fsObserver.enabled) {
+        fsObserver.readFilePaths.push(path.resolve(String(args[0])));
+      }
+      return (actual.readFile as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readFile,
+  };
+});
+
+describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
+  let tmpRoot: string;
+  let runtimeBase: string;
+  let repoRoot: string;
+  let worktreeRoot: string;
+
+  beforeEach(async () => {
+    clearRuntimeBaseCacheForTesting();
+    fsObserver.enabled = false;
+    fsObserver.readdirPaths = [];
+    fsObserver.readFilePaths = [];
+
+    tmpRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-runtime-base-index-'),
+    );
+    runtimeBase = path.join(tmpRoot, 'runtime-base');
+    repoRoot = path.join(tmpRoot, 'repo');
+    worktreeRoot = path.join(tmpRoot, 'worktree');
+    await fs.mkdir(path.join(runtimeBase, 'projects'), { recursive: true });
+    await fs.mkdir(repoRoot, { recursive: true });
+    await fs.mkdir(worktreeRoot, { recursive: true });
+  });
+
+  afterEach(async () => {
+    fsObserver.enabled = false;
+    vi.restoreAllMocks();
+    clearRuntimeBaseCacheForTesting();
+    await fs.rm(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('eliminates O(W x P) projects scanning when sharing one SessionRuntimeBaseIndex across W lookups', async () => {
+    const projectsDir = path.join(runtimeBase, 'projects');
+    const projectCount = 60;
+    for (let i = 0; i < projectCount; i++) {
+      const projDir = path.join(projectsDir, `-tmp-empty-proj-${i}`);
+      if (i % 2 === 0) {
+        await fs.mkdir(path.join(projDir, 'chats'), { recursive: true });
+      } else {
+        await fs.mkdir(projDir, { recursive: true });
+      }
+    }
+
+    // Plant one live record and one dead record in unrelated project dirs
+    // outside `roots` to verify accurate detection alongside O(1) misses.
+    const liveProjChats = path.join(projectsDir, '-tmp-live-owner', 'chats');
+    await fs.mkdir(liveProjChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(liveProjChats, 'session-live.runtime.json'),
+      { sessionId: 'session-live', pid: process.pid, workDir: worktreeRoot },
+    );
+    const deadProjChats = path.join(projectsDir, '-tmp-dead-owner', 'chats');
+    await fs.mkdir(deadProjChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(deadProjChats, 'session-dead.runtime.json'),
+      { sessionId: 'session-dead', pid: 999_999_999, workDir: worktreeRoot },
+    );
+
+    const sessionIds = [
+      'session-live',
+      'session-dead',
+      ...Array.from({ length: 18 }, (_, idx) => `daemon-session-${idx}`),
+    ];
+
+    fsObserver.enabled = true;
+    const results = await Storage.runWithRuntimeBaseDir(
+      runtimeBase,
+      repoRoot,
+      async () => {
+        const index = createSessionRuntimeBaseIndex();
+        const out = new Map<string, string>();
+        for (const id of sessionIds) {
+          out.set(
+            id,
+            await inspectSessionRuntimeLiveness(id, [repoRoot, worktreeRoot], {
+              scanProjectRoots: false,
+              runtimeBaseIndex: index,
+            }),
+          );
+        }
+        return out;
+      },
+    );
+    fsObserver.enabled = false;
+
+    expect(results.get('session-live')).toBe('active');
+    expect(results.get('session-dead')).toBe('inactive');
+    for (let i = 0; i < 18; i++) {
+      expect(results.get(`daemon-session-${i}`)).toBe('missing');
+    }
+
+    const resolvedProjectsDir = path.resolve(projectsDir);
+    const projectsReaddirs = fsObserver.readdirPaths.filter(
+      (p) => p === resolvedProjectsDir,
+    );
+    expect(projectsReaddirs).toHaveLength(1);
+
+    // Every project chats/ directory is read at most once across all 20
+    // lookups, not 20 times (would be >= 600 under O(W x P)).
+    const chatsReaddirs = fsObserver.readdirPaths.filter((p) =>
+      p.endsWith(`${path.sep}chats`),
+    );
+    expect(chatsReaddirs.length).toBe(projectCount / 2 + 2);
+    expect(new Set(chatsReaddirs).size).toBe(chatsReaddirs.length);
+
+    // Only the two genuinely existing `.runtime.json` files are opened and
+    // read; the 18 missing daemon sessions trigger zero `.runtime.json` reads.
+    const runtimeReadFiles = fsObserver.readFilePaths.filter((p) =>
+      p.endsWith('.runtime.json'),
+    );
+    expect(runtimeReadFiles).toHaveLength(2);
+  });
+
+  it('re-reads matched runtime files live on every query instead of caching stale liveness', async () => {
+    const liveProjChats = path.join(
+      runtimeBase,
+      'projects',
+      '-tmp-mutating-owner',
+      'chats',
+    );
+    const statusPath = path.join(liveProjChats, 'session-mut.runtime.json');
+    await fs.mkdir(liveProjChats, { recursive: true });
+    await writeRuntimeStatus(statusPath, {
+      sessionId: 'session-mut',
+      pid: process.pid,
+      workDir: worktreeRoot,
+    });
+
+    await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+      const index = createSessionRuntimeBaseIndex();
+      await expect(
+        inspectSessionRuntimeLiveness('session-mut', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: index,
+        }),
+      ).resolves.toBe('active');
+
+      // Corrupt the record in place (without changing directory entries):
+      // the same index must still read the file live and fail closed.
+      await fs.writeFile(statusPath, '{corrupt', 'utf8');
+      await expect(
+        inspectSessionRuntimeLiveness('session-mut', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: index,
+        }),
+      ).resolves.toBe('unknown');
+    });
+  });
+
+  it('guards against same-tick racy writes before settling, skips readdir once settled, and invalidates on new files', async () => {
+    const projectsDir = path.join(runtimeBase, 'projects');
+    const emptyChats = path.join(projectsDir, '-tmp-settle-chats', 'chats');
+    const noChatsProj = path.join(projectsDir, '-tmp-settle-no-chats');
+    await fs.mkdir(emptyChats, { recursive: true });
+    await fs.mkdir(noChatsProj, { recursive: true });
+
+    let fakeMonoNs = 10_000_000_000n;
+    vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => fakeMonoNs);
+
+    await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+      // 1. First scan populates cache (unsettled).
+      await expect(
+        inspectSessionRuntimeLiveness('racy-owner', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+        }),
+      ).resolves.toBe('missing');
+
+      // Immediately write a new `.runtime.json` without advancing time
+      // (simulating a same-tick write where coarse FS mtime might not move).
+      await writeRuntimeStatus(
+        path.join(emptyChats, 'racy-owner.runtime.json'),
+        { sessionId: 'racy-owner', pid: process.pid, workDir: worktreeRoot },
+      );
+      await expect(
+        inspectSessionRuntimeLiveness('racy-owner', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+        }),
+      ).resolves.toBe('active');
+
+      // Remove the record and let both directories settle across the 2s guard.
+      await fs.rm(path.join(emptyChats, 'racy-owner.runtime.json'));
+      await expect(
+        inspectSessionRuntimeLiveness(
+          'settled-check',
+          [repoRoot, worktreeRoot],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+      ).resolves.toBe('missing');
+
+      // Advance monotonic clock past the 2s settle window and run the
+      // confirmation scan that promotes unchanged directories to `settled`.
+      fakeMonoNs += 3_000_000_000n;
+      await expect(
+        inspectSessionRuntimeLiveness(
+          'settled-check',
+          [repoRoot, worktreeRoot],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+      ).resolves.toBe('missing');
+
+      // Now settled: a fresh index must NOT call readdir on emptyChats.
+      fsObserver.readdirPaths = [];
+      fsObserver.enabled = true;
+      await expect(
+        inspectSessionRuntimeLiveness(
+          'settled-check',
+          [repoRoot, worktreeRoot],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+      ).resolves.toBe('missing');
+      fsObserver.enabled = false;
+      expect(fsObserver.readdirPaths).not.toContain(path.resolve(emptyChats));
+
+      // Creating a new `.runtime.json` inside a settled `chats/` dir updates
+      // its mtime/ctime and invalidates the cache immediately.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      await writeRuntimeStatus(
+        path.join(emptyChats, 'post-settle-live.runtime.json'),
+        {
+          sessionId: 'post-settle-live',
+          pid: process.pid,
+          workDir: worktreeRoot,
+        },
+      );
+      await expect(
+        inspectSessionRuntimeLiveness(
+          'post-settle-live',
+          [repoRoot, worktreeRoot],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+      ).resolves.toBe('active');
+
+      // Creating `chats/` inside a settled `project-no-chats` dir updates the
+      // project dir mtime/ctime and invalidates the cache immediately.
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const newChats = path.join(noChatsProj, 'chats');
+      await fs.mkdir(newChats, { recursive: true });
+      await writeRuntimeStatus(
+        path.join(newChats, 'born-chats-live.runtime.json'),
+        {
+          sessionId: 'born-chats-live',
+          pid: process.pid,
+          workDir: worktreeRoot,
+        },
+      );
+      await expect(
+        inspectSessionRuntimeLiveness(
+          'born-chats-live',
+          [repoRoot, worktreeRoot],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+      ).resolves.toBe('active');
+    });
+  });
+
+  it('fails closed as unknown when a project chats path is not a directory or unreadable, while active still wins', async () => {
+    const projectsDir = path.join(runtimeBase, 'projects');
+    const badProj = path.join(projectsDir, '-tmp-bad-chats');
+    await fs.mkdir(badProj, { recursive: true });
+    await fs.writeFile(path.join(badProj, 'chats'), 'not-a-directory', 'utf8');
+
+    const goodChats = path.join(projectsDir, '-tmp-good-chats', 'chats');
+    await fs.mkdir(goodChats, { recursive: true });
+    await writeRuntimeStatus(path.join(goodChats, 'active-wins.runtime.json'), {
+      sessionId: 'active-wins',
+      pid: process.pid,
+      workDir: worktreeRoot,
+    });
+
+    await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+      const index = createSessionRuntimeBaseIndex();
+      await expect(
+        inspectSessionRuntimeLiveness('missing-id', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: index,
+        }),
+      ).resolves.toBe('unknown');
+      await expect(
+        inspectSessionRuntimeLiveness('active-wins', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: index,
+        }),
+      ).resolves.toBe('active');
+    });
+
+    // When non-root on POSIX, also verify chmod 000 on a settled chats dir
+    // breaks the cache via ctime change and fails closed.
+    if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+      await fs.rm(badProj, { recursive: true, force: true });
+      const lockedChats = path.join(projectsDir, '-tmp-locked', 'chats');
+      await fs.mkdir(lockedChats, { recursive: true });
+
+      let fakeMonoNs = 10_000_000_000n;
+      vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => fakeMonoNs);
+
+      try {
+        await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+          await expect(
+            inspectSessionRuntimeLiveness('check-lock', [repoRoot], {
+              scanProjectRoots: false,
+              runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+            }),
+          ).resolves.toBe('missing');
+          fakeMonoNs += 3_000_000_000n;
+          await expect(
+            inspectSessionRuntimeLiveness('check-lock', [repoRoot], {
+              scanProjectRoots: false,
+              runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+            }),
+          ).resolves.toBe('missing');
+
+          await fs.chmod(lockedChats, 0o000);
+          await expect(
+            inspectSessionRuntimeLiveness('check-lock', [repoRoot], {
+              scanProjectRoots: false,
+              runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+            }),
+          ).resolves.toBe('unknown');
+        });
+      } finally {
+        await fs.chmod(lockedChats, 0o755);
+      }
+    }
+  });
+
+  it('avoids re-reading a chats directory seeded via seedChatsDirectory while preserving runtime detection', async () => {
+    const seededChats = path.join(
+      runtimeBase,
+      'projects',
+      '-tmp-seeded',
+      'chats',
+    );
+    await fs.mkdir(seededChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(seededChats, 'seeded-live.runtime.json'),
+      { sessionId: 'seeded-live', pid: process.pid, workDir: worktreeRoot },
+    );
+
+    const existingEntries = await fs.readdir(seededChats);
+
+    fsObserver.enabled = true;
+    await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+      const index = createSessionRuntimeBaseIndex();
+      index.seedChatsDirectory(seededChats, existingEntries);
+      await expect(
+        inspectSessionRuntimeLiveness('seeded-live', [repoRoot, worktreeRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: index,
+        }),
+      ).resolves.toBe('active');
+    });
+    fsObserver.enabled = false;
+
+    expect(fsObserver.readdirPaths).not.toContain(path.resolve(seededChats));
+  });
+});
