@@ -21,7 +21,7 @@ import {
   loadChannelsConfig,
   loadChannelsFromExtensions,
   parseConfiguredChannels,
-} from '../commands/channel/runtime.js';
+} from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   isManagedLocalDatabaseEnvKey,
   type ManagedLocalDatabaseConfig,

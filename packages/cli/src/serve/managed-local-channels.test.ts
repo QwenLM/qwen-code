@@ -29,7 +29,7 @@ const mocks = vi.hoisted(() => ({
   stderr: vi.fn(),
 }));
 
-vi.mock('../commands/channel/runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
   loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
@@ -563,6 +563,8 @@ describe('channel child args, env scrubbing, and supervision', () => {
         QWEN_MANAGED_HARNESS_WORK_URL: 'http://127.0.0.1:41003',
         'qwen-managed-runtime-broker-token': 'secret-broker-hyphen',
         'spring-datasource-password': 'secret-spring-hyphen',
+        'qwen.managed.runtime.broker.token': 'secret-broker-dotted',
+        'spring.datasource.password': 'secret-spring-dotted',
         SPRING_DATASOURCE_PASSWORD: 'secret-spring',
         CUSTOM_DB_SECRET: 'secret-custom',
       },
@@ -585,6 +587,8 @@ describe('channel child args, env scrubbing, and supervision', () => {
     expect(env['QWEN_MANAGED_HARNESS_WORK_URL']).toBeUndefined();
     expect(env['qwen-managed-runtime-broker-token']).toBeUndefined();
     expect(env['spring-datasource-password']).toBeUndefined();
+    expect(env['qwen.managed.runtime.broker.token']).toBeUndefined();
+    expect(env['spring.datasource.password']).toBeUndefined();
     expect(env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
     expect(env['CUSTOM_DB_SECRET']).toBeUndefined();
   });

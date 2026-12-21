@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { formatManagedChannelReadyLine } from '@qwen-code/serve/support/commands/channel/managed-channel-ready.js';
 
 const mocks = vi.hoisted(() => ({
   stderr: vi.fn(),
@@ -153,7 +154,7 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
               aSpawnCount += 1;
               writeFileSync(
                 logPath,
-                'Managed Feishu channel "chanA" is running (generation 1).\n',
+                `${formatManagedChannelReadyLine('Feishu', 'chanA', 1)}\n`,
               );
             } else {
               interceptNextAStat = true;
@@ -250,7 +251,7 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
           if (restartSpawns === 1) {
             writeFileSync(
               logPath,
-              'Managed Feishu channel "lark-r" is running (generation 1).\n',
+              `${formatManagedChannelReadyLine('Feishu', 'lark-r', 1)}\n`,
             );
             return { child: firstChild, logPath };
           }
@@ -296,7 +297,7 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
             const child = createFakeChild();
             spawned.push(child);
             const logPath = path.join(logsDirectory, `${logName}.log`);
-            const line = `Managed Feishu channel "${name}" is running (generation ${spawned.length}).\n`;
+            const line = `${formatManagedChannelReadyLine('Feishu', name, spawned.length)}\n`;
             if (spawned.length === 1) writeFileSync(logPath, line);
             else appendFileSync(logPath, line);
             return { child, logPath };
@@ -395,5 +396,32 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
         chmodSync(noReadLogPath, 0o600);
       }
     }
+  });
+
+  it('surfaces the log read error note when a child crashes during startup with an unreadable log', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-crashlog-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+    const crashLogPath = path.join(
+      logsDirectory,
+      `${channelChildLogName('crashlog')}.log`,
+    );
+    mkdirSync(crashLogPath, { recursive: true });
+    await expect(
+      startManagedLocalChannelChildren(
+        makeSupervisorInput(['crashlog'], logsDirectory, controller.signal, {
+          readyTimeoutMs: 2_000,
+          spawnLoggedChild: () => {
+            const child = createFakeChild();
+            setTimeout(() => child.emit('exit', 1, null), 5);
+            return { child, logPath: crashLogPath };
+          },
+        }),
+      ),
+    ).rejects.toThrow(
+      /failed during startup[\s\S]*\(log read error: log path is not a regular file\)/u,
+    );
   });
 });
