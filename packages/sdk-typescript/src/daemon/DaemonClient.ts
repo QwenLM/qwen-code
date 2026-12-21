@@ -944,6 +944,24 @@ export interface SubscribeOptions {
   onSseStreamAccepted?: (streamId: string | undefined) => void;
   /** Called when the subscription is ready to receive session events. */
   onEventStreamReady?: () => void;
+  /**
+   * Stable identity of this subscriber across reconnects, forwarded to
+   * the REST/SSE transport for same-session slot-priority ordering.
+   * See `DaemonTransportSubscribeOptions.subscriberId`.
+   */
+  subscriberId?: string;
+  /**
+   * Whether the request path to the daemon carries `Last-Event-ID`
+   * end-to-end; `false` keeps the subscription continuous instead of
+   * parking it in catch-up cycles. See
+   * `DaemonTransportSubscribeOptions.replayAvailable`.
+   */
+  replayAvailable?: boolean;
+  /**
+   * Opt out of the REST/SSE live-stream budget. See
+   * `DaemonTransportSubscribeOptions.budgetExempt`.
+   */
+  budgetExempt?: boolean;
 }
 
 function buildWorkspaceVoiceQuery(options?: {
@@ -8044,6 +8062,11 @@ export class DaemonClient {
         // restart between the 202 and this subscribe is detected as an
         // epoch mismatch instead of silently mis-resuming (DAEMON-001).
         ...(eventEpoch !== undefined ? { epoch: eventEpoch } : {}),
+        // Temporary SDK-internal subscription: it must stay live for
+        // the whole turn. A budget demotion would end the stream the
+        // moment another view takes the slot over, and the prompt
+        // would reject while the daemon is still generating.
+        budgetExempt: true,
         signal: composedSignal,
       });
       for await (const event of events) {
@@ -8167,6 +8190,9 @@ export class DaemonClient {
       previousSseStreamId: opts.previousSseStreamId,
       onSseStreamAccepted: opts.onSseStreamAccepted,
       onEventStreamReady: opts.onEventStreamReady,
+      subscriberId: opts.subscriberId,
+      replayAvailable: opts.replayAvailable,
+      budgetExempt: opts.budgetExempt,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
     });
