@@ -652,6 +652,7 @@ const {
   const qualifiedSetVisionBridgeSettings = vi.fn();
   const runtimeStop = vi.fn();
   const workspaceClient = {
+    workspaceJsonRequest: vi.fn(),
     getRestartRecoveries: vi.fn(),
     continueRestartRecoveries: vi.fn(),
     dismissRestartRecoveries: vi.fn(),
@@ -1244,6 +1245,9 @@ const {
         typeof import('../components/channels/ChannelsManagerPage').ChannelsManagerPage
       > | null,
       onOpenGitPrs: undefined as ((workspaceCwd: string) => void) | undefined,
+      openPrConsole: undefined as
+        | import('../components/SessionPrBadge').OpenPrConsoleHandler
+        | undefined,
       onOpenWorkspaceManagement: undefined as
         | ((
             target:
@@ -2646,6 +2650,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
   const autofixContext = await import(
     '../components/autofixPr/AutofixPrContext'
   );
+  const prConsoleContext = await import('../components/SessionPrBadge');
   const actual =
     await importOriginal<
       typeof import('../components/sidebar/WebShellSidebar')
@@ -2734,6 +2739,7 @@ vi.mock('../components/sidebar/WebShellSidebar', async (importOriginal) => {
       // The real menu is not rendered here, so capture the context App provides
       // to let tests drive the production in-session dispatch and its catch.
       testState.autofixCtx = autofixContext.useAutofixPrOptional();
+      testState.openPrConsole = prConsoleContext.usePrConsoleOpener();
       // Expose the Daemon Status / Session Overview openers so tests can
       // exercise those activePanel branches (neither has a slash command).
       return React.createElement(
@@ -4697,6 +4703,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ enabled: false, install: { state: 'missing' } });
   approvalModesProbe.setting = undefined;
+  mockWorkspace.client.workspaceJsonRequest.mockReset();
   mockWorkspace.client.workspaceByCwd.mockReset();
   mockWorkspace.client.workspaceByCwd.mockImplementation(() => ({
     modelConfigurations: vi.fn().mockResolvedValue({ models: [] }),
@@ -4931,6 +4938,7 @@ beforeEach(() => {
   testState.latestPluginManagerProps = null;
   testState.latestChannelsManagerProps = null;
   testState.onOpenGitPrs = undefined;
+  testState.openPrConsole = undefined;
   testState.onOpenWorkspaceManagement = undefined;
   testState.latestToolApprovalKeyboardActive = null;
   testState.toolApprovalKeyboardActiveHistory = [];
