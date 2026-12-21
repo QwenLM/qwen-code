@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const packageDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -27,6 +27,18 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
+// QWEN_CODE_ROOT may point at an older checkout whose release matrix predates
+// the x64 session-scan helpers (0.30.8 declares ripgrep only there). When the
+// selected checkout carries its own matrix, let it decide which tools it must
+// ship; isolated fixtures without that module fall back to the table above.
+const sourceReleaseMatrix =
+  process.env.QWEN_CODE_ROOT &&
+  fs.existsSync(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
+    ? await import(
+        pathToFileURL(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
+          .href
+      ).catch(() => null)
+    : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
 const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
@@ -569,6 +581,12 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   // platform directories so Desktop carries only this target's tools.
   // When QWEN_CODE_ROOT points at an older CLI checkout (e.g. v0.29.3 before
   // session-scan existed), only require helper tools that checkout provides.
+  const declaredTools = sourceReleaseMatrix?.NATIVE_PLATFORM_SPECS?.find(
+    (entry) => entry.id === runtimeTarget,
+  )?.requiredTools;
+  const requiredTools = Array.isArray(declaredTools)
+    ? declaredTools
+    : spec.requiredTools;
   const splitLayout = isSplitNativeLayout(root, runtimeTarget);
   const vendorRoots = [
     path.join(root, 'dist-native', runtimeTarget, 'vendor'),
@@ -600,7 +618,7 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
             fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
           }
         }
-      } else if (toolExpectedInRoot && spec.requiredTools.includes(tool)) {
+      } else if (toolExpectedInRoot && requiredTools.includes(tool)) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
         );

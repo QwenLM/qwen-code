@@ -2447,11 +2447,124 @@ globalThis.fetch = async (url) => {
     /Required vendored binary missing for desktop target darwin-arm64: vendor\/session-scan\/arm64-darwin\/qwen-session-scan/,
   );
 
-  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
+  // A QWEN_CODE_ROOT checkout that predates the x64 session-scan helpers
+  // (0.30.8) declares ripgrep only for these targets in its own release
+  // matrix, so preparation must not demand a helper that checkout never
+  // shipped. The self-contained table stays strict when the matrix is absent
+  // or cannot be loaded.
+  fs.rmSync(path.join(sourceRoot, 'dist', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
   fs.rmSync(path.join(sourceRoot, 'dist-native'), {
     recursive: true,
     force: true,
   });
+  const legacyScanDir = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'session-scan',
+    'arm64-linux',
+  );
+  const legacyX64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(legacyScanDir, { recursive: true });
+  fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
+  fs.writeFileSync(
+    path.join(legacyScanDir, 'qwen-session-scan'),
+    'legacy-arm64-scan',
+  );
+  fs.writeFileSync(legacyX64Rg, 'legacy-x64-rg');
+  const legacyReleaseMatrix = path.join(
+    sourceRoot,
+    'scripts',
+    'release-packages.mjs',
+  );
+  fs.mkdirSync(path.dirname(legacyReleaseMatrix), { recursive: true });
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: ['ripgrep'] }];\n",
+  );
+  const legacyX64Res = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64Res.status, 0, legacyX64Res.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'legacy-x64-rg',
+  );
+  assert.equal(
+    fs.existsSync(
+      path.join(runtimeDir, 'qwen-code', 'lib', 'vendor', 'session-scan'),
+    ),
+    false,
+  );
+
+  // The same legacy checkout in a split layout is still accepted.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const legacyX64SplitRg = path.join(
+    sourceRoot,
+    'dist-native',
+    'darwin-x64',
+    'vendor',
+    'ripgrep',
+    'x64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(legacyX64SplitRg), { recursive: true });
+  fs.writeFileSync(legacyX64SplitRg, 'legacy-split-x64-rg');
+  const legacyX64SplitRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(legacyX64SplitRes.status, 0, legacyX64SplitRes.stderr);
+
+  // If the source matrix cannot be loaded, the self-contained table keeps the
+  // fail-closed behavior: this split layout still requires the helper.
+  fs.writeFileSync(
+    legacyReleaseMatrix,
+    "throw new Error('broken release matrix');\n",
+  );
+  const brokenMatrixRes = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.notEqual(brokenMatrixRes.status, 0);
+  assert.match(
+    brokenMatrixRes.stderr,
+    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+  );
+  fs.rmSync(path.join(sourceRoot, 'dist-native'), {
+    recursive: true,
+    force: true,
+  });
+  fs.rmSync(path.join(sourceRoot, 'scripts'), { recursive: true, force: true });
+
+  // Restore darwin-x64 fixture state for the final LICENSE-failure assertion.
   fs.mkdirSync(path.dirname(nativeDarwinRg), { recursive: true });
   fs.mkdirSync(path.dirname(nativeDarwinScan), { recursive: true });
   fs.writeFileSync(nativeDarwinRg, 'npm-staged-darwin-x64-rg');
