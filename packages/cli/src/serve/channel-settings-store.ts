@@ -14,13 +14,13 @@ import {
 import {
   getPlugin,
   UNSAFE_OBJECT_KEYS,
-} from '../commands/channel/channel-registry.js';
+} from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   effectiveSessionScope,
   multiSessionCompatibilityError,
   parseMessageRoutingConfig,
   parseSessionRotationConfig,
-} from '../commands/channel/config-utils.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
 import {
   loadSettings,
   saveSettings,

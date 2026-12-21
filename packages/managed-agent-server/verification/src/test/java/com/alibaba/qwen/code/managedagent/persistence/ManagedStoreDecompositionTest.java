@@ -131,7 +131,7 @@ class ManagedStoreDecompositionTest {
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
                 settleTaskCancel/7::REQUIRED:DEFAULT:false hasExecutionRegistryFacts/2:- sessionsWithExecutionRegistryFacts/2:-
-                findOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
+                findOperation/3:- findTurnCommandOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
                 completeOperation/6::REQUIRED:DEFAULT:false failOperation/6::REQUIRED:DEFAULT:false renewLifecycleOperation/6::REQUIRED:DEFAULT:false
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
@@ -172,7 +172,7 @@ class ManagedStoreDecompositionTest {
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false
-                blockRecovery/4::REQUIRED:DEFAULT:false commit/4::REQUIRED:READ_COMMITTED:false commit/5::REQUIRED:READ_COMMITTED:false
+                blockRecovery/4::REQUIRED:DEFAULT:false commit/4:- commit/5:-
                 restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:REPEATABLE_READ:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
                 commandTransaction/7::REQUIRED:READ_COMMITTED:true hasPristineInitialJournal/3::NOT_SUPPORTED:DEFAULT:true readResource/5:-
                 readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false publishSessionInstructions/5::REQUIRED:READ_COMMITTED:false
@@ -242,7 +242,7 @@ class ManagedStoreDecompositionTest {
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
                 "findParkedOperations/1:-", "turnInputAcceptance/3:-",
-                "findOperation/3:-", "findDeliverableOperations/1:-",
+                "findOperation/3:-", "findTurnCommandOperation/3:-", "findDeliverableOperations/1:-",
                 "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
