@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
@@ -235,5 +235,51 @@ describe('session list live fingerprint', () => {
     expect(togglingLive([a, changed], ['session-a', 'session-b'])).toBe(
       noFence,
     );
+  });
+
+  it('reuses the cached digest on unchanged reads and matches cold computation across duplicate and empty-array edges', () => {
+    const createBridge = (fencedIds = new Set<string>()) =>
+      ({
+        getSessionRetirement: (id: string) =>
+          fencedIds.has(id) ? {} : undefined,
+      }) as unknown as AcpSessionBridge;
+    const a = (extra: Record<string, unknown> = {}) =>
+      summary('session-a', { pendingInteractions: [], ...extra });
+    const b = () => summary('session-b', { artifactCount: 1 });
+    const run = (
+      bridge: AcpSessionBridge,
+      sessions: readonly BridgeSessionSummary[],
+    ) => hashLiveSessions(bridge, sessions, true, false, 'active') as string;
+    const cold = (sessions: readonly BridgeSessionSummary[]) =>
+      run(createBridge(), sessions);
+
+    const reuseBridge = createBridge();
+    const expected = cold([a(), b()]);
+    expect(run(reuseBridge, [a(), b()])).toBe(expected);
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    const sortSpy = vi.spyOn(Array.prototype, 'sort');
+    try {
+      expect(run(reuseBridge, [a(), b()])).toBe(expected);
+      expect(stringifySpy).not.toHaveBeenCalled();
+      expect(sortSpy).not.toHaveBeenCalled();
+    } finally {
+      stringifySpy.mockRestore();
+      sortSpy.mockRestore();
+    }
+
+    const dup = createBridge();
+    expect(run(dup, [a(), b()])).toBe(cold([a(), b()]));
+    expect(run(dup, [a(), a()])).toBe(cold([a(), a()]));
+    expect(run(dup, [a()])).toBe(cold([a()]));
+
+    const dupSeed = createBridge();
+    expect(run(dupSeed, [a(), a()])).toBe(cold([a(), a()]));
+    expect(run(dupSeed, [a()])).toBe(cold([a()]));
+
+    const arrBridge = createBridge();
+    expect(run(arrBridge, [a()])).toBe(cold([a()]));
+    expect(
+      run(arrBridge, [a({ pendingInteractions: [{ kind: 'permission' }] })]),
+    ).toBe(cold([a({ pendingInteractions: [{ kind: 'permission' }] })]));
   });
 });
