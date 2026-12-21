@@ -4604,7 +4604,11 @@ Response `200`:
 { "sessionId": "<uuid>", "workspaceCwd": "/path/to/target" }
 ```
 
-A live session is first closed with the same strict, idle-only close as `POST /sessions/archive` with `requireIdle: true`; a session with active or unconfirmed work returns `409 session_busy` and nothing changes. The route does not open the session in the target; call `POST /session/:id/load` with the returned `workspaceCwd`.
+The selected session moves with its active descendants in the same workspace. Ancestors, siblings, archived sessions and sessions in other workspaces stay in place. When more than one session moves, the response also includes `movedSessionIds`, an array of all moved IDs including the selected session. A client can use it to reopen the same child in the target. Older daemons move only the selected session and omit this field.
+
+If a source transcript cannot be read, the daemon cannot determine the complete set of descendants. It refuses the move with `409 session_move_unsupported` and reason `unreadable_session`.
+
+Each live member is closed with the same strict, idle-only close as `POST /sessions/archive` with `requireIdle: true`. Active or unconfirmed work returns `409 session_busy` and prevents the whole move. A session closed before a later refusal may need to be reopened in the source. The route does not open sessions in the target. Call `POST /session/:id/load` with the returned `workspaceCwd`.
 
 The transcript is copied into the target workspace with its first readable record's `cwd` set to the target root (that record decides workspace membership), then removed from the source. Title, goal, PR binding, branch point, prompt ledger, artifact summary and subagent transcripts move with it; the session's sidebar group and pin in the source workspace are dropped. The transcript keeps its modification time, so the move does not reorder session lists. Background shell outputs, truncated tool outputs, checkpoints and workflow runs stay in the source workspace's storage. History is not rewritten: earlier turns still mention source paths, and file checkpoints that refer to source files are not usable in the target.
 
