@@ -58,6 +58,7 @@ export const DIST_PREREQUISITES = {
     'packages/channels/wecom',
     'packages/channels/weixin',
   ],
+  'packages/serve': ['packages/acp-bridge', 'packages/web-templates'],
 };
 
 // Generated files that unit tests import but that a fresh checkout does
