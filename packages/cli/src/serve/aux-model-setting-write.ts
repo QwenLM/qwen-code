@@ -109,7 +109,7 @@ export function resolveAuxModelSettingWrites(params: {
   const isSubscriptionSelector =
     parsedSelector?.authType === AuthType.QWEN_SUBSCRIPTION;
 
-  if (!isAcpOption && !isSubscriptionSelector) {
+  if (!isAcpOption && !isSubscriptionSelector && selectorPart.includes(':')) {
     return { persistedValue: value };
   }
 
@@ -123,6 +123,39 @@ export function resolveAuxModelSettingWrites(params: {
     providerProtocolConfig: loaded.merged.providerProtocol,
   });
   const allModels = models.getAllConfiguredModels();
+
+  if (!isAcpOption && !isSubscriptionSelector) {
+    const bareMatches = allModels.filter(
+      (candidate) => candidate.id === selectorPart,
+    );
+    if (bareMatches.length !== 1) {
+      throw new Error(
+        key === 'compactionModel'
+          ? 'Compaction model is unavailable'
+          : 'Fast model is unavailable',
+      );
+    }
+    const matched = bareMatches[0]!;
+    if (!isEligibleAuxCommandModel(matched, key)) {
+      throw new Error(
+        key === 'compactionModel'
+          ? 'Compaction model is not eligible for compaction'
+          : 'Fast model is not eligible for fast tasks',
+      );
+    }
+    const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
+      matched,
+      scope,
+    );
+    const persistedValue =
+      matched.authType === AuthType.QWEN_SUBSCRIPTION
+        ? `${matched.authType}:${matched.id}\0${matched.registryBaseUrl ?? ''}`
+        : trimmed;
+    return {
+      persistedValue,
+      ...(companionWriteFactory ? { companionWriteFactory } : {}),
+    };
+  }
 
   if (isAcpOption) {
     let matched = buildAcpModelOptions(allModels).find(
@@ -172,23 +205,27 @@ export function resolveAuxModelSettingWrites(params: {
       candidate.id === parsedSelector!.modelId &&
       (!explicitBaseUrl || candidate.baseUrl === explicitBaseUrl),
   );
-  if (candidates.length === 1) {
-    const matched = candidates[0]!;
-    if (!isEligibleAuxCommandModel(matched, key)) {
-      throw new Error(
-        key === 'compactionModel'
-          ? 'Compaction model is not eligible for compaction'
-          : 'Fast model is not eligible for fast tasks',
-      );
-    }
-    const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
-      matched,
-      scope,
+  if (candidates.length !== 1) {
+    throw new Error(
+      key === 'compactionModel'
+        ? 'Compaction model subscription selector is unavailable'
+        : 'Fast model subscription selector is unavailable',
     );
-    return {
-      persistedValue: value,
-      ...(companionWriteFactory ? { companionWriteFactory } : {}),
-    };
   }
-  return { persistedValue: value };
+  const matched = candidates[0]!;
+  if (!isEligibleAuxCommandModel(matched, key)) {
+    throw new Error(
+      key === 'compactionModel'
+        ? 'Compaction model is not eligible for compaction'
+        : 'Fast model is not eligible for fast tasks',
+    );
+  }
+  const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
+    matched,
+    scope,
+  );
+  return {
+    persistedValue: value,
+    ...(companionWriteFactory ? { companionWriteFactory } : {}),
+  };
 }

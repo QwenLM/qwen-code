@@ -155,6 +155,146 @@ describe('aux-model-setting-write', () => {
     ).toThrow('Fast model ACP route is unavailable');
   });
 
+  it('validates bare model ids against configured models and rejects ineligible, unknown, or ambiguous ids', () => {
+    const modelProviders = {
+      [AuthType.USE_OPENAI]: [
+        {
+          id: 'fast-only-model',
+          name: 'Fast Only',
+          baseUrl: 'https://fast.example/v1',
+          fastOnly: true,
+        },
+        {
+          id: 'vision-only-model',
+          name: 'Vision Only',
+          baseUrl: 'https://vision.example/v1',
+          visionOnly: true,
+        },
+        { id: 'shared', name: 'A', baseUrl: 'https://a.example/v1' },
+        { id: 'shared', name: 'B', baseUrl: 'https://b.example/v1' },
+      ],
+    };
+    mockLoadedSettings({ modelProviders });
+
+    expect(
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'fast-only-model',
+        workspaceTrusted: true,
+      }),
+    ).toEqual({ persistedValue: 'fast-only-model' });
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'compactionModel',
+        value: 'fast-only-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Compaction model is not eligible for compaction');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'vision-only-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model is not eligible for fast tasks');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'missing-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model is unavailable');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'compactionModel',
+        value: 'shared',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Compaction model is unavailable');
+  });
+
+  it('canonicalizes bare subscription ids with companion snapshots and rejects unmatched subscription selectors', () => {
+    const subFastEntry = {
+      id: 'qwen-sub-fast',
+      name: 'Qwen Sub Fast',
+      subscriptionScenes: ['fast'] as const,
+    };
+    const subCompactionEntry = {
+      id: 'qwen-sub-compact',
+      name: 'Qwen Sub Compact',
+      subscriptionScenes: ['compaction'] as const,
+    };
+    const modelProviders = {
+      [AuthType.QWEN_SUBSCRIPTION]: [subFastEntry, subCompactionEntry],
+    };
+    mockLoadedSettings({ modelProviders });
+
+    const bareResult = resolveAuxModelSettingWrites({
+      workspace: '/ws',
+      scope: SettingScope.User,
+      key: 'fastModel',
+      value: 'qwen-sub-fast',
+      workspaceTrusted: true,
+    });
+    expect(bareResult.persistedValue).toBe(
+      `qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}`,
+    );
+    expect(typeof bareResult.companionWriteFactory).toBe('function');
+    const writes = bareResult.companionWriteFactory?.(
+      makeLoadedSettings({ modelProviders }),
+    );
+    expect(writes?.[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+        expect.objectContaining({ id: 'qwen-sub-compact' }),
+      ]),
+    );
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.User,
+        key: 'compactionModel',
+        value: 'qwen-sub-fast',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Compaction model is not eligible for compaction');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.User,
+        key: 'fastModel',
+        value: 'qwen-subscription:does-not-exist',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model subscription selector is unavailable');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.User,
+        key: 'compactionModel',
+        value: 'qwen-subscription:does-not-exist',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Compaction model subscription selector is unavailable');
+  });
+
   it('validates qwen-subscription scene eligibility and prepares companion provider persistence', () => {
     const subFastEntry = {
       id: 'qwen-sub-fast',

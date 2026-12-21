@@ -59,6 +59,7 @@ PR #21321（`feat(web-shell,serve,sdk): overhaul Model settings ...`）已于 20
 新增独立 serve 模块，导出 `LIVE_RELOAD_AUX_MODEL_KEYS`（`imageModel`、`fastModel`、`compactionModel`、`visionModel`）与 `resolveAuxModelSettingWrites`：
 
 - 基于 `ModelsConfig`（构造时自动加载缓存的订阅模型与场景目录）解析 ACP route / picker 格式（`qwen-route:v1:...` 或 `<id>(<authType>)`）。
+- 将裸模型 ID 在已配置模型中做唯一匹配并校验能力/场景资格，裸订阅模型 ID 会规范化为 `qwen-subscription:<id>\0<baseUrl>` 并附带伴随写入工厂；未知或歧义的裸 ID 以及零/多匹配的 `qwen-subscription:<id>` 选择器会被拒绝而不再透传。非订阅冒号选择器（如 `openai:model`）保留旧版透传行为。
 - `fastModel` 允许 `fastOnly` 模型，拒绝 `isRuntimeModel`、`visionOnly`、`voiceOnly`、`imageOnly` 模型；`compactionModel` 额外拒绝 `fastOnly` 模型，同时支持仅限 `compaction` 场景的订阅模型（`subscriptionChatModel: false`、`subscriptionScenes: ['compaction']`）。
 - 对 `qwen-subscription` 模型（无论是 ACP picker ID 还是 `qwen-subscription:<id>` 选择器），在存在 `subscriptionScenes` 时校验对应场景（`fast` 或 `compaction`），并通过 `buildSubscriptionModelProviders` 准备伴随写入工厂（`modelProviders['qwen-subscription']`，在提交时基于锁内 fresh 设置重算），保证重启后元数据不丢失且并发供应商更新不会被覆盖。
 - 返回 `{ persistedValue, companionWriteFactory? }`；调用方继续用 `publicAuxModelSelectorValue` 在响应与 SSE 广播中剔除 URL 凭据信息。
@@ -112,7 +113,8 @@ await config.setImageModel(merged.imageModel);
 ## 验证计划
 
 1. 单元测试：
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly` 拒绝、`qwen-subscription` 场景校验与伴随 `modelProviders['qwen-subscription']` 工厂基于 fresh 设置重算。
+   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly` 拒绝、裸 ID 解析（资格、未知、歧义、裸订阅规范化）、未匹配订阅选择器拒绝、`qwen-subscription` 场景校验与伴随 `modelProviders['qwen-subscription']` 工厂基于 fresh 设置重算。
+   - `packages/cli/src/serve/routes/workspace-settings.aux-model-validation.test.ts`：REST 路由拒绝不合格/未知裸 ID 与未匹配订阅选择器，以及裸订阅 ID 的规范化与伴随快照落盘。
    - `packages/cli/src/serve/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、降级 `requiresRestart: true`、订阅原子落盘、函数形式锁内重算保留并发供应商条目、缺少 `persistSettings` 时拒绝写入，以及 `WorkspaceSettingsPartialPersistError` 解包为 503 且不广播。
    - `packages/cli/src/acp-integration/acp-agent-aux-model-reload.test.ts`、`acp-agent-approval-reload.test.ts`、`session-aux-model-reload.test.ts` 与 `session-lifecycle.test.ts`：验证重载路径真实调用了 `setFastModel`、`setCompactionModel`、`setVisionModel`。
    - `packages/web-shell/client/settings/model-setting-target.test.ts`、`AppCompactionModel.test.tsx`、`AppVoiceAndSettings*.test.tsx`、`AppNavigationAndSkills.test.tsx`：验证零 `sendPrompt`、设置面板不关闭、流式与 Goal 门控下正常生效、不创建废弃会话、次工作区隔离，以及带参数 `/model --fast` / `/model --compaction` 走 REST。
