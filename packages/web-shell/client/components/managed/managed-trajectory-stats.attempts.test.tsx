@@ -8,6 +8,7 @@ import { createManagedTrajectoryTranscriptClient } from './managed-trajectory';
 import {
   managedStatsSummarySupplement,
   readManagedTrajectoryAttempts,
+  readManagedTrajectoryAttemptsResult,
 } from './managed-trajectory-stats';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
@@ -774,5 +775,53 @@ describe('managed-trajectory-stats edge coverage (R1-12..R1-14)', () => {
       inputReports: 3,
       outputReports: 3,
     });
+  });
+
+  it('reports incomplete walk when the page budget runs out with more pages remaining', async () => {
+    const a1 = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000081',
+    });
+    const a2 = makeAttempt({
+      executionId: '00000000-0000-4000-8000-000000000082',
+    });
+    const exhaustedFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makePage([a1], { hasMore: true, nextCursor: 'c1' }),
+      )
+      .mockResolvedValueOnce(
+        makePage([a2], { hasMore: true, nextCursor: 'c2' }),
+      );
+    const exhausted = await readManagedTrajectoryAttemptsResult(
+      {
+        diagnostics: { listModelAttempts: exhaustedFetch },
+      } as unknown as ManagedAgentProvider,
+      SESSION_ID,
+      REQUEST,
+      2,
+    );
+    expect(exhaustedFetch).toHaveBeenCalledTimes(2);
+    expect(exhausted.complete).toBe(false);
+    expect(exhausted.attempts?.map((item) => item.executionId)).toEqual([
+      a1.executionId,
+      a2.executionId,
+    ]);
+
+    const finishedFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makePage([a1], { hasMore: true, nextCursor: 'c1' }),
+      )
+      .mockResolvedValueOnce(makePage([a2]));
+    const finished = await readManagedTrajectoryAttemptsResult(
+      {
+        diagnostics: { listModelAttempts: finishedFetch },
+      } as unknown as ManagedAgentProvider,
+      SESSION_ID,
+      REQUEST,
+      2,
+    );
+    expect(finished.complete).toBe(true);
+    expect(finished.attempts).toHaveLength(2);
   });
 });

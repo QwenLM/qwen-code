@@ -218,12 +218,18 @@ class ManagedModelAttemptProjectionTest {
         open(TENANT, sessionId);
         // 205 rows strictly exceeds LOOKUP_CHUNK (200), exercising the second chunk.
         String lastResourceId = null;
+        String secondChunkResourceId = null;
+        byte[] secondChunkBytes = null;
         for (int i = 1; i <= 205; i++) {
             ObjectNode sample = v2Sample(i, "turn-1", "main");
             byte[] bytes = ExtensionRecordJournal.bytes(sample);
             String resourceId = ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND + ":"
                     + ExtensionRecordJournal.sha256(bytes);
             lastResourceId = resourceId;
+            if (i == 1) {
+                secondChunkResourceId = resourceId;
+                secondChunkBytes = bytes;
+            }
             jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
                             + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes,"
                             + " publish_command_id, state, gmt_create) VALUES (?, ?, ?, ?, ?,"
@@ -252,6 +258,20 @@ class ManagedModelAttemptProjectionTest {
         assertThat(page.items()).hasSize(20);
         assertThat(page.hasMore()).isTrue();
         assertThat(jdbc.queries).filteredOn(sql -> sql.contains("FROM ma_resource")).hasSize(1);
+
+        // Corrupting a resource in the second lookup chunk must fail closed on both read paths.
+        byte[] corrupt = secondChunkBytes.clone();
+        corrupt[corrupt.length - 1] ^= 0x20;
+        jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                corrupt, TENANT, sessionId, secondChunkResourceId);
+        assertThatThrownBy(() -> attempts.listRecentAttempts(TENANT, sessionId, 1_000L, 205))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("committed MCP resource is corrupt");
+        assertThatThrownBy(() -> attempts.listAttempts(TENANT, sessionId, null, null, 1_000L, null, null, 205))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("committed MCP resource is corrupt");
+        jdbc.update("UPDATE ma_resource SET inline_bytes = ? WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                secondChunkBytes, TENANT, sessionId, secondChunkResourceId);
 
         // Deleting a referenced resource must still fail closed.
         jdbc.update("DELETE FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",

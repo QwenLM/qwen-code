@@ -85,6 +85,7 @@ export async function readManagedTrajectoryAttemptsResult(
   const collected: ManagedDiagnosticModelAttempt[] = [];
   const seen = new Set<string>();
   let cursor: string | undefined;
+  let complete = false;
   try {
     for (let page = 0; page < budget; page += 1) {
       const answer = await listModelAttempts(sessionId, {
@@ -113,7 +114,10 @@ export async function readManagedTrajectoryAttemptsResult(
         seen.add(item.executionId);
         collected.push(item);
       }
-      if (!answer.hasMore || !answer.nextCursor) break;
+      if (!answer.hasMore || !answer.nextCursor) {
+        complete = true;
+        break;
+      }
       cursor = answer.nextCursor;
     }
   } catch {
@@ -127,7 +131,7 @@ export async function readManagedTrajectoryAttemptsResult(
   }
   return {
     attempts: collected.length > 0 ? collected : undefined,
-    complete: true,
+    complete,
   };
 }
 
