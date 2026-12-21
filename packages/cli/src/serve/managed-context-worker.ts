@@ -248,6 +248,24 @@ export class ManagedContextMount {
  * resolvable redirect retains ownership of its target; a resolution error
  * retains the occupied path without vetoing unrelated shared reads.
  */
+const DEFAULT_MOUNT_RESOLVE = ManagedContextMount.prototype.resolve;
+const DEFAULT_MOUNT_ROOT_DIRECTORY =
+  ManagedContextMount.prototype.rootDirectory;
+const FAST_SIBLING_CONCURRENCY = 16;
+const CUSTOM_MOUNT_SIBLING_CONCURRENCY = 8;
+
+async function resolveSiblingPathUnderRoot(
+  root: string,
+  cwdRelative: string,
+): Promise<string> {
+  const occupied = path.join(root, ...cwdRelative.split('/'));
+  try {
+    return await realpathDeepestExisting(occupied);
+  } catch {
+    return occupied;
+  }
+}
+
 async function siblingDirectory(
   mount: ManagedContextMount,
   cwdRelative: string,
@@ -256,12 +274,7 @@ async function siblingDirectory(
   if (resolved !== undefined) return resolved;
   const root = await mount.rootDirectory();
   if (root === undefined) return undefined;
-  const occupied = path.join(root, ...cwdRelative.split('/'));
-  try {
-    return await realpathDeepestExisting(occupied);
-  } catch {
-    return occupied;
-  }
+  return resolveSiblingPathUnderRoot(root, cwdRelative);
 }
 
 /**
@@ -326,6 +339,9 @@ export function selectShellCapturePublisher(
         publisher: selected,
       };
     },
+    releaseExecution(executionCallId) {
+      remotePublishers.releaseExecution(executionCallId);
+    },
   };
 }
 
@@ -363,6 +379,9 @@ function wrapExternalPublicationPublisher(
     discardWorkerRun(executionCallId) {
       fallback.discardWorkerRun?.(executionCallId);
     },
+    releaseExecution(executionCallId) {
+      fallback.releaseExecution?.(executionCallId);
+    },
   };
 }
 
@@ -391,7 +410,8 @@ export function registerManagedContextRoutes(
     | ((
         reference: Parameters<ManagedToolSetResolver>[0],
         invocation: NonNullable<Parameters<ManagedToolSetResolver>[1]>,
-        tools: ManagedToolSet,
+        isActive: () => boolean,
+        createBaseToolSet: () => ManagedToolSet,
       ) => Promise<ManagedToolSet>)
     | undefined;
   const extensionConfiguration = boot.managedExtensions;
@@ -654,27 +674,34 @@ export function registerManagedContextRoutes(
         return undefined;
       }
       const { directory, isActive } = resolved;
-      // Built for each call, so the tools see the directory just verified. Built
-      // in the Session's context, so core does not hold the configuration as
-      // the process's debug log session.
+      // Built lazily so failed extension admission or read-only asset tools
+      // never register an orphaned base sessionProjectDir / sessionModel entry.
       const sessionId = runtimeSessionKey(
         boot.runtimeInstanceId,
         reference.sessionId,
       );
-      let toolSet = sessionIdContext.run(sessionId, () =>
-        createManagedToolSet(
-          directory,
-          sessionId,
-          requiresActivation ? boot.mountRoot : directory,
+      const createBaseToolSet = (): ManagedToolSet => ({
+        ...sessionIdContext.run(sessionId, () =>
+          createManagedToolSet(
+            directory,
+            sessionId,
+            requiresActivation ? boot.mountRoot : directory,
+          ),
         ),
-      );
+        isActive,
+      });
+      let toolSet: ManagedToolSet;
       if (invocation) {
         if (!extensionToolSet)
           throw new Error('Extension tool context is unavailable.');
-        toolSet = await extensionToolSet(reference, invocation, {
-          ...toolSet,
+        toolSet = await extensionToolSet(
+          reference,
+          invocation,
           isActive,
-        });
+          createBaseToolSet,
+        );
+      } else {
+        toolSet = createBaseToolSet();
       }
       return {
         ...toolSet,
@@ -692,6 +719,8 @@ export function registerManagedContextRoutes(
     mcp,
     hooks,
     async (sessionId, realPath, ownDirectory) => {
+      const targets = typeof realPath === 'string' ? [realPath] : realPath;
+      if (targets.length === 0) return false;
       // A stale binding still owns its missing or symlinked location, but
       // must not veto targets in unrelated shared directories.
       const contains = (directory: string, target: string): boolean => {
@@ -703,45 +732,85 @@ export function registerManagedContextRoutes(
         );
       };
       const root = await mount.rootDirectory();
+      if (root === undefined) return true;
+      const candidateCwds = new Set<string>();
+      for (const [otherId, binding] of installations.bindings()) {
+        if (otherId === sessionId) continue;
+        if (resident && !activations.isActive(otherId)) continue;
+        // Only a binding AT the mount root exempts: the shared Workspace
+        // itself owns nothing. Skipping '.' avoids redundant resolve calls
+        // once the mount root itself has been verified above.
+        if (binding.cwdRelative !== '.') {
+          candidateCwds.add(binding.cwdRelative);
+        }
+      }
+      if (candidateCwds.size === 0) return false;
       // A target inside the caller's own directory is the caller's business
       // only when that directory is private: a Session bound at the mount
       // root (`'.'`, a Workspace selection without `cwd_relative`) delimits
       // no private area, so its targets stay subject to sibling ownership.
-      const ownEstate =
-        contains(ownDirectory, realPath) &&
-        root !== undefined &&
-        ownDirectory !== root;
-      for (const [otherId, binding] of installations.bindings()) {
-        if (otherId === sessionId) continue;
-        if (resident && !activations.isActive(otherId)) continue;
-        const directory = await siblingDirectory(mount, binding.cwdRelative);
-        // A binding that cannot be located at all cannot prove the outside
-        // target is shared — and it cannot veto the caller's own estate
-        // either, which is the caller's business by the test above. The
-        // exemption holds only while the root that granted it is still the
-        // live one: a mount that fenced between the read above and this
-        // sibling's resolution made the sibling unlocatable, and excusing it
-        // then would flip the veto from deny to allow.
-        if (directory === undefined) {
-          if (ownEstate && (await mount.rootDirectory()) === root) continue;
-          return true;
-        }
-        // Only a binding AT the mount root exempts: the shared Workspace
-        // itself owns nothing. One bound at a non-root ancestor of the
-        // caller still owns its whole subtree, including what spills past
-        // the caller's directory.
-        if (root !== undefined && directory === root) continue;
-        if (!contains(directory, realPath)) continue;
+      const allOwnEstate =
+        ownDirectory !== root &&
+        targets.every((target) => contains(ownDirectory, target));
+      const claimsAnyTarget = (directory: string): boolean => {
+        if (directory === root) return false;
         // Ownership runs in both directions. Inside the caller's own estate
         // only a Session installed strictly below it owns the target: one at
         // the same directory shares it, and one above it leaves it intact, or
         // the caller could not read its own files.
-        if (
-          !ownEstate ||
-          (directory !== ownDirectory && contains(ownDirectory, directory))
-        ) {
-          return true;
+        const strictSubdirOfOwn =
+          directory !== ownDirectory && contains(ownDirectory, directory);
+        for (const target of targets) {
+          if (!contains(directory, target)) continue;
+          const targetOwnEstate =
+            ownDirectory !== root && contains(ownDirectory, target);
+          if (!targetOwnEstate || strictSubdirOfOwn) {
+            return true;
+          }
         }
+        return false;
+      };
+      const uniqueCwds = [...candidateCwds];
+      // Standard ManagedContextMount shares a single verified root across all
+      // siblings; subclasses (e.g. ManagedCsiMount) and spied mounts keep
+      // per-sibling resolve() so their fencing hooks observe every candidate.
+      const useFastPath =
+        mount.resolve === DEFAULT_MOUNT_RESOLVE &&
+        mount.rootDirectory === DEFAULT_MOUNT_ROOT_DIRECTORY;
+      const concurrency = useFastPath
+        ? FAST_SIBLING_CONCURRENCY
+        : CUSTOM_MOUNT_SIBLING_CONCURRENCY;
+      for (let offset = 0; offset < uniqueCwds.length; offset += concurrency) {
+        const batch = uniqueCwds.slice(offset, offset + concurrency);
+        const directories = await Promise.all(
+          batch.map((cwdRelative) =>
+            useFastPath
+              ? resolveSiblingPathUnderRoot(root, cwdRelative)
+              : siblingDirectory(mount, cwdRelative),
+          ),
+        );
+        for (const directory of directories) {
+          // A binding that cannot be located at all cannot prove the outside
+          // target is shared — and it cannot veto the caller's own estate
+          // either, which is the caller's business by the test above. The
+          // exemption holds only while the root that granted it is still the
+          // live one: a mount that fenced between the read above and this
+          // sibling's resolution made the sibling unlocatable, and excusing it
+          // then would flip the veto from deny to allow.
+          if (directory === undefined) {
+            if (allOwnEstate && (await mount.rootDirectory()) === root) {
+              continue;
+            }
+            return true;
+          }
+          if (claimsAnyTarget(directory)) {
+            return true;
+          }
+        }
+      }
+      // Confirm the mount remained intact across concurrent sibling lookups.
+      if (useFastPath && (await mount.rootDirectory()) !== root) {
+        return true;
       }
       return false;
     },
@@ -1169,7 +1238,12 @@ export function registerManagedContextRoutes(
         }
       },
     );
-    extensionToolSet = async (reference, invocation, original) => {
+    extensionToolSet = async (
+      reference,
+      invocation,
+      baseActive,
+      createBaseToolSet,
+    ) => {
       const value = invocation.input['managedExtension'];
       if (!value || typeof value !== 'object' || Array.isArray(value))
         throw new Error('Invalid extension tool context.');
@@ -1198,8 +1272,7 @@ export function registerManagedContextRoutes(
         Number(context['configRevision']),
         parseManagedExtensionPin(context['pin']),
       );
-      const active = () =>
-        original.isActive?.() !== false && !runtime.isChanging(logicalId);
+      const active = () => baseActive() && !runtime.isChanging(logicalId);
       if (
         invocation.toolName === 'read_file' ||
         invocation.toolName === 'glob'
@@ -1227,6 +1300,7 @@ export function registerManagedContextRoutes(
       }
       if (invocation.toolName !== 'run_shell_command')
         throw new Error('Extension assets are read-only.');
+      const original = createBaseToolSet();
       return {
         ...original,
         isActive: active,
