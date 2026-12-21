@@ -820,7 +820,9 @@ describe('release workflow', () => {
     // The isolated renderer job adds artifact routing and OIDC orchestration.
     // Splitting workspace_tests by heavy package group adds matrix entries;
     // routing and discovery stay in run-release-workspace-tests.sh.
-    expect(workflow.split('\n').length).toBeLessThan(1300);
+    // The Docker disk sample path and failure upload add 11 orchestration
+    // lines; the sampler itself lives in run-release-docker-integration.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1311);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -3432,6 +3434,21 @@ describe('release workflow', () => {
     );
   });
 
+  it('uploads the Docker integration disk samples only after the test step fails', () => {
+    const steps = releaseYaml.jobs.integration_docker.steps;
+    const testIndex = steps.findIndex(
+      (step) => step.name === 'Run Docker Integration Tests',
+    );
+    const testStep = steps[testIndex];
+    const upload = steps
+      .slice(testIndex + 1)
+      .find((step) => step.uses?.startsWith('actions/upload-artifact@'));
+    expect(upload?.if).toBe(
+      `\${{ failure() && steps.${testStep.id}.outcome == 'failure' }}`,
+    );
+    expect(upload?.with.path).toBe(testStep.env.RELEASE_DOCKER_DISK_SAMPLES);
+  });
+
   it('selects the apt mirror before the always-cold sandbox build', () => {
     // #16271: this lane prunes the builder cache, so its apt layers are always
     // cold — the same defect #16214 fixed for the E2E leg. It must source the
@@ -3568,12 +3585,14 @@ describe('release workflow', () => {
     aptAliyunRate,
     aptTunaRate,
     extraEnv = {},
+    sampleDisk = false,
   } = {}) => {
     const directory = mkdtempSync(
       join(tmpdir(), 'release-docker-integration-'),
     );
     const bin = join(directory, 'bin');
     const dockerRoot = join(directory, 'docker-root');
+    const samplesPath = join(directory, 'disk-samples.log');
     const callsLog = join(directory, 'calls.log');
     mkdirSync(bin);
     if (!dockerRootMissing) {
@@ -3668,6 +3687,13 @@ if [ "$attempts" -gt 1 ]; then seconds=\${RETRY_SUITE_SECONDS:-$seconds}; fi
 offset=0
 if [ -f "$CALLS_LOG.clock" ]; then offset=$(cat "$CALLS_LOG.clock"); fi
 printf '%s' "$(( offset + seconds ))" > "$CALLS_LOG.clock"
+if [ -n "$RELEASE_DOCKER_DISK_SAMPLES" ] && [ "$suite" = interactive ]; then
+  # Keep Vitest active until a periodic sample arrives, not just the startup sample.
+  for i in $(seq 1 75); do
+    [ "$(grep -c '^DFSAMPLE ' "$RELEASE_DOCKER_DISK_SAMPLES" 2>/dev/null)" -ge 2 ] 2>/dev/null && break
+    sleep 0.2
+  done
+fi
 if [ "\${SUITE_FAILURES:-0}" -gt 0 ] && [ "$suite" = "$FAIL_SUITE" ] && [ "$attempts" -le "$SUITE_FAILURES" ]; then
   exit 1
 fi`,
@@ -3735,6 +3761,8 @@ esac`,
         CURL_DEFAULT_RATE: String(aptDefaultRate ?? 10000),
         CURL_ALIYUN_RATE: String(aptAliyunRate ?? 5000000),
         CURL_TUNA_RATE: String(aptTunaRate ?? 0),
+        RUNNER_TEMP: directory,
+        RELEASE_DOCKER_DISK_SAMPLES: sampleDisk ? samplesPath : '',
       };
       // The floor and network knobs come from the test, never the ambient
       // environment: the suite's verdict must not depend on the env of whoever
@@ -3786,12 +3814,51 @@ esac`,
         result,
         calls: readFileSync(callsLog, 'utf8'),
         dockerRoot,
+        runnerTemp: directory,
+        samples: existsSync(samplesPath)
+          ? readFileSync(samplesPath, 'utf8')
+          : '',
         modelledSeconds,
       };
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }
   };
+
+  it.skipIf(process.platform !== 'linux').each([
+    { failSuite: 'interactive', minimumSamples: 2 },
+    { failSuite: 'cli', minimumSamples: 1 },
+  ])(
+    'streams and saves disk samples when $failSuite fails',
+    ({ failSuite, minimumSamples }) => {
+      const { result, samples, dockerRoot, runnerTemp } =
+        runDockerIntegrationScript({
+          imagePresent: true,
+          sampleDisk: true,
+          suiteFailures: 2,
+          failSuite,
+        });
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(
+        `tests (${failSuite}) failed again after a retry`,
+      );
+      const lines = result.stdout
+        .split('\n')
+        .filter((line) => line.startsWith('DFSAMPLE '));
+      expect(lines.length).toBeGreaterThanOrEqual(minimumSamples);
+      expect(samples.trimEnd().split('\n')).toEqual(lines);
+      for (const line of lines) {
+        for (const target of [
+          `docker[${dockerRoot}]`,
+          `tmpdir[${runnerTemp}]`,
+        ]) {
+          expect(line.split(`${target} `)[1]).toMatch(
+            /^space\[[^\]]*%[^\]]*\] inodes\[[^\]]*%/,
+          );
+        }
+      }
+    },
+  );
 
   it.skipIf(process.platform === 'win32')(
     'uses the runner apt mirror without probing and preserves the CI label',
@@ -4852,8 +4919,8 @@ esac`,
     expect(testStep.env.SANDBOX_FLAGS).toContain(
       'org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}',
     );
-    expect(dockerIntegrationScript).toContain(
-      'trap cleanup_release_containers EXIT',
+    expect(dockerIntegrationScript).toMatch(
+      /cleanup_release_step\(\) \{[\s\S]*?\n {2}cleanup_release_containers\n\}\n\ntrap cleanup_release_step EXIT/,
     );
     expect(dockerIntegrationScript).toContain("trap 'exit 1' INT TERM");
     expect(dockerIntegrationScript).toContain(
