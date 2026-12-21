@@ -264,9 +264,13 @@ exit 1
         '-jar',
         cold.extractedJar,
       ]);
-      expect(
-        (await readFile(invocationsFile, 'utf8')).trim().split('\n'),
-      ).toHaveLength(2);
+      const invocationsBeforeUpgrade = (await readFile(invocationsFile, 'utf8'))
+        .trim()
+        .split('\n');
+      expect(invocationsBeforeUpgrade).toHaveLength(2);
+      expect(invocationsBeforeUpgrade[1]).not.toContain(
+        '-Dspring.aot.enabled=true',
+      );
 
       // 5. Updating serverSha256 prunes the previous cache entry and rebuilds cleanly.
       const upgraded = await prepareManagedLocalJavaLaunch({
@@ -276,6 +280,22 @@ exit 1
       expect(upgraded.mode).toBe('extracted');
       expect(upgraded.cacheDir).not.toBe(cold.cacheDir);
       expect(existsSync(cold.cacheDir!)).toBe(false);
+
+      // 6. Training with aotEnabled=true forwards -Dspring.aot.enabled=true so AOT classes enter the JSA.
+      const aotTraining = startManagedLocalCdsTraining({
+        dataDirectory: dataDir,
+        plan: upgraded,
+        env: { PATH: process.env['PATH'] },
+        aotEnabled: true,
+      });
+      expect(await aotTraining.done).toBe(true);
+      const invocationsAfterAotTrain = (await readFile(invocationsFile, 'utf8'))
+        .trim()
+        .split('\n');
+      expect(invocationsAfterAotTrain).toHaveLength(4);
+      expect(invocationsAfterAotTrain[3]).toContain(
+        '-Dspring.aot.enabled=true',
+      );
     });
 
     it('cancels in-flight background CDS training and removes temporary files and directories', async () => {
