@@ -25,6 +25,18 @@ import {
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
 import {
+  isManagedLocalDatabaseEnvKey,
+  isManagedLocalDatabaseSecretEnv,
+  MANAGED_LOCAL_MYSQL_DRIVER,
+  managedLocalDatabaseEnvExclusionSpec,
+  resolveManagedLocalDatabaseConfig,
+  type ManagedLocalDatabaseConfig,
+} from './managed-local-database.js';
+import {
+  MANAGED_LOCAL_ENV_EXCLUSIONS_ENV,
+  serializeManagedLocalEnvExclusions,
+} from '@qwen-code/settings/config/managed-env-exclusions.js';
+import {
   buildFrontDoorRunQwenServeOptions,
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
@@ -69,6 +81,7 @@ import {
   ensureManagedLocalAssetManifestPaths,
   readManagedLocalAssetManifestActivity,
 } from './managed-local-assets-bridge.js';
+import { shouldEnableManagedLocalAot } from './managed-local-aot.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -165,6 +178,7 @@ export function managedLocalJavaEnvironment(
   models: readonly ManagedLocalModel[] = [],
   approvalMode: ManagedLocalApprovalMode = 'default',
   assetManifestPaths?: { mcpManifestPath: string; hookManifestPath: string },
+  database: ManagedLocalDatabaseConfig = { engine: 'h2' },
 ): NodeJS.ProcessEnv {
   const resolvedApprovalMode = parseManagedLocalApprovalMode(approvalMode);
   const environment = Object.fromEntries(
@@ -180,10 +194,12 @@ export function managedLocalJavaEnvironment(
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
+        !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
           normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
         !normalized.startsWith('QWEN_HOSTED_') &&
-        normalized !== 'QWEN_SERVER_TOKEN'
+        normalized !== 'QWEN_SERVER_TOKEN' &&
+        !isManagedLocalDatabaseSecretEnv(name, database)
       );
     }),
   );
@@ -202,6 +218,14 @@ export function managedLocalJavaEnvironment(
     ...environment,
     ...(gitCeilingDirectories
       ? { GIT_CEILING_DIRECTORIES: gitCeilingDirectories }
+      : {}),
+    ...(database.engine === 'mysql'
+      ? {
+          SPRING_DATASOURCE_URL: database.url,
+          SPRING_DATASOURCE_DRIVER_CLASS_NAME: MANAGED_LOCAL_MYSQL_DRIVER,
+          SPRING_DATASOURCE_USERNAME: database.username,
+          SPRING_DATASOURCE_PASSWORD: database.password,
+        }
       : {}),
     SPRING_APPLICATION_JSON: JSON.stringify({
       'server.address': '127.0.0.1',
@@ -343,17 +367,40 @@ export async function runManagedLocalServe(
     );
     validateDistinctNonNestedWorkspaces(canonicalWorkspaces);
   }
+  const database = await resolveManagedLocalDatabaseConfig({
+    databaseUrl: options.databaseUrl,
+    databaseUsername: options.databaseUsername,
+    databasePassword: options.databasePassword,
+    databasePasswordFile: options.databasePasswordFile,
+  });
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  const databaseSecrets =
+    database.engine === 'mysql' && database.password.length > 0
+      ? [database.password]
+      : [];
+  const managedLocalEnvExclusions = serializeManagedLocalEnvExclusions(
+    managedLocalDatabaseEnvExclusionSpec(database),
+  );
   const local = await openManagedLocalState(validated.dataDirectory, {
     serverJarPath: runtime.serverJar,
+    ...(database.engine === 'mysql'
+      ? { database, redactedSecrets: databaseSecrets }
+      : {}),
     ...(runtime.serverSha256
       ? { runtimeFingerprint: `sha256:${runtime.serverSha256}` }
       : {}),
   });
   const { state, directory } = local;
+  const scrubbedDatabaseEnv = new Map<string, string>();
+  for (const name of Object.keys(process.env)) {
+    if (!isManagedLocalDatabaseEnvKey(name, database)) continue;
+    const value = process.env[name];
+    if (value !== undefined) scrubbedDatabaseEnv.set(name, value);
+    delete process.env[name];
+  }
   const children: Array<{
     process: ChildProcess;
     group: boolean;
@@ -407,6 +454,9 @@ export async function runManagedLocalServe(
       process.off('SIGTERM', onSignal);
       process.off('SIGHUP', onSignal);
       await cleanup(local.release);
+      for (const [name, value] of scrubbedDatabaseEnv) {
+        process.env[name] = value;
+      }
       finish(exitCode);
     })();
     return closing;
@@ -534,7 +584,11 @@ export async function runManagedLocalServe(
     ]);
     let javaLaunch = preparedJavaLaunch;
     if (closing) throw new Error('Managed startup interrupted.');
-    writeStdoutLine(`Starting Managed local services. Data: ${directory}`);
+    writeStdoutLine(
+      database.engine === 'mysql'
+        ? `Starting Managed local services. Data: ${directory} (MySQL: ${database.displayTarget})`
+        : `Starting Managed local services. Data: ${directory}`,
+    );
     if (local.ambientGitAncestors?.length) {
       writeStdoutLine(
         `Detected ambient Git metadata at ${local.ambientGitAncestors.map((root) => path.join(root, '.git')).join(', ')}; isolated Managed data with .gitignore and GIT_CEILING_DIRECTORIES.`,
@@ -556,6 +610,11 @@ export async function runManagedLocalServe(
       harnessDir,
       HOSTED_HARNESS_HEALTH_FILENAME,
     );
+    const harnessBaseEnv: NodeJS.ProcessEnv = Object.fromEntries(
+      Object.entries(launcherBaseEnv).filter(
+        ([name]) => !isManagedLocalDatabaseEnvKey(name, database),
+      ),
+    );
     const harnessGitCeilingDirectories = withGitCeilingDirectories(
       launcherBaseEnv['GIT_CEILING_DIRECTORIES'],
       directory,
@@ -571,7 +630,7 @@ export async function runManagedLocalServe(
       harnessDir,
     ];
     const harnessEnv: NodeJS.ProcessEnv = {
-      ...launcherBaseEnv,
+      ...harnessBaseEnv,
       ...(harnessGitCeilingDirectories
         ? { GIT_CEILING_DIRECTORIES: harnessGitCeilingDirectories }
         : {}),
@@ -587,6 +646,7 @@ export async function runManagedLocalServe(
       QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
       QWEN_RUNTIME_DIR: harnessDir,
+      [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: managedLocalEnvExclusions,
     };
     const startHarness = (isRestart: boolean): ChildProcess => {
       rmSync(harnessHealthFile, { force: true });
@@ -685,7 +745,15 @@ export async function runManagedLocalServe(
       models,
       approvalMode,
       assetManifestPaths,
+      database,
     );
+    const aotEnabled = shouldEnableManagedLocalAot(
+      runtime.serverJar,
+      javaEnv,
+      launcherBaseEnv,
+    );
+    const withManagedLocalAotFlag = (args: string[]): string[] =>
+      aotEnabled ? ['-Dspring.aot.enabled=true', ...args] : args;
     const waitForJavaReadiness = () =>
       waitFor('Java control plane', async () => {
         const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
@@ -720,10 +788,11 @@ export async function runManagedLocalServe(
     let serverLogOffset = await captureLogOffset(serverLogPath);
     if (closing) throw new Error('Managed startup interrupted.');
     if (harnessStartupFailure) throw harnessStartupFailure;
+    const serverLaunchArgs = withManagedLocalAotFlag(javaLaunch.args);
     let activeServer = start(
       'server',
       runtime.java,
-      javaLaunch.args,
+      serverLaunchArgs,
       javaEnv,
       false,
     );
@@ -793,7 +862,7 @@ export async function runManagedLocalServe(
       activeServer = start(
         'server',
         runtime.java,
-        javaLaunch.args,
+        withManagedLocalAotFlag(javaLaunch.args),
         javaEnv,
         false,
       );
@@ -833,16 +902,24 @@ export async function runManagedLocalServe(
       try {
         await local.markStartupReady?.();
       } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error);
+        if (database.engine === 'mysql') {
+          throw new Error(
+            `Failed to persist Managed local MySQL startup metadata: ${detail}`,
+          );
+        }
         writeStderrLine(
-          `Warning: failed to persist Managed local startup metadata: ${error instanceof Error ? error.message : String(error)}`,
+          `Warning: failed to persist Managed local startup metadata: ${detail}`,
         );
       }
     })();
-    const trackedMarkReady = markReadyPromise.finally(() => {
-      if (pendingStartupMetaWrite === trackedMarkReady) {
-        pendingStartupMetaWrite = undefined;
-      }
-    });
+    const trackedMarkReady = markReadyPromise
+      .finally(() => {
+        if (pendingStartupMetaWrite === trackedMarkReady) {
+          pendingStartupMetaWrite = undefined;
+        }
+      })
+      .catch(() => {});
     pendingStartupMetaWrite = trackedMarkReady;
     const harnessReadyPromise = waitFor('Hosted Harness', async () => {
       const healthBody: unknown = JSON.parse(
@@ -910,6 +987,7 @@ export async function runManagedLocalServe(
         state.brokerToken,
         state.writerBindingKey,
         state.runtimeCredentialKey,
+        ...databaseSecrets,
       ]),
     ];
     const managedLocalWeb = {
@@ -930,6 +1008,10 @@ export async function runManagedLocalServe(
         get harnessPid() {
           return harnessEntry?.process.pid;
         },
+        databaseEngine: database.engine,
+        ...(database.engine === 'mysql'
+          ? { databaseTarget: database.displayTarget }
+          : {}),
         harnessToken: state.harnessToken,
         redactedSecrets,
         runtimeInfo: {
@@ -968,6 +1050,9 @@ export async function runManagedLocalServe(
             installSignalHandlers: false,
             preheatBridge: false,
             managedLocalWeb,
+            excludeChildEnvKey: (name) =>
+              isManagedLocalDatabaseEnvKey(name, database),
+            managedLocalEnvExclusions,
           },
         );
     frontDoor.server.once('close', () => {
@@ -990,6 +1075,7 @@ export async function runManagedLocalServe(
         dataDirectory: directory,
         plan: javaLaunch,
         env: launcherBaseEnv,
+        aotEnabled,
       });
     }
     if (options.managedOnly) {

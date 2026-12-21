@@ -15,6 +15,11 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
+import { isSessionReferenceSource } from '../../hooks/useAtMentionSources';
+import {
+  SESSION_DRAG_TYPE,
+  SessionDragContext,
+} from '../../hooks/useComposerWorkspace.js';
 import {
   classifySessionBackgroundState,
   getSidebarBackgroundTagVariant,
@@ -1455,6 +1460,7 @@ export function WebShellSidebar({
   const actions = useActions();
   const workspaceActions = useWorkspaceActions();
   const workspace = useWorkspace();
+  const sessionDrag = useContext(SessionDragContext);
   const autofixPrCtx = useAutofixPrOptional();
   const prWatchSummary = useMemo(
     () =>
@@ -1850,6 +1856,7 @@ export function WebShellSidebar({
   );
   const workspaceFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
+  const canDragSessions = workspaceFeatures?.includes('session_references');
   const workspaceGitPrs =
     projectFeaturesEnabled &&
     (workspaceFeatures?.includes('workspace_github_prs') ||
@@ -2572,8 +2579,11 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
-    if (!searchOpen) onSearchQueryChange?.('');
-  }, [onSearchQueryChange, searchOpen]);
+    setSearchOpen(false);
+  }, [sectionView]);
+  useEffect(() => {
+    if (!searchOpen || sectionView) onSearchQueryChange?.('');
+  }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -7544,7 +7554,7 @@ export function WebShellSidebar({
         statusIconKind,
         showUnread,
         secondaryStatusBadge,
-        dotLabel,
+        dotLabel: statusLabel,
       } = deriveSidebarRowStatus(session, completedUnread, liveStarting, t);
       const bgStatus = classifySessionBackgroundState(session);
       const bgTagVariant = getSidebarBackgroundTagVariant({
@@ -7556,8 +7566,17 @@ export function WebShellSidebar({
         ),
         liveStarting,
       });
-      // The tag next to the title already names background work; keeping main's
-      // background-kind secondary pill too would label the same row twice.
+      const backgroundIconOnly =
+        mobileOpen && bgTagVariant === 'background-only';
+      const trailingTag = backgroundIconOnly ? null : bgTagVariant;
+      // The trailing icon already names background work; repeating it in the
+      // leading spinner's name would announce the same state twice.
+      const dotLabel = backgroundIconOnly
+        ? t('bgStatus.sidebar.bgOnlyAria')
+        : mobileOpen && trailingTag === 'concurrent' && !retryingBadge
+          ? t('sidebar.running')
+          : statusLabel;
+      // Either the leading icon or the trailing tag already names background work.
       const rowSecondaryStatusBadge =
         bgTagVariant && secondaryStatusBadge?.kind === 'background'
           ? undefined
@@ -7626,7 +7645,7 @@ export function WebShellSidebar({
       // stack badges move to the second line, leaving only the tree toggle and
       // background tag adjacent to the slot.
       const reserveActionsWidth =
-        Boolean(bgTagVariant) ||
+        Boolean(trailingTag) ||
         (details
           ? Boolean(tree && tree.childCount > 0)
           : hasPrBadge ||
@@ -7641,8 +7660,24 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           worktreeLabel,
         });
+      const draggable =
+        canDragSessions &&
+        sessionDrag &&
+        !isEditing &&
+        !detailsReadOnly &&
+        isSessionReferenceSource(session);
       return withDetails(
         <SessionRowContainer
+          draggable={draggable || undefined}
+          onDragStart={(event) => {
+            if (!draggable) return;
+            sessionDrag.current = session;
+            event.dataTransfer.effectAllowed = 'copy';
+            event.dataTransfer.setData(SESSION_DRAG_TYPE, session.sessionId);
+          }}
+          onDragEnd={() => {
+            if (sessionDrag) sessionDrag.current = null;
+          }}
           // Always allow touch long-press on actionable rows (useLongPress
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
@@ -7729,7 +7764,12 @@ export function WebShellSidebar({
                 className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
-              {bgTagVariant && <SessionBackgroundTag variant={bgTagVariant} />}
+              {trailingTag && (
+                <SessionBackgroundTag
+                  variant={trailingTag}
+                  iconOnly={Boolean(mobileOpen)}
+                />
+              )}
               <SessionRowMeta
                 details={details}
                 useActionSheet={useActionSheet}
@@ -7947,6 +7987,8 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
+      canDragSessions,
+      sessionDrag,
       editingRecent,
       selectionMode,
       refreshSelectedSession,
@@ -7992,6 +8034,7 @@ export function WebShellSidebar({
       sessionActionItems,
       inlineActionItems,
       isTouchActions,
+      mobileOpen,
       useActionSheet,
       isUltraNarrowHost,
       actionSheetTarget?.identity,
@@ -9564,14 +9607,18 @@ export function WebShellSidebar({
           activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
           managedLoading={searchManagedSnapshot?.searchLoading}
           managedFailed={searchManagedSnapshot?.searchFailed}
+          managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
+          onManagedSearchScopeChange={
+            searchManagedSnapshot?.onSearchScopeChange
+          }
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />
             ) : undefined
           }
           onQueryChange={(query) => {
-            onSearchQueryChange?.(query);
+            onSearchQueryChange?.(sectionView ? '' : query);
           }}
           onClose={() => {
             setSearchOpen(false);

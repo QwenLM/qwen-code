@@ -306,10 +306,15 @@ export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'serve', key: 'cleanup' },
   // A repository must not redirect the Java runtime executed by local Managed.
   { section: 'managed', key: 'javaHome' },
+  // A repository must not redirect Managed local persistence or probe local
+  // env vars/files via database credential settings.
+  { section: 'managed', key: 'database' },
   { section: 'serve', key: 'oauth' },
   // A repository must not raise daemon autofix concurrency, enable the central
   // driver, or opt into automated worktree detach / branch cleanup.
   { section: 'serve', key: 'autofixPr' },
+  // A repository must not opt the daemon into background session archiving.
+  { section: 'serve', key: 'inboxAutopilot' },
   { section: 'ui', key: 'allowedApprovalModes' },
 ] as const satisfies ReadonlyArray<{
   readonly section: keyof Settings;

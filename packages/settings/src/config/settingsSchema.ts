@@ -8,7 +8,7 @@ import {
   DEFAULT_WORKTREE_ROOT,
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import { EXPERIMENTAL_FEATURE_SETTINGS } from './settings-schema-experimental.js';
 import { STREAM_RETRY_GENERATION_CONFIG_SETTINGS } from './settings-schema-stream-retry.js';
 import {
   DISABLE_ALL_HOOKS_SETTING,
@@ -17,6 +17,7 @@ import {
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
@@ -479,6 +480,7 @@ const SETTINGS_SCHEMA = {
       cleanup: SERVE_CLEANUP_SETTINGS,
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
+      inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
     },
   },
 
@@ -4770,7 +4772,7 @@ const SETTINGS_SCHEMA = {
           'Enable agent team collaboration tools (experimental). When enabled, the model can create agent teams and coordinate work using team_create, team_delete, send_message, task_create, task_update, and task_list tools. Can also be enabled via QWEN_CODE_ENABLE_AGENT_TEAM=1 environment variable.',
         showInDialog: true,
       },
-      ...AGENT_LOOP_EXPERIMENTAL_SETTINGS,
+      ...EXPERIMENTAL_FEATURE_SETTINGS,
       modelAvailabilityTracking: {
         type: 'boolean',
         label: 'Model Availability Tracking',
