@@ -1409,6 +1409,9 @@ export const ComposerTaskChips = forwardRef<
           const srDetail =
             isSingleLocal && singleSummary
               ? [
+                  singleUnavailableReason
+                    ? t(singleUnavailableReason)
+                    : undefined,
                   singleDuration,
                   backgroundIdleSingle
                     ? t('bgStatus.composer.backgroundIdleAria')

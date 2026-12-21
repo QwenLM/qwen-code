@@ -543,6 +543,11 @@ describe('ComposerTaskChips', () => {
     const chip = chips()[0];
     expect(chip.getAttribute('aria-disabled')).toBe('true');
     expect(chip.title).toBe('Creating…');
+    const gatedDescId = chip.getAttribute('aria-describedby');
+    expect(gatedDescId).toBeTruthy();
+    expect(document.getElementById(gatedDescId!)?.textContent).toContain(
+      'Creating…',
+    );
     act(() => chip.focus());
     expect(document.activeElement).toBe(chip);
     act(() => chip.click());
@@ -557,6 +562,11 @@ describe('ComposerTaskChips', () => {
     render([task], readyProps);
     expect(chips()[0].hasAttribute('aria-disabled')).toBe(false);
     expect(chips()[0].title).toBe(task.label);
+    const readyDescId = chips()[0].getAttribute('aria-describedby');
+    expect(readyDescId).toBeTruthy();
+    expect(document.getElementById(readyDescId!)?.textContent).not.toContain(
+      'Creating…',
+    );
     act(() => chips()[0].click());
     expect(onSelectTask).toHaveBeenCalledExactlyOnceWith(task, true);
   });
