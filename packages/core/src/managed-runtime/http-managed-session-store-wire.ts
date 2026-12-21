@@ -31,6 +31,8 @@ export interface WriterGrant {
   readonly recoveryImages: boolean;
   /** The writer's boot holds a live boot lease, so the writer may take the longest lease. */
   readonly bootLease: boolean;
+  /** The Store applies `transactions:commit-batch`. */
+  readonly commitBatches?: boolean;
   readonly actionParkIdleMs?: number;
   readonly activationLease?: ManagedSessionActivationLease;
   readonly writerGeneration: number;
@@ -68,6 +70,7 @@ export function parseWriterGrant(value: unknown): WriterGrant {
     ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
     recoveryImages: record['recoveryImages'] === true,
     bootLease: record['bootLease'] === true,
+    ...(record['commitBatches'] === true ? { commitBatches: true } : {}),
     ...(typeof record['actionParkIdleMs'] === 'number' &&
     Number.isSafeInteger(record['actionParkIdleMs']) &&
     record['actionParkIdleMs'] > 0

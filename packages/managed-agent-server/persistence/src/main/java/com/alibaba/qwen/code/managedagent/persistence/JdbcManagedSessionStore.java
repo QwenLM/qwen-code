@@ -312,6 +312,12 @@ public class JdbcManagedSessionStore
         return commits.commit(tenantId, sessionId, writerToken, request, authority);
     }
 
+    @Transactional(isolation = Isolation.READ_COMMITTED)
+    public List<CommitReceipt> commitBatch(String tenantId, String sessionId, String writerToken,
+            List<CommitTransactionRequest> requests) {
+        return commits.commitBatch(tenantId, sessionId, writerToken, requests);
+    }
+
     @Transactional(readOnly = true)
     public RestoreHead restore(String tenantId, String workspaceId,
             String sessionId, String writerToken) {

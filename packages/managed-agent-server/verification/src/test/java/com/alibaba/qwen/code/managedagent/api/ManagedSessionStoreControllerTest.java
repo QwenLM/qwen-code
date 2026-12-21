@@ -2,15 +2,18 @@ package com.alibaba.qwen.code.managedagent.api;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitBatchRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.CommitReceipt;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.WriterGrant;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedUserMessageStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSessionResourceObjects;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedNativeJournalSnapshots;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore.Message;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.CannotAcquireLockException;
 import org.springframework.dao.DeadlockLoserDataAccessException;
@@ -67,6 +70,7 @@ class ManagedSessionStoreControllerTest {
             assertThat(advertised.wakeActionParking()).isTrue();
             assertThat(advertised.suspensionPlacementRelease()).isTrue();
             assertThat(advertised.ephemeralTextDeltas()).isTrue();
+            assertThat(advertised.commitBatches()).isTrue();
             assertThat(advertised.actionParkIdleMs()).isEqualTo(30_000L);
         }
         properties.getActionParking().setEnabled(false);
@@ -83,6 +87,7 @@ class ManagedSessionStoreControllerTest {
         assertThat(grant.wakeActionParking()).isFalse();
         assertThat(grant.suspensionPlacementRelease()).isFalse();
         assertThat(grant.ephemeralTextDeltas()).isFalse();
+        assertThat(grant.commitBatches()).isFalse();
         assertThat(grant.actionParkIdleMs()).isNull();
         assertThat(grant.bootLease()).isFalse();
 
@@ -107,6 +112,29 @@ class ManagedSessionStoreControllerTest {
 
         assertThat(actual).isSameAs(receipt);
         verify(store, times(3)).commit(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void commitBatchRetriesDeadlockVictimsAndRefusesLifecycleAuthority() {
+        var receipt = new CommitReceipt(2, "tx-1", "cmd-1", "commitMessage", 1, 1, 1, "a".repeat(64), false);
+        var deadlock = new DeadlockLoserDataAccessException("deadlock", new SQLException("deadlock", "40001", 1213));
+        when(store.commitBatch(any(), any(), any(), any()))
+                .thenThrow(deadlock)
+                .thenReturn(List.of(receipt));
+        var request = new CommitBatchRequest(List.of());
+
+        assertThat(controller.commitBatch(new TenantContext("tenant", "actor"), "session", "token", request,
+                new HttpHeaders())).containsExactly(receipt);
+        verify(store, times(2)).commitBatch(any(), any(), any(), any());
+
+        var lifecycle = new HttpHeaders();
+        lifecycle.add(RuntimeLifecycleAuthority.OPERATION_HEADER, "operation-1");
+        lifecycle.add(RuntimeLifecycleAuthority.GENERATION_HEADER, "1");
+        assertThatThrownBy(() -> controller.commitBatch(new TenantContext("tenant", "actor"), "session", "token",
+                request, lifecycle))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        verify(store, times(2)).commitBatch(any(), any(), any(), any());
     }
 
     @Test
