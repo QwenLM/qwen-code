@@ -253,6 +253,7 @@ export default defineConfig({
         'src/support/services/voice-model.ts',
         'src/support/services/voice-service.ts',
         'src/support/services/voice-transcriber.ts',
+        'src/support/services/web-shell-brand.ts',
         'src/support/ui/utils/export/collect.ts',
         'src/support/ui/utils/export/export-transcript-document.ts',
         'src/support/ui/utils/export/formatters/html.ts',
