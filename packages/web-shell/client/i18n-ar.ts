@@ -43,6 +43,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_AR } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_AR } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_AR } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_AR } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_AR } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_AR } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_AR } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_AR } from './components/managed/managed-local-ops-messages.js';
@@ -98,6 +99,7 @@ export const AR: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_AR,
   ...WORKSPACE_PRS_S3_MESSAGES_AR,
   ...WORKSPACE_PRS_S4_MESSAGES_AR,
+  ...PR_PANEL_MESSAGES_AR,
   ...WATCH_FLEET_MESSAGES_AR,
   ...WATCH_FIX_CHECK_MESSAGES_AR,
   ...MANAGED_LOCAL_OPS_MESSAGES_AR,
@@ -105,6 +107,12 @@ export const AR: Messages = {
   ...WORKTREE_LOCK_MESSAGES_AR,
   ...LIVE_COMMAND_MESSAGES.ar,
   ...TASK_OBSERVABILITY_MESSAGES_AR,
+  'user.sentFrom': (v) => `من ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentTo': (v) => `إلى ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `الجلسة الأصل · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `الجلسة الأصل · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'أرسلها شخص',
   'sidebar.sessionPrOpenExternal': (v) =>
     `فتح طلب السحب #${v?.number ?? ''} على GitHub`,
 };

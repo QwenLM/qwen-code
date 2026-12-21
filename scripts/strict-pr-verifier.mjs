@@ -58,6 +58,7 @@ const SERVE_MODULES_TESTED_IN_CLI = new Set([
   'commands/autofix-pr/refusal.ts',
   'commands/autofix-pr/schedule.ts',
   'config/config.ts',
+  'services/web-shell-brand.ts',
 ]);
 // The autofix modules moved from packages/cli/src/commands/autofix-pr, with
 // their tests.
