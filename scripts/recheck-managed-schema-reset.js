@@ -126,18 +126,121 @@ function createApiClient({ apiBase, token, fetchImpl }) {
   return { request, paginate };
 }
 
-function selectLatestCiRun(runs, headSha, prNumber) {
+const normalizeRepo = (name) =>
+  typeof name === 'string' && name.length > 0 ? name.toLowerCase() : null;
+
+export function selectLatestCiRun(runs, pr, prNumber) {
+  const headSha = pr?.head?.sha;
+  if (!SHA_RE.test(String(headSha ?? ''))) return { status: 'none' };
+  const targetRepo = normalizeRepo(pr?.head?.repo?.full_name);
+  const targetBranch =
+    typeof pr?.head?.ref === 'string' && pr.head.ref.length > 0
+      ? pr.head.ref
+      : null;
+
   const candidates = runs.filter(
     (run) => run?.event === 'pull_request' && run?.head_sha === headSha,
   );
-  if (candidates.length === 0) return null;
-  const prMatched = candidates.filter((run) =>
-    Array.isArray(run.pull_requests)
-      ? run.pull_requests.some((pr) => pr?.number === prNumber)
-      : false,
-  );
-  const pool = prMatched.length > 0 ? prMatched : candidates;
-  return pool.reduce((best, cur) => (cur.id > best.id ? cur : best));
+  if (candidates.length === 0) return { status: 'none' };
+
+  const attributed = [];
+  const unattributed = [];
+
+  for (const run of candidates) {
+    const linkedPrs = Array.isArray(run.pull_requests) ? run.pull_requests : [];
+    if (linkedPrs.length > 0) {
+      if (linkedPrs.some((linked) => linked?.number === prNumber)) {
+        attributed.push(run);
+      }
+      // Runs explicitly linked only to other PR numbers are excluded, never guessed.
+      continue;
+    }
+
+    const runRepo = normalizeRepo(run.head_repository?.full_name);
+    const runBranch =
+      typeof run.head_branch === 'string' && run.head_branch.length > 0
+        ? run.head_branch
+        : null;
+
+    if (targetRepo && targetBranch && runRepo && runBranch) {
+      if (runRepo === targetRepo && runBranch === targetBranch) {
+        attributed.push(run);
+      }
+      // Explicitly belongs to a different head repo or branch; exclude.
+      continue;
+    }
+
+    // Empty pull_requests and incomplete repo/branch metadata: cannot prove ownership.
+    unattributed.push(run);
+  }
+
+  if (attributed.length === 0) {
+    if (unattributed.length > 0) {
+      return {
+        status: 'ambiguous',
+        runIds: unattributed.map((r) => r.id).sort((a, b) => a - b),
+      };
+    }
+    return { status: 'none' };
+  }
+
+  const best = attributed.reduce((acc, cur) => (cur.id > acc.id ? cur : acc));
+  const newerAmbiguous = unattributed.filter((r) => r.id > best.id);
+  if (newerAmbiguous.length > 0) {
+    return {
+      status: 'ambiguous',
+      runIds: newerAmbiguous.map((r) => r.id).sort((a, b) => a - b),
+    };
+  }
+  return { status: 'matched', run: best };
+}
+
+async function fetchFreshPr(api, repo, prNumber, signalHeadSha, action, log) {
+  const prRes = await api.request('GET', `/repos/${repo}/pulls/${prNumber}`);
+  const pr = prRes.json;
+  if (!pr || typeof pr !== 'object') {
+    throw new Error(`Empty pull request response for PR #${prNumber}`);
+  }
+  if (pr.state !== 'open') {
+    log(`PR #${prNumber} is ${pr.state}; skipping recheck.`);
+    return {
+      fresh: false,
+      result: { actionTaken: 'noop', reason: 'pr_not_open' },
+    };
+  }
+  if (pr.head?.sha !== signalHeadSha) {
+    log(
+      `PR #${prNumber} head moved (${signalHeadSha.slice(0, 12)} -> ${String(pr.head?.sha ?? '').slice(0, 12)}); skipping stale signal.`,
+    );
+    return {
+      fresh: false,
+      result: { actionTaken: 'noop', reason: 'head_moved' },
+    };
+  }
+
+  const hasLabel =
+    Array.isArray(pr.labels) &&
+    pr.labels.some((label) => label?.name === BREAKING_RESET_LABEL);
+  if (action === 'labeled' && !hasLabel) {
+    log(
+      `PR #${prNumber} no longer carries '${BREAKING_RESET_LABEL}'; skipping superseded labeled signal.`,
+    );
+    return {
+      fresh: false,
+      result: { actionTaken: 'noop', reason: 'label_state_changed' },
+    };
+  }
+  if (action === 'unlabeled' && hasLabel) {
+    log(
+      `PR #${prNumber} now carries '${BREAKING_RESET_LABEL}'; skipping superseded unlabeled signal.`,
+    );
+    return {
+      fresh: false,
+      result: { actionTaken: 'noop', reason: 'label_state_changed' },
+    };
+  }
+
+  return { fresh: true, pr };
 }
 
 async function verifyForkSignalWorkflowUnmodified(
@@ -226,41 +329,21 @@ export async function recheckManagedSchemaReset({
   const api = createApiClient({ apiBase, token, fetchImpl });
   const { prNumber, action } = signal;
 
-  const prRes = await api.request('GET', `/repos/${repo}/pulls/${prNumber}`);
-  const pr = prRes.json;
-  if (!pr || typeof pr !== 'object') {
-    throw new Error(`Empty pull request response for PR #${prNumber}`);
-  }
-  if (pr.state !== 'open') {
-    log(`PR #${prNumber} is ${pr.state}; skipping recheck.`);
-    return { actionTaken: 'noop', reason: 'pr_not_open' };
-  }
-  if (pr.head?.sha !== signalHeadSha) {
-    log(
-      `PR #${prNumber} head moved (${signalHeadSha.slice(0, 12)} -> ${String(pr.head?.sha ?? '').slice(0, 12)}); skipping stale signal.`,
-    );
-    return { actionTaken: 'noop', reason: 'head_moved' };
-  }
-
-  const hasLabel =
-    Array.isArray(pr.labels) &&
-    pr.labels.some((label) => label?.name === BREAKING_RESET_LABEL);
-  if (action === 'labeled' && !hasLabel) {
-    log(
-      `PR #${prNumber} no longer carries '${BREAKING_RESET_LABEL}'; skipping superseded labeled signal.`,
-    );
-    return { actionTaken: 'noop', reason: 'label_state_changed' };
-  }
-  if (action === 'unlabeled' && hasLabel) {
-    log(
-      `PR #${prNumber} now carries '${BREAKING_RESET_LABEL}'; skipping superseded unlabeled signal.`,
-    );
-    return { actionTaken: 'noop', reason: 'label_state_changed' };
-  }
+  const initial = await fetchFreshPr(
+    api,
+    repo,
+    prNumber,
+    signalHeadSha,
+    action,
+    log,
+  );
+  if (!initial.fresh) return initial.result;
+  const { pr } = initial;
 
   // Fork PRs execute `pull_request` workflows from the PR tree; refuse any
   // signal from a fork that modified the signal workflow itself.
-  const isFork = (pr.head?.repo?.full_name ?? '') !== repo;
+  const isFork =
+    normalizeRepo(pr.head?.repo?.full_name) !== normalizeRepo(repo);
   const filesPage = await api.paginate(
     `/repos/${repo}/pulls/${prNumber}/files?per_page=100`,
     (body) => body,
@@ -318,15 +401,26 @@ export async function recheckManagedSchemaReset({
       `Pagination limit exceeded while listing ${CI_WORKFLOW_FILE} runs for ${signalHeadSha}`,
     );
   }
-  const ciRun = selectLatestCiRun(runsPage.items, signalHeadSha, prNumber);
-  if (!ciRun) {
+  const selection = selectLatestCiRun(runsPage.items, pr, prNumber);
+  if (selection.status === 'none') {
     log(
-      `No ${CI_WORKFLOW_FILE} pull_request run found for PR #${prNumber} @ ${signalHeadSha.slice(0, 12)}; nothing to re-evaluate.`,
+      `No ${CI_WORKFLOW_FILE} pull_request run attributed to PR #${prNumber} @ ${signalHeadSha.slice(0, 12)}; nothing to re-evaluate.`,
     );
     return { actionTaken: 'noop', reason: 'no_ci_run' };
   }
+  if (selection.status === 'ambiguous') {
+    throw new Error(
+      `Ambiguous ${CI_WORKFLOW_FILE} pull_request run attribution for PR #${prNumber} @ ${signalHeadSha.slice(0, 12)} (unattributed run IDs: ${selection.runIds.join(', ')}); refusing to guess.`,
+    );
+  }
+  const ciRun = selection.run;
 
-  if (ciRun.status === 'action_required') {
+  // GitHub reports unapproved first-time fork runs as
+  // status="completed", conclusion="action_required" with an empty jobs list.
+  if (
+    ciRun.status === 'action_required' ||
+    ciRun.conclusion === 'action_required'
+  ) {
     log(
       `CI run ${ciRun.id} for PR #${prNumber} @ ${signalHeadSha.slice(0, 12)} is awaiting approval (action_required); skipping recheck.`,
     );
@@ -338,6 +432,16 @@ export async function recheckManagedSchemaReset({
   }
 
   if (ciRun.status !== 'completed') {
+    const beforeCancel = await fetchFreshPr(
+      api,
+      repo,
+      prNumber,
+      signalHeadSha,
+      action,
+      log,
+    );
+    if (!beforeCancel.fresh) return beforeCancel.result;
+
     // Eliminate the TOCTOU window where Lint & Static already ran (or is
     // running) against the pre-toggle label state while the parent CI run is
     // still in progress.
@@ -350,12 +454,26 @@ export async function recheckManagedSchemaReset({
     );
     const deadline = now() + cancelTimeoutMs;
     let currentStatus = ciRun.status;
+    let currentConclusion = ciRun.conclusion ?? null;
     while (currentStatus !== 'completed') {
       const checkRes = await api.request(
         'GET',
         `/repos/${repo}/actions/runs/${ciRun.id}`,
       );
       currentStatus = checkRes.json?.status;
+      currentConclusion = checkRes.json?.conclusion ?? null;
+      // Re-check live PR state on every poll (and right after completion) so
+      // a push to a new SHA B never has old SHA A re-enqueued into the same
+      // per-branch concurrency group, which would cancel B's CI.
+      const pollFresh = await fetchFreshPr(
+        api,
+        repo,
+        prNumber,
+        signalHeadSha,
+        action,
+        log,
+      );
+      if (!pollFresh.fresh) return pollFresh.result;
       if (currentStatus === 'completed') break;
       if (now() >= deadline) {
         throw new Error(
@@ -363,6 +481,16 @@ export async function recheckManagedSchemaReset({
         );
       }
       await sleep(cancelPollIntervalMs);
+    }
+    if (currentConclusion === 'action_required') {
+      log(
+        `CI run ${ciRun.id} for PR #${prNumber} @ ${signalHeadSha.slice(0, 12)} settled as action_required; skipping rerun.`,
+      );
+      return {
+        actionTaken: 'noop',
+        reason: 'ci_run_action_required',
+        runId: ciRun.id,
+      };
     }
     await api.request('POST', `/repos/${repo}/actions/runs/${ciRun.id}/rerun`);
     log(
@@ -400,6 +528,15 @@ export async function recheckManagedSchemaReset({
       return { actionTaken: 'noop', reason: 'already_red', jobId: lintJob.id };
     }
     if (lintJob.conclusion === 'success' || lintJob.conclusion === 'failure') {
+      const beforeJobRerun = await fetchFreshPr(
+        api,
+        repo,
+        prNumber,
+        signalHeadSha,
+        action,
+        log,
+      );
+      if (!beforeJobRerun.fresh) return beforeJobRerun.result;
       await api.request(
         'POST',
         `/repos/${repo}/actions/jobs/${lintJob.id}/rerun`,
@@ -411,6 +548,15 @@ export async function recheckManagedSchemaReset({
     }
   }
 
+  const beforeRunRerun = await fetchFreshPr(
+    api,
+    repo,
+    prNumber,
+    signalHeadSha,
+    action,
+    log,
+  );
+  if (!beforeRunRerun.fresh) return beforeRunRerun.result;
   await api.request('POST', `/repos/${repo}/actions/runs/${ciRun.id}/rerun`);
   log(
     `Triggered full rerun of CI run ${ciRun.id} for PR #${prNumber} @ ${signalHeadSha.slice(0, 12)} (${action}).`,

@@ -80,7 +80,7 @@ function makeMockFetch(routes) {
 function openPr(overrides = {}) {
   return {
     state: 'open',
-    head: { sha: HEAD_SHA, repo: { full_name: REPO } },
+    head: { sha: HEAD_SHA, ref: 'fix/schema', repo: { full_name: REPO } },
     base: { ref: 'main' },
     labels: [],
     changed_files: 1,
@@ -271,6 +271,9 @@ describe('recheck-managed-schema-reset logic', () => {
             id: 2001,
             event: 'pull_request',
             head_sha: HEAD_SHA,
+            head_branch: 'fix/schema',
+            head_repository: { full_name: REPO },
+            pull_requests: [{ number: 42 }],
             status: 'completed',
           },
         ],
@@ -315,6 +318,9 @@ describe('recheck-managed-schema-reset logic', () => {
               id: 3001,
               event: 'pull_request',
               head_sha: HEAD_SHA,
+              head_branch: 'fix/schema',
+              head_repository: { full_name: REPO },
+              pull_requests: [{ number: 42 }],
               status: 'completed',
             },
           ],
@@ -352,6 +358,9 @@ describe('recheck-managed-schema-reset logic', () => {
             id: 4001,
             event: 'pull_request',
             head_sha: HEAD_SHA,
+            head_branch: 'fix/schema',
+            head_repository: { full_name: REPO },
+            pull_requests: [{ number: 42 }],
             status: 'in_progress',
           },
         ],
@@ -396,6 +405,9 @@ describe('recheck-managed-schema-reset logic', () => {
             id: 4002,
             event: 'pull_request',
             head_sha: HEAD_SHA,
+            head_branch: 'fix/schema',
+            head_repository: { full_name: REPO },
+            pull_requests: [{ number: 42 }],
             status: 'in_progress',
           },
         ],
@@ -475,7 +487,11 @@ describe('recheck-managed-schema-reset logic', () => {
     const { fetchImpl: cleanForkFetch } = makeMockFetch({
       [`GET /repos/${REPO}/pulls/57`]: jsonResponse(
         openPr({
-          head: { sha: HEAD_SHA, repo: { full_name: 'contributor/qwen-code' } },
+          head: {
+            sha: HEAD_SHA,
+            ref: 'feat/fork-schema',
+            repo: { full_name: 'contributor/qwen-code' },
+          },
           base: { ref: 'main', sha: BASE_SHA },
           changed_files: 3500,
         }),
@@ -495,6 +511,9 @@ describe('recheck-managed-schema-reset logic', () => {
             id: 5701,
             event: 'pull_request',
             head_sha: HEAD_SHA,
+            head_branch: 'feat/fork-schema',
+            head_repository: { full_name: 'contributor/qwen-code' },
+            pull_requests: [],
             status: 'completed',
           },
         ],
@@ -555,7 +574,15 @@ describe('recheck-managed-schema-reset logic', () => {
 
   it('no-ops on action_required CI runs and falls back to full run rerun when Lint & Static was cancelled or skipped', async () => {
     const { fetchImpl: actionReqFetch } = makeMockFetch({
-      [`GET /repos/${REPO}/pulls/58`]: jsonResponse(openPr()),
+      [`GET /repos/${REPO}/pulls/58`]: jsonResponse(
+        openPr({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'fix/first-time-fork',
+            repo: { full_name: 'first-time/qwen-code' },
+          },
+        }),
+      ),
       [`GET /repos/${REPO}/pulls/58/files?per_page=100`]: jsonResponse([
         { filename: `${SCHEMA_PREFIX}V1__managed_schema.sql` },
       ]),
@@ -565,7 +592,11 @@ describe('recheck-managed-schema-reset logic', () => {
             id: 5801,
             event: 'pull_request',
             head_sha: HEAD_SHA,
-            status: 'action_required',
+            head_branch: 'fix/first-time-fork',
+            head_repository: { full_name: 'first-time/qwen-code' },
+            pull_requests: [],
+            status: 'completed',
+            conclusion: 'action_required',
           },
         ],
       }),
@@ -588,6 +619,9 @@ describe('recheck-managed-schema-reset logic', () => {
               id: 5901,
               event: 'pull_request',
               head_sha: HEAD_SHA,
+              head_branch: 'fix/schema',
+              head_repository: { full_name: REPO },
+              pull_requests: [{ number: 59 }],
               status: 'completed',
             },
           ],

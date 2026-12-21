@@ -25,9 +25,10 @@ defaults:
     shell: 'bash'
 
 concurrency:
-  # Keyed on conclusion as well as head SHA so a `skipped` signal (unrelated
-  # label) never enters the same concurrency group as a real `success` signal.
-  group: 'managed-schema-reset-recheck-${{ github.event.workflow_run.conclusion }}-${{ github.event.workflow_run.head_sha }}'
+  # Keyed on conclusion, head repo, head branch, and head SHA so skipped
+  # signals never contend with real signals and two PRs sharing one SHA on
+  # different branches/forks never drop each other's pending recheck runs.
+  group: 'managed-schema-reset-recheck-${{ github.event.workflow_run.conclusion }}-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}-${{ github.event.workflow_run.head_sha }}'
   cancel-in-progress: false
 
 jobs:
