@@ -56,14 +56,17 @@ bash "$bootstrap/prepare-release-runner.sh"
 node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
 bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"`;
 
-const isInlinePreflight = (step) =>
-  step?.uses === undefined &&
-  step?.if === "${{ runner.environment == 'self-hosted' }}" &&
-  step?.['working-directory'] === '${{ runner.temp }}' &&
-  step?.shell === 'bash' &&
-  step?.env?.GH_TOKEN === '${{ github.token }}' &&
-  step?.env?.WORKFLOW_SHA === '${{ github.workflow_sha }}' &&
-  step?.run === canonicalPreflightBootstrap;
+const inlinePreflight =
+  (condition = "${{ runner.environment == 'self-hosted' }}") =>
+  (step) =>
+    step?.uses === undefined &&
+    step?.if === condition &&
+    step?.['working-directory'] === '${{ runner.temp }}' &&
+    step?.shell === 'bash' &&
+    step?.env?.GH_TOKEN === '${{ github.token }}' &&
+    step?.env?.WORKFLOW_SHA === '${{ github.workflow_sha }}' &&
+    step?.run === canonicalPreflightBootstrap;
+const isInlinePreflight = inlinePreflight();
 
 // The VSCode build is a matrix: only the universal leg is architecture-free.
 const matrixLeg = (file, id) =>
@@ -185,19 +188,37 @@ describe('downstream release pool', () => {
     for (const [file, id] of [
       ...routes,
       ...x64Routes,
+      ['desktop-release', 'prepare'],
+      ['release-managed-runtime', 'prepare'],
       ['sync-release-to-oss', 'prepare'],
       ['release-sdk', 'build-sdk'],
       ['audio-capture-prebuilds', 'build'],
       ['audio-capture-prebuilds', 'collect'],
     ]) {
       const steps = workflow(file).jobs[id].steps;
-      const preflight = steps.findIndex(isInlinePreflight);
+      const managedPrepare =
+        file === 'release-managed-runtime' && id === 'prepare';
+      const preflight = steps.findIndex(
+        inlinePreflight(
+          managedPrepare
+            ? "${{ runner.environment == 'self-hosted' && steps.gate.outputs.eligible == 'true' }}"
+            : undefined,
+        ),
+      );
       const checkout = steps.findIndex((s) =>
         s.uses?.startsWith('actions/checkout@'),
       );
       expect(preflight, `${file}/${id}`).toBeGreaterThanOrEqual(0);
       if (checkout !== -1)
         expect(preflight, `${file}/${id}`).toBeLessThan(checkout);
+      if (managedPrepare) {
+        const gate = steps.findIndex((s) => s.id === 'gate');
+        expect(gate).toBeGreaterThanOrEqual(0);
+        expect(gate).toBeLessThan(preflight);
+        expect(steps[checkout]?.if).toBe(
+          "${{ steps.gate.outputs.eligible == 'true' }}",
+        );
+      }
       for (const step of steps) {
         expect(String(step.uses ?? ''), `${file}/${id}`).not.toMatch(/^\$\//);
       }
