@@ -21,9 +21,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 import { checkReleaseTarballExecBits } from '../check-release-tarball-exec-bits.mjs';
 import {
+  applyRequiredTools,
   applySignedMacosHelpers,
   listMacosNativeHelperPaths,
-  loadReleasePlatformSpecs,
+  loadReleaseRequiredTools,
+  parseRequiredToolsJson,
   verifyStandaloneDarwinArchives,
   writeHelperChecksums,
 } from '../macos-native-helpers.mjs';
@@ -424,26 +426,118 @@ describe('macos-native-helpers', () => {
 
     // Roots without a readable matrix keep this checkout's strict table.
     const emptyRoot = makeTempDir('empty-root-');
-    expect(await loadReleasePlatformSpecs(emptyRoot)).toEqual(
-      NATIVE_PLATFORM_SPECS,
-    );
+    expect(
+      applyRequiredTools(await loadReleaseRequiredTools(emptyRoot)),
+    ).toEqual(NATIVE_PLATFORM_SPECS);
     const brokenRoot = makeTempDir('broken-root-');
     mkdirSync(join(brokenRoot, 'scripts'), { recursive: true });
     writeFileSync(
       join(brokenRoot, 'scripts', 'release-packages.mjs'),
       "throw new Error('broken release matrix');\n",
     );
-    expect(await loadReleasePlatformSpecs(brokenRoot)).toEqual(
-      NATIVE_PLATFORM_SPECS,
+    expect(
+      applyRequiredTools(await loadReleaseRequiredTools(brokenRoot)),
+    ).toEqual(NATIVE_PLATFORM_SPECS);
+    expect(Object.keys(await loadReleaseRequiredTools(oldRoot))).toHaveLength(
+      5,
     );
-    expect(await loadReleasePlatformSpecs(oldRoot)).toHaveLength(5);
+  });
+
+  it('distinguishes early releases without a matrix from a broken matrix', async () => {
+    // v0.29.4-era scripts load but predate NATIVE_PLATFORM_SPECS; its vendor
+    // only carries arm64 macOS session-scan.
+    const earlyRoot = makeTempDir('early-root-');
+    mkdirSync(join(earlyRoot, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(earlyRoot, 'scripts', 'release-packages.mjs'),
+      'export const INDEPENDENT_PACKAGES = [];\n',
+    );
+    const oldVendor = makeTempDir('early-vendor-');
+    seedHelpers(oldVendor, OLD_DARWIN_HELPERS, 'unsigned');
+
+    expect((await loadReleaseRequiredTools(earlyRoot))['darwin-x64']).toEqual([
+      'ripgrep',
+    ]);
+
+    // The unprivileged extraction step emits the map; the signing step only
+    // receives it as JSON data.
+    const extracted = spawnSync(
+      process.execPath,
+      [macosHelperScript, 'required-tools', '--release-root', earlyRoot],
+      { encoding: 'utf8' },
+    );
+    expect(extracted.status, extracted.stderr).toBe(0);
+    const line = extracted.stdout.trim();
+    expect(line).toMatch(/^required_tools=\{/);
+    const payload = line.slice('required_tools='.length);
+
+    const listed = spawnSync(
+      process.execPath,
+      [macosHelperScript, 'list', '--vendor-dir', oldVendor],
+      {
+        encoding: 'utf8',
+        env: { ...process.env, QWEN_RELEASE_REQUIRED_TOOLS: payload },
+      },
+    );
+    expect(listed.status, listed.stderr).toBe(0);
+    expect(listed.stdout.trim().split('\n')).toEqual(OLD_DARWIN_HELPERS);
+
+    // A broken matrix still falls back to the strict table and fails closed.
+    const brokenRoot = makeTempDir('early-broken-root-');
+    mkdirSync(join(brokenRoot, 'scripts'), { recursive: true });
+    writeFileSync(
+      join(brokenRoot, 'scripts', 'release-packages.mjs'),
+      "throw new Error('broken release matrix');\n",
+    );
+    const strict = spawnSync(
+      process.execPath,
+      [macosHelperScript, 'required-tools', '--release-root', brokenRoot],
+      { encoding: 'utf8' },
+    );
+    expect(strict.status, strict.stderr).toBe(0);
+    const strictListed = spawnSync(
+      process.execPath,
+      [macosHelperScript, 'list', '--vendor-dir', oldVendor],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          QWEN_RELEASE_REQUIRED_TOOLS: strict.stdout
+            .trim()
+            .slice('required_tools='.length),
+        },
+      },
+    );
+    expect(strictListed.status).not.toBe(0);
+    expect(strictListed.stderr).toContain(
+      'session-scan/x64-darwin/qwen-session-scan',
+    );
+
+    // Payload validation rejects unknown targets or tools.
+    expect(() =>
+      parseRequiredToolsJson(JSON.stringify({ 'unknown-target': ['ripgrep'] })),
+    ).toThrow(/unknown target/);
+    expect(() =>
+      parseRequiredToolsJson(
+        JSON.stringify({ 'darwin-x64': ['mystery-tool'] }),
+      ),
+    ).toThrow(/unknown tool/);
+    expect(() => parseRequiredToolsJson('{')).toThrow(/not valid JSON/);
+    expect(applyRequiredTools({ 'darwin-x64': ['ripgrep'] })).toContainEqual(
+      expect.objectContaining({
+        id: 'darwin-x64',
+        requiredTools: ['ripgrep'],
+      }),
+    );
   });
 
   it.skipIf(process.platform === 'win32')(
     'verifies older standalone archives against the selected release checkout',
     async () => {
       const oldRoot = seedOldReleaseRoot();
-      const platformSpecs = await loadReleasePlatformSpecs(oldRoot);
+      const platformSpecs = applyRequiredTools(
+        await loadReleaseRequiredTools(oldRoot),
+      );
       const signedDir = makeTempDir('old-standalone-signed-');
       seedHelpers(signedDir, OLD_DARWIN_HELPERS, 'signed');
       writeHelperChecksums(signedDir, platformSpecs);
@@ -501,7 +595,9 @@ describe('macos-native-helpers', () => {
     'checks older split native packages against the selected release checkout',
     async () => {
       const oldRoot = seedOldReleaseRoot();
-      const platformSpecs = await loadReleasePlatformSpecs(oldRoot);
+      const platformSpecs = applyRequiredTools(
+        await loadReleaseRequiredTools(oldRoot),
+      );
       const root = makeTempDir('old-split-');
       const distDir = join(root, 'dist');
       const nativeDir = join(root, 'dist-native');
@@ -658,5 +754,35 @@ describe('macos-native-helpers', () => {
     expect(signScript).toContain('xcrun notarytool submit');
     expect(signScript).toContain('TeamIdentifier=${APPLE_TEAM_ID}');
     expect(signScript).toContain('write-sums');
+
+    // Signing runs only workflow_sha-pinned code: the selected release commit's
+    // declaration is extracted in a credential-free job and passed as JSON data.
+    const requiredToolsJob = signYaml.jobs['required-tools'];
+    expect(signYaml.jobs.sign.needs).toBe('required-tools');
+    expect(requiredToolsJob.outputs.required_tools).toBe(
+      '${{ steps.resolve.outputs.required_tools }}',
+    );
+    for (const step of requiredToolsJob.steps) {
+      expect(JSON.stringify(step), step.name).not.toContain('secrets.');
+    }
+    const extractStep = requiredToolsJob.steps.find(
+      (step) => step.id === 'resolve',
+    );
+    expect(extractStep.run).toContain(
+      '.release-workflow/scripts/macos-native-helpers.mjs required-tools',
+    );
+    const signStep = signYaml.jobs.sign.steps.find((step) =>
+      String(step.run ?? '').includes('sign-macos-native-helpers.sh'),
+    );
+    expect(signStep.env.QWEN_RELEASE_REQUIRED_TOOLS).toBe(
+      '${{ needs.required-tools.outputs.required_tools }}',
+    );
+    expect(signStep.env).not.toHaveProperty('QWEN_RELEASE_ROOT');
+    const signReleaseCheckout = signYaml.jobs.sign.steps.find(
+      (step) => step.name === 'Checkout release vendor binaries',
+    );
+    expect(signReleaseCheckout.with['sparse-checkout']).toBe(
+      '/packages/core/vendor',
+    );
   });
 });

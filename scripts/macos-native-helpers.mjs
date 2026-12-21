@@ -38,25 +38,107 @@ import {
 export const SUMS_FILENAME = 'SHA256SUMS';
 const SHA256_RE = /^[0-9a-f]{64}$/;
 
-// Signing and release verification run workflow-pinned scripts against the
-// vendor tree of the selected release commit, which may predate newer helpers.
-// Read that checkout's own matrix when it carries one; isolated fixtures
-// without the module (or one that fails to load) keep this checkout's table.
-export async function loadReleasePlatformSpecs(releaseRoot) {
+// Targets whose session-scan requirement landed after the early releases that
+// predate NATIVE_PLATFORM_SPECS (e.g. v0.29.4).
+const LATE_SESSION_SCAN_TARGETS = new Set(['darwin-x64', 'win32-x64']);
+
+function requiredToolsMap(specs) {
+  return Object.fromEntries(
+    specs.map((spec) => [spec.id, [...spec.requiredTools]]),
+  );
+}
+
+function legacyRequiredToolsMap() {
+  return requiredToolsMap(
+    NATIVE_PLATFORM_SPECS.map((spec) =>
+      LATE_SESSION_SCAN_TARGETS.has(spec.id)
+        ? {
+            ...spec,
+            requiredTools: spec.requiredTools.filter(
+              (tool) => tool !== 'session-scan',
+            ),
+          }
+        : spec,
+    ),
+  );
+}
+
+// Runs in a step without signing credentials: reads the selected release
+// checkout's own tool declaration and returns a plain JSON-serializable map.
+// Early releases that load but predate NATIVE_PLATFORM_SPECS use the pre-S3
+// table; a missing or broken matrix falls back to this checkout's strict table.
+export async function loadReleaseRequiredTools(releaseRoot) {
   const matrixPath = join(
     resolve(releaseRoot),
     'scripts',
     'release-packages.mjs',
   );
-  if (!existsSync(matrixPath)) return NATIVE_PLATFORM_SPECS;
+  if (!existsSync(matrixPath)) return requiredToolsMap(NATIVE_PLATFORM_SPECS);
   try {
     const loaded = await import(pathToFileURL(matrixPath).href);
-    return Array.isArray(loaded.NATIVE_PLATFORM_SPECS)
-      ? loaded.NATIVE_PLATFORM_SPECS
-      : NATIVE_PLATFORM_SPECS;
+    if (Array.isArray(loaded.NATIVE_PLATFORM_SPECS)) {
+      return requiredToolsMap(
+        loaded.NATIVE_PLATFORM_SPECS.filter(
+          (spec) =>
+            spec &&
+            typeof spec.id === 'string' &&
+            Array.isArray(spec.requiredTools),
+        ),
+      );
+    }
+    return legacyRequiredToolsMap();
   } catch {
-    return NATIVE_PLATFORM_SPECS;
+    return requiredToolsMap(NATIVE_PLATFORM_SPECS);
   }
+}
+
+// Validates an extracted map against the workflow-pinned targets and tool
+// names, so a release payload cannot add paths or tools this workflow does not
+// know how to sign.
+export function applyRequiredTools(requiredToolsByTarget) {
+  if (
+    requiredToolsByTarget === null ||
+    typeof requiredToolsByTarget !== 'object' ||
+    Array.isArray(requiredToolsByTarget)
+  ) {
+    throw new Error('required tools payload must be a JSON object');
+  }
+  const knownTargets = new Set(NATIVE_PLATFORM_SPECS.map((spec) => spec.id));
+  const knownTools = new Set(NATIVE_VENDOR_TOOLS.map((tool) => tool.tool));
+  for (const [id, tools] of Object.entries(requiredToolsByTarget)) {
+    if (!knownTargets.has(id)) {
+      throw new Error(`required tools payload names unknown target: ${id}`);
+    }
+    if (
+      !Array.isArray(tools) ||
+      tools.some((tool) => typeof tool !== 'string')
+    ) {
+      throw new Error(`required tools for ${id} must be an array of strings`);
+    }
+    for (const tool of tools) {
+      if (!knownTools.has(tool)) {
+        throw new Error(`required tools for ${id} names unknown tool: ${tool}`);
+      }
+    }
+  }
+  return NATIVE_PLATFORM_SPECS.map((spec) =>
+    Object.hasOwn(requiredToolsByTarget, spec.id)
+      ? {
+          ...spec,
+          requiredTools: [...new Set(requiredToolsByTarget[spec.id])],
+        }
+      : spec,
+  );
+}
+
+export function parseRequiredToolsJson(raw) {
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('required tools payload is not valid JSON');
+  }
+  return applyRequiredTools(parsed);
 }
 
 export function sha256Buffer(buffer) {
@@ -297,11 +379,26 @@ function parseFlag(args, flag, defaultValue = '') {
 async function main(argv) {
   const [command, ...rest] = argv.slice(2);
   try {
+    if (command === 'required-tools') {
+      const releaseRoot = parseFlag(rest, '--release-root');
+      if (!releaseRoot) {
+        throw new Error('required-tools requires --release-root');
+      }
+      const requiredTools = await loadReleaseRequiredTools(releaseRoot);
+      process.stdout.write(`required_tools=${JSON.stringify(requiredTools)}\n`);
+      return;
+    }
+    const requiredToolsJson =
+      parseFlag(rest, '--required-tools-json') ||
+      process.env.QWEN_RELEASE_REQUIRED_TOOLS ||
+      '';
     const releaseRoot =
       parseFlag(rest, '--release-root') || process.env.QWEN_RELEASE_ROOT || '';
-    const platformSpecs = releaseRoot
-      ? await loadReleasePlatformSpecs(releaseRoot)
-      : NATIVE_PLATFORM_SPECS;
+    const platformSpecs = requiredToolsJson
+      ? parseRequiredToolsJson(requiredToolsJson)
+      : releaseRoot
+        ? applyRequiredTools(await loadReleaseRequiredTools(releaseRoot))
+        : NATIVE_PLATFORM_SPECS;
     if (command === 'list') {
       const vendorDir = parseFlag(rest, '--vendor-dir', 'packages/core/vendor');
       for (const rel of listMacosNativeHelperPaths(vendorDir, platformSpecs)) {
@@ -353,7 +450,7 @@ async function main(argv) {
       return;
     }
     throw new Error(
-      'usage: node scripts/macos-native-helpers.mjs <list|write-sums|apply|verify-standalone> [options]',
+      'usage: node scripts/macos-native-helpers.mjs <list|write-sums|apply|verify-standalone|required-tools> [options]',
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

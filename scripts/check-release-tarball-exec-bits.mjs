@@ -21,7 +21,8 @@
  * `sudo npm install -g` is only executable by others with 0111 set, and the
  * runtime heals cannot chmod such an install.
  *
- * Usage: node scripts/check-release-tarball-exec-bits.mjs [package-dir] [--release-root <dir>]
+ * Usage: node scripts/check-release-tarball-exec-bits.mjs [package-dir]
+ *   [--release-root <dir>] [--required-tools-json <json>]
  * Exit 0 = every spawned vendored binary keeps 0111; exit 1 = one does not,
  * or the gate could not measure (a Windows host, an unreadable directory, no
  * tarball, or no spawned vendored binaries). It never passes vacuously.
@@ -47,9 +48,11 @@ import {
   selectNativePlatformSpecsForManifest,
 } from './release-packages.mjs';
 import {
+  applyRequiredTools,
   assertHelperChecksum,
   extractTarEntryBuffer,
-  loadReleasePlatformSpecs,
+  loadReleaseRequiredTools,
+  parseRequiredToolsJson,
   readHelperChecksums,
 } from './macos-native-helpers.mjs';
 
@@ -480,11 +483,17 @@ async function main(argv) {
   const args = argv.slice(2);
   const packageDir = args[0] && !args[0].startsWith('--') ? args[0] : 'dist';
   try {
+    const requiredToolsJson =
+      parseFlag(args, '--required-tools-json') ||
+      process.env.QWEN_RELEASE_REQUIRED_TOOLS ||
+      '';
     const releaseRoot =
       parseFlag(args, '--release-root') || process.env.QWEN_RELEASE_ROOT || '';
-    const platformSpecs = releaseRoot
-      ? await loadReleasePlatformSpecs(releaseRoot)
-      : NATIVE_PLATFORM_SPECS;
+    const platformSpecs = requiredToolsJson
+      ? parseRequiredToolsJson(requiredToolsJson)
+      : releaseRoot
+        ? applyRequiredTools(await loadReleaseRequiredTools(releaseRoot))
+        : NATIVE_PLATFORM_SPECS;
     const { tarball, entries } = checkReleaseTarballExecBits(packageDir, {
       platformSpecs,
     });
