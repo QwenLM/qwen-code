@@ -68,7 +68,11 @@ function toPosixRelative(from: string, to: string): string {
   return rel === '' ? '.' : rel;
 }
 
-async function runGit(cwd: string, args: string[]): Promise<string> {
+async function runGit(
+  cwd: string,
+  args: string[],
+  trimOutput = true,
+): Promise<string> {
   try {
     const { stdout } = await execFileAsync('git', args, {
       cwd,
@@ -80,11 +84,15 @@ async function runGit(cwd: string, args: string[]): Promise<string> {
         LC_ALL: 'C',
       },
     });
-    return stdout.trim();
+    return trimOutput ? stdout.trim() : stdout;
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
     throw new SshWorktreeError('worktree_git_failed', detail);
   }
+}
+
+function stripLineEnding(value: string): string {
+  return value.replace(/\r?\n$/, '');
 }
 
 async function hasHiddenIndexFlags(cwd: string): Promise<boolean> {
@@ -245,7 +253,9 @@ function resolveContainedPath(root: string, relativePath: string): string {
 
 async function resolveCurrentBranch(cwd: string): Promise<string | null> {
   try {
-    const branch = await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']);
+    const branch = stripLineEnding(
+      await runGit(cwd, ['rev-parse', '--abbrev-ref', 'HEAD'], false),
+    );
     return branch && branch !== 'HEAD' ? branch : null;
   } catch {
     return null;
@@ -391,12 +401,22 @@ async function queryRemoteDefaultBranch(
 ): Promise<string | null> {
   let output: string;
   try {
-    output = await runGit(repoTop, ['ls-remote', '--symref', 'origin', 'HEAD']);
+    output = await runGit(
+      repoTop,
+      ['ls-remote', '--symref', 'origin', 'HEAD'],
+      false,
+    );
   } catch {
     return null;
   }
-  const match = /^ref:\s+refs\/heads\/(\S+)\s+HEAD$/m.exec(output);
-  return match ? match[1]! : null;
+  const prefix = 'ref: refs/heads/';
+  for (const line of output.split(/\r?\n/)) {
+    const fields = line.split('\t');
+    if (fields[1] === 'HEAD' && fields[0]?.startsWith(prefix)) {
+      return fields[0].slice(prefix.length);
+    }
+  }
+  return null;
 }
 
 async function invalidateOriginHead(repoTop: string): Promise<void> {
@@ -420,19 +440,21 @@ async function resolveOriginHeadCommit(repoTop: string): Promise<string> {
   }
   let originHead: string;
   try {
-    originHead = await runGit(repoTop, [
-      'symbolic-ref',
-      '--quiet',
-      '--short',
-      'refs/remotes/origin/HEAD',
-    ]);
+    originHead = stripLineEnding(
+      await runGit(
+        repoTop,
+        ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+        false,
+      ),
+    );
   } catch {
     throw new SshWorktreeError(
       'worktree_remote_default_unresolved',
       'Remote default branch could not be determined.',
     );
   }
-  if (originHead !== `origin/${branch}`) {
+  const expected = `refs/remotes/origin/${branch}`;
+  if (originHead !== expected) {
     throw new SshWorktreeError(
       'worktree_remote_default_unresolved',
       `Local origin/HEAD does not match remote default branch: ${branch}`,
@@ -442,12 +464,12 @@ async function resolveOriginHeadCommit(repoTop: string): Promise<string> {
     return await runGit(repoTop, [
       'rev-parse',
       '--verify',
-      `${originHead}^{commit}`,
+      `${expected}^{commit}`,
     ]);
   } catch {
     throw new SshWorktreeError(
       'worktree_remote_default_unresolved',
-      `Remote default branch is unavailable: ${originHead}`,
+      `Remote default branch is unavailable: ${expected}`,
     );
   }
 }
@@ -471,23 +493,25 @@ async function refreshRemoteDefaultBranch(
     await invalidateOriginHead(repoTop);
     return null;
   }
+  const expected = `refs/remotes/origin/${branch}`;
   await runGit(repoTop, [
     'symbolic-ref',
     'refs/remotes/origin/HEAD',
-    `refs/remotes/origin/${branch}`,
+    expected,
   ]).catch(() => {});
   let actual: string | null = null;
   try {
-    actual = await runGit(repoTop, [
-      'symbolic-ref',
-      '--quiet',
-      '--short',
-      'refs/remotes/origin/HEAD',
-    ]);
+    actual = stripLineEnding(
+      await runGit(
+        repoTop,
+        ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD'],
+        false,
+      ),
+    );
   } catch {
     actual = null;
   }
-  if (actual !== `origin/${branch}`) {
+  if (actual !== expected) {
     await invalidateOriginHead(repoTop);
     return null;
   }
@@ -702,11 +726,11 @@ export async function executeSshWorktreeOperation(
           : 'Repository has no committed HEAD yet.',
       );
     }
-    const branchOut = await runGit(repoTop, [
-      'for-each-ref',
-      '--format=%(refname:short)',
-      'refs/heads',
-    ]);
+    const branchOut = await runGit(
+      repoTop,
+      ['for-each-ref', '--format=%(refname:short)', 'refs/heads'],
+      false,
+    );
     const branches = branchOut
       ? branchOut.split(/\r?\n/).filter((line) => line.length > 0)
       : [];
@@ -845,7 +869,7 @@ export async function executeSshMirrorEnsure(
     await fs.mkdir(path.dirname(mirrorPath), { recursive: true });
     const cloneArgs = ['clone', '--origin', 'origin'];
     if (defaultBranch && defaultBranch.trim().length > 0) {
-      cloneArgs.push('--branch', defaultBranch.trim());
+      cloneArgs.push('--branch', defaultBranch);
     }
     cloneArgs.push(cleanUrl, mirrorPath);
     await runGit(path.dirname(mirrorPath), cloneArgs);

@@ -60,6 +60,7 @@ it('preserves full remote ref names and raw base ref bytes (P2)', async () => {
   git(seedClone, ['add', 'app.txt']);
   git(seedClone, ['commit', '-m', 'main']);
   git(seedClone, ['push', '-u', 'origin', 'main']);
+  const mainCommit = git(seedClone, ['rev-parse', 'HEAD']);
   git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
   git(seedClone, ['checkout', '-b', 'release']);
   await fs.writeFile(path.join(seedClone, 'app.txt'), 'release\n', 'utf8');
@@ -171,6 +172,82 @@ it('preserves full remote ref names and raw base ref bytes (P2)', async () => {
     preferRemoteRef: true,
   });
   expect(sourceNbsp['commit']).toBe(nbspCommit);
+  git(bareUpstream, ['symbolic-ref', 'HEAD', `refs/heads/${nbspBranch}`]);
+  const fetchedDefaultNbsp = await executeSshBootstrap({
+    ...request,
+    operation: 'mirror-fetch',
+    repoUrl: bareUpstream,
+  });
+  expect(fetchedDefaultNbsp['headCommit']).toBe(nbspCommit);
+  expect(git(mirrorDir, ['rev-parse', 'refs/remotes/origin/HEAD'])).toBe(
+    nbspCommit,
+  );
+  const sourceDefaultNbsp = await executeSshBootstrap({
+    ...request,
+    operation: 'worktree-source',
+    cwdRelative: '.',
+    preferRemoteRef: true,
+  });
+  expect(sourceDefaultNbsp['commit']).toBe(nbspCommit);
+  for (const baseRef of ['HEAD', 'origin/HEAD', 'refs/remotes/origin/HEAD']) {
+    const sourceHead = await executeSshBootstrap({
+      ...request,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+      baseRef,
+      preferRemoteRef: true,
+    });
+    expect(sourceHead['commit']).toBe(nbspCommit);
+  }
+  const preparedNbsp = await executeSshBootstrap({
+    ...request,
+    operation: 'worktree-prepare',
+    plan: {
+      worktreeId: 'wt_nbsp_default',
+      worktreeRoot: '.qwen-managed-worktrees/wt_nbsp_default',
+      cwdRelative: '.qwen-managed-worktrees/wt_nbsp_default',
+      repositoryRelative: sourceDefaultNbsp['repositoryRelative'],
+      sourceOffset: sourceDefaultNbsp['offset'],
+      commonDirectory: sourceDefaultNbsp['commonDirectory'],
+      commonIdentity: sourceDefaultNbsp['commonIdentity'],
+      baseCommit: nbspCommit,
+      branch: 'worktree-managed-wt_nbsp_default',
+    },
+  });
+  const nbspTarget = preparedNbsp['target'] as { canonicalPath: string };
+  expect(
+    await fs.readFile(path.join(nbspTarget.canonicalPath, 'app.txt'), 'utf8'),
+  ).toBe('nbsp\n');
+  git(bareUpstream, ['symbolic-ref', 'HEAD', 'refs/heads/release']);
+  const fetchedRelease = await executeSshBootstrap({
+    ...request,
+    operation: 'mirror-fetch',
+    repoUrl: bareUpstream,
+  });
+  expect(fetchedRelease['headCommit']).toBe(releaseCommit);
+  git(mirrorDir, ['tag', 'origin/release', mainCommit]);
+  const fetchedTagged = await executeSshBootstrap({
+    ...request,
+    operation: 'mirror-fetch',
+    repoUrl: bareUpstream,
+  });
+  expect(fetchedTagged['headCommit']).toBe(releaseCommit);
+  for (const baseRef of [
+    undefined,
+    'HEAD',
+    'origin/HEAD',
+    'refs/remotes/origin/HEAD',
+    'release',
+  ]) {
+    const sourceTagged = await executeSshBootstrap({
+      ...request,
+      operation: 'worktree-source',
+      cwdRelative: '.',
+      ...(baseRef === undefined ? {} : { baseRef }),
+      preferRemoteRef: true,
+    });
+    expect(sourceTagged['commit']).toBe(releaseCommit);
+  }
   for (const baseRef of ['main\n', '-main', 'main..release']) {
     await expect(
       executeSshBootstrap({
