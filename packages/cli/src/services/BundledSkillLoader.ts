@@ -6,11 +6,15 @@
 
 import type { Config } from '@qwen-code/qwen-code-core';
 import {
-  createDebugLogger,
-  appendToLastTextPart,
+  getTurnSkillSnapshot,
+  getSkillSource,
+} from '@qwen-code/qwen-code-core/skills/turn-skill-snapshot.js';
+import {
   buildSkillLlmContent,
   applySkillSideEffects,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/skill-utils.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { appendToLastTextPart } from '@qwen-code/qwen-code-core/utils/partUtils.js';
 import { dirname } from 'node:path';
 import type { ICommandLoader } from './types.js';
 import type {
@@ -94,10 +98,20 @@ export class BundledSkillLoader implements ICommandLoader {
         skillDetail: {
           name: skill.name,
           description: skill.description,
-          body: skill.body,
           level: skill.level,
         },
         action: async (context, _args): Promise<SlashCommandActionReturn> => {
+          const selected =
+            getTurnSkillSnapshot()?.skills.find(
+              (candidate) => candidate.name === skill.name,
+            ) ?? skill;
+          if (selected.userInvocable === false) {
+            return {
+              type: 'message',
+              messageType: 'error',
+              content: `Skill "${selected.name}" is unavailable in this turn.`,
+            };
+          }
           if (this.config?.getShellExecutionSandbox?.()) {
             return {
               type: 'message',
@@ -110,7 +124,10 @@ export class BundledSkillLoader implements ICommandLoader {
           // `skills.disabled` can change after the command registry was built,
           // and a stale command must not install a disabled skill's side
           // effects. `SkillCommandLoader` refuses the same way.
-          if (this.config && !this.config.isSkillEnabled(skill)) {
+          if (
+            this.config &&
+            !this.config.isSkillEnabled(getSkillSource(selected))
+          ) {
             return {
               type: 'message',
               messageType: 'error',
@@ -120,14 +137,19 @@ export class BundledSkillLoader implements ICommandLoader {
           // Apply the skill's declared side effects — allowedTools and
           // frontmatter hooks — before its body is submitted, matching the
           // Skill tool's model-invocation path (#11067).
-          await applySkillSideEffects(this.config, skill);
+          await applySkillSideEffects(this.config, selected);
 
           // Resolve template variables in skill body
-          let body = skill.body;
+          let body = selected.body;
           const modelId = this.config?.getModel()?.trim() || '';
           const cliVersion = this.config?.getCliVersion()?.trim() || 'unknown';
-          body = body.replaceAll('{{cliVersion}}', cliVersion);
-          if (body.includes('{{model}}') || body.includes('YOUR_MODEL_ID')) {
+          if (selected.level === 'bundled') {
+            body = body.replaceAll('{{cliVersion}}', cliVersion);
+          }
+          if (
+            selected.level === 'bundled' &&
+            (body.includes('{{model}}') || body.includes('YOUR_MODEL_ID'))
+          ) {
             body = body.replaceAll('{{model}}', modelId);
             body = body.replaceAll('YOUR_MODEL_ID', modelId);
             // Prepend model identity as a top-level declaration so the LLM
@@ -138,8 +160,10 @@ export class BundledSkillLoader implements ICommandLoader {
           }
 
           const skillPrompt = buildSkillLlmContent(
-            dirname(skill.filePath),
+            dirname(selected.filePath),
             body,
+            selected,
+            this.config,
           );
 
           // Write the arguments down before the model gets a say in them. A

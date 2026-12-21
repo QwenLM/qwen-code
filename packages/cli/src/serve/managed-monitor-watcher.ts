@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import type { ManagedChildRunSupervisor } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-run-supervisor.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shellContextEnv.js';
 import { sanitizeChildEnv } from '@qwen-code/qwen-code-core/utils/sanitize-child-env.js';
 import type {
   MonitorWatchExecutor,
@@ -50,7 +51,10 @@ export class ManagedMonitorWatcher implements MonitorWatchExecutor {
       unitName,
       executable: shell.executable,
       args: [...shell.argsPrefix, text],
-      env: sanitizeChildEnv(),
+      env: {
+        ...sanitizeChildEnv(),
+        ...getShellContextEnvVars(),
+      },
       cwd,
       onOutput: (stream, chunk) => {
         identity?.onChunk?.(stream, chunk);

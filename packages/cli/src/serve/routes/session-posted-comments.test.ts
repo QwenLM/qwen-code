@@ -23,9 +23,19 @@ vi.mock('../workspace-runtime-storage.js', () => ({
     (_runtime: unknown, fn: () => unknown) => fn(),
   ),
 }));
-vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
-  Storage: vi.fn(),
-}));
+vi.mock(
+  '@qwen-code/qwen-code-core/config/storage.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/config/storage.js')
+      >();
+    return {
+      ...actual,
+      Storage: vi.fn(),
+    };
+  },
+);
 vi.mock('@qwen-code/qwen-code-core/agents/agent-transcript.js', () => ({
   getSubagentSessionDir: vi.fn(),
 }));
@@ -46,7 +56,7 @@ function shellCreationEntry(commentId: number): string {
           functionResponse: {
             name: 'run_shell_command',
             response: {
-              output: `Command: gh pr comment 1 --body a\nDirectory: (root)\nOutput: https://github.com/o/r/pull/1#issuecomment-${commentId}\nError: (none)\nExit Code: 0\n`,
+              output: `Command: gh pr comment 1 --body a\nDirectory: (root)\nOutput (stdout and stderr combined): https://github.com/o/r/pull/1#issuecomment-${commentId}\nExecution Error: (none)\nExit Code: 0\n`,
             },
           },
         },

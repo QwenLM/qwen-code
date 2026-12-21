@@ -3,6 +3,7 @@ import type { components } from './generated/managed-agent-api';
 import {
   isJavaAgentResyncRequired,
   JavaManagedAgentClient,
+  JavaManagedAgentHttpError,
   type JavaAgentAction,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
@@ -12,8 +13,13 @@ import {
   projectJavaAgentItem,
 } from './java-managed-agent-event-projector';
 import { managedRequestId } from './managed-session-storage';
-import { isManagedApprovalMode } from './managed-agent-provider';
-import { browserArtifactSave } from './managed-artifact-download';
+import {
+  isManagedApprovalMode,
+  MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH,
+} from './managed-agent-provider';
+import { resolveBrowserArtifactSave } from './managed-artifact-download';
+import { validateManagedComponentTimingsSnapshot } from './managed-component-timings-client';
+import { validateManagedTurnTimelineSnapshot } from './managed-usage-timeline-client';
 import type { ManagedArtifactSave } from './managed-tool-result-types';
 import type { ManagedMcpManagementSnapshot } from './managed-mcp-management-types';
 import { parseManagedPermissionRules } from '@qwen-code/qwen-code-core/managed-runtime/managed-permission-rules.js';
@@ -24,6 +30,7 @@ import type {
   ManagedAgentRuntimeState,
   ManagedAgentSessionPhase,
   ManagedAgentSessionSummary,
+  ManagedDiagnosticTurnTimingsQuery,
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
@@ -37,6 +44,8 @@ export interface JavaManagedAgentProviderOptions
   /** Include tenant and actor identity; replace this scope/provider when either changes. Token refresh alone can use getHeaders. */
   productScope?: string;
   enableWorkspaceBinding?: boolean;
+  /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
+  enableTurnTimings?: boolean;
   modelPresets?: readonly ManagedModelPreset[];
   /** Acquire a streaming save target during the user gesture, then call openStream. */
   saveArtifact?: ManagedArtifactSave;
@@ -46,7 +55,7 @@ function requireDiagnosticSnapshot<
   T extends { schemaVersion: 1; sessionId: string },
 >(snapshot: T, sessionId: string): T {
   if (snapshot?.schemaVersion !== 1 || snapshot.sessionId !== sessionId) {
-    throw new Error('Managed diagnostics identity mismatch');
+    throw new Error(MANAGED_DIAGNOSTICS_IDENTITY_MISMATCH);
   }
   return snapshot;
 }
@@ -93,6 +102,13 @@ async function settleActionResponse(
         `Managed Agent operation ${read.operationId} is not an approval answer`,
       );
     }
+    if (
+      (read.sessionId !== undefined && read.sessionId !== sessionId) ||
+      !read.operationId ||
+      read.operationId !== current.operationId
+    ) {
+      throw new Error('Managed Agent action response identity mismatch');
+    }
     current = read;
   }
   if (current.status !== 'pending' && current.status !== 'running') {
@@ -107,7 +123,13 @@ export function createJavaManagedAgentProvider(
   options: JavaManagedAgentProviderOptions,
 ): ManagedAgentProvider {
   const client = new JavaManagedAgentClient(options);
-  const saveArtifact = options.saveArtifact ?? browserArtifactSave();
+  const browserSave = options.saveArtifact
+    ? undefined
+    : resolveBrowserArtifactSave();
+  const saveArtifact = options.saveArtifact ?? browserSave?.save;
+  const maxDownloadBytes = options.saveArtifact
+    ? undefined
+    : browserSave?.maxBytes;
   const agentId = options.agentId ?? 'qwen-code';
   if (options.enableWorkspaceBinding && !options.productScope?.trim()) {
     throw new Error('Workspace binding requires an explicit productScope');
@@ -176,6 +198,7 @@ export function createJavaManagedAgentProvider(
       );
     return { sessionId: result.sessionId };
   }
+  let contentSearchUnsupported = false;
   return {
     sideQueries: {
       context: (sessionId, options) =>
@@ -265,6 +288,7 @@ export function createJavaManagedAgentProvider(
     },
     canCancel: true,
     titleSearch: true,
+    contentSearch: true,
     recovery: {
       query: (sessionId, request) =>
         client.getRecovery(sessionId, request.signal),
@@ -310,6 +334,10 @@ export function createJavaManagedAgentProvider(
     mcp: {
       list: (sessionId, request) =>
         client.getSessionMcp(sessionId, request.signal),
+    },
+    hooks: {
+      list: (sessionId, request) =>
+        client.getSessionHooks(sessionId, request.signal),
     },
     clientFiles: {
       transport: () => client.clientFilesTransport(),
@@ -478,7 +506,11 @@ export function createJavaManagedAgentProvider(
     diagnostics: {
       async getActivityStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getActivityStatistics(sessionId, request.signal),
+          await client.getActivityStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
           sessionId,
         );
       },
@@ -504,7 +536,11 @@ export function createJavaManagedAgentProvider(
       },
       async getStatistics(sessionId, request) {
         return requireDiagnosticSnapshot(
-          await client.getDiagnosticStatistics(sessionId, request.signal),
+          await client.getDiagnosticStatistics(
+            sessionId,
+            request.signal,
+            request.includeChildren ? { includeChildren: true } : undefined,
+          ),
           sessionId,
         );
       },
@@ -520,6 +556,45 @@ export function createJavaManagedAgentProvider(
             { sessionId, cursor: request.cursor, limit: request.limit },
             request.signal,
           ),
+          sessionId,
+        );
+      },
+      ...(options.enableTurnTimings === false
+        ? {}
+        : {
+            async listTurnTimings(
+              sessionId: string,
+              request?: ManagedDiagnosticTurnTimingsQuery,
+            ) {
+              return requireDiagnosticSnapshot(
+                await client.listDiagnosticTurnTimings(
+                  {
+                    sessionId,
+                    ...(request?.turnIds !== undefined
+                      ? { turnIds: [...request.turnIds] }
+                      : {}),
+                    ...(request?.cursor !== undefined
+                      ? { cursor: request.cursor }
+                      : {}),
+                    ...(request?.limit !== undefined
+                      ? { limit: request.limit }
+                      : {}),
+                  },
+                  request?.signal,
+                ),
+                sessionId,
+              );
+            },
+          }),
+      async getComponentTimings(sessionId, request) {
+        return validateManagedComponentTimingsSnapshot(
+          await client.getComponentTimings(sessionId, request?.signal),
+          sessionId,
+        );
+      },
+      async getTurnTimeline(sessionId, request) {
+        return validateManagedTurnTimelineSnapshot(
+          await client.getTurnTimeline(sessionId, request.signal),
           sessionId,
         );
       },
@@ -794,12 +869,29 @@ export function createJavaManagedAgentProvider(
           },
           command.signal,
         );
+        if (
+          (accepted.sessionId !== undefined &&
+            accepted.sessionId !== action.sessionId) ||
+          (accepted.type !== undefined &&
+            accepted.type !== 'action_response') ||
+          !accepted.operationId
+        ) {
+          throw new Error('Managed Agent action response identity mismatch');
+        }
+        command.onAccepted?.({
+          ...accepted,
+          sessionId: accepted.sessionId ?? action.sessionId,
+        });
         const result = await settleActionResponse(
           client,
           action.sessionId,
           accepted,
           command.signal,
         );
+        command.onSettlement?.({
+          ...result,
+          sessionId: result.sessionId ?? action.sessionId,
+        });
         // A cancelled or recovery-blocked operation did not apply the answer,
         // so the card must stay rather than hide as if it had. The failure
         // code rides the error so the hook can tell an ended Action (no
@@ -828,8 +920,26 @@ export function createJavaManagedAgentProvider(
       webSocketUrl: (sessionId, terminalId) =>
         client.terminalWebSocketUrl(sessionId, terminalId),
     },
+    runUserShell: (sessionId, command, request) =>
+      client.runUserShell(sessionId, command, request.signal),
+    deliverables: {
+      query: (sessionId, request) =>
+        client.queryDeliverables(
+          {
+            sessionId,
+            ...(request.turnId ? { turnId: request.turnId } : {}),
+            ...(request.turnIds ? { turnIds: [...request.turnIds] } : {}),
+            ...(request.cursor ? { cursor: request.cursor } : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        ),
+      downloadContent: (sessionId, deliverableId, options) =>
+        client.fetchDeliverableContent(sessionId, deliverableId, options),
+    },
     toolResults: {
       canDownload: saveArtifact !== undefined,
+      ...(maxDownloadBytes !== undefined ? { maxDownloadBytes } : {}),
       getResult: (sessionId, itemId, request) =>
         client.getToolResult(sessionId, itemId, request.signal),
       listArtifacts: (sessionId, request) =>
@@ -850,6 +960,13 @@ export function createJavaManagedAgentProvider(
           openStream: () => client.openArtifactStream(artifact, request.signal),
         });
       },
+    },
+    workspaceArtifacts: {
+      listArtifacts: (workspaceId, request) =>
+        client.listWorkspaceArtifacts(
+          { workspaceId, cursor: request.cursor, limit: request.limit },
+          request.signal,
+        ),
     },
     ...(options.enableWorkspaceBinding
       ? {
@@ -914,6 +1031,8 @@ export function createJavaManagedAgentProvider(
                   page.capabilities?.localDirectoryImport === true,
                 supportsApprovalModeSelection:
                   page.capabilities?.approvalModeSelection === true,
+                artifactLibrary:
+                  page.capabilities?.workspaceArtifactLibrary === true,
               };
             },
             async get(workspaceId, request) {
@@ -997,6 +1116,82 @@ export function createJavaManagedAgentProvider(
         sessions: page.data.map(toSessionSummary),
         nextCursor: page.nextCursor ?? undefined,
       };
+    },
+    async searchSessions(request) {
+      const fallbackToTitleList = async () => {
+        const page = await client.listSessions(
+          {
+            limit: request.limit,
+            archiveState: request.archiveState,
+            titleQuery: request.query,
+          },
+          request.signal,
+        );
+        const filtered = request.unassignedOnly
+          ? page.data.filter((row) => !row.workspace?.workspaceId)
+          : request.workspaceId
+            ? page.data.filter(
+                (row) => row.workspace?.workspaceId === request.workspaceId,
+              )
+            : page.data;
+        return {
+          hits: filtered.map((row) => ({
+            session: toSessionSummary(row),
+            match: { field: 'title' as const },
+          })),
+          truncated: Boolean(page.nextCursor),
+        };
+      };
+      if (contentSearchUnsupported) return fallbackToTitleList();
+      try {
+        const response = await client.searchSessions(
+          {
+            query: request.query,
+            ...(request.archiveState !== undefined
+              ? { archiveState: request.archiveState }
+              : {}),
+            ...(request.unassignedOnly
+              ? { unassignedOnly: true }
+              : request.workspaceId
+                ? { workspaceId: request.workspaceId }
+                : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        );
+        return {
+          hits: response.data.map((hit) => ({
+            session: toSessionSummary(hit.session),
+            match: {
+              field: hit.match.field,
+              ...(typeof hit.match.snippet === 'string'
+                ? { snippet: hit.match.snippet }
+                : {}),
+              ...(typeof hit.match.matchStart === 'number'
+                ? { matchStart: hit.match.matchStart }
+                : {}),
+              ...(typeof hit.match.matchEnd === 'number'
+                ? { matchEnd: hit.match.matchEnd }
+                : {}),
+              ...(hit.match.role === 'user' || hit.match.role === 'assistant'
+                ? { role: hit.match.role }
+                : {}),
+            },
+          })),
+          truncated: response.truncated,
+        };
+      } catch (failure) {
+        if (
+          failure instanceof JavaManagedAgentHttpError &&
+          (failure.status === 404 ||
+            failure.status === 405 ||
+            failure.status === 501)
+        ) {
+          contentSearchUnsupported = true;
+          return fallbackToTitleList();
+        }
+        throw failure;
+      }
     },
     async getSession(sessionId, request) {
       return toSessionSummary(
@@ -1201,11 +1396,17 @@ function toSessionSummary(
       ...(session.capabilities?.diagnostics === true
         ? { diagnostics: true }
         : {}),
+      ...(session.capabilities?.componentTimings === true
+        ? { componentTimings: true }
+        : {}),
       ...(session.capabilities?.artifacts === true ? { artifacts: true } : {}),
       ...(session.capabilities?.btw === true ? { btw: true } : {}),
       ...(session.capabilities?.recap === true ? { recap: true } : {}),
       ...(session.capabilities?.terminal !== undefined
         ? { terminal: session.capabilities.terminal }
+        : {}),
+      ...(session.capabilities?.userShell !== undefined
+        ? { userShell: session.capabilities.userShell }
         : {}),
       ...(session.capabilities?.clientFiles === true
         ? { clientFiles: true }

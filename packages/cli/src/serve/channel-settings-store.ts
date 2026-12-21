@@ -10,22 +10,22 @@ import type { ChannelConfigFieldDescriptor } from '@qwen-code/channel-base';
 import {
   CHANNEL_OUTPUT_MODE_FIELD,
   parseChannelOutputMode,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/output-mode';
 import {
   getPlugin,
   UNSAFE_OBJECT_KEYS,
-} from '../commands/channel/channel-registry.js';
+} from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   effectiveSessionScope,
   multiSessionCompatibilityError,
   parseMessageRoutingConfig,
   parseSessionRotationConfig,
-} from '../commands/channel/config-utils.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
 import {
   loadSettings,
   saveSettings,
   type SettingsFile,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 
 export type ChannelSecretUpdate =
   | { operation: 'preserve' }
@@ -170,7 +170,7 @@ function assertSharedField(
     dmPolicy: new Set(['open', 'disabled']),
     groupPolicy: new Set(['disabled', 'allowlist', 'pairing', 'open']),
     sessionScope: new Set(['user', 'thread', 'chat_thread', 'single']),
-    dispatchMode: new Set(['steer', 'followup', 'collect']),
+    dispatchMode: new Set(['steer', 'followup', 'collect', 'inject']),
   };
   if (Object.hasOwn(enumValues, key)) {
     if (typeof value !== 'string' || !enumValues[key]!.has(value)) {
@@ -247,7 +247,7 @@ function assertSharedField(
             typeof nestedValue === 'boolean') ||
           (nestedKey === 'dispatchMode' &&
             typeof nestedValue === 'string' &&
-            ['collect', 'steer', 'followup'].includes(nestedValue)) ||
+            ['collect', 'steer', 'followup', 'inject'].includes(nestedValue)) ||
           (nestedKey === 'groupHistoryLimit' &&
             typeof nestedValue === 'number' &&
             Number.isFinite(nestedValue)) ||

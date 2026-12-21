@@ -10,11 +10,11 @@ import type { Request } from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { WorkspaceRuntime } from './workspace-registry.js';
 import { resolveSessionManagedGitCwd } from './workspace-route-runtime.js';
-import { recordedExecFileCalls } from '../test-utils/exec-file-recorder.js';
+import { recordedExecFileCalls } from './__tests__/exec-file-recorder.js';
 import {
   setupManagedWorktreeFixture,
   createManagedWorktreeSession,
-} from '../test-utils/managed-worktree-fixture.js';
+} from './__tests__/managed-worktree-fixture.js';
 
 // The worktree-session poll shape the Web Shell actually sends
 // (`GET /workspaces/:workspace/git?cwd=<worktree path>&sessionId=<id>`)
@@ -28,7 +28,7 @@ import {
 // (#17266). The shared recorder mock delegates to the real implementation,
 // so the real-git fixtures in this file keep running unchanged.
 vi.mock('node:child_process', () =>
-  import('../test-utils/exec-file-recorder.js').then((m) =>
+  import('./__tests__/exec-file-recorder.js').then((m) =>
     m.createExecFileMockModule(),
   ),
 );

@@ -10,11 +10,11 @@ import {
   HookEventName,
   HooksConfigSource,
   HookType,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HookDetailStep } from './HookDetailStep.js';
 import type { HookConfigDisplayInfo, HookEventDisplayInfo } from './types.js';
 
-vi.mock('../../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string, options?: { count?: string }) => {
     if (key === '{{count}} hook' && options?.count) {
       return `${options.count} hook`;

@@ -15,18 +15,20 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  BlocksIcon,
+  CloudUploadIcon,
   CopyIcon,
   EllipsisVerticalIcon,
+  ExternalLinkIcon,
+  FolderClosedIcon,
+  FolderGit2Icon,
   FolderOpenIcon,
+  GitBranchIcon,
   GitForkIcon,
+  GitPullRequestIcon,
   PencilIcon,
   PlusIcon,
-  PlugIcon,
-  RadioTowerIcon,
   RefreshCwIcon,
-  SettingsIcon,
-  SparklesIcon,
+  ShieldCheckIcon,
   SquarePenIcon,
   TerminalIcon,
   Trash2Icon,
@@ -43,9 +45,11 @@ import {
 } from '../ui/dropdown-menu';
 import {
   formatOverviewValue,
-  type WorkspaceManagementTarget,
+  type WorkspaceMenuManagementTarget,
   type WorkspaceOverviewSnapshot,
 } from './workspaceOverviewModel';
+import { WorkspaceMenuSheet } from './WorkspaceMenuSheet';
+import { visibleManagementEntries } from './workspace-menu-management';
 
 /**
  * Every action is optional: the sidebar passes only what the workspace's
@@ -53,27 +57,49 @@ import {
  * it gets. An empty action set renders nothing.
  */
 export interface WorkspaceMenuActions {
+  trust?: () => void;
+  trustPending?: boolean;
   rename?: () => void;
   copyPath?: () => void;
   openFolder?: () => void;
   openTerminal?: () => void;
   newSession?: () => void;
   newWorktreeSession?: () => void;
+  openInManaged?: () => void;
+  openInManagedState?: 'open' | 'import' | 'importing';
+  openPullRequests?: () => void;
+  openWorktrees?: () => void;
   createGroup?: () => void;
   moveUp?: () => void;
   moveDown?: () => void;
-  openManagement?: (target: WorkspaceManagementTarget) => void;
+  openManagement?: (target: WorkspaceMenuManagementTarget) => void;
+  /**
+   * Subset of menu management targets offered for this workspace. When
+   * omitted, all five targets are offered whenever `openManagement` is set.
+   */
+  managementTargets?: readonly WorkspaceMenuManagementTarget[];
   reload?: () => void;
   remove?: () => void;
+  removeDisabledReason?: string;
 }
 
 type ContentProps = ComponentProps<typeof DropdownMenuContent>;
+
+export interface WorkspaceMenuSummary {
+  path: string;
+  branch?: string | null;
+  gitSummary?: string;
+}
 
 export interface WorkspaceMenuProps {
   workspace: DaemonWorkspaceCapability;
   actions: WorkspaceMenuActions;
   /** Live counts shown next to the management entries. */
   overview?: WorkspaceOverviewSnapshot;
+  /** Optional read-only path/branch summary shown at the top on touch devices. */
+  summary?: WorkspaceMenuSummary;
+  /** Enlarges menu item rows for coarse touch pointers. */
+  touchFriendly?: boolean;
   disabled?: boolean;
   triggerClassName?: string;
   contentStyle?: CSSProperties;
@@ -82,27 +108,36 @@ export interface WorkspaceMenuProps {
   onCloseAutoFocus?: ContentProps['onCloseAutoFocus'];
 }
 
-const MANAGEMENT_ENTRIES: ReadonlyArray<{
-  target: WorkspaceManagementTarget;
-  Icon: typeof PlugIcon;
-}> = [
-  { target: 'mcp', Icon: PlugIcon },
-  { target: 'skills', Icon: SparklesIcon },
-  { target: 'extensions', Icon: BlocksIcon },
-  { target: 'channels', Icon: RadioTowerIcon },
-  { target: 'settings', Icon: SettingsIcon },
-];
-
 export function hasWorkspaceMenuActions(
   actions: WorkspaceMenuActions,
 ): boolean {
-  return Object.values(actions).some(Boolean);
+  return Boolean(
+    actions.trust ||
+      actions.rename ||
+      actions.copyPath ||
+      actions.openFolder ||
+      actions.openTerminal ||
+      actions.newSession ||
+      actions.newWorktreeSession ||
+      actions.openInManaged ||
+      actions.openPullRequests ||
+      actions.openWorktrees ||
+      actions.createGroup ||
+      actions.moveUp ||
+      actions.moveDown ||
+      visibleManagementEntries(actions).length > 0 ||
+      actions.reload ||
+      actions.remove ||
+      actions.removeDisabledReason,
+  );
 }
 
 export function WorkspaceMenu({
   workspace,
   actions,
   overview,
+  summary,
+  touchFriendly = false,
   disabled = false,
   triggerClassName,
   contentStyle,
@@ -114,6 +149,10 @@ export function WorkspaceMenu({
   const openRef = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  const handleOpenChange = (open: boolean) => {
+    openRef.current = open;
+    onOpenChange?.(open);
+  };
   useEffect(
     () => () => {
       // Radix emits no onOpenChange(false) when an open menu unmounts (its
@@ -123,9 +162,52 @@ export function WorkspaceMenu({
     },
     [],
   );
+  const prevTouchFriendlyRef = useRef(touchFriendly);
+  useEffect(() => {
+    if (prevTouchFriendlyRef.current === touchFriendly) return;
+    prevTouchFriendlyRef.current = touchFriendly;
+    // The renderer swap unmounts the open dropdown/sheet while WorkspaceMenu
+    // stays mounted, so the empty-deps cleanup above never runs. Emit the
+    // close signal the unmounted surface would have sent, or the sidebar's
+    // menu-open state latches true.
+    if (openRef.current) {
+      openRef.current = false;
+      onOpenChangeRef.current?.(false);
+    }
+  }, [touchFriendly]);
   if (!hasWorkspaceMenuActions(actions)) return null;
 
+  if (touchFriendly) {
+    return (
+      <WorkspaceMenuSheet
+        workspace={workspace}
+        actions={actions}
+        overview={overview}
+        summary={summary}
+        disabled={disabled}
+        triggerClassName={triggerClassName}
+        contentStyle={contentStyle}
+        onOpenChange={handleOpenChange}
+        onCloseAutoFocus={onCloseAutoFocus}
+      />
+    );
+  }
+
   const sections: ReactNode[][] = [];
+  if (actions.trust) {
+    sections.push([
+      <DropdownMenuItem
+        key="trust"
+        disabled={actions.trustPending}
+        onSelect={actions.trust}
+      >
+        <ShieldCheckIcon />
+        {actions.trustPending
+          ? t('sidebar.trustingWorkspace')
+          : t('sidebar.trustWorkspace')}
+      </DropdownMenuItem>,
+    ]);
+  }
   const primary: ReactNode[] = [];
   if (actions.rename) {
     primary.push(
@@ -175,6 +257,49 @@ export function WorkspaceMenu({
       </DropdownMenuItem>,
     );
   }
+  if (actions.openInManaged) {
+    const managedState = actions.openInManagedState ?? 'import';
+    primary.push(
+      <DropdownMenuItem
+        key="open-in-managed"
+        disabled={managedState === 'importing'}
+        data-testid="workspace-menu-managed-import"
+        data-managed-import-state={managedState}
+        onSelect={actions.openInManaged}
+      >
+        {managedState === 'open' ? <ExternalLinkIcon /> : <CloudUploadIcon />}
+        {managedState === 'open'
+          ? t('managedImport.menu.open')
+          : managedState === 'importing'
+            ? t('managedImport.menu.importing')
+            : t('managedImport.menu.import')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openPullRequests) {
+    primary.push(
+      <DropdownMenuItem
+        key="pull-requests"
+        data-web-shell-workspace-menu-prs
+        onSelect={actions.openPullRequests}
+      >
+        <GitPullRequestIcon />
+        {t('githubPrs.title')}
+      </DropdownMenuItem>,
+    );
+  }
+  if (actions.openWorktrees) {
+    primary.push(
+      <DropdownMenuItem
+        key="worktrees"
+        data-web-shell-workspace-menu-worktrees
+        onSelect={actions.openWorktrees}
+      >
+        <FolderGit2Icon />
+        {t('branchPicker.action.worktrees')}
+      </DropdownMenuItem>,
+    );
+  }
   if (actions.createGroup) {
     primary.push(
       <DropdownMenuItem key="create-group" onSelect={actions.createGroup}>
@@ -202,14 +327,15 @@ export function WorkspaceMenu({
   if (primary.length > 0) sections.push(primary);
 
   const openManagement = actions.openManagement;
-  if (openManagement) {
+  const managementEntries = visibleManagementEntries(actions);
+  if (openManagement && managementEntries.length > 0) {
     // The section wrapper below supplies the group role; a nested group here
     // would only add an unlabeled boundary for assistive tech.
     sections.push([
       <DropdownMenuLabel key="manage-label">
         {t('sidebar.manageWorkspace')}
       </DropdownMenuLabel>,
-      ...MANAGEMENT_ENTRIES.map(({ target, Icon }) => {
+      ...managementEntries.map(({ target, Icon }) => {
         const count =
           target === 'settings'
             ? undefined
@@ -224,7 +350,7 @@ export function WorkspaceMenu({
               `sidebar.overview.${target === 'settings' ? 'settings' : target}`,
             )}
             {count !== undefined && (
-              <span className="text-muted-foreground ml-auto pl-3 text-xs tabular-nums">
+              <span className="text-muted-foreground ms-auto ps-3 text-xs tabular-nums">
                 {count}
               </span>
             )}
@@ -255,15 +381,28 @@ export function WorkspaceMenu({
         {t('sidebar.removeWorkspace')}
       </DropdownMenuItem>,
     ]);
+  } else if (actions.removeDisabledReason) {
+    sections.push([
+      <DropdownMenuItem
+        key="remove"
+        disabled
+        className="items-start"
+        title={actions.removeDisabledReason}
+        aria-label={`${t('sidebar.removeWorkspace')}: ${workspace.cwd} (${actions.removeDisabledReason})`}
+      >
+        <Trash2Icon className="mt-0.5 shrink-0" />
+        <span className="flex min-w-0 flex-col">
+          <span>{t('sidebar.removeWorkspace')}</span>
+          <span className="text-[11px] font-normal text-muted-foreground">
+            {actions.removeDisabledReason}
+          </span>
+        </span>
+      </DropdownMenuItem>,
+    ]);
   }
 
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        openRef.current = open;
-        onOpenChange?.(open);
-      }}
-    >
+    <DropdownMenu onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           className={triggerClassName}
@@ -277,11 +416,52 @@ export function WorkspaceMenu({
       </DropdownMenuTrigger>
       <DropdownMenuContent
         align="end"
-        className="w-auto min-w-40"
+        className={
+          summary ? 'w-64 max-w-[calc(100vw-1rem)]' : 'w-auto min-w-40'
+        }
         style={contentStyle}
         onPointerDownOutside={onPointerDownOutside}
         onCloseAutoFocus={onCloseAutoFocus}
       >
+        {summary && (
+          <>
+            <div
+              className="flex flex-col gap-1 px-2.5 py-2 text-xs text-muted-foreground"
+              data-web-shell-workspace-menu-summary
+            >
+              <div className="flex items-center gap-1.5">
+                <FolderClosedIcon
+                  className="size-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 truncate" title={summary.path}>
+                  {summary.path}
+                </span>
+              </div>
+              {summary.branch && (
+                <div className="flex items-center gap-1.5">
+                  <GitBranchIcon
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="min-w-0 truncate" title={summary.branch}>
+                    {summary.branch}
+                  </span>
+                </div>
+              )}
+              {summary.gitSummary && (
+                <div
+                  className="ps-5 text-xs text-muted-foreground"
+                  title={summary.gitSummary}
+                  data-web-shell-workspace-menu-git-summary
+                >
+                  {summary.gitSummary}
+                </div>
+              )}
+            </div>
+            <DropdownMenuSeparator />
+          </>
+        )}
         {sections.map((section, index) => (
           <DropdownMenuGroup key={index}>
             {index > 0 && <DropdownMenuSeparator />}

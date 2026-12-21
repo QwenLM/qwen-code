@@ -10,7 +10,7 @@ import {
   QUOTA_EXHAUSTED_PREFIX,
 } from './quotaErrorDetection.js';
 import { AuthType } from './auth-type.js';
-import { getErrorMessage } from './errors.js';
+import { getErrorMessage, getErrorStatus } from './errors.js';
 import { getHeaderValue } from './retryPolicy.js';
 import { getRateLimitErrorDetails } from './rateLimit.js';
 import {
@@ -28,7 +28,97 @@ const RATE_LIMIT_MESSAGE_BY_AUTH = {
     '\nPossible quota limitations in place or slow response times detected. Please wait and try again later.',
 } as const;
 
-const RATE_LIMIT_SUFFIXES = Object.values(RATE_LIMIT_MESSAGE_BY_AUTH);
+// DashScope rejects a request whose history repeats one tool call across
+// consecutive rounds (#5019). The rejection is not deterministic, but when it
+// happens the same history may be rejected again, so name the way out.
+const REPETITIVE_TOOL_CALLS_MESSAGE =
+  /Repetitive tool calls detected in the conversation history/i;
+
+export const REPETITIVE_TOOL_CALLS_HINT =
+  '\nThe provider may reject the next request because this session repeats the same tool call. Run /compress to summarize this session, or use qwen --resume <session-id> -p "/compress" if your CLI run has exited. If compression fails, start a new session.';
+
+const KNOWN_GUIDANCE_SUFFIXES = [
+  ...Object.values(RATE_LIMIT_MESSAGE_BY_AUTH),
+  REPETITIVE_TOOL_CALLS_HINT,
+];
+
+/** Whether an API error is DashScope's repeated-tool-call rejection. */
+export function isRepetitiveToolCallsError(message: string): boolean {
+  return REPETITIVE_TOOL_CALLS_MESSAGE.test(message);
+}
+
+export interface RepetitiveToolCallsErrorInfo {
+  isRepetitiveToolCalls: boolean;
+  message: string;
+  status?: number;
+}
+
+const MAX_REPETITIVE_CAUSE_DEPTH = 5;
+
+/**
+ * Every provider message field one error level can carry, most specific first.
+ * All of them are returned rather than just the first non-empty one: an
+ * axios-shaped failure pairs a generic `message` ("Request failed with status
+ * code 400") with the provider's own text under `response.data.error.message`,
+ * and only the latter can carry the rejection.
+ */
+function readProviderErrorMessages(current: object): string[] {
+  const record = current as {
+    message?: unknown;
+    error?: { message?: unknown };
+    response?: { data?: unknown };
+  };
+  const data = record.response?.data;
+  return [
+    record.message,
+    record.error?.message,
+    data,
+    (data as { error?: { message?: unknown } } | undefined)?.error?.message,
+  ].filter(
+    (value): value is string => typeof value === 'string' && value.length > 0,
+  );
+}
+
+/**
+ * Classifies a thrown provider/API error as a repetitive-tool-calls rejection
+ * by walking its `.cause` chain (bounded) and reusing
+ * {@link isRepetitiveToolCallsError}. Callers must only invoke this on model
+ * provider errors — never on user prompts or normal model output.
+ */
+export function getRepetitiveToolCallsErrorInfo(
+  error: unknown,
+): RepetitiveToolCallsErrorInfo {
+  if (!error || typeof error !== 'object') {
+    return { isRepetitiveToolCalls: false, message: '' };
+  }
+  let matchedMessage: string | undefined;
+  let status: number | undefined;
+  let current: unknown = error;
+  for (let depth = 0; depth < MAX_REPETITIVE_CAUSE_DEPTH; depth++) {
+    if (!current || typeof current !== 'object') break;
+    if (status === undefined) {
+      status = getErrorStatus(current);
+    }
+    if (matchedMessage === undefined) {
+      matchedMessage = readProviderErrorMessages(current).find(
+        isRepetitiveToolCallsError,
+      );
+    }
+    if (matchedMessage !== undefined && status !== undefined) break;
+    current = (current as { cause?: unknown }).cause;
+  }
+  return {
+    isRepetitiveToolCalls: matchedMessage !== undefined,
+    message: matchedMessage ?? '',
+    status,
+  };
+}
+
+function withRepetitiveToolCallsHint(text: string, message: string): string {
+  return isRepetitiveToolCallsError(message)
+    ? text + REPETITIVE_TOOL_CALLS_HINT
+    : text;
+}
 
 function getRateLimitMessage(authType?: AuthType): string {
   if (authType === AuthType.QWEN_SUBSCRIPTION) return '';
@@ -147,8 +237,8 @@ export function resolveApiErrorRequestId(error: unknown): string | undefined {
  *
  * Accepts:
  * 1) base format: "[API Error: ...]"
- * 2) 429 format: "[API Error: ...]" followed by one of the known quota
- *    guidance suffixes.
+ * 2) "[API Error: ...]" followed by one of the known guidance suffixes (the
+ *    429 quota guidance or the repeated-tool-call hint).
  * 3) friendly quota-exhaustion messages ("Quota exhausted: ...") built by
  *    formatQuotaExhaustedMessage — these live here rather than in the
  *    Qwen-OAuth prefix list because they also arrive via the plain-string
@@ -176,7 +266,9 @@ function isAlreadyFormatted(value: string): boolean {
     return true;
   }
 
-  return RATE_LIMIT_SUFFIXES.some((suffix) => trimmed.includes(`]${suffix}`));
+  return KNOWN_GUIDANCE_SUFFIXES.some((suffix) =>
+    trimmed.includes(`]${suffix}`),
+  );
 }
 
 export function parseAndFormatApiError(
@@ -236,7 +328,7 @@ export function parseAndFormatApiError(
     if (error.status === 429) {
       text += getRateLimitMessage(authType);
     }
-    return text;
+    return withRepetitiveToolCallsHint(text, message);
   }
 
   // The error message might be a string containing a JSON object.
@@ -248,7 +340,8 @@ export function parseAndFormatApiError(
 
     const jsonStart = error.indexOf('{');
     if (jsonStart === -1) {
-      return `[API Error: ${error}]`; // Not a JSON error, return as is.
+      // Not a JSON error, return as is.
+      return withRepetitiveToolCallsHint(`[API Error: ${error}]`, error);
     }
 
     const jsonString = error.substring(jsonStart);
@@ -273,12 +366,12 @@ export function parseAndFormatApiError(
         if (parsedError.error.code === 429) {
           text += getRateLimitMessage(authType);
         }
-        return text;
+        return withRepetitiveToolCallsHint(text, finalMessage);
       }
     } catch (_e) {
       // Not a valid JSON, fall through and return the original message.
     }
-    return `[API Error: ${error}]`;
+    return withRepetitiveToolCallsHint(`[API Error: ${error}]`, error);
   }
 
   return '[API Error: An unknown error occurred.]';

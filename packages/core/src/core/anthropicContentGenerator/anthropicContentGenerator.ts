@@ -25,6 +25,7 @@ import {
 import type {
   ContentGenerator,
   ContentGeneratorConfig,
+  PromptCacheSharingParameters,
 } from '../contentGenerator.js';
 import {
   clampReasoningEffort,
@@ -62,9 +63,13 @@ import { setToolCallPreparations } from '../tool-call-preparation.js';
 import { InvalidStreamError } from '../invalid-stream-error.js';
 import { parseToolCallArguments } from '../tool-call-arguments.js';
 import { classifyRetryError } from '../../utils/retryErrorClassification.js';
-import { retryContext } from '../../utils/retryContext.js';
+import {
+  retryContext,
+  shouldDisableProviderRetries,
+} from '../../utils/retryContext.js';
 import { getErrorStatus } from '../../utils/errors.js';
 import { buildSessionAwareFetch } from '../outbound-session-id.js';
+import { markRequestDispatched } from '../loggingContentGenerator/request-dispatch.js';
 import {
   isRetryableStatuslessUpstreamError,
   isRetryableStreamTransportError,
@@ -279,8 +284,10 @@ export class AnthropicContentGenerator implements ContentGenerator {
       this.contentGeneratorConfig.customHeaders,
     );
     // SDK 0.36 ignores fetchOptions, so bind the dispatcher at the fetch boundary.
-    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) =>
-      sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    const fetchWithDispatcher: typeof globalThis.fetch = (input, init) => {
+      markRequestDispatched();
+      return sessionFetch(input, { ...init, ...runtimeOptions.fetchOptions });
+    };
     // IdeaLab-style Anthropic proxies expect `Authorization: Bearer <token>`
     // instead of the SDK-default `x-api-key` header. Use the SDK's
     // `authToken` parameter (sends `Authorization: Bearer` natively) only
@@ -347,7 +354,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(anthropicRequest, {
         signal: perRequestAc?.signal,
         ...(headers ? { headers } : {}),
-        ...(singleAttempt && { maxRetries: 0 }),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(telemetryAttempt, response);
     } catch (error) {
@@ -392,12 +399,13 @@ export class AnthropicContentGenerator implements ContentGenerator {
 
     let stream: AsyncIterable<RawMessageStreamEvent>;
     try {
+      markRequestDispatched();
       stream = (await this.client.messages.create(
         streamingRequest as MessageCreateParamsStreaming,
         {
           signal: perRequestAc.signal,
           ...(headers ? { headers } : {}),
-          ...(singleAttempt && { maxRetries: 0 }),
+          ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
         },
       )) as AsyncIterable<RawMessageStreamEvent>;
     } catch (error) {
@@ -761,7 +769,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
   }
 
   private async buildRequest(
-    request: GenerateContentParameters,
+    request: PromptCacheSharingParameters,
   ): Promise<MessageCreateParamsWithThinking> {
     const sampling = this.buildSamplingParameters(request);
     // Normalize reasoning.effort once per request (clamps DeepSeek-only
@@ -890,6 +898,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
         // ensureLeadingAssistantThinking's doc in the converter.
         ensureLeadingAssistantThinking: thinking?.type === 'enabled',
         enableCacheControl,
+        promptCacheSystemOnly: request.promptCacheSystemOnly === true,
         useGlobalCacheScope,
         cacheRetention,
         cacheRetentionByBlock,
@@ -1904,6 +1913,7 @@ export class AnthropicContentGenerator implements ContentGenerator {
       response = (await this.client.messages.create(fallbackRequest, {
         signal: probeAc.signal,
         ...(headers ? { headers } : {}),
+        ...(shouldDisableProviderRetries() && { maxRetries: 0 }),
       })) as Message;
       reportAnthropicResponse(fallbackAttempt, response);
       yield this.converter.convertAnthropicResponseToLlm(response);

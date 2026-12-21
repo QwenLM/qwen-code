@@ -34,10 +34,13 @@ import {
   type ToolResultDisplay,
 } from '../../tools/tools.js';
 import { AsyncMessageQueue } from '../../utils/asyncMessageQueue.js';
+import { createUserPromptSubmitContextPart } from '../../hooks/user-prompt-submit-context.js';
+import { stripAnsiAndControl } from '../../utils/textUtils.js';
 import {
   AgentTerminateMode,
   AgentStatus,
   isTerminalStatus,
+  type AgentExternalInput,
   type AgentInteractiveConfig,
   type AgentMessage,
 } from './agent-types.js';
@@ -58,7 +61,11 @@ const debugLogger = createDebugLogger('AGENT_INTERACTIVE');
 export class AgentInteractive {
   readonly config: AgentInteractiveConfig;
   private readonly core: AgentCore;
-  private readonly queue = new AsyncMessageQueue<string>();
+  private readonly queue = new AsyncMessageQueue<{
+    message: string;
+    source?: 'user';
+  }>();
+  private readonly midRoundQueue: AgentExternalInput[] = [];
 
   /**
    * This agent's nesting depth, captured from the spawner's ambient frame at
@@ -145,7 +152,7 @@ export class AgentInteractive {
     }
 
     if (this.config.initialTask) {
-      this.queue.enqueue(this.config.initialTask);
+      this.queue.enqueue({ message: this.config.initialTask });
       this.executionPromise = this.startRunLoop();
     }
   }
@@ -168,11 +175,10 @@ export class AgentInteractive {
   private async runLoopInner(): Promise<void> {
     this.processing = true;
     try {
-      let message = this.queue.dequeue();
-      while (message !== null && !this.masterAbortController.signal.aborted) {
-        this.addMessage('user', message);
-        await this.runOneRound(message);
-        message = this.queue.dequeue();
+      let entry = this.queue.dequeue();
+      while (entry !== null && !this.masterAbortController.signal.aborted) {
+        await this.runOneRound(entry.message, entry.source);
+        entry = this.queue.dequeue();
       }
 
       if (this.masterAbortController.signal.aborted) {
@@ -209,7 +215,7 @@ export class AgentInteractive {
    * Run a single reasoning round for one message.
    * Creates a per-round AbortController so cancellation is scoped.
    */
-  private async runOneRound(message: string): Promise<void> {
+  private async runOneRound(message: string, source?: 'user'): Promise<void> {
     if (!this.chat) return;
 
     this.setStatus(AgentStatus.RUNNING);
@@ -220,9 +226,30 @@ export class AgentInteractive {
     );
 
     try {
-      const initialMessages = [
-        { role: 'user' as const, parts: [{ text: message }] },
-      ];
+      const parts = [{ text: message }];
+      if (source === 'user') {
+        const hooks = this.core.runtimeContext.getHookSystem();
+        if (hooks?.hasHooksForEvent('UserPromptSubmit')) {
+          const output = await hooks
+            .getEventHandler()
+            .firePortableSubagentPrompt(
+              message,
+              this.roundAbortController.signal,
+            );
+          if (this.roundAbortController.signal.aborted) return;
+          if (output?.isBlockingDecision()) {
+            this.addMessage(
+              'info',
+              stripAnsiAndControl(output.getEffectiveReason()),
+            );
+            return;
+          }
+          const context = output?.getAdditionalContext();
+          if (context) parts.push(createUserPromptSubmitContextPart(context));
+        }
+      }
+      this.addMessage('user', message);
+      const initialMessages = [{ role: 'user' as const, parts }];
 
       const result = await this.core.runReasoningLoop(
         this.chat,
@@ -232,6 +259,7 @@ export class AgentInteractive {
         {
           maxTurns: this.config.maxTurnsPerMessage,
           maxTimeMinutes: this.config.maxTimeMinutesPerMessage,
+          getExternalMessages: () => this.midRoundQueue.splice(0),
         },
       );
 
@@ -242,11 +270,18 @@ export class AgentInteractive {
         result.terminateMode !== AgentTerminateMode.GOAL
       ) {
         const msg = terminateModeMessage(result.terminateMode, result.loopType);
+        const hookNotice =
+          result.terminateMode === AgentTerminateMode.HOOK_STOPPED
+            ? stripAnsiAndControl(result.text.replace(/\s+/g, ' ')).trim()
+            : undefined;
         if (msg) {
-          this.addMessage('info', msg.text, { metadata: { level: msg.level } });
+          this.addMessage('info', hookNotice || msg.text, {
+            metadata: { level: msg.level },
+          });
         }
-        this.lastRoundError = result.loopType
-          ? `Terminated: ${result.terminateMode} (${result.loopType})`
+        const detail = hookNotice || result.loopType;
+        this.lastRoundError = detail
+          ? `Terminated: ${result.terminateMode} (${detail})`
           : `Terminated: ${result.terminateMode}`;
       }
     } catch (err) {
@@ -263,6 +298,22 @@ export class AgentInteractive {
       // or not the round was already cancelled.
       this.roundAbortController?.abort();
       this.roundAbortController = undefined;
+      // Preserve any mid-round inputs that arrived after the loop's final
+      // drain check so they run as follow-up messages instead of stranding,
+      // unless the agent is aborting or settling into a failed round.
+      if (this.midRoundQueue.length > 0) {
+        const leftover = this.midRoundQueue.splice(0);
+        if (
+          !this.masterAbortController.signal.aborted &&
+          !this.lastRoundError
+        ) {
+          for (const input of leftover) {
+            this.queue.enqueue({
+              message: typeof input === 'string' ? input : input.text,
+            });
+          }
+        }
+      }
     }
   }
 
@@ -286,6 +337,7 @@ export class AgentInteractive {
    * processing to finish.
    */
   async shutdown(): Promise<void> {
+    this.midRoundQueue.length = 0;
     this.queue.drain();
     if (this.executionPromise) {
       await this.executionPromise;
@@ -302,6 +354,7 @@ export class AgentInteractive {
    */
   abort(): void {
     this.masterAbortController.abort();
+    this.midRoundQueue.length = 0;
     this.queue.drain();
     this.core.clearPendingApprovals();
     // When no run loop is in flight (idle/initializing agent), nothing
@@ -319,11 +372,24 @@ export class AgentInteractive {
   /**
    * Enqueue a message for the agent to process.
    */
-  enqueueMessage(message: string): void {
-    this.queue.enqueue(message);
+  enqueueMessage(message: string, source?: 'user'): void {
+    this.queue.enqueue({ message, source });
     if (!this.processing) {
       this.executionPromise = this.startRunLoop();
     }
+  }
+
+  /**
+   * Inject a high-priority external input into the currently executing
+   * reasoning loop so it is delivered at the next tool-round boundary.
+   * Returns false if no round is actively running.
+   */
+  injectExternalMessage(input: AgentExternalInput): boolean {
+    if (this.status !== AgentStatus.RUNNING || !this.roundAbortController) {
+      return false;
+    }
+    this.midRoundQueue.push(input);
+    return true;
   }
 
   // ─── State Accessors (delegates to AgentCore) ──────────────
@@ -530,6 +596,7 @@ const TERMINATE_MODE_LEVEL: Record<
   [AgentTerminateMode.GOAL]: null,
   [AgentTerminateMode.CANCELLED]: null,
   [AgentTerminateMode.SHUTDOWN]: null,
+  [AgentTerminateMode.HOOK_STOPPED]: 'warning',
 };
 
 /**

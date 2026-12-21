@@ -101,35 +101,62 @@ function inventory(
 function memoryPanel(viewport: string): string {
   const lines = viewport.split('\n');
   const boxes: string[] = [];
-  let start = -1;
-  for (let index = 0; index < lines.length; index++) {
-    if (/^\s*[╭┌]─{4,}.*[╮┐]\s*$/.test(lines[index])) start = index;
-    if (start >= 0 && /^\s*[╰└]─{4,}.*[╯┘]\s*$/.test(lines[index])) {
-      const body = lines.slice(start, index + 1).join('\n');
-      const numberedLabel = (number: number, label: string) => {
-        const rowPattern = new RegExp(
-          `^\\s*│\\s*(?:›\\s*)?${number}\\.\\s+${label}\\b(.*)$`,
-        );
-        const rows = lines.slice(start, index + 1).flatMap((line, row) => {
-          const match = rowPattern.exec(line);
-          return match ? [{ row: start + row, suffix: match[1] }] : [];
-        });
-        if (rows.length !== 1) return false;
-        const row = rows[0];
-        return (
-          /^\s+memory(?:\s|│)/.test(row.suffix) ||
-          /^\s*│\s*memory(?:\s|│)/.test(lines[row.row + 1] ?? '')
-        );
-      };
-      if (
-        body.includes('Memory') &&
-        toggleLabels.every((label) => body.includes(label)) &&
-        numberedLabel(1, 'User') &&
-        numberedLabel(2, 'Project')
-      )
-        boxes.push(body);
-      start = -1;
+  for (let start = 0; start < lines.length; start++) {
+    const topMatch = /([╭┌]─{4,}[^╮┐]*[╮┐])/.exec(lines[start]);
+    if (!topMatch) continue;
+    const width = topMatch[1].length;
+    const closePattern =
+      topMatch[1][0] === '╭' ? /╰─{4,}[^╯]*╯/ : /└─{4,}[^┘]*┘/;
+    let end = -1;
+    let bottomLine = '';
+    for (let index = start + 1; index < lines.length; index++) {
+      const bottomMatch = closePattern.exec(lines[index]);
+      if (bottomMatch && bottomMatch[0].length === width) {
+        end = index;
+        bottomLine = bottomMatch[0];
+        break;
+      }
     }
+    if (end < 0) continue;
+    const boxLines = [topMatch[1]];
+    let intact = true;
+    for (let index = start + 1; index < end; index++) {
+      const rightBar = lines[index].lastIndexOf('│');
+      const slice =
+        rightBar + 1 >= width
+          ? lines[index].slice(rightBar + 1 - width, rightBar + 1)
+          : '';
+      if (!slice.startsWith('│') || !slice.endsWith('│')) {
+        intact = false;
+        break;
+      }
+      boxLines.push(slice);
+    }
+    if (!intact) continue;
+    boxLines.push(bottomLine);
+    const body = boxLines.join('\n');
+    const numberedLabel = (number: number, label: string) => {
+      const rowPattern = new RegExp(
+        `^│\\s*(?:›\\s*)?${number}\\.\\s+${label}\\b(.*)$`,
+      );
+      const rows = boxLines.flatMap((line, row) => {
+        const match = rowPattern.exec(line);
+        return match ? [{ row, suffix: match[1] }] : [];
+      });
+      if (rows.length !== 1) return false;
+      const row = rows[0];
+      return (
+        /^\s+memory(?:\s|│)/.test(row.suffix) ||
+        /^│\s*memory(?:\s|│)/.test(boxLines[row.row + 1] ?? '')
+      );
+    };
+    if (
+      body.includes('Memory') &&
+      toggleLabels.every((label) => body.includes(label)) &&
+      numberedLabel(1, 'User') &&
+      numberedLabel(2, 'Project')
+    )
+      boxes.push(body);
   }
   return boxes.length === 1 ? boxes[0] : '';
 }
@@ -274,6 +301,9 @@ async function fixture(
     path.join(projectMemory, AUTO_MEMORY_INDEX_FILENAME),
   ];
   const externalScript = `#!${process.execPath}\nconst fs=require('node:fs'),path=require('node:path');const kind=path.basename(process.argv[1]);const args=process.argv.slice(2);fs.appendFileSync(process.env.QWEN_OWNED_MEMORY_EXEC_LOG,JSON.stringify({kind,argv:args,cwd:process.cwd(),pid:process.pid,ppid:process.ppid})+'\\n');if(args.length!==1||!JSON.parse(process.env.QWEN_OWNED_MEMORY_ALLOWED_TARGETS).includes(args[0]))process.exit(91);if(kind==='vim'){if(process.env.QWEN_OWNED_MEMORY_EDITOR_FAILURE==='1')process.exit(7);fs.appendFileSync(args[0],${JSON.stringify(editMarker)});}process.exit(0);\n`;
+  // The fixtures use CommonJS `require`; the output root can live inside the
+  // repository's ESM package scope, so pin the bin directory's module type.
+  fs.writeFileSync(path.join(bin, 'package.json'), '{"type":"commonjs"}\n');
   for (const name of ['vim', 'open', 'xdg-open'])
     fs.writeFileSync(path.join(bin, name), externalScript, { mode: 0o700 });
   const events = (): ExecEvent[] =>

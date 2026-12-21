@@ -22,9 +22,11 @@ export interface CapacityRecoveryIntent {
 export function CapacityRecoveryDialog({
   intent,
   onClose,
+  onCancel = onClose,
 }: {
   intent: CapacityRecoveryIntent;
   onClose(): void;
+  onCancel?: () => void;
 }) {
   const { t } = useI18n();
   const registerInteractionBlocker = useInteractionBlocker();
@@ -165,7 +167,7 @@ export function CapacityRecoveryDialog({
   };
 
   return (
-    <DialogShell title={t('capacityChoice.title')} onClose={onClose}>
+    <DialogShell title={t('capacityChoice.title')} onClose={onCancel}>
       <div
         className="flex flex-col gap-4"
         data-testid="capacity-recovery-dialog"
@@ -285,7 +287,7 @@ export function CapacityRecoveryDialog({
           ) && <p className="text-sm">{t('capacityChoice.none')}</p>}
         <p className="text-sm">{t('capacityChoice.warning')}</p>
         <div className="flex flex-wrap justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>
+          <Button variant="outline" onClick={onCancel}>
             {t('common.cancel')}
           </Button>
           <Button

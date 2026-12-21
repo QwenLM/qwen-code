@@ -13,6 +13,7 @@ import {
   createSingleWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import { sanitizeCwd } from '@qwen-code/qwen-code-core/utils/paths.js';
 
 function bridgeWithSummary(
   getSessionSummary: (sessionId: string) => unknown,
@@ -30,6 +31,7 @@ function makeRuntime(
   return {
     workspaceId: `id:${workspaceCwd}`,
     workspaceCwd,
+    sessionRuntimeBaseDir: '/runtime',
     primary: false,
     trusted: true,
     env: { mode: 'parent-process', overlayKeys: [] },
@@ -40,6 +42,46 @@ function makeRuntime(
     ...overrides,
   } as WorkspaceRuntime;
 }
+
+describe('workspace project memory path collisions', () => {
+  // `getProjectKey` is injective per path, so two distinct workspaces no
+  // longer alias one memory directory. The pre-injective `sanitizeCwd` key
+  // did, and that aborted the daemon at startup (issue #18741).
+  const primary = () => makeRuntime('/work/apps/api', { primary: true });
+  const secondary = (sessionRuntimeBaseDir = '/runtime') =>
+    makeRuntime('/work/apps-api', { sessionRuntimeBaseDir });
+
+  it('accepts workspaces that only collide under sanitizeCwd', () => {
+    expect(sanitizeCwd('/work/apps/api')).toBe(sanitizeCwd('/work/apps-api'));
+
+    const registry = createWorkspaceRegistry([primary(), secondary()]);
+
+    expect(registry.list()).toHaveLength(2);
+  });
+
+  it('accepts sibling CJK workspaces', () => {
+    // Both encode to the same `-...----` string, so the pre-injective key
+    // blocked the whole daemon at startup (issue #18741).
+    const coaster = makeRuntime('/work/src/cases/过山车');
+    const balloon = makeRuntime('/work/src/cases/热气球');
+    expect(sanitizeCwd(coaster.workspaceCwd)).toBe(
+      sanitizeCwd(balloon.workspaceCwd),
+    );
+
+    const registry = createWorkspaceRegistry([
+      makeRuntime('/work/apps/api', { primary: true }),
+      coaster,
+      balloon,
+    ]);
+
+    expect(registry.list()).toHaveLength(3);
+  });
+
+  it('still rejects the same workspace path registered twice', () => {
+    const registry = createWorkspaceRegistry([primary()]);
+    expect(() => registry.add(primary())).toThrow(/Duplicate workspace/);
+  });
+});
 
 describe('createSingleWorkspaceRegistry', () => {
   it('exposes the supplied runtime as the primary and only runtime', () => {
@@ -663,6 +705,87 @@ describe('createWorkspaceRegistry', () => {
     expect(registry.getByWorkspaceCwd('/work/secondary')).toBe(replacement);
   });
 
+  it.each(['drain', 'replacement', 'blocked'] as const)(
+    'retains an ordinary owner across early bridge removal during %s',
+    (transition) => {
+      const primary = makeRuntime('/work/primary', { primary: true });
+      const secondary = makeRuntime('/work/secondary');
+      const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
+      sessionOwnerIndex.register('session-secondary', secondary.workspaceCwd);
+      const registry = createWorkspaceRegistry([primary, secondary], {
+        sessionOwnerIndex,
+        scanUnindexedOwners: false,
+      });
+      if (transition === 'drain') registry.beginDrain(secondary);
+      else
+        registry.beginReplacement(
+          registry.getManagedEntryByWorkspaceId(secondary.workspaceId)!,
+          'policy-2',
+        );
+      sessionOwnerIndex.handleBridgeSessionLifecycle({
+        type: 'removed',
+        sessionId: 'session-secondary',
+        workspaceCwd: secondary.workspaceCwd,
+      });
+      expect(registry.resolveLiveSessionOwner('session-secondary')).toEqual({
+        kind: 'unavailable',
+      });
+      expect(sessionOwnerIndex.getWorkspaceCwds('session-secondary')).toEqual([
+        secondary.workspaceCwd,
+      ]);
+
+      if (transition === 'drain') registry.completeDrain(secondary);
+      else if (transition === 'replacement')
+        registry.activateReplacement(
+          registry.getManagedEntryByWorkspaceId(secondary.workspaceId)!,
+          makeRuntime(secondary.workspaceCwd),
+          'policy-2',
+        );
+      else {
+        const entry = registry.getManagedEntryByWorkspaceId(
+          secondary.workspaceId,
+        )!;
+        entry.current = undefined;
+        registry.blockReplacement(entry, 'replacement construction failed');
+      }
+      expect(registry.resolveLiveSessionOwner('session-secondary')).toEqual({
+        kind: 'not_found',
+      });
+      expect(sessionOwnerIndex.getWorkspaceCwds('session-secondary')).toEqual(
+        [],
+      );
+    },
+  );
+
+  it('retains an owner discovered by fallback scanning before the bridge removes it', () => {
+    let registered = true;
+    const primary = makeRuntime('/work/primary', { primary: true });
+    const secondary = makeRuntime('/work/secondary', {
+      bridge: bridgeWithSummary((sessionId) => {
+        if (!registered) throw new SessionNotFoundError(sessionId);
+        return { sessionId, workspaceCwd: '/work/secondary' };
+      }),
+    });
+    const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
+    const registry = createWorkspaceRegistry([primary, secondary], {
+      sessionOwnerIndex,
+      scanUnindexedOwners: true,
+    });
+    registry.beginDrain(secondary);
+    expect(registry.resolveLiveSessionOwner('secondary-session')).toEqual({
+      kind: 'unavailable',
+    });
+    registered = false;
+    sessionOwnerIndex.handleBridgeSessionLifecycle({
+      type: 'removed',
+      sessionId: 'secondary-session',
+      workspaceCwd: secondary.workspaceCwd,
+    });
+    expect(registry.resolveLiveSessionOwner('secondary-session')).toEqual({
+      kind: 'unavailable',
+    });
+  });
+
   it('closes the generation when removal commits and cannot reactivate it', () => {
     const primary = makeRuntime('/work/primary', {
       workspaceId: 'ws-primary',
@@ -687,51 +810,61 @@ describe('createWorkspaceRegistry', () => {
     expect(registry.getByWorkspaceCwd(secondary.workspaceCwd)).toBeUndefined();
   });
 
-  it('excludes draining owners from indexed and fallback session resolution', () => {
-    const primary = makeRuntime('/work/primary', {
-      workspaceId: 'ws-primary',
-      primary: true,
-      bridge: bridgeWithSummary((sessionId: string) => {
-        throw new SessionNotFoundError(sessionId);
-      }),
-    });
-    const secondary = makeRuntime('/work/secondary', {
-      workspaceId: 'ws-secondary',
-      removable: true,
-      bridge: bridgeWithSummary((sessionId: string) => ({
-        sessionId,
-        workspaceCwd: '/work/secondary',
-      })),
-    });
-    const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
-    sessionOwnerIndex.register('indexed', secondary.workspaceCwd);
-    const registry = createWorkspaceRegistry([primary, secondary], {
-      sessionOwnerIndex,
-      scanUnindexedOwners: false,
-    });
+  it.each([false, true])(
+    'keeps draining owners unavailable with fallback scanning %s',
+    (scanUnindexedOwners) => {
+      const primary = makeRuntime('/work/primary', {
+        workspaceId: 'ws-primary',
+        primary: true,
+        bridge: bridgeWithSummary((sessionId: string) => {
+          throw new SessionNotFoundError(sessionId);
+        }),
+      });
+      const secondary = makeRuntime('/work/secondary', {
+        workspaceId: 'ws-secondary',
+        removable: true,
+        bridge: bridgeWithSummary((sessionId: string) => ({
+          sessionId,
+          workspaceCwd: '/work/secondary',
+        })),
+      });
+      const sessionOwnerIndex = createWorkspaceSessionOwnerIndex();
+      sessionOwnerIndex.register('indexed', secondary.workspaceCwd);
+      const registry = createWorkspaceRegistry([primary, secondary], {
+        sessionOwnerIndex,
+        scanUnindexedOwners,
+      });
 
-    expect(registry.beginDrain(secondary)).toBe(true);
-    expect(registry.resolveLiveSessionOwner('indexed')).toEqual({
-      kind: 'not_found',
-    });
-    expect(registry.resolveLiveSessionOwner('fallback')).toEqual({
-      kind: 'not_found',
-    });
-    expect(sessionOwnerIndex.getWorkspaceCwds('indexed')).toEqual([
-      secondary.workspaceCwd,
-    ]);
+      expect(registry.beginDrain(secondary)).toBe(true);
+      expect(registry.resolveLiveSessionOwner('indexed')).toEqual({
+        kind: 'unavailable',
+      });
+      expect(registry.resolveLiveSessionOwner('fallback')).toEqual({
+        kind: scanUnindexedOwners ? 'unavailable' : 'not_found',
+      });
+      expect(sessionOwnerIndex.getWorkspaceCwds('indexed')).toEqual([
+        secondary.workspaceCwd,
+      ]);
 
-    registry.cancelDrain(secondary);
-    expect(registry.resolveLiveSessionOwner('indexed')).toEqual({
-      kind: 'found',
-      runtime: secondary,
-    });
-    expect(registry.resolveLiveSessionOwner('fallback')).toEqual({
-      kind: 'not_found',
-    });
-    expect(sessionOwnerIndex.getWorkspaceCwds('indexed')).toEqual([
-      secondary.workspaceCwd,
-    ]);
-    expect(sessionOwnerIndex.getWorkspaceCwds('fallback')).toEqual([]);
-  });
+      registry.cancelDrain(secondary);
+      expect(registry.resolveLiveSessionOwner('indexed')).toEqual({
+        kind: 'found',
+        runtime: secondary,
+      });
+      expect(registry.resolveLiveSessionOwner('fallback')).toEqual(
+        scanUnindexedOwners
+          ? {
+              kind: 'found',
+              runtime: secondary,
+            }
+          : { kind: 'not_found' },
+      );
+      expect(sessionOwnerIndex.getWorkspaceCwds('indexed')).toEqual([
+        secondary.workspaceCwd,
+      ]);
+      expect(sessionOwnerIndex.getWorkspaceCwds('fallback')).toEqual(
+        scanUnindexedOwners ? [secondary.workspaceCwd] : [],
+      );
+    },
+  );
 });

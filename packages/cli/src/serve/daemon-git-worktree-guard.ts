@@ -9,11 +9,12 @@ import path from 'node:path';
 import { parse } from 'shell-quote';
 import {
   getShellConfiguration,
-  GitWorktreeService,
-  isWithinRoot,
-  realpathNearestExistingAsync,
+  hasByteValuedAnsiCEscape,
   splitCommands,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { realpathNearestExistingAsync } from '@qwen-code/qwen-code-core/utils/paths.js';
 import type { ShellType } from '@qwen-code/qwen-code-core';
 import {
   EXTERNAL_TOOL_GUARD_MAX_DENIAL_REASON_CHARS,
@@ -24,7 +25,7 @@ import type {
   ExternalToolGuardPrepareRequest,
   ExternalToolGuardPrepareResult,
 } from '@qwen-code/acp-bridge/bridgeOptions';
-import { readSshWorkspace } from './ssh-workspace-store.js';
+import { readSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 
 // Git subcommands allowed even when relocated outside the session working
 // directory. Limited to subcommands verified to neither write files nor
@@ -694,6 +695,10 @@ function tokenizeSegment(
   } catch {
     return null;
   }
+  // ANSI-C byte and Unicode escapes can parse to different path bytes than
+  // bash executes. The parsed tokens cannot establish the actual target,
+  // so these segments fail closed.
+  if (hasByteValuedAnsiCEscape(segment)) return null;
   let depth = startDepth;
   const runs: GuardRun[] = [{ tokens: [], depth }];
   let redirectOperand = false;

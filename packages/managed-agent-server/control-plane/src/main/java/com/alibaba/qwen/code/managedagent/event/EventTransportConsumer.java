@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.event;
 
+import com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelope;
 import com.alibaba.qwen.code.managedagent.contracts.event.ManagedEventEnvelopes;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.slf4j.Logger;
@@ -36,7 +38,7 @@ import java.util.concurrent.RejectedExecutionException;
  * never one per notice in parallel, and the listener thread never waits on
  * the store's row locks.
  */
-public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.managedagent.contracts.event.EventMessageListener {
+public class EventTransportConsumer implements Closeable, EventMessageListener {
     private static final Logger LOG = LoggerFactory.getLogger(
             EventTransportConsumer.class);
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -62,6 +64,7 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
     private final Executor materializations;
     // Sessions with a queued, not yet started, batch.
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
     public EventTransportConsumer(TransportWakeActivator wakes,
             TransportConsumerStore store, MessageMaterializer materializer) {
@@ -81,39 +84,69 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
         this.materializations = materializations;
     }
 
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
     /** Stops the materialization thread; the scheduled pass carries on. */
     @Override
     public void close() {
         TransportExecutors.close(materializations);
     }
 
+    @Override
     public void consume(byte[] body, String messageId) {
+        consume(body, messageId, null);
+    }
+
+    @Override
+    public void consume(byte[] body, String messageId, ManagedTracer.SpanHandle span) {
         ManagedEventEnvelope envelope;
         try {
             envelope = ManagedEventEnvelopes.parse(JSON.readTree(
                     body));
         } catch (Exception notAnEnvelope) {
+            if (span != null) {
+                span.recordSafeError(notAnEnvelope);
+                span.setAttribute("managed_agent.outcome", "malformed_envelope");
+            }
             LOG.warn("dropped a transport message that is not a contract"
                     + " envelope messageId={} cause={}",
                     messageId, notAnEnvelope.getClass().getName());
             return;
         }
+        if (span != null) {
+            span.setAttribute("managed_agent.tenant_id", envelope.tenantId());
+            span.setAttribute("session.id", envelope.sessionId());
+            span.setAttribute("managed_agent.event_transport.stream", envelope.stream());
+            span.setAttribute("managed_agent.event_transport.kind", envelope.kind());
+        }
         try {
-            dispatch(envelope);
+            String outcome = dispatchWithOutcome(envelope);
+            if (span != null && outcome != null) {
+                span.setAttribute("managed_agent.outcome", outcome);
+            }
         } catch (RuntimeException failure) {
+            if (span != null) {
+                span.recordSafeError(failure);
+                span.setAttribute("managed_agent.outcome", "handler_failed");
+            }
             LOG.warn("transport envelope handling failed tenant={} session={}"
                     + " stream={} sequence={} cause={}", envelope.tenantId(),
                     envelope.sessionId(), envelope.stream(),
                     envelope.sequence(), failure.toString());
         }
-        return;
     }
 
     void dispatch(ManagedEventEnvelope envelope) {
+        dispatchWithOutcome(envelope);
+    }
+
+    private String dispatchWithOutcome(ManagedEventEnvelope envelope) {
         if (ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(
                 envelope.stream())) {
-            materialize(envelope);
-            return;
+            MaterializeOutcome outcome = materialize(envelope);
+            return "materialize_" + outcome.name().toLowerCase(java.util.Locale.ROOT);
         }
         TransportWakeActivator.Outcome outcome = wakes.onWake(envelope);
         if (outcome != TransportWakeActivator.Outcome.NOT_A_WAKE) {
@@ -121,6 +154,7 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
                     + " outcome={}", envelope.tenantId(), envelope.sessionId(),
                     envelope.sequence(), outcome);
         }
+        return "wake_" + outcome.name().toLowerCase(java.util.Locale.ROOT);
     }
 
     /**
@@ -143,12 +177,12 @@ public class EventTransportConsumer implements Closeable, com.alibaba.qwen.code.
             return MaterializeOutcome.COALESCED;
         }
         try {
-            materializations.execute(() -> {
+            materializations.execute(tracer.wrap(() -> {
                 // Leaving the queued set first: a notice that arrives while
                 // this batch runs queues one more, which reads its rows.
                 queued.remove(key);
                 materializer.materializeNotified(tenantId, sessionId);
-            });
+            }));
             return MaterializeOutcome.QUEUED;
         } catch (RejectedExecutionException full) {
             queued.remove(key);

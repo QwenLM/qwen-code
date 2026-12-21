@@ -13,7 +13,7 @@ import type {
   WorkflowApproval,
   WorkflowTask,
 } from '@qwen-code/qwen-code-core';
-import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core';
+import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { BackgroundTasksDialog } from './BackgroundTasksDialog.js';
 import {
   BackgroundTaskViewProvider,
@@ -364,11 +364,9 @@ describe('BackgroundTasksDialog', () => {
     expect(h.cancel).not.toHaveBeenCalled();
   });
 
-  it('re-anchors detail selection when roster drift moves the viewed entry', () => {
-    // Selection is index-based and the roster re-sorts on every status
-    // change. When a DIFFERENT entry moves into the pinned index while
-    // the viewed entry is still alive, the dialog must follow the viewed
-    // entry to its new index instead of ejecting the user to the list.
+  it('keeps detail selection on the viewed entry when the roster reorders', () => {
+    // The provider follows the viewed entry by identity when the roster
+    // reorders, so the dialog stays in detail mode at its new index.
     const newerAgent = entry({ agentId: 'agent-new', startTime: 10 });
     const workflow = workflowEntry({
       runId: 'wf_viewed',
@@ -549,6 +547,22 @@ describe('BackgroundTasksDialog', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('labels an MCP event subscription apart from a shell monitor', () => {
+    const h = setup([
+      monitorEntry({ monitorId: 'mon-1', description: 'watch app logs' }),
+      monitorEntry({
+        monitorId: 'sub-1',
+        description: 'new issues',
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      }),
+    ]);
+
+    h.call(() => h.probe.current!.actions.openDialog());
+
+    expect(h.lastFrame()).toContain('[monitor] watch app logs');
+    expect(h.lastFrame()).toContain('[mcp events] new issues');
   });
 
   it('routes monitor cancel via monitorRegistry.cancel(monitorId)', () => {
@@ -1340,6 +1354,14 @@ describe('BackgroundTasksDialog', () => {
       expect(f).toContain('watch app logs');
       expect(f).toContain('Command');
       expect(f).toContain('tail -f app.log');
+    });
+
+    it('titles an MCP event subscription by its source', () => {
+      const f = openMonitorDetail({
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      } as Partial<DialogEntry>);
+      expect(f).toContain('MCP events › watch app logs');
+      expect(f).not.toContain('Monitor ›');
     });
 
     it('renders pid when defined, omits when undefined', () => {

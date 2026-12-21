@@ -43,8 +43,33 @@ Then enter:
 /mcp
 ```
 
-3. If Qwen Code was already running before you added the server, restart it in
-   the same project. Then ask the model to use tools from that server.
+3. Once `/mcp` shows the server is connected, ask the model to use its tools.
+   Interactive sessions that load servers from `settings.json` pick up
+   `mcpServers` changes without a restart (hot reload). If you edit the
+   project's `.mcp.json`, restart Qwen Code in the same project to load the
+   changes.
+
+### Server approval and session restrictions
+
+- In an [untrusted folder](../configuration/trusted-folders.md), the session
+  skips MCP connections, including servers configured at user scope.
+- If a server from the project's `.mcp.json` or `.qwen/settings.json` is
+  pending approval in the interactive session, use the approval prompt to
+  connect it. To approve it from a shell, run
+  `qwen mcp approve <name>` in that project and start a new interactive session,
+  or use `qwen mcp reject <name>` to deny it.
+- With `--bare` or `--safe-mode`, Qwen Code ignores servers from `settings.json`
+  and the project's `.mcp.json`. Pass servers at startup with `--mcp-config`.
+- The [Linux tool execution sandbox](./sandbox.md#linux-tool-execution-sandbox)
+  rejects startup if the session configuration includes an MCP server. To start
+  in this sandbox, remove the server entries from the settings and project
+  configuration used by the session and omit `--mcp-config`. If configured,
+  also unset `mcp.serverCommand` and remove `memory.mem0`, which registers
+  the bundled Mem0 server.
+
+If the session supports settings-based servers and an eligible server still
+does not appear in `/mcp` after a settings change, restart Qwen Code in the
+same project.
 
 ## Where configuration is stored (scopes)
 
@@ -211,6 +236,38 @@ otherwise the token is treated as a normal file path, so existing
 `@path/to/file` references are unaffected. Resource reads are disabled in
 untrusted folders.
 
+## Events from MCP servers (experimental)
+
+An MCP server can offer **events**: messages it sends when something changes, for example a new issue or a finished build. With this feature the model can subscribe to an event type, and later events wake the session so it can react without polling.
+
+The feature is off by default and works only in the interactive terminal UI. To turn it on, set `experimental.mcpEvents` and restart Qwen Code:
+
+```json
+{
+  "experimental": { "mcpEvents": true },
+  "mcpServers": {
+    "tracker": {
+      "httpUrl": "https://tracker.example.com/mcp",
+      "versionNegotiation": "auto"
+    }
+  }
+}
+```
+
+Events need a server that supports the `io.modelcontextprotocol/events` extension, connected with the 2026-07-28 protocol. For Stdio and `httpUrl` servers that means `"versionNegotiation": "auto"` (see [Automatic protocol negotiation](#automatic-protocol-negotiation)).
+
+How it works:
+
+- Ask for what you want in plain words, for example "tell me when a new issue with the label bug appears". The model looks up the server's event types with the `mcp_events` tool and subscribes with `subscribe_mcp_event`.
+- **You approve every subscription.** The dialog shows the server, the event type, the arguments and the purpose. No permission rule or approval mode skips it, and there is no "always allow". Subscribing is refused in YOLO mode and in plan mode, and a switch to YOLO stops all running subscriptions, because an event starts a turn while nobody reviews it.
+- When events arrive, the session gets a short notice with the number of unread events. The notice never contains data from the server. The model then reads the events with `mcp_events`, where they are marked as untrusted data, and works with the permissions of the current approval mode.
+- A subscription is a background task. It is listed with the other background tasks, labelled `[mcp events]`, and you or the model can stop it there (the model uses `task_stop`). It also stops when its optional timeout passes, after 100 notices, or when the session ends. Subscriptions are not restored when you resume a session.
+- When the connection to the server is lost, the subscription waits and continues from its last position after the server reconnects. If the server cannot replay what was missed, the next notice says that events may have been missed.
+
+Limits: 8 subscriptions per session, and 200 unread events or 256 KiB per subscription. When that buffer is full, Qwen Code stops taking events from the server until the model reads. One read returns at most 50 events or 32 KiB.
+
+Subagents cannot subscribe to or read events.
+
 ## Progressive availability and discovery timeouts
 
 Qwen Code discovers MCP servers in the background after the UI is already
@@ -261,10 +318,11 @@ The existing `timeout` field is **tool-call** timeout (used for each
 `discoveryTimeoutMs` — a long-running tool invocation is not a startup
 pathology.
 
-### Automatic stdio negotiation
+### Automatic protocol negotiation
 
-Stdio servers use the single-process legacy initialize flow by default. To
-connect to a modern-only stdio server, opt into automatic protocol negotiation:
+Stdio and HTTP (`httpUrl`) servers use the legacy initialize flow by default.
+To connect to a server that only speaks the 2026-07-28 protocol, or to receive
+its tool changes over that protocol, opt into automatic protocol negotiation:
 
 ```jsonc
 {
@@ -278,10 +336,31 @@ connect to a modern-only stdio server, opt into automatic protocol negotiation:
 }
 ```
 
-Automatic negotiation runs a short-lived copy of the configured server before
-starting the session process and can use up to five seconds of the discovery
-budget. Keep the default legacy policy for servers with non-idempotent startup
-side effects, single-owner locks or PID files, or slow initialize handshakes.
+For a stdio server, automatic negotiation runs a short-lived copy of the
+configured server before starting the session process and can use up to five
+seconds of the discovery budget. Keep the default legacy policy for stdio
+servers with non-idempotent startup side effects, single-owner locks or PID
+files, or slow initialize handshakes.
+
+For an HTTP server, Qwen Code first asks the server which protocol it speaks.
+A server without the 2026-07-28 protocol is connected with the legacy
+handshake, including one that does not answer within half of its discovery
+budget (2.5 seconds by default, at most five seconds), answers with an error
+page, or drops the request. A server that rejects the request as unauthorized
+fails as it would without negotiation. On the 2026-07-28 protocol, Qwen Code keeps the server's change
+stream open, reopening it when it ends, and shows the server as disconnected
+when the stream cannot be reopened. Servers configured with `url` (SSE) always
+use the legacy handshake.
+
+### When a server changes its tools
+
+A server can add or remove tools while it runs, for example after you sign in
+through one of its tools. When it sends `notifications/tools/list_changed`,
+Qwen Code lists its tools again and updates them without reconnecting; the
+server's `trust` and tool filters apply as they do at startup. The model can
+find a new tool with tool search in the same turn, and in the interactive UI
+the next prompt also tells the model which MCP tools were added or removed. If
+listing the tools again fails, the previous tools stay in place.
 
 ### Rolling back progressive MCP
 
@@ -293,7 +372,7 @@ environment. This is kept as an escape hatch for at least one release.
 
 ### Trust (skip confirmations)
 
-- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly).
+- **Server trust** (`trust: true`): bypasses confirmation prompts for that server only in a trusted workspace (use sparingly). In [Auto Mode](./auto-mode.md) its calls still go through the classifier, because the trust also covers tools the server adds later.
 
 ### Connection-loss replay
 
@@ -421,6 +500,8 @@ The `mcp` object in your `settings.json` defines global rules for all MCP server
 
 Both lists support glob patterns: `*` matches any sequence of characters and `?` matches a single character (for example, `"*puppeteer*"` matches every server whose name contains `puppeteer`). Entries without glob characters are matched exactly. When a server matches both lists, `mcp.excluded` takes precedence.
 
+Outside safe and bare modes, the built-in first-party `channel_loop` runtime server is exempt from `mcp.excluded` glob wildcards. Add the exact `"channel_loop"` entry to `mcp.excluded` to disable it. Safe and bare modes skip `mcp.excluded` from settings. Use `--disable-mcp-server channel_loop` in those modes. The `mcp.allowed` list still filters configured servers normally.
+
 Example:
 
 ```json
@@ -434,7 +515,7 @@ Example:
 
 ## Troubleshooting
 
-- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL/command is correct, then increase `timeout`.
+- **Server shows “Disconnected” in `qwen mcp list`**: verify the URL or command. The standalone probe has a fixed 10-second connection deadline, regardless of `timeout` or `discoveryTimeoutMs`. If the server takes longer to start, preinstall its dependencies or check its status with `/mcp` in a running session. If session discovery also times out, increase [`discoveryTimeoutMs`](#per-server-discoverytimeoutms).
 - **Stdio server fails to start**: use an absolute `command` path, and double-check `cwd`/`env`.
 - **Environment variables in JSON don’t resolve**: ensure they exist in the environment where Qwen Code runs (shell vs GUI app environments can differ).
 
@@ -483,7 +564,7 @@ Optional:
 | `env`                  | object                                        | Environment variables for the server process. Values can reference environment variables using `$VAR_NAME` or `${VAR_NAME}` syntax                                                                                                                                |
 | `cwd`                  | string                                        | Working directory for Stdio transport                                                                                                                                                                                                                             |
 | `timeout`              | number<br>(default: 600,000)                  | Request timeout in milliseconds (default: 600,000ms = 10 minutes)                                                                                                                                                                                                 |
-| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. The default `"legacy"` starts only the session process.                                                                                                               |
+| `versionNegotiation`   | `"auto" \| "legacy"`<br>(default: `"legacy"`) | For Stdio servers, `"auto"` opts into protocol negotiation on a disposable sibling process. For HTTP (`httpUrl`) servers, `"auto"` probes first and falls back to the legacy handshake. The default `"legacy"` uses the legacy handshake only.                    |
 | `trust`                | boolean<br>(default: false)                   | When `true`, bypasses tool call confirmations for this server in a trusted workspace (default: `false`)                                                                                                                                                           |
 | `includeTools`         | array                                         | List of tool names to include from this MCP server. When specified, only the tools listed here will be available from this server (allowlist behavior). If not specified, all tools from the server are enabled by default.                                       |
 | `excludeTools`         | array                                         | List of tool names to exclude from this MCP server. Tools listed here will not be available to the model, even if they are exposed by the server.<br>Note: `excludeTools` takes precedence over `includeTools` - if a tool is in both lists, it will be excluded. |

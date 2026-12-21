@@ -13,12 +13,15 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { hookIfProblem } from './hook-if-condition.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
 import type { SkillHooksSettings, SkillConfig } from '../skills/types.js';
 import {
   HookType,
-  type HookEventName,
+  HookEventName,
+  onFailureNoEffectReason,
   type HookConfig,
+  type HookPhase,
   type CommandHookConfig,
   type HttpHookConfig,
 } from './types.js';
@@ -30,7 +33,8 @@ const debugLogger = createDebugLogger('SKILL_HOOKS');
  *
  * Hooks are registered as session-scoped hooks that persist for the duration
  * of the session. If a hook has `once: true` in its configuration, it will be
- * automatically removed after its first successful execution.
+ * automatically removed after its first successful execution, and the next
+ * invocation of the skill registers it again.
  *
  * @param sessionHooksManager - The session hooks manager instance
  * @param sessionId - The current session ID
@@ -54,6 +58,7 @@ export function registerSkillHooks(
     const matchers = hooksSettings[eventName];
     if (!matchers) continue;
 
+    const precedingHookIds = new Set<string>();
     for (const matcher of matchers) {
       const matcherPattern = matcher.matcher || '';
 
@@ -66,41 +71,83 @@ export function registerSkillHooks(
           continue;
         }
 
-        // Register the hook with skillRoot for environment variable
+        // `once` stays off the runtime config: the HTTP runner would apply
+        // its own per-URL `once`, which a failed run also uses up.
+        const { once, ...declared } = hook as
+          | CommandHookConfig
+          | HttpHookConfig;
         const hookConfig = prepareHookConfig(
-          hook as CommandHookConfig | HttpHookConfig,
+          declared as CommandHookConfig | HttpHookConfig,
           skill.skillRoot,
         );
+        const configKey = getSkillHookConfigKey(hookConfig, eventName);
 
         // Skip hooks this skill already registered earlier in the session.
         // Unloading a skill body (/unskill, eviction sync) never unregisters
         // its session hooks, so without this dedup every unload/reload cycle
         // would push a duplicate entry and the hook would fire once per cycle.
-        const alreadyRegistered = sessionHooksManager
-          .getHooksForEvent(sessionId, eventName)
-          .some(
-            (entry) =>
-              entry.matcher === matcherPattern &&
-              entry.skillRoot === skill.skillRoot &&
-              hookConfigKey(entry.config) === hookConfigKey(hookConfig),
-          );
-        if (alreadyRegistered) {
+        // Read the unfiltered list so a hook declared with `enabled: false` is
+        // not duplicated on reload either. The skill invocation contract only
+        // promises getHooksForEvent, so support its narrower managers too.
+        const registeredHooks =
+          typeof sessionHooksManager.getAllSessionHooks === 'function'
+            ? sessionHooksManager.getAllSessionHooks(sessionId)
+            : Object.values(HookEventName).flatMap((event) =>
+                sessionHooksManager.getHooksForEvent(sessionId, event),
+              );
+        const skillHooks = registeredHooks.filter(
+          (entry) =>
+            entry.eventName === eventName &&
+            entry.skillRoot === skill.skillRoot,
+        );
+        const existing = skillHooks.find(
+          (entry) =>
+            entry.matcher === matcherPattern &&
+            (entry.once === true) === (once === true) &&
+            getSkillHookConfigKey(entry.config, eventName) === configKey,
+        );
+        if (existing) {
+          precedingHookIds.add(existing.hookId);
           debugLogger.debug(
             `Hook for ${eventName} with matcher '${matcherPattern}' from skill '${skill.name}' already registered; skipping duplicate`,
           );
           continue;
         }
 
+        // Restore a consumed hook before the next surviving declaration.
+        // Later hooks take precedence when several replace the tool input.
+        const next =
+          once === true
+            ? skillHooks.find((entry) => !precedingHookIds.has(entry.hookId))
+            : undefined;
+
         // A project skill's hooks are repo-supplied: they register only
         // while the folder is trusted (the caller's gate) and fire only
         // while it still is (the event handler re-checks at fire time).
-        sessionHooksManager.addSessionHook(
+        const hookId = sessionHooksManager.addSessionHook(
           sessionId,
           eventName,
           matcherPattern,
           hookConfig,
-          { skillRoot: skill.skillRoot, trustGated: skill.level === 'project' },
+          {
+            skillRoot: skill.skillRoot,
+            trustGated: skill.level === 'project',
+            once: once === true,
+            beforeHookId: next?.hookId,
+          },
         );
+        precedingHookIds.add(hookId);
+
+        const ifProblem = hookIfProblem(hookConfig.if, eventName);
+        if (ifProblem === 'invalid') {
+          debugLogger.warn(
+            `${eventName} hook from skill '${skill.name}' has an "if" that is not a permission rule such as "Bash(git *)"; ignored.`,
+          );
+        } else if (ifProblem === 'event') {
+          debugLogger.warn(
+            `${eventName} hook from skill '${skill.name}' sets "if", which is only evaluated on tool events; this hook never runs.`,
+          );
+        }
 
         registeredCount++;
         debugLogger.debug(
@@ -127,8 +174,18 @@ export function registerSkillHooks(
  * on first registration. Prepared configs from frontmatter carry no
  * functions, so a structural key is stable across reload cycles.
  */
-function hookConfigKey(hook: HookConfig): string {
-  return `${hook.type}:${JSON.stringify(hook)}`;
+export function getSkillHookConfigKey(
+  hook: HookConfig,
+  eventName: HookEventName,
+  phase?: HookPhase,
+): string {
+  const onFailure =
+    (hook.type === HookType.Command || hook.type === HookType.Http) &&
+    hook.onFailure === 'block' &&
+    onFailureNoEffectReason(hook, eventName, phase) === undefined
+      ? 'block'
+      : undefined;
+  return `${hook.type}:${JSON.stringify({ ...hook, onFailure })}`;
 }
 
 /**

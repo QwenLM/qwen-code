@@ -330,4 +330,20 @@ describe('ShellTaskDetail runtime', () => {
     root = undefined;
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it('displays a distinct human description in the header instead of generic shell', async () => {
+    actions.getTaskRuntime.mockResolvedValue(
+      result('{"status":"in_progress"}\n'),
+    );
+    render({
+      ...task,
+      status: 'completed',
+      command: 'sleep 590 && gh run view',
+      description: 'Capture review-pr completion (stage 20)',
+    });
+    await settle();
+    expect(container.textContent).toContain(
+      'Capture review-pr completion (stage 20)',
+    );
+  });
 });

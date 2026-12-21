@@ -97,6 +97,12 @@ describe('truncateNotificationLabel', () => {
     expect(truncateNotificationLabel('a\u202eb\tc\n d ')).toBe('ab c d');
   });
 
+  it('replaces newlines with spaces before stripping controls so multiline commands keep word boundaries', () => {
+    expect(
+      truncateNotificationLabel('sleep 590 # stage 20\ngh run view\r\necho ok'),
+    ).toBe('sleep 590 # stage 20 gh run view echo ok');
+  });
+
   it('truncates ASCII over the cap to exactly the cap, ending in "..."', () => {
     const out = truncateNotificationLabel('x'.repeat(90));
     expect(out).toBe('x'.repeat(NOTIFICATION_LABEL_MAX_LENGTH - 3) + '...');
