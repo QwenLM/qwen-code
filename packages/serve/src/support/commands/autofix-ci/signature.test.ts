@@ -58,64 +58,20 @@ describe('autofix-ci signature & guardrails', () => {
   });
   it('extracts normalized loci and computes stable signatures across languages', () => {
     const cases: Array<[string, string, string]> = [
-      [
-        'unit\t2026-12-19T00:00:01Z FAIL src/foo.test.ts > suite > case',
-        'Run tests',
-        'test:src/foo.test.ts > suite > case',
-      ],
-      [
-        'FAILED tests/test_auth.py::test_login',
-        'pytest',
-        'pytest:tests/test_auth.py::test_login',
-      ],
-      [
-        '--- FAIL: TestRouterDispatch (0.04s)',
-        'go test',
-        'gotest:testrouterdispatch',
-      ],
-      [
-        'test parser::handles_utf8 ... FAILED',
-        'cargo',
-        'cargo:parser::handles_utf8',
-      ],
-      [
-        '[ERROR] com.example.AppTest.validatesToken:42 expected true',
-        'mvn test',
-        'junit:com.example.apptest.validatestoken',
-      ],
-      [
-        '/home/runner/work/repo/src/index.ts(18,7): error TS2345: Argument of type...',
-        'tsc',
-        'tsc:index.ts:ts2345',
-      ],
-      ['Process exited with code 1', 'Build App', 'step:build app'],
-      [
-        'Run tests\tFAIL src/foo.test.ts > suite > case\nRun tests\t##[error]Process completed with exit code 1.',
-        'Run tests',
-        'test:src/foo.test.ts > suite > case',
-      ],
-      [
-        'job\t##[error]Process completed with exit code 1.',
-        'Run tests',
-        'step:run tests',
-      ],
-      ['job\t##[error]ENOSPC', 'Run tests', 'gh_error:enospc'],
-      [
-        'job\t ❯ src/foo.test.ts:12:5\njob\t FAIL  src/foo.test.ts > suite > case',
-        'Run tests',
-        'test:src/foo.test.ts > suite > case',
-      ],
-      [
-        'job\t/home/runner/work/repo/src/index.ts(18,7): error TS2345: bad',
-        'tsc',
-        'tsc:index.ts:ts2345',
-      ],
-      [
-        'job\tFAIL src/tmp/foo.test.ts > suite > case',
-        'Run tests',
-        'test:src/tmp/foo.test.ts > suite > case',
-      ],
-    ];
+      `unit\t2026-12-19T00:00:01Z FAIL src/foo.test.ts > suite > case|Run tests|test:src/foo.test.ts > suite > case`,
+      `FAILED tests/test_auth.py::test_login|pytest|pytest:tests/test_auth.py::test_login`,
+      `--- FAIL: TestRouterDispatch (0.04s)|go test|gotest:testrouterdispatch`,
+      `test parser::handles_utf8 ... FAILED|cargo|cargo:parser::handles_utf8`,
+      `[ERROR] com.example.AppTest.validatesToken:42 expected true|mvn test|junit:com.example.apptest.validatestoken`,
+      `/home/runner/work/repo/src/index.ts(18,7): error TS2345: Argument of type...|tsc|tsc:index.ts:ts2345`,
+      `Process exited with code 1|Build App|step:build app`,
+      `Run tests\tFAIL src/foo.test.ts > suite > case\nRun tests\t##[error]Process completed with exit code 1.|Run tests|test:src/foo.test.ts > suite > case`,
+      `job\t##[error]Process completed with exit code 1.|Run tests|step:run tests`,
+      `job\t##[error]ENOSPC|Run tests|gh_error:enospc`,
+      `job\t ❯ src/foo.test.ts:12:5\njob\t FAIL  src/foo.test.ts > suite > case|Run tests|test:src/foo.test.ts > suite > case`,
+      `job\t/home/runner/work/repo/src/index.ts(18,7): error TS2345: bad|tsc|tsc:index.ts:ts2345`,
+      `job\tFAIL src/tmp/foo.test.ts > suite > case|Run tests|test:src/tmp/foo.test.ts > suite > case`,
+    ].map((line) => line.split('|') as [string, string, string]);
     for (const [log, step, expected] of cases) {
       expect(extractFailureLocus(log, step)).toBe(expected);
     }
@@ -347,29 +303,19 @@ describe('autofix-ci signature & guardrails', () => {
     }
     const zeroContext = (line: string, lineNo = 3) =>
       `diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -${lineNo - 1},0 +${lineNo},1 @@\n+${line}`;
-    expect(
-      detectAddedTestSkips(zeroContext('  { skip: true },'), {
-        readSource: () =>
-          'test(\n  "works",\n  { skip: true },\n  () => {}\n);\n',
-      }),
-    ).toEqual(['js_ts_test_skip']);
-    expect(
-      detectAddedTestSkips(zeroContext('  retry: 1,'), {
-        readSource: () =>
-          'it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n',
-      }),
-    ).toEqual([]);
-    expect(
-      detectAddedTestSkips(zeroContext('      true,', 5), {
-        readSource: () =>
-          "test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n",
-      }),
-    ).toEqual(['js_ts_test_skip']);
-    expect(
-      detectAddedTestSkips(zeroContext("  { skip: 'flaky on macOS' },", 3), {
-        readSource: () =>
-          "test(\n  'adds',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
-      }),
-    ).toEqual(['js_ts_test_skip']);
+    const sourceCases = [
+      `  { skip: true },|test(\n  "works",\n  { skip: true },\n  () => {}\n);\n|3|js_ts_test_skip`,
+      `  retry: 1,|it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n|3|`,
+      `      true,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|5|js_ts_test_skip`,
+      `  { skip: 'flaky on macOS' },|test(\n  'adds',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n|3|js_ts_test_skip`,
+    ];
+    for (const row of sourceCases) {
+      const [line, source, lineNo, expected] = row.split('|');
+      expect(
+        detectAddedTestSkips(zeroContext(line!, Number(lineNo)), {
+          readSource: () => source!,
+        }),
+      ).toEqual(expected ? [expected] : []);
+    }
   });
 });

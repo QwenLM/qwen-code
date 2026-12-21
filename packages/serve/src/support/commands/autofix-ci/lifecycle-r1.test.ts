@@ -33,6 +33,12 @@ const GITHUB_URL = 'https://github.com/acme/demo.git';
 const CALC_CHECK =
   "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
 const PASS_CMD = 'node -e "process.exit(0)"';
+const DIRTY = { code: 'worktree_dirty', next: 'report' } as const;
+const TRIAGE = { code: 'verification_failed', next: 'triage_only' } as const;
+const SUPERSEDED = { code: 'superseded', next: 'retry' } as const;
+const SKIP_ERR = { code: 'test_skip_detected' } as const;
+const REVERT_ERR = { code: 'invalid_revert', next: 'triage_only' } as const;
+const VF_ERR = { code: 'verification_failed' } as const;
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
@@ -389,17 +395,11 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       join(first.worktreePath, 'scratch-untracked.txt'),
       'unsaved work\n',
     );
-    await expect(prepare(repo, provider)).rejects.toMatchObject({
-      code: 'worktree_dirty',
-      next: 'report',
-    });
-    await expect(publishFix(repo, provider)).rejects.toMatchObject({
-      code: 'worktree_dirty',
-      next: 'report',
-    });
+    await expect(prepare(repo, provider)).rejects.toMatchObject(DIRTY);
+    await expect(publishFix(repo, provider)).rejects.toMatchObject(DIRTY);
     await expect(
       runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
-    ).rejects.toMatchObject({ code: 'worktree_dirty', next: 'report' });
+    ).rejects.toMatchObject(DIRTY);
     expect(
       readCiState(autofixCiPaths(repo.cloneDir, 'main').statePath)
         ?.activeWorktree?.path,
@@ -425,10 +425,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       [95, { reproCommand: PASS_CMD }],
     ] as const) {
       const { createDraftPr, publish } = draftSetup(n);
-      await expect(publish(overrides)).rejects.toMatchObject({
-        code: 'verification_failed',
-        next: 'triage_only',
-      });
+      await expect(publish(overrides)).rejects.toMatchObject(TRIAGE);
       expect(createDraftPr).not.toHaveBeenCalled();
     }
     expectNoAutofixBranches(repo);
@@ -467,17 +464,16 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     gitIn(prepared.worktreePath, 'commit', '-m', 'skip failing test');
     await expect(
       publishFix(repo, provider, { strategy: 'revert' }),
-    ).rejects.toMatchObject({ code: 'test_skip_detected' });
+    ).rejects.toMatchObject(SKIP_ERR);
     expectNoAutofixBranches(repo);
   });
   it('rejects a non-revert forward commit under strategy revert', async () => {
     const provider = makeProvider(repo.brokenSha);
     await prepareFix(repo, provider);
     const { createDraftPr, publish } = draftSetup(97);
-    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject({
-      code: 'invalid_revert',
-      next: 'triage_only',
-    });
+    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject(
+      REVERT_ERR,
+    );
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
@@ -623,13 +619,13 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         reproCommand: staleCmd,
         verifyCommand: staleCmd,
       }),
-    ).rejects.toMatchObject({ code: 'verification_failed' });
+    ).rejects.toMatchObject(VF_ERR);
     await expect(
       publishFix(repo, provider, {
         reproCommand: 'node -e "process.exit(1)"',
         verifyCommand: PASS_CMD,
       }),
-    ).rejects.toMatchObject({ code: 'verification_failed' });
+    ).rejects.toMatchObject(VF_ERR);
     gitIn(prepared.worktreePath, 'reset', '--hard', baseSha);
     gitIn(prepared.worktreePath, 'commit', '--allow-empty', '-m', 'empty');
     await expect(publishFix(repo, provider)).rejects.toMatchObject({
@@ -655,17 +651,11 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         existsSync(marker) ? newTip : repo.brokenSha,
     });
     const verifyCommand = `node -e 'require("fs").writeFileSync(${JSON.stringify(marker)},"1")'`;
-    await expect(publish({ verifyCommand })).rejects.toMatchObject({
-      code: 'superseded',
-      next: 'retry',
-    });
+    await expect(publish({ verifyCommand })).rejects.toMatchObject(SUPERSEDED);
     const incomplete = draftSetup(1032, {
       listTipRuns: async () => ({ runs: [], complete: false }),
     });
-    await expect(incomplete.publish()).rejects.toMatchObject({
-      code: 'superseded',
-      next: 'retry',
-    });
+    await expect(incomplete.publish()).rejects.toMatchObject(SUPERSEDED);
     let prLookups = 0;
     const race = draftSetup(1031, {
       listOpenPrs: async () => {
@@ -675,10 +665,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         return [];
       },
     });
-    await expect(race.publish()).rejects.toMatchObject({
-      code: 'verification_failed',
-      next: 'triage_only',
-    });
+    await expect(race.publish()).rejects.toMatchObject(TRIAGE);
     expect(race.createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
@@ -689,10 +676,9 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     gitIn(prepared.worktreePath, 'add', 'calc.js');
     gitIn(prepared.worktreePath, 'commit', '--amend', '--no-edit');
     const { createDraftPr, publish } = draftSetup(104);
-    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject({
-      code: 'invalid_revert',
-      next: 'triage_only',
-    });
+    await expect(publish({ strategy: 'revert' })).rejects.toMatchObject(
+      REVERT_ERR,
+    );
     expect(createDraftPr).not.toHaveBeenCalled();
   });
   it('detects untracked files even when status.showUntrackedFiles is disabled', async () => {
@@ -700,12 +686,11 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     const provider = makeProvider(repo.brokenSha);
     const first = await prepare(repo, provider);
     writeFileSync(join(first.worktreePath, 'draft-fix.ts'), 'export {};\n');
-    const dirty = { code: 'worktree_dirty', next: 'report' };
-    await expect(publishFix(repo, provider)).rejects.toMatchObject(dirty);
+    await expect(publishFix(repo, provider)).rejects.toMatchObject(DIRTY);
     await expect(
       runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
-    ).rejects.toMatchObject(dirty);
-    await expect(prepare(repo, provider)).rejects.toMatchObject(dirty);
+    ).rejects.toMatchObject(DIRTY);
+    await expect(prepare(repo, provider)).rejects.toMatchObject(DIRTY);
     const lintProvider = makeProvider(repo.brokenSha, {
       listBranchRuns: async () => [{ ...oldFailure(), id: 602, name: 'Lint' }],
       fetchJobLog: async () => 'lint\tFAIL src/other.ts > unused',
@@ -714,26 +699,49 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(existsSync(join(first.worktreePath, 'draft-fix.ts'))).toBe(true);
     expect(existsSync(second.worktreePath)).toBe(true);
   });
-  it('rejects a multiline skipped test in a zero-context publish diff', async () => {
-    const baseTest = 'test(\n  "adds",\n  () => {}\n);\n';
-    writeFileSync(join(repo.cloneDir, 'calc.test.js'), baseTest);
-    gitIn(repo.cloneDir, 'add', 'calc.test.js');
+  it.each([
+    {
+      name: 'a multiline skipped test in a zero-context diff',
+      n: 106,
+      file: 'calc.test.js',
+      base: "test(\n  'adds',\n  () => {}\n);\n",
+      candidate: "test(\n  'adds',\n  { skip: true },\n  () => {}\n);\n",
+    },
+    {
+      name: 'enabling a skip value across lines',
+      n: 108,
+      file: 'value.test.js',
+      base: "test(\n  'adds',\n  {\n    skip:\n      false,\n  },\n  () => {},\n);\n",
+      candidate:
+        "test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n",
+    },
+    {
+      name: 'a literal skip reason',
+      n: 110,
+      file: 'reason.test.js',
+      base: "test(\n  'docs',\n  { skip: false },\n  () => {},\n);\n",
+      candidate:
+        "test(\n  'docs',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
+    },
+    {
+      name: 'a skip in the default root test.js',
+      n: 109,
+      file: 'test.js',
+      base: "test('root', () => {});\n",
+      candidate: "test.skip('root', () => {});\n",
+    },
+  ])('rejects $name through publish', async ({ n, file, base, candidate }) => {
+    writeFileSync(join(repo.cloneDir, file), base);
+    gitIn(repo.cloneDir, 'add', file);
     gitIn(repo.cloneDir, 'commit', '-m', 'add test');
     const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
     gitIn(repo.cloneDir, 'push', 'origin', 'main');
-    const provider = makeProvider(baseSha);
-    const prepared = await prepare(repo, provider);
-    writeFileSync(join(prepared.worktreePath, 'calc.js'), ADD);
-    writeFileSync(
-      join(prepared.worktreePath, 'calc.test.js'),
-      'test(\n  "adds",\n  { skip: true },\n  () => {}\n);\n',
-    );
-    gitIn(prepared.worktreePath, 'add', 'calc.js', 'calc.test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'fix and skip');
-    const { createDraftPr, publish } = draftSetup(106);
-    await expect(publish()).rejects.toMatchObject({
-      code: 'test_skip_detected',
-    });
+    const prepared = await prepare(repo, makeProvider(baseSha));
+    writeFileSync(join(prepared.worktreePath, file), candidate);
+    gitIn(prepared.worktreePath, 'add', file);
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip');
+    const { createDraftPr, publish } = draftSetup(n);
+    await expect(publish()).rejects.toMatchObject(SKIP_ERR);
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
@@ -744,13 +752,9 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     const verifyCommand =
       "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
     const { createDraftPr, publish } = draftSetup(105);
-    const verificationFailure = {
-      code: 'verification_failed',
-      next: 'triage_only',
-    };
     await expect(
       publish({ reproCommand, verifyCommand }),
-    ).rejects.toMatchObject(verificationFailure);
+    ).rejects.toMatchObject(TRIAGE);
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
@@ -759,61 +763,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     const provider = makeProvider(repo.brokenSha, { listTipRuns });
     await prepareFix(repo, provider);
     const { createDraftPr, publish } = draftSetup(107, { listTipRuns });
-    const superseded = { code: 'superseded', next: 'retry' };
-    await expect(publish()).rejects.toMatchObject(superseded);
-    expect(createDraftPr).not.toHaveBeenCalled();
-    expectNoAutofixBranches(repo);
-  });
-  it('rejects enabling a skip value or literal reason through publish', async () => {
-    const skipFalse =
-      "test(\n  'adds',\n  {\n    skip:\n      false,\n  },\n  () => {},\n);\n";
-    writeFileSync(join(repo.cloneDir, 'value.test.js'), skipFalse);
-    writeFileSync(
-      join(repo.cloneDir, 'reason.test.js'),
-      "test(\n  'docs',\n  { skip: false },\n  () => {},\n);\n",
-    );
-    gitIn(repo.cloneDir, 'add', 'value.test.js', 'reason.test.js');
-    gitIn(repo.cloneDir, 'commit', '-m', 'add tests');
-    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
-    gitIn(repo.cloneDir, 'push', 'origin', 'main');
-    const provider = makeProvider(baseSha);
-    const prepared = await prepare(repo, provider);
-    writeFileSync(
-      join(prepared.worktreePath, 'value.test.js'),
-      skipFalse.replace('false', 'true'),
-    );
-    writeFileSync(
-      join(prepared.worktreePath, 'reason.test.js'),
-      "test(\n  'docs',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
-    );
-    gitIn(prepared.worktreePath, 'add', 'value.test.js', 'reason.test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'skip both');
-    const { createDraftPr, publish } = draftSetup(108);
-    await expect(publish()).rejects.toMatchObject({
-      code: 'test_skip_detected',
-    });
-    expect(createDraftPr).not.toHaveBeenCalled();
-    expectNoAutofixBranches(repo);
-  });
-  it('rejects skipped tests in the default root test.js entry point', async () => {
-    const baseTest = "test('root', () => {});\n";
-    writeFileSync(join(repo.cloneDir, 'test.js'), baseTest);
-    gitIn(repo.cloneDir, 'add', 'test.js');
-    gitIn(repo.cloneDir, 'commit', '-m', 'add root test');
-    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
-    gitIn(repo.cloneDir, 'push', 'origin', 'main');
-    const provider = makeProvider(baseSha);
-    const prepared = await prepare(repo, provider);
-    writeFileSync(
-      join(prepared.worktreePath, 'test.js'),
-      baseTest.replace('test(', 'test.skip('),
-    );
-    gitIn(prepared.worktreePath, 'add', 'test.js');
-    gitIn(prepared.worktreePath, 'commit', '-m', 'skip root');
-    const { createDraftPr, publish } = draftSetup(109);
-    await expect(publish()).rejects.toMatchObject({
-      code: 'test_skip_detected',
-    });
+    await expect(publish()).rejects.toMatchObject(SUPERSEDED);
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });

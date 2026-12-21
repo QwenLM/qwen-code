@@ -64,6 +64,12 @@ describe('autofix-ci daemon routes', () => {
     });
   const jsonReq = (url: string, method: string, body: unknown) =>
     request(url, method, JSON.stringify(body));
+  const putStatus = async (url: string, body: unknown) =>
+    (await jsonReq(url, 'PUT', body)).status;
+  const postStatus = async (url: string, body: unknown) =>
+    (await jsonReq(url, 'POST', body)).status;
+  const requestStatus = async (url: string, method: string, body?: string) =>
+    (await request(url, method, body)).status;
   async function start(setup: (app: express.Express) => void): Promise<string> {
     const app = express();
     app.use(express.json());
@@ -180,11 +186,7 @@ describe('autofix-ci daemon routes', () => {
       ),
     ).toMatchObject({ theme: 'dark', ciGuard: { enabled: true } });
     expect(
-      (
-        await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
-          protectedPaths: [],
-        })
-      ).status,
+      await putStatus(`${baseUrl}/autofix-ci/config`, { protectedPaths: [] }),
     ).toBe(400);
     const probeRes = await jsonReq(`${baseUrl}/autofix-ci/probe`, 'POST', {
       branch: 'main',
@@ -260,13 +262,9 @@ describe('autofix-ci daemon routes', () => {
     });
     expect(readFileSync(primarySettingsPath, 'utf8')).toBe(primarySettingsRaw);
     expect(
-      (
-        await jsonReq(
-          `${baseUrl}/workspaces/ws-linked/autofix-ci/probe`,
-          'POST',
-          { branch: 'release' },
-        )
-      ).status,
+      await postStatus(`${baseUrl}/workspaces/ws-linked/autofix-ci/probe`, {
+        branch: 'release',
+      }),
     ).toBe(200);
     expect(runProbeImpl).toHaveBeenCalledWith({
       cwd: linkedDir,
@@ -334,15 +332,8 @@ describe('autofix-ci daemon routes', () => {
         ['ws-draining', 503],
         ['ws-closed', 503],
       ] as const) {
-        expect(
-          (
-            await request(
-              `${baseUrl}/workspaces/${ws}/autofix-ci/${suffix}`,
-              method,
-              body,
-            )
-          ).status,
-        ).toBe(expected);
+        const url = `${baseUrl}/workspaces/${ws}/autofix-ci/${suffix}`;
+        expect(await requestStatus(url, method, body)).toBe(expected);
       }
     }
     for (const [method, suffix, body] of [
@@ -350,9 +341,8 @@ describe('autofix-ci daemon routes', () => {
       ['POST', 'probe', '{}'],
       ['PUT', 'config', '{"enabled":true}'],
     ] as const) {
-      expect(
-        (await request(`${baseUrl}/autofix-ci/${suffix}`, method, body)).status,
-      ).toBe(403);
+      const url = `${baseUrl}/autofix-ci/${suffix}`;
+      expect(await requestStatus(url, method, body)).toBe(403);
     }
   });
   it('returns available:false cleanly for a non-git workspace', async () => {
@@ -381,19 +371,12 @@ describe('autofix-ci daemon routes', () => {
     expect(
       (await fetch(`${baseUrl}/autofix-ci/status?branch=--evil`)).status,
     ).toBe(400);
+    const configUrl = `${baseUrl}/autofix-ci/config`;
     expect(
-      (
-        await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
-          infraFailurePatterns: ['(a+)+$'],
-        })
-      ).status,
+      await putStatus(configUrl, { infraFailurePatterns: ['(a+)+$'] }),
     ).toBe(400);
     expect(
-      (
-        await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
-          pushRemote: '--upload-pack=evil',
-        })
-      ).status,
+      await putStatus(configUrl, { pushRemote: '--upload-pack=evil' }),
     ).toBe(400);
     mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
     const settingsPath = join(primaryDir, '.qwen', 'settings.json');
@@ -401,10 +384,7 @@ describe('autofix-ci daemon routes', () => {
       settingsPath,
       '\uFEFF{ // jsonc comment\n  "theme": "dark" }\n',
     );
-    expect(
-      (await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', { enabled: true }))
-        .status,
-    ).toBe(200);
+    expect(await putStatus(configUrl, { enabled: true })).toBe(200);
     const savedJsonc = readFileSync(settingsPath, 'utf8');
     expect(savedJsonc).toContain('// jsonc comment');
     expect(parseJsoncObject(savedJsonc)).toMatchObject({
@@ -413,19 +393,13 @@ describe('autofix-ci daemon routes', () => {
     });
     const brokenContent = '{ "theme": ';
     writeFileSync(settingsPath, brokenContent);
-    expect(
-      (await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', { enabled: true }))
-        .status,
-    ).toBe(422);
+    expect(await putStatus(configUrl, { enabled: true })).toBe(422);
     expect(readFileSync(settingsPath, 'utf8')).toBe(brokenContent);
     const targetFile = join(plainDir, 'real-settings.json');
     writeFileSync(targetFile, '{"keep":true}\n');
     rmSync(settingsPath, { force: true });
     symlinkSync(targetFile, settingsPath);
-    expect(
-      (await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', { enabled: true }))
-        .status,
-    ).toBe(400);
+    expect(await putStatus(configUrl, { enabled: true })).toBe(400);
     expect(readFileSync(targetFile, 'utf8')).toBe('{"keep":true}\n');
     const subDir = join(primaryDir, 'packages', 'sub');
     mkdirSync(subDir, { recursive: true });
@@ -440,11 +414,8 @@ describe('autofix-ci daemon routes', () => {
       await (await fetch(`${subUrl}/autofix-ci/status`)).json(),
     ).toMatchObject({ available: false, reason: 'workspace-not-repo-root' });
     expect(
-      (await jsonReq(`${subUrl}/autofix-ci/config`, 'PUT', { enabled: true }))
-        .status,
+      await putStatus(`${subUrl}/autofix-ci/config`, { enabled: true }),
     ).toBe(422);
-    expect(
-      (await jsonReq(`${subUrl}/autofix-ci/probe`, 'POST', {})).status,
-    ).toBe(422);
+    expect(await postStatus(`${subUrl}/autofix-ci/probe`, {})).toBe(422);
   });
 });

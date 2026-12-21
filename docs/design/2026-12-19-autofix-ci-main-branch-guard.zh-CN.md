@@ -64,7 +64,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 
 1. **零 LLM 门禁与分诊（`qwen autofix-ci probe [--gate]`）**
    - 解析目标仓库（`--repo`、`--host` 或本地 git remote）与目标分支（`--branch`、`ciGuard.branch` 或通过 GitHub API / `origin/HEAD` 自动探测默认分支）。
-   - 查询目标分支近期 push workflow runs（应用 `workflows` 显示名白名单与 `ignoreWorkflows` 黑名单），并通过分页 `head_sha` 查询拉取 `tipSha` 的全部 run，按 `workflowId`/`workflowPath` 对尖端检查分组，确保同名 workflow 不会互相折叠；若 tip 列表不完整（`tipComplete === false`），延迟绿态/恢复判定（`waiting`）。
+   - 查询目标分支近期 push workflow runs（应用 `workflows` 显示名白名单与 `ignoreWorkflows` 黑名单），并通过分页 `head_sha` 查询拉取 `tipSha` 的全部 run，按 `workflowId`/`workflowPath` 对尖端检查分组，确保同名 workflow 不会互相折叠；若 tip 列表不完整（`tipComplete === false`），延迟绿态/恢复判定（`waiting`）。由分支历史推断出的候选绿色基线会先用一次完整的按 SHA 列表确认后再写入；若该列表不完整或实际仍有失败，则保留上一次已确认的基线（或 `null`），不信任被截断的分支历史。
    - **主干已绿**：若最新提交 `tipSha` 的全部受监控 workflow 已落定全绿（且无未落定失败且 tip 列表完整），返回 `action: "healthy"`；若同时存在本守护开出且未合入的陈旧 Draft PR 且开启 `closeStaleDraftOnGreen`，则返回 `action: "reconcile"`。
    - **过时抑制（Superseded）**：若旧提交上的红灯已被更新提交上的同 workflow 绿灯或更新 run 覆盖，直接忽略。
    - **并发取消过滤**：跳过非超时/非失败的 `cancelled` run。
@@ -92,7 +92,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
      1. worktree gitfile 完整性、工作树干净、存在非空文件改动，且 `HEAD` 严格继承自基准提交并领先至少 1 笔提交。
      2. Diff 预算：变更文件数 `<= maxChangedFiles`（默认 `10`）、净增减行数 `<= maxNetLines`（默认 `300`）。
      3. 受保护路径护栏：拒绝触碰 `protectedPaths`（默认 `['.github/workflows/**']`）中任意 glob 的改动，除非操作者显式清空配置。
-     4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。对于零上下文 diff，会按新增行号扫描完整的候选 JS/TS 测试文件，保留多行测试调用的外层调用上下文。回滚树隔离优先使用 `git merge-tree --write-tree --merge-base`；在 Git < 2.40（不支持 `--merge-base`）上回退到基于 `baseSha` 的一次性 detached worktree 执行 `git revert -n` + `git write-tree`，并在用后强制清理。
+     4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。对于零上下文 diff，会按新增行号扫描完整的候选 JS/TS 测试文件，保留多行测试调用的外层调用上下文；跳过选项键会跨未改动行保留上下文，因此把已有 `skip:` 的下一行从 `false` 改为 `true`，或新增 `skip: 'flaky on macOS'` 这类字面量原因都会被识别，同时既有跳过保持不变。共享的 JS/TS 测试文件判定包含根目录 `test.js` 等 Node 默认测试入口。回滚树隔离优先使用 `git merge-tree --write-tree --merge-base`；在 Git < 2.40（不支持 `--merge-base`）上回退到基于 `baseSha` 的一次性 detached worktree 执行 `git revert -n` + `git write-tree`，并在用后强制清理。
      5. 独立 fail-before / pass-after 实跑校验：在一次性 detached 基准 worktree（`baseSha`）运行 `reproCommand`（必须非零且非 126/127），再在签出候选提交的第二套全新一次性 detached worktree 中复跑 `reproCommand`（若与 `verifyCommand` 不同）和 `verifyCommand`（均须退出 0），且每次命令后校验两套一次性验证 worktree 与准备的候选 worktree 仍保持预期 `HEAD` 与干净状态。
      6. 验证前与推送前两次竞态复查：将按 SHA 查询的 tip 列表作为 tip run 的唯一权威来源（忽略分支历史中的 tip 条目），要求 tip run 列表完整，确认受守护分支尖端未移动、未转绿、无在途 run，且远端未出现同 `sig12` 的 open PR；远端解析后再复查候选 `HEAD` 与干净状态。
    - 推送分支 `autofix-ci/<branchSlug>-<sig8>-<shortBaseSha>` 到唯一已确认的推送目标。`pushRemote: auto` 仅选择已认证用户的 fork 或精确匹配目标 `host/owner/repo` 的 canonical remote（忽略带 `-` 前缀的非法 remote 名，并拒绝存在多个有效 push URL 的 remote），无确认目标时拒绝而非猜测；显式 remote 名同样校验，多 pushurl 直接拒绝。
@@ -101,7 +101,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 
 5. **主干自愈自动收口（`qwen autofix-ci reconcile`）**
    - 当受守护分支在更新提交上恢复绿灯、而之前由 `autofix-ci` 创建的 Draft 修复 PR（按隐藏标记识别且仍处于 draft 状态）尚未合入时，`reconcile` 发表简明说明引用转绿提交/run 并自动关闭该陈旧 Draft PR（当 `closeStaleDraftOnGreen: true`）。
-   - 要求 tip 列表完整（`tipComplete`）且 `tipSha` 上全部受监控 workflow 均已落定绿灯；对缺少 workflow 身份的旧标记按 run ID 回查原始 run，每次关闭草稿前即时刷新分支尖端、目标 PR 状态（`getPullRequest`）以及一份全新的完整落定绿灯 tip 列表，并在 tip 移动、出现新 rerun 或存在受阻草稿时绝不把持久化状态标记为 `healthy`。
+   - 要求 tip 列表完整（`tipComplete`）且 `tipSha` 上全部受监控 workflow 均已落定绿灯；对缺少 workflow 身份的旧标记按 run ID 回查原始 run，每次关闭草稿前先拉取一份全新的完整落定绿灯 tip 列表并刷新分支尖端与目标 PR 状态（`getPullRequest`），在这轮分页列表完成之后、真正写入前再次复核分支尖端以及 PR 的 draft/base/信任/标记状态，并在 tip 移动、出现新 rerun 或存在受阻草稿时绝不把持久化状态标记为 `healthy`。
 
 ### 4.3 配置 Schema（`@qwen-code/settings`）
 
