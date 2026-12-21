@@ -16,6 +16,7 @@ import type { ManagedExtensionToolSetBuilder } from './managed-extension-context
 import type { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 import { readCurrentProcessGroupId } from './managed-process-group.js';
 import type { ManagedToolSetCache } from './managed-tool-set-cache.js';
+import { normalizeWorkspaceRelativePath } from './managed-workspace-binding.js';
 
 import {
   constants,
