@@ -136,6 +136,7 @@ async function expectDetailedBackgroundRowLayout(
   page: import('@playwright/test').Page,
   minHeight: number,
   maxHeight: number,
+  mobile = false,
 ) {
   const sidebar = page.getByRole('complementary', {
     name: 'Workspace sidebar',
@@ -152,18 +153,27 @@ async function expectDetailedBackgroundRowLayout(
   const bgTag = parentRow.locator(
     '[data-web-shell-session-background-tag="background-only"]',
   );
-  await expect(bgTag).toBeVisible();
+  if (mobile) {
+    await expect(bgTag).toHaveCount(0);
+    await expect(
+      parentRow.locator('[data-web-shell-session-status-icon="background"]'),
+    ).toBeVisible();
+  } else {
+    await expect(bgTag).toBeVisible();
+  }
   const rowBox = await parentRow.boundingBox();
   const metaBox = await parentRow
     .locator('[class*="sessionMetaSlot"]')
     .first()
     .boundingBox();
-  const bgTagBox = await bgTag.boundingBox();
+  const trailingBox = await (
+    mobile ? parentRow.locator('[data-web-shell-session-tree-count]') : bgTag
+  ).boundingBox();
   const secondaryBox = await parentRow
     .locator('[class*="sessionSecondaryMeta"]')
     .first()
     .boundingBox();
-  if (!rowBox || !metaBox || !bgTagBox || !secondaryBox) {
+  if (!rowBox || !metaBox || !trailingBox || !secondaryBox) {
     throw new Error('Detailed background row is not laid out.');
   }
   // The background tag must share the existing two tracks instead of pushing
@@ -181,7 +191,7 @@ async function expectDetailedBackgroundRowLayout(
   // the background tag's row.
   expect(metaBox.y - rowBox.y).toBeLessThan(parseFloat(gridTracks[0]!));
   expect(secondaryBox.x + secondaryBox.width).toBeGreaterThanOrEqual(
-    bgTagBox.x + bgTagBox.width - 1,
+    trailingBox.x + trailingBox.width - 1,
   );
 }
 
@@ -222,7 +232,7 @@ test('Action-sheet detailed background-only row keeps its two-line height with a
     await page.getByRole('button', { name: 'Toggle menu' }).click();
     // main grows the first track to --sidebar-touch-target (40px) plus the
     // 28px secondary line, so the two-line row measures 68px here.
-    await expectDetailedBackgroundRowLayout(page, 60, 76);
+    await expectDetailedBackgroundRowLayout(page, 60, 76, true);
   } finally {
     await context.close();
   }
