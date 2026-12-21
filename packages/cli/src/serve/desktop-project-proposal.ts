@@ -106,9 +106,10 @@ export function previewDesktopProject(input: unknown): {
       assertIdentity(cwd, projectIdentity);
     },
     cleanupCreatedDirectory() {
-      if (operation !== 'create' || !createdDirectory || !projectIdentity) {
-        return 'not_created';
-      }
+      if (operation !== 'create' || !createdDirectory) return 'not_created';
+      // Created but never identified: it cannot be verified as ours, so it is
+      // preserved and reported as remaining rather than denied.
+      if (!projectIdentity) return 'remains';
       try {
         assertIdentity(canonical, identity);
         assertIdentity(cwd, projectIdentity);

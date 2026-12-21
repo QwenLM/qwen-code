@@ -454,6 +454,37 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       this.safeAudit(() =>
         this.deps.audit.recordRequested(record, policy, votersAtIssue),
       );
+      // Desktop project votes are authenticated down to the single prompt
+      // originator, so a `consensus` quorum above one vote is unreachable:
+      // every other voter is rejected before policy dispatch. Fail closed now
+      // instead of holding an unresolvable confirmation until
+      // `permissionTimeoutMs`. The configured policy is honoured by refusing
+      // the request rather than by narrowing the quorum to the originator.
+      if (record.desktopProject && policy === 'consensus') {
+        const desktopQuorum = this.consensusQuorumFor(pending);
+        if (desktopQuorum > 1) {
+          try {
+            process.stderr.write(
+              `permissionMediator: Desktop project request ` +
+                `${record.requestId} for session ${record.sessionId} cannot ` +
+                `be approved under the configured consensus quorum ` +
+                `(${desktopQuorum} of ${votersAtIssue.size} voters) because ` +
+                `only the authenticated prompt originator may vote; ` +
+                `rejecting it instead of waiting for permissionTimeoutMs ` +
+                `(${timeoutMs}ms)\n`,
+            );
+          } catch {
+            // Stderr unavailable — silent drop.
+          }
+          this.resolveEntry(
+            pending,
+            { kind: 'cancelled', reason: 'agent_cancelled' },
+            { type: 'agent-cancelled' },
+            undefined,
+          );
+          return;
+        }
+      }
       const unresolvedWithoutDecision =
         timeoutMs > 0
           ? `voter cancellation, session cancellation, or permissionTimeoutMs (${timeoutMs}ms)`

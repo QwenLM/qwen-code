@@ -1141,11 +1141,45 @@ describe('MultiClientPermissionMediator — consensus', () => {
     expect(resolution).toEqual({ kind: 'cancelled', reason: 'timeout' });
   });
 
-  it('does not let an authenticated Desktop originator vote bypass the quorum', async () => {
+  it('fails a Desktop project request closed when its consensus quorum is unreachable', async () => {
     const originatorDigest = createHash('sha256')
       .update('originator-secret-proof-0123456789abcdef')
       .digest();
     const { mediator, events } = makeMediator('consensus');
+
+    // Only the originator may vote on a Desktop project request, so the
+    // configured quorum of 2 stays out of reach. The request is rejected at
+    // issue time instead of holding the confirmation until timeout.
+    await expect(
+      mediator.request(
+        {
+          ...makeRecord(),
+          desktopProject: true,
+          desktopProjectOriginatorDigest: originatorDigest,
+        },
+        5_000,
+      ),
+    ).resolves.toEqual({ kind: 'cancelled', reason: 'agent_cancelled' });
+    expect(events.map((e) => e.event.type)).toEqual(['permission_resolved']);
+
+    // A late authenticated originator vote cannot reopen the closed request.
+    expect(
+      mediator.vote({
+        ...makeVote(),
+        localDesktopRequest: true,
+        clientProofDigest: originatorDigest,
+      }),
+    ).toEqual({
+      kind: 'already_resolved',
+      resolvedOptionId: CANCEL_VOTE_SENTINEL,
+    });
+  });
+
+  it('resolves a Desktop project approval when the consensus quorum is one voter', async () => {
+    const originatorDigest = createHash('sha256')
+      .update('originator-secret-proof-0123456789abcdef')
+      .digest();
+    const { mediator } = makeMediator('consensus', new Set(['client_A']));
     const promise = mediator.request(
       {
         ...makeRecord(),
@@ -1161,22 +1195,47 @@ describe('MultiClientPermissionMediator — consensus', () => {
         localDesktopRequest: true,
         clientProofDigest: originatorDigest,
       }),
-    ).toEqual({ kind: 'recorded', votesNeeded: 1 });
-    expect(events.map((e) => e.event.type)).toEqual([
-      'permission_partial_vote',
-    ]);
-
-    // Only the originator may vote on a Desktop project request, so the
-    // configured quorum stays out of reach and the request fails closed.
-    vi.advanceTimersByTime(5_000);
+    ).toEqual({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
     await expect(promise).resolves.toEqual({
-      kind: 'cancelled',
-      reason: 'timeout',
+      kind: 'option',
+      optionId: 'proceed_once',
     });
-    expect(events.map((e) => e.event.type)).toEqual([
-      'permission_partial_vote',
-      'permission_resolved',
-    ]);
+  });
+
+  it('resolves a Desktop project approval when consensusQuorum is overridden to one', async () => {
+    const originatorDigest = createHash('sha256')
+      .update('originator-secret-proof-0123456789abcdef')
+      .digest();
+    const { audit } = makeRecordingAudit();
+    const { emit } = makeRecordingEmit();
+    const deps: MediatorDeps = {
+      emit,
+      audit,
+      consensusQuorum: 1,
+      now: () => 1_000_000,
+      votersForSession: () => new Set(['client_A', 'client_B', 'client_C']),
+    };
+    const mediator = new MultiClientPermissionMediator('consensus', deps);
+    const promise = mediator.request(
+      {
+        ...makeRecord(),
+        desktopProject: true,
+        desktopProjectOriginatorDigest: originatorDigest,
+      },
+      5_000,
+    );
+
+    expect(
+      mediator.vote({
+        ...makeVote(),
+        localDesktopRequest: true,
+        clientProofDigest: originatorDigest,
+      }),
+    ).toEqual({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
+    await expect(promise).resolves.toEqual({
+      kind: 'option',
+      optionId: 'proceed_once',
+    });
   });
 
   it('honors consensusQuorum override capped at M', async () => {
