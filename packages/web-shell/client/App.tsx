@@ -24747,7 +24747,6 @@ export function App({
   const prPanelIntegration = prPanel.usePrPanelIntegration({
     managedMode,
     activeWorkspaceCwd,
-    activeSessionId: connection.sessionId,
     artifactPanelOpenRef,
     useFloatingArtifactPanel,
     getDefaultPanelWidth: getDefaultReviewPanelWidth,
