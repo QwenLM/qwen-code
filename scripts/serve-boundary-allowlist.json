@@ -3,7 +3,6 @@
   "modules": [
     "packages/cli/src/commands/channel/daemon-worker.ts",
     "packages/cli/src/commands/channel/runtime.ts",
-    "packages/cli/src/commands/serve.ts",
     "packages/cli/src/test-utils/hosted-approval-hold.ts",
     "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts"
   ]
