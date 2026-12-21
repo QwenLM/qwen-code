@@ -329,11 +329,26 @@ describe('sedEditParser', () => {
     expect(applySed("sed -i 's/\\(\\(^a\\)\\)*/X/' a.ts", 'aa\n')).toBe('Xa\n');
     // No quantifier after the group: GNU sed 4.9 rewrites "ab" to "X".
     expect(applySed("sed -i 's/\\(^a\\)*b/X/' a.ts", 'ab\n')).toBe('X\n');
+
+    // The accept half of the quantifier boundary: {2,}, ?, and {0,1} on an
+    // anchored group stay simulated (GNU sed 4.9 verified).
+    expect(
+      parseSedEditCommand("sed -i 's/\\(^a\\)\\{2,\\}/X/' a.ts"),
+    ).not.toBeNull();
+    expect(applySed("sed -i 's/\\(^a\\)\\{2,\\}/X/' a.ts", 'aa\n')).toBe(
+      'aa\n',
+    );
+    expect(applySed("sed -i 's/\\(^a\\)\\?/X/' a.ts", 'aa\n')).toBe('Xa\n');
+    expect(applySed("sed -i 's/\\(^a\\)\\?/X/g' a.ts", 'aa\n')).toBe('XaX\n');
+    expect(applySed("sed -i 's/\\(^a\\)\\{0,1\\}/X/' a.ts", 'aa\n')).toBe(
+      'Xa\n',
+    );
   });
 
-  // A zero-capable quantifier on an anchored group, followed by another
-  // quantifier, is leftmost-longest in GNU sed 4.9. JavaScript keeps a
-  // shorter match, so these are handed to real sed.
+  // A zero-capable quantifier on a group with another quantifier or
+  // alternation after it (anchored or not), or a zero-capable quantifier
+  // before an anchored group, is leftmost-longest in GNU sed 4.9. JavaScript
+  // keeps a shorter match, so these are handed to real sed.
   it('declines an anchored group with a zero quantifier before later quantified text', () => {
     expect(
       parseSedEditCommand("sed -i 's/\\(^a\\)*\\(ab\\)*/X/' f.txt"),
@@ -347,6 +362,25 @@ describe('sedEditParser', () => {
     expect(
       parseSedEditCommand("sed -i 's/\\(^a\\)\\{0,\\}\\(ab\\)*/X/' f.txt"),
     ).toBeNull();
+
+    // The divergence does not depend on the group holding an anchor.
+    expect(
+      parseSedEditCommand("sed -i 's/\\(a\\)*\\(ab\\)*/X/' f.txt"),
+    ).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(a)*(ab)*/X/' f.txt")).toBeNull();
+    // A zero-capable quantifier before the anchored group diverges too.
+    expect(parseSedEditCommand("sed -i 's/a*\\(^ab\\)*/X/' f.txt")).toBeNull();
+    expect(
+      parseSedEditCommand("sed -i 's/a\\?\\(^a.\\)*/X/' f.txt"),
+    ).toBeNull();
+    expect(
+      parseSedEditCommand("sed -E -i 's/a{0,2}(^ab)*/X/' f.txt"),
+    ).toBeNull();
+    // A prefix that must match at least once does not diverge.
+    expect(
+      parseSedEditCommand("sed -i 's/a\\+\\(^a.\\)*/X/' f.txt"),
+    ).not.toBeNull();
+    expect(applySed("sed -i 's/a\\+\\(^a.\\)*/X/' f.txt", 'ab\n')).toBe('Xb\n');
   });
 
   // GNU sed 4.9 anchors $ before a raw ) or | only when that marker is not
@@ -370,8 +404,11 @@ describe('sedEditParser', () => {
 
     // The marker, or the group around it, can repeat zero times.
     expect(parseSedEditCommand("sed -i 's/x$)*/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$)*/Z/g' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/x$|*/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$|*/Z/g' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/x$)\\?/Z/' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -i 's/x$)\\?/Z/g' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/x$)\\{0,1\\}/Z/' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/x$)\\{0,2\\}/Z/' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/$)*/X/' f.txt")).toBeNull();
@@ -511,6 +548,24 @@ describe('sedEditParser', () => {
     expect(parseSedEditCommand("sed -i 's/a\\-b/X/g' file.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/a\\ b/X/g' file.txt")).toBeNull();
     expect(parseSedEditCommand("sed -E -i 's/a{/X/g' file.txt")).toBeNull();
+  });
+
+  // GNU sed rejects `(?:`, `(?=`, `(?!`, `(?<=` and `(?<name>` as invalid
+  // regular expressions and writes nothing, while JavaScript compiles them
+  // and the simulation would rewrite the file. An escaped paren followed by
+  // ? is a valid sed quantifier and stays simulated.
+  it('declines JavaScript-only group syntax that GNU sed rejects', () => {
+    expect(parseSedEditCommand("sed -E -i 's/(?:ab|cd)/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(?=a)b/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(?!x)a/X/g' f.txt")).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/(?<=a)b/X/g' f.txt")).toBeNull();
+    expect(
+      parseSedEditCommand("sed -E -i 's/(?<n>ab|cd)/X/g' f.txt"),
+    ).toBeNull();
+    expect(parseSedEditCommand("sed -E -i 's/\\(?x/X/' f.txt")).not.toBeNull();
+    expect(applySed("sed -E -i 's/\\(?x/X/' f.txt", '(x ax x\n')).toBe(
+      'X ax x\n',
+    );
   });
 
   it('preserves carriage returns in sed pattern space', () => {

@@ -187,7 +187,8 @@ function canCompileSedPattern(sedInfo: SedEditInfo): boolean {
       hasPosixBracketExpression(sedInfo.pattern) ||
       hasLeadingBracketLiteral(jsPattern) ||
       hasSedJavascriptDivergentEscape(jsPattern) ||
-      hasBracketCharacterEscape(sedInfo.pattern)
+      hasBracketCharacterEscape(sedInfo.pattern) ||
+      hasJavascriptOnlyGroupSyntax(jsPattern)
     ) {
       return false;
     }
@@ -283,6 +284,32 @@ function hasSedJavascriptDivergentEscape(pattern: string): boolean {
   return /\\[0<>dDwWsSpPu]/u.test(pattern);
 }
 
+// GNU sed has no `(?…)` group syntax: `(?:`, `(?=`, `(?!`, `(?<=` and
+// `(?<name>` make sed exit with an invalid-regex error and write nothing,
+// while JavaScript compiles them as groups or lookarounds and the simulation
+// rewrites the file. An unescaped `(` followed by `?` is never faithful, so
+// decline and let real sed report the error. An escaped `\(` followed by `?`
+// (ERE `s/\(?x/X/`) is a valid sed quantifier on a literal paren and keeps
+// its fast path; bracket expressions and escapes are skipped so only a real
+// group-open counts.
+function hasJavascriptOnlyGroupSyntax(pattern: string): boolean {
+  for (let i = 0; i < pattern.length; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (char === '(' && pattern[i + 1] === '?') {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * True when a bracket expression holds a character escape such as `\t`,
  * `\n` or `\x41`. GNU sed expands these, so `[ \t]` is a space or a TAB;
@@ -348,7 +375,7 @@ function countCapturingGroups(pattern: string): number {
       i = skipCharacterClass(pattern, i);
       continue;
     }
-    if (char === '(' && pattern[i + 1] !== '?') {
+    if (char === '(') {
       count++;
     }
   }
@@ -493,7 +520,7 @@ function spanHasAmbiguousAlternation(
       if (close === null || close >= end) {
         return true;
       }
-      const contentStart = indexAfterGroupOpen(pattern, i);
+      const contentStart = i + 1;
       if (contentStart > close) {
         return true;
       }
@@ -707,36 +734,6 @@ function escapedLiteralValue(esc: string): string {
   }
 }
 
-// `(?:`, `(?=`, and `(?<name>` are group syntax, not a `?` quantifier. The
-// same `(?` exception countCapturingGroups uses when it does not count them.
-function indexAfterGroupOpen(pattern: string, open: number): number {
-  if (pattern[open + 1] !== '?') {
-    return open + 1;
-  }
-  let i = open + 2;
-  const kind = pattern[i];
-  if (kind === ':' || kind === '=' || kind === '!') {
-    return i + 1;
-  }
-  if (kind === '<') {
-    const next = pattern[i + 1];
-    if (next === '=' || next === '!') {
-      return i + 2;
-    }
-    while (i < pattern.length && pattern[i] !== '>') {
-      i++;
-    }
-    return i < pattern.length ? i + 1 : pattern.length;
-  }
-  while (i < pattern.length && /[a-zA-Z-]/u.test(pattern[i]!)) {
-    i++;
-  }
-  if (pattern[i] === ':') {
-    return i + 1;
-  }
-  return open + 2;
-}
-
 function findMatchingParen(pattern: string, open: number): number | null {
   let depth = 0;
   for (let i = open; i < pattern.length; i++) {
@@ -765,6 +762,7 @@ function findMatchingParen(pattern: string, open: number): number | null {
 
 function hasUnsafeQuantifiedGroup(pattern: string): boolean {
   const groups: Array<{
+    start: number;
     hasAlternation: boolean;
     hasQuantifier: boolean;
     hasAnchor: boolean;
@@ -782,6 +780,7 @@ function hasUnsafeQuantifiedGroup(pattern: string): boolean {
     }
     if (char === '(') {
       groups.push({
+        start: i,
         hasAlternation: false,
         hasQuantifier: false,
         hasAnchor: false,
@@ -809,13 +808,16 @@ function hasUnsafeQuantifiedGroup(pattern: string): boolean {
         ) {
           return true;
         }
-        // A zero-capable quantifier on an anchored group, then another
-        // quantifier or alternation, is leftmost-longest in GNU sed and a
-        // shorter match in JavaScript. Decline and let real sed run.
+        // A zero-capable quantifier on a group, then another quantifier or
+        // alternation, is leftmost-longest in GNU sed and a shorter match in
+        // JavaScript; the divergence does not depend on an anchor. It also
+        // appears when a zero-capable quantifier precedes the group, since it
+        // can skip ahead to let the group take the longer match. Decline and
+        // let real sed run.
         if (
-          group.hasAnchor &&
           quantifierAllowsZero(pattern, i + 1) &&
-          restHasQuantifierOrAlternation(pattern, quantifierEnd)
+          (restHasQuantifierOrAlternation(pattern, quantifierEnd) ||
+            hasZeroCapableQuantifierBefore(pattern, group.start))
         ) {
           return true;
         }
@@ -911,6 +913,27 @@ function restHasQuantifierOrAlternation(
       return true;
     }
     if (char === '{' && readBraceQuantifierBounds(pattern, i) !== null) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// True when a zero-capable quantifier (`*`, `?`, `{0,n}`, `{0,}`) appears in
+// `[0, end)`, the text before a group opens. The group's own quantifier and
+// any nested quantifiers sit at or after `end` and are not counted.
+function hasZeroCapableQuantifierBefore(pattern: string, end: number): boolean {
+  for (let i = 0; i < end; i++) {
+    const char = pattern[i]!;
+    if (char === '\\') {
+      i++;
+      continue;
+    }
+    if (char === '[') {
+      i = skipCharacterClass(pattern, i);
+      continue;
+    }
+    if (quantifierAllowsZero(pattern, i)) {
       return true;
     }
   }
