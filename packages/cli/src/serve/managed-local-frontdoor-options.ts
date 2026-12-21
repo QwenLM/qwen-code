@@ -42,6 +42,7 @@ export interface ManagedLocalFrontDoorTuningOptions {
   maxJournalEvents?: number;
   maxJournalBytes?: number;
   conversationsDir?: string;
+  scratchRoot?: string;
   tokenQr?: boolean;
   mcpClientBudget?: number;
   mcpBudgetMode?: 'enforce' | 'warn' | 'off';
@@ -144,6 +145,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--web',
   '--http-bridge',
   '--workspace',
+  '--scratch-root',
   '--conversations-dir',
   '--openai-logging-dir',
   '--event-ring-size',
@@ -186,6 +188,7 @@ const LEGACY_DAEMON_OPTION_FLAGS: ReadonlyArray<
   readonly [keyof ManagedLocalServeOptions, string]
 > = [
   ['workspace', '--workspace'],
+  ['scratchRoot', '--scratch-root'],
   ['conversationsDir', '--conversations-dir'],
   ['openaiLoggingDir', '--openai-logging-dir'],
   ['maxSessions', '--max-sessions'],
@@ -506,6 +509,7 @@ function assertNoLegacyDaemonArgvForManagedOnly(
     readonly [keyof ManagedLocalCliArgv, string]
   > = [
     ['conversations-dir', '--conversations-dir'],
+    ['scratch-root', '--scratch-root'],
     ['max-sessions', '--max-sessions'],
     ['max-total-sessions', '--max-total-sessions'],
     ['max-sessions-per-child', '--max-sessions-per-child'],
@@ -806,6 +810,9 @@ export function buildManagedLocalServeOptionsFromArgv(
       ? { allowOrigins: argv['allow-origin'] }
       : {}),
     ...(argv.workspace !== undefined ? { workspace: argv.workspace } : {}),
+    ...(argv['scratch-root'] !== undefined
+      ? { scratchRoot: argv['scratch-root'] }
+      : {}),
     ...(argv['conversations-dir'] !== undefined
       ? { conversationsDir: argv['conversations-dir'] }
       : {}),
@@ -919,6 +926,7 @@ const FRONTDOOR_TUNING_KEYS: ReadonlyArray<
   keyof ManagedLocalFrontDoorTuningOptions
 > = [
   'conversationsDir',
+  'scratchRoot',
   'openaiLoggingDir',
   'maxSessions',
   'maxTotalSessions',

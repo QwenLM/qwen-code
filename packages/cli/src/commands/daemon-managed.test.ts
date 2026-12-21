@@ -171,6 +171,17 @@ describe('daemon-managed helpers', () => {
       expect(
         validateManagedStartOptions({
           managed: true,
+          'managed-only': true,
+          'scratch-root': '/tmp/scratch',
+          web: true,
+        }),
+      ).toEqual({
+        error: '--managed-only cannot be combined with --scratch-root.',
+      });
+
+      expect(
+        validateManagedStartOptions({
+          managed: true,
           'managed-data-dir': '   ',
           web: true,
         }),
@@ -399,6 +410,7 @@ describe('daemon-managed helpers', () => {
         makeManagedRecord({
           port: 4180,
           conversationsDir: '/srv/conv',
+          scratchRoot: '/srv/scratch',
           startupWorkspaces: ['/repo/a', '/repo/b'],
           managedLocal: {
             enabled: true,
@@ -428,6 +440,8 @@ describe('daemon-managed helpers', () => {
         'auto-edit',
         '--conversations-dir',
         '/srv/conv',
+        '--scratch-root',
+        '/srv/scratch',
         '--workspace',
         '/repo/a',
         '--workspace',

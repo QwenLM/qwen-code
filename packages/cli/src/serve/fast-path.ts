@@ -82,6 +82,7 @@ const NUMBER_OPTION_BY_FLAG = invertOptionMap(NUMBER_OPTIONS);
 const STRING_OPTION_BY_FLAG = new Map<string, keyof ServeFastPathOptions>([
   ['hostname', 'hostname'],
   ['token', 'token'],
+  ['scratch-root', 'scratchRoot'],
   ['conversations-dir', 'conversationsDir'],
   ['strict-verifier', 'strictVerifier'],
   ['memory-project-scope', 'memoryProjectScope'],
@@ -451,7 +452,8 @@ export function parseServeFastPathArgs(
       if (!read) return { kind: 'fallback' };
       i = read.nextIndex;
       if (
-        stringTarget === 'conversationsDir' &&
+        (stringTarget === 'conversationsDir' ||
+          stringTarget === 'scratchRoot') &&
         (options[stringTarget] !== undefined || read.value === '')
       ) {
         return { kind: 'fallback' };

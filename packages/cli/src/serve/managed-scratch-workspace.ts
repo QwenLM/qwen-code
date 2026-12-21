@@ -7,6 +7,8 @@
 import { lstatSync, mkdirSync, realpathSync, type Stats } from 'node:fs';
 import { lstat, mkdtemp } from 'node:fs/promises';
 import { basename, dirname, join, relative, resolve } from 'node:path';
+import { realpathNearestExisting } from '@qwen-code/qwen-code-core/utils/paths.js';
+import { isFullyQualifiedPath } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 
 export type WorkspaceRuntimeProvenance =
@@ -122,6 +124,51 @@ export function prepareManagedScratchRoot(
     device: after.dev,
     inode: after.ino,
   };
+}
+
+/** Validate an operator-supplied root before the daemon opens a listener. */
+export function prepareExplicitScratchRoot(
+  input: string,
+  startupWorkspaceCwds: readonly string[],
+  isReserved: (candidate: string) => boolean,
+): ManagedScratchRoot {
+  if (
+    typeof input !== 'string' ||
+    !isFullyQualifiedPath(input) ||
+    input.includes('\0')
+  ) {
+    throw new TypeError(
+      'Invalid --scratch-root: expected a fully qualified absolute path without NUL.',
+    );
+  }
+  // Strip trailing separators before lstat. Check the existing prefix too,
+  // so mkdir does not create directories through an alias into a workspace.
+  const root = resolve(input);
+  const checkReservation = (candidate: string) => {
+    if (isReserved(candidate)) {
+      throw new Error('path is reserved for Conversations.');
+    }
+  };
+  try {
+    for (const candidate of new Set([root, realpathNearestExisting(root)])) {
+      checkReservation(candidate);
+      if (
+        startupWorkspaceCwds.some(
+          (cwd) => !isScratchRootCompatible(cwd, candidate),
+        )
+      ) {
+        throw new Error('path conflicts with a startup workspace.');
+      }
+    }
+    const accepted = prepareManagedScratchRoot(root, startupWorkspaceCwds);
+    checkReservation(accepted.canonicalRoot);
+    return accepted;
+  } catch (error) {
+    throw new Error(
+      `Invalid --scratch-root: ${error instanceof Error ? error.message : String(error)}`,
+      { cause: error },
+    );
+  }
 }
 
 /** Verifies that the accepted path still names the original private root. */
