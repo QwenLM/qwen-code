@@ -974,6 +974,7 @@ describe('Managed local startup supervision', () => {
       password: 'mysql-super-secret',
       displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
       passwordEnvName: 'MY_DB_SECRET_VAR',
+      passwordSourceConfigured: true,
     };
     const mysqlEnv = managedLocalJavaEnvironment(
       state,
