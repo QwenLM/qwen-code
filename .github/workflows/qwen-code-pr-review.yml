@@ -86,10 +86,11 @@ jobs:
     # listed: the API sends LF, the web UI sends CRLF, and startsWith with an
     # LF pattern does not match a CRLF body. Measured on a live runner, not
     # assumed — see the PR that introduced this.
-    needs: ['authorize']
+    needs: ['authorize', 'review-trust']
     if: |-
       !cancelled() &&
       needs.authorize.outputs.should_review == 'true' &&
+      needs.review-trust.result == 'success' &&
       ((github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         github.event.issue.state == 'open' &&
@@ -126,6 +127,7 @@ jobs:
           # Empty for a pull_request_review trigger: review bodies have no
           # reactions endpoint, so only the two comment shapes get the 👀.
           COMMENT_ID: '${{ github.event.comment.id }}'
+          FORK_REVIEW_DISABLED: "${{ needs.review-trust.outputs.untrusted == 'true' && !(github.repository == 'QwenLM/qwen-code' && vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') }}"
         run: |-
           set -euo pipefail
           PR_STATE="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state')"
@@ -144,7 +146,7 @@ jobs:
             *)
               REACTION_PATH="" ;;
           esac
-          if [ -n "$REACTION_PATH" ] && [ -n "$COMMENT_ID" ]; then
+          if [ "${FORK_REVIEW_DISABLED:-false}" != "true" ] && [ -n "$REACTION_PATH" ] && [ -n "$COMMENT_ID" ]; then
             gh api --method POST "$REACTION_PATH" -f content=eyes > /dev/null \
               || echo "Could not react to comment ${COMMENT_ID}." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -158,6 +160,9 @@ jobs:
           # `review-pr` check attaches to main's commit and never shows under
           # this PR's checks — the link here is the only way to watch it.
           ACK_BODY="$(printf '<!-- qwen-review-ack -->\n\n_Qwen Code review request accepted. Review is queued for an available runner; follow the [workflow run](%s) for progress. A command-triggered review is not listed under the checks of this PR; the result is posted here as a review when it finishes._' "$RUN_URL")"
+          if [ "${FORK_REVIEW_DISABLED:-false}" = "true" ]; then
+            ACK_BODY="$(printf '<!-- qwen-review-ack -->\n\n_Qwen Code review skipped: external fork reviews are currently disabled while the ephemeral review pool is off (`QWEN_REVIEW_EPHEMERAL_POOL_ENABLED` / `MAINTAINER_ECS_RUNNER_DISABLED`). See the [workflow run](%s)._' "$RUN_URL")"
+          fi
           # One ack per PR, and it must sit right under the command that asked
           # for it. Editing the previous ack in place kept the count at one but
           # left the notice wherever the FIRST request landed — on a 15-comment
@@ -2547,6 +2552,8 @@ jobs:
                 "OPENAI_API_KEY=$OPENAI_API_KEY" "OPENAI_BASE_URL=$OPENAI_BASE_URL"
                 "OPENAI_MODEL=${OPENAI_MODEL:-}" "QWEN_HOME=$QWEN_HOME"
                 "NO_PROXY=${NO_PROXY:-}" "no_proxy=${no_proxy:-}"
+                "QWEN_CI_HTTPS_PROXY=${QWEN_CI_HTTPS_PROXY:-}" "QWEN_CI_https_proxy=${QWEN_CI_https_proxy:-}"
+                "QWEN_CI_HTTP_PROXY=${QWEN_CI_HTTP_PROXY:-}" "QWEN_CI_http_proxy=${QWEN_CI_http_proxy:-}"
                 "QWEN_CI_REAL_DATE=$QWEN_CI_REAL_DATE" "QWEN_CI_REAL_GH=${QWEN_CI_REAL_GH:-}"
                 "QWEN_CI_REAL_GIT=${QWEN_CI_REAL_GIT:-}" "QWEN_CI_REAL_RM=$QWEN_CI_REAL_RM"
                 "QWEN_CI_REAL_TEE=$QWEN_CI_REAL_TEE" "QWEN_CI_REAL_SLEEP=$QWEN_CI_REAL_SLEEP"
@@ -3830,7 +3837,7 @@ jobs:
             if [ "$(id -u)" -ne 0 ]; then
               stage_root=(/usr/bin/sudo -n)
             fi
-            if [ -L "$REVIEW_SCRATCH/review.json" ] || [ ! -f "$REVIEW_SCRATCH/review.json" ] || ! ${stage_root[@]+"${stage_root[@]}"} timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
+            if ! ${stage_root[@]+"${stage_root[@]}"} timeout 5s /usr/sbin/runuser -u review-agent -- /bin/bash --noprofile --norc -c 'test ! -L "$1" && test -f "$1" && exec /usr/bin/head -c 8388609 -- "$1"' _ "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0

@@ -3093,6 +3093,10 @@ describe('fork agent launch environment, executed', () => {
       'QWEN_REVIEW_AUTOMATIC=true',
       'QWEN_REVIEW_DEADLINE_EPOCH=1',
       'QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=600',
+      'QWEN_CI_HTTPS_PROXY=http://172.17.0.1:17891',
+      'QWEN_CI_https_proxy=http://172.17.0.1:17891',
+      'QWEN_CI_HTTP_PROXY=http://172.17.0.1:17891',
+      'QWEN_CI_http_proxy=http://172.17.0.1:17891',
       `UNTRUSTED_PR=${untrustedPr}`,
       'shift 2',
       forkEnvAssignment,
@@ -3118,6 +3122,10 @@ describe('fork agent launch environment, executed', () => {
     // Evidence the real branch ran: its entries are what the child sees.
     expect(seen.has('OPENAI_API_KEY')).toBe(true);
     expect(seen.has('OPENAI_BASE_URL')).toBe(true);
+    expect(seen.has('QWEN_CI_HTTPS_PROXY')).toBe(true);
+    expect(seen.has('QWEN_CI_https_proxy')).toBe(true);
+    expect(seen.has('QWEN_CI_HTTP_PROXY')).toBe(true);
+    expect(seen.has('QWEN_CI_http_proxy')).toBe(true);
     for (const name of secrets) {
       expect(seen.has(name)).toBe(false);
     }
@@ -5123,6 +5131,12 @@ describe('bot comment markers', () => {
       // handle, and the copy has to say so or the requester keeps looking
       // for a yellow dot.
       expect(ackRun).toContain('not listed under the checks of this PR');
+      const ackJob = parse(workflow).jobs['ack-review-request'];
+      expect(ackJob.needs).toContain('review-trust');
+      expect(ackJob.steps[0].env.FORK_REVIEW_DISABLED).toContain(
+        "QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true'",
+      );
+      expect(ackRun).toContain('external fork reviews are currently disabled');
     });
   });
 });

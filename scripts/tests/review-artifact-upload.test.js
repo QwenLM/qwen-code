@@ -15,6 +15,7 @@
 
 import { spawnSync } from 'node:child_process';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -449,7 +450,8 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done',
           '[ "$#" -gt 0 ] || exit 1',
           'shift',
-          'exec "$@"',
+          'if [ -n "${LOCKED_SCRATCH:-}" ]; then chmod 700 "$LOCKED_SCRATCH"; trap '\''chmod 000 "$LOCKED_SCRATCH"'\'' EXIT; fi',
+          '"$@"',
         ].join('\n') + '\n',
         { mode: 0o755 },
       );
@@ -457,7 +459,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
         mode: 0o755,
       });
       const pinnedGuard =
-        'if [ -L "$REVIEW_SCRATCH/review.json" ] || [ ! -f "$REVIEW_SCRATCH/review.json" ] ||';
+        'test ! -L "$1" && test -f "$1" && exec /usr/bin/head -c 8388609 -- "$1"';
       const pinnedLaunch = 'timeout 5s /usr/sbin/runuser -u review-agent --';
       expect(stageStep.run).toContain(pinnedGuard);
       expect(stageStep.run).toContain(pinnedLaunch);
@@ -467,7 +469,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
           pinnedLaunch,
           '"$STUB_PATH/timeout" 5s "$STUB_PATH/runuser" -u review-agent --',
         );
-      const stage = () => {
+      const stage = (lockedScratch = '') => {
         const githubOutput = join(runnerTemp, 'gho');
         writeFileSync(githubOutput, '');
         const out = spawnSync('bash', ['-c', replay], {
@@ -476,6 +478,7 @@ describe('review artifact upload — the stage step, extracted and run', () => {
             PATH: process.env.PATH,
             STUB_PATH: stubDir,
             STUB_MARKER: markerFile,
+            LOCKED_SCRATCH: lockedScratch,
             RUNNER_TEMP: runnerTemp,
             GITHUB_OUTPUT: githubOutput,
             PR_NUMBER: '42',
@@ -523,18 +526,36 @@ describe('review artifact upload — the stage step, extracted and run', () => {
         );
         expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
         expect(readFileSync(markerFile, 'utf8')).toMatch(
-          /^runuser -u review-agent -- \/usr\/bin\/head -c 8388609 -- .*review\.json$/m,
+          /^runuser -u review-agent -- \/bin\/bash --noprofile --norc -c test ! -L "\$1" && test -f "\$1" && exec \/usr\/bin\/head -c 8388609 -- "\$1" _ .*review\.json$/m,
         );
+        // Simulate two-UID handoff: the runner UID (`node`) cannot traverse a
+        // 0700 review-agent scratch dir, so file checks must run inside
+        // `runuser -u review-agent` rather than in the caller shell.
+        chmodSync(scratch, 0o000);
+        try {
+          expect(readdirSync(stage(scratch))).toEqual([
+            'qwen-review-pr-42-review.json',
+          ]);
+        } finally {
+          chmodSync(scratch, 0o700);
+        }
         const cap = 8 * 1024 * 1024 + 1;
         writeFileSync(join(scratch, 'review.json'), Buffer.alloc(cap + 1));
         expect(
           statSync(join(stage(), 'qwen-review-pr-42-review.json')).size,
         ).toBe(cap);
+        // A planted symlink at review.json must be rejected inside runuser.
+        rmSync(join(scratch, 'review.json'));
+        const secretTarget = join(runnerTemp, 'outside-target.json');
+        writeFileSync(secretTarget, '{"secret":true}');
+        symlinkSync(secretTarget, join(scratch, 'review.json'));
+        expect(readdirSync(stage())).toEqual([]);
         // A draft that vanished before staging leaves an empty directory the
         // upload publishes as nothing, not a stale copy.
         rmSync(join(scratch, 'review.json'));
         expect(readdirSync(stage())).toEqual([]);
       } finally {
+        chmodSync(scratch, 0o700);
         rmSync(runnerTemp, { recursive: true, force: true });
         rmSync(cwd, { recursive: true, force: true });
         rmSync(scratch, { recursive: true, force: true });
