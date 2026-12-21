@@ -253,9 +253,11 @@ describe('acquireSessionScannerWorkerLifecycle', () => {
     },
   );
 
-  // Windows always gets this frame; on Unix a catalog-relevant name that is not
-  // valid UTF-8 produces it, so the fallback branch is exercised for real here.
-  it.skipIf(!nativeBinary || process.platform === 'win32')(
+  // Windows always gets this frame; a catalog-relevant name that is not valid
+  // UTF-8 produces it too, so the fallback branch is exercised for real here.
+  // Linux only: APFS rejects such names with EILSEQ, matching the Rust fixture
+  // in dir_fingerprint.rs, which is cfg(target_os = "linux").
+  it.skipIf(!nativeBinary || process.platform !== 'linux')(
     'surfaces an unsupported fingerprint as undefined and keeps the same worker serving requests',
     async () => {
       const dir = fs.mkdtempSync(
