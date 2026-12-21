@@ -314,7 +314,7 @@ describe('Session', () => {
     });
   });
 
-  describe.each([false, true])('shared loop round (kernel=%s)', (kernel) => {
+  describe('shared loop round', () => {
     type RoundEvent = core.ServerLlmStreamEvent;
 
     beforeEach(() => {
@@ -322,16 +322,14 @@ describe('Session', () => {
     });
 
     afterEach(() => {
-      // Each round ran in its own `runAgentLoop` call, on the kernel when on.
+      // Each round ran in its own `runAgentLoop` call.
       for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-        expect(options).toMatchObject({ maxRounds: 1, useEventBus: kernel });
+        expect(options).toMatchObject({ maxRounds: 1 });
       }
     });
 
     /** Streams each round's events from LlmClient, then empty rounds. */
     function useSharedRounds(...rounds: RoundEvent[][]) {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-      mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
       agentTelemetry.getActiveInteractionSpan.mockReturnValue(
         agentTelemetry.span,
       );
