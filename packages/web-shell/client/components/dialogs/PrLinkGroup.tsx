@@ -26,7 +26,8 @@ import type { Row } from './AutofixPrWatchesDialog';
 import styles from './AutofixPrWatchesDialog.module.css';
 
 type Load = NonNullable<ReturnType<typeof useWorkspaceActions>['listPrLinks']>;
-type Snapshot = Awaited<ReturnType<Load>> & { cwd: string };
+type RawSnapshot = Awaited<ReturnType<Load>>;
+type Snapshot = RawSnapshot & { cwd: string };
 interface Group {
   key: string;
   url: string;
@@ -78,7 +79,7 @@ export function usePrGroups(
       if (pending.has(id)) continue;
       const request = load(cwd);
       pending.set(id, request);
-      const settle = (snapshot: Snapshot | undefined) => {
+      const settle = (snapshot: RawSnapshot | undefined) => {
         if (pending.get(id) !== request) return;
         pending.delete(id);
         setResult((previous) => {
