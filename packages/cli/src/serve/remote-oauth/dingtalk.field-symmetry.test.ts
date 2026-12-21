@@ -97,6 +97,8 @@ describe('OAuth provider-exclusive config field symmetry', () => {
 
       // GitHub <-> OIDC exclusive keys are rejected symmetrically too, so a
       // copy-pasted block cannot silently drop access-control or endpoint intent.
+      // Presence is `!== undefined`: falsy scalars (empty string, null, false, 0)
+      // must reject just like a populated value, so a truthiness check cannot pass.
       const foreignOverrides =
         type === 'github'
           ? ([
@@ -104,7 +106,21 @@ describe('OAuth provider-exclusive config field symmetry', () => {
                 { issuer: 'https://idp.example.com' },
                 /does not support issuer/,
               ],
+              [{ issuer: '' }, /does not support issuer/],
+              [
+                { issuer: null as unknown as string },
+                /does not support issuer/,
+              ],
+              [
+                { issuer: false as unknown as string },
+                /does not support issuer/,
+              ],
+              [{ issuer: 0 as unknown as string }, /does not support issuer/],
               [{ allowedEmails: [] }, /does not support allowedEmails/],
+              [
+                { allowedEmails: null as unknown as string[] },
+                /does not support allowedEmails/,
+              ],
               [
                 { allowedEmails: ['a@example.com'] },
                 /does not support allowedEmails/,
@@ -115,11 +131,22 @@ describe('OAuth provider-exclusive config field symmetry', () => {
                 { webBaseUrl: 'https://github.com' },
                 /does not support webBaseUrl/,
               ],
+              [{ webBaseUrl: '' }, /does not support webBaseUrl/],
+              [
+                {
+                  apiBaseUrl: null as unknown as string,
+                },
+                /does not support apiBaseUrl/,
+              ],
               [
                 { apiBaseUrl: 'https://api.github.com' },
                 /does not support apiBaseUrl/,
               ],
               [{ allowedLogins: [] }, /does not support allowedLogins/],
+              [
+                { allowedLogins: false as unknown as string[] },
+                /does not support allowedLogins/,
+              ],
               [{ allowedLogins: ['alice'] }, /does not support allowedLogins/],
             ] as const);
       for (const [override, pattern] of foreignOverrides) {
@@ -145,9 +172,22 @@ describe('OAuth provider-exclusive config field symmetry', () => {
     };
     for (const [override, pattern] of [
       [{ allowedEmails: [] }, /does not support allowedEmails/],
+      [
+        { allowedEmails: null as unknown as string[] },
+        /does not support allowedEmails/,
+      ],
       [{ allowedLogins: [] }, /does not support allowedLogins/],
+      [
+        { allowedLogins: '' as unknown as string[] },
+        /does not support allowedLogins/,
+      ],
       [{ issuer: 'https://idp.example.com' }, /does not support issuer/],
+      [{ issuer: 0 as unknown as string }, /does not support issuer/],
       [{ webBaseUrl: 'https://github.com' }, /does not support webBaseUrl/],
+      [
+        { webBaseUrl: false as unknown as string },
+        /does not support webBaseUrl/,
+      ],
     ] as const) {
       expect(() =>
         resolveRemoteOAuthConfig(
