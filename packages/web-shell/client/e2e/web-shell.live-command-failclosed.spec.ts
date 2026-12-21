@@ -100,4 +100,18 @@ test('collapsed live command rows never render terminal output or a line count @
       ),
     )
     .toBeLessThanOrEqual(0);
+
+  // Negative control: the same payload does reach the expanded card, so the
+  // collapsed assertions above are not passing on a fixture that never
+  // delivered any output.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await summary.click();
+  await expect(summary).toHaveAttribute('aria-expanded', 'true');
+  // Expanding the group reveals the per-tool rows; the card body lives one
+  // level deeper.
+  const firstTool = page.locator('[class*="lineExpandable"]').first();
+  await firstTool.click();
+  await expect(
+    page.locator('[class*="shellDetails"] > pre').first(),
+  ).toContainText('supersecret');
 });
