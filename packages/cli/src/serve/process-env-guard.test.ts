@@ -212,14 +212,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/session-control-plane.ts',
+    'packages/acp-bridge/src/session/session-control-plane.ts',
     {
       reason: 'The ACP bridge debug switch is process-scoped.',
       accesses: { 'key:QWEN_SERVE_DEBUG': 1 },
     },
   ],
   [
-    'packages/acp-bridge/src/process-registry.ts',
+    'packages/acp-bridge/src/channel/process-registry.ts',
     {
       reason:
         'Windows process-tree cleanup resolves the trusted System32 taskkill path from the process-scoped OS root.',
@@ -227,7 +227,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/spawnChannel.ts',
+    'packages/acp-bridge/src/channel/spawnChannel.ts',
     {
       reason:
         'Standalone channel spawning keeps a process-environment compatibility fallback.',
@@ -235,7 +235,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/workspacePaths.ts',
+    'packages/acp-bridge/src/utils/workspacePaths.ts',
     {
       reason:
         'Whether the daemon runs inside a container sandbox is process-scoped: ' +
