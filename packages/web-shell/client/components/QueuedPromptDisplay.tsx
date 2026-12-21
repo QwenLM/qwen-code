@@ -183,6 +183,7 @@ export function QueuedPromptDisplay({
   canMutateMidTurn = false,
   canInsertMidTurn = true,
   canSendMidTurnNow = false,
+  shellCommandEnabled = true,
   onDelete,
   onInsert,
   onSendNow,
@@ -198,6 +199,8 @@ export function QueuedPromptDisplay({
   t: ReturnType<typeof getTranslator>;
   canMutateMidTurn?: boolean;
   canInsertMidTurn?: boolean;
+  /** Whether `!`-prefixed prompts are shell commands on this daemon. */
+  shellCommandEnabled?: boolean;
   /** The daemon can deliver queued mid-turn messages on request. */
   canSendMidTurnNow?: boolean;
   onDelete: (id: number) => void;
@@ -586,10 +589,13 @@ export function QueuedPromptDisplay({
                       type="button"
                       className={styles.queuedPromptAction}
                       onClick={() => onInsert(prompt.id)}
-                      disabled={isBusy || isCommandPrompt(prompt.text)}
+                      disabled={
+                        isBusy ||
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
+                      }
                       aria-label={t('queue.insert')}
                       title={
-                        isCommandPrompt(prompt.text)
+                        isCommandPrompt(prompt.text, shellCommandEnabled)
                           ? t('queue.insertCommandDisabled')
                           : isBusy
                             ? t('queue.submittingDisabled')

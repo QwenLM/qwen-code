@@ -462,7 +462,7 @@ import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
 } from '@qwen-code/serve/support/commands/channel/config-utils.js';
-import { loadChannelsConfig } from '../commands/channel/runtime.js';
+import { loadChannelsConfig } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
@@ -2303,7 +2303,14 @@ export function createServeApp(
     standaloneSessionService = new StandaloneSessionService({
       daemonLog,
       exportChannel,
-      ensureRuntime: ensureConversationRuntimeWithLifecycle,
+      ensureRuntime: async (resident) => {
+        if (!resident) return ensureConversationRuntimeWithLifecycle();
+        await serveAppLifecycle.awaitBootAdmission();
+        if (liveCoordinatorSealed || resident !== liveRuntimeBootResult) {
+          throw conversationRuntimeUnavailableError();
+        }
+        return conversationRuntimeManager.assertCurrent(resident);
+      },
       assertRuntimeCurrent: (runtime) => {
         conversationRuntimeManager.assertCurrent(runtime);
       },
@@ -2354,6 +2361,10 @@ export function createServeApp(
         standaloneSessionService?: StandaloneSessionService;
       }
     ).standaloneSessionService = standaloneSessionService;
+    serveAppLifecycle.addAppDrain(async () => {
+      await conversationRuntimeActivity.sealAndWait();
+      standaloneSessionService?.disposeDirectoryPins();
+    });
   }
   const verifyLiveAppshotChannel = (): Promise<void> => {
     if (liveAppshotChannelPromise) return liveAppshotChannelPromise;
@@ -3308,7 +3319,9 @@ export function createServeApp(
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
     register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+        env: daemonEnv,
+      }),
   });
 
   if (liveVoiceSurfaceAvailable) {

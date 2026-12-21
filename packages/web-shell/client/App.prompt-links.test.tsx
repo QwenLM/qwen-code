@@ -38,6 +38,7 @@ describe('App tracked prompt-link attribution', () => {
     mockWorkspace.baseUrl = '';
     mockWorkspace.workspaceCwd = '/repo/app';
     mockWorkspace.capabilities = {
+      features: ['session_shell_command'],
       workspaces: [
         {
           id: 'ws-1',
