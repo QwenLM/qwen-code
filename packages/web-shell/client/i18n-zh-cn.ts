@@ -19,6 +19,7 @@ import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_ZH } from './voice/messages.js';
 import { LIVE_MESSAGES_ZH } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_ZH } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_ZH } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
@@ -4186,6 +4187,14 @@ export const ZH: Messages = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
@@ -5785,6 +5794,7 @@ export const ZH: Messages = {
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
+  ...SHELL_MODE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
   ...COLLAB_MESSAGES_ZH,
   ...SETTINGS_MESSAGES_ZH,

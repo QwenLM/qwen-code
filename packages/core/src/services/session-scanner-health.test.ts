@@ -77,18 +77,17 @@ describe('session-scanner health diagnostics', () => {
       disabled: false,
       sessionScanShipped: false,
     });
-    for (const [plat, arch] of [
-      ['win32', 'x64'],
-      ['darwin', 'x64'],
+    for (const [plat, arch, pkg] of [
+      ['win32', 'x64', '@qwen-code/native-win32-x64'],
+      ['darwin', 'x64', '@qwen-code/native-darwin-x64'],
     ] as const) {
-      const noPrebuilt = inspectSessionScannerHealth(plat, arch);
-      expect(noPrebuilt).toMatchObject({
+      const shipped = inspectSessionScannerHealth(plat, arch);
+      expect(shipped).toMatchObject({
         disabled: false,
-        sessionScanShipped: false,
+        sessionScanShipped: true,
+        expectedPackage: pkg,
+        unavailableReason: 'missing_package',
       });
-      expect(noPrebuilt.expectedPackage).toBeUndefined();
-      expect(noPrebuilt.expectedPath).toBeUndefined();
-      expect(noPrebuilt.unavailableReason).toBeUndefined();
     }
 
     const availablePath = sessionScannerPath('linux', 'x64');
@@ -115,7 +114,7 @@ describe('session-scanner health diagnostics', () => {
     }
   });
 
-  it('observes a broken override on an unshipped host target', () => {
+  it('observes a broken override on a shipped host target', () => {
     const hostPlatform = vi
       .spyOn(process, 'platform', 'get')
       .mockReturnValue('darwin');
@@ -133,7 +132,7 @@ describe('session-scanner health diagnostics', () => {
       expect(inspectSessionScannerHealth()).toMatchObject({
         available: false,
         disabled: false,
-        sessionScanShipped: false,
+        sessionScanShipped: true,
         expectedPath: override,
         unavailableReason: 'env_override',
       });
@@ -143,7 +142,7 @@ describe('session-scanner health diagnostics', () => {
     }
   });
 
-  it('reports retirement on an unshipped target without an override', () => {
+  it('reports retirement on a shipped target without an override', () => {
     const binary = sessionScannerPath('darwin', 'x64');
     expect(binary).toBeDefined();
     expect(
@@ -162,7 +161,7 @@ describe('session-scanner health diagnostics', () => {
       expect(inspectSessionScannerHealth('darwin', 'x64')).toMatchObject({
         available: true,
         disabled: false,
-        sessionScanShipped: false,
+        sessionScanShipped: true,
         resolvedPath: fs.realpathSync(binary!),
       });
       expect(
@@ -174,7 +173,7 @@ describe('session-scanner health diagnostics', () => {
       expect(inspectSessionScannerHealth('darwin', 'x64')).toMatchObject({
         available: false,
         disabled: false,
-        sessionScanShipped: false,
+        sessionScanShipped: true,
         unavailableReason: 'retired',
         retired: true,
         retiredReason:
@@ -198,6 +197,8 @@ describe('session-scanner health diagnostics', () => {
       ['linux', 'arm64', '@qwen-code/native-linux-arm64'],
       ['linux', 'riscv64', '@qwen-code/native-linux-riscv64'],
       ['darwin', 'arm64', '@qwen-code/native-darwin-arm64'],
+      ['darwin', 'x64', '@qwen-code/native-darwin-x64'],
+      ['win32', 'x64', '@qwen-code/native-win32-x64'],
     ] as const) {
       const health = inspectSessionScannerHealth(plat, arch);
       expect(health.sessionScanShipped).toBe(true);
