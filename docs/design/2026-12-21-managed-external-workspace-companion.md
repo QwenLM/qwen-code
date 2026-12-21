@@ -40,7 +40,7 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
   - `ownerSelfRecovery` (optional boolean, default `false`; valid only when `privateOwnerActorId` is present)
 - `ExternalStorageRegistry.decodeRegistration` enforces strict key-set and type checks; existing rows without these keys decode identically and produce identical idempotency digests.
 - **Write side**: `ExternalWorkspaceMaterializationStore.materialize` rejects materializing a private external storage for any `ownerActorId` other than `privateOwnerActorId` (`409 external_workspace_conflict`).
-- **Read, resolve, execution, terminal, and recovery side**: `ExternalPrivateWorkspaceGuard` checks `privateOwnerActorId` across `JdbcManagedWorkspaceRegistry` (`accessOf`, `listReadable`, `findReadable`, `resolve`) and `WorkspaceAttachmentAuthorizer`. Mismatched actors fail closed to `WorkspaceAccess.NONE` / invisible / `404` without revealing existence.
+- **Read, resolve, execution, terminal, and recovery side**: `ExternalPrivateWorkspaceGuard` checks `privateOwnerActorId` across `JdbcManagedWorkspaceRegistry` (`accessOf`, `listReadable`, `findReadable`, `resolve`) and `WorkspaceAttachmentAuthorizer`; raw-SQL listings (Session list, title/content search, automation schedule list) exclude non-owner private external workspaces via `ExternalPrivateWorkspaceGuard.notHiddenClause`. Mismatched actors fail closed to `WorkspaceAccess.NONE` / invisible / `404` without revealing existence.
 
 ### 2. Companion Coexistence Routing and `server-local` Zero Intrusion
 

@@ -175,11 +175,13 @@ final class AgentSessionContentSearch {
         if (workspaceId != null) {
             arguments.add(workspaceId);
         }
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         arguments.add(query);
         arguments.add(limit + 1);
         return jdbc.query(
                 SESSION_SELECT_FROM + AUTHORIZED_SESSION_WHERE
-                        + archiveClause + workspaceClause
+                        + archiveClause + workspaceClause + privateClause
                         + " AND LOCATE(LOWER(?), LOWER(COALESCE(ma_session.title, ''))) > 0"
                         + " ORDER BY ma_session.gmt_modified DESC, ma_session.session_id DESC"
                         + " LIMIT ?",
@@ -206,6 +208,8 @@ final class AgentSessionContentSearch {
         if (workspaceId != null) {
             arguments.add(workspaceId);
         }
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         String fragment = jsonStringFragment(query);
         arguments.add(fragment);
         arguments.add(fragment);
@@ -219,6 +223,7 @@ final class AgentSessionContentSearch {
                             + " JOIN ma_session ON ma_session.tenant_id = m.tenant_id"
                             + " AND ma_session.session_id = m.session_id"
                             + AUTHORIZED_SESSION_WHERE + archiveClause + workspaceClause
+                            + privateClause
                             + " AND m.item_type = 'message'"
                             + " AND m.item_role IN ('user', 'assistant')"
                             + " AND (LOCATE(LOWER(?), LOWER(m.parts_json)) > 0"
@@ -479,11 +484,13 @@ final class AgentSessionContentSearch {
         if (workspaceId != null) {
             arguments.add(workspaceId);
         }
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "ma_session.workspace_storage_id");
         arguments.addAll(sessionIds);
         Map<String, SessionRecord> sessions = new HashMap<>(sessionIds.size() * 2);
         jdbc.query(
                 SESSION_SELECT_FROM + AUTHORIZED_SESSION_WHERE
-                        + archiveClause + workspaceClause
+                        + archiveClause + workspaceClause + privateClause
                         + " AND ma_session.session_id IN ("
                         + AgentStoreRows.placeholders(sessionIds.size()) + ")",
                 ToolPublicationRetentionStore.boundedParameters(

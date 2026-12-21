@@ -40,7 +40,7 @@
   - `ownerSelfRecovery`（可选布尔值，默认 `false`；仅允许在 `privateOwnerActorId` 存在时设为 `true`）
 - `ExternalStorageRegistry.decodeRegistration` 保持严格键集与类型校验；不包含这两个字段的存量记录解码行为与幂等摘要保持完全一致。
 - **写侧**：`ExternalWorkspaceMaterializationStore.materialize` 拒绝为非 `privateOwnerActorId` 的 `ownerActorId` 物化私有外部工作区（返回 `409 external_workspace_conflict`）。
-- **读、解析、执行、终端与恢复侧**：`ExternalPrivateWorkspaceGuard` 在 `JdbcManagedWorkspaceRegistry`（`accessOf`、`listReadable`、`findReadable`、`resolve`）与 `WorkspaceAttachmentAuthorizer` 统一校验 `privateOwnerActorId`，不匹配一律 fail-closed 为 `WorkspaceAccess.NONE` / 不可见 / `404`，不泄露存在性。
+- **读、解析、执行、终端与恢复侧**：`ExternalPrivateWorkspaceGuard` 在 `JdbcManagedWorkspaceRegistry`（`accessOf`、`listReadable`、`findReadable`、`resolve`）与 `WorkspaceAttachmentAuthorizer` 统一校验 `privateOwnerActorId`；会话列表、标题/内容搜索与定时任务列表等原生 SQL 查询通过 `ExternalPrivateWorkspaceGuard.notHiddenClause` 排除非本人的私有外部工作区，不匹配一律 fail-closed 为 `WorkspaceAccess.NONE` / 不可见 / `404`，不泄露存在性。
 
 ### 2. 伴生共存路由与 `server-local` 零侵入
 

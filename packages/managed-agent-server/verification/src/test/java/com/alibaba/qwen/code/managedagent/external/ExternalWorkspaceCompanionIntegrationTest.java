@@ -243,6 +243,70 @@ class ExternalWorkspaceCompanionIntegrationTest {
                                 + "\",\"idempotencyKey\":\"bob-ws-confirm-1\"}"))
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code").value("session_not_found"));
+
+        // Raw-SQL listings (session list, title/content search, schedule list)
+        // must hide the private workspace from bob despite his out-of-band grant.
+        jdbc.update("UPDATE ma_session SET title = ? WHERE tenant_id = ? AND session_id = ?",
+                "Alice Private Secret Plan", tenant, sessionId);
+        jdbc.update("INSERT INTO ma_message (tenant_id, session_id, item_id, turn_id, item_type,"
+                        + " item_role, item_status, attributes_json, first_sequence, last_sequence,"
+                        + " gmt_create, gmt_modified, parts_json)"
+                        + " VALUES (?, ?, 'item-1', 'turn-1', 'message', 'assistant', 'completed',"
+                        + " '{}', 0, 0, 1000, 1000, ?)",
+                tenant, sessionId, "[{\"type\":\"text\",\"text\":\"private-needle-7c41\"}]");
+        String scheduleId = "auto-" + UUID.randomUUID().toString().substring(0, 8);
+        jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id, actor_id,"
+                        + " record_revision, definition_revision, definition_digest, goal, cron, timezone,"
+                        + " session_mode, overlap, catch_up, is_enabled, state, armed_at, gmt_create, gmt_modified)"
+                        + " VALUES (?, ?, ?, ?, 'alice', 1, 1, 'digest', 'Goal', '* * * * *', 'UTC',"
+                        + " 'default', 'allow', 'none', TRUE, 'live', 0, 1000, 1000)",
+                tenant, scheduleId, sessionId, wsId);
+
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":20}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/query")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"limit\":20}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].sessionId").value(sessionId));
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/search")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"Private Secret\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/search")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"private-needle-7c41\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(post("/api/agent/web-shell/v1/sessions/search")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"Private Secret\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].session.sessionId").value(sessionId));
+        mvc.perform(get("/v1/agent-automations")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data").isEmpty());
+        mvc.perform(get("/v1/agent-automations")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data[0].id").value(scheduleId));
     }
 
     @Test

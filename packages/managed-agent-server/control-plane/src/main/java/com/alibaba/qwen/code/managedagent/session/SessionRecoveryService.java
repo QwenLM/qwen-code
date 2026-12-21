@@ -159,7 +159,7 @@ public class SessionRecoveryService {
             throw new ManagedAgentException(409,
                     "recovery_target_changed", "The Session's recovery Turn has changed.");
         }
-        return recovery;
+        return attachExternalOwnerRecovery(recovery, current, actorId);
     }
 
     private SessionRecovery inspect(SessionRecord session, String actorId, boolean publicView) {

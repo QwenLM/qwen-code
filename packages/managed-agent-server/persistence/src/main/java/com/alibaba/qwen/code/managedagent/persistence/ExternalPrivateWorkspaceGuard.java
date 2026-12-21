@@ -87,6 +87,39 @@ final class ExternalPrivateWorkspaceGuard {
         return admitted;
     }
 
+    /**
+     * Appends a predicate hiding private {@code EXTERNAL} workspaces the actor
+     * does not own from raw-SQL listings (sessions, search, schedules) that
+     * authorize through {@code ma_workspace_access} directly and therefore
+     * bypass this guard.
+     */
+    static String notHiddenClause(JdbcTemplate jdbc, String tenantId, String actorId,
+            List<Object> arguments, String column) {
+        if (tenantId == null) {
+            return "";
+        }
+        List<String> hidden = hiddenStorageIds(jdbc, tenantId, actorId);
+        if (hidden.isEmpty()) {
+            return "";
+        }
+        arguments.addAll(hidden);
+        return " AND (" + column + " IS NULL OR " + column + " NOT IN ("
+                + String.join(", ", Collections.nCopies(hidden.size(), "?")) + "))";
+    }
+
+    private static List<String> hiddenStorageIds(JdbcTemplate jdbc, String tenantId, String actorId) {
+        List<String> hidden = new ArrayList<>();
+        jdbc.query("SELECT storage_id, registration_json FROM ma_storage"
+                        + " WHERE tenant_id = ? AND storage_kind = 'EXTERNAL'",
+                rs -> {
+                    if (!admitsRegistrationJson(actorId, rs.getString("registration_json"))) {
+                        hidden.add(rs.getString("storage_id"));
+                    }
+                },
+                tenantId);
+        return hidden;
+    }
+
     private static Map<String, String> loadRegistrations(JdbcTemplate jdbc, String tenantId,
             Collection<String> storageIds) {
         List<String> distinct = storageIds.stream().distinct().toList();

@@ -10,6 +10,7 @@ import org.springframework.jdbc.core.ConnectionCallback;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 
+import java.util.ArrayList;
 import java.util.List;
 
 final class AutomationScheduleQueries {
@@ -28,6 +29,9 @@ final class AutomationScheduleQueries {
         }
         boolean h2 = Boolean.TRUE.equals(jdbc.execute((ConnectionCallback<Boolean>) connection ->
                 "H2".equals(connection.getMetaData().getDatabaseProductName())));
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, actorId, tenantId, tenantId, actorId));
+        String privateClause = ExternalPrivateWorkspaceGuard.notHiddenClause(
+                jdbc, tenantId, actorId, arguments, "s.workspace_id");
         String select =
                 "WITH RECURSIVE readable_workspace (tenant_identity, workspace_identity) AS ("
                         + " SELECT CONCAT(w.tenant_id, '!'), CONCAT(w.workspace_id, '!')"
@@ -50,17 +54,23 @@ final class AutomationScheduleQueries {
                                 unsuffixedIdentity("r.workspace_identity", h2), h2) + ")"
                         + " AND EXISTS (SELECT 1 FROM ma_session ms WHERE ms.tenant_id = s.tenant_id"
                         + " AND ms.session_id = s.session_id AND (ms.owner_only = 0"
-                        + " OR COALESCE(ms.owner_actor_key, ms.creator_actor_key) = ?))";
-        List<ScheduleRow> rows = cursor == null
-                ? jdbc.query(select + " ORDER BY s.gmt_create DESC,"
-                        + " s.schedule_id DESC LIMIT ?", mapper, tenantId,
-                        actorId, tenantId, tenantId, actorId, limit + 1)
-                : jdbc.query(select + " AND (s.gmt_create < ?"
-                        + " OR (s.gmt_create = ? AND s.schedule_id < ?))"
-                        + " ORDER BY s.gmt_create DESC, s.schedule_id DESC"
-                        + " LIMIT ?", mapper, tenantId, actorId, tenantId, tenantId, actorId,
-                        cursor.createdAt(), cursor.createdAt(),
-                        cursor.scheduleId(), limit + 1);
+                        + " OR COALESCE(ms.owner_actor_key, ms.creator_actor_key) = ?))"
+                        + privateClause;
+        List<ScheduleRow> rows;
+        if (cursor == null) {
+            arguments.add(limit + 1);
+            rows = jdbc.query(select + " ORDER BY s.gmt_create DESC,"
+                    + " s.schedule_id DESC LIMIT ?", mapper, arguments.toArray());
+        } else {
+            arguments.add(cursor.createdAt());
+            arguments.add(cursor.createdAt());
+            arguments.add(cursor.scheduleId());
+            arguments.add(limit + 1);
+            rows = jdbc.query(select + " AND (s.gmt_create < ?"
+                    + " OR (s.gmt_create = ? AND s.schedule_id < ?))"
+                    + " ORDER BY s.gmt_create DESC, s.schedule_id DESC"
+                    + " LIMIT ?", mapper, arguments.toArray());
+        }
         boolean hasMore = rows.size() > limit;
         return new SchedulePage(hasMore ? rows.subList(0, limit) : rows,
                 hasMore);
