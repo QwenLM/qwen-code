@@ -23,6 +23,7 @@ const day = 24 * hour;
 const time = z.int().nonnegative();
 const journal = z.object({
   baseline: z.array(z.string()),
+  initialized: z.array(z.string()).optional(),
   seen: z.array(z.string()),
   pending: z.array(
     z.object({
@@ -68,8 +69,9 @@ export interface InboxRunnerOptions {
     };
   };
   trusted(workspaceId: string): boolean;
-  /** True only after S3 durably owns every version, including duplicates. */
-  accept(events: readonly InboxEvent[]): boolean;
+  /** Acknowledge only versions durably owned by S3, including duplicates. */
+  accept(events: readonly InboxEvent[]): boolean | readonly InboxEvent[];
+  available?(work: InboxAgentWork): boolean;
   work(): readonly InboxAgentWork[];
   decide(
     work: InboxAgentWork,
@@ -98,7 +100,7 @@ function load(file: string) {
 function ref(event: Pick<InboxEvent, 'id' | 'version'>) {
   return JSON.stringify([event.id, event.version]);
 }
-function key(row: InboxAgentWork) {
+function key(row: Pick<InboxAgentWork, 'workspaceId' | 'key'>) {
   return JSON.stringify([row.workspaceId, row.key]);
 }
 
@@ -116,6 +118,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     { row: InboxAgentWork; controller: AbortController; revision: number }
   >();
   const attempted = new Map<string, number>();
+  const jobs = new Set<Promise<void>>();
 
   function save(next: Journal) {
     const tmp = `${file}.${randomUUID()}`;
@@ -133,16 +136,32 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     state = next;
   }
 
-  function reconcile(allowed: (id: string) => boolean) {
-    const events = inbox.current();
-    if (events.length >= 1000) lastError = 'Inbox coverage may be incomplete';
-    if (!state) {
+  function reconcile(
+    allowed: (id: string) => boolean,
+    workspaceIds: readonly string[],
+  ) {
+    const snapshot = inbox.current();
+    if (snapshot.length >= 1000) lastError = 'Inbox coverage may be incomplete';
+    const events = snapshot.filter(
+      (event): event is InboxEvent & { workspaceId: string } =>
+        !!event.workspaceId && allowed(event.workspaceId),
+    );
+    const initialized = new Set(state?.initialized);
+    const added = workspaceIds.filter(
+      (id) => allowed(id) && !initialized.has(id),
+    );
+    if (!state || added.length) {
       state = {
-        baseline: events.map(ref),
         seen: [],
         pending: [],
         calls: [],
         created: [],
+        ...state,
+        initialized: [...initialized, ...new Set(added)],
+        baseline: [
+          ...(state?.baseline ?? []),
+          ...events.filter((e) => added.includes(e.workspaceId)).map(ref),
+        ],
       };
       needsFlush = true;
     }
@@ -154,13 +173,8 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     ]);
     const pending = [...state.pending];
     for (const event of events.slice().reverse()) {
-      if (
-        !event.workspaceId ||
-        !allowed(event.workspaceId) ||
-        known.has(ref(event))
-      )
-        continue;
-      pending.push({ ...event, workspaceId: event.workspaceId });
+      if (known.has(ref(event))) continue;
+      pending.push({ ...event });
       known.add(ref(event));
     }
     if (pending.length !== state.pending.length) {
@@ -173,11 +187,12 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     }
     const batch = pending.filter((e) => allowed(e.workspaceId));
     if (batch.length) {
-      if (options.accept(batch) !== true)
-        throw new Error('Admission unavailable');
-      const accepted = new Set(batch.map(ref));
+      const result = options.accept(batch);
+      if (result === false) throw new Error('Admission unavailable');
+      const accepted = new Set((result === true ? batch : result).map(ref));
       if (batch.some((e) => !current.has(ref(e))))
         lastError = 'Inbox evidence no longer visible';
+      if (!accepted.size) return current;
       save({
         ...state,
         seen: [...state.seen.filter((id) => current.has(id)), ...accepted],
@@ -249,7 +264,9 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         queueMicrotask(refresh);
       }
     }
-    void run();
+    const job = run();
+    jobs.add(job);
+    void job.then(() => jobs.delete(job));
   }
 
   let refreshing = false;
@@ -269,11 +286,12 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const allowed = (id: string) =>
         workspaceIds.includes(id) && options.trusted(id);
       state ??= load(file);
-      const current = mode !== 'off' ? reconcile(allowed) : undefined;
+      const current =
+        mode !== 'off' ? reconcile(allowed, workspaceIds) : undefined;
       const covered = (row: InboxAgentWork) =>
         row.requiredRefs.length > 0 &&
         row.requiredRefs.every((e) => current?.get(ref(e)) === row.workspaceId);
-      const rows = options.work();
+      const rows = mode === 'off' ? [] : options.work();
       const byKey = new Map(rows.map((row) => [key(row), row]));
       for (const [id, item] of active) {
         if (
@@ -297,7 +315,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         if (row.phase === 'decide') decisions++;
         else tasks.set(id, row.workspaceId);
       }
-      queued = 0;
+      queued = state?.pending.filter((e) => allowed(e.workspaceId)).length ?? 0;
       const now = Date.now();
       const calls = (state?.calls ?? []).filter((t) => t > now - hour);
       const created = (state?.created ?? []).filter((t) => t > now - day);
@@ -316,6 +334,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
           lastError = 'Inbox evidence no longer visible';
           continue;
         }
+        if (options.available?.(row) === false) continue;
         if (row.phase === 'decide') {
           if (decisions >= limits.maxConcurrentDecisions) continue;
           if (row.changedAt + 5000 > now) {
@@ -367,6 +386,8 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
   refresh();
   return {
     refresh,
+    active: (id: string, workspaceId: string) =>
+      active.has(key({ workspaceId, key: id })),
     status() {
       const now = Date.now();
       return {
@@ -378,11 +399,12 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         ...(lastError ? { lastError } : {}),
       };
     },
-    stop() {
+    async stop() {
       stopped = true;
       unsubscribe();
       clearTimeout(timer);
       for (const item of active.values()) item.controller.abort();
+      await Promise.all(jobs);
     },
   };
 }

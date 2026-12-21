@@ -1,0 +1,321 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import type { IRouter, RequestHandler } from 'express';
+import { inboxAgentSettingsSchema } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
+import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
+import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
+import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
+import {
+  startInboxAgentRunner,
+  type InboxRunnerOptions,
+} from './agent-runner.js';
+import { createInboxAgentSettingsService } from './agent-settings.js';
+import {
+  createInboxCaseExecution,
+  type InboxExecutionDeps,
+} from './case-execution.js';
+import {
+  createInboxCaseStore,
+  type InboxCase,
+  type InboxCaseStore,
+} from './case-store.js';
+import { inboxRoutes, type InboxModelConfig } from './conversation-model.js';
+import type { InboxEvent } from './events.js';
+import type { InboxFact } from './policy.js';
+
+type Receipt = Parameters<InboxExecutionDeps['result']>[1];
+export interface InboxAgentAdapters
+  extends Partial<
+    Pick<
+      InboxExecutionDeps,
+      | 'restricted'
+      | 'targetCurrent'
+      | 'snapshot'
+      | 'result'
+      | 'collectPrWatches'
+    >
+  > {
+  resolvePr?(event: InboxEvent): { repository: string; pr: number } | undefined;
+  preview?(event: InboxEvent): Omit<InboxFact, 'event'> | undefined;
+  turnId?(event: InboxEvent): string | undefined;
+  refresh?(
+    c: InboxCase,
+    receipt: Receipt | undefined,
+    signal: AbortSignal,
+  ): Promise<void>;
+}
+
+interface DaemonAgentDeps
+  extends Pick<InboxExecutionDeps, 'registry' | 'executor'> {
+  runtimeToken?: string;
+  strictGate: RequestHandler;
+  config(): InboxModelConfig;
+  inbox: InboxRunnerOptions['inbox'];
+  auditFilePath: string;
+  isClosing(): boolean;
+  adapters?: InboxAgentAdapters;
+}
+
+export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
+  const { registry, executor, inbox, auditFilePath, adapters = {} } = deps;
+  const primary = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
+  const gates = {
+    runtimeToken: deps.runtimeToken,
+    strictGate: deps.strictGate,
+  };
+  const shutdown = new AbortController();
+  const closing = () => shutdown.signal.aborted || deps.isClosing();
+  const trusted = (id: string) => {
+    const rt = registry.getByWorkspaceId(id);
+    return (
+      rt?.workspaceId === id &&
+      rt.trusted === true &&
+      !rt.generationGuard?.closed
+    );
+  };
+  const workspaces = () =>
+    registry
+      .list()
+      .filter(
+        (rt) =>
+          trusted(rt.workspaceId) &&
+          registry.getByWorkspaceId(rt.workspaceId) === rt,
+      );
+  const models = () => inboxRoutes(deps.config());
+  const service = createInboxAgentSettingsService(() => {
+    const routes = models();
+    const active = workspaces();
+    return {
+      workspaceIds: active.map((r) => r.workspaceId),
+      modelServiceIds: routes.map((r) => r.id),
+      authorizationKey: createHash('sha256')
+        .update(
+          JSON.stringify([
+            routes,
+            active.map((r) => [r.workspaceId, r.generationGuard?.id]),
+          ]),
+        )
+        .digest('hex'),
+    };
+  });
+  let runner: ReturnType<typeof startInboxAgentRunner> | undefined;
+  let failure: string | undefined;
+  registerInboxAgentSettingsRoutes(app, {
+    ...gates,
+    service: {
+      current: service.current,
+      update(input) {
+        const view = service.update(input);
+        if (runner) wake();
+        return view;
+      },
+    },
+  });
+  registerInboxAgentPreviewRoutes(app, {
+    ...gates,
+    parseSettings: (draft) => inboxAgentSettingsSchema.safeParse(draft).data,
+    snapshot(refs) {
+      const selected = readUserInboxAgentSettings().workspaceIds;
+      const workspaceIds = selected.filter(trusted);
+      const requested = new Map(refs.map((r) => [r.id, r.version]));
+      return {
+        workspaceIds,
+        facts: inbox
+          .current()
+          .filter((e) => e.workspaceId && workspaceIds.includes(e.workspaceId))
+          .map((event) => ({
+            ...(event.kind === 'pr_attention' &&
+            requested.get(event.id) === event.version
+              ? adapters.preview?.(event)
+              : undefined),
+            event,
+          })),
+      };
+    },
+  });
+  const gate: RequestHandler = (req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    deps.strictGate(req, res, (error) => {
+      if (error) return next(error);
+      if (!primary(req))
+        return res
+          .status(403)
+          .json({ error: 'Primary daemon credential required' });
+      next();
+    });
+  };
+  app.get('/daemon/inbox/agent/status', gate, (_req, res) => {
+    try {
+      if (runner && !closing())
+        return res.json({
+          ...runner.status(),
+          ...(failure ? { lastError: failure } : {}),
+        });
+    } catch {
+      // Do not expose provider or storage errors.
+    }
+    return res.status(503).json({ error: 'Inbox Agent unavailable' });
+  });
+
+  let store: InboxCaseStore;
+  try {
+    store = createInboxCaseStore({
+      file: `${auditFilePath}.cases`,
+      visible: (id) =>
+        trusted(id) && readUserInboxAgentSettings().workspaceIds.includes(id),
+      settingsRevision: () => service.current().revision,
+      canRedirect(id, sessionId) {
+        const owner = registry.resolveLiveSessionOwner(sessionId);
+        return (
+          owner.kind === 'found' &&
+          owner.runtime === registry.getByWorkspaceId(id) &&
+          trusted(id)
+        );
+      },
+    });
+  } catch {
+    app.use('/daemon/inbox/agent/cases', gate, (_req, res) =>
+      res.status(503).json({ error: 'Inbox cases unavailable' }),
+    );
+    return { stop: async () => {} };
+  }
+  registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
+  const execution = createInboxCaseExecution({
+    registry,
+    executor,
+    store,
+    service,
+    model: (id) => models().find((route) => route.id === id),
+    restricted:
+      adapters.targetCurrent && adapters.result
+        ? adapters.restricted
+        : undefined,
+    collectPrWatches: adapters.collectPrWatches,
+    snapshot: (c) => adapters.snapshot?.(c),
+    result: (id, receipt) => adapters.result?.(id, receipt),
+    targetCurrent: (...args) =>
+      !closing() && adapters.targetCurrent?.(...args) === true,
+  });
+  function accept(event: InboxEvent) {
+    const { id, version, workspaceId, sessionId, summary } = event;
+    if (!workspaceId || !sessionId || closing()) return false;
+    const pr = event.kind.startsWith('pr_');
+    const source = pr
+      ? adapters.resolvePr?.(event)
+      : {
+          sessionId,
+          turnId: adapters.turnId?.(event) ?? `notification:${version}`,
+        };
+    if (!source) return false;
+    store.ingest(
+      {
+        workspaceId,
+        source,
+        event: { id, version },
+        title: summary.slice(0, 512),
+        summary,
+      },
+      !pr,
+    );
+    return true;
+  }
+  let pending: Promise<void> | undefined;
+  let dirty = false;
+  async function reconcile() {
+    const { mode, revision } = execution.settings();
+    if (mode === 'off' || closing()) return;
+    const cases = new Map(
+      [...store.scheduling(), ...store.reconciling()].map((c) => [c.id, c]),
+    );
+    for (const c of cases.values()) {
+      if (closing() || service.current().revision !== revision) return;
+      try {
+        if (c.state === 'dispatching' || c.state === 'analyzing') {
+          if (!runner?.active(c.id, c.workspaceId))
+            store.recoverInterrupted(c.id);
+          continue;
+        }
+        const last = store.journal(c.id).intents.at(-1);
+        if (
+          c.state === 'pending' ||
+          c.state === 'ready' ||
+          c.state === 'running' ||
+          c.state === 'verifying'
+        ) {
+          await adapters.refresh?.(c, last?.receipt, shutdown.signal);
+        }
+        if (closing() || service.current().revision !== revision) return;
+        if (last) await execution.reconcile(c.id);
+      } catch {
+        failure = 'Inbox evidence or receipt unavailable';
+      }
+    }
+    runner?.refresh();
+  }
+  function wake() {
+    if (closing()) return;
+    failure = undefined;
+    runner?.refresh();
+    if (pending) {
+      dirty = true;
+      return;
+    }
+    pending = reconcile()
+      .catch(() => {
+        failure = 'Inbox reconciliation unavailable';
+      })
+      .finally(() => {
+        pending = undefined;
+        if (dirty) {
+          dirty = false;
+          wake();
+        }
+      });
+  }
+  runner = startInboxAgentRunner({
+    ...execution,
+    file: `${auditFilePath}.runner`,
+    inbox: { current: inbox.current, subscribe: () => inbox.subscribe(wake) },
+    trusted: (id) => !closing() && trusted(id),
+    accept(events) {
+      const blocked = new Set<string>();
+      return events.filter((event) => {
+        if (blocked.has(event.id)) return false;
+        try {
+          if (accept(event)) return true;
+        } catch {
+          failure = 'Inbox admission unavailable';
+        }
+        blocked.add(event.id);
+        return false;
+      });
+    },
+    available(row) {
+      const c = store.get(row.key).case;
+      return c.state !== 'analyzing' && !!adapters.snapshot?.(c);
+    },
+    decide: (row, revision, signal) =>
+      execution.decide(
+        row,
+        revision,
+        AbortSignal.any([signal, AbortSignal.timeout(60000)]),
+      ),
+  });
+  wake();
+  const timer = setInterval(wake, 5000).unref();
+  return {
+    async stop() {
+      clearInterval(timer);
+      shutdown.abort();
+      await Promise.all([pending, runner?.stop()]);
+      runner = undefined;
+    },
+  };
+}

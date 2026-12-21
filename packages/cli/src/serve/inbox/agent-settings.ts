@@ -34,13 +34,14 @@ export class InboxAgentSettingsError extends Error {
   constructor(
     readonly status: 400 | 403 | 409 | 503,
     message: string,
+    readonly revision?: number,
   ) {
     super(message);
   }
 }
 
 export function createInboxAgentSettingsService(
-  getScope: () => InboxAgentSettingsScope,
+  getScope: () => InboxAgentSettingsScope & { authorizationKey?: string },
 ) {
   // A fresh epoch also invalidates proposals persisted by an earlier daemon.
   let revision = randomInt(2 ** 47);
@@ -51,11 +52,22 @@ export function createInboxAgentSettingsService(
     last = key;
   }
 
+  let previousAuthorization: string | undefined;
   function scopeFor(settings: InboxAgentSettings, writing: boolean) {
-    const { workspaceIds, modelServiceIds } = getScope();
+    const { workspaceIds, modelServiceIds, authorizationKey } = getScope();
+    if (
+      previousAuthorization !== undefined &&
+      previousAuthorization !== authorizationKey
+    )
+      revision++;
+    previousAuthorization = authorizationKey;
     const workspaces = new Set(workspaceIds);
     if (settings.workspaceIds.some((id) => !workspaces.has(id))) {
-      throw new InboxAgentSettingsError(403, 'Workspace not authorized');
+      throw new InboxAgentSettingsError(
+        403,
+        'Workspace not authorized',
+        writing ? undefined : revision,
+      );
     }
     for (const id of [
       settings.modelServiceId,
@@ -65,6 +77,7 @@ export function createInboxAgentSettingsService(
         throw new InboxAgentSettingsError(
           writing ? 400 : 503,
           'Model service unavailable',
+          writing ? undefined : revision,
         );
       }
     }
@@ -78,7 +91,8 @@ export function createInboxAgentSettingsService(
     current(): SettingsView {
       const settings = readUserInboxAgentSettings();
       observe(settings);
-      return { revision, settings, ...scopeFor(settings, false) };
+      const scope = scopeFor(settings, false);
+      return { revision, settings, ...scope };
     },
     update(input: unknown): SettingsView {
       const result = updateSchema.safeParse(input);

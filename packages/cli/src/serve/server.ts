@@ -166,6 +166,10 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import {
+  startDaemonInboxAgent,
+  type InboxAgentAdapters,
+} from './inbox/daemon-agent.js';
+import {
   createInboxRuntimeExecutorDeps,
   resolveInboxAuditFilePath,
 } from './inbox/runtime-adapter.js';
@@ -629,6 +633,7 @@ function getRuntimeEffectiveEnv(
 
 export interface ServeAppDeps extends ServeHealthMonitorDeps {
   sessionPortabilityPolicy?: SessionPortabilityPolicy;
+  inboxAgentAdapters?: InboxAgentAdapters;
   managedLocalWeb?: ManagedLocalWebOptions;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
@@ -3217,10 +3222,13 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    const inboxAgentHandle = registerInboxAgentRoutes(app, {
+    const auditFilePath = resolveInboxAuditFilePath(
+      workspaceRegistry,
+      opts.port,
+    );
+    const shared = {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
-      events: inbox.current,
       registry: workspaceRegistry,
       config: () => {
         const { modelProviders, providerProtocol, fastModel } =
@@ -3232,6 +3240,10 @@ export function createServeApp(
           env: deps.modelSelectionBaseEnv ?? daemonEnvAtBoot,
         };
       },
+    };
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
+      ...shared,
+      events: inbox.current,
       executorDeps: createInboxRuntimeExecutorDeps({
         workspaceRegistry,
         archiveCoordinator,
@@ -3240,7 +3252,7 @@ export function createServeApp(
         events: inbox.current,
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
-        auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        auditFilePath,
         ...(deps.repairModelRouter
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
@@ -3266,6 +3278,23 @@ export function createServeApp(
         onLog: (message) => daemonLog?.info(message),
       },
     });
+    if (manageScheduledTaskSessions && opts.profile !== 'hosted-harness') {
+      const routes = express.Router();
+      app.use(routes);
+      const agent = serveAppLifecycle.whenAdmitted().then(
+        () =>
+          startDaemonInboxAgent(routes, {
+            ...shared,
+            inbox,
+            auditFilePath,
+            executor: inboxAgentHandle.executor,
+            adapters: deps.inboxAgentAdapters,
+            isClosing: () => runtimeStopsClosing,
+          }),
+        () => undefined,
+      );
+      serveAppLifecycle.addAppDrain(async () => (await agent)?.stop());
+    }
     serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 

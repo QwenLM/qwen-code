@@ -6,7 +6,10 @@
 
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { rm } from 'node:fs/promises';
+import { rm, writeFile } from 'node:fs/promises';
+import express from 'express';
+import request from 'supertest';
+import { startDaemonInboxAgent } from './daemon-agent.js';
 import { join } from 'node:path';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import {
@@ -344,6 +347,110 @@ it('runs S2 through S5 with one bounded prompt, no self-trigger, and accepts onl
   expect(f.open().journal(f.id).feedback.at(-1)?.outcome).toBe('completed');
 });
 
+it('drives a real case from collector to approved admission and reconciles after restart', async () => {
+  const f = await fixture(true);
+  vi.stubEnv('QWEN_HOME', f.base);
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  const config = () => ({
+    env: { LOCAL: 'test' },
+    modelProviders: {
+      openai: [
+        { id: 'm', envKey: 'LOCAL', baseUrl: 'https://example.invalid/v1' },
+      ],
+    },
+  });
+  const route = model.inboxRoutes(config())[0]!;
+  const settings = { ...f.settings, mode: 'assist', modelServiceId: route.id };
+  await writeFile(
+    join(f.base, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  Object.assign(f.deps.registry, { list: () => [f.rt] });
+  let notify!: () => void;
+  const events: Array<(typeof f.facts)[number]['event']> = [];
+  const refresh = vi.fn(async () => {});
+  function start() {
+    const app = express();
+    app.use(express.json());
+    const agent = startDaemonInboxAgent(app, {
+      registry: f.deps.registry,
+      executor: f.executor,
+      config,
+      runtimeToken: 'test',
+      strictGate: (_, __, next) => next(),
+      isClosing: () => false,
+      auditFilePath: join(f.base, 'agent'),
+      inbox: {
+        current: () => events,
+        subscribe: (fn) => {
+          notify = fn;
+          return () => {};
+        },
+      },
+      adapters: {
+        ...f.deps,
+        resolvePr: () => source,
+        refresh,
+        result: (...args) => f.deps.result(...args),
+      },
+    });
+    const api = request(app);
+    const base = '/daemon/inbox/agent/cases';
+    const auth = { Authorization: 'Bearer test' };
+    return {
+      stop: agent.stop,
+      list: async () => (await api.get(base).set(auth).expect(200)).body.items,
+      decide: (id: string, body: object) =>
+        api.post(`${base}/${id}/decision`).set(auth).send(body),
+    };
+  }
+  let agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0].decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    expect(f.run.mock.calls[0]![0]).toEqual(route);
+    expect(f.admit).not.toHaveBeenCalled();
+    const body = {
+      revision: c.revision,
+      decisionId: c.decision.id,
+      choice: 'accept',
+    };
+    await agent.decide(c.id, body).expect(200);
+    await agent.decide(c.id, body).expect(409);
+    await vi.waitFor(
+      async () => expect((await agent.list())[0].state).toBe('running'),
+      { timeout: 5000 },
+    );
+    await agent.stop();
+    agent = start();
+    expect((await agent.list())[0].state).toBe('running');
+    f.pass();
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0].state).toBe('completed'),
+    );
+    expect(refresh).toHaveBeenCalledWith(
+      expect.objectContaining({ id: c.id }),
+      expect.objectContaining({ turnId: expect.any(String) }),
+      expect.any(AbortSignal),
+    );
+    expect(f.admit).toHaveBeenCalledTimes(1);
+    expect(f.run).toHaveBeenCalledTimes(1);
+  } finally {
+    await agent.stop();
+  }
+});
+
 it('intersects policies for secondary signals on a single PR event', async () => {
   const f = await fixture(true);
   const policy = f.settings.policies[0]!;
@@ -472,6 +579,7 @@ it.each(['success', 'failure'])(
     const h = f.hooks();
     await h.reconcile(f.id);
     expect(f.current().state).toBe('verifying');
+    expect([...f.open().reconciling()]).toEqual([f.current()]);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
     f.ingest('failingCi', '2');
     f.facts[0]!.event.version = '2';
@@ -501,11 +609,13 @@ it.each(['success', 'failure'])(
     expect(f.archiveSession).toHaveBeenCalledTimes(1);
     const audit = f.executor.listAudit()[0]!;
     expect(audit.canUndo).toBe(true);
+    expect([...f.open().reconciling()]).toEqual([f.current()]);
     await f.executor.undo(audit.executionId);
     await f.executor.execute({ actionIds: ['unrelated'], confirmed: true });
     expect(f.executor.listAudit()[0]!.actionId).toBe('unrelated');
     await h.reconcile(f.id);
     expect(f.open().journal(f.id).feedback.at(-1)?.feedback).toBe('undo');
+    expect([...f.open().reconciling()]).toEqual([]);
     expect(f.executor.isAutopilotSuppressed(audit)).toBe(true);
   },
 );

@@ -164,6 +164,18 @@ it('does not publish failed writes or replace corrupt state', () => {
   writeFileSync(file, '{');
   expect(open).toThrow();
 });
+it('recovers orphaned analysis and dispatch after temporary loss of visibility without reopening', () => {
+  const c = store.ingest(signal).case;
+  store.analyze(c.id, c.revision);
+  store.recoverInterrupted(c.id);
+  expect(store.get(c.id).case.state).toBe('pending');
+  const p = dispatch();
+  store.recoverInterrupted(p.id);
+  expect(store.get(p.id).case.state).toBe('awaiting_user');
+  expect([...store.reconciling()].map((row) => row.id)).toEqual([p.id]);
+  expect(store.journal(p.id).intents[0]?.key).toBe(p.key);
+});
+
 it('quarantines uncertain delivery, reconciles once and requires current verification', () => {
   const p = dispatch();
   store = open();

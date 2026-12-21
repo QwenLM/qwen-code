@@ -6,6 +6,7 @@
 
 import { randomUUID } from 'node:crypto';
 import {
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -174,6 +175,12 @@ export function createInboxCaseStore(deps: Dependencies) {
   const rows = new Map<string, Entry>();
   let raw: string | undefined;
   try {
+    const stat = lstatSync(deps.file);
+    if (
+      !stat.isFile() ||
+      (process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077))
+    )
+      throw new Error('Unsafe inbox case journal');
     raw = readFileSync(deps.file, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
@@ -236,15 +243,18 @@ export function createInboxCaseStore(deps: Dependencies) {
         at: Date.now(),
       });
   }
-  for (const original of rows.values()) {
-    const row = structuredClone(original);
-    if (row.case.state === 'dispatching')
-      save(row, 'awaiting_user', 'receipt_unknown');
-    if (row.case.state === 'analyzing')
-      save(row, 'pending', 'analysis_interrupted');
+  function recover(original: Entry) {
+    if (original.case.state === 'dispatching')
+      save(structuredClone(original), 'awaiting_user', 'receipt_unknown');
+    if (original.case.state === 'analyzing')
+      save(structuredClone(original), 'pending', 'analysis_interrupted');
   }
+  for (const original of rows.values()) recover(original);
   return {
-    ingest(value: z.input<typeof signal>) {
+    recoverInterrupted(id: string) {
+      recover(lookup(id));
+    },
+    ingest(value: z.input<typeof signal>, humanReview = false) {
       const parsed = signal.safeParse(value);
       check(parsed.success, 400);
       const input = parsed.data;
@@ -329,6 +339,11 @@ export function createInboxCaseStore(deps: Dependencies) {
       delete row.verified;
       if (tracking) row.review = true;
       else clearPlan(row);
+      if (!tracking && humanReview)
+        return {
+          accepted: true,
+          case: save(row, 'awaiting_user', 'human_review'),
+        };
       return {
         accepted: true,
         case: save(
@@ -337,6 +352,25 @@ export function createInboxCaseStore(deps: Dependencies) {
           tracking ? 'review_required' : 'evidence',
         ),
       };
+    },
+    *reconciling() {
+      for (const { case: c, intents, feedback } of rows.values()) {
+        const last = intents.at(-1);
+        if (
+          last &&
+          c.state !== 'dispatching' &&
+          (!last.receipt ||
+            c.state === 'running' ||
+            c.state === 'verifying' ||
+            (last.action === 'archive_session' &&
+              !feedback.some(
+                (f) =>
+                  f.feedback === 'undo' && f.decisionId === last.decisionId,
+              ))) &&
+          deps.visible(c.workspaceId)
+        )
+          yield structuredClone(c);
+      }
     },
     *scheduling() {
       for (const row of rows.values()) {
