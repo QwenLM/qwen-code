@@ -739,7 +739,7 @@ describe('createInboxActionExecutor autopilot guards', () => {
         }),
       }),
     );
-    const undoPromises: Promise<unknown>[] = [];
+    const undoPromises: Array<Promise<unknown>> = [];
     for (let i = 0; i < 3; i++) {
       ex.registerCandidates([
         c(`p-${i}`, `s-${i}`, { source: 'autopilot', eventId: `evt-p-${i}` }),
