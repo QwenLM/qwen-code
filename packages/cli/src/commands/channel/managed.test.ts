@@ -278,9 +278,9 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
 
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
-      { name: 'slack', config: { type: 'slack', cwd: '/workspace' } },
+      { name: 'dws-main', config: { type: 'dws', cwd: '/workspace' } },
     ]);
-    await expect(handler(argv('slack'))).rejects.toThrow(
+    await expect(handler(argv('dws-main'))).rejects.toThrow(
       /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, telegram/,
     );
   });
