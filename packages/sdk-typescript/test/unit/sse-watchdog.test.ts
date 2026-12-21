@@ -194,6 +194,38 @@ describe('SSE read-idle watchdog (sse.ts)', () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it('spends budget on zero-byte chunks but resets it on a later non-empty heartbeat', async () => {
+    vi.useFakeTimers();
+    const stream = createControlledBody();
+    const onActivity = vi.fn();
+    const received: DaemonEvent[] = [];
+
+    const consume = (async () => {
+      for await (const ev of parseSseStream(stream.body, undefined, {
+        readIdleTimeoutMs: 1_000,
+        onActivity,
+      })) {
+        received.push(ev);
+      }
+    })();
+
+    await vi.advanceTimersByTimeAsync(400);
+    stream.pushBytes(new Uint8Array(0));
+    await vi.advanceTimersByTimeAsync(300);
+    stream.push(': heartbeat\n\n');
+    await vi.advanceTimersByTimeAsync(700);
+    stream.push(
+      'id: 1\ndata: {"v":1,"id":1,"type":"session_ready","ts":1,"sessionId":"s1","data":{}}\n\n',
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    stream.close();
+    await consume;
+
+    expect(onActivity).toHaveBeenCalledTimes(2);
+    expect(received).toHaveLength(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('disables the watchdog when readIdleTimeoutMs is 0 while still reporting onActivity', async () => {
     vi.useFakeTimers();
     const stream = createControlledBody();

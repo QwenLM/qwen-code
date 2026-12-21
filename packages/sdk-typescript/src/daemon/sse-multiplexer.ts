@@ -458,7 +458,7 @@ export function createRestSseMultiplexer(
       if (!res.ok) {
         const error = await toHttpError(res, `GET ${MUX_PATH}`);
         if (res.status === 404) {
-          unavailable = true;
+          if (openWaiters > 0) unavailable = true;
           throw new SseMultiplexUnavailableError();
         }
         throw error;
@@ -533,7 +533,7 @@ export function createRestSseMultiplexer(
       // unavailable so the caller degrades instead of erroring every pane.
       if (connectTimedOut || (!ctrl.signal.aborted && e instanceof TypeError)) {
         ctrl.abort();
-        unavailable = true;
+        if (openWaiters > 0) unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
       ctrl.abort();
@@ -592,6 +592,11 @@ export function createRestSseMultiplexer(
       return acquired;
     } finally {
       openWaiters -= 1;
+      // An orphaned connect failure must not leave the bucket latched
+      // unavailable with no waiter left to reset it on fallback.
+      if (!acquired && openWaiters === 0 && !stream && joinSignal?.aborted) {
+        unavailable = false;
+      }
       // connect() schedules idle itself on completion, so an aborted sole
       // waiter only needs to release an already-registered stream here.
       if (!acquired && stream) scheduleIdle(stream);
