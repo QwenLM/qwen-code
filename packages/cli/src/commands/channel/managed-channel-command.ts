@@ -6,6 +6,7 @@
 
 import type { Argv, CommandModule } from 'yargs';
 import type { ManagedChannelRuntime } from '@qwen-code/channel-base';
+import { formatManagedChannelReadyLine } from '@qwen-code/serve/support/commands/channel/managed-channel-ready.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { HttpManagedChannelControlPlane } from './managed-channel-client.js';
 import {
@@ -134,10 +135,8 @@ async function runManagedChannelLifecycle(
   });
   const adapter = await spec.createAdapter(channel, controlPlane, argv.cwd);
   await adapter.connect();
-  // Format matched by `hasChannelReadyLine` in
-  // `packages/cli/src/serve/managed-local-channels.ts`.
   writeStderrLine(
-    `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,
+    formatManagedChannelReadyLine(spec.label, channel.name, adapter.generation),
   );
   await new Promise<void>((resolve) => {
     const stop = () => {

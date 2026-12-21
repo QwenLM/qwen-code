@@ -114,8 +114,9 @@ qwen serve --managed \
   internal credentials never leave the front door.
 - **Multi-workspace**: `--workspace` (repeatable; first is primary, default
   `process.cwd()`) registers Local Daemon workspaces only. Managed Workspaces
-  never auto-import `--workspace`; add existing directories to Managed explicitly
-  from the UI.
+  never auto-import `--workspace` on their own; add existing directories to
+  Managed explicitly from the UI, or pass `--channel` to bind each selected
+  channel's directory on demand.
 - **Front-door tuning**: Common daemon options such as `--event-ring-size`,
   `--event-ring-max-bytes`, `--compacted-replay-max-bytes`,
   `--max-journal-events`, `--max-journal-bytes`, `--max-sessions`,
@@ -132,6 +133,15 @@ qwen serve --managed \
   `--rate-limit*`, and `--token-qr` / `--no-token-qr` forward to the front-door
   daemon. Tuning bounds, hostname syntax, and TLS certificate/key readability are
   validated before the state directory is locked or private services are spawned.
+- **Managed channels**: `--channel <name>` (repeatable) and `--channel all`
+  supervise configured `settings.json` channels on the Managed path (both in
+  dual-track `--managed` and `--managed --managed-only`). Each channel runs as a
+  child `qwen channel managed <name>` process connected to a private loopback
+  internal listener, binds its canonical directory to a Managed Workspace on
+  demand (explicit channel `cwd` or `--workspace` fails closed if outside
+  Managed local-import roots; implicit launch directories fall back to the
+  default Managed Workspace), and is never forwarded to the legacy Local Daemon
+  front door.
 - **Approval mode**: `--managed-approval-mode` configures the deployment default
   for Managed Hosted Sessions (`default` or `auto-edit`, default `default`).
   Because Managed local enables Hosted Workspace Shell, `yolo` is rejected as a
@@ -140,7 +150,7 @@ qwen serve --managed \
 - **Rejected conflicting modes**: `--profile`, `--no-web`, `--no-require-auth`,
   `--no-http-bridge`, `--managed-web-config`, `--oauth-config`,
   `--experimental-paired-engines`, `--managed-runtime-broker-*`, `--local-control`,
-  `--join`, `--agent-host-*`, `--channel`, and `--enable-session-shell` cannot be
+  `--join`, `--agent-host-*`, and `--enable-session-shell` cannot be
   combined with `--managed`.
 
 ### Pure Managed local mode (`--managed-only`)
@@ -168,7 +178,7 @@ qwen serve --managed --managed-only --open
     discovery record).
 - **Supported flags**: `--managed`, `--managed-only`, `--managed-data-dir`,
   `--managed-approval-mode`, `--managed-db-url`, `--managed-db-username`,
-  `--managed-db-password`, `--managed-db-password-file`, `--port`,
+  `--managed-db-password`, `--managed-db-password-file`, `--channel`, `--port`,
   `--hostname`, `--tls-cert`, `--tls-key`,
   `--allow-origin`, `--token`, `--require-auth`, `--web`, `--open`,
   `--no-open`, `--open-with-auth`, `--no-open-with-auth`, `--token-qr`, and
@@ -268,9 +278,10 @@ qwen daemon restart --port 4170
 - **Safety guards**: Discovery records never store tokens, signing keys, or
   database credentials. `daemon start --managed` refuses to spawn a second
   instance against an already-active `dataDirectory`. `daemon restart` refuses
-  HTTPS instances and refuses self-terminating restarts invoked from inside a
-  shell hosted by that daemon. `daemon logs --source server|harness` rejects
-  symlinked directories or log files.
+  HTTPS instances, refuses self-terminating restarts invoked from inside a
+  shell hosted by that daemon, and does not replay `--allow-origin` or
+  `--channel` (`daemon start` does not support `--channel`).
+  `daemon logs --source server|harness` rejects symlinked directories or log files.
 
 ## Workspaces and persistent data
 
@@ -306,8 +317,9 @@ open **Workspace → Choose existing directory**, browse or enter its absolute
 path, then add the folder. The service grants OWNER access and keeps existing files in place. New tasks start in the selected project. New imports are shared external directories: independent local installations can import the same project without transferring its parent or replacing an existing global storage marker. The parent remains the shared navigation and worktree-layout boundary within each installation. You can also create an empty Workspace.
 
 The launch directory (or any `--workspace` directories passed on the command
-line) remains available to Local sessions only and is never imported into Managed
-storage automatically; select local projects for Managed explicitly in the UI.
+line) remains available to Local sessions only and is not imported into Managed
+storage automatically unless `--channel` binds a channel to that directory;
+otherwise select local projects for Managed explicitly in the UI.
 New import metadata is private to the installation under `runtime/imported-projects/<storage ID>/.qwen-managed-storage.json`; preserve it with the complete Managed data directory. Existing imports and application-owned storage retain their earlier marker contract; do not edit, delete, stash or commit those markers. Imported project files stay outside the private Managed data directory and require their own backup.
 
 Shared projects allow the same editing conflicts as independent terminals. Use independent worktrees to isolate edits. Whole-storage migration, physical recovery and exclusive file-history rewind are unavailable for new shared imports; recovery of this installation's own Runtime processes remains available. Earlier imports are not converted automatically. See the [shared-project design](../design/2026-10-28-managed-local-shared-projects.md).

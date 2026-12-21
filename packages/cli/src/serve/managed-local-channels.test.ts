@@ -383,6 +383,138 @@ describe('bindManagedLocalChannelWorkspaces', () => {
     });
     expect(() => parseManagedLocalWorkspaceSummary({})).toThrow(/workspaceId/u);
   });
+
+  it('strips C1 controls, bidi overrides, and zero-width characters from workspace displayName', async () => {
+    let sentBody = '';
+    const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+      sentBody = Buffer.from(init?.body as Uint8Array).toString('utf8');
+      return new Response(JSON.stringify({ workspaceId: 'ws-clean' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    });
+    await bindManagedLocalChannelWorkspaces({
+      javaUrl: 'http://127.0.0.1:41001',
+      signingKey: 'a'.repeat(64),
+      tenantId: 'tenant-1',
+      actorId: 'local-user',
+      defaultWorkspace,
+      managedOnly: false,
+      explicitServeWorkspace: true,
+      fetchImpl,
+      realpathImpl: async () =>
+        '/repos/safe\u009b-\u202e-spoof\u2067\u200b\ufeff',
+      channels: [
+        { name: 'c1', type: 'feishu', cwd: '/repos/x', explicitCwd: true },
+      ],
+    });
+    const payload = JSON.parse(sentBody) as { displayName: string };
+    expect(payload.displayName).toBe('safe--spoof');
+  });
+
+  it('accepts valid admission responses up to 16 KiB, rejects oversized bodies, and refuses substring fallback on 400 errors', async () => {
+    const base = {
+      javaUrl: 'http://127.0.0.1:41001',
+      signingKey: 'a'.repeat(64),
+      tenantId: 'tenant-1',
+      actorId: 'local-user',
+      defaultWorkspace,
+      managedOnly: false,
+      explicitServeWorkspace: false,
+      realpathImpl: async () => '/real/repo',
+    };
+
+    const bigValidBody = JSON.stringify({
+      workspaceId: 'ws-large',
+      defaultCwdRelative: '.',
+      note: 'x'.repeat(3_000),
+    });
+    const okBindings = await bindManagedLocalChannelWorkspaces({
+      ...base,
+      fetchImpl: vi.fn<typeof fetch>(
+        async () =>
+          new Response(bigValidBody, {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          }),
+      ),
+      channels: [
+        { name: 'c-ok', type: 'feishu', cwd: '/real/repo', explicitCwd: false },
+      ],
+    });
+    expect(okBindings.get('c-ok')).toEqual({
+      workspaceId: 'ws-large',
+      cwdRelative: '.',
+    });
+
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: vi.fn<typeof fetch>(
+          async () =>
+            new Response(
+              JSON.stringify({
+                workspaceId: 'ws-huge',
+                pad: 'x'.repeat(20_000),
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        ),
+        channels: [
+          {
+            name: 'c-huge',
+            type: 'feishu',
+            cwd: '/real/repo',
+            explicitCwd: false,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/exceeded 16384 bytes/u);
+
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: vi.fn<typeof fetch>(
+          async () =>
+            new Response('not json mentioning invalid_local_directory', {
+              status: 400,
+            }),
+        ),
+        channels: [
+          {
+            name: 'c-400',
+            type: 'feishu',
+            cwd: '/real/repo',
+            explicitCwd: false,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/workspace admission for "\/real\/repo" failed \(400\)/u);
+
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: vi.fn<typeof fetch>(
+          async () =>
+            new Response(
+              JSON.stringify({
+                code: 'invalid_local_directory',
+                message: 'p'.repeat(20_000),
+              }),
+              { status: 400, headers: { 'content-type': 'application/json' } },
+            ),
+        ),
+        channels: [
+          {
+            name: 'c-trunc',
+            type: 'feishu',
+            cwd: '/real/repo',
+            explicitCwd: false,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/workspace admission for "\/real\/repo" failed \(400\)/u);
+  });
 });
 
 describe('channel child args, env scrubbing, and supervision', () => {
@@ -426,6 +558,11 @@ describe('channel child args, env scrubbing, and supervision', () => {
         QWEN_SERVER_TOKEN: 'secret-pub',
         QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY: 'secret-sign',
         QWEN_MANAGED_LOCAL_DB_PASSWORD: 'secret-db',
+        QWEN_MANAGED_RUNTIME_BROKER_TOKEN: 'secret-broker',
+        QWEN_MANAGED_RUNTIME_BROKER_URL: 'http://127.0.0.1:41003',
+        QWEN_MANAGED_HARNESS_WORK_URL: 'http://127.0.0.1:41003',
+        'qwen-managed-runtime-broker-token': 'secret-broker-hyphen',
+        'spring-datasource-password': 'secret-spring-hyphen',
         SPRING_DATASOURCE_PASSWORD: 'secret-spring',
         CUSTOM_DB_SECRET: 'secret-custom',
       },
@@ -443,6 +580,11 @@ describe('channel child args, env scrubbing, and supervision', () => {
     expect(env['QWEN_SERVER_TOKEN']).toBeUndefined();
     expect(env['QWEN_MANAGED_AGENT_AUTH_SIGNING_KEY']).toBeUndefined();
     expect(env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(env['QWEN_MANAGED_RUNTIME_BROKER_TOKEN']).toBeUndefined();
+    expect(env['QWEN_MANAGED_RUNTIME_BROKER_URL']).toBeUndefined();
+    expect(env['QWEN_MANAGED_HARNESS_WORK_URL']).toBeUndefined();
+    expect(env['qwen-managed-runtime-broker-token']).toBeUndefined();
+    expect(env['spring-datasource-password']).toBeUndefined();
     expect(env['SPRING_DATASOURCE_PASSWORD']).toBeUndefined();
     expect(env['CUSTOM_DB_SECRET']).toBeUndefined();
   });

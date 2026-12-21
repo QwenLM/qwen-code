@@ -16,6 +16,7 @@ import {
   getPlugin,
   isBuiltinChannelType,
 } from '@qwen-code/serve/support/commands/channel/channel-registry.js';
+import { formatManagedChannelReadyLine } from '@qwen-code/serve/support/commands/channel/managed-channel-ready.js';
 import {
   loadChannelsConfig,
   loadChannelsFromExtensions,
@@ -29,6 +30,8 @@ import { signedManagedHeaders } from './managed-local-web.js';
 import type { ServeChannelSelection } from './types.js';
 
 const WORKSPACE_CREATE_ROUTE = '/api/agent/web-shell/v1/workspaces/create';
+const MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES = 16 * 1024;
+const MAX_WORKSPACE_ADMISSION_ERROR_PREVIEW_CHARS = 2_000;
 const CHANNEL_READY_TIMEOUT_MS = 30_000;
 const CHANNEL_RESTART_WINDOW_MS = 60_000;
 const CHANNEL_MAX_RESTARTS_IN_WINDOW = 3;
@@ -100,14 +103,31 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
-// Must stay in sync with the running line emitted in
-// `packages/cli/src/commands/channel/managed-channel-command.ts`.
-function hasChannelReadyLine(logDelta: string, channelName: string): boolean {
-  const pattern = new RegExp(
-    `^Managed .+ channel "${escapeRegExp(channelName)}" is running \\(generation \\d+\\)\\.$`,
-    'mu',
-  );
-  return pattern.test(logDelta);
+const READY_LABEL_SENTINEL = '__QWEN_MANAGED_CHANNEL_LABEL__';
+const READY_NAME_SENTINEL = '__QWEN_MANAGED_CHANNEL_NAME__';
+const READY_GEN_SENTINEL = 900719925474099;
+const READY_LINE_SENTINEL_RE = new RegExp(
+  `${escapeRegExp(READY_LABEL_SENTINEL)}|${escapeRegExp(READY_NAME_SENTINEL)}|${READY_GEN_SENTINEL}`,
+  'gu',
+);
+
+export function hasChannelReadyLine(
+  logDelta: string,
+  channelName: string,
+): boolean {
+  const escapedName = escapeRegExp(channelName);
+  const template = escapeRegExp(
+    formatManagedChannelReadyLine(
+      READY_LABEL_SENTINEL,
+      READY_NAME_SENTINEL,
+      READY_GEN_SENTINEL,
+    ),
+  ).replace(READY_LINE_SENTINEL_RE, (token) => {
+    if (token === READY_LABEL_SENTINEL) return '.+';
+    if (token === READY_NAME_SENTINEL) return escapedName;
+    return '\\d+';
+  });
+  return new RegExp(`^${template}$`, 'mu').test(logDelta);
 }
 
 export function channelChildLogName(channelName: string): string {
@@ -174,13 +194,12 @@ export function buildManagedChannelChildEnv(
 ): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(baseEnv).filter(([name]) => {
-      const normalized = name.replace(/\./gu, '_').toUpperCase();
+      const normalized = name.replace(/[.-]/gu, '_').toUpperCase();
       return (
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
-        !normalized.startsWith('QWEN_MANAGED_LOCAL_DB_') &&
-        !normalized.startsWith('QWEN_MANAGED_AGENT_') &&
+        !normalized.startsWith('QWEN_MANAGED_') &&
         !normalized.startsWith('QWEN_HOSTED_') &&
         normalized !== 'QWEN_SERVER_TOKEN' &&
         !isManagedLocalDatabaseEnvKey(name, database)
@@ -260,12 +279,8 @@ export function parseManagedLocalWorkspaceSummary(
 
 function sanitizeWorkspaceDisplayName(directoryPath: string): string {
   const base = path.basename(directoryPath);
-  const cleaned = [...base]
-    .filter((ch) => {
-      const code = ch.codePointAt(0) ?? 0;
-      return code >= 0x20 && code !== 0x7f;
-    })
-    .join('')
+  const cleaned = base
+    .replace(/[\p{Cc}\p{Cf}]+/gu, '')
     .trim()
     .slice(0, 128);
   return cleaned.length > 0 ? cleaned : 'Channel workspace';
@@ -274,8 +289,9 @@ function sanitizeWorkspaceDisplayName(directoryPath: string): string {
 function isInvalidLocalDirectoryError(
   status: number,
   bodyText: string,
+  truncated: boolean,
 ): boolean {
-  if (status !== 400) return false;
+  if (status !== 400 || truncated) return false;
   try {
     const parsed = JSON.parse(bodyText) as {
       code?: unknown;
@@ -284,8 +300,50 @@ function isInvalidLocalDirectoryError(
     const code = parsed?.code ?? parsed?.error?.code;
     return code === 'invalid_local_directory';
   } catch {
-    return bodyText.includes('invalid_local_directory');
+    return false;
   }
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number,
+): Promise<{ text: string; truncated: boolean }> {
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const text = await response.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      return {
+        text: Buffer.from(text, 'utf8').subarray(0, maxBytes).toString('utf8'),
+        truncated: true,
+      };
+    }
+    return { text, truncated: false };
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      if (total + value.byteLength > maxBytes) {
+        const remaining = maxBytes - total;
+        if (remaining > 0) chunks.push(value.subarray(0, remaining));
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(value);
+      total += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return {
+    text: Buffer.concat(chunks).toString('utf8'),
+    truncated,
+  };
 }
 
 export async function bindManagedLocalChannelWorkspaces(
@@ -356,11 +414,14 @@ export async function bindManagedLocalChannelWorkspaces(
         signal: AbortSignal.timeout(30_000),
       },
     );
-    const text = (await response.text()).slice(0, 2000);
+    const { text, truncated } = await readBoundedResponseText(
+      response,
+      MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES,
+    );
     if (!response.ok) {
       if (
         !mustBindLocalPath &&
-        isInvalidLocalDirectoryError(response.status, text)
+        isInvalidLocalDirectoryError(response.status, text, truncated)
       ) {
         writeStderrLine(
           `qwen serve --managed: channel "${channel.name}" launch directory "${canonicalCwd}" is outside Managed local-import roots; binding to the default Managed workspace.`,
@@ -368,8 +429,17 @@ export async function bindManagedLocalChannelWorkspaces(
         byChannel.set(channel.name, input.defaultWorkspace);
         continue;
       }
+      const preview = text.slice(
+        0,
+        MAX_WORKSPACE_ADMISSION_ERROR_PREVIEW_CHARS,
+      );
       throw new Error(
-        `Channel "${channel.name}" workspace admission for "${canonicalCwd}" failed (${response.status}): ${text}`,
+        `Channel "${channel.name}" workspace admission for "${canonicalCwd}" failed (${response.status}): ${preview}`,
+      );
+    }
+    if (truncated) {
+      throw new Error(
+        `Channel "${channel.name}" workspace admission response exceeded ${MAX_WORKSPACE_ADMISSION_RESPONSE_BYTES} bytes.`,
       );
     }
     let parsed: unknown;
@@ -387,6 +457,34 @@ export async function bindManagedLocalChannelWorkspaces(
   return byChannel;
 }
 
+function formatNonEnoentError(error: unknown): string | undefined {
+  if (
+    error &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error as { code?: unknown }).code === 'ENOENT'
+  ) {
+    return undefined;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function probeLogReadError(
+  logPath: string,
+  lastReadError: string | undefined,
+): Promise<string | undefined> {
+  if (lastReadError) return lastReadError;
+  try {
+    const info = await stat(logPath);
+    if (!info.isFile()) return 'log path is not a regular file';
+    const handle = await open(logPath, 'r');
+    await handle.close();
+    return undefined;
+  } catch (error) {
+    return formatNonEnoentError(error);
+  }
+}
+
 async function readLogDelta(
   logPath: string,
   offset: number,
@@ -394,7 +492,7 @@ async function readLogDelta(
 ): Promise<string> {
   try {
     const info = await stat(logPath);
-    if (info.size <= offset) return '';
+    if (!info.isFile() || info.size <= offset) return '';
     const unread = info.size - offset;
     const readLength = Math.min(unread, maxBytes);
     const startPosition = unread > maxBytes ? info.size - readLength : offset;
@@ -421,6 +519,7 @@ interface ReadinessLogCursor {
   carry: string;
   carryTruncated: boolean;
   decoder: StringDecoder;
+  lastReadError?: string;
 }
 
 async function scanLogForChannelReadyLine(
@@ -431,7 +530,13 @@ async function scanLogForChannelReadyLine(
   let info;
   try {
     info = await stat(logPath);
-  } catch {
+  } catch (error) {
+    const detail = formatNonEnoentError(error);
+    if (detail) cursor.lastReadError = detail;
+    return false;
+  }
+  if (!info.isFile()) {
+    cursor.lastReadError = 'log path is not a regular file';
     return false;
   }
   if (info.size < cursor.offset) {
@@ -444,7 +549,9 @@ async function scanLogForChannelReadyLine(
   let handle;
   try {
     handle = await open(logPath, 'r');
-  } catch {
+  } catch (error) {
+    const detail = formatNonEnoentError(error);
+    if (detail) cursor.lastReadError = detail;
     return false;
   }
   try {
@@ -460,6 +567,7 @@ async function scanLogForChannelReadyLine(
       const toRead = Math.min(buffer.length, remaining);
       const { bytesRead } = await handle.read(buffer, 0, toRead, cursor.offset);
       if (bytesRead <= 0) break;
+      cursor.lastReadError = undefined;
       cursor.offset += bytesRead;
       scanned += bytesRead;
       const decoded = cursor.decoder.write(buffer.subarray(0, bytesRead));
@@ -503,8 +611,11 @@ async function scanLogForChannelReadyLine(
         }
       }
     }
+    cursor.lastReadError = undefined;
     return false;
-  } catch {
+  } catch (error) {
+    const detail = formatNonEnoentError(error);
+    if (detail) cursor.lastReadError = detail;
     return false;
   } finally {
     await handle.close();
@@ -513,7 +624,8 @@ async function scanLogForChannelReadyLine(
 
 async function captureLogSize(logPath: string): Promise<number> {
   try {
-    return (await stat(logPath)).size;
+    const info = await stat(logPath);
+    return info.isFile() ? info.size : 0;
   } catch {
     return 0;
   }
@@ -547,6 +659,7 @@ export async function startManagedLocalChannelChildren(
     string,
     { process: ChildProcess; logPath: string }
   >();
+  const inFlightRestarts = new Set<Promise<void>>();
   let stopping = false;
   let stopPromise: Promise<void> | undefined;
 
@@ -554,13 +667,17 @@ export async function startManagedLocalChannelChildren(
     stopPromise ??= (async () => {
       stopping = true;
       stopAbort.abort();
-      const entries = [...activeEntries.values()];
-      activeEntries.clear();
-      await Promise.all(
-        entries.map((entry) =>
-          input.stopChild(entry.process, true).catch(() => undefined),
-        ),
-      );
+      while (activeEntries.size > 0 || inFlightRestarts.size > 0) {
+        const entries = [...activeEntries.values()];
+        activeEntries.clear();
+        const restarts = [...inFlightRestarts];
+        await Promise.all([
+          ...entries.map((entry) =>
+            input.stopChild(entry.process, true).catch(() => undefined),
+          ),
+          ...restarts,
+        ]);
+      }
     })();
     return stopPromise;
   };
@@ -581,14 +698,29 @@ export async function startManagedLocalChannelChildren(
     const restartTimestamps: number[] = [];
 
     const launchAttempt = async (isRestart: boolean): Promise<void> => {
-      if (stopping || combinedSignal.aborted) return;
+      const abortIfStopping = (): boolean => {
+        if (!stopping && !combinedSignal.aborted) return false;
+        if (!isRestart) {
+          throw new Error('Managed channel startup interrupted.');
+        }
+        return true;
+      };
+      if (abortIfStopping()) return;
       const logOffset = await captureLogSize(expectedLogPath);
+      if (abortIfStopping()) return;
       const { child, logPath } = input.spawnLoggedChild(
         logName,
         process.execPath,
         args,
         childEnv,
       );
+      if (stopping || combinedSignal.aborted) {
+        await input.stopChild(child, true).catch(() => undefined);
+        if (!isRestart) {
+          throw new Error('Managed channel startup interrupted.');
+        }
+        return;
+      }
       activeEntries.set(channel.name, { process: child, logPath });
       let ready = isRestart;
       let exitedReason: string | undefined;
@@ -626,18 +758,19 @@ export async function startManagedLocalChannelChildren(
         writeStderrLine(
           `qwen serve --managed: managed channel "${channel.name}" ${reason}; restarting in ${backoffMs}ms (attempt ${attemptIndex + 1}/${CHANNEL_MAX_RESTARTS_IN_WINDOW}).`,
         );
-        void waitForBackoff(backoffMs, combinedSignal).then(
-          async (shouldRestart) => {
-            if (!shouldRestart || stopping || combinedSignal.aborted) return;
-            try {
-              await launchAttempt(true);
-            } catch (error) {
+        void waitForBackoff(backoffMs, combinedSignal).then((shouldRestart) => {
+          if (!shouldRestart || stopping || combinedSignal.aborted) return;
+          const restartPromise = launchAttempt(true)
+            .catch((error) => {
               writeStderrLine(
                 `qwen serve --managed: managed channel "${channel.name}" restart failed: ${error instanceof Error ? error.message : String(error)}. See ${logPath}`,
               );
-            }
-          },
-        );
+            })
+            .finally(() => {
+              inFlightRestarts.delete(restartPromise);
+            });
+          inFlightRestarts.add(restartPromise);
+        });
       };
 
       child.once('error', (error) => onExit(error.message));
@@ -647,22 +780,29 @@ export async function startManagedLocalChannelChildren(
 
       if (isRestart) return;
 
-      const failIfExited = async (): Promise<void> => {
-        if (exitedReason === undefined) return;
-        const tail = (
-          await readLogDelta(logPath, logOffset, MAX_FAILURE_TAIL_BYTES)
-        ).trim();
-        throw new Error(
-          `Managed channel "${channel.name}" failed during startup (${exitedReason})${tail ? `: ${tail}` : `. See ${logPath}`}`,
-        );
-      };
-
       const readyCursor: ReadinessLogCursor = {
         offset: logOffset,
         carry: '',
         carryTruncated: false,
         decoder: new StringDecoder('utf8'),
       };
+
+      const failIfExited = async (): Promise<void> => {
+        if (exitedReason === undefined) return;
+        const tail = (
+          await readLogDelta(logPath, logOffset, MAX_FAILURE_TAIL_BYTES)
+        ).trim();
+        const readError = tail
+          ? undefined
+          : await probeLogReadError(logPath, readyCursor.lastReadError);
+        const readErrorNote = readError
+          ? ` (log read error: ${readError})`
+          : '';
+        throw new Error(
+          `Managed channel "${channel.name}" failed during startup (${exitedReason})${tail ? `: ${tail}` : `. See ${logPath}`}${readErrorNote}`,
+        );
+      };
+
       const deadline = Date.now() + readyTimeoutMs;
       while (Date.now() < deadline) {
         const startupFailure = input.getStartupFailure?.();
@@ -695,8 +835,12 @@ export async function startManagedLocalChannelChildren(
       const tail = (
         await readLogDelta(logPath, logOffset, MAX_FAILURE_TAIL_BYTES)
       ).trim();
+      const readError = tail
+        ? undefined
+        : await probeLogReadError(logPath, readyCursor.lastReadError);
+      const readErrorNote = readError ? ` (log read error: ${readError})` : '';
       throw new Error(
-        `Managed channel "${channel.name}" did not become ready within ${readyTimeoutMs}ms${tail ? `: ${tail}` : `. See ${logPath}`}`,
+        `Managed channel "${channel.name}" did not become ready within ${readyTimeoutMs}ms${tail ? `: ${tail}` : `. See ${logPath}`}${readErrorNote}`,
       );
     };
 
