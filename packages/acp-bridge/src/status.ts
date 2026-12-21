@@ -697,6 +697,7 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
   /** Registry-effective purpose of this route (first registration wins). */
   purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
