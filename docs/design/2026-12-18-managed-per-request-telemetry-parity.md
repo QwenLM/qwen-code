@@ -19,7 +19,7 @@ During PR #21300 review, we intentionally split the original scope into two clea
 
 - **PR 1 (this PR — O(1) core database footprint, enabled everywhere):**
   - Upgrades the existing O(1) single-row `hosted_session_statistics` snapshot from `version: 1` to `version: 2`, adding three cumulative bucket timing counters (`totalTimedGenerationMs`, `totalOutputSpeedTokens`, `totalOutputSpeedDurationMs`) while keeping `recent[]` at its original 12 keys and the 40 KiB cap.
-  - Exposes authoritative `promptCount` on `session-stats/query` via an indexed `SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?` on existing `SessionAdmissionStore`.
+  - Exposes authoritative `promptCount` on `session-stats/query` via an indexed `SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?` on existing `ManagedExtensionRecordStore` (delegated to `ManagedModelDiagnosticProjection`, hitting `idx_ma_turn_session_created`).
   - Updates `JdbcManagedExtensionRecordStore` to also project `schemaVersion >= 2` `history_maintenance` `modelStatsRef` updates into the O(1) `latest` snapshot.
   - Wires Web Shell's `managed-usage-stats.ts` to consume v2 output-speed accumulators and `promptCount` for both Composer Usage and Usage & Time.
 - **PR 2 (planned follow-up — OTel-unified per-request telemetry):**

@@ -19,7 +19,7 @@ Managed Web Shell 的输入框用量栏（Composer Usage）和用量与耗时面
 
 - **PR 1（本 PR —— O(1) 核心库开销，云端与本地默认全开）：**
   - 将既有 O(1) 覆盖单行的 `hosted_session_statistics` 快照从 `version: 1` 升级为 `version: 2`，仅在桶级 `timing` 中新增 3 个累加器（`totalTimedGenerationMs`、`totalOutputSpeedTokens`、`totalOutputSpeedDurationMs`），保持 `recent[]` 原有 12 键与 40 KiB 快照上限不变。
-  - 复用既有 `SessionAdmissionStore`，通过单条索引查询 `SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?` 在 `session-stats/query` 返回权威 `promptCount`。
+  - 复用既有 `ManagedExtensionRecordStore`（委托给 `ManagedModelDiagnosticProjection`），通过单条命中 `idx_ma_turn_session_created` 的索引查询 `SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?` 在 `session-stats/query` 返回权威 `promptCount`。
   - 修复 `JdbcManagedExtensionRecordStore` 使 `schemaVersion >= 2` 的 `history_maintenance`（含手动压缩 v3）附带的 `modelStatsRef` 照常更新 O(1) `latest` 统计快照。
   - 更新 Web Shell `managed-usage-stats.ts` 消费 v2 全口径速度累加器与 `promptCount`，服务 Composer 与 Usage & Time 面板。
 - **PR 2（计划中的后续轻量 PR —— 基于 OTel 统一收口逐请求观测）：**
