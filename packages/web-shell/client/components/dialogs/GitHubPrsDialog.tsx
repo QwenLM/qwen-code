@@ -371,8 +371,6 @@ function fallbackPullRequest(
 export function GitHubPrsContent({
   workspaceCwd,
   sessionId,
-  gitCwd,
-  gitSessionId,
   initialPrNumber,
   initialPrUrl,
   onOpenSession,
@@ -383,8 +381,6 @@ export function GitHubPrsContent({
 }: {
   workspaceCwd: string;
   sessionId?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   /** Open this PR detail (and its decision console) once the list loads. */
   initialPrNumber?: number;
   initialPrUrl?: string;
@@ -727,8 +723,6 @@ export function GitHubPrsContent({
         <GitHubPrDetailView
           pr={selectedPr}
           workspaceCwd={workspaceCwd}
-          gitCwd={gitCwd}
-          gitSessionId={gitSessionId}
           repo={selectedPrRepo}
           now={now}
           onBack={() => {
