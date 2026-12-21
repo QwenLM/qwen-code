@@ -121,6 +121,8 @@ describe.skipIf(process.platform === 'win32')(
         serverJar: path.join(directory, 'server.jar'),
         cliEntry: path.join(directory, 'cli.js'),
         serverSha256: manifest['serverSha256'],
+        runtimeVersion: '0.25.3',
+        protocolVersion: 1,
       });
     });
     it('verifies system Java 21 via its JDK release file without spawning java', async () => {
@@ -426,11 +428,27 @@ describe.skipIf(process.platform === 'win32')(
         await expect(resolve()).rejects.toThrow('not Java 21');
       }
     });
-    it('provides an actionable missing-payload error', async () => {
-      await rm(path.join(directory, 'manifest.json'));
-      await expect(resolve()).rejects.toThrow(
-        /Managed local distribution.*dev:managed-local/,
-      );
+    it('provides an actionable missing-payload error without source-checkout instructions by default, and includes dev guidance under DEV=true', async () => {
+      const savedDev = process.env['DEV'];
+      delete process.env['DEV'];
+      try {
+        await rm(path.join(directory, 'manifest.json'));
+        const userErr = await resolve().catch((error: unknown) => error);
+        expect(userErr).toBeInstanceOf(Error);
+        expect((userErr as Error).message).toMatch(
+          /Managed runtime is missing or invalid.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
+        );
+        expect((userErr as Error).message).not.toContain('dev:managed-local');
+
+        process.env['DEV'] = 'true';
+        await expect(resolve()).rejects.toThrow(/dev:managed-local/);
+      } finally {
+        if (savedDev === undefined) {
+          delete process.env['DEV'];
+        } else {
+          process.env['DEV'] = savedDev;
+        }
+      }
     });
     it('discovers an exact version and platform runtime in Qwen home', async () => {
       const installed = await installHome();
@@ -442,6 +460,8 @@ describe.skipIf(process.platform === 'win32')(
         serverJar: path.join(installed, 'server.jar'),
         cliEntry: path.join(directory, 'cli.js'),
         serverSha256: manifest['serverSha256'],
+        runtimeVersion: '0.25.3',
+        protocolVersion: 1,
       });
     });
     it('keeps a colocated payload authoritative even when it becomes invalid', async () => {
