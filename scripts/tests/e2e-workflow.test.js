@@ -42,6 +42,8 @@ describe('specialized workflow triggers', () => {
         'packages/cli/src/config/**',
         'packages/settings/src/config/**',
         'packages/serve/src/support/config/sandboxConfig*',
+        'packages/serve/src/support/config/config.ts',
+        'packages/serve/src/support/config/generated-ui-settings.ts',
         'packages/cli/src/utils/write-with-backup*',
         'packages/settings/src/utils/write-with-backup*',
         'packages/cli/src/utils/flush-output*',
@@ -263,6 +265,7 @@ describe('TUI product evidence', () => {
     ],
     ['packages/core/src/config/config.ts', lanes],
     ['packages/settings/src/config/settings.ts', lanes],
+    ['packages/serve/src/support/config/config.ts', lanes],
     ['packages/cli/src/llm.tsx', lanes],
     ['packages/cli/src/utils/tui-runtime.ts', lanes],
     ['packages/cli/src/utils/npm-runtime.ts', lanes],
@@ -341,7 +344,6 @@ describe('TUI product evidence', () => {
     ['packages/mobile-shell/build.gradle.kts', []],
     ['packages/sdk-java/client/pom.xml', []],
     ['packages/sdk-python/pyproject.toml', []],
-    ['packages/zed-extension/extension.toml', []],
     ['packages/cua-driver/typescript/src/native-assets.ts', []],
     ['scripts/unrelated-maintenance.js', ['component']],
   ])(
@@ -1213,9 +1215,9 @@ describe('e2e workflow', () => {
     );
   });
 
-  it('coalesces queued main pushes per ref while keeping cancel-in-progress off on main', () => {
+  it('scopes main pushes by SHA and other events by ref', () => {
     expect(yml.concurrency.group.trim()).toBe(
-      '${{ github.workflow }}-${{ github.event_name }}-${{ github.head_ref || github.ref_name }}',
+      "${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.sha || github.head_ref || github.ref_name }}",
     );
   });
 

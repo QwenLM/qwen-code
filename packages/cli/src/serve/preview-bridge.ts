@@ -15,8 +15,7 @@ import {
   type ServerResponse,
 } from 'node:http';
 import { request as httpsRequest } from 'node:https';
-import { connect as netConnect, type Socket } from 'node:net';
-import { connect as tlsConnect } from 'node:tls';
+import type { Duplex } from 'node:stream';
 
 import { isLoopbackBind } from './loopback-binds.js';
 
@@ -294,6 +293,12 @@ export function buildPreviewBridgeScript(
   const sanitizedClone = (el) => {
     try {
       const clone = el.cloneNode(true);
+      // Template fragments serialize into outerHTML but are outside the
+      // element tree traversed below. Omit their inert content from picks.
+      if (clone.localName === 'template') clone.content?.replaceChildren();
+      for (const template of clone.querySelectorAll('template')) {
+        template.content?.replaceChildren();
+      }
       // A picked descendant of a marked container carries no marker itself, so
       // inherit the nearest one before redacting.
       if (el.closest(SENSITIVE)) {
@@ -520,6 +525,8 @@ function buildClientResponseHeaders(
   for (const [key, value] of Object.entries(upstreamHeaders)) {
     if (value === undefined) continue;
     const lower = key.toLowerCase();
+    // A preview must not set cookies on the proxy's shared localhost host.
+    if (lower === 'set-cookie') continue;
     if (lower === 'x-frame-options') continue;
     if (lower === 'transfer-encoding') continue;
     if (lower === 'content-length' && scriptHash) continue;
@@ -551,7 +558,7 @@ function createBridgeProxyServer(
 ): Promise<PreviewBridgeEntry & { proxyOrigin: string }> {
   const isHttps = target.url.protocol === 'https:';
   const requestFn = isHttps ? httpsRequest : httpRequest;
-  const sockets = new Set<Socket>();
+  const sockets = new Set<Duplex>();
   const requests = new Set<ClientRequest>();
   let lastActivity = Date.now();
   const onActivity = () => {
@@ -676,37 +683,48 @@ function createBridgeProxyServer(
 
     server.on('upgrade', (req, clientSocket, head) => {
       onActivity();
-      const upstreamSocket = isHttps
-        ? tlsConnect({
-            host: target.connectHost,
-            port: target.connectPort,
-            rejectUnauthorized: false,
-          })
-        : netConnect(target.connectPort, target.connectHost);
-
-      sockets.add(upstreamSocket);
-      upstreamSocket.on('close', () => sockets.delete(upstreamSocket));
-
-      const headers = buildUpstreamHeaders(
-        req.headers,
-        proxyOrigin,
-        target,
-        false,
-      );
-      const headerLines: string[] = [
-        `${req.method ?? 'GET'} ${req.url ?? '/'} HTTP/${req.httpVersion}`,
-      ];
-      for (const [key, value] of Object.entries(headers)) {
-        if (Array.isArray(value)) {
-          for (const item of value) headerLines.push(`${key}: ${item}`);
-        } else {
-          headerLines.push(`${key}: ${value}`);
+      // Let Node parse the handshake so only frames, never unfiltered
+      // response headers, flow through the raw tunnel.
+      const upgrade = requestFn({
+        hostname: target.connectHost,
+        port: target.connectPort,
+        method: req.method,
+        path: req.url,
+        headers: buildUpstreamHeaders(req.headers, proxyOrigin, target, false),
+        agent: false,
+        ...(isHttps ? { rejectUnauthorized: false } : {}),
+      });
+      requests.add(upgrade);
+      upgrade.once('close', () => requests.delete(upgrade));
+      upgrade.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => upgrade.destroy());
+      clientSocket.once('close', () => upgrade.destroy());
+      upgrade.once('response', (res) => {
+        // A rejected upgrade has no tunnel. Return the status without cookies.
+        clientSocket.end(
+          `HTTP/1.1 ${res.statusCode ?? 502} Upgrade rejected\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`,
+        );
+        res.destroy();
+      });
+      upgrade.once('upgrade', (res, upstreamSocket, upstreamHead) => {
+        if (clientSocket.destroyed) {
+          upstreamSocket.destroy();
+          return;
         }
-      }
-      headerLines.push('', '');
-
-      const onConnect = () => {
-        upstreamSocket.write(headerLines.join('\r\n'));
+        sockets.add(upstreamSocket);
+        upstreamSocket.once('close', () => {
+          sockets.delete(upstreamSocket);
+          clientSocket.destroy();
+        });
+        upstreamSocket.on('error', () => clientSocket.destroy());
+        clientSocket.once('close', () => upstreamSocket.destroy());
+        const lines = ['HTTP/1.1 101 Switching Protocols'];
+        for (const [name, values] of Object.entries(res.headersDistinct)) {
+          if (name === 'set-cookie') continue;
+          for (const value of values ?? []) lines.push(`${name}: ${value}`);
+        }
+        clientSocket.write(lines.join('\r\n') + '\r\n\r\n', 'latin1');
+        if (upstreamHead.length > 0) clientSocket.write(upstreamHead);
         if (head.length > 0) upstreamSocket.write(head);
         upstreamSocket.pipe(clientSocket);
         clientSocket.pipe(upstreamSocket);
@@ -714,22 +732,8 @@ function createBridgeProxyServer(
         // HTTP request, so proxied frames must count as activity too.
         clientSocket.on('data', onActivity);
         upstreamSocket.on('data', onActivity);
-      };
-
-      if (isHttps) {
-        upstreamSocket.once('secureConnect', onConnect);
-      } else {
-        upstreamSocket.once('connect', onConnect);
-      }
-
-      const tearDown = () => {
-        if (!clientSocket.destroyed) clientSocket.destroy();
-        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
-      };
-      upstreamSocket.on('error', tearDown);
-      clientSocket.on('error', tearDown);
-      upstreamSocket.on('close', tearDown);
-      clientSocket.on('close', tearDown);
+      });
+      upgrade.end();
     });
 
     server.once('error', reject);

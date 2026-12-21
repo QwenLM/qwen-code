@@ -938,3 +938,37 @@ describe('detailed row branch badge truncation', () => {
     ).toBe('calc(var(--sidebar-touch-target) / 2)');
   });
 });
+
+describe('background status tag stylesheet contract', () => {
+  it('pins the trailing grid column rules for :has(.sessionBackgroundTag)', () => {
+    expect(
+      declsOf('.sessionRow.detailedRow:has(.sessionBackgroundTag)').get(
+        'grid-template-columns',
+      ),
+    ).toBe('minmax(0, 1fr) auto auto auto');
+    expect(
+      declsOf('.detailedRow:has(.sessionBackgroundTag) .sessionMetaSlot').get(
+        'grid-column',
+      ),
+    ).toBe('4');
+  });
+
+  it('scales the tag box and typography with --web-shell-font-scale', () => {
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('font-size')).toBe('var(--web-shell-text-3xs, 10px)');
+    expect(tag.get('height')).toBe(
+      'calc(16px * var(--web-shell-font-scale, 1))',
+    );
+  });
+
+  it('derives the warning pill text and tint from one bare token', () => {
+    // Two different fallbacks for the same token let the text and its tint
+    // diverge once a host omits --warning-color. The sibling card pill uses the
+    // bare token, so this rule follows it rather than a second convention.
+    const tag = declsOf('.sessionBackgroundTag');
+    expect(tag.get('color')).toBe('var(--warning-color)');
+    expect(tag.get('background')).toBe(
+      'color-mix(in srgb, var(--warning-color) 15%, transparent)',
+    );
+  });
+});

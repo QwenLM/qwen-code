@@ -58,6 +58,10 @@ export interface ServeArgs {
   'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
+  'managed-db-url'?: string;
+  'managed-db-username'?: string;
+  'managed-db-password'?: string;
+  'managed-db-password-file'?: string;
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
@@ -639,6 +643,12 @@ export interface CapabilitiesEnvelope {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct shell-command execution.
+   * Optional additive field: older daemons omit it and clients must not
+   * assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /** Process-wide live-state polling interval in milliseconds; older daemons omit it. */
   sessionLiveStatePollIntervalMs?: number;
   mode: ServeMode;
@@ -679,6 +689,7 @@ export interface CapabilitiesEnvelope {
     trusted: boolean;
     /** New whenever the workspace is registered again; routing only. */
     workspaceGeneration?: string;
+    crossWorkspaceSessionReferences?: boolean;
     /** Whether persistent Agent collaboration is enabled for this workspace. */
     agentCollaborationEnabled?: boolean;
     workflowsEnabled?: boolean;
