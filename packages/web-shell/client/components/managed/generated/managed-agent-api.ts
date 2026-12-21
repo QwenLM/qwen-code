@@ -3784,6 +3784,12 @@ export interface components {
                 generationCount: number;
                 totalGenerationMs: number;
                 throughputOutputTokens: number;
+                /** @description Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs. */
+                totalTimedGenerationMs?: number;
+                /** @description Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed. */
+                totalOutputSpeedTokens?: number;
+                /** @description Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed. */
+                totalOutputSpeedDurationMs?: number;
             };
             failures: {
                 http: number;
@@ -3794,8 +3800,8 @@ export interface components {
             backoffRetries: number;
         };
         ManagedModelStatisticsSnapshot: {
-            /** @constant */
-            version: 1;
+            /** @enum {integer} */
+            version: 1 | 2;
             snapshotRevision: number;
             observedAt: number;
             coverage: {
@@ -3926,6 +3932,8 @@ export interface components {
             coverageReasons: string[];
             sourceSequence: string | null;
             rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
+            /** @description Authoritative user turn count recorded for this Session in ma_turn. */
+            promptCount?: number;
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
