@@ -1970,8 +1970,10 @@ export default {
   'to expand details': 'zum Erweitern der Details',
   'Switch to plan mode or exit plan mode':
     'In den Plan-Modus wechseln oder den Plan-Modus verlassen',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Legt fest, wie intensiv schlussfolgerungsfähige Modelle denken ({{tiers}}); je nach Anbieter zugeordnet und begrenzt.',
+  'Set the reasoning effort for the current model.':
+    'Die Denkintensität des aktuellen Modells festlegen.',
+  'The current model does not expose reasoning effort tiers.':
+    'Beim aktuellen Modell lässt sich die Denkintensität nicht auswählen.',
   'Exited plan mode. Previous approval mode restored.':
     'Plan-Modus verlassen. Vorheriger Genehmigungsmodus wiederhergestellt.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

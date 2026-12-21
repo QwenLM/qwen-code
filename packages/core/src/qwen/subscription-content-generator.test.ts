@@ -134,8 +134,13 @@ it.each(['qwen3.8-max', 'qwen3.8-flash'])(
   },
 );
 
-it.each(['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus'])(
-  'uses the Chat pipeline with dynamic credentials and a medium default for %s',
+it.each([
+  'qwen3.8-max',
+  'qwen3.8-flash',
+  'qwen3.7-plus',
+  'future-served-model',
+])(
+  'uses dynamic credentials without forcing a thinking budget for %s',
   async (model) => {
     fetchMock.mockResolvedValue(completion());
     const result = await generator({
@@ -153,12 +158,8 @@ it.each(['qwen3.8-max', 'qwen3.8-flash', 'qwen3.7-plus'])(
     expect(init?.redirect).toBe('error');
     expect(new Headers(init?.headers).has('X-DashScope-AuthType')).toBe(false);
     const body = JSON.parse(init?.body as string);
-    expect(body).toMatchObject({
-      model,
-      stream: false,
-      enable_thinking: true,
-      thinking_budget: 16384,
-    });
+    expect(body).toMatchObject({ model, stream: false });
+    expect(body).not.toHaveProperty('thinking_budget');
     expect(body).not.toHaveProperty('metadata');
     expect(body).not.toHaveProperty('reasoning');
     expect(body).not.toHaveProperty('reasoning_effort');

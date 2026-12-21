@@ -35,14 +35,16 @@ const EFFORT_DESCRIPTIONS: Record<ReasoningEffort, string> = {
   max: 'Maximum reasoning; highest cost and latency.',
 };
 
-export function buildEffortItems(
+export function buildEffortPicker(
+  currentEffort?: ReasoningEffort,
   reasoning?: ModelReasoningConfiguration,
   thinkingStrength?: SubscriptionThinkingStrength,
 ) {
   const defaultEffort = reasoning?.toggleOnly
     ? undefined
     : reasoning?.defaultEffort;
-  return reasoningEffortsForCapability(reasoning).map((tier) => {
+  const tiers = reasoningEffortsForCapability(reasoning);
+  const items = tiers.map((tier) => {
     const budget = formatReasoningEffortBudget(tier, thinkingStrength);
     const marker = tier === defaultEffort ? `${t('Default')} — ` : '';
     return {
@@ -51,6 +53,14 @@ export function buildEffortItems(
       key: tier,
     };
   });
+  const configuredIndex = currentEffort ? tiers.indexOf(currentEffort) : -1;
+  const defaultIndex = defaultEffort ? tiers.indexOf(defaultEffort) : -1;
+  return {
+    items,
+    initialIndex:
+      configuredIndex >= 0 ? configuredIndex : Math.max(0, defaultIndex),
+    showEffortNote: configuredIndex === -1,
+  };
 }
 
 export function EffortDialog({
@@ -59,16 +69,11 @@ export function EffortDialog({
   reasoning,
   thinkingStrength,
 }: EffortDialogProps): React.JSX.Element {
-  const items = buildEffortItems(reasoning, thinkingStrength);
-
-  // Pre-select only a tier this model actually exposes. An unset effort starts
-  // at the top rather than highlighting 'high', as does an unsupported
-  // fallback tier — either way the cursor must not read as "this tier is
-  // current", or a bare Enter silently overwrites the stored value with it.
-  const configuredIndex = items.findIndex(
-    (item) => item.value === currentEffort,
+  const { items, initialIndex, showEffortNote } = buildEffortPicker(
+    currentEffort,
+    reasoning,
+    thinkingStrength,
   );
-  const initialIndex = Math.max(0, configuredIndex);
 
   const handleSelect = useCallback(
     (effort: ReasoningEffort) => {
@@ -109,7 +114,7 @@ export function EffortDialog({
         isFocused
         showNumbers
       />
-      {configuredIndex === -1 && (
+      {showEffortNote && (
         <Box marginTop={1}>
           <Text color={theme.text.secondary} wrap="truncate">
             {currentEffort

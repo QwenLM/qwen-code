@@ -35,7 +35,7 @@ import {
   loadSessionOutputStyles,
 } from '../commands/output-style-utils.js';
 import { formatEffortChangeMessage } from '../commands/effort-utils.js';
-import { buildEffortItems } from '../components/EffortDialog.js';
+import { buildEffortPicker } from '../components/EffortDialog.js';
 import {
   formatApprovalModeDescription,
   formatApprovalModeName,
@@ -610,17 +610,13 @@ export function OpenTuiEffortDialog(props: {
   availableTerminalHeight?: number;
 }) {
   const { config, settings, onClose, notify } = props;
-  const items = buildEffortItems(
-    config ? getConfiguredModelReasoning(config) : undefined,
-    config ? getThinkingStrengthForConfig(config) : undefined,
-  );
-  // Pre-select the live tier only when this model exposes it; an unset or
-  // out-of-range effort starts at the top (ink EffortDialog parity).
   const currentEffort = config
     ? getReasoningEffortForDisplay(config)
     : undefined;
-  const configuredIndex = items.findIndex(
-    (item) => item.value === currentEffort,
+  const { items, initialIndex, showEffortNote } = buildEffortPicker(
+    currentEffort,
+    config ? getConfiguredModelReasoning(config) : undefined,
+    config ? getThinkingStrengthForConfig(config) : undefined,
   );
   // The frame (4) and the margin rows under the title, the note and the
   // footer hint are the rows no run can wrap into; the title — measured
@@ -642,7 +638,6 @@ export function OpenTuiEffortDialog(props: {
         { effort: currentEffort },
       )
     : t('No effort configured — using the model/provider default.');
-  const showEffortNote = configuredIndex === -1;
   const effortFooterText = t('(Use Enter to select, Esc to cancel)');
   const tierWindow = regionListWindow(
     regionHeight,
@@ -661,7 +656,7 @@ export function OpenTuiEffortDialog(props: {
   );
   const list = useDialogSelect<LabeledItem<ReasoningEffort>>({
     items,
-    initialIndex: Math.max(0, configuredIndex),
+    initialIndex,
     maxItemsToShow: tierWindow.maxItemsToShow,
     onSelect: (effort) => {
       try {
@@ -689,7 +684,7 @@ export function OpenTuiEffortDialog(props: {
         maxItemsToShow={tierWindow.maxItemsToShow}
         showScrollArrows={tierWindow.showScrollArrows}
       />
-      {configuredIndex === -1 ? (
+      {showEffortNote ? (
         <box marginTop={1}>
           <text fg={C.dim}>{noteText}</text>
         </box>

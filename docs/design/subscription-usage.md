@@ -25,15 +25,26 @@ model request budget mapping, language headers and other clients unchanged.
   field or failed request shows a dash without blocking other statistics.
 - In `subscription-models.ts` and `modelRegistry.ts`, carry `default_effort`
   with the advertised levels through model and scene refreshes. Honor explicit
-  choices first. If the default is absent or unsupported, prefer medium, then
-  the first level. This keeps older servers and saved catalogs usable.
+  choices first. When the server lists levels but omits a valid default, prefer
+  medium if available, then the first listed level.
+- Without advertised levels, use the configured or built-in model capabilities.
+  Toggle-only models offer no tiers. For unknown models, `/effort` offers all
+  five tiers and leaves the request budget unset unless explicitly configured.
 - In both terminal renderers, `/effort` labels the model's resolved default tier
   with `Default`. Choosing another tier moves the selection but leaves the label
-  in place. Omit the label if the model has no known default tier.
+  in place. Omit the label if the model has no known default tier. In
+  `EffortDialog.tsx` and `dialogs-modes.tsx`, start the cursor at a valid
+  selection, then the model default, then the first row. Opening or dismissing
+  the dialog does not write a preference.
+- Both renderers use the same interactive command list to show the current
+  model's tiers in the `/effort` argument hint. Recompute the hint on model
+  changes and catalog refreshes from the same local capabilities the picker
+  uses. For toggle-only models, explain why no tiers are available. Keep Enter
+  bound to opening the dialog and avoid repeating tiers in the description.
 
 ## Acceptance and verification
 
 Exercise both renderers with and without a subscription. Check tab order, account
 changes, missing fields, pending and exhausted states, and retry after failure.
 Test both catalog refresh directions, an old cache, and explicit effort overrides.
-No open design questions.
+Check hints and initial focus after switching models. No open design questions.

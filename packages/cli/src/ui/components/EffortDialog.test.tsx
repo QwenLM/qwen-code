@@ -52,6 +52,26 @@ describe('EffortDialog', () => {
     expect(frame).toContain('Use Enter to select, Esc to cancel');
   });
 
+  it.each([undefined, 'medium'] as const)(
+    'focuses a non-first model default without saving it when the selection is %s',
+    (currentEffort) => {
+      const onSelect = vi.fn();
+      const { lastFrame } = renderWithProviders(
+        <EffortDialog
+          onSelect={onSelect}
+          currentEffort={currentEffort}
+          reasoning={{
+            thinking: true,
+            efforts: ['low', 'high', 'xhigh'],
+            defaultEffort: 'high',
+          }}
+        />,
+      );
+      expect(lastFrame()).toMatch(/›\s*2\.\s*high — Default/);
+      expect(onSelect).not.toHaveBeenCalled();
+    },
+  );
+
   it('marks the model default independently of the selected tier', () => {
     const { lastFrame } = renderWithProviders(
       <EffortDialog
@@ -65,7 +85,7 @@ describe('EffortDialog', () => {
       />,
     );
     const frame = lastFrame() ?? '';
-    expect(frame).toContain('high — Strong reasoning for hard tasks.');
+    expect(frame).toMatch(/›\s*1\.\s*high — Strong reasoning for hard tasks\./);
     expect(frame).toContain('xhigh — Default — Extended reasoning');
     expect(frame.match(/Default —/g)).toHaveLength(1);
   });
