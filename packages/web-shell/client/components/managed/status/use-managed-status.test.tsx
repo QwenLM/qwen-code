@@ -10,7 +10,10 @@ import type {
 } from './managed-status-types';
 import {
   MANAGED_STATUS_SUMMARY_POLL_MS,
+  useManagedStatusDiagnostics,
+  useManagedStatusPerformance,
   useManagedStatusSummary,
+  useManagedStatusUsage,
   type ManagedStatusSummaryState,
 } from './use-managed-status';
 
@@ -284,6 +287,177 @@ describe('useManagedStatusSummary polling discipline', () => {
       await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS * 3);
     });
     expect(getSummary).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('useManagedStatus late settlement in-flight guards', () => {
+  it('usage hook ignores a late aborted scope settlement', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let calls = 0;
+    const queryUsage = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const statusProvider = { queryUsage } as unknown as ManagedStatusProvider;
+    let latest: ReturnType<typeof useManagedStatusUsage> | undefined;
+    function Harness({ workspaceId }: { workspaceId: string }) {
+      latest = useManagedStatusUsage({
+        statusProvider,
+        clientId: 'client-1',
+        workspaceId,
+        range: 'today',
+        heatmapDays: 365,
+        active: true,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-1" />);
+    });
+    expect(queryUsage).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-2" />);
+    });
+    expect(queryUsage).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      rejectFirst(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await latest!.reload();
+    });
+    expect(queryUsage).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveSecond({} as never);
+      await Promise.resolve();
+    });
+  });
+
+  it('performance hook ignores a late aborted scope settlement', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let calls = 0;
+    const queryPerformance = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const statusProvider = {
+      queryPerformance,
+    } as unknown as ManagedStatusProvider;
+    let latest: ReturnType<typeof useManagedStatusPerformance> | undefined;
+    function Harness({ workspaceId }: { workspaceId: string }) {
+      latest = useManagedStatusPerformance({
+        statusProvider,
+        clientId: 'client-1',
+        workspaceId,
+        window: '1h',
+        active: true,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-1" />);
+    });
+    expect(queryPerformance).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-2" />);
+    });
+    expect(queryPerformance).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      rejectFirst(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await latest!.reload();
+    });
+    expect(queryPerformance).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveSecond({} as never);
+      await Promise.resolve();
+    });
+  });
+
+  it('diagnostics hook ignores a late aborted scope settlement', async () => {
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    let sessionCalls = 0;
+    const querySessions = vi.fn(() => {
+      sessionCalls += 1;
+      if (sessionCalls === 1) {
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return new Promise((resolve) => {
+        resolveSecond = resolve;
+      });
+    });
+    const queryIncidents = vi.fn(async () => ({ items: [] }));
+    const statusProvider = {
+      querySessions,
+      queryIncidents,
+    } as unknown as ManagedStatusProvider;
+    let latest: ReturnType<typeof useManagedStatusDiagnostics> | undefined;
+    function Harness({ workspaceId }: { workspaceId: string }) {
+      latest = useManagedStatusDiagnostics({
+        statusProvider,
+        clientId: 'client-1',
+        workspaceId,
+        filter: 'all',
+        active: true,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-1" />);
+    });
+    expect(querySessions).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      root!.render(<Harness workspaceId="ws-2" />);
+    });
+    expect(querySessions).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      rejectFirst(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      await latest!.reload();
+    });
+    expect(querySessions).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      resolveSecond({ items: [] } as never);
+      await Promise.resolve();
+    });
   });
 });
 

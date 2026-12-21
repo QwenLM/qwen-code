@@ -392,6 +392,105 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
     );
   });
 
+  it('prunes a pending key after a complete summary reports the channel healed', async () => {
+    const { provider, status } = createProvider();
+    let healed = false;
+    status.getSummary.mockImplementation(
+      async (query?: { workspaceId?: string }) => {
+        const base = summaryForWorkspace(query?.workspaceId);
+        if (!healed) return base;
+        return {
+          ...base,
+          channels: base.channels.map((channel) =>
+            channel.channelId === 'ch-gh'
+              ? {
+                  ...channel,
+                  failedDeliveries: 0,
+                  failedDeliveryIds: [],
+                  state: 'connected' as const,
+                }
+              : channel,
+          ),
+        };
+      },
+    );
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-healed"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    healed = true;
+    await selectWorkspace('ws-owner');
+    healed = false;
+    await selectWorkspace('');
+    await clickRetry();
+
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(
+      status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey,
+    ).not.toBe(firstOptions.idempotencyKey);
+  });
+
+  it('prunes a pending key when a complete summary confirms the channel was removed', async () => {
+    const { provider, status } = createProvider();
+    let omitChannel = false;
+    status.getSummary.mockImplementation(
+      async (query?: { workspaceId?: string }) => {
+        const base = summaryForWorkspace(query?.workspaceId);
+        if (!omitChannel) return base;
+        const channels = base.channels.filter(
+          (channel) => channel.channelId !== 'ch-gh',
+        );
+        return {
+          ...base,
+          channels,
+          attentionCounts: {
+            ...base.attentionCounts,
+            failedDeliveries: channels.reduce(
+              (total, channel) => total + channel.failedDeliveries,
+              0,
+            ),
+          },
+        };
+      },
+    );
+    status.retryChannelDeliveries.mockRejectedValueOnce(
+      new Error('request timed out'),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-removed"
+      />,
+    );
+
+    await clickRetry();
+    const firstOptions = status.retryChannelDeliveries.mock.calls[0]![1];
+    omitChannel = true;
+    await selectWorkspace('ws-other');
+    await selectWorkspace('');
+    omitChannel = false;
+    await selectWorkspace('ws-other');
+    await selectWorkspace('');
+    await clickRetry();
+
+    expect(status.retryChannelDeliveries).toHaveBeenCalledTimes(2);
+    expect(
+      status.retryChannelDeliveries.mock.calls[1]![1].idempotencyKey,
+    ).not.toBe(firstOptions.idempotencyKey);
+  });
+
   it('keeps the same pending key and payload after closing and reopening the dialog', async () => {
     const { provider, status } = createProvider();
     status.retryChannelDeliveries.mockRejectedValueOnce(
