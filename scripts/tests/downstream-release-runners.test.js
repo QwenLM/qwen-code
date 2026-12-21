@@ -55,14 +55,17 @@ bash "$bootstrap/prepare-release-runner.sh"
 node -e 'if (Number(process.versions.node.split(".")[0]) !== 22) throw new Error("Release hosts require Node 22")'
 bash "$bootstrap/check-disk-floor.sh" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"`;
 
-const isInlinePreflight = (step) =>
-  step?.uses === undefined &&
-  step?.if === "${{ runner.environment == 'self-hosted' }}" &&
-  step?.['working-directory'] === '${{ runner.temp }}' &&
-  step?.shell === 'bash' &&
-  step?.env?.GH_TOKEN === '${{ github.token }}' &&
-  step?.env?.WORKFLOW_SHA === '${{ github.workflow_sha }}' &&
-  step?.run === canonicalPreflightBootstrap;
+const inlinePreflight =
+  (condition = "${{ runner.environment == 'self-hosted' }}") =>
+  (step) =>
+    step?.uses === undefined &&
+    step?.if === condition &&
+    step?.['working-directory'] === '${{ runner.temp }}' &&
+    step?.shell === 'bash' &&
+    step?.env?.GH_TOKEN === '${{ github.token }}' &&
+    step?.env?.WORKFLOW_SHA === '${{ github.workflow_sha }}' &&
+    step?.run === canonicalPreflightBootstrap;
+const isInlinePreflight = inlinePreflight();
 
 describe('downstream release pool', () => {
   it.each(hostedRoutes)(
@@ -104,17 +107,42 @@ describe('downstream release pool', () => {
   // Instead, ECS-routed prepare runs the inline bootstrap in runner.temp to
   // fetch the pinned scripts at github.workflow_sha via gh api.
   it('runs the shared inline preflight from the running commit, before checkout', () => {
-    const steps = workflow('sync-release-to-oss').jobs.prepare.steps;
-    const preflight = steps.findIndex(isInlinePreflight);
-    const checkout = steps.findIndex((s) =>
-      s.uses?.startsWith('actions/checkout@'),
-    );
-    expect(preflight).toBeGreaterThanOrEqual(0);
-    expect(preflight).toBeLessThan(checkout);
-    for (const step of steps) {
-      expect(String(step.uses ?? '')).not.toMatch(/^\$\//);
+    for (const [file, id] of [
+      ['desktop-release', 'prepare'],
+      ['release-managed-runtime', 'prepare'],
+      ['sync-release-to-oss', 'prepare'],
+    ]) {
+      const steps = workflow(file).jobs[id].steps;
+      const managedPrepare =
+        file === 'release-managed-runtime' && id === 'prepare';
+      const preflight = steps.findIndex(
+        inlinePreflight(
+          managedPrepare
+            ? "${{ runner.environment == 'self-hosted' && steps.gate.outputs.eligible == 'true' }}"
+            : undefined,
+        ),
+      );
+      const checkout = steps.findIndex((s) =>
+        s.uses?.startsWith('actions/checkout@'),
+      );
+      expect(preflight, `${file}/${id}`).toBeGreaterThanOrEqual(0);
+      if (checkout !== -1)
+        expect(preflight, `${file}/${id}`).toBeLessThan(checkout);
+      if (managedPrepare) {
+        const gate = steps.findIndex((s) => s.id === 'gate');
+        expect(gate).toBeGreaterThanOrEqual(0);
+        expect(gate).toBeLessThan(preflight);
+        expect(steps[checkout]?.if).toBe(
+          "${{ steps.gate.outputs.eligible == 'true' }}",
+        );
+      }
+      for (const step of steps) {
+        expect(String(step.uses ?? ''), `${file}/${id}`).not.toMatch(/^\$\//);
+      }
     }
-    const prepareSetupNodes = steps.filter((s) =>
+    const prepareSetupNodes = workflow(
+      'sync-release-to-oss',
+    ).jobs.prepare.steps.filter((s) =>
       s.uses?.startsWith('actions/setup-node@'),
     );
     expect(prepareSetupNodes.length).toBeGreaterThan(0);
