@@ -228,31 +228,58 @@ function stripDisallowedPatchControlChars(value: string): string {
     : result;
 }
 
+function utf8CodeUnitBytes(codeUnit: number): number {
+  if (codeUnit <= 0x7f) return 1;
+  if (codeUnit <= 0x7ff) return 2;
+  return 3;
+}
+
 /**
- * Sanitize and bound a unified diff patch. When truncation occurs, cuts at the
- * last complete newline boundary within `maxChars` when possible and guards
- * against splitting a UTF-16 surrogate pair.
+ * Sanitize and bound a unified diff patch by UTF-8 byte length. When truncation
+ * occurs, cuts at the last complete newline boundary within `maxBytes` when
+ * possible and never splits a multi-byte UTF-8 character or UTF-16 surrogate
+ * pair.
  */
 export function sanitizeBoundedPatch(
   raw: unknown,
-  maxChars = GITHUB_PR_FILE_DIFF_PATCH_MAX,
+  maxBytes = GITHUB_PR_FILE_DIFF_PATCH_MAX,
 ): { patch: string; truncated: boolean } {
   if (typeof raw !== 'string' || raw.length === 0) {
     return { patch: '', truncated: false };
   }
   const cleaned = stripDisallowedPatchControlChars(raw);
-  if (cleaned.length <= maxChars) {
+  if (Buffer.byteLength(cleaned, 'utf8') <= maxBytes) {
     return { patch: cleaned, truncated: false };
   }
-  let end = maxChars;
-  if (end > 0) {
-    const code = cleaned.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      end -= 1;
+  let bytes = 0;
+  let fitEnd = 0;
+  let lastNewlineCut = 0;
+  for (let i = 0; i < cleaned.length; ) {
+    const code = cleaned.charCodeAt(i);
+    if (code === 10) {
+      // Slicing up to `i` excludes this newline itself, keeping UTF-8 length <= maxBytes.
+      lastNewlineCut = i;
     }
+    let step = 1;
+    let charBytes: number;
+    if (
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < cleaned.length &&
+      cleaned.charCodeAt(i + 1) >= 0xdc00 &&
+      cleaned.charCodeAt(i + 1) <= 0xdfff
+    ) {
+      step = 2;
+      charBytes = 4;
+    } else {
+      charBytes = utf8CodeUnitBytes(code);
+    }
+    if (bytes + charBytes > maxBytes) break;
+    bytes += charBytes;
+    i += step;
+    fitEnd = i;
   }
-  const lastNewline = cleaned.lastIndexOf('\n', end);
-  const cut = lastNewline > 0 ? lastNewline : end;
+  const cut = lastNewlineCut > 0 ? lastNewlineCut : fitEnd;
   return { patch: cleaned.slice(0, cut), truncated: true };
 }
 
@@ -270,7 +297,7 @@ function extractBlobCommitSha(blobUrl: string | undefined): string | undefined {
 export function parseGitHubPullRequestFilesPageRest(
   rawJson: string,
   page: number,
-  maxPatchChars = GITHUB_PR_FILE_DIFF_PATCH_MAX,
+  maxPatchBytes = GITHUB_PR_FILE_DIFF_PATCH_MAX,
 ): FetchGitHubPullRequestFilesPageResult {
   let parsed: unknown;
   try {
@@ -325,7 +352,7 @@ export function parseGitHubPullRequestFilesPageRest(
 
     const { patch, truncated: patchTruncated } = sanitizeBoundedPatch(
       item['patch'],
-      maxPatchChars,
+      maxPatchBytes,
     );
 
     if (patch.length > 0) {
@@ -341,7 +368,7 @@ export function parseGitHubPullRequestFilesPageRest(
         ...(blobUrl !== undefined ? { blobUrl } : {}),
       });
     } else {
-      const isTooLarge = changes > 0;
+      const isTooLarge = changes > 0 || patchTruncated;
       const noPatchReason: GitHubPullRequestFileNoPatchReason = isTooLarge
         ? 'too_large'
         : status === 'renamed'
@@ -637,6 +664,27 @@ export async function fetchWorkspaceGitHubPullRequestFileDiff(
         reason: 'head_mismatch',
         message: 'Pull request head commit changed while loading file diff.',
       };
+    }
+    if (
+      effectiveHeadSha !== undefined &&
+      pageResult.page.observedBlobHeadSha === undefined
+    ) {
+      const confirm = await resolveWorkspacePullRequestHead(cwd, prNumber, {
+        ...(options?.repo !== undefined ? { repo: options.repo } : {}),
+        ...(options?.env !== undefined ? { env: options.env } : {}),
+        ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+      });
+      if (confirm.kind === 'error') return confirm;
+      if (
+        confirm.url !== resolved.url ||
+        (confirm.headSha !== undefined && confirm.headSha !== effectiveHeadSha)
+      ) {
+        return {
+          kind: 'error',
+          reason: 'head_mismatch',
+          message: 'Pull request head commit changed while loading file diff.',
+        };
+      }
     }
     if (
       effectiveHeadSha === undefined &&

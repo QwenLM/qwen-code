@@ -28,6 +28,7 @@ import {
   registerWorkspaceGitHubPrFileDiffRoutes,
   type WorkspaceGitHubPrFileDiffRouteDeps,
 } from './workspace-github-pr-file-diff.js';
+import { registerWorkspaceGitHubPrDecisionRoutes } from './workspace-github-pr-decision.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const PR_URL = 'https://github.com/QwenLM/qwen-code/pull/42';
@@ -94,18 +95,35 @@ const sampleFile = (
 
 const okPage = (
   files: GitHubPullRequestFileDiff[],
-  opts: { page?: number; hasMore?: boolean; observedBlobHeadSha?: string } = {},
-): FetchGitHubPullRequestFilesPageResult => ({
-  kind: 'ok',
-  page: {
-    page: opts.page ?? 1,
-    files,
-    hasMore: opts.hasMore ?? false,
-    ...(opts.observedBlobHeadSha !== undefined
-      ? { observedBlobHeadSha: opts.observedBlobHeadSha }
-      : {}),
-  },
-});
+  opts: {
+    page?: number;
+    hasMore?: boolean;
+    observedBlobHeadSha?: string | null;
+  } = {},
+): FetchGitHubPullRequestFilesPageResult => {
+  let derivedSha: string | undefined;
+  if (opts.observedBlobHeadSha === undefined) {
+    for (const f of files) {
+      if (f.status === 'removed' || !f.blobUrl) continue;
+      const m = /\/blob\/([0-9a-f]{40})\//i.exec(f.blobUrl);
+      if (m?.[1]) {
+        derivedSha = m[1].toLowerCase();
+        break;
+      }
+    }
+  } else if (opts.observedBlobHeadSha !== null) {
+    derivedSha = opts.observedBlobHeadSha;
+  }
+  return {
+    kind: 'ok',
+    page: {
+      page: opts.page ?? 1,
+      files,
+      hasMore: opts.hasMore ?? false,
+      ...(derivedSha !== undefined ? { observedBlobHeadSha: derivedSha } : {}),
+    },
+  };
+};
 
 function createApp(
   opts: Partial<WorkspaceGitHubPrFileDiffRouteDeps> & {
@@ -241,6 +259,12 @@ describe('workspace GitHub PR file diff route', () => {
     expect(badHeadSha.status).toBe(400);
     expect(badHeadSha.body.code).toBe('invalid_pr_head_sha');
 
+    const shortHeadSha = await request(app).get(
+      '/workspaces/primary/github/prs/42/files/diff?path=src%2Fapp.ts&headSha=abcdef1',
+    );
+    expect(shortHeadSha.status).toBe(400);
+    expect(shortHeadSha.body.code).toBe('invalid_pr_head_sha');
+
     const disallowedHost = await request(app).get(
       '/workspaces/primary/github/prs/42/files/diff?path=src%2Fapp.ts&repo=evil.example.com%2Forg%2Frepo',
     );
@@ -262,10 +286,14 @@ describe('workspace GitHub PR file diff route', () => {
         resolvePullRequestHead: async () => okHead({ headSha: currentHead }),
         fetchPullRequestFilesPage: async () =>
           okPage([
-            sampleFile({ patch: `@@ -1 +1 @@\n+${currentHead}` }),
+            sampleFile({
+              patch: `@@ -1 +1 @@\n+${currentHead}`,
+              blobUrl: `https://github.com/QwenLM/qwen-code/blob/${currentHead}/src%2Fapp.ts`,
+            }),
             sampleFile({
               path: 'src/other.ts',
               patch: `@@ -1 +1 @@\n+other-${currentHead}`,
+              blobUrl: `https://github.com/QwenLM/qwen-code/blob/${currentHead}/src%2Fother.ts`,
             }),
           ]),
       });
@@ -512,7 +540,11 @@ describe('createWorkspacePrFileDiffCache coalescing, abort, and eviction', () =>
       fetchPage: async () => {
         calls += 1;
         return okPage([
-          sampleFile({ path: 'a.ts', patch: '@@ -1 +1 @@\n+fresh' }),
+          sampleFile({
+            path: 'a.ts',
+            patch: '@@ -1 +1 @@\n+fresh',
+            blobUrl: `https://github.com/QwenLM/qwen-code/blob/${HEAD_B}/a.ts`,
+          }),
         ]);
       },
     });
@@ -590,5 +622,272 @@ describe('createWorkspacePrFileDiffCache coalescing, abort, and eviction', () =>
       { effectiveCwd: path.join(tempRoot, 'linked-wt') },
     );
     expect(fetches).toBe(2);
+  });
+
+  it('prevents a slower pre-refresh fetch from overwriting newer refresh=1 cache contents', async () => {
+    const cache = createWorkspacePrFileDiffCache();
+    let releaseSlow!: () => void;
+    const slowGate = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    let pageCalls = 0;
+
+    const slowPromise = cache.getOrLoad(
+      '/repo',
+      undefined,
+      42,
+      'src/app.ts',
+      {
+        resolveHead: async () => okHead({ headSha: HEAD_A }),
+        isResolvedHostAllowed: async () => true,
+        fetchPage: async () => {
+          pageCalls += 1;
+          await slowGate;
+          return okPage([
+            sampleFile({ patch: '@@ -1 +1 @@\n+old-before-refresh' }),
+          ]);
+        },
+      },
+      { headSha: HEAD_A },
+    );
+
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // Concurrent refresh=1 on the same headSha finishes first with fresh diff.
+    const refreshRes = await cache.getOrLoad(
+      '/repo',
+      undefined,
+      42,
+      'src/app.ts',
+      {
+        resolveHead: async () => okHead({ headSha: HEAD_A }),
+        isResolvedHostAllowed: async () => true,
+        fetchPage: async () => {
+          pageCalls += 1;
+          return okPage([
+            sampleFile({ patch: '@@ -1 +1 @@\n+new-after-refresh' }),
+          ]);
+        },
+      },
+      { headSha: HEAD_A, refresh: true },
+    );
+    expect(refreshRes.kind === 'ok' && refreshRes.file.patch).toContain(
+      '+new-after-refresh',
+    );
+
+    // Release the slower pre-refresh request; it must not clobber the fresh cache.
+    releaseSlow();
+    await slowPromise;
+
+    const thirdRead = await cache.getOrLoad(
+      '/repo',
+      undefined,
+      42,
+      'src/app.ts',
+      {
+        resolveHead: async () => {
+          throw new Error('should serve from fresh cache');
+        },
+        isResolvedHostAllowed: async () => true,
+        fetchPage: async () => {
+          throw new Error('should serve from fresh cache');
+        },
+      },
+      { headSha: HEAD_A },
+    );
+    expect(thirdRead.kind === 'ok' && thirdRead.file.patch).toContain(
+      '+new-after-refresh',
+    );
+    expect(pageCalls).toBe(2);
+  });
+
+  it('returns 409 pr_head_mismatch immediately when expectedHeadSha lags resolved head without evicting a valid newer cache', async () => {
+    const primary = makeRuntime(tempRoot, 'primary', true, true);
+    const { app, fetchPullRequestFilesPage } = createApp({
+      runtimes: [primary],
+      resolvePullRequestHead: async () => okHead({ headSha: HEAD_B }),
+      fetchPullRequestFilesPage: async () =>
+        okPage([
+          sampleFile({
+            path: 'src/renamed.ts',
+            blobUrl: `https://github.com/QwenLM/qwen-code/blob/${HEAD_B}/src%2Frenamed.ts`,
+          }),
+        ]),
+    });
+
+    // Warm the cache on the current head HEAD_B.
+    const warm = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Frenamed.ts&headSha=${HEAD_B}`,
+    );
+    expect(warm.status).toBe(200);
+    expect(fetchPullRequestFilesPage).toHaveBeenCalledTimes(1);
+
+    // Stale caller carrying HEAD_A gets 409 immediately without fetching pages or evicting HEAD_B cache.
+    const res = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Fold-name.ts&headSha=${HEAD_A}`,
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('pr_head_mismatch');
+    expect(fetchPullRequestFilesPage).toHaveBeenCalledTimes(1);
+
+    // Fresh caller on HEAD_B still hits cache with zero extra page fetches.
+    const stillWarm = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Frenamed.ts&headSha=${HEAD_B}`,
+    );
+    expect(stillWarm.status).toBe(200);
+    expect(fetchPullRequestFilesPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-verifies headSha for removed-only pages and returns 409 pr_head_mismatch if head moved mid-fetch', async () => {
+    const primary = makeRuntime(tempRoot, 'primary', true, true);
+    let headCall = 0;
+    const { app, resolvePullRequestHead } = createApp({
+      runtimes: [primary],
+      resolvePullRequestHead: async () => {
+        headCall += 1;
+        return okHead({ headSha: headCall === 1 ? HEAD_A : HEAD_B });
+      },
+      fetchPullRequestFilesPage: async () =>
+        okPage(
+          [
+            sampleFile({
+              path: 'src/deleted.ts',
+              status: 'removed',
+              additions: 0,
+              deletions: 3,
+              changes: 3,
+              patch: '@@ -1,3 +0,0 @@\n-a\n-b\n-c',
+              blobUrl: `https://github.com/QwenLM/qwen-code/blob/${HEAD_A}/src%2Fdeleted.ts`,
+            }),
+          ],
+          { observedBlobHeadSha: null },
+        ),
+    });
+
+    const res = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Fdeleted.ts&headSha=${HEAD_A}`,
+    );
+    expect(res.status).toBe(409);
+    expect(res.body.code).toBe('pr_head_mismatch');
+    expect(resolvePullRequestHead).toHaveBeenCalledTimes(2);
+  });
+
+  it('enforces maxPrBytes using UTF-8 byte length rather than UTF-16 code units', async () => {
+    const cache = createWorkspacePrFileDiffCache({
+      maxPrBytes: 1_500,
+      maxTotalBytes: 4_000,
+    });
+    // ~1,005 UTF-16 chars, but 3,015 UTF-8 bytes (> 1,500 byte ceiling).
+    const cjkPatch = `+${'汉'.repeat(1_004)}`;
+    expect(cjkPatch.length).toBeLessThan(1_500);
+    expect(Buffer.byteLength(cjkPatch, 'utf8')).toBeGreaterThan(1_500);
+
+    let fetches = 0;
+    const loader = {
+      resolveHead: async () => okHead(),
+      isResolvedHostAllowed: async () => true,
+      fetchPage: async () => {
+        fetches += 1;
+        return okPage([sampleFile({ patch: cjkPatch })]);
+      },
+    };
+    await cache.getOrLoad('/repo', undefined, 42, 'src/app.ts', loader);
+    await cache.getOrLoad('/repo', undefined, 42, 'src/app.ts', loader);
+    // Must not have been cached because UTF-8 bytes exceed maxPrBytes.
+    expect(fetches).toBe(2);
+  });
+
+  it('invalidates fileDiffCache when GET /decision?refresh=1 runs on the same PR with unchanged headSha', async () => {
+    const primary = makeRuntime(tempRoot, 'primary', true, true);
+    const cache = createWorkspacePrFileDiffCache();
+    let patchVersion = 1;
+    const app = express();
+    const registry = createWorkspaceRegistry([primary]);
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDecision: async () => ({
+        kind: 'ok',
+        decision: {
+          viewerPermission: 'write',
+          viewerLogin: 'alice',
+          viewerCanMergeAsAdmin: false,
+          number: 42,
+          url: PR_URL,
+          title: 'PR #42',
+          state: 'open',
+          isDraft: false,
+          author: 'alice',
+          headSha: HEAD_A,
+          baseRefName: 'main',
+          headRefName: 'feat',
+          isCrossRepository: false,
+          additions: 1,
+          deletions: 1,
+          changedFiles: 1,
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-21T00:00:00Z',
+          checks: {
+            items: [],
+            overall: 'passing',
+            passingCount: 0,
+            failingCount: 0,
+            pendingCount: 0,
+            skippedCount: 0,
+            totalCount: 0,
+          },
+          reviewDecision: null,
+          approvedBy: [],
+          approvedByTotal: 0,
+          blockingReviews: [],
+          unresolvedReviewThreads: 0,
+          mergeable: 'mergeable',
+          mergeStateStatus: 'clean',
+          allowedMergeMethods: ['squash', 'merge'],
+          autoMergeAllowed: false,
+          autoMergeRequest: null,
+          labels: [],
+          recentComments: [],
+        },
+      }),
+      onRefresh: (cwd, prNumber) => {
+        cache.invalidate(cwd, prNumber);
+      },
+    });
+    registerWorkspaceGitHubPrFileDiffRoutes(app, {
+      workspaceRegistry: registry,
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      cache,
+      resolvePullRequestHead: async () => okHead({ headSha: HEAD_A }),
+      fetchPullRequestFilesPage: async () =>
+        okPage([
+          sampleFile({
+            patch: `@@ -1 +1 @@\n+version-${patchVersion}`,
+          }),
+        ]),
+    });
+
+    const first = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Fapp.ts&headSha=${HEAD_A}`,
+    );
+    expect(first.status).toBe(200);
+    expect(first.body.file.patch).toContain('+version-1');
+
+    // Retarget base branch keeps headSha=HEAD_A unchanged but changes diff.
+    patchVersion = 2;
+    const decRefresh = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision?refresh=1',
+    );
+    expect(decRefresh.status).toBe(200);
+
+    // Even without refresh=1 on the diff route, the cached v1 entry was invalidated.
+    const second = await request(app).get(
+      `/workspaces/primary/github/prs/42/files/diff?path=src%2Fapp.ts&headSha=${HEAD_A}`,
+    );
+    expect(second.status).toBe(200);
+    expect(second.body.file.patch).toContain('+version-2');
   });
 });

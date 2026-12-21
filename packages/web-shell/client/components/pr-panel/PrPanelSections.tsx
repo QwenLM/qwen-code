@@ -477,6 +477,8 @@ interface PrPanelChangesFileListProps {
   filesHeadSha?: string;
   files: readonly DaemonGitHubPullRequestFile[];
   emptyFilterMessage: string;
+  refreshServerDiffOnFirstExpand?: boolean;
+  onInitialDiffRefreshConsumed?: () => void;
   fetchFileDiff?: PrFileDiffFetcher;
   onRefreshPr?: () => void;
   onAddToChatText?: (text: string) => void;
@@ -489,6 +491,8 @@ function PrPanelChangesFileList({
   filesHeadSha,
   files,
   emptyFilterMessage,
+  refreshServerDiffOnFirstExpand = false,
+  onInitialDiffRefreshConsumed,
   fetchFileDiff,
   onRefreshPr,
   onAddToChatText,
@@ -499,11 +503,15 @@ function PrPanelChangesFileList({
     () => new Set(),
   );
   const [diffByPath, setDiffByPath] = useState<
-    Record<string, PrFileDiffLoadState>
-  >({});
-  const diffByPathRef = useRef<Record<string, PrFileDiffLoadState>>({});
+    Map<string, PrFileDiffLoadState>
+  >(() => new Map());
+  const diffByPathRef = useRef<Map<string, PrFileDiffLoadState>>(new Map());
   diffByPathRef.current = diffByPath;
   const abortMapRef = useRef<Map<string, AbortController>>(new Map());
+  const pendingServerRefreshPathsRef = useRef<Set<string>>(new Set());
+  const pendingServerRefreshRef = useRef(refreshServerDiffOnFirstExpand);
+  const onInitialDiffRefreshConsumedRef = useRef(onInitialDiffRefreshConsumed);
+  onInitialDiffRefreshConsumedRef.current = onInitialDiffRefreshConsumed;
   const genRef = useRef(0);
   const fetchFileDiffRef = useRef(fetchFileDiff);
   fetchFileDiffRef.current = fetchFileDiff;
@@ -519,17 +527,24 @@ function PrPanelChangesFileList({
   }, []);
 
   const loadFileDiff = useCallback(
-    (filePath: string, refresh = false) => {
+    (filePath: string, refresh = false, consumedInitialRefresh = false) => {
       const fetcher = fetchFileDiffRef.current;
       if (!fetcher) return;
       const existingController = abortMapRef.current.get(filePath);
       if (existingController) existingController.abort();
       const controller = new AbortController();
       abortMapRef.current.set(filePath, controller);
+      if (consumedInitialRefresh) {
+        pendingServerRefreshPathsRef.current.add(filePath);
+      }
       const gen = genRef.current;
       const expectedHeadSha = filesHeadSha;
 
-      setDiffByPath((prev) => ({ ...prev, [filePath]: { kind: 'loading' } }));
+      setDiffByPath((prev) => {
+        const next = new Map(prev);
+        next.set(filePath, { kind: 'loading' });
+        return next;
+      });
 
       void fetcher(filePath, {
         ...(expectedHeadSha !== undefined ? { headSha: expectedHeadSha } : {}),
@@ -541,47 +556,56 @@ function PrPanelChangesFileList({
           if (abortMapRef.current.get(filePath) === controller) {
             abortMapRef.current.delete(filePath);
           }
+          if (pendingServerRefreshPathsRef.current.delete(filePath)) {
+            onInitialDiffRefreshConsumedRef.current?.();
+          }
           if (
             expectedHeadSha !== undefined &&
             res.headSha !== undefined &&
             res.headSha.toLowerCase() !== expectedHeadSha.toLowerCase()
           ) {
-            setDiffByPath((prev) => ({
-              ...prev,
-              [filePath]: {
+            setDiffByPath((prev) => {
+              const next = new Map(prev);
+              next.set(filePath, {
                 kind: 'error',
                 cliUnavailable: false,
                 headMismatch: true,
                 detail: `${res.headSha!.slice(0, 7)} ≠ ${expectedHeadSha.slice(0, 7)}`,
-              },
-            }));
+              });
+              return next;
+            });
             return;
           }
-          setDiffByPath((prev) => ({
-            ...prev,
-            [filePath]: { kind: 'ready', file: res.file },
-          }));
+          setDiffByPath((prev) => {
+            const next = new Map(prev);
+            next.set(filePath, { kind: 'ready', file: res.file });
+            return next;
+          });
         })
         .catch((err) => {
           if (controller.signal.aborted || genRef.current !== gen) return;
           if (abortMapRef.current.get(filePath) === controller) {
             abortMapRef.current.delete(filePath);
           }
+          if (pendingServerRefreshPathsRef.current.delete(filePath)) {
+            pendingServerRefreshRef.current = true;
+          }
           const code = extractDiffErrorCode(err);
           const cliUnavailable = code === 'github_cli_unavailable';
           const headMismatch = code === 'pr_head_mismatch';
           const notFound =
             code === 'pr_file_not_found' || code === 'pr_not_found';
-          setDiffByPath((prev) => ({
-            ...prev,
-            [filePath]: {
+          setDiffByPath((prev) => {
+            const next = new Map(prev);
+            next.set(filePath, {
               kind: 'error',
               cliUnavailable,
               ...(headMismatch ? { headMismatch: true } : {}),
               ...(notFound ? { notFound: true } : {}),
               detail: cliUnavailable ? null : extractDiffErrorMessage(err),
-            },
-          }));
+            });
+            return next;
+          });
         });
     },
     [filesHeadSha],
@@ -596,10 +620,13 @@ function PrPanelChangesFileList({
         if (controller) {
           controller.abort();
           abortMapRef.current.delete(filePath);
+          if (pendingServerRefreshPathsRef.current.delete(filePath)) {
+            pendingServerRefreshRef.current = true;
+          }
           setDiffByPath((prev) => {
-            if (prev[filePath]?.kind !== 'loading') return prev;
-            const next = { ...prev };
-            delete next[filePath];
+            if (prev.get(filePath)?.kind !== 'loading') return prev;
+            const next = new Map(prev);
+            next.delete(filePath);
             return next;
           });
         }
@@ -615,9 +642,15 @@ function PrPanelChangesFileList({
         next.add(filePath);
         return next;
       });
-      const current = diffByPathRef.current[filePath];
+      const current = diffByPathRef.current.get(filePath);
       if (!current || current.kind === 'error') {
-        loadFileDiff(filePath, current?.kind === 'error');
+        const consumeRefresh = pendingServerRefreshRef.current;
+        if (consumeRefresh) pendingServerRefreshRef.current = false;
+        loadFileDiff(
+          filePath,
+          consumeRefresh || current?.kind === 'error',
+          consumeRefresh,
+        );
       }
     },
     [expandedPaths, loadFileDiff],
@@ -633,7 +666,7 @@ function PrPanelChangesFileList({
         const meta = FILE_STATUS_META[classifyFileDelta(file)];
         const label = t(meta.labelKey);
         const expanded = diffSupported && expandedPaths.has(file.path);
-        const diffState = diffByPath[file.path];
+        const diffState = diffByPath.get(file.path);
         const rowSummary = (
           <>
             {diffSupported &&
@@ -738,6 +771,8 @@ export function PrPanelChangesSection({
   prUrl,
   filesState,
   filesResetKey,
+  refreshServerDiffOnFirstExpand = false,
+  onInitialDiffRefreshConsumed,
   fileFilterQuery,
   onFileFilterChange,
   onRetry,
@@ -750,6 +785,8 @@ export function PrPanelChangesSection({
   prUrl?: string;
   filesState: FilesLoadState;
   filesResetKey?: string;
+  refreshServerDiffOnFirstExpand?: boolean;
+  onInitialDiffRefreshConsumed?: () => void;
   fileFilterQuery: string;
   onFileFilterChange: (value: string) => void;
   onRetry: () => void;
@@ -932,6 +969,8 @@ export function PrPanelChangesSection({
                     ? 'githubPrDetail.files.filterNoMatchesLoaded'
                     : 'githubPrDetail.files.filterNoMatches',
                 )}
+                refreshServerDiffOnFirstExpand={refreshServerDiffOnFirstExpand}
+                onInitialDiffRefreshConsumed={onInitialDiffRefreshConsumed}
                 fetchFileDiff={fetchFileDiff}
                 onRefreshPr={onRefreshPr}
                 onAddToChatText={onAddToChatText}

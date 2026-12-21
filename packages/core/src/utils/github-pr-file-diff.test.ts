@@ -108,18 +108,39 @@ describe('sanitizeBoundedPatch', () => {
     });
   });
 
-  it('truncates at a newline boundary and never splits a UTF-16 surrogate pair', () => {
+  it('truncates by UTF-8 byte length at newline boundaries without splitting multi-byte chars or surrogate pairs', () => {
     const patch = '@@ -1,2 +1,2 @@\n+line-one\n+line-two';
     expect(sanitizeBoundedPatch(patch, 26)).toEqual({
       patch: '@@ -1,2 +1,2 @@\n+line-one',
       truncated: true,
     });
+    // Exact byte match right before a newline keeps the full first line.
+    expect(sanitizeBoundedPatch('12345\n67890', 5)).toEqual({
+      patch: '12345',
+      truncated: true,
+    });
 
+    // 500 lines x 96 CJK chars = 145,018 UTF-8 bytes (> 128 KiB) while UTF-16 length is only 49,000.
+    const cjkPatch = Array.from(
+      { length: 500 },
+      () => `+${'汉'.repeat(96)}`,
+    ).join('\n');
+    expect(Buffer.byteLength(cjkPatch, 'utf8')).toBeGreaterThan(128 * 1024);
+    const bounded = sanitizeBoundedPatch(cjkPatch);
+    expect(bounded.truncated).toBe(true);
+    expect(Buffer.byteLength(bounded.patch, 'utf8')).toBeLessThanOrEqual(
+      128 * 1024,
+    );
+    expect(bounded.patch.endsWith('汉')).toBe(true);
+
+    // '+' (1B) + 'a'*5 (5B) = 6B, followed by 4-byte emoji surrogate pair (bytes 7..10).
     const singleLine = `+${'a'.repeat(5)}😀tail`;
-    // '+' (1) + 'a'*5 (5) = 6, followed by surrogate pair at indices 6,7.
-    const cutAtHighSurrogate = sanitizeBoundedPatch(singleLine, 7);
-    expect(cutAtHighSurrogate.truncated).toBe(true);
-    expect(cutAtHighSurrogate.patch).toBe('+aaaaa');
+    const cutBeforeEmoji = sanitizeBoundedPatch(singleLine, 9);
+    expect(cutBeforeEmoji.truncated).toBe(true);
+    expect(cutBeforeEmoji.patch).toBe('+aaaaa');
+    expect(Buffer.byteLength(cutBeforeEmoji.patch, 'utf8')).toBeLessThanOrEqual(
+      9,
+    );
   });
 });
 
@@ -424,6 +445,13 @@ describe('resolveWorkspacePullRequestHead & fetchWorkspaceGitHubPullRequestFileD
       }),
     });
     mockExecOnce({ stdout: JSON.stringify([]) });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        number: 42,
+        url: PR_URL,
+        headRefOid: HEAD_SHA,
+      }),
+    });
 
     const missing = await fetchWorkspaceGitHubPullRequestFileDiff(
       repoDir,
@@ -431,6 +459,43 @@ describe('resolveWorkspacePullRequestHead & fetchWorkspaceGitHubPullRequestFileD
       'src/missing.ts',
     );
     expect(missing).toMatchObject({ kind: 'error', reason: 'not_found' });
+  });
+
+  it('re-verifies headRefOid on removed-only pages and reports head_mismatch when head moved', async () => {
+    mockExecOnce({
+      stdout: JSON.stringify({
+        number: 42,
+        url: PR_URL,
+        headRefOid: HEAD_SHA,
+      }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify([
+        {
+          filename: 'src/deleted.ts',
+          status: 'removed',
+          additions: 0,
+          deletions: 4,
+          changes: 4,
+          patch: '@@ -1,4 +0,0 @@\n-a\n-b\n-c\n-d',
+          blob_url: `https://github.com/QwenLM/qwen-code/blob/${HEAD_SHA}/src%2Fdeleted.ts`,
+        },
+      ]),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        number: 42,
+        url: PR_URL,
+        headRefOid: OTHER_SHA,
+      }),
+    });
+
+    const res = await fetchWorkspaceGitHubPullRequestFileDiff(
+      repoDir,
+      42,
+      'src/deleted.ts',
+    );
+    expect(res).toMatchObject({ kind: 'error', reason: 'head_mismatch' });
   });
 
   it('allows explicit repo in a non-git directory and rejects missing repo without git root', async () => {

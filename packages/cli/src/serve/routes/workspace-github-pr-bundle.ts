@@ -142,6 +142,9 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     workspaceRegistry: deps.workspaceRegistry,
     sendBridgeError: deps.sendBridgeError,
     cache: decisionCache,
+    onRefresh: (cwd, prNumber) => {
+      fileDiffCache.invalidate(cwd, prNumber);
+    },
     fetchAutomationReports: async (decision, runtime, signal, opts) => {
       if (signal?.aborted) {
         throw new Error('The GitHub request was aborted.');

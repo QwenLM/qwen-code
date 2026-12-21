@@ -169,7 +169,8 @@ describe('PrPanelView S3 per-file unified diff', () => {
     expect(fetchFileDiff).toHaveBeenCalledTimes(1);
     expect(byId('pr-panel-file-diff')).not.toBeNull();
 
-    // Refreshing the PR collapses rows and invalidates client diff cache.
+    // Refreshing the PR collapses rows and forces refresh=1 on the first subsequent expand,
+    // while later files reuse the freshly populated server cache.
     await click(byId('pr-panel-refresh')!);
     expect(byId('pr-panel-file-diff')).toBeNull();
 
@@ -178,6 +179,63 @@ describe('PrPanelView S3 per-file unified diff', () => {
     );
     await click(togglesAfterRefresh[1]!);
     expect(fetchFileDiff).toHaveBeenCalledTimes(2);
+    expect(fetchFileDiff).toHaveBeenLastCalledWith(
+      'packages/web-shell/modified.ts',
+      expect.objectContaining({ headSha: SAMPLE_HEAD_SHA, refresh: true }),
+    );
+
+    fetchFileDiff.mockResolvedValueOnce(
+      makeSampleFileDiffResponse({ path: 'packages/web-shell/new-file.ts' }),
+    );
+    await click(togglesAfterRefresh[0]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(3);
+    expect(fetchFileDiff.mock.calls[2]?.[1]?.refresh).toBeUndefined();
+
+    // Switching away to Summary and back to Changes must not re-send refresh=true once consumed.
+    await click(byId('pr-panel-tab-summary')!);
+    await click(byId('pr-panel-tab-changes')!);
+    fetchFileDiff.mockResolvedValueOnce(
+      makeSampleFileDiffResponse({ path: 'packages/web-shell/modified.ts' }),
+    );
+    await click(allById<HTMLButtonElement>('pr-panel-file-toggle')[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(4);
+    expect(fetchFileDiff.mock.calls[3]?.[1]?.refresh).toBeUndefined();
+  });
+
+  it('safely expands root-level files named after Object.prototype keys such as constructor', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(
+      makeSampleFilesPayload({
+        files: [
+          { path: 'constructor', additions: 1, deletions: 0 },
+          { path: 'toString', additions: 1, deletions: 0 },
+          { path: '__proto__', additions: 1, deletions: 0 },
+        ],
+      }),
+    );
+    const fetchFileDiff = vi.fn<PrFileDiffFetcher>(async (filePath) =>
+      makeSampleFileDiffResponse({
+        path: filePath,
+        patch: `@@ -0,0 +1 @@\n+content for ${filePath}`,
+      }),
+    );
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    const toggles = allById<HTMLButtonElement>('pr-panel-file-toggle');
+    expect(toggles).toHaveLength(3);
+    for (const toggle of toggles) {
+      await click(toggle);
+    }
+
+    expect(fetchFileDiff).toHaveBeenCalledTimes(3);
+    const diffs = allById('pr-panel-file-diff');
+    expect(diffs).toHaveLength(3);
+    expect(diffs[0]?.textContent).toContain('+content for constructor');
+    expect(diffs[1]?.textContent).toContain('+content for toString');
+    expect(diffs[2]?.textContent).toContain('+content for __proto__');
   });
 
   it('aborts an in-flight diff load when the file row is collapsed early', async () => {

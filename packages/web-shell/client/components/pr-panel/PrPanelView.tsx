@@ -437,6 +437,9 @@ export function PrPanelView({
     kind: 'idle',
   });
   const [filesEpoch, setFilesEpoch] = useState(0);
+  const [manualRefreshEpoch, setManualRefreshEpoch] = useState(0);
+  const [pendingServerDiffRefresh, setPendingServerDiffRefresh] =
+    useState(false);
   const [fileFilterQuery, setFileFilterQuery] = useState('');
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
@@ -719,6 +722,8 @@ export function PrPanelView({
     setDiscussion(null);
     setDiscussionError(null);
     setFilesState({ kind: 'idle' });
+    setManualRefreshEpoch(0);
+    setPendingServerDiffRefresh(false);
     setFileFilterQuery('');
     setFeedback(null);
     setConfirmCloseOpen(false);
@@ -834,6 +839,8 @@ export function PrPanelView({
   );
 
   const handleRefreshAll = useCallback(() => {
+    setManualRefreshEpoch((n) => n + 1);
+    setPendingServerDiffRefresh(true);
     void loadDecision(true);
     void loadDiscussion(true);
     // Resolving a known mismatch must revalidate files even on Summary: when
@@ -1836,7 +1843,11 @@ export function PrPanelView({
             prNumber={prNumber}
             prUrl={effectivePrUrl}
             filesState={filesState}
-            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}`}
+            filesResetKey={`${workspaceCwd}:${prNumber}:${repo ?? ''}:${filesState.kind === 'ready' ? filesState.data.headSha : ''}:${filesEpoch}:${manualRefreshEpoch}`}
+            refreshServerDiffOnFirstExpand={pendingServerDiffRefresh}
+            onInitialDiffRefreshConsumed={() =>
+              setPendingServerDiffRefresh(false)
+            }
             fileFilterQuery={fileFilterQuery}
             onFileFilterChange={setFileFilterQuery}
             onRetry={() => {

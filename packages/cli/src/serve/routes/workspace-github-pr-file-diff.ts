@@ -6,10 +6,7 @@
 
 import type { Application, Request, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import {
-  isValidGitHubHeadSha,
-  type GitHubPrActionFailureReason,
-} from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import type { GitHubPrActionFailureReason } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
 import {
   GITHUB_PR_FILE_DIFF_MAX_PAGES,
   fetchGitHubPullRequestFilesPage,
@@ -51,6 +48,8 @@ import {
 } from './workspace-github-pr-discussion.js';
 
 const debugLogger = createDebugLogger('GITHUB_PR_FILE_DIFF');
+
+const FULL_COMMIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i;
 
 export const WORKSPACE_GITHUB_PR_FILE_DIFF_CAPABILITY =
   'workspace_github_pr_file_diff' as const;
@@ -124,6 +123,7 @@ interface CachedPrDiffEntry {
   prUrl: string;
   prHost: string;
   headSha?: string;
+  startedAtSeq: number;
   fetchedAt: number;
   storedAt: number;
   fetchedPages: number;
@@ -150,10 +150,12 @@ type InflightStepResult =
     };
 
 interface InflightStepEntry {
+  cacheKey: string;
   rootKey: string;
   workspaceCwd: string;
   cwdRootKey: string;
   number: number;
+  startedAtSeq: number;
   controller: AbortController;
   subscribers: number;
   invalidated: boolean;
@@ -162,10 +164,12 @@ interface InflightStepEntry {
 
 function approxFileBytes(file: GitHubPullRequestFileDiff): number {
   return (
-    file.path.length +
-    (file.previousPath?.length ?? 0) +
-    (file.patch?.length ?? 0) +
-    (file.blobUrl?.length ?? 0) +
+    Buffer.byteLength(file.path, 'utf8') +
+    (file.previousPath !== undefined
+      ? Buffer.byteLength(file.previousPath, 'utf8')
+      : 0) +
+    (file.patch !== undefined ? Buffer.byteLength(file.patch, 'utf8') : 0) +
+    (file.blobUrl !== undefined ? Buffer.byteLength(file.blobUrl, 'utf8') : 0) +
     128
   );
 }
@@ -211,6 +215,16 @@ export function createWorkspacePrFileDiffCache(
   const inflight = new Map<string, InflightStepEntry>();
   let totalBytes = 0;
   let refreshSeq = 0;
+  let nextReqSeq = 0;
+
+  const invalidateInflightForCacheKey = (targetCacheKey: string): void => {
+    for (const [key, entry] of Array.from(inflight.entries())) {
+      if (entry.cacheKey === targetCacheKey) {
+        entry.invalidated = true;
+        inflight.delete(key);
+      }
+    }
+  };
 
   const resolveRootKey = (workspaceCwd: string): string =>
     findGitRoot(workspaceCwd) ?? workspaceCwd;
@@ -256,11 +270,16 @@ export function createWorkspacePrFileDiffCache(
     workspaceCwd: string,
     cwdRootKey: string,
     prNumber: number,
+    startedAtSeq: number,
     step: Extract<InflightStepResult, { kind: 'ok' }>,
   ): void => {
     if (ttlMs === 0) return;
 
     const existing = cache.get(cacheKey);
+    if (existing !== undefined && existing.startedAtSeq > startedAtSeq) {
+      // Never let a slower earlier fetch overwrite a newer refresh/load.
+      return;
+    }
     const sameHead =
       existing !== undefined &&
       existing.prUrl === step.prUrl &&
@@ -284,6 +303,7 @@ export function createWorkspacePrFileDiffCache(
         prUrl: step.prUrl,
         prHost: step.prHost,
         ...(step.headSha !== undefined ? { headSha: step.headSha } : {}),
+        startedAtSeq,
         fetchedAt: step.fetchedAt,
         storedAt: step.fetchedAt,
         fetchedPages: 1,
@@ -315,6 +335,7 @@ export function createWorkspacePrFileDiffCache(
     totalBytes += addedBytes;
     existing.fetchedPages = step.page.page;
     existing.complete = !step.page.hasMore;
+    existing.startedAtSeq = Math.max(existing.startedAtSeq, startedAtSeq);
     existing.storedAt = step.fetchedAt;
     cache.delete(cacheKey);
     cache.set(cacheKey, existing);
@@ -396,12 +417,15 @@ export function createWorkspacePrFileDiffCache(
     const existing = inflight.get(stepKey);
     if (existing) return subscribeInflight(stepKey, existing, signal);
 
+    const startedAtSeq = ++nextReqSeq;
     const controller = new AbortController();
     const entry: InflightStepEntry = {
+      cacheKey,
       rootKey,
       workspaceCwd,
       cwdRootKey,
       number: prNumber,
+      startedAtSeq,
       controller,
       subscribers: 0,
       invalidated: false,
@@ -433,6 +457,7 @@ export function createWorkspacePrFileDiffCache(
             workspaceCwd,
             cwdRootKey,
             prNumber,
+            startedAtSeq,
             result,
           );
         }
@@ -465,13 +490,18 @@ export function createWorkspacePrFileDiffCache(
       const signal = getOptions?.signal;
 
       let cached = readCached(cacheKey);
-      if (
-        cached !== undefined &&
-        (refresh ||
-          (expectedHeadSha !== undefined &&
-            cached.headSha?.toLowerCase() !== expectedHeadSha))
-      ) {
+      if (refresh) {
         deleteCached(cacheKey);
+        invalidateInflightForCacheKey(cacheKey);
+        cached = undefined;
+      } else if (
+        cached !== undefined &&
+        expectedHeadSha !== undefined &&
+        cached.headSha?.toLowerCase() !== expectedHeadSha
+      ) {
+        // Bypass the cached entry for this request without evicting it yet:
+        // a stale caller carrying an older headSha must not evict a valid
+        // cache entry that already matches GitHub's latest head.
         cached = undefined;
       }
 
@@ -553,6 +583,27 @@ export function createWorkspacePrFileDiffCache(
               resolvedUrl = resolved.url;
               resolvedHost = resolved.host;
               resolvedHeadSha = resolved.headSha;
+              if (
+                expectedHeadSha !== undefined &&
+                resolvedHeadSha !== undefined &&
+                resolvedHeadSha.toLowerCase() !== expectedHeadSha
+              ) {
+                const currentCached = cache.get(cacheKey);
+                if (
+                  currentCached !== undefined &&
+                  currentCached.headSha?.toLowerCase() !==
+                    resolvedHeadSha.toLowerCase()
+                ) {
+                  deleteCached(cacheKey);
+                }
+                return {
+                  kind: 'error',
+                  reason: 'head_mismatch',
+                  message:
+                    'Pull request head commit changed while loading file diff.',
+                  fetchedAt: now(),
+                };
+              }
             }
 
             const pageResult = await loader.fetchPage(
@@ -572,6 +623,33 @@ export function createWorkspacePrFileDiffCache(
                   'Pull request head commit changed while loading file diff.',
                 fetchedAt: now(),
               };
+            }
+            if (
+              resolvedHeadSha !== undefined &&
+              pageResult.page.observedBlobHeadSha === undefined
+            ) {
+              // Removed-only or blob-less pages cannot prove which commit head
+              // they came from via blob_url; confirm the PR head once before
+              // caching or returning so a concurrent push cannot be mislabeled.
+              const confirm = await loader.resolveHead(stepSignal);
+              if (confirm.kind === 'error') {
+                return { ...confirm, fetchedAt: now() };
+              }
+              if (
+                confirm.url !== resolvedUrl ||
+                (confirm.headSha !== undefined &&
+                  confirm.headSha.toLowerCase() !==
+                    resolvedHeadSha.toLowerCase())
+              ) {
+                deleteCached(cacheKey);
+                return {
+                  kind: 'error',
+                  reason: 'head_mismatch',
+                  message:
+                    'Pull request head commit changed while loading file diff.',
+                  fetchedAt: now(),
+                };
+              }
             }
             const effectiveHeadSha =
               resolvedHeadSha ?? pageResult.page.observedBlobHeadSha;
@@ -758,11 +836,12 @@ export function registerWorkspaceGitHubPrFileDiffRoutes(
       if (rawHeadSha !== undefined) {
         if (
           typeof rawHeadSha !== 'string' ||
-          !isValidGitHubHeadSha(rawHeadSha)
+          !FULL_COMMIT_SHA_RE.test(rawHeadSha)
         ) {
           res.status(400).json({
             errorKind: 'parse_error',
-            error: '`headSha` must be a valid hexadecimal commit SHA',
+            error:
+              '`headSha` must be a full 40- or 64-character hexadecimal commit SHA',
             code: 'invalid_pr_head_sha',
             status: 400,
           });
