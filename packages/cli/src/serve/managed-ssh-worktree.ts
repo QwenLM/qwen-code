@@ -418,17 +418,10 @@ async function resolveOriginHeadCommit(repoTop: string): Promise<string> {
 
 async function refreshRemoteDefaultBranch(
   repoTop: string,
-  required: boolean,
 ): Promise<string | null> {
   const branch = await queryRemoteDefaultBranch(repoTop);
   if (!branch) {
     await invalidateOriginHead(repoTop);
-    if (required) {
-      throw new SshWorktreeError(
-        'worktree_remote_default_unresolved',
-        'Remote default branch could not be determined.',
-      );
-    }
     return null;
   }
   let commit: string;
@@ -440,12 +433,6 @@ async function refreshRemoteDefaultBranch(
     ]);
   } catch {
     await invalidateOriginHead(repoTop);
-    if (required) {
-      throw new SshWorktreeError(
-        'worktree_remote_default_unresolved',
-        `Remote default branch was not fetched: ${branch}`,
-      );
-    }
     return null;
   }
   await runGit(repoTop, [
@@ -466,12 +453,6 @@ async function refreshRemoteDefaultBranch(
   }
   if (actual !== `origin/${branch}`) {
     await invalidateOriginHead(repoTop);
-    if (required) {
-      throw new SshWorktreeError(
-        'worktree_remote_default_unresolved',
-        `Could not update origin/HEAD to remote default branch: ${branch}`,
-      );
-    }
     return null;
   }
   return commit;
@@ -595,8 +576,8 @@ export async function executeSshWorktreeOperation(
       'origin',
       '+refs/heads/*:refs/remotes/origin/*',
     ]);
+    const defaultHeadCommit = await refreshRemoteDefaultBranch(repoTop);
     if (cleanRef) {
-      await refreshRemoteDefaultBranch(repoTop, false);
       let headCommit: string;
       try {
         headCommit = await runGit(repoTop, [
@@ -612,8 +593,9 @@ export async function executeSshWorktreeOperation(
       }
       return { fetched: true, headCommit };
     }
-    const defaultHeadCommit = await refreshRemoteDefaultBranch(repoTop, true);
-    return { fetched: true, headCommit: defaultHeadCommit! };
+    return defaultHeadCommit
+      ? { fetched: true, headCommit: defaultHeadCommit }
+      : { fetched: true };
   }
 
   if (operation === 'worktree-current-branch') {
@@ -835,7 +817,7 @@ export async function executeSshMirrorEnsure(
       'origin',
       '+refs/heads/*:refs/remotes/origin/*',
     ]);
-    await refreshRemoteDefaultBranch(mirrorPath, false);
+    await refreshRemoteDefaultBranch(mirrorPath);
   }
   const canonicalPath = await fs.realpath(mirrorPath);
   const headCommit = await runGit(canonicalPath, ['rev-parse', 'HEAD']);

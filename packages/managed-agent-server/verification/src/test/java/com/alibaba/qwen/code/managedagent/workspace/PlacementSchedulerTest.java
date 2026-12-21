@@ -14,6 +14,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.adapter.security.AesGcmSecretProtector;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.alibaba.qwen.code.runtimebroker.spi.SshConnections;
 import com.alibaba.qwen.code.runtimebroker.spi.SshRuntimeNode;
@@ -351,6 +352,38 @@ class PlacementSchedulerTest {
     }
 
     @Test
+    void memberRefreshSucceedsWithoutDefaultBranchAndWorktreeSourceDecidesPerRequest() {
+        scheduler.configureLimits(
+                PlacementScheduler.DEFAULT_MIN_FREE_MEM_BYTES,
+                PlacementScheduler.DEFAULT_MIN_FREE_DISK_BYTES,
+                PlacementScheduler.DEFAULT_PROBE_FRESHNESS_MS,
+                0L,
+                2,
+                2);
+        connections.remoteDefaultUnresolved = true;
+        var placed = scheduler.placeForWorktree(
+                TENANT, ACTOR, new WorkspaceSelection(POOL_WS, "."), "release");
+        assertThat(placed.nodeId()).isEqualTo("build-01");
+        assertThat(connections.mirrorFetchRequests).isNotEmpty();
+        assertThat(connections.mirrorFetchRequests.getLast()).doesNotContainKey("baseRef");
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_READY);
+
+        var binding = new ContextBinding(
+                TENANT, "ws-build-01", 1, "st-build-01", ".", "default", 1);
+        Map<String, Object> explicit = sshService.bootstrapWorktree(binding, "worktree-source",
+                Map.of("baseRef", "release", "preferRemoteRef", true));
+        assertThat(explicit.get("commit")).isEqualTo("release-commit");
+        assertThatThrownBy(() -> sshService.bootstrapWorktree(binding, "worktree-source",
+                Map.of("preferRemoteRef", true)))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .extracting(ex -> ((RuntimeBrokerException) ex).getCode())
+                .isEqualTo("worktree_remote_default_unresolved");
+        assertThat(poolStore.find(TENANT, POOL_WS, "build-01").orElseThrow().mirrorState())
+                .isEqualTo(WorkspacePoolStore.MIRROR_READY);
+    }
+
+    @Test
     void rejectsBindingWorkspaceHostedOnAnotherNode() {
         assertThatThrownBy(() -> scheduler.bindMember(TENANT, ACTOR,
                 new PlacementScheduler.BindCommand(POOL_WS, "build-02", "ws-build-01", null, 100)))
@@ -440,6 +473,7 @@ class PlacementSchedulerTest {
         final List<Map<String, Object>> mirrorFetchRequests = new ArrayList<>();
         int fetchCalls;
         RuntimeException fetchFailure;
+        boolean remoteDefaultUnresolved;
 
         @Override
         public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> request) {
@@ -470,6 +504,22 @@ class PlacementSchedulerTest {
                 fetchCallsByNode.merge(node.nodeId(), 1, Integer::sum);
                 mirrorFetchRequests.add(new LinkedHashMap<>(request));
                 return Map.of("fetched", true);
+            }
+            if ("worktree-source".equals(op)) {
+                boolean explicit = request.get("baseRef") instanceof String baseRef && !baseRef.isBlank();
+                if (remoteDefaultUnresolved && !explicit) {
+                    throw new RuntimeBrokerException(503, "worktree_remote_default_unresolved",
+                            "Remote default branch could not be determined.", true);
+                }
+                if (remoteDefaultUnresolved) {
+                    return Map.of(
+                            "repositoryRelative", ".",
+                            "offset", ".",
+                            "commonDirectory", ".git",
+                            "commonIdentity", "100:200",
+                            "commit", "release-commit",
+                            "branches", List.of("main", "release"));
+                }
             }
             return Map.of();
         }

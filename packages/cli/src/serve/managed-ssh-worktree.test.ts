@@ -535,7 +535,7 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       ),
     ).toBe('v3-trunk\n');
 
-    // 7. Locked origin/HEAD rejects default-dependent requests after rename
+    // 7. Locked origin/HEAD keeps member refresh successful; only default-dependent requests reject
     git(seedClone, ['checkout', '-b', 'next']);
     await fs.writeFile(path.join(seedClone, 'app.txt'), 'v4-next\n', 'utf8');
     git(seedClone, ['commit', '-am', 'next v4']);
@@ -553,19 +553,39 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
     await fs.mkdir(originRefs, { recursive: true });
     const headLock = path.join(originRefs, 'HEAD.lock');
     await fs.writeFile(headLock, 'lock', 'utf8');
-    await expect(
-      executeSshBootstrap({
-        protocolVersion: 1,
-        operation: 'mirror-fetch',
-        nodeId: 'build-01',
-        stateDirectory: stateDir,
-        root: mirrorDir,
-        allowedRoots: [rootsDir],
-        identity,
-        marker,
-        repoUrl: bareUpstream,
-      }),
-    ).rejects.toMatchObject({ code: 'worktree_remote_default_unresolved' });
+    const lockedFetch = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+    });
+    expect(lockedFetch['fetched']).toBe(true);
+    expect(lockedFetch['headCommit']).toBeUndefined();
+    const explicitLockedFetch = await executeSshBootstrap({
+      protocolVersion: 1,
+      operation: 'mirror-fetch',
+      nodeId: 'build-01',
+      stateDirectory: stateDir,
+      root: mirrorDir,
+      allowedRoots: [rootsDir],
+      identity,
+      marker,
+      repoUrl: bareUpstream,
+      baseRef: 'next',
+    });
+    expect(explicitLockedFetch['headCommit']).toBe(nextV4);
+    const explicitLockedSource = await executeSshBootstrap({
+      ...mirrorRequest,
+      operation: 'worktree-source',
+      baseRef: 'next',
+      preferRemoteRef: true,
+    });
+    expect(explicitLockedSource['commit']).toBe(nextV4);
     await expect(
       executeSshBootstrap({
         ...mirrorRequest,
@@ -705,6 +725,13 @@ describe('executeSshBootstrap remote session worktrees (S2)', () => {
       marker,
       repoUrl: bareUpstream,
     };
+    // Scheduler member refresh sends only repoUrl; it must stay successful for READY members.
+    const schedulerRefresh = await executeSshBootstrap({
+      ...explicitRequest,
+      operation: 'mirror-fetch',
+    });
+    expect(schedulerRefresh['fetched']).toBe(true);
+    expect(schedulerRefresh['headCommit']).toBeUndefined();
     const fetchedExplicit = await executeSshBootstrap({
       ...explicitRequest,
       operation: 'mirror-fetch',
