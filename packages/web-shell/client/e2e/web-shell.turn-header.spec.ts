@@ -300,3 +300,73 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await list.evaluate((el) => el.style.removeProperty('width'));
   await expect(execution).toBeVisible();
 });
+
+test('expanding completed steps at the bottom keeps the summary in place', async ({
+  page,
+  baseURL,
+}) => {
+  const chunk = (id: number, sessionUpdate: string, text: string) =>
+    stampedUpdate(id, 1_800_000_000_000 + id * 1000, {
+      sessionUpdate,
+      content: { type: 'text', text },
+    });
+  const events = [
+    chunk(1, 'user_message_chunk', 'Review the report'),
+    chunk(2, 'agent_message_chunk', 'Earlier findings.\n\n'.repeat(25)),
+    turnCompleteEvent('previous', { id: 3 }),
+    chunk(4, 'user_message_chunk', 'Check the file'),
+    chunk(5, 'agent_message_chunk', 'Intermediate findings.\n\n'.repeat(8)),
+    stampedUpdate(6, 1_800_000_006_000, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read',
+      toolName: 'read_file',
+      title: 'read_file',
+      status: 'completed',
+      kind: 'read',
+    }),
+    chunk(7, 'agent_message_chunk', 'Final answer.'),
+    turnCompleteEvent('latest', { id: 8 }),
+  ];
+  const scenario = createWebShellDaemonScenario({ events });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  await page.goto(`/session/${scenario.sessionId}?lang=zh-CN`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const toggle = page
+    .getByRole('button', { name: '展开步骤', exact: true })
+    .last();
+  await expect(toggle).toBeInViewport();
+  await expect
+    .poll(() =>
+      list.evaluate(
+        (el) =>
+          el.scrollTop > 0 &&
+          Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1,
+      ),
+    )
+    .toBe(true);
+  const top = (await toggle.boundingBox())!.y;
+  await toggle.click();
+  const expanded = page.getByRole('button', { name: '折叠步骤', exact: true });
+  await expect(expanded).toBeVisible();
+  // Sample across the disclosure and resize callbacks, including intermediate paints.
+  const maxDrift = await expanded.evaluate(async (el, before) => {
+    let drift = 0;
+    for (let frame = 0; frame < 24; frame++) {
+      await new Promise(requestAnimationFrame);
+      drift = Math.max(
+        drift,
+        Math.abs(el.getBoundingClientRect().top - before),
+      );
+    }
+    return drift;
+  }, top);
+  expect(maxDrift).toBeLessThanOrEqual(2);
+});
