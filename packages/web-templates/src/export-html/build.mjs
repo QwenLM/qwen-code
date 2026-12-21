@@ -936,7 +936,13 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
 // 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_182;
+// Merging main b54f1def0d9b (including #21734 desktop turn headers and #21239
+// live shell group hints; main alone measures 2,181,167 injected JS bytes,
+// component CSS 2,024,776) with PR #21756's virtual-scroll transition and
+// offscreen row/table measurement hooks measures 2,183,547 injected JS bytes
+// on Node 22.23.4 (+2,380 over main; third-party inputs unchanged). Re-track
+// with the same 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_183_547;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

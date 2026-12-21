@@ -694,7 +694,9 @@ export const UserMessage = memo(function UserMessage({
   useLayoutEffect(() => {
     if (!automaticTriggerSource) {
       setExpanded(false);
-      if (!summarizedCommand) measureOverflow();
+      if (!summarizedCommand && typeof ResizeObserver === 'undefined') {
+        measureOverflow();
+      }
     }
     // `editing` is a dep so leaving the editor re-measures the re-shown
     // content: it is `hidden` while editing, which reads as zero height.
@@ -712,7 +714,7 @@ export const UserMessage = memo(function UserMessage({
     if (expandOnSearch && !automaticTriggerSource) setExpanded(true);
   }, [expandOnSearch, automaticTriggerSource]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = contentRef.current;
     if (
       !el ||
@@ -722,11 +724,17 @@ export const UserMessage = memo(function UserMessage({
     ) {
       return;
     }
-    const observer = new ResizeObserver(measureOverflow);
+    // The initial observation also runs after layout. Only a capped bubble
+    // needs a scrollHeight read to distinguish overflow from a 400px fit.
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.height < 400) setHeightOverflowing(false);
+      else measureOverflow();
+    });
     observer.observe(el);
     return () => observer.disconnect();
   }, [
     content,
+    images?.length,
     files?.length,
     editing,
     automaticTriggerSource,
