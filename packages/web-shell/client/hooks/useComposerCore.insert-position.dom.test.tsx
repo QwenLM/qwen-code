@@ -47,7 +47,13 @@ function setTouchMode(enabled: boolean) {
   });
 }
 
-function Harness() {
+function Harness({
+  mountTextarea = true,
+  mountExpandedTextarea = false,
+}: {
+  mountTextarea?: boolean;
+  mountExpandedTextarea?: boolean;
+} = {}) {
   const composer = useComposerCore({
     onSubmit: () => true,
     commands: [],
@@ -56,17 +62,33 @@ function Harness() {
   latest = composer;
   if (composer.mobileComposer) {
     return (
-      <textarea
-        ref={composer.mobileComposer.textareaRef}
-        value={composer.mobileComposer.value}
-        onChange={composer.mobileComposer.onChange}
-      />
+      <>
+        {mountTextarea && (
+          <textarea
+            data-testid="mobile-textarea"
+            ref={composer.mobileComposer.textareaRef}
+            value={composer.mobileComposer.value}
+            onChange={composer.mobileComposer.onChange}
+          />
+        )}
+        {mountExpandedTextarea && (
+          <textarea
+            data-testid="expanded-textarea"
+            ref={composer.mobileComposer.expandedTextareaRef}
+            value={composer.mobileComposer.value}
+            onChange={composer.mobileComposer.onChange}
+          />
+        )}
+      </>
     );
   }
   return <div ref={composer.containerRef} />;
 }
 
-async function mount(touch: boolean) {
+async function mount(
+  touch: boolean,
+  options?: { mountTextarea?: boolean; mountExpandedTextarea?: boolean },
+) {
   setTouchMode(touch);
   container = document.createElement('div');
   document.body.append(container);
@@ -74,7 +96,7 @@ async function mount(touch: boolean) {
   await act(async () => {
     root!.render(
       <I18nProvider language="en">
-        <Harness />
+        <Harness {...options} />
       </I18nProvider>,
     );
   });
@@ -230,5 +252,105 @@ describe('useComposerCore insertText position & getText (#20858)', () => {
       latest!.handle.insertText('/', { position: 'start' });
     });
     expect(latest!.handle.getText()).toBe('//review/');
+  });
+
+  it('reports getTextBeforeCaret from selection.from on CodeMirror', async () => {
+    await mount(false);
+
+    act(() => {
+      latest!.handle.setText('line one\n');
+    });
+    expect(latest!.handle.getText()).toBe('line one\n');
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one\n');
+
+    // Park caret at end of line one (before the trailing newline).
+    act(() => {
+      latest!.viewRef.current!.dispatch({ selection: { anchor: 8 } });
+    });
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one');
+
+    // Start of document.
+    act(() => {
+      latest!.viewRef.current!.dispatch({ selection: { anchor: 0 } });
+    });
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('');
+
+    // Backward selection (anchor > head): insertion uses selection.from.
+    act(() => {
+      latest!.viewRef.current!.dispatch({ selection: { anchor: 9, head: 4 } });
+    });
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line');
+
+    // Inserting a quote at line one|\n using getTextBeforeCaret starts it on a
+    // fresh line instead of running into "line one".
+    act(() => {
+      latest!.viewRef.current!.dispatch({ selection: { anchor: 8 } });
+    });
+    const before = latest!.handle.getTextBeforeCaret?.() ?? '';
+    const quote = 'PR #42 — @reviewer\n\n';
+    act(() => {
+      latest!.handle.insertText(
+        before.length > 0 && !before.endsWith('\n') ? `\n${quote}` : quote,
+      );
+    });
+    expect(latest!.handle.getText()).toBe('line one\nPR #42 — @reviewer\n\n\n');
+  });
+
+  it('reports getTextBeforeCaret from the active textarea selection on touch composer', async () => {
+    await mount(true);
+
+    act(() => {
+      latest!.handle.setText('line one\n');
+    });
+    const textarea = container!.querySelector('textarea')!;
+    textarea.setSelectionRange(8, 8);
+    expect(latest!.handle.getText()).toBe('line one\n');
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one');
+
+    textarea.setSelectionRange(0, 0);
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('');
+
+    textarea.setSelectionRange(9, 9);
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one\n');
+
+    textarea.setSelectionRange(4, 9);
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line');
+
+    textarea.setSelectionRange(8, 8);
+    const before = latest!.handle.getTextBeforeCaret?.() ?? '';
+    const quote = 'PR #42 — @reviewer\n\n';
+    act(() => {
+      latest!.handle.insertText(
+        before.length > 0 && !before.endsWith('\n') ? `\n${quote}` : quote,
+      );
+    });
+    expect(latest!.handle.getText()).toBe('line one\nPR #42 — @reviewer\n\n\n');
+  });
+
+  it('prefers the expanded touch textarea and falls back to full draft when unmounted', async () => {
+    await mount(true, { mountTextarea: true, mountExpandedTextarea: true });
+
+    act(() => {
+      latest!.handle.setText('line one\n');
+    });
+    const inlineEl = container!.querySelector<HTMLTextAreaElement>(
+      '[data-testid="mobile-textarea"]',
+    )!;
+    const expandedEl = container!.querySelector<HTMLTextAreaElement>(
+      '[data-testid="expanded-textarea"]',
+    )!;
+    inlineEl.setSelectionRange(9, 9);
+    expandedEl.setSelectionRange(8, 8);
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one');
+
+    // Unmount both textareas to match the el === null fallback in insertText.
+    await act(async () => {
+      root!.render(
+        <I18nProvider language="en">
+          <Harness mountTextarea={false} mountExpandedTextarea={false} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one\n');
   });
 });
