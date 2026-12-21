@@ -281,6 +281,10 @@ public interface SessionLifecycleStore {
     public Optional<OperationRecord> findOperation(String tenantId,
             String sessionId, String operationId);
 
+    /** A Turn's submit or cancel command; unlike findOperation, never a Session operation. */
+    public Optional<OperationRecord> findTurnCommandOperation(String tenantId,
+            String sessionId, String operationId);
+
     public List<OperationTarget> findDeliverableOperations(int limit);
 
     public Optional<OperationRecord> claimOperation(String tenantId,

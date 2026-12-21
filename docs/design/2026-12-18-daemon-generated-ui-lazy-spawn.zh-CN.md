@@ -45,11 +45,11 @@
 - **工作区重启隔离（`restorePooledConnection`）**：池化工作区 MCP 重启在 `restorePooledConnection` 中排除懒启内置 `generated-ui`，避免重启时对空闲会话急切触发 `pool.acquire`。
 - **手动配置隔离**：用户自定义同名 `generated-ui` server 仍走常规 MCP 生命周期，不受静态声明拦截。
 - **单一空闲旋钮（`mcpToolIdleTimeoutMs`）**：单次调用的无响应中止超时被复用为内置 `generated-ui` 子进程的空闲回收/驻留超时，没有独立的回收旋钮。调低它（例如 15s）会更早中止卡住的调用，同时也会更早杀死空闲子进程，重新引入冷启动延迟；`0` 会同时禁用单次调用中止与空闲回收，使子进程常驻。默认值一致（300s），故该耦合在默认配置下无副作用。
-- **行数棘轮约束**：`mcp-client-manager.ts` 净增 628 行（+634/−6，非阻断 Advisory，Exit 0）。
+- **行数棘轮约束**：`mcp-client-manager.ts` 净增 632 行（+638/−6，非阻断 Advisory，Exit 0）。
 
 ## 验证计划与验收标准
 
-- 单元测试：`packages/core` 8 个测试文件（1639/1639 通过，含 `mcp-client-manager.bundled-generated-ui.test.ts` 13/13 与 `mcp-client-manager.bundled-generated-ui.lifecycle.test.ts` 2/2：真实 `bundled-main.js` 防漂移、端到端懒启/回收、首启失败状态保留、池化空闲回收状态恢复与连接中禁用的状态） + `packages/cli` `generated-ui-settings.test.ts`（17/17 通过）。
+- 单元测试：`packages/core` 内置 generated-ui 套件（`mcp-client-manager.bundled-generated-ui.test.ts` 14/14、`mcp-client-manager.bundled-generated-ui.guards.test.ts` 4/4、`mcp-client-manager.bundled-generated-ui.lifecycle.test.ts` 4/4，共 22/22 通过：覆盖真实 `bundled-main.js` 防漂移、端到端懒启/回收、首启失败状态保留、池化空闲回收状态恢复、连接中禁用状态、原地配置变更重发现以及 `disconnectServer` 后禁用/移除在池化/增量/全量/单服发现下的静态清理） + `packages/core` `config.test.ts`（1159/1159 通过） + `packages/cli` `generated-ui-settings.test.ts`（17/17 通过）。
 - 打包 Daemon 真机 A/B（集成提交 `05ab03514824` vs 基线 `812d5fc9092e`，真实 `dist/cli.js serve` 加载 ACP 会话）：每个 ACP 进程下 `generated-ui/main.js` 子进程由 **1 个（83.8 MiB RSS）** 降为 **0 个（0 MiB RSS）**（按线上 7 个 ACP 进程计立省约 587 MiB）。
 
 ## 后续工作

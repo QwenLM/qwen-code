@@ -14,6 +14,7 @@ import type {
 } from './session-mcp-view.js';
 import {
   McpClient,
+  type McpEventsConnection,
   MCPDiscoveryState,
   MCPServerStatus,
   addMCPStatusChangeListener,
@@ -90,6 +91,7 @@ const NOOP_POOL_TOOL_REGISTRY: SessionToolRegistry &
   Pick<ToolRegistry, 'mcpStatusIsolated'> = {
   removeMcpToolsByServer() {},
   registerTool() {},
+  replaceMcpToolsByServer() {},
   mcpStatusIsolated: false,
 };
 const NOOP_POOL_PROMPT_REGISTRY: SessionPromptRegistry = {
@@ -617,6 +619,7 @@ export class McpClientManager {
    */
   private stopTimedOut = false;
   private bundledLazyRegistered = false;
+  private bundledStaticRegistered = false;
   private bundledLazyConfigKey?: string;
   private bundledLastSpawnFailed = false;
   private bundledConnectInFlight?: Promise<McpClient>;
@@ -1202,17 +1205,19 @@ export class McpClientManager {
     if (this.pool) {
       return this.discoverAllMcpToolsViaPool(cliConfig, { incremental: false });
     }
-    const hadBundledLazy = this.bundledLazyRegistered;
+    const hadBundledStatic =
+      this.bundledLazyRegistered || this.bundledStaticRegistered;
     await this.stop();
 
     const servers = this.getEffectiveMcpServers();
     if (
-      hadBundledLazy &&
+      hadBundledStatic &&
       (!servers[BUNDLED_GENERATED_UI_SERVER] ||
         cliConfig.isMcpServerDisabled(BUNDLED_GENERATED_UI_SERVER) ||
         cliConfig.isMcpServerPendingApproval?.(BUNDLED_GENERATED_UI_SERVER) ||
         !this.isLazyBundledGeneratedUi(BUNDLED_GENERATED_UI_SERVER, cliConfig))
     ) {
+      this.bundledStaticRegistered = false;
       this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
       if (!this.toolRegistry.mcpStatusIsolated) {
         removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
@@ -1293,6 +1298,7 @@ export class McpClientManager {
           try {
             await client.connect();
             await client.discover(cliConfig);
+            this.refreshToolsOnListChanged(name, client);
             // Record the fingerprint of the config this client connected with
             // so a later `discoverAllMcpToolsIncremental` can detect an
             // in-place config change. The single-session reconcile guard
@@ -1405,6 +1411,7 @@ export class McpClientManager {
       if (
         serverName === BUNDLED_GENERATED_UI_SERVER &&
         (this.bundledLazyRegistered ||
+          this.bundledStaticRegistered ||
           this.clients.has(BUNDLED_GENERATED_UI_SERVER) ||
           this.pooledConnections.has(BUNDLED_GENERATED_UI_SERVER))
       ) {
@@ -1618,6 +1625,7 @@ export class McpClientManager {
       await client.discover(cliConfig, {
         discoveryStartedAt,
       });
+      this.refreshToolsOnListChanged(serverName, client);
       // Record the connected-config key of the config this client is now
       // connected with, so the incremental reconcile can detect a later
       // in-place config change and reconnect (mirrors the pool path's
@@ -1844,7 +1852,7 @@ export class McpClientManager {
         }
       }
       if (
-        this.bundledLazyRegistered &&
+        (this.bundledLazyRegistered || this.bundledStaticRegistered) &&
         (!desiredIds.has(BUNDLED_GENERATED_UI_SERVER) ||
           !this.isLazyBundledGeneratedUi(
             BUNDLED_GENERATED_UI_SERVER,
@@ -2272,6 +2280,16 @@ export class McpClientManager {
     return this.discoveryState;
   }
 
+  /** The MCP Events clients of this session's servers, by server name. */
+  getEventsClients(): Map<string, McpEventsConnection> {
+    const clients = new Map<string, McpEventsConnection>();
+    for (const [name, client] of this.clients) {
+      const events = client.getEvents();
+      if (events) clients.set(name, events);
+    }
+    return clients;
+  }
+
   getServerInstructions(): Map<string, string> {
     // Deliberately NOT filtered on CONNECTED: a transient transport blip
     // (`onerror`, or a discovery list failure) flips status to DISCONNECTED
@@ -2521,7 +2539,7 @@ export class McpClientManager {
       // Find servers that are new or have changed configuration
       const serversToUpdate: string[] = [];
       const currentServerNames = new Set(this.clients.keys());
-      if (this.bundledLazyRegistered) {
+      if (this.bundledLazyRegistered || this.bundledStaticRegistered) {
         currentServerNames.add(BUNDLED_GENERATED_UI_SERVER);
       }
 
@@ -2569,7 +2587,8 @@ export class McpClientManager {
           // status so the Footer pill stops counting it.
           if (
             this.clients.has(name) ||
-            (name === BUNDLED_GENERATED_UI_SERVER && this.bundledLazyRegistered)
+            (name === BUNDLED_GENERATED_UI_SERVER &&
+              (this.bundledLazyRegistered || this.bundledStaticRegistered))
           ) {
             await this.removeServer(name);
           }
@@ -2962,6 +2981,20 @@ export class McpClientManager {
   }
 
   /**
+   * After a standalone discovery succeeded: a new listing that follows a
+   * `notifications/tools/list_changed` from the server replaces its tools.
+   */
+  private refreshToolsOnListChanged(
+    serverName: string,
+    client: McpClient,
+  ): void {
+    client.onToolsListChanged?.((tools) => {
+      this.toolRegistry.replaceMcpToolsByServer(serverName, tools);
+      this.eventEmitter?.emit('mcp-client-update', this.clients);
+    });
+  }
+
+  /**
    * Purge a server's entries from all three registries (tools + prompts +
    * resources). Every teardown path must clean all three atomically — a missed
    * registry leaves stale entries bound to a closed client (selectable by the
@@ -2981,6 +3014,7 @@ export class McpClientManager {
    */
   private async removeServer(serverName: string): Promise<void> {
     if (serverName === BUNDLED_GENERATED_UI_SERVER) {
+      this.bundledStaticRegistered = false;
       this.resetBundledGeneratedUiState(false);
     }
     const client = this.clients.get(serverName);
@@ -3347,12 +3381,18 @@ export class McpClientManager {
     client: McpClient,
     timeoutMs: number,
   ): Promise<void> {
+    // A discovery that outlasts the timeout still registers its tools when it
+    // ends, and the connection stays up, so refreshes start from there.
+    const discover = async () => {
+      await client.discover(this.cliConfig, {
+        preserveStatusOnFailure: true,
+        discoveryStartedAt: Date.now(),
+      });
+      this.refreshToolsOnListChanged(serverName, client);
+    };
     try {
       await runWithTimeout(
-        client.discover(this.cliConfig, {
-          preserveStatusOnFailure: true,
-          discoveryStartedAt: Date.now(),
-        }),
+        discover(),
         timeoutMs,
         `discovery after lazy spawn of '${serverName}'`,
       );
@@ -3624,6 +3664,7 @@ export class McpClientManager {
         this.eventEmitter?.emit('mcp-client-update', this.clients);
         await client.connect();
         await client.discover(this.cliConfig);
+        this.refreshToolsOnListChanged(name, client);
         this.connectedConfigKeys.set(
           name,
           this.singleSessionConnectedKeyOf(name, config),
@@ -3829,6 +3870,7 @@ export class McpClientManager {
     this.bundledLastSpawnFailed = false;
     this.bundledConnectInFlight = undefined;
     if (purge) {
+      this.bundledStaticRegistered = false;
       this.purgeServerRegistries(BUNDLED_GENERATED_UI_SERVER);
       if (!this.toolRegistry.mcpStatusIsolated) {
         removeMCPServerStatus(BUNDLED_GENERATED_UI_SERVER);
@@ -3905,6 +3947,7 @@ export class McpClientManager {
       this.bundledConnectInFlight = undefined;
     }
     this.bundledLazyRegistered = true;
+    this.bundledStaticRegistered = true;
     this.bundledLazyConfigKey = desiredKey;
     this.toolRegistry.removeMcpToolsByServer(BUNDLED_GENERATED_UI_SERVER);
     const tool = createBundledGeneratedUiTool(

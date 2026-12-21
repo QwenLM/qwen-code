@@ -31,7 +31,7 @@ const debugLogger = createDebugLogger('McpPool:View');
  */
 export type SessionToolRegistry = Pick<
   ToolRegistry,
-  'removeMcpToolsByServer' | 'registerTool'
+  'removeMcpToolsByServer' | 'registerTool' | 'replaceMcpToolsByServer'
 >;
 export type SessionPromptRegistry = Pick<
   PromptRegistry,
@@ -253,6 +253,28 @@ export class SessionMcpView {
     // of an interpolation; operators saw a meaningless placeholder.
     debugLogger.debug(
       `SessionMcpView[${this.sessionId}/${this.serverName}] applied ${snapshot.length} tools (filtered to ${registered} registered)`,
+    );
+  }
+
+  /**
+   * Like `applyTools`, for a new listing after the server reported a change:
+   * a tool that remains keeps its revealed state in this session.
+   */
+  refreshTools(snapshot: readonly DiscoveredMCPTool[]): void {
+    const filter = compileNameFilter(
+      this.cfg.includeTools,
+      this.cfg.excludeTools,
+    );
+    this.sessionToolRegistry.replaceMcpToolsByServer(
+      this.serverName,
+      snapshot
+        .filter((tool) => compiledFilterAccepts(filter, tool.serverToolName))
+        .map((tool) =>
+          tool.withSessionConfig(
+            this.cfg.trust,
+            this.cfg.alwaysLoadTools === true,
+          ),
+        ),
     );
   }
 

@@ -54,6 +54,7 @@ import {
   isWorkspaceTrusted,
 } from '@qwen-code/settings/config/trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
+import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
 import {
   applyProjectHooksApproval,
   getProjectHooksApprovalState,
@@ -1681,26 +1682,6 @@ describe('loadCliConfig', () => {
     );
     expect(provider).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ['unifiedAgentLoop', 'isUnifiedAgentLoopEnabled', true],
-    ['eventBusAgentLoop', 'isEventBusAgentLoopEnabled', false],
-  ] as const)(
-    'derives %s from settings with the override variable unset',
-    async (setting, getter, enabledByDefault) => {
-      process.argv = ['node', 'script.js'];
-      const argv = await parseArguments();
-      vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-      vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-      const defaults = await loadCliConfig({}, argv);
-      expect(defaults[getter]('hosted')).toBe(enabledByDefault);
-      const overridden = await loadCliConfig(
-        { experimental: { [setting]: !enabledByDefault } },
-        argv,
-      );
-      expect(overridden[getter]('hosted')).toBe(!enabledByDefault);
-    },
-  );
 
   it('derives folderTrust from settings and defaults it to false', async () => {
     process.argv = ['node', 'script.js'];
@@ -3552,77 +3533,6 @@ describe('loadCliConfig', () => {
     );
   });
 
-  it('leaves the event-bus agent loop setting unset by default', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({}, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: undefined,
-      }),
-    );
-  });
-
-  it('propagates the event-bus agent loop opt-in', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { eventBusAgentLoop: true } }, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: true,
-      }),
-    );
-  });
-
-  it('propagates an explicit event-bus agent loop opt-out', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { eventBusAgentLoop: false } }, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        eventBusAgentLoopEnabled: false,
-      }),
-    );
-  });
-
-  it('leaves the unified agent loop setting unset by default', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({}, argv);
-
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: undefined,
-      }),
-    );
-  });
-
-  it('propagates the unified agent loop opt-in and opt-out', async () => {
-    process.argv = ['node', 'script.js'];
-    const argv = await parseArguments();
-
-    await loadCliConfig({ experimental: { unifiedAgentLoop: true } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: true,
-      }),
-    );
-
-    await loadCliConfig({ experimental: { unifiedAgentLoop: false } }, argv);
-    expect(mockConfigConstructorParams).toHaveBeenCalledWith(
-      expect.objectContaining({
-        unifiedAgentLoopEnabled: false,
-      }),
-    );
-  });
-
   it('propagates the model availability tracking opt-in and opt-out', async () => {
     process.argv = ['node', 'script.js'];
     const argv = await parseArguments();
@@ -4504,6 +4414,28 @@ describe('loadCliConfig', () => {
 
     expect(config.isLspEnabled()).toBe(false);
     expect(nativeLspServiceMock).not.toHaveBeenCalled();
+  });
+
+  it('passes a host refusal of local tools to Config', async () => {
+    process.argv = ['node', 'script.js'];
+    const argv = await parseArguments();
+    const params = () => mockConfigConstructorParams.mock.lastCall?.[0];
+
+    await loadCliConfig(
+      {},
+      argv,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      { localToolsDisabled: true },
+    );
+    expect(params().localToolsDisabled).toBe(true);
+    await loadCliConfig({}, argv);
+    expect(params().localToolsDisabled).toBe(false);
   });
 
   it('should keep LSP off in safe mode even when the setting opts in', async () => {
@@ -8775,12 +8707,17 @@ describe('sandbox image resolution precedence', () => {
     // in-place backend that carries no image. Pin a container backend — the
     // probe is answered by the spawnSync mock above (`docker version` → 0).
     vi.stubEnv('QWEN_SANDBOX', 'docker');
+    setServeHost({
+      getVersion: async () => 'test-version',
+      getDefaultSandboxImage: async () => 'pkg-default-image',
+    });
   });
 
   afterEach(() => {
     process.argv = originalArgv;
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
+    resetServeHost();
     delete process.env['QWEN_SANDBOX_IMAGE'];
   });
 

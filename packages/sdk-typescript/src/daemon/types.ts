@@ -59,6 +59,7 @@ import type {
   DaemonSessionShellTaskStatus,
 } from './task-runtime-types.js';
 import type { DaemonWorktreeInfo } from './worktree-types.js';
+import type { DaemonFollowupSuggestionData } from './events.js';
 
 export type {
   DaemonSessionTurnBookmark,
@@ -590,10 +591,22 @@ export interface DaemonGitBranchesResult {
 
 export type {
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
   DaemonGitWorktreeRemoveResult,
+  DaemonGitWorktreeSessionSummary,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
 } from './git-worktree-types.js';
+
+export type {
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
+} from './git-worktree-status-types.js';
 
 /** Response from `POST /workspaces/:workspace/git/checkout` (2xx body). */
 export interface DaemonGitCheckoutResult {
@@ -787,6 +800,12 @@ export interface DaemonCapabilities {
    * additive to v=1; older v=1 daemons omit it.
    */
   qwenCodeVersion?: string;
+  /**
+   * Shell chosen by the daemon host for direct `!` command execution.
+   * Clients use it for shell-specific argument quoting; older daemons omit it
+   * and clients must not assume a shell quoting contract when it is absent.
+   */
+  shell?: 'bash' | 'powershell' | 'cmd';
   /**
    * Process-wide live-state polling interval in milliseconds. Older daemons
    * omit it; polling consumers should default to 5000 ms.
@@ -1533,6 +1552,8 @@ export interface DaemonSessionMoveResult {
   sessionId: string;
   /** The target workspace, which now owns the session. */
   workspaceCwd: string;
+  /** The requested session and its moved descendants. Omitted for a single move. */
+  movedSessionIds?: string[];
 }
 
 /** Branch metadata returned when a session is created with a new branch. */
@@ -1691,6 +1712,14 @@ export interface DaemonRestoredSession extends DaemonSession {
    * `GET /session/:id/artifacts`.
    */
   artifacts?: DaemonSessionArtifact[];
+  /**
+   * Persisted follow-up suggestion for the session's latest completed turn,
+   * embedded by newer daemons on idle `POST /session/:id/load` responses so
+   * returning, cold-loaded, and cross-tab clients can restore suggestions
+   * without re-running the model. Absent on older daemons, active turns, or
+   * sessions with no fresh persisted suggestion.
+   */
+  followupSuggestion?: DaemonFollowupSuggestionData;
   /** True when persisted replay could only be reconstructed partially. */
   partial?: true;
   /** Diagnostic for a partial persisted replay. */
@@ -2265,6 +2294,8 @@ export interface DaemonUnarchiveSessionsResult {
 export interface SessionMetadataResult {
   displayName?: string;
   prs?: DaemonSessionPrInfo[];
+  /** Present when an `unbindPr` request removed a binding; omitted when nothing matched. */
+  unboundPr?: DaemonSessionPrInfo;
 }
 
 type OpenStringUnion<T extends string> = T | (string & {});
@@ -3509,6 +3540,21 @@ export interface DaemonSessionContextStatus {
   };
 }
 
+export type DaemonWorkspaceSessionContext =
+  | ({ source: 'live' } & DaemonSessionContextStatus)
+  | {
+      v: 1;
+      source: 'persisted';
+      sessionId: string;
+      workspaceCwd: string;
+      /** Historical metadata only. Absent fields were not recorded. */
+      persisted: {
+        modelId?: string;
+        /** Display only; not an execution permission or live configuration. */
+        approvalMode?: string;
+      };
+    };
+
 export type DaemonContinueSessionResult =
   | {
       accepted: true;
@@ -4586,19 +4632,17 @@ export type {
   DaemonSettingUpdateResult,
 } from './settings-types.js';
 
-export interface DaemonModelConfiguration {
-  key: string;
-  authType: string;
-  modelId: string;
-  name?: string;
-  baseUrl?: string;
-  envKey?: string;
-  contextWindowSize?: number;
-  canEditContextWindow?: boolean;
-  purpose: 'chat' | 'image' | 'voice' | 'realtime';
-  imageModel?: string;
-  advisorModel?: string;
-}
+export type {
+  DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationScope,
+  DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestCode,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
+} from './model-configuration-types.js';
 
 export type DaemonModelPreferenceScope = 'user' | 'workspace';
 export type DaemonModelPreferenceEffort = Exclude<
@@ -4664,12 +4708,6 @@ export interface DaemonModelPreferencesPatch {
   }>;
 }
 
-export interface DaemonModelConfigurationUpdateResult {
-  updated: true;
-  requiresRestart: boolean;
-  runtimeSync?: DaemonModelProviderRuntimeSyncResult;
-}
-
 /** Identifies a configured model to remove from `modelProviders`. */
 export interface DaemonModelDeleteRequest {
   key?: string;
@@ -4704,6 +4742,7 @@ export interface DaemonVoiceModelDescriptor {
   contextWindow?: number;
   id: string;
   authType?: string;
+  channelKey?: string;
   transport: DaemonVoiceTransport;
 }
 
@@ -6543,7 +6582,13 @@ export type {
 
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';

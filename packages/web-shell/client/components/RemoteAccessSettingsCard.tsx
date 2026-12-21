@@ -20,6 +20,7 @@ import {
 interface RemoteAccessStatus {
   active: boolean;
   canManage: boolean;
+  canManageOrigins?: boolean;
   externallyConfigured: boolean;
   defaultPort?: number;
   interfaces?: Array<{ address: string; interfaceName: string }>;
@@ -28,7 +29,19 @@ interface RemoteAccessStatus {
   port?: number;
   generation?: string;
   encrypted?: boolean;
+  certificate?: {
+    subject: string;
+    issuer: string;
+    fingerprintSha256: string;
+    validTo: string;
+  };
   origins?: string[];
+  staticOrigins?: string[];
+  rejectedOrigins?: Array<{
+    origin: string;
+    count: number;
+    lastSeenAt: number;
+  }>;
   token?: string;
 }
 
@@ -229,8 +242,40 @@ export function RemoteAccessSettingsCard() {
       .split(/\r?\n/)
       .map((value) => value.trim())
       .filter(Boolean);
+  const allowOrigin = async (origin: string) => {
+    const next = [...(status?.origins ?? [])];
+    if (!next.includes(origin)) next.push(origin);
+    const result = await perform('origins', { origins: next });
+    if (!result) return;
+    const committed = result.origins ?? next;
+    const added = committed.find((entry) => entry === origin) ?? origin;
+    setOrigins((draft) => {
+      const lines = draft
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean);
+      if (lines.includes(added)) return draft;
+      return draft.trim().length > 0 ? `${draft.trimEnd()}\n${added}` : added;
+    });
+  };
+  const applyOrigins = async () => {
+    const result = await perform('origins', { origins: configuredOrigins() });
+    if (result) setOrigins((result.origins ?? []).join('\n'));
+  };
+  const dismissOrigin = (origin: string) => {
+    void perform('dismiss-rejected-origin', { origin });
+  };
   const canManage =
-    available && status?.canManage && !status.externallyConfigured;
+    available && status?.canManage === true && !status.externallyConfigured;
+  const canManageExternalOrigins =
+    available &&
+    status?.externallyConfigured === true &&
+    status.canManageOrigins === true;
+  const canManageOrigins = canManage || canManageExternalOrigins;
+  const showRejectedOrigins =
+    canManageOrigins &&
+    (canManageExternalOrigins || status?.active === true) &&
+    (status?.rejectedOrigins?.length ?? 0) > 0;
 
   return (
     <section
@@ -281,10 +326,66 @@ export function RemoteAccessSettingsCard() {
                 ? t('remoteAccess.on')
                 : t('remoteAccess.off')}
       </p>
+      {status && status.externallyConfigured && !canManageExternalOrigins && (
+        <p className="text-xs text-muted-foreground">
+          {t('remoteAccess.externalFallbackHint')}
+        </p>
+      )}
       {status && !status.canManage && !status.externallyConfigured && (
         <p className="text-sm text-muted-foreground">
           {t('remoteAccess.localOnly')}
         </p>
+      )}
+      {showRejectedOrigins && (
+        <div className="flex flex-col gap-2 rounded-md border border-border bg-muted/30 p-3">
+          <div className="flex flex-col gap-0.5">
+            <p className="text-sm font-medium">
+              {t('remoteAccess.rejectedOrigins')}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              {canManageExternalOrigins
+                ? t('remoteAccess.rejectedOriginsExternalHint')
+                : t('remoteAccess.rejectedOriginsHint')}
+            </p>
+          </div>
+          <ul className="flex flex-col gap-2">
+            {status!.rejectedOrigins!.map((entry) => (
+              <li
+                key={entry.origin}
+                className="flex flex-col gap-1.5 text-sm sm:flex-row sm:items-center sm:justify-between sm:gap-2"
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                  <code className="break-all font-mono text-xs">
+                    {entry.origin}
+                  </code>
+                  <span className="whitespace-nowrap text-xs text-muted-foreground">
+                    {t('remoteAccess.rejectedOriginCount', {
+                      count: entry.count,
+                    })}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <Button
+                    size="sm"
+                    variant="default"
+                    disabled={busy}
+                    onClick={() => void allowOrigin(entry.origin)}
+                  >
+                    {t('remoteAccess.allowOrigin')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    onClick={() => dismissOrigin(entry.origin)}
+                  >
+                    {t('remoteAccess.dismissOrigin')}
+                  </Button>
+                </div>
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
       {canManage &&
         !status?.active &&
@@ -377,15 +478,54 @@ export function RemoteAccessSettingsCard() {
               status.encrypted ? 'remoteAccess.encrypted' : 'remoteAccess.http',
             )}
           </p>
+          {status.encrypted && status.certificate && (
+            <div className="flex flex-col gap-1 rounded-md border border-border p-2 text-xs text-muted-foreground">
+              <dl className="flex flex-col gap-1">
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateSubject')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.subject}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateIssuer')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.issuer}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateFingerprint')}:
+                  </dt>
+                  <dd className="min-w-0 break-all font-mono">
+                    {status.certificate.fingerprintSha256}
+                  </dd>
+                </div>
+                <div className="flex gap-2">
+                  <dt className="shrink-0">
+                    {t('remoteAccess.certificateValidTo')}:
+                  </dt>
+                  <dd className="min-w-0 break-all">
+                    {status.certificate.validTo}
+                  </dd>
+                </div>
+              </dl>
+              <p>{t('remoteAccess.certificateTrust')}</p>
+            </div>
+          )}
         </div>
       )}
-      {canManage && (
+      {canManageOrigins && (
         <details>
           <summary className="cursor-pointer text-sm">
             {t('remoteAccess.advanced')}
           </summary>
           <div className="mt-3 flex flex-col gap-2">
-            {!status?.active && (
+            {canManage && !status?.active && (
               <>
                 <Label htmlFor="remote-access-port">
                   {t('remoteAccess.port')}
@@ -403,6 +543,21 @@ export function RemoteAccessSettingsCard() {
                 />
               </>
             )}
+            {canManageExternalOrigins &&
+              (status?.staticOrigins?.length ?? 0) > 0 && (
+                <div className="flex flex-col gap-1">
+                  <p className="text-xs font-medium text-muted-foreground">
+                    {t('remoteAccess.staticOrigins')}
+                  </p>
+                  <ul className="flex flex-col gap-0.5 rounded-md border border-border bg-muted/20 px-2.5 py-2">
+                    {status!.staticOrigins!.map((entry) => (
+                      <li key={entry} className="break-all font-mono text-xs">
+                        {entry}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             <Label htmlFor="remote-access-origins">
               {t('remoteAccess.origins')}
             </Label>
@@ -414,16 +569,16 @@ export function RemoteAccessSettingsCard() {
               onChange={(event) => setOrigins(event.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              {t('remoteAccess.originsHint')}
+              {canManageExternalOrigins
+                ? t('remoteAccess.externalOriginsHint')
+                : t('remoteAccess.originsHint')}
             </p>
-            {status?.active && (
+            {(canManageExternalOrigins || status?.active) && (
               <Button
                 className="w-fit"
                 variant="outline"
                 disabled={busy}
-                onClick={() =>
-                  void perform('origins', { origins: configuredOrigins() })
-                }
+                onClick={() => void applyOrigins()}
               >
                 {t('remoteAccess.apply')}
               </Button>

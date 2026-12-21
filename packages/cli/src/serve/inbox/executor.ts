@@ -12,6 +12,7 @@ import { openSyncNoFollow } from '@qwen-code/qwen-code-core/utils/no-follow-open
 import { z } from 'zod';
 
 export type InboxExecutableActionKind = 'archive_session' | 'dispatch_playbook';
+export type InboxExecutionSource = 'manual' | 'autopilot';
 
 export interface InboxActionCandidate {
   actionId: string;
@@ -20,10 +21,14 @@ export interface InboxActionCandidate {
   sessionId: string;
   eventId: string;
   eventVersion: string;
+  /** Additional sibling events consolidated into this action; all must remain current on execute. */
+  mergedEvents?: ReadonlyArray<{ eventId: string; eventVersion: string }>;
   playbookId?: string;
   promptText?: string;
   /** Optional PR watch key (from `prWatchKey`) for PR-scoped watch collision checks. */
   watchKey?: string;
+  /** Execution provenance; omitted defaults to manual. */
+  source?: InboxExecutionSource;
   title: string;
   reason: string;
   issuedAt: number;
@@ -51,6 +56,7 @@ export interface InboxAuditEntry {
   executedAt: number;
   undoneAt?: number;
   canUndo: boolean;
+  source?: InboxExecutionSource;
 }
 
 export interface InboxExecutorDeps<TRuntime = unknown> {
@@ -91,17 +97,56 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     promptText: string,
     idempotencyKey: string,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional session-scoped model switch invoked before `dispatchPrompt` when
+   * an explicit `modelServiceId` is passed on `execute()`. Must not persist
+   * workspace or global default model settings.
+   */
+  setSessionModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+    modelServiceId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  /**
+   * Optional default repair model pool applicator invoked before
+   * `dispatchPrompt` when `execute()` omits `modelServiceId`. Must return
+   * `{ ok: true }` (no-op when unconfigured) to proceed, or `{ ok: false, reason }`
+   * to fail closed without dispatching.
+   */
+  applyDefaultRepairModel?: (
+    runtime: TRuntime,
+    sessionId: string,
+  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Optional private audit persistence path (0600 atomic write). */
   auditFilePath?: string;
+  /**
+   * Optional live revalidation invoked inside the per-target lock right before
+   * executing an autopilot candidate. Must re-read current event and session
+   * evidence; false or thrown failures skip the target fail-closed.
+   */
+  revalidateAutopilotCandidate?: (
+    target: {
+      workspaceId: string;
+      sessionId: string;
+      eventId: string;
+      eventVersion: string;
+    },
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   now?: () => number;
   candidateTtlMs?: number;
   maxCandidates?: number;
   maxAuditEntries?: number;
+  /** Separate cap for undo anti-bounce tombstones, independent of audit history. */
+  maxSuppressionEntries?: number;
 }
 
 export interface InboxExecuteRequest {
   actionIds: readonly string[];
   confirmed: boolean;
+  modelServiceId?: string;
+  /** Optional cancellation signal (e.g. autopilot disabled mid-tick). */
+  signal?: AbortSignal;
 }
 
 export interface InboxActionExecutor {
@@ -109,6 +154,12 @@ export interface InboxActionExecutor {
   execute(request: InboxExecuteRequest): Promise<InboxAuditEntry[]>;
   undo(executionId: string): Promise<InboxAuditEntry>;
   listAudit(): InboxAuditEntry[];
+  isAutopilotSuppressed(target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  }): boolean;
 }
 
 export class InboxExecutionError extends Error {
@@ -133,6 +184,7 @@ type StoredCandidate =
 const DEFAULT_CANDIDATE_TTL_MS = 30 * 60 * 1000;
 const DEFAULT_MAX_CANDIDATES = 500;
 const DEFAULT_MAX_AUDIT_ENTRIES = 200;
+const DEFAULT_MAX_SUPPRESSION_ENTRIES = 200;
 const MAX_BATCH_ACTIONS = 100;
 const MAX_ID_LENGTH = 256;
 const MAX_TITLE_LENGTH = 200;
@@ -162,6 +214,7 @@ const auditEntrySchema = z
     executedAt: z.number().finite().nonnegative(),
     undoneAt: z.number().finite().nonnegative().optional(),
     canUndo: z.boolean(),
+    source: z.enum(['manual', 'autopilot']).optional(),
   })
   .refine(
     (entry) =>
@@ -177,6 +230,9 @@ const auditEntrySchema = z
 const auditSnapshotSchema = z.strictObject({
   version: z.literal(1),
   entries: z.array(auditEntrySchema),
+  suppressions: z.array(auditEntrySchema).optional(),
+  lifts: z.array(z.string().max(MAX_ID_LENGTH * 2 + 1)).optional(),
+  pending: z.array(auditEntrySchema).optional(),
 });
 
 function isValidId(value: unknown, disallowNul = false): value is string {
@@ -186,6 +242,22 @@ function isValidId(value: unknown, disallowNul = false): value is string {
     value.length <= MAX_ID_LENGTH &&
     (!disallowNul || !value.includes('\0'))
   );
+}
+
+function normalizeOptionalModelServiceId(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (
+    typeof value !== 'string' ||
+    value.length > MAX_ID_LENGTH * 2 ||
+    /\p{Cc}/u.test(value)
+  ) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_ID_LENGTH) {
+    throw new InboxExecutionError('Invalid modelServiceId', 400);
+  }
+  return trimmed;
 }
 
 function makeTargetKey(workspaceId: string, sessionId: string): string {
@@ -242,9 +314,36 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     (candidate.playbookId !== undefined &&
       (typeof candidate.playbookId !== 'string' ||
         candidate.playbookId.length > MAX_ID_LENGTH)) ||
-    (candidate.watchKey !== undefined && !isValidId(candidate.watchKey, true))
+    (candidate.watchKey !== undefined &&
+      !isValidId(candidate.watchKey, true)) ||
+    (candidate.source !== undefined &&
+      candidate.source !== 'manual' &&
+      candidate.source !== 'autopilot')
   ) {
     throw new InboxExecutionError('Invalid action candidate metadata', 400);
+  }
+
+  let mergedEvents:
+    | Array<{ eventId: string; eventVersion: string }>
+    | undefined;
+  if (candidate.mergedEvents !== undefined) {
+    if (
+      !Array.isArray(candidate.mergedEvents) ||
+      candidate.mergedEvents.length > 16
+    ) {
+      throw new InboxExecutionError('Invalid action candidate metadata', 400);
+    }
+    mergedEvents = candidate.mergedEvents.map((ref) => {
+      if (
+        !ref ||
+        typeof ref !== 'object' ||
+        !isValidId(ref.eventId) ||
+        !isValidId(ref.eventVersion)
+      ) {
+        throw new InboxExecutionError('Invalid action candidate metadata', 400);
+      }
+      return { eventId: ref.eventId, eventVersion: ref.eventVersion };
+    });
   }
 
   const base = {
@@ -253,9 +352,11 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
     sessionId: candidate.sessionId,
     eventId: candidate.eventId,
     eventVersion: candidate.eventVersion,
+    ...(mergedEvents && mergedEvents.length > 0 ? { mergedEvents } : {}),
     ...(candidate.playbookId !== undefined
       ? { playbookId: candidate.playbookId }
       : {}),
+    ...(candidate.source !== undefined ? { source: candidate.source } : {}),
     title:
       sanitizeSingleLine(candidate.title, MAX_TITLE_LENGTH) || candidate.kind,
     reason: sanitizeSingleLine(candidate.reason, MAX_REASON_LENGTH),
@@ -285,6 +386,9 @@ function validateCandidate(candidate: InboxActionCandidate): StoredCandidate {
 }
 
 function computeIdempotencyKey(candidate: StoredCandidate): string {
+  const mergedRefs = (candidate.mergedEvents ?? [])
+    .map((ref) => `${ref.eventId}@${ref.eventVersion}`)
+    .sort();
   const digest = createHash('sha256')
     .update(
       JSON.stringify([
@@ -293,6 +397,8 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
         candidate.eventId,
         candidate.eventVersion,
         candidate.playbookId ?? '',
+        candidate.kind === 'dispatch_playbook' ? candidate.promptText : '',
+        ...(mergedRefs.length > 0 ? [mergedRefs] : []),
       ]),
     )
     .digest('hex');
@@ -302,7 +408,19 @@ function computeIdempotencyKey(candidate: StoredCandidate): string {
 function restoreAudit(
   filePath: string,
   maxAuditEntries: number,
-): InboxAuditEntry[] {
+  maxSuppressionEntries: number,
+): {
+  entries: InboxAuditEntry[];
+  suppressions: InboxAuditEntry[];
+  lifts: string[];
+  pending: InboxAuditEntry[];
+} {
+  const empty = {
+    entries: [] as InboxAuditEntry[],
+    suppressions: [] as InboxAuditEntry[],
+    lifts: [] as string[],
+    pending: [] as InboxAuditEntry[],
+  };
   let fd: number | undefined;
   try {
     fd = openSyncNoFollow(filePath, { nonBlocking: true });
@@ -314,7 +432,7 @@ function restoreAudit(
       (process.platform !== 'win32' &&
         (Boolean(stat.mode & 0o077) || stat.uid !== process.getuid?.()))
     ) {
-      return [];
+      return empty;
     }
     const bytes = Buffer.alloc(stat.size);
     let offset = 0;
@@ -323,11 +441,14 @@ function restoreAudit(
       if (n === 0) break;
       offset += n;
     }
-    if (offset !== stat.size) return [];
+    if (offset !== stat.size) return empty;
     const parsed = auditSnapshotSchema.safeParse(
       JSON.parse(bytes.toString('utf8')),
     );
-    if (!parsed.success) return [];
+    if (!parsed.success) return empty;
+    const pendingIds = new Set(
+      (parsed.data.pending ?? []).map((entry) => entry.executionId),
+    );
     const seen = new Set<string>();
     const seenArchiveTargets = new Set<string>();
     const restored: InboxAuditEntry[] = [];
@@ -346,11 +467,51 @@ function restoreAudit(
         }
       }
       restored.push(entry);
-      if (restored.length >= maxAuditEntries) break;
     }
-    return restored;
+    let normalCount = 0;
+    for (const entry of restored) {
+      if (!pendingIds.has(entry.executionId)) normalCount++;
+    }
+    for (
+      let i = restored.length - 1;
+      i >= 0 && normalCount > maxAuditEntries;
+      i--
+    ) {
+      if (!pendingIds.has(restored[i].executionId)) {
+        restored.splice(i, 1);
+        normalCount--;
+      }
+    }
+    const suppressionSource =
+      parsed.data.suppressions ??
+      parsed.data.entries.filter((entry) => entry.status === 'undone');
+    const seenSuppression = new Set<string>();
+    const suppressions: InboxAuditEntry[] = [];
+    for (const entry of suppressionSource) {
+      if (seenSuppression.has(entry.executionId)) continue;
+      seenSuppression.add(entry.executionId);
+      suppressions.push({ ...entry, canUndo: false });
+      if (suppressions.length >= maxSuppressionEntries) break;
+    }
+    const suppressionTargets = new Set(
+      suppressions.map((entry) =>
+        makeTargetKey(entry.workspaceId, entry.sessionId),
+      ),
+    );
+    const lifts = (parsed.data.lifts ?? []).filter((key) =>
+      suppressionTargets.has(key),
+    );
+    const seenPending = new Set<string>();
+    const pending: InboxAuditEntry[] = [];
+    for (const entry of parsed.data.pending ?? []) {
+      if (seenPending.has(entry.executionId)) continue;
+      seenPending.add(entry.executionId);
+      pending.push({ ...entry });
+      if (pending.length >= maxSuppressionEntries) break;
+    }
+    return { entries: restored, suppressions, lifts, pending };
   } catch {
-    return [];
+    return empty;
   } finally {
     if (fd !== undefined) closeSync(fd);
   }
@@ -375,6 +536,7 @@ function makeAuditEntry(
     ...(detail !== undefined ? { detail } : {}),
     executedAt,
     canUndo: candidate.kind === 'archive_session' && status === 'succeeded',
+    ...(candidate.source !== undefined ? { source: candidate.source } : {}),
   };
 }
 
@@ -400,27 +562,148 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     deps.maxAuditEntries >= 1
       ? Math.floor(deps.maxAuditEntries)
       : DEFAULT_MAX_AUDIT_ENTRIES;
+  const maxSuppressionEntries =
+    typeof deps.maxSuppressionEntries === 'number' &&
+    Number.isFinite(deps.maxSuppressionEntries) &&
+    deps.maxSuppressionEntries >= 1
+      ? Math.floor(deps.maxSuppressionEntries)
+      : DEFAULT_MAX_SUPPRESSION_ENTRIES;
   const auditFilePath = deps.auditFilePath;
 
   const candidateMap = new Map<string, StoredCandidate>();
   const inFlightTargets = new Set<string>();
   const inFlightUndos = new Set<string>();
-  const auditEntries: InboxAuditEntry[] = auditFilePath
-    ? restoreAudit(auditFilePath, maxAuditEntries)
-    : [];
+  const restoredAudit = auditFilePath
+    ? restoreAudit(auditFilePath, maxAuditEntries, maxSuppressionEntries)
+    : {
+        entries: [] as InboxAuditEntry[],
+        suppressions: [] as InboxAuditEntry[],
+        lifts: [] as string[],
+        pending: [] as InboxAuditEntry[],
+      };
+  const auditEntries: InboxAuditEntry[] = restoredAudit.entries;
+  const suppressionEntries: InboxAuditEntry[] = restoredAudit.suppressions;
+  const liftedSessions = new Set<string>(restoredAudit.lifts);
+  const pendingUndos: InboxAuditEntry[] = restoredAudit.pending;
+
+  function pruneLifts(): void {
+    const suppressionTargets = new Set(
+      suppressionEntries.map((entry) =>
+        makeTargetKey(entry.workspaceId, entry.sessionId),
+      ),
+    );
+    for (const key of liftedSessions) {
+      if (!suppressionTargets.has(key)) liftedSessions.delete(key);
+    }
+  }
+
+  function writeAuditSnapshot(): void {
+    if (!auditFilePath) return;
+    mkdirSync(dirname(auditFilePath), { recursive: true, mode: 0o700 });
+    atomicWriteFileSync(
+      auditFilePath,
+      JSON.stringify({
+        version: 1,
+        entries: auditEntries,
+        suppressions: suppressionEntries,
+        lifts: [...liftedSessions],
+        pending: pendingUndos,
+      }),
+      { mode: 0o600, forceMode: true, noFollow: true },
+    );
+  }
 
   function persistAudit(): void {
-    if (!auditFilePath) return;
     try {
-      mkdirSync(dirname(auditFilePath), { recursive: true, mode: 0o700 });
-      atomicWriteFileSync(
-        auditFilePath,
-        JSON.stringify({ version: 1, entries: auditEntries }),
-        { mode: 0o600, forceMode: true, noFollow: true },
-      );
+      writeAuditSnapshot();
     } catch {
       // Persistence failures must not lose in-memory audit results or abort sibling actions.
     }
+  }
+
+  function addPending(entry: InboxAuditEntry): void {
+    pendingUndos.unshift({ ...entry });
+    if (pendingUndos.length > maxSuppressionEntries) {
+      pendingUndos.length = maxSuppressionEntries;
+    }
+  }
+
+  function removePending(executionId: string): void {
+    const index = pendingUndos.findIndex(
+      (entry) => entry.executionId === executionId,
+    );
+    if (index >= 0) pendingUndos.splice(index, 1);
+  }
+
+  function removeSuppression(executionId: string): void {
+    const index = suppressionEntries.findIndex(
+      (entry) => entry.executionId === executionId,
+    );
+    if (index >= 0) suppressionEntries.splice(index, 1);
+  }
+
+  function removePendingForTarget(
+    workspaceId: string,
+    sessionId: string,
+  ): void {
+    for (let i = pendingUndos.length - 1; i >= 0; i--) {
+      const pending = pendingUndos[i];
+      if (
+        pending.workspaceId === workspaceId &&
+        pending.sessionId === sessionId
+      ) {
+        pendingUndos.splice(i, 1);
+      }
+    }
+  }
+
+  function trimAuditHistory(): void {
+    // Pending undos are counted separately from the normal history cap so a
+    // full set of pending intents can never evict the newest archive.
+    const pendingIds = new Set(pendingUndos.map((p) => p.executionId));
+    let normalCount = 0;
+    for (const entry of auditEntries) {
+      if (!pendingIds.has(entry.executionId)) normalCount++;
+    }
+    for (
+      let i = auditEntries.length - 1;
+      i >= 0 && normalCount > maxAuditEntries;
+      i--
+    ) {
+      if (!pendingIds.has(auditEntries[i].executionId)) {
+        auditEntries.splice(i, 1);
+        normalCount--;
+      }
+    }
+  }
+
+  function commitConfirmedUndo(entry: InboxAuditEntry, hadLift: boolean): void {
+    const targetKey = makeTargetKey(entry.workspaceId, entry.sessionId);
+    entry.status = 'undone';
+    entry.canUndo = false;
+    entry.undoneAt = now();
+    removePending(entry.executionId);
+    suppressionEntries.unshift({ ...entry, canUndo: false });
+    liftedSessions.delete(targetKey);
+    pruneLifts();
+    try {
+      writeAuditSnapshot();
+    } catch {
+      // Durable commit failed: revert to a retryable pending state so the
+      // session stays protected and Undo can be retried after restart.
+      entry.status = 'succeeded';
+      entry.canUndo = true;
+      delete entry.undoneAt;
+      removeSuppression(entry.executionId);
+      addPending(entry);
+      if (hadLift) liftedSessions.add(targetKey);
+      pruneLifts();
+      throw new InboxExecutionError('Failed to persist undo', 502);
+    }
+    if (suppressionEntries.length > maxSuppressionEntries) {
+      suppressionEntries.length = maxSuppressionEntries;
+    }
+    persistAudit();
   }
 
   function recordAudit(entry: InboxAuditEntry): InboxAuditEntry {
@@ -435,11 +718,23 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           existing.canUndo = false;
         }
       }
+      // In-memory backstop: executeOne already durably confirms and clears a
+      // superseded pending before archiving; this keeps memory consistent if
+      // a pending ever reaches recordAudit by another path.
+      removePendingForTarget(entry.workspaceId, entry.sessionId);
+      const key = makeTargetKey(entry.workspaceId, entry.sessionId);
+      if (
+        suppressionEntries.some(
+          (tombstone) =>
+            makeTargetKey(tombstone.workspaceId, tombstone.sessionId) === key,
+        )
+      ) {
+        liftedSessions.add(key);
+      }
     }
     auditEntries.unshift(entry);
-    if (auditEntries.length > maxAuditEntries) {
-      auditEntries.length = maxAuditEntries;
-    }
+    trimAuditHistory();
+    pruneLifts();
     persistAudit();
     return { ...entry };
   }
@@ -452,15 +747,86 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
     const excess = candidateMap.size - maxCandidates;
     if (excess <= 0) return;
-    const ordered = [...candidateMap.entries()].sort(
+    let newestIssuedAt = -Infinity;
+    for (const candidate of candidateMap.values()) {
+      if (candidate.issuedAt > newestIssuedAt) {
+        newestIssuedAt = candidate.issuedAt;
+      }
+    }
+    const older = [...candidateMap.entries()]
+      .filter(([, candidate]) => candidate.issuedAt < newestIssuedAt)
+      .sort((a, b) => a[1].issuedAt - b[1].issuedAt);
+    const deleteOlder = Math.min(excess, older.length);
+    for (let i = 0; i < deleteOlder; i++) {
+      candidateMap.delete(older[i][0]);
+    }
+    const hardCap = Math.max(maxCandidates * 4, 2000);
+    const hardExcess = candidateMap.size - hardCap;
+    if (hardExcess <= 0) return;
+    const allOrdered = [...candidateMap.entries()].sort(
       (a, b) => a[1].issuedAt - b[1].issuedAt,
     );
-    for (let i = 0; i < excess; i++) {
-      candidateMap.delete(ordered[i][0]);
+    for (let i = 0; i < hardExcess; i++) {
+      candidateMap.delete(allOrdered[i][0]);
     }
   }
 
-  async function executeOne(actionId: string): Promise<InboxAuditEntry> {
+  function isAutopilotSuppressed(target: {
+    workspaceId: string;
+    sessionId: string;
+    eventId: string;
+    eventVersion: string;
+  }): boolean {
+    for (const pending of pendingUndos) {
+      if (
+        pending.kind === 'archive_session' &&
+        pending.workspaceId === target.workspaceId &&
+        pending.sessionId === target.sessionId
+      ) {
+        return true;
+      }
+    }
+    const combined = [...auditEntries, ...suppressionEntries].sort(
+      (a, b) => b.executedAt - a.executedAt,
+    );
+    for (const entry of combined) {
+      if (
+        entry.kind === 'archive_session' &&
+        entry.status === 'undone' &&
+        entry.eventId === target.eventId &&
+        entry.eventVersion === target.eventVersion
+      ) {
+        return true;
+      }
+    }
+    if (
+      liftedSessions.has(makeTargetKey(target.workspaceId, target.sessionId))
+    ) {
+      return false;
+    }
+    let sawLatestForSession = false;
+    for (const entry of combined) {
+      if (entry.kind !== 'archive_session') continue;
+      if (
+        !sawLatestForSession &&
+        entry.workspaceId === target.workspaceId &&
+        entry.sessionId === target.sessionId &&
+        (entry.status === 'succeeded' || entry.status === 'undone')
+      ) {
+        sawLatestForSession = true;
+        if (entry.status === 'undone') {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  async function executeOne(
+    actionId: string,
+    modelServiceId?: string,
+    signal?: AbortSignal,
+  ): Promise<InboxAuditEntry> {
     const candidate = candidateMap.get(actionId);
     if (candidate) {
       candidateMap.delete(actionId);
@@ -480,11 +846,18 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         detail: 'Action expired or already executed',
         executedAt: checkedAt,
         canUndo: false,
+        ...(candidate?.source !== undefined
+          ? { source: candidate.source }
+          : {}),
       });
     }
 
     const finish = (status: InboxAuditStatus, detail?: string) =>
       recordAudit(makeAuditEntry(candidate, status, now(), detail));
+
+    if (signal?.aborted) {
+      return finish('skipped_stale', 'Execution cancelled');
+    }
 
     const targetKey = makeTargetKey(candidate.workspaceId, candidate.sessionId);
     if (inFlightTargets.has(targetKey)) {
@@ -496,6 +869,21 @@ export function createInboxActionExecutor<TRuntime = unknown>(
 
     inFlightTargets.add(targetKey);
     try {
+      if (
+        candidate.source === 'autopilot' &&
+        isAutopilotSuppressed({
+          workspaceId: candidate.workspaceId,
+          sessionId: candidate.sessionId,
+          eventId: candidate.eventId,
+          eventVersion: candidate.eventVersion,
+        })
+      ) {
+        return finish(
+          'skipped_stale',
+          'Session was previously undone by operator',
+        );
+      }
+
       let runtime: TRuntime | undefined;
       try {
         runtime = deps.getTrustedRuntime(candidate.workspaceId);
@@ -506,13 +894,20 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         return finish('failed', 'Workspace unavailable or untrusted');
       }
 
-      let current = false;
+      let current = true;
       try {
-        current =
-          deps.isEventVersionCurrent(
-            candidate.eventId,
-            candidate.eventVersion,
-          ) === true;
+        const refs = [
+          { eventId: candidate.eventId, eventVersion: candidate.eventVersion },
+          ...(candidate.mergedEvents ?? []),
+        ];
+        for (const ref of refs) {
+          if (
+            deps.isEventVersionCurrent(ref.eventId, ref.eventVersion) !== true
+          ) {
+            current = false;
+            break;
+          }
+        }
       } catch {
         current = false;
       }
@@ -549,6 +944,134 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               ? 'Active PR watch owns this session'
               : 'PR watch status unavailable',
           );
+        }
+
+        if (modelServiceId !== undefined) {
+          if (!deps.setSessionModel) {
+            return finish('failed', 'Session model switching is unavailable');
+          }
+          let switchOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            switchOutcome = await deps.setSessionModel(
+              runtime,
+              candidate.sessionId,
+              modelServiceId,
+            );
+          } catch {
+            return finish('failed', 'Failed to switch session model');
+          }
+          if (!switchOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                switchOutcome.reason,
+                'Failed to switch session model',
+              ),
+            );
+          }
+        } else if (deps.applyDefaultRepairModel) {
+          let poolOutcome: { ok: true } | { ok: false; reason: string };
+          try {
+            poolOutcome = await deps.applyDefaultRepairModel(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            return finish('failed', 'Failed to apply repair model');
+          }
+          if (!poolOutcome.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                poolOutcome.reason,
+                'Failed to apply repair model',
+              ),
+            );
+          }
+        }
+      }
+
+      if (
+        candidate.source === 'autopilot' &&
+        deps.revalidateAutopilotCandidate
+      ) {
+        let stillEligible = false;
+        try {
+          stillEligible =
+            (await deps.revalidateAutopilotCandidate(
+              {
+                workspaceId: candidate.workspaceId,
+                sessionId: candidate.sessionId,
+                eventId: candidate.eventId,
+                eventVersion: candidate.eventVersion,
+              },
+              signal,
+            )) === true;
+        } catch {
+          stillEligible = false;
+        }
+        if (!stillEligible || signal?.aborted) {
+          return finish(
+            'skipped_stale',
+            signal?.aborted
+              ? 'Execution cancelled'
+              : 'Target session is no longer eligible for auto-archive',
+          );
+        }
+      }
+
+      if (signal?.aborted) {
+        return finish('skipped_stale', 'Execution cancelled');
+      }
+
+      if (candidate.kind === 'archive_session') {
+        const pending = pendingUndos.find(
+          (p) =>
+            p.kind === 'archive_session' &&
+            p.workspaceId === candidate.workspaceId &&
+            p.sessionId === candidate.sessionId,
+        );
+        if (pending) {
+          // A newer archive must not leave the superseded undo retryable
+          // after restart: complete and durably confirm the prior recovery
+          // first. If that cannot be persisted, fail this archive and keep
+          // the pending intent retryable.
+          let recovered: { ok: true } | { ok: false; reason: string };
+          try {
+            recovered = await deps.unarchiveSession(
+              runtime,
+              candidate.sessionId,
+            );
+          } catch {
+            recovered = { ok: false, reason: 'Failed to unarchive session' };
+          }
+          if (!recovered.ok) {
+            return finish(
+              'failed',
+              sanitizeDetail(
+                recovered.reason,
+                'Failed to supersede pending undo',
+              ),
+            );
+          }
+          const prior = auditEntries.find(
+            (e) => e.executionId === pending.executionId,
+          );
+          if (prior) {
+            try {
+              commitConfirmedUndo(prior, liftedSessions.has(targetKey));
+            } catch {
+              return finish('failed', 'Failed to persist undo supersession');
+            }
+          } else {
+            removePending(pending.executionId);
+            try {
+              writeAuditSnapshot();
+            } catch {
+              addPending(pending);
+              return finish('failed', 'Failed to persist undo supersession');
+            }
+          }
         }
       }
 
@@ -600,6 +1123,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     async execute({
       actionIds,
       confirmed,
+      modelServiceId,
+      signal,
     }: InboxExecuteRequest): Promise<InboxAuditEntry[]> {
       if (confirmed !== true) {
         throw new InboxExecutionError(
@@ -616,6 +1141,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           400,
         );
       }
+      const normalizedModelServiceId =
+        normalizeOptionalModelServiceId(modelServiceId);
       const uniqueActionIds: string[] = [];
       const seen = new Set<string>();
       for (const actionId of actionIds) {
@@ -627,7 +1154,11 @@ export function createInboxActionExecutor<TRuntime = unknown>(
           uniqueActionIds.push(actionId);
         }
       }
-      return Promise.all(uniqueActionIds.map(executeOne));
+      return Promise.all(
+        uniqueActionIds.map((actionId) =>
+          executeOne(actionId, normalizedModelServiceId, signal),
+        ),
+      );
     },
 
     async undo(executionId: string): Promise<InboxAuditEntry> {
@@ -658,6 +1189,9 @@ export function createInboxActionExecutor<TRuntime = unknown>(
       if (entry.status !== 'succeeded' || !entry.canUndo) {
         throw new InboxExecutionError('Execution cannot be undone', 409);
       }
+      const alreadyPending = pendingUndos.some(
+        (pending) => pending.executionId === executionId,
+      );
       const targetKey = makeTargetKey(entry.workspaceId, entry.sessionId);
       if (inFlightTargets.has(targetKey)) {
         throw new InboxExecutionError(
@@ -681,22 +1215,52 @@ export function createInboxActionExecutor<TRuntime = unknown>(
             403,
           );
         }
+
+        // Record a pending undo (kept separate from confirmed tombstones) and
+        // persist it BEFORE touching the session. Pending blocks autopilot and
+        // survives restart, but the entry stays `succeeded` so Undo is retryable
+        // and no confirmed protection record is evicted until recovery succeeds.
+        const hadLift = liftedSessions.has(targetKey);
+        if (!alreadyPending) {
+          addPending(entry);
+          try {
+            writeAuditSnapshot();
+          } catch {
+            removePending(executionId);
+            throw new InboxExecutionError('Failed to persist undo', 502);
+          }
+        }
+
         let outcome: { ok: true } | { ok: false; reason: string };
+        let unarchiveThrew = false;
         try {
           outcome = await deps.unarchiveSession(runtime, entry.sessionId);
         } catch {
-          throw new InboxExecutionError('Failed to unarchive session', 502);
+          unarchiveThrew = true;
+          outcome = { ok: false, reason: 'Failed to unarchive session' };
         }
         if (!outcome.ok) {
+          // Recovery failed: withdraw only the pending intent this call
+          // created. A pre-existing pending (retry after restart or after a
+          // failed commit) survives so protection is never lost on a
+          // transient conflict; confirmed tombstones and lifts stay untouched.
+          if (!alreadyPending) {
+            removePending(executionId);
+            try {
+              writeAuditSnapshot();
+            } catch {
+              // Disk still carries the pending intent; keep memory consistent
+              // so suppression never lapses inside this process.
+              addPending(entry);
+            }
+          }
           throw new InboxExecutionError(
             sanitizeDetail(outcome.reason, 'Failed to unarchive session'),
-            409,
+            unarchiveThrew ? 502 : 409,
           );
         }
-        entry.status = 'undone';
-        entry.canUndo = false;
-        entry.undoneAt = now();
-        persistAudit();
+
+        commitConfirmedUndo(entry, hadLift);
         return { ...entry };
       } finally {
         inFlightTargets.delete(targetKey);
@@ -707,5 +1271,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     listAudit(): InboxAuditEntry[] {
       return auditEntries.map((entry) => ({ ...entry }));
     },
+
+    isAutopilotSuppressed,
   };
 }

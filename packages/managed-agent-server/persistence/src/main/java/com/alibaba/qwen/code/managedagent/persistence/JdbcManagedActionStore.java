@@ -267,7 +267,7 @@ public class JdbcManagedActionStore implements ManagedActionStore {
                                         sessionId, "action_decision", id + ":" + decided.digest());
                 digest = decided.digest();
                 if ("allow".equals(body.path("optionId").asText()) && options.has("continuationRef")
-                        && publicPlanExit(tenantId, sessionId, options)) {
+                        && ActionPlanExit.planExit(jdbc, tenantId, sessionId, options)) {
                     JsonNode input = read(new String(resource(options.path("inputRef"), "managed-tool-input", resources).bytes(),
                             StandardCharsets.UTF_8));
                     JsonNode request = read(input.path("payloadJson").asText());
@@ -293,16 +293,23 @@ public class JdbcManagedActionStore implements ManagedActionStore {
             } else {
                 require(decision.isNull());
             }
+            Long decidedAt = "decided".equals(state) && event.path("occurredAt").isIntegralNumber()
+                    ? event.path("occurredAt").asLong() : null;
             if (previous == null) {
-                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                jdbc.update("INSERT INTO ma_session_record (tenant_id, workspace_id, session_id, record_kind, domain, record_id, action_id, revision, action_version, state, options_json, prompt_id, gmt_create, settled_at, first_sequence) VALUES (?, ?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         tenantId, workspaceId, sessionId, id, id,
                         event.path("sequence").asLong(), options.path("inputRevision").asLong(),
-                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), event.path("sequence").asLong());
+                        state, options.toString(), options.path("turnId").asText(), options.path("createdAt").asLong(), decidedAt, event.path("sequence").asLong());
             } else {
                 jdbc.update("UPDATE ma_session_record SET state = ?, decision_receipt_id = ?,"
-                                + " decision_digest = ?, revision = ? WHERE tenant_id = ? AND session_id = ?"
+                                + " decision_digest = ?, revision = ?,"
+                                + " settled_at = COALESCE(settled_at, ?) WHERE tenant_id = ? AND session_id = ?"
                                 + " AND record_kind = 'ACTION' AND action_id = ?",
-                        state, receipt, digest, event.path("sequence").asLong(), tenantId, sessionId, id);
+                        state, receipt, digest, event.path("sequence").asLong(), decidedAt,
+                        tenantId, sessionId, id);
+            }
+            if ("decided".equals(state)) {
+                ActionApprovalWaitTiming.recordDecidedApprovalWait(jdbc, tenantId, sessionId, options, event);
             }
             replaceActionReferences(tenantId, workspaceId, sessionId, id,
                     event.path("sequence").asLong(), ref, options, decision);
@@ -349,14 +356,6 @@ public class JdbcManagedActionStore implements ManagedActionStore {
                     "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, workspace_id, session_id, resource_id, gmt_create) VALUES ('SESSION_RECORD', ?, ?, ?, ?, ?, ?, " + ManagedSchemaTime.SQL_NOW + ")",
                     ManagedSchemaKeys.identity(ownerRef), revision, tenantId, workspaceId, sessionId, resourceId);
         }
-    }
-
-    private boolean publicPlanExit(String tenantId, String sessionId, JsonNode options) {
-        return options.path("v").asInt() == 3 && options.path("toolName").asText().equals("exit_plan_mode")
-                && jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn t JOIN ma_session s ON s.tenant_id=t.tenant_id"
-                        + " AND s.session_id=t.session_id WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?"
-                        + " AND t.is_plan_enabled=TRUE AND s.session_kind='PUBLIC' AND s.parent_session_id IS NULL",
-                        Integer.class, tenantId, sessionId, options.path("turnId").asText()) == 1;
     }
 
     public Optional<Action> find(String tenantId, String sessionId, String id) {
@@ -651,7 +650,7 @@ public class JdbcManagedActionStore implements ManagedActionStore {
                                                 "action_not_found",
                                                 "The Action was not found."));
         JsonNode o = action.options();
-        if (publicPlanExit(tenantId, sessionId, o)
+        if (ActionPlanExit.planExit(jdbc, tenantId, sessionId, o)
                 && (!admitted || !ActionAdmissionGuards.workspaceOperatorAdmits(jdbc, tenantId, ownerRow, actorId))) {
             throw new ManagedAgentException(403, "action_forbidden",
                     "Only the Session owner with current OPERATOR access may approve a public plan.");

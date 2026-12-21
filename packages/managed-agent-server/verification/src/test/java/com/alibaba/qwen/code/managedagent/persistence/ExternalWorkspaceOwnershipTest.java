@@ -445,6 +445,24 @@ class ExternalWorkspaceOwnershipTest {
     }
 
     @Test
+    void workerGrantRequiresEachSessionsOwnAdmission() throws Exception {
+        preparePackageChild();
+        var store = packageAdmissionStore();
+        var root = store.requireSession("tenant", "harness");
+        var child = store.requireSession("tenant", "child");
+        var pins = List.of(Map.<String, Object>of("extensionId", "suite", "packageRevision", 1L, "packageDigest", "a".repeat(64)));
+        assertThat(store.externalPackageChildMcpServers(child, binding, pins)).contains(List.of());
+
+        jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE namespace='SESSION_CREATE_ACTOR' AND session_id='child'");
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(child, binding, pins))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("child_launch_snapshot_invalid"));
+        assertThat(store.externalPackageChildMcpServers(root, binding, pins)).isEmpty();
+        jdbc.update("UPDATE ma_request_receipt SET operation=NULL WHERE namespace='SESSION_CREATE_ACTOR' AND session_id='harness'");
+        assertThatThrownBy(() -> store.externalPackageChildMcpServers(root, binding, pins))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> assertThat(error.getCode()).isEqualTo("child_launch_snapshot_invalid"));
+    }
+
+    @Test
     void workerGrantRequiresTheOriginalChildPackageAndCreationReceipt() throws Exception {
         preparePackageChild();
         var store = packageAdmissionStore();

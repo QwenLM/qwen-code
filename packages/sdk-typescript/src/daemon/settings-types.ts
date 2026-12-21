@@ -27,6 +27,8 @@ export interface DaemonSettingDescriptor {
     effective: unknown;
     user?: unknown;
     workspace?: unknown;
+    /** Operator-scope (System/SystemDefaults/User) effective, excluding workspace. */
+    userEffective?: unknown;
   };
 }
 

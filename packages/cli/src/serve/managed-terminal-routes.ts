@@ -14,16 +14,8 @@ import {
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
 import type { ManagedRuntimeTerminals } from './managed-runtime-terminal.js';
-
-export const MANAGED_TERMINAL_WORKER_ROUTE = Object.freeze({
-  key: 'terminal-control',
-  method: 'POST',
-  path: MANAGED_TERMINAL_ROUTE,
-  protocolVersion: 1,
-  requestBodyLimitBytes: 16 * 1024,
-  responseBodyLimitBytes: 64 * 1024,
-  cacheControl: 'no-store',
-} as const);
+import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_TERMINAL_WORKER_ROUTE };
 
 export function registerManagedTerminalRoutes(
   app: Application,

@@ -12,8 +12,8 @@ import {
   sanitizeLogText,
   type PairingRequest,
 } from '@qwen-code/channel-base';
-import { resolveChannelCwd } from '../commands/channel/channel-cwd.js';
-import { getPlugin } from '../commands/channel/channel-registry.js';
+import { resolveChannelCwd } from '@qwen-code/serve/support/commands/channel/channel-cwd.js';
+import { getPlugin } from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import type {
   ChannelSecretUpdate,
   ChannelSettingsMutationOptions,

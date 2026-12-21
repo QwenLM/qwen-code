@@ -714,7 +714,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(threadResolved('PRRT_901')).toBe(false);
     });
 
-    it('adopts a merge commit this round created with a clean git merge', async () => {
+    it.each(['merge', 'pull'])('adopts a clean git %s', async (mode) => {
       await cli(
         'prepare',
         '7',
@@ -740,8 +740,15 @@ describe.skipIf(process.platform === 'win32')(
         'Fix off-by-one',
       );
       pushFromElsewhere('unrelated.txt', 'Unrelated README');
-      run(clone, 'fetch', '-q', 'origin', 'feat');
-      run(clone, 'merge', '--no-edit', 'FETCH_HEAD');
+      if (mode === 'pull') {
+        // With no arguments the reflog starts with "pull:" rather than "pull ".
+        run(clone, 'config', 'pull.rebase', 'false');
+        run(clone, 'config', 'pull.ff', 'true');
+        run(clone, 'pull');
+      } else {
+        run(clone, 'fetch', '-q', 'origin', 'feat');
+        run(clone, 'merge', '--no-edit', 'FETCH_HEAD');
+      }
       const mergeSha = run(clone, 'rev-parse', 'HEAD');
       // Two parents: a merge commit created here, not a fast-forward onto a
       // commit made elsewhere.

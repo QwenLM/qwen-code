@@ -39,7 +39,9 @@ import { getAllMemoryFilenames } from '@qwen-code/qwen-code-core/utils/memory-co
 import { isSubpath } from '@qwen-code/qwen-code-core/utils/paths.js';
 import {
   AUTO_MEMORY_SNAPSHOT_METADATA,
+  authorizedMemoryCatalog,
   getAutoMemorySnapshot,
+  projectMemoryCatalogHistory,
   withoutAutoMemorySnapshots,
 } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import { t } from '../../i18n/index.js';
@@ -485,17 +487,21 @@ export async function collectContextData(
     (sum, f) => sum + f.tokens,
     0,
   );
-  const catalog = config.getAutoMemoryContext?.() ?? '';
-  // Older snapshots remain in the request too; suppression hides all of them.
-  const snapshots = catalog
-    ? history.flatMap((content) =>
-        (content.parts ?? []).filter(
-          (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
-        ),
+  const catalog = authorizedMemoryCatalog(config);
+  const visible = projectMemoryCatalogHistory(config, history, catalog);
+  const pending = getAutoMemorySnapshot(visible, catalog);
+  const projected = pending
+    ? projectMemoryCatalogHistory(
+        config,
+        [...visible, { role: 'user', parts: [pending] }],
+        catalog,
       )
-    : [];
-  const pendingSnapshot = getAutoMemorySnapshot(history, catalog);
-  if (pendingSnapshot) snapshots.push(pendingSnapshot);
+    : visible;
+  const snapshots = projected.flatMap((content) =>
+    (content.parts ?? []).filter(
+      (part) => part.partMetadata?.[AUTO_MEMORY_SNAPSHOT_METADATA] === true,
+    ),
+  );
   const autoMemoryTokens =
     estimateContextTextTokens(config.getAutoMemoryPrompt()) +
     snapshots.reduce(

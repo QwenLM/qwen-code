@@ -21,6 +21,7 @@ export function TurnSummaryTooltip({
   executionDetailText: string;
   metricsDetailText: string;
   forceOpen?: boolean;
+  align?: 'start' | 'end';
 }) {
   return children;
 }

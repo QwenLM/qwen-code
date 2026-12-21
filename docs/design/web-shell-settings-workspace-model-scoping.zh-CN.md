@@ -26,6 +26,8 @@
 - **组件面：** `ModelManagementSection` 新增可选 `allowSelect`（默认 `true`）、`otherWorkspaceNotice`（默认 `false`）与 `suppressCurrent`（默认 `false`）。`allowSelect` 为 false 时行内不再提供 “Set current”；`suppressCurrent` 为 true 时不会把任何行（或 `Current:` 摘要）标记为当前；提示标志开启时卡片渲染本地化提示，说明模型清单属于所选工作区，而添加/删除/选模/供应商窗口操作仍作用于当前活动工作区。提示文案同步补齐 EN、ZH-CN、ZH-TW、RU、AR。
 - **禁止跨工作区写入：** 在 `allowAdd`/`allowDelete`/`allowSelect` 为 false 且无 `onUpdateContextWindow` 的情况下，B 的视图无法触发 A 的会话级写操作。切回主工作区后恢复活动会话的 props 与回调。
 
+> **已被多工作区模型设置切片部分取代。** 上述限制的前提是当时没有工作区限定的写路由。该切片新增了 `PATCH`/`DELETE /workspaces/:workspace/models` 与 `POST /workspaces/:workspace/models/test`，均按已解析且受信任的所选运行时执行，绝不回退到主工作区。有了这些路由，B 中的目录变更是安全的，因此 `allowAdd`/`allowDelete` 与 `onUpdateContextWindow` 保持启用并作用于 B。仍与会话绑定的只有当前对话模型：`allowSelect` 仍为 false，`currentModelId` 仍清空，`suppressCurrent` 仍为 true；本地化提示改为说明添加/删除/供应商窗口修改与每模型默认参数作用于所选工作区，而设为当前对话模型仍只作用于活动工作区。
+
 ## 约束与验证
 
 - `useModelConfigurations(enabled)` 在省略 `cwd` 时保持会话作用域行为；携带 cwd 的变体经 `useCwdAttributedLoader` 归属，旧工作区的迟到响应不会泄漏。

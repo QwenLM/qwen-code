@@ -45,11 +45,11 @@ This happened because `bundledGeneratedUi` was registered as a standard stdio MC
 - **Workspace restart isolation (`restorePooledConnection`)**: Pooled workspace MCP restarts exclude the lazy bundled `generated-ui` server from `restorePooledConnection` so idle sessions do not eagerly invoke `pool.acquire` on restart.
 - **Manual server isolation**: User-configured manual `generated-ui` servers continue to use the normal MCP lifecycle without static interception.
 - **Single idle knob (`mcpToolIdleTimeoutMs`)**: the per-call inactivity abort timeout is reused as the bundled `generated-ui` child's idle-reclaim/residency timeout; there is no separate reclaim knob. Lowering it (e.g. to 15s) aborts stalled calls sooner AND kills the idle child sooner, reintroducing cold-spawn latency; `0` disables both per-call abort and idle reclaim, keeping the child resident. The defaults match (300s), so the coupling is benign at the default.
-- **File size ratchet**: `mcp-client-manager.ts` grew by 634 lines (634 added / 6 removed; non-blocking Advisory, Exit 0).
+- **File size ratchet**: `mcp-client-manager.ts` grew by 632 net lines (638 added / 6 removed; non-blocking Advisory, Exit 0).
 
 ## Validation Plan and Acceptance Criteria
 
-- Unit tests: `packages/core` 8 test files (1639/1639 passed, including `mcp-client-manager.bundled-generated-ui.test.ts` 13/13 + `mcp-client-manager.bundled-generated-ui.lifecycle.test.ts` 2/2 with real `bundled-main.js` drift guard, end-to-end lazy spawn/reclaim, failed-spawn status retention, pooled idle status restore, and disable-during-connect status) + `packages/cli` `generated-ui-settings.test.ts` (17/17 passed).
+- Unit tests: `packages/core` bundled generated-UI suites (`mcp-client-manager.bundled-generated-ui.test.ts` 14/14, `mcp-client-manager.bundled-generated-ui.guards.test.ts` 4/4, `mcp-client-manager.bundled-generated-ui.lifecycle.test.ts` 4/4 — 22/22 passed: real `bundled-main.js` drift guard, end-to-end lazy spawn/reclaim, failed-spawn status retention, pooled idle status restore, disable-during-connect status, in-place config rediscovery, and `disconnectServer` + disable/removal static cleanup across pooled/incremental/full/single-server discovery) + `packages/core` `config.test.ts` (1159/1159 passed) + `packages/cli` `generated-ui-settings.test.ts` (17/17 passed).
 - Packaged Daemon A/B (integrated `05ab03514824` vs base `812d5fc9092e`, real `dist/cli.js serve` loading an ACP session): `generated-ui/main.js` child processes drop from **1 (83.8 MiB RSS)** to **0 (0 MiB RSS)** per ACP child (~587 MiB saved across 7 live ACP children).
 
 ## Follow-up Work

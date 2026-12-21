@@ -1,17 +1,22 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellLifecycleOperation;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionSearchResult;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 
+import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Session and Turn reads: pages, summaries, worktree descriptors and
@@ -23,6 +28,17 @@ public interface SessionQueryStore {
     /** Whether the creation receipt pinned the external process-package child protocol. */
     default boolean hasExternalPackageChildAdmission(String tenantId, String sessionId) {
         return false;
+    }
+
+    /** Sessions whose creation receipt pinned the external process-package child protocol. */
+    default Set<String> externalPackageChildAdmissions(String tenantId, List<String> sessionIds) {
+        Set<String> admitted = new HashSet<>();
+        for (String sessionId : sessionIds) {
+            if (hasExternalPackageChildAdmission(tenantId, sessionId)) {
+                admitted.add(sessionId);
+            }
+        }
+        return Set.copyOf(admitted);
     }
 
     /** An admitted root returns empty. An admitted child returns exactly its pinned package's server names. */
@@ -57,10 +73,43 @@ public interface SessionQueryStore {
     public SessionPage listSessions(String tenantId, String actorId, Long beforeCreatedAt,
             String beforeSessionId, int limit, String archiveState, String titleQuery);
 
+    public default SessionSearchResult searchSessions(String tenantId, String actorId,
+            String query, String archiveState, String workspaceId,
+            boolean unassignedOnly, int limit) {
+        throw new UnsupportedOperationException("Session search is unavailable");
+    }
+
     public Map<String, WebShellLifecycleOperation> findLatestLifecycleOperations(String tenantId, List<String> sessionIds);
 
     public Optional<TurnRecord> findTurn(String tenantId, String sessionId,
             String turnId);
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} (never
+     * {@code tracestate} or {@code spanId}) for one Turn.
+     */
+    default Optional<TurnPhaseDiagnostics> findTurnPhaseDiagnostics(
+            String tenantId, String sessionId, String turnId) {
+        return Optional.empty();
+    }
+
+    /**
+     * Lists sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * belonging to a Session ordered by {@code gmt_create ASC, turn_id ASC}.
+     */
+    default List<TurnPhaseDiagnostics> listTurnPhaseDiagnostics(
+            String tenantId, String sessionId) {
+        return List.of();
+    }
+
+    /**
+     * Reads sanitized phase timings and optional validated W3C {@code traceId} for Turns
+     * in a Session matching the requested {@code promptId} values.
+     */
+    default List<TurnPhaseDiagnostics> findTurnPhaseDiagnosticsByPromptIds(
+            String tenantId, String sessionId, Collection<String> promptIds) {
+        return List.of();
+    }
 
     /** The active Turn of each given Session, in one round trip. */
     public Map<String, TurnSummary> findActiveTurns(String tenantId,

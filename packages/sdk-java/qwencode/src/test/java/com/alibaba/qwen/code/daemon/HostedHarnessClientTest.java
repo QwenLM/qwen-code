@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.daemon;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -3314,6 +3315,33 @@ class HostedHarnessClientTest {
             assertTrue(failure.getCause()
                     instanceof MutationOutcomeUnknownException);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {408, 503, 400})
+    void classifiesSessionCreationErrorsWithMatchingBootId(int status) {
+        String body = "{\"code\":\"create_failed\"}";
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/session", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            sendSessionJson(exchange, status, body);
+        });
+
+        try (HostedHarnessClient client = newClient()) {
+            DaemonHttpException error;
+            if (status == 400) {
+                error = assertThrows(DaemonHttpException.class,
+                        () -> createSession(client));
+            } else {
+                SessionCreationOutcomeUnknownException unknown = assertThrows(
+                        SessionCreationOutcomeUnknownException.class,
+                        () -> createSession(client));
+                error = assertInstanceOf(DaemonHttpException.class, unknown.getCause());
+            }
+            assertEquals(status, error.getStatusCode());
+            assertEquals(body, error.getResponseBody());
+        }
+        assertEquals(List.of("POST /session"), requests);
     }
 
     @Test

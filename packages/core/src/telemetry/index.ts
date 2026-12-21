@@ -258,6 +258,21 @@ export {
   recordDaemonCancel,
   recordDaemonPipeMessage,
 } from './daemon-metrics.js';
+export {
+  TURN_TIMING_REQUEST_META_KEY,
+  TURN_TIMING_META_KEY,
+  TURN_CRITICAL_PATH_CAPTURE,
+  TURN_CRITICAL_PATH_DURATION,
+  TURN_CRITICAL_PATH_COMPONENT,
+  TURN_MILESTONE_LATENCY,
+  initializeTurnTimingMetrics,
+  recordTurnTimingMetrics,
+  serializeTurnTimingSnapshot,
+  parseTurnTimingMeta,
+  resetTurnTimingMetricsForTesting,
+  type TurnTimingComponentDurationsMeta,
+  type TurnTimingMetaSummary,
+} from './turn-timing.js';
 export type {
   DaemonGaugeCallbacks,
   DaemonPipeDirection,

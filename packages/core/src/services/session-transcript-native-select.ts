@@ -291,8 +291,8 @@ let modeHookForTest:
   | ((event: NativeTranscriptSelectModeEvent) => void)
   | undefined;
 const failedBinaryPaths = new Set<string>();
-// `no_binary` is the expected permanent state on targets that ship ripgrep only
-// (darwin-x64/win32-x64) and for a retired helper; `unsupported_subcommand` is the
+// `no_binary` is the expected permanent state on targets outside the native
+// platform matrix and for a retired helper; `unsupported_subcommand` is the
 // one-time retirement event, logged where the helper is retired. Neither is a
 // per-request fault, so they are excluded from the fallback warn to keep it a
 // usable signal.
@@ -1509,7 +1509,9 @@ export async function tryReadRestoreProjectionWithRustSelect(
 
   const dispatchRecord = (record: ChatRecord): void => {
     const mask = roleMaskByUuid.get(record.uuid) ?? 0;
-    if ((mask & ROLE_MODEL) !== 0) apiHistory.add(record);
+    if ((mask & ROLE_MODEL) !== 0 || record.uuid === sessionSourceUuid) {
+      apiHistory.add(record);
+    }
     if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
     if ((mask & ROLE_UI_TELEMETRY) !== 0) {
       const uiEvent = (

@@ -13,7 +13,7 @@ import {
 } from './bridgeTypes.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 import { deferred } from './internal/bridge-test-helpers.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
 
 describe('createAcpSessionBridge — mid-turn message queue (goal handoff)', () => {
   /**

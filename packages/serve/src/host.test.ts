@@ -27,6 +27,18 @@ describe('ServeHost registry', () => {
     await expect(getServeHost().getVersion()).resolves.toBe('1.2.3');
   });
 
+  it('defaults to the sandbox image the build defines', async () => {
+    vi.stubEnv('CLI_SANDBOX_IMAGE_URI', undefined);
+    await expect(
+      getServeHost().getDefaultSandboxImage?.(),
+    ).resolves.toBeUndefined();
+
+    vi.stubEnv('CLI_SANDBOX_IMAGE_URI', 'ghcr.io/qwenlm/qwen-code:1.2.3');
+    await expect(getServeHost().getDefaultSandboxImage?.()).resolves.toBe(
+      'ghcr.io/qwenlm/qwen-code:1.2.3',
+    );
+  });
+
   it('returns the installed host until reset', async () => {
     const customHost: ServeHost = {
       getVersion: async () => '9.9.9',

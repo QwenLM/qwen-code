@@ -6,7 +6,10 @@
 
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isGitRepository } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
-import type { JsRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  isBunRuntime,
+  type JsRuntime,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as childProcess from 'node:child_process';
@@ -198,10 +201,24 @@ export async function getHomebrewLatestVersion(
   }
 }
 
+export function isAotPreview(): boolean {
+  return process.execPath.endsWith('/lib/qwen-aot') && isBunRuntime();
+}
+
 export function getInstallationInfo(
   projectRoot: string,
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo {
+  if (isAotPreview()) {
+    return (
+      getStandaloneInstallInfo(process.execPath, isAutoUpdateEnabled) ?? {
+        packageManager: PackageManager.UNKNOWN,
+        isGlobal: false,
+        updateMessage:
+          'AOT installation is incomplete. Reinstall the preview archive.',
+      }
+    );
+  }
   const cliPath = process.argv[1];
   if (!cliPath) {
     return { packageManager: PackageManager.UNKNOWN, isGlobal: false };
@@ -399,7 +416,10 @@ function getStandaloneInstallInfo(
   isAutoUpdateEnabled: boolean,
 ): InstallationInfo | null {
   const installDir = standaloneInstallDirForCliPath(realPath);
-  if (!installDir || !isStandaloneInstallDir(installDir)) {
+  if (
+    !installDir ||
+    !isStandaloneInstallDir(installDir, realPath.endsWith('/lib/qwen-aot'))
+  ) {
     return null;
   }
 
@@ -414,22 +434,26 @@ function getStandaloneInstallInfo(
     isGlobal: true,
     isStandalone: true,
     standaloneDir: installDir,
-    updateMessage: isAutoUpdateEnabled
-      ? 'Standalone install detected. Attempting to automatically update now...'
-      : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
+    updateMessage: realPath.endsWith('/lib/qwen-aot')
+      ? 'Use the preview bin/qwen update --target-version <version> with a matching AOT archive.'
+      : isAutoUpdateEnabled
+        ? 'Standalone install detected. Attempting to automatically update now...'
+        : `${STANDALONE_UPDATE_PREFIX}${updateCommand}`,
   };
 }
 
 function standaloneInstallDirForCliPath(realPath: string): string | null {
   const normalized = realPath.replace(/\\/g, '/');
-  const suffix = '/lib/cli.js';
+  const suffix = normalized.endsWith('/lib/qwen-aot')
+    ? '/lib/qwen-aot'
+    : '/lib/cli.js';
   if (!normalized.endsWith(suffix)) {
     return null;
   }
   return realPath.slice(0, -suffix.length);
 }
 
-function isStandaloneInstallDir(installDir: string): boolean {
+function isStandaloneInstallDir(installDir: string, aot: boolean): boolean {
   try {
     const manifestPath = path.join(installDir, 'manifest.json');
     if (!fs.existsSync(manifestPath)) {
@@ -440,6 +464,7 @@ function isStandaloneInstallDir(installDir: string): boolean {
       name?: unknown;
       target?: unknown;
       runtime?: unknown;
+      flavor?: unknown;
     };
     // Manifest format is produced by writeManifest in create-standalone-package.js.
     if (
@@ -450,6 +475,15 @@ function isStandaloneInstallDir(installDir: string): boolean {
       return false;
     }
 
+    if (aot || manifest.flavor === 'bun-aot-preview') {
+      return (
+        aot &&
+        manifest.flavor === 'bun-aot-preview' &&
+        manifest.runtime === 'bun' &&
+        manifest.target === process.platform + '-' + process.arch &&
+        hasStandaloneArchiveLayout(installDir, manifest.target, 'bun', true)
+      );
+    }
     const runtime: JsRuntime = manifest.runtime === 'bun' ? 'bun' : 'node';
     // Installs from before the v0.18.1 entry-point floor only have the
     // installer's launcher; later archives ship the entry point plus the
@@ -515,13 +549,19 @@ export function hasStandaloneArchiveLayout(
   installDir: string,
   target: string,
   runtime: JsRuntime,
+  aot = false,
 ): boolean {
-  const { entryPoint, interpreter } = standaloneRuntimePaths(
+  const { entryPoint, interpreter, launcher } = standaloneRuntimePaths(
     installDir,
     target,
     runtime,
   );
   return (
+    (!aot ||
+      (fs.existsSync(launcher) &&
+        isStandaloneRuntimeFile(launcher) &&
+        fs.existsSync(path.join(installDir, 'lib', 'qwen-aot')) &&
+        isStandaloneRuntimeFile(path.join(installDir, 'lib', 'qwen-aot')))) &&
     fs.existsSync(entryPoint) &&
     fs.existsSync(interpreter) &&
     isStandaloneRuntimeFile(interpreter)
