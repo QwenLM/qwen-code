@@ -181,6 +181,24 @@ describe('MCP event tools', () => {
       expect(result.returnDisplay).toBe('1 event type(s)');
     });
 
+    it.each(['x'.repeat(1001), '📬'.repeat(1024)])(
+      'preserves a long event name from listing to subscription (case %#)',
+      async (name) => {
+        const listing = await tracker.events.list();
+        listing.events[0].name = name;
+        tracker.events.list.mockResolvedValueOnce(listing);
+        const result = await new McpEventsTool(session.config)
+          .build({ action: 'list', server: 'tracker' })
+          .execute(never);
+        const { event } = JSON.parse(String(result.llmContent).split('\n')[1]);
+
+        await (await approved({ ...subscribeParams, event })).execute(never);
+        expect(tracker.events.subscribe).toHaveBeenCalledWith(
+          expect.objectContaining({ name }),
+        );
+      },
+    );
+
     it('lists one server when asked, and reports a failed listing', async () => {
       tracker.events.list.mockRejectedValueOnce(new Error('boom'));
       const result = await new McpEventsTool(session.config)
