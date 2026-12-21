@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels;
@@ -12,6 +13,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.ProjectedItem;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
@@ -40,17 +42,31 @@ final class AgentMessageProjection {
     private final JdbcTemplate jdbc;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final ToolPublicationObjectStore objects;
+    private final ManagedAgentSettings settings;
 
     AgentMessageProjection(AgentEventJournal eventJournal,
             AgentStoreRows storeRows,
             JdbcTemplate jdbc,
             ObjectMapper objectMapper,
             Clock clock) {
+        this(eventJournal, storeRows, jdbc, objectMapper, clock, null, null);
+    }
+
+    AgentMessageProjection(AgentEventJournal eventJournal,
+            AgentStoreRows storeRows,
+            JdbcTemplate jdbc,
+            ObjectMapper objectMapper,
+            Clock clock,
+            ToolPublicationObjectStore objects,
+            ManagedAgentSettings settings) {
         this.eventJournal = eventJournal;
         this.storeRows = storeRows;
         this.jdbc = jdbc;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.objects = objects;
+        this.settings = settings;
         this.itemMapper = (result, row) ->
                         new ItemRecord(
                                 result.getString("tenant_id"),
@@ -719,12 +735,12 @@ final class AgentMessageProjection {
     }
 
     private void flushPending(String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
-        ProjectedMessageParts.flushPending(jdbc, storeRows, tenantId, sessionId, projectedParts);
+        ProjectedMessageParts.flushPending(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts);
     }
 
     void flushParts(
             String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
-        ProjectedMessageParts.flush(jdbc, storeRows, tenantId, sessionId, projectedParts);
+        ProjectedMessageParts.flush(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts);
     }
 
     private ProjectedItem loadProjectedItem(String tenantId, String sessionId, String itemId) {
@@ -737,30 +753,8 @@ final class AgentMessageProjection {
         }
         String resourceId = ManagedIdentityRef.decode(
                 resourceRef.getBytes(StandardCharsets.US_ASCII)).get(2);
-        List<byte[]> rows =
-                jdbc.query(
-                        "SELECT inline_bytes, byte_length, sha256 FROM ma_resource WHERE"
-                            + " tenant_id = ? AND session_id = ? AND resource_id = ? AND kind = ? AND schema_version = 1 AND state ="
-                            + " 'REFERENCED' AND deletion_operation_ref IS NULL",
-                        (row, i) -> {
-                            byte[] bytes = row.getBytes("inline_bytes");
-                            if (bytes == null
-                                    || bytes.length != row.getLong("byte_length")
-                                    || !WorkspaceEvidenceResources.digest(bytes)
-                                            .equals(row.getString("sha256"))) {
-                                throw new IllegalStateException(
-                                        "Message body resource digest differs.");
-                            }
-                            return bytes;
-                        },
-                        tenantId,
-                        sessionId,
-                        resourceId,
-                        "managed-message-parts");
-        if (rows.size() != 1) {
-            throw new IllegalStateException("Message body resource is unavailable.");
-        }
-        return readParts(new String(rows.getFirst(), StandardCharsets.UTF_8));
+        byte[] bytes = ProjectedMessageParts.readBodyBytes(jdbc, objects, tenantId, sessionId, resourceId);
+        return readParts(new String(bytes, StandardCharsets.UTF_8));
     }
 
     List<ItemPartRecord> readParts(String value) {

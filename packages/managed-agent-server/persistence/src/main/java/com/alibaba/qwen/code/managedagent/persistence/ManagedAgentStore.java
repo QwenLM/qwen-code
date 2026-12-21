@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -121,6 +122,21 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
                 modelConfigs, journalPacks, tracer, actionParkingMetrics, null);
     }
 
+    public ManagedAgentStore(JdbcTemplate jdbc, ObjectMapper objectMapper,
+            Clock clock, CommittedEventPublisher eventPublisher,
+            JdbcManagedWorkspaceRegistry workspaces, ManagedAgentSettings properties, HarnessRules harnessRules,
+            WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
+            @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
+            @Nullable JdbcSessionWorktreeStore sessionWorktrees,
+            @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
+            @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer,
+            @Nullable ActionParkingMetrics actionParkingMetrics,
+            @Nullable PlatformTransactionManager transactionManager) {
+        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
+                creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords,
+                modelConfigs, journalPacks, tracer, actionParkingMetrics, transactionManager, null);
+    }
+
     @Autowired
     public ManagedAgentStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper,
             @Qualifier("managedAgentClock") Clock clock, CommittedEventPublisher eventPublisher,
@@ -130,10 +146,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
             @Lazy @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics,
-            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager,
+            @Nullable ToolPublicationObjectStore objects) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
                 worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics, transactionManager));
+                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics,
+                transactionManager, objects));
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {

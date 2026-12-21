@@ -1,20 +1,31 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Coalesces per-item message part projections within one materialization or rebuild transaction so
@@ -22,6 +33,10 @@ import java.util.Map;
  * {@code ma_resource_ref} deletes.
  */
 final class ProjectedMessageParts {
+    private static final Logger LOG = LoggerFactory.getLogger(ProjectedMessageParts.class);
+    private static final String MANAGED_MESSAGE_PARTS_KIND = "managed-message-parts";
+    private static final String DEFAULT_OSS_KEY_PREFIX = "session-resources/";
+
     private ProjectedMessageParts() {
     }
 
@@ -41,14 +56,16 @@ final class ProjectedMessageParts {
     }
 
     static void flushPending(JdbcTemplate jdbc, AgentStoreRows storeRows,
+            ToolPublicationObjectStore objects, ManagedAgentSettings settings,
             String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
         if (!projectedParts.isEmpty()) {
-            flush(jdbc, storeRows, tenantId, sessionId, projectedParts);
+            flush(jdbc, storeRows, objects, settings, tenantId, sessionId, projectedParts);
             projectedParts.clear();
         }
     }
 
     static void flush(JdbcTemplate jdbc, AgentStoreRows storeRows,
+            ToolPublicationObjectStore objects, ManagedAgentSettings settings,
             String tenantId, String sessionId, Map<String, ProjectedItem> projectedParts) {
         for (var entry : projectedParts.entrySet()) {
             String item = entry.getKey();
@@ -65,70 +82,246 @@ final class ProjectedMessageParts {
                         tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
             }
             String resource = bytes.length > 64 * 1024
-                    ? storeLargeBody(jdbc, tenantId, sessionId, item, ownerRef, revision, bytes) : null;
+                    ? storeLargeBody(jdbc, objects, settings, tenantId, sessionId, item, ownerRef, revision, bytes)
+                    : null;
             String partsJson = resource == null ? new String(bytes, StandardCharsets.UTF_8) : "[]";
             byte[] resourceRef = resource == null ? null : ManagedSchemaKeys.identity(resource);
             writeItem(jdbc, tenantId, sessionId, item, projected, partsJson, resourceRef, resource);
         }
     }
 
-    private static String storeLargeBody(JdbcTemplate jdbc, String tenantId, String sessionId,
+    static byte[] readBodyBytes(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            String tenantId, String sessionId, String resourceId) {
+        List<StoredBody> rows = jdbc.query(
+                "SELECT storage_kind, inline_bytes, object_key, byte_length, sha256 FROM ma_resource WHERE"
+                        + " tenant_id = ? AND session_id = ? AND resource_id = ? AND kind = ? AND schema_version = 1"
+                        + " AND state = 'REFERENCED' AND deletion_operation_ref IS NULL",
+                (row, i) -> new StoredBody(
+                        row.getString("storage_kind"),
+                        row.getBytes("inline_bytes"),
+                        ManagedSchemaRows.identity(row, "object_key"),
+                        row.getLong("byte_length"),
+                        row.getString("sha256")),
+                tenantId, sessionId, resourceId, MANAGED_MESSAGE_PARTS_KIND);
+        if (rows.size() != 1) {
+            throw new IllegalStateException("Message body resource is unavailable.");
+        }
+        StoredBody body = rows.getFirst();
+        if ("MYSQL_INLINE".equals(body.storageKind())) {
+            byte[] bytes = body.inlineBytes();
+            if (body.objectKey() != null || bytes == null
+                    || bytes.length != body.byteLength()
+                    || !WorkspaceEvidenceResources.digest(bytes).equals(body.sha256())) {
+                throw new IllegalStateException("Message body resource digest differs.");
+            }
+            return bytes;
+        }
+        if ("OSS_OBJECT".equals(body.storageKind())) {
+            if (body.inlineBytes() != null || body.objectKey() == null) {
+                throw new IllegalStateException("Message body resource digest differs.");
+            }
+            return readExternalObjectBytes(objects, body.objectKey(), body.byteLength(), body.sha256(),
+                    "Message body resource is unavailable.", "Message body resource digest differs.");
+        }
+        throw new IllegalStateException("Message body resource is unavailable.");
+    }
+
+    static byte[] readExternalObjectBytes(ToolPublicationObjectStore objects, String objectKey,
+            long expectedLength, String expectedSha256, String unavailableMessage, String mismatchMessage) {
+        if (objects == null || objectKey == null || expectedLength < 0 || expectedLength > Integer.MAX_VALUE - 1) {
+            throw new IllegalStateException(unavailableMessage);
+        }
+        byte[] bytes;
+        try (InputStream stream = objects.open(objectKey, () -> {})) {
+            bytes = stream.readNBytes((int) expectedLength + 1);
+        } catch (IOException | RuntimeException error) {
+            throw new IllegalStateException(unavailableMessage, error);
+        }
+        if (bytes.length != expectedLength || !WorkspaceEvidenceResources.digest(bytes).equals(expectedSha256)) {
+            throw new IllegalStateException(mismatchMessage);
+        }
+        return bytes;
+    }
+
+    private static String storeLargeBody(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            ManagedAgentSettings settings, String tenantId, String sessionId,
             String item, String ownerRef, long revision, byte[] bytes) {
         String digest = WorkspaceEvidenceResources.digest(bytes);
         // The body resource id keeps its minted hash component: it is a
         // bounded content identity, not an index key.
-        String ownerHash = ManagedSchemaKeys.key(
-                ManagedSessionStore.sessionScopeKey(tenantId, sessionId), item);
+        String scopeKey = ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
+        String ownerHash = ManagedSchemaKeys.key(scopeKey, item);
         String id = "message:" + ownerHash + ":" + revision + ":" + digest;
         String resource = ManagedIdentityRefs.resourceRef(tenantId, sessionId, id);
-        try {
-            jdbc.update(
-                    "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version, byte_length,"
-                            + " sha256, storage_kind, inline_bytes, state, gmt_create, last_verified_at) VALUES"
-                            + " (?, ?, ?, 'managed-message-parts', 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', "
-                            + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                    tenantId, sessionId, id, bytes.length, digest, bytes);
-        } catch (DuplicateKeyException duplicate) {
-            List<Boolean> matching = jdbc.query(
-                    "SELECT " + ManagedSchemaProjection.RESOURCE.columns()
-                            + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE",
-                    (row, index) -> tenantId.equals(row.getString("tenant_id"))
-                            && sessionId.equals(row.getString("session_id"))
-                            && id.equals(row.getString("resource_id"))
-                            && "managed-message-parts".equals(row.getString("kind"))
-                            && row.getInt("schema_version") == 1
-                            && row.getLong("byte_length") == bytes.length
-                            && digest.equals(row.getString("sha256"))
-                            && Arrays.equals(bytes, row.getBytes("inline_bytes"))
-                            && "MYSQL_INLINE".equals(row.getString("storage_kind"))
-                            && "REFERENCED".equals(row.getString("state"))
-                            && row.getString("deletion_operation_ref") == null
-                            && row.getString("publication_id") == null
-                            && row.getString("object_key") == null
-                            && row.getString("object_version_id") == null
-                            && row.getString("encryption_key_id") == null,
-                    tenantId, sessionId, id);
-            if (matching.size() != 1 || !matching.getFirst()) {
-                throw new IllegalStateException("Immutable message body identity differs.", duplicate);
+        boolean useOss = ossEnabled(settings, objects);
+        String uploadedKey = null;
+        AtomicBoolean keepUploadedOnCommit = new AtomicBoolean(false);
+        AtomicBoolean uploadedCleaned = new AtomicBoolean(false);
+        boolean syncRegistered = false;
+        if (useOss) {
+            uploadedKey = ossPrefix(settings) + "message-parts/" + scopeKey + "/" + ownerHash + "/"
+                    + revision + "/" + digest + "/" + UUID.randomUUID();
+            objects.putIfAbsent(uploadedKey, bytes);
+            if (TransactionSynchronizationManager.isSynchronizationActive()) {
+                String keyToClean = uploadedKey;
+                TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                    @Override
+                    public void afterCompletion(int status) {
+                        if (status != STATUS_COMMITTED || !keepUploadedOnCommit.get()) {
+                            deleteQuietly(objects, keyToClean, uploadedCleaned);
+                        }
+                    }
+                });
+                syncRegistered = true;
             }
         }
-        // The minted id embeds this Session's scope hash, so the same id
-        // under another scope means the immutable row was moved: the raw
-        // unique key no longer conflicts, but the identity still differs.
-        Integer foreign = jdbc.queryForObject(
-                "SELECT COUNT(*) FROM ma_resource WHERE resource_id = ?"
-                        + " AND (tenant_id <> ? OR session_id <> ?)",
-                Integer.class, id, tenantId, sessionId);
-        if (foreign != null && foreign > 0) {
-            throw new IllegalStateException("Immutable message body identity differs.");
+        boolean inserted = false;
+        try {
+            try {
+                if (useOss) {
+                    jdbc.update(
+                            "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version,"
+                                    + " byte_length, sha256, storage_kind, object_key, state, gmt_create,"
+                                    + " last_verified_at) VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?,"
+                                    + " 'OSS_OBJECT', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", "
+                                    + ManagedSchemaTime.SQL_NOW + ")",
+                            tenantId, sessionId, id, bytes.length, digest,
+                            ManagedSchemaKeys.identity(uploadedKey));
+                } else {
+                    jdbc.update(
+                            "INSERT INTO ma_resource (tenant_id, session_id, resource_id, kind, schema_version,"
+                                    + " byte_length, sha256, storage_kind, inline_bytes, state, gmt_create,"
+                                    + " last_verified_at) VALUES (?, ?, ?, 'managed-message-parts', 1, ?, ?,"
+                                    + " 'MYSQL_INLINE', ?, 'REFERENCED', " + ManagedSchemaTime.SQL_NOW + ", "
+                                    + ManagedSchemaTime.SQL_NOW + ")",
+                            tenantId, sessionId, id, bytes.length, digest, bytes);
+                }
+                inserted = true;
+            } catch (DuplicateKeyException duplicate) {
+                if (uploadedKey != null) {
+                    deleteQuietly(objects, uploadedKey, uploadedCleaned);
+                }
+                if (!matchesExistingBody(jdbc, objects, tenantId, sessionId, id, digest, bytes)) {
+                    throw new IllegalStateException("Immutable message body identity differs.", duplicate);
+                }
+            }
+            // The minted id embeds this Session's scope hash, so the same id
+            // under another scope means the immutable row was moved: the raw
+            // unique key no longer conflicts, but the identity still differs.
+            Integer foreign = jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_resource WHERE resource_id = ?"
+                            + " AND (tenant_id <> ? OR session_id <> ?)",
+                    Integer.class, id, tenantId, sessionId);
+            if (foreign != null && foreign > 0) {
+                throw new IllegalStateException("Immutable message body identity differs.");
+            }
+            jdbc.update(
+                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
+                            + " resource_id, gmt_create) VALUES ('MESSAGE', ?, ?, ?, ?, ?, "
+                            + ManagedSchemaTime.SQL_NOW + ")",
+                    ManagedSchemaKeys.identity(ownerRef), revision, tenantId, sessionId, id);
+            if (inserted) {
+                keepUploadedOnCommit.set(true);
+            }
+            return resource;
+        } catch (RuntimeException error) {
+            if (uploadedKey != null && !syncRegistered) {
+                deleteQuietly(objects, uploadedKey, uploadedCleaned);
+            }
+            throw error;
         }
-        jdbc.update(
-                "INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id, session_id,"
-                        + " resource_id, gmt_create) VALUES ('MESSAGE', ?, ?, ?, ?, ?, "
-                        + ManagedSchemaTime.SQL_NOW + ")",
-                ManagedSchemaKeys.identity(ownerRef), revision, tenantId, sessionId, id);
-        return resource;
     }
+
+    private static boolean matchesExistingBody(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
+            String tenantId, String sessionId, String id, String digest, byte[] bytes) {
+        List<ExistingBody> rows = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.RESOURCE.columns()
+                        + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? FOR UPDATE",
+                (row, index) -> new ExistingBody(
+                        row.getString("tenant_id"),
+                        row.getString("session_id"),
+                        row.getString("resource_id"),
+                        row.getString("kind"),
+                        row.getInt("schema_version"),
+                        row.getLong("byte_length"),
+                        row.getString("sha256"),
+                        row.getString("storage_kind"),
+                        row.getBytes("inline_bytes"),
+                        ManagedSchemaRows.identity(row, "object_key"),
+                        row.getString("state"),
+                        ManagedSchemaRows.identity(row, "deletion_operation_ref"),
+                        row.getString("publication_id"),
+                        ManagedSchemaRows.identity(row, "object_version_id"),
+                        ManagedSchemaRows.identity(row, "encryption_key_id")),
+                tenantId, sessionId, id);
+        if (rows.size() != 1) {
+            return false;
+        }
+        ExistingBody existing = rows.getFirst();
+        if (!tenantId.equals(existing.tenantId())
+                || !sessionId.equals(existing.sessionId())
+                || !id.equals(existing.resourceId())
+                || !MANAGED_MESSAGE_PARTS_KIND.equals(existing.kind())
+                || existing.schemaVersion() != 1
+                || existing.byteLength() != bytes.length
+                || !digest.equals(existing.sha256())
+                || !"REFERENCED".equals(existing.state())
+                || existing.deletionOperationRef() != null
+                || existing.publicationId() != null
+                || existing.objectVersionId() != null
+                || existing.encryptionKeyId() != null) {
+            return false;
+        }
+        if ("MYSQL_INLINE".equals(existing.storageKind())) {
+            return existing.objectKey() == null && Arrays.equals(bytes, existing.inlineBytes());
+        }
+        if ("OSS_OBJECT".equals(existing.storageKind())
+                && existing.inlineBytes() == null
+                && existing.objectKey() != null) {
+            try {
+                byte[] stored = readExternalObjectBytes(objects, existing.objectKey(),
+                        bytes.length, digest, "unavailable", "mismatch");
+                return Arrays.equals(bytes, stored);
+            } catch (IllegalStateException unavailable) {
+                return false;
+            }
+        }
+        return false;
+    }
+
+    private static boolean ossEnabled(ManagedAgentSettings settings, ToolPublicationObjectStore objects) {
+        var resources = settings == null ? null : settings.getSessionResources();
+        return resources != null && resources.isEnabled() && objects != null;
+    }
+
+    private static String ossPrefix(ManagedAgentSettings settings) {
+        var resources = settings == null ? null : settings.getSessionResources();
+        String raw = resources == null ? null : resources.getOssKeyPrefix();
+        if (raw == null || raw.isBlank()) {
+            return DEFAULT_OSS_KEY_PREFIX;
+        }
+        String trimmed = raw.trim();
+        return trimmed.endsWith("/") ? trimmed : trimmed + "/";
+    }
+
+    private static void deleteQuietly(ToolPublicationObjectStore objects, String objectKey, AtomicBoolean cleaned) {
+        if (objects == null || objectKey == null || !cleaned.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            objects.deleteIfPresent(objectKey);
+        } catch (RuntimeException error) {
+            LOG.warn("Best-effort cleanup of uncommitted message body object {} failed", objectKey, error);
+        }
+    }
+
+    private record StoredBody(String storageKind, byte[] inlineBytes, String objectKey,
+            long byteLength, String sha256) {}
+
+    private record ExistingBody(String tenantId, String sessionId, String resourceId, String kind,
+            int schemaVersion, long byteLength, String sha256, String storageKind, byte[] inlineBytes,
+            String objectKey, String state, String deletionOperationRef, String publicationId,
+            String objectVersionId, String encryptionKeyId) {}
 
     private static void writeItem(JdbcTemplate jdbc, String tenantId, String sessionId, String item,
             ProjectedItem projected, String partsJson, byte[] resourceRef, String resource) {

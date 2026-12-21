@@ -116,7 +116,8 @@ final class MessagePageCandidates {
             arguments.add(resourceId);
         }
         Map<String, Long> byResource = new HashMap<>();
-        jdbc.query("SELECT resource_id, COALESCE(OCTET_LENGTH(inline_bytes), 0) AS body_length FROM ma_resource"
+        jdbc.query("SELECT resource_id, CASE WHEN storage_kind = 'OSS_OBJECT' THEN byte_length"
+                        + " ELSE COALESCE(OCTET_LENGTH(inline_bytes), 0) END AS body_length FROM ma_resource"
                         + " WHERE tenant_id = ? AND session_id = ? AND resource_id IN ("
                         + AgentStoreRows.placeholders(present.size()) + ")",
                 (RowCallbackHandler) row -> byResource.put(row.getString("resource_id"), row.getLong("body_length")),
