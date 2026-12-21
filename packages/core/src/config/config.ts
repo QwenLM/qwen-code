@@ -14054,6 +14054,7 @@ export class Config {
       this,
       this.eventEmitter,
       sendSdkMcpMessage,
+      { forSubAgent: options?.forSubAgent },
     );
     if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
@@ -14119,8 +14120,7 @@ export class Config {
     };
 
     const registerHostSessionTools = async (): Promise<void> => {
-      if (!options?.forSubAgent)
-        await registerMcpEventTools(this, registerLazy);
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
       if (this.isTodoWriteEnabled()) {
         await registerLazy(ToolNames.TODO_WRITE, async () => {
           const { TodoWriteTool } = await import('../tools/todoWrite.js');

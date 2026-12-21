@@ -208,13 +208,13 @@ test('completed questions stay visible outside Processed after reload', async ({
       .locator('[data-turn-execution]');
     await expect(execution).toHaveAttribute(
       'data-turn-execution-mode',
-      'prose',
+      'labeled',
     );
     await expect(
       execution.locator('[data-turn-stat="searched"]'),
     ).toHaveAttribute('aria-label', '2 searches');
     await expect(execution.locator('[data-turn-stat="searched"]')).toHaveText(
-      'Searched 2 times',
+      '2 searches',
     );
     await execution.hover();
     const turnTooltip = page.locator('[data-turn-summary-tooltip]');
@@ -230,7 +230,7 @@ test('completed questions stay visible outside Processed after reload', async ({
     await expect(partialRow).not.toContainText('Question B?');
     const legacySummary = list
       .getByRole('button')
-      .filter({ hasText: 'Asked 1 question' });
+      .filter({ hasText: '1 question' });
     await expect(legacySummary).toHaveAttribute('aria-expanded', 'false');
     const legacyBox = await legacySummary.boundingBox();
     expect(legacyBox!.x).toBeLessThan(answerBubble!.x);
