@@ -360,37 +360,62 @@ export class McpEventSubscriptions {
     subscription.noticeTimer.unref?.();
   }
 
-  /** Takes unread events out of the buffers, oldest subscription first. */
-  read(): { groups: UnreadEvents[]; remaining: number } {
+  /** Offer each event (or a gap alone) before removing it from the buffer. */
+  read(
+    accept?: (
+      group: UnreadEvents,
+      next: EventOccurrence | undefined,
+      remaining: number,
+    ) => boolean,
+  ): { groups: UnreadEvents[]; remaining: number } {
     const groups: UnreadEvents[] = [];
     let count = 0;
     let bytes = 0;
-    let remaining = 0;
-    for (const task of this.host.monitors.getAll()) {
-      const id = task.monitorId;
-      const active = this.subscriptions.get(id);
-      const subscription = active ?? this.completed.get(task);
-      if (!subscription) continue;
-      const events: EventOccurrence[] = [];
-      while (subscription.unread.length > 0 && count < MAX_READ_EVENTS) {
-        const size = Buffer.byteLength(JSON.stringify(subscription.unread[0]));
-        if (count > 0 && bytes + size > MAX_READ_BYTES) break;
-        events.push(subscription.unread.shift()!);
-        if (active) active.unreadBytes -= size;
-        count++;
-        bytes += size;
+    const entries = this.host.monitors.getAll().map((task) => {
+      const active = this.subscriptions.get(task.monitorId);
+      return { task, active, subscription: active ?? this.completed.get(task) };
+    });
+    let remaining = entries.reduce(
+      (total, { subscription }) => total + (subscription?.unread.length ?? 0),
+      0,
+    );
+    for (const { task, active, subscription } of entries) {
+      if (!subscription || (!subscription.gap && !subscription.unread.length)) {
+        continue;
       }
-      remaining += subscription.unread.length;
-      if (events.length === 0 && !subscription.gap) continue;
       const { server, event, description } = subscription.request;
-      groups.push({
-        id,
+      const group: UnreadEvents = {
+        id: task.monitorId,
         server,
         event,
         description,
         gap: subscription.gap,
-        events,
-      });
+        events: [],
+      };
+      if (
+        !subscription.unread.length &&
+        accept &&
+        !accept(group, undefined, remaining)
+      ) {
+        continue;
+      }
+      while (subscription.unread.length > 0 && count < MAX_READ_EVENTS) {
+        const next = subscription.unread[0];
+        const size = Buffer.byteLength(JSON.stringify(next));
+        if (count > 0 && bytes + size > MAX_READ_BYTES) break;
+        if (accept && !accept(group, next, remaining - 1)) break;
+        group.events.push(subscription.unread.shift()!);
+        if (active) active.unreadBytes -= size;
+        count++;
+        remaining--;
+        bytes += size;
+      }
+      if (subscription.unread.length && !group.events.length) {
+        // On an empty page the first event may have been delivered in part.
+        if (!groups.length) break;
+        continue;
+      }
+      groups.push(group);
       subscription.gap = false;
       if (subscription.unread.length === 0) {
         clearInterval(active?.noticeTimer);

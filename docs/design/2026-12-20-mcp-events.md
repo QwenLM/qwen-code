@@ -90,7 +90,7 @@ A notice contains the description given at subscription time and the number of u
 | `mcp_events`          | read-only    | `action: "list"` (optional `server`): event types with name, description, arguments schema, payload schema (shortened) and delivery modes. `action: "read"`: unread events of all subscriptions.           |
 | `subscribe_mcp_event` | side effects | Arguments: `server`, `event`, `arguments`, `description`, optional `timeout_ms`. Asks the user, subscribes, and returns the task id. The server validates the arguments; its refusal is the tool's result. |
 
-- **`read`.** Returns at most 50 events or 32 KiB per call, one JSON line per event, grouped by subscription, inside a boundary that marks the content as external data and not instructions. It reports how many events remain.
+- **`read`.** Returns up to 50 events or 32 KiB of event data per call, grouped by subscription. Each page counts the external-data warning, boundaries and unread count toward the tool's character and line limits. Each event occupies one JSON line. If a single event cannot fit on an empty page, successive reads return marked parts of its JSON and the event stays unread until the last part is delivered.
 - **`list` on other servers.** A server without Events is listed as not supporting it, with a hint: a stdio or `httpUrl` server may need `versionNegotiation: "auto"`.
 - **Stop.** `task_stop` with the task id.
 - **Cancelling.** If the user cancels the tool call while `subscribe()` waits, the tool returns at once and cancels the subscription when the SDK later returns it.

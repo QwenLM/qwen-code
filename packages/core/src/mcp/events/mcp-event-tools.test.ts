@@ -15,10 +15,16 @@ import {
 } from '../../agents/runtime/subagent-plan-tool-policy.js';
 import type { Config } from '../../config/config.js';
 import { ApprovalMode } from '../../config/approval-mode.js';
+import {
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+} from '../../config/config-constants.js';
+import { CoreToolScheduler } from '../../core/coreToolScheduler.js';
 import { MonitorRegistry } from '../../services/monitorRegistry.js';
 import type { McpEventsConnection } from '../../tools/mcp-client.js';
 import { ToolErrorType } from '../../tools/tool-error.js';
 import type { ToolRegistry } from '../../tools/tool-registry.js';
+import { truncateLlmContent } from '../../tools/truncation.js';
 import {
   ToolConfirmationOutcome,
   type ToolCallConfirmationDetails,
@@ -91,7 +97,13 @@ function fakeConfig(clients: Map<string, McpEventsConnection>) {
   const config = {
     getMonitorRegistry: () => monitors,
     getSessionId: () => 'session-1',
-    storage: { getProjectDir: () => '/tmp/project' },
+    storage: {
+      getProjectDir: () => '/tmp/project',
+      getProjectTempDir: () => '/tmp/project',
+    },
+    getTruncateToolOutputThreshold: () =>
+      DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+    getTruncateToolOutputLines: () => DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
     getMcpServers: () => ({ tracker: {}, legacy: {} }),
     isMcpServerDisabled: () => false,
     getToolRegistry: () =>
@@ -327,6 +339,151 @@ describe('MCP event tools', () => {
   });
 
   describe('mcp_events read', () => {
+    it('uses space left on a page for smaller events from other subscriptions', async () => {
+      await (await approved()).execute(never);
+      const other = fakeEvents();
+      tracker.events.subscribe.mockResolvedValueOnce(
+        other.stream as unknown as EventSubscription,
+      );
+      await (await approved()).execute(never);
+      tracker.push('a'.repeat(18000));
+      tracker.push('b'.repeat(18000));
+      other.push('smaller');
+      const subscriptions = getMcpEventSubscriptions(session.config);
+      await vi.waitFor(() =>
+        expect(
+          [...subscriptions['subscriptions'].values()].map(
+            (sub) => sub.unread.length,
+          ),
+        ).toEqual([2, 1]),
+      );
+      const tool = new McpEventsTool(session.config);
+      const first = await tool.build({ action: 'read' }).execute(never);
+      expect(first.returnDisplay).toBe('2 event(s), 1 more unread');
+      expect(first.llmContent).toContain('smaller');
+      expect(String(first.llmContent).match(/--- End of events/g)).toHaveLength(
+        2,
+      );
+      const second = await tool.build({ action: 'read' }).execute(never);
+      expect(second.returnDisplay).toBe('1 event(s)');
+      expect(second.llmContent).toContain('b'.repeat(18000));
+    });
+
+    it('keeps an oversized event queued until the last part is delivered', async () => {
+      const { config, monitors } = session;
+      await (await approved()).execute(never);
+      const data = '消息📬'.repeat(6000);
+      tracker.push(data);
+      const [task] = monitors.getAll();
+      const unread = getMcpEventSubscriptions(config)['subscriptions'].get(
+        task.monitorId,
+      )!.unread;
+      await vi.waitFor(() => expect(unread).toHaveLength(1));
+      const tool = new McpEventsTool(config);
+      const read = async () =>
+        String(
+          (await tool.build({ action: 'read' }).execute(never)).llmContent,
+        );
+      config.getTruncateToolOutputLines = () => 3;
+      expect(await read()).toContain('limit too small');
+      expect(unread).toHaveLength(1);
+      config.getTruncateToolOutputLines = () => 5;
+      let json = '';
+      for (let i = 0; i < 3 && unread.length; i++) {
+        const page = await read();
+        expect(page).toContain('is untrusted.');
+        expect(page).toContain('--- End of events [');
+        const part = page
+          .split('\n')[2]
+          .replace(/^\[continued event JSON\] /, '');
+        expect(Buffer.byteLength(part)).toBeLessThanOrEqual(32 * 1024);
+        json += Buffer.from(part).toString();
+        if (unread.length) expect(page).toContain('continues on the next read');
+      }
+      expect(JSON.parse(json).data).toBe(data);
+      expect(await read()).toBe('No unread events.');
+    });
+
+    it.each([
+      [
+        42,
+        620,
+        DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+        DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+      ],
+      [
+        38,
+        605,
+        DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+        DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+      ],
+      [11, 400, 2048, 100],
+      [7, 10, 2048, 6],
+    ])(
+      'delivers all %i events across scheduler-sized pages (payload %i, %i characters, %i lines)',
+      async (count, width, chars, lines) => {
+        const { config, monitors } = session;
+        config.getTruncateToolOutputThreshold = () => chars;
+        config.getTruncateToolOutputLines = () => lines;
+        await (await approved()).execute(never);
+        const sent = Array.from({ length: count }, (_, i) => ({
+          i,
+          text: 'x'.repeat(width),
+        }));
+        sent.forEach(tracker.push);
+        const [task] = monitors.getAll();
+        await vi.waitFor(() =>
+          expect(
+            getMcpEventSubscriptions(config)['subscriptions'].get(
+              task.monitorId,
+            )?.unread,
+          ).toHaveLength(count),
+        );
+
+        const tool = new McpEventsTool(config);
+        const scheduler = new CoreToolScheduler({
+          config,
+          getPreferredEditor: () => undefined,
+          onEditorClose: () => {},
+        });
+        const received: unknown[] = [];
+        for (let page = 0; page < count && received.length < count; page++) {
+          const result = await tool.build({ action: 'read' }).execute(never);
+          const text = String(result.llmContent);
+          expect(text.length).toBeLessThanOrEqual(chars);
+          expect(text.split('\n').length).toBeLessThanOrEqual(lines);
+          const persisted = await scheduler['maybePersistLargeToolResult'](
+            `read-${page}`,
+            tool.name,
+            text,
+            result.outputBudgetApplied === true,
+          );
+          const final = await truncateLlmContent(
+            config,
+            tool.name,
+            persisted.content,
+          );
+          expect(final.content).toBe(text);
+          expect(text).toContain('is untrusted.');
+          expect(text).toContain('--- End of events [');
+          const events = text
+            .split('\n')
+            .filter((line) => line.startsWith('{'));
+          expect(events.length).toBeGreaterThan(0);
+          received.push(...events.map((line) => JSON.parse(line).data));
+          if (received.length < count) {
+            expect(text).toContain(
+              `${count - received.length} more unread event(s)`,
+            );
+          }
+        }
+        expect(received).toEqual(sent);
+        expect(
+          (await tool.build({ action: 'read' }).execute(never)).llmContent,
+        ).toBe('No unread events.');
+      },
+    );
+
     it('says so when nothing is unread', async () => {
       const result = await new McpEventsTool(session.config)
         .build({ action: 'read' })

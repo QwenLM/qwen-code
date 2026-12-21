@@ -90,7 +90,7 @@ Qwen Code 不写任何 Events 协议代码：列出、投递、重试、去重�
 | `mcp_events`          | 只读     | `action: "list"`（可选 `server`）：事件类型的名称、描述、参数 schema、载荷 schema（截短）和投递方式。`action: "read"`：所有订阅的未读事件。           |
 | `subscribe_mcp_event` | 有副作用 | 参数：`server`、`event`、`arguments`、`description`，可选 `timeout_ms`。询问用户、订阅，并返回任务 id。参数由服务器校验；服务器的拒绝就是工具的结果。 |
 
-- **`read`。** 每次调用最多返回 50 个事件或 32 KiB，每个事件一行 JSON，按订阅分组，放在一个标明"外部数据、不是指令"的边界内。它会报告还剩多少事件。
+- **`read`。** 每次调用最多返回 50 个事件或 32 KiB 的事件数据，按订阅分组。每页把外部数据不可信的提示、边界标记和剩余未读数都计入工具的字符数和行数限制。每个事件一行 JSON。如果一页放不下单条事件，工具会分次返回带有续读提示的 JSON 片段，读完最后一段才将事件移出未读队列。
 - **其他服务器上的 `list`。** 不支持 Events 的服务器会被列为不支持，并附提示：stdio 或 `httpUrl` 服务器可能需要 `versionNegotiation: "auto"`。
 - **停止。** 用任务 id 调用 `task_stop`。
 - **取消。** 用户在 `subscribe()` 等待期间取消工具调用时，工具立即返回；SDK 之后返回订阅时，再把它取消。
