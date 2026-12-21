@@ -32,8 +32,23 @@ import { estimateContentTokens } from './tokenEstimation.js';
 /** Below this, chunking costs more round trips than it saves. */
 export const MIN_COMPACTION_CHUNK_TOKENS = 4_000;
 
-/** Output cap for one chunk's notes. A chunk hitting it is a failure. */
+/**
+ * Output cap for one chunk's notes. Real notes run ~1-2K tokens; a pass that
+ * reaches the cap has almost always looped (a small model repeating lines).
+ */
 export const CHUNK_NOTES_MAX_OUTPUT_TOKENS = 8_000;
+
+/**
+ * Notes passes per chunk. A capped or empty pass is retried: the same chunk
+ * that looped to the cap once (48K tokens in, 8,000 out on Qwen3.5-9B) gave
+ * 1,019 tokens of clean notes on the next run, so one bad sample must not
+ * fail the whole compaction.
+ */
+export const CHUNK_NOTES_MAX_ATTEMPTS = 3;
+
+/** Appended to notes that are kept although every pass hit the cap. */
+export const CHUNK_NOTES_TRUNCATED_MARKER =
+  '[These notes were cut off at the length limit; later details of this segment may be missing.]';
 
 /** Upper bound on the recent turns the snapshot pass sees verbatim. */
 export const CHUNKED_VERBATIM_TAIL_MAX_TOKENS = 20_000;
@@ -73,11 +88,42 @@ export function buildChunkNotesSystemPrompt(
   return `${CHUNK_NOTES_SYSTEM_PROMPT}\n\nAdditional Instructions:\n${parts.join('\n\n')}`;
 }
 
-export function buildChunkNotesDirective(index: number, total: number): string {
+export function buildChunkNotesDirective(
+  index: number,
+  total: number,
+  afterCappedAttempt = false,
+): string {
   return (
     `That was segment ${index + 1} of ${total} of the conversation (oldest first). ` +
-    'Write the notes for this segment now. Output only the notes.'
+    'Write the notes for this segment now. Output only the notes.' +
+    (afterCappedAttempt
+      ? ' A previous attempt for this segment ran past the length limit: ' +
+        'keep the notes concise, state each fact once, and never repeat a line.'
+      : '')
   );
+}
+
+/**
+ * Keep notes that hit the output cap on every attempt instead of failing the
+ * compaction. A capped pass is usually a loop, so each distinct line is kept
+ * once, in order, and the result is marked as cut off.
+ */
+export function salvageTruncatedNotes(text: string): string {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (const line of text.split('\n')) {
+    const key = line.trim();
+    if (key) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    kept.push(line);
+  }
+  const body = kept
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return `${body}\n${CHUNK_NOTES_TRUNCATED_MARKER}`;
 }
 
 function hasFunctionCall(content: Content | undefined): boolean {

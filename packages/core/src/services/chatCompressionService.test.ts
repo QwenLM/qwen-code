@@ -54,8 +54,10 @@ import { createUserPromptSubmitContextPart } from '../hooks/user-prompt-submit-c
 import { detectTurnInterruption } from '../core/turn-interruption.js';
 import { markApiHistoryPrompt } from '../utils/api-history-metadata.js';
 import {
+  CHUNK_NOTES_MAX_ATTEMPTS,
   CHUNK_NOTES_MAX_OUTPUT_TOKENS,
   CHUNK_NOTES_SYSTEM_PROMPT,
+  CHUNK_NOTES_TRUNCATED_MARKER,
 } from './chunked-compaction.js';
 import {
   content,
@@ -1040,17 +1042,86 @@ describe('ChatCompressionService', () => {
       expect(result.info.newTokenCount).toBeLessThan(40_000);
     });
 
-    it('leaves the history untouched when a notes pass hits its cap', async () => {
+    it('retries a notes pass that hits its cap and uses the clean retry', async () => {
+      arrangeChunked(15_500);
+      let notesCalls = 0;
+      const spy = vi
+        .spyOn(sideQueryModule, 'runSideQuery')
+        .mockImplementation((async (
+          _config: Config,
+          options: { systemInstruction?: unknown },
+        ) => {
+          if (
+            !String(options.systemInstruction).startsWith(
+              CHUNK_NOTES_SYSTEM_PROMPT,
+            )
+          ) {
+            return {
+              text: '<state_snapshot>final</state_snapshot>',
+              usage: usage(16_000, 400),
+            };
+          }
+          notesCalls++;
+          // The first pass on chunk 1 loops to the cap; every other pass is clean.
+          return notesCalls === 1
+            ? {
+                text: 'loop\n'.repeat(50),
+                usage: usage(15_000, CHUNK_NOTES_MAX_OUTPUT_TOKENS),
+              }
+            : { text: `notes ${notesCalls}`, usage: usage(15_000, 300) };
+        }) as never);
+
+      const result = await run({ force: true, originalTokenCount: 40_000 });
+
+      expectCompressed(result);
+      // 2 passes on chunk 1, 1 each on chunks 2-3, then the snapshot.
+      expect(spy).toHaveBeenCalledTimes(5);
+      const calls = spy.mock.calls.map(
+        ([, options]) => options as { contents: Content[] },
+      );
+      const directive = (n: number) =>
+        calls[n].contents.at(-1)?.parts?.[0]?.text ?? '';
+      expect(directive(0)).not.toContain('previous attempt');
+      expect(directive(1)).toContain('segment 1 of 3');
+      expect(directive(1)).toContain('previous attempt');
+      expect(directive(2)).not.toContain('previous attempt');
+      const preamble = calls[4].contents[0].parts?.[0]?.text ?? '';
+      expect(preamble).toContain('<segment_notes index="1">\nnotes 2');
+      expect(preamble).not.toContain('loop');
+    });
+
+    it('keeps de-duplicated notes when every pass on a chunk hits its cap', async () => {
       arrangeChunked(15_500);
       const spy = spyChunkedSideQuery(CHUNK_NOTES_MAX_OUTPUT_TOKENS);
 
       const result = await run({ force: true, originalTokenCount: 40_000 });
 
+      expectCompressed(result);
+      expect(spy).toHaveBeenCalledTimes(3 * CHUNK_NOTES_MAX_ATTEMPTS + 1);
+      const snapshotCall = spy.mock.calls.at(-1)?.[1] as {
+        contents: Content[];
+      };
+      expect(snapshotCall.contents[0].parts?.[0]?.text).toContain(
+        CHUNK_NOTES_TRUNCATED_MARKER,
+      );
+    });
+
+    it('leaves the history untouched when every pass on a chunk is empty', async () => {
+      arrangeChunked(15_500);
+      const spy = vi
+        .spyOn(sideQueryModule, 'runSideQuery')
+        .mockImplementation((async () => ({
+          text: '',
+          usage: usage(15_000, 0),
+        })) as never);
+
+      const result = await run({ force: true, originalTokenCount: 40_000 });
+
       expectNoNewHistory(
         result,
-        CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED,
+        CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
       );
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledTimes(CHUNK_NOTES_MAX_ATTEMPTS);
     });
 
     it('keeps the single-call fallback when chunking is off', async () => {

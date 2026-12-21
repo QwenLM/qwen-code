@@ -66,8 +66,10 @@ import {
   buildChunkedSnapshotHistory,
   buildChunkNotesDirective,
   buildChunkNotesSystemPrompt,
+  CHUNK_NOTES_MAX_ATTEMPTS,
   CHUNK_NOTES_MAX_OUTPUT_TOKENS,
   MIN_COMPACTION_CHUNK_TOKENS,
+  salvageTruncatedNotes,
   splitHistoryIntoChunks,
   splitVerbatimTail,
   verbatimTailTokens,
@@ -616,17 +618,11 @@ function supportsCompressionCacheSharing(config: Config): boolean {
 
 /** A notes pass of chunked compaction produced nothing usable. */
 class ChunkedCompactionStageError extends Error {
-  constructor(
-    readonly reason: 'empty' | 'truncated',
-    chunkIndex: number,
-  ) {
+  constructor(chunkIndex: number) {
     super(
-      `chunked compaction: notes for chunk ${chunkIndex + 1} ` +
-        (reason === 'truncated'
-          ? `reached the ${CHUNK_NOTES_MAX_OUTPUT_TOKENS}-token cap`
-          : 'were empty') +
-        '; history left unchanged. This counts as a compression failure ' +
-        'for the per-chat circuit breaker.',
+      `chunked compaction: notes for chunk ${chunkIndex + 1} were empty ` +
+        `after ${CHUNK_NOTES_MAX_ATTEMPTS} attempts; history left unchanged. ` +
+        'This counts as a compression failure for the per-chat circuit breaker.',
     );
     this.name = 'ChunkedCompactionStageError';
   }
@@ -1482,46 +1478,95 @@ export class ChatCompressionService {
       const notes: string[] = [];
       let notesInputTokens = 0;
       for (let i = 0; i < chunks.length; i++) {
-        abortSignal.throwIfAborted();
         const started = Date.now();
-        const result = await runSideQuery(config, {
-          purpose: 'chat-compression',
-          skipOutputLanguagePreference: true,
-          model: effectiveCompactionModel,
-          stream: true,
-          promptCacheSystemOnly: true,
-          maxAttempts: 1,
-          boundedRetries: true,
-          systemInstruction: notesSystemInstruction,
-          contents: [
-            ...chunks[i],
-            {
-              role: 'user',
-              parts: [{ text: buildChunkNotesDirective(i, chunks.length) }],
+        let text = '';
+        let outputTokens = 0;
+        let promptTokens = 0;
+        let cappedText: string | undefined;
+        for (
+          let attempt = 1;
+          attempt <= CHUNK_NOTES_MAX_ATTEMPTS && !text;
+          attempt++
+        ) {
+          abortSignal.throwIfAborted();
+          const result = await runSideQuery(config, {
+            purpose: 'chat-compression',
+            skipOutputLanguagePreference: true,
+            model: effectiveCompactionModel,
+            stream: true,
+            promptCacheSystemOnly: true,
+            maxAttempts: 1,
+            boundedRetries: true,
+            systemInstruction: notesSystemInstruction,
+            contents: [
+              ...chunks[i],
+              {
+                role: 'user',
+                parts: [
+                  {
+                    text: buildChunkNotesDirective(
+                      i,
+                      chunks.length,
+                      cappedText !== undefined,
+                    ),
+                  },
+                ],
+              },
+            ],
+            config: {
+              thinkingConfig: { includeThoughts: false },
+              maxOutputTokens: CHUNK_NOTES_MAX_OUTPUT_TOKENS,
             },
-          ],
-          config: {
-            thinkingConfig: { includeThoughts: false },
-            maxOutputTokens: CHUNK_NOTES_MAX_OUTPUT_TOKENS,
-          },
-          abortSignal,
-          promptId,
-        });
-        const text = stripAnalysisBlock(result.text).trim();
-        if (!text) throw new ChunkedCompactionStageError('empty', i);
-        const outputTokens =
-          result.usage?.candidatesTokenCount ??
-          estimateSummaryOutputTokens(text, slimmingConfig.imageTokenEstimate);
-        if (outputTokens >= CHUNK_NOTES_MAX_OUTPUT_TOKENS) {
-          throw new ChunkedCompactionStageError('truncated', i);
+            abortSignal,
+            promptId,
+          });
+          promptTokens += result.usage?.promptTokenCount ?? 0;
+          const attemptText = stripAnalysisBlock(result.text).trim();
+          const attemptTokens = attemptText
+            ? (result.usage?.candidatesTokenCount ??
+              estimateSummaryOutputTokens(
+                attemptText,
+                slimmingConfig.imageTokenEstimate,
+              ))
+            : 0;
+          if (attemptText && attemptTokens < CHUNK_NOTES_MAX_OUTPUT_TOKENS) {
+            text = attemptText;
+            outputTokens = attemptTokens;
+          } else {
+            if (attemptText) cappedText = attemptText;
+            config
+              .getDebugLogger()
+              .warn(
+                `[chat-compression] chunk ${i + 1}/${chunks.length} notes ` +
+                  `attempt ${attempt}/${CHUNK_NOTES_MAX_ATTEMPTS} ` +
+                  (attemptText
+                    ? `reached the ${CHUNK_NOTES_MAX_OUTPUT_TOKENS}-token cap`
+                    : 'was empty') +
+                  '.',
+              );
+          }
         }
+        if (!text && cappedText !== undefined) {
+          text = salvageTruncatedNotes(cappedText);
+          outputTokens = estimateSummaryOutputTokens(
+            text,
+            slimmingConfig.imageTokenEstimate,
+          );
+          config
+            .getDebugLogger()
+            .warn(
+              `[chat-compression] chunk ${i + 1}/${chunks.length}: keeping ` +
+                'de-duplicated notes from a capped attempt.',
+            );
+        }
+        if (!text) throw new ChunkedCompactionStageError(i);
         notes.push(text);
-        notesInputTokens += result.usage?.promptTokenCount ?? 0;
+        notesInputTokens += promptTokens;
         config
           .getDebugLogger()
           .debug(
             `[chat-compression] chunk ${i + 1}/${chunks.length} notes: ` +
-              `${result.usage?.promptTokenCount ?? '?'} in, ${outputTokens} out, ` +
+              `${promptTokens} in, ${outputTokens} out, ` +
               `${Date.now() - started} ms`,
           );
       }
@@ -1808,9 +1853,7 @@ export class ChatCompressionService {
               originalTokenCount: originalHistoryTokenCount,
               newTokenCount: originalHistoryTokenCount,
               compressionStatus:
-                error.reason === 'truncated'
-                  ? CompressionStatus.COMPRESSION_FAILED_OUTPUT_TRUNCATED
-                  : CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
+                CompressionStatus.COMPRESSION_FAILED_EMPTY_SUMMARY,
             },
           };
         }

@@ -8,9 +8,12 @@ import { describe, expect, it } from 'vitest';
 import type { Content } from '@google/genai';
 import {
   buildChunkedSnapshotHistory,
+  buildChunkNotesDirective,
   buildChunkNotesSystemPrompt,
   CHUNK_NOTES_SYSTEM_PROMPT,
+  CHUNK_NOTES_TRUNCATED_MARKER,
   isChunkBoundary,
+  salvageTruncatedNotes,
   splitHistoryIntoChunks,
   splitVerbatimTail,
   verbatimTailTokens,
@@ -116,6 +119,30 @@ describe('buildChunkNotesSystemPrompt', () => {
   it('forbids softening absolute rules', () => {
     expect(CHUNK_NOTES_SYSTEM_PROMPT).toContain(
       'Never soften an absolute rule',
+    );
+  });
+});
+
+describe('buildChunkNotesDirective', () => {
+  it('asks for concise notes only after a capped attempt', () => {
+    expect(buildChunkNotesDirective(0, 3)).toBe(
+      'That was segment 1 of 3 of the conversation (oldest first). ' +
+        'Write the notes for this segment now. Output only the notes.',
+    );
+    expect(buildChunkNotesDirective(1, 3, true)).toContain(
+      'never repeat a line',
+    );
+  });
+});
+
+describe('salvageTruncatedNotes', () => {
+  it('keeps each distinct line once, in order, and marks the cut', () => {
+    const looped =
+      '- fixed gateway.rs\n\n- port 4170\n' +
+      '- port 4170\n  - port 4170\n\n\n\n- fixed gateway.rs\n- open: tests';
+    expect(salvageTruncatedNotes(looped)).toBe(
+      '- fixed gateway.rs\n\n- port 4170\n\n- open: tests\n' +
+        CHUNK_NOTES_TRUNCATED_MARKER,
     );
   });
 });
