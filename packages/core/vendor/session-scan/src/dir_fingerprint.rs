@@ -496,3 +496,32 @@ mod tests {
         assert_eq!(out.matches("[\"").count(), 1, "{out}");
     }
 }
+
+// The TS layer maps this frame to `undefined`; the worker suites assert that
+// fallback on Windows, so pin the frame itself here.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use std::sync::atomic::AtomicBool;
+
+    #[test]
+    fn windows_dir_fingerprint_reports_unsupported() {
+        let dir = std::env::temp_dir().join(format!(
+            "qwen-dir-fp-win-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut buf = Vec::new();
+        let cancel = AtomicBool::new(false);
+        fingerprint_dir_to_writer_with_cancel(&dir, 1, 10, &mut buf, &cancel).unwrap();
+        assert_eq!(
+            String::from_utf8(buf).unwrap().trim(),
+            r#"{"version":1,"kind":"unsupported"}"#
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
