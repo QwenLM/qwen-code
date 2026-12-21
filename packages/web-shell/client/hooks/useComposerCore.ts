@@ -26,6 +26,7 @@ import {
 import {
   EditorState,
   Compartment,
+  MapMode,
   Prec,
   Transaction,
   StateEffect,
@@ -299,6 +300,7 @@ interface InlineTagRange {
   from: number;
   to: number;
   tag: InlineComposerTag;
+  sessionPrefix?: '' | ' ';
 }
 
 interface InlineTagDecorationSpec {
@@ -350,17 +352,63 @@ const inlineTagRemoveLabelField = StateField.define<(name: string) => string>({
   },
 });
 
-function normalizeInlineTagRemovalChanges(
+// A separator can outlive the first of several consecutive session chips.
+const sessionSpaces = StateField.define<Map<number, 'before' | 'after'>>({
+  create: () => new Map(),
+  update(spaces, tr) {
+    if (!tr.docChanged || (!spaces.size && !tr.effects.length)) return spaces;
+    const next = new Map<number, 'before' | 'after'>();
+    for (const [pos, side] of spaces) {
+      const mapped = tr.changes.mapPos(pos, 1, MapMode.TrackAfter);
+      if (mapped !== null) next.set(mapped, side);
+    }
+    for (const effect of tr.effects) {
+      if (!effect.is(addInlineTagEffect)) continue;
+      const { from, to, sessionPrefix } = effect.value;
+      if (sessionPrefix === undefined) continue;
+      if (sessionPrefix) next.set(from - 1, 'before');
+      next.set(to, 'after');
+    }
+    return next;
+  },
+});
+
+function removeInlineTagsFromView(
   view: EditorView,
-  changes: Array<{ from: number; to: number; insert: string }>,
+  predicate?: (tag: WebShellComposerTag) => boolean,
 ) {
-  let remaining = view.state.doc.toString();
-  for (const change of changes.slice().reverse()) {
-    remaining = remaining.slice(0, change.from) + remaining.slice(change.to);
-  }
-  return remaining.trim().length === 0
-    ? [{ from: 0, to: view.state.doc.length, insert: '' }]
-    : changes;
+  const { doc } = view.state;
+  const spaces = view.state.field(sessionSpaces);
+  const ranges: InlineTagRange[] = [];
+  view.state
+    .field(inlineComposerTagField)
+    .between(0, doc.length, (from, to, value) => {
+      const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
+      if (tag && (!predicate || predicate(tag))) {
+        ranges.push({ from, to, tag });
+      }
+    });
+  if (ranges.length === 0) return;
+  let remaining = doc.toString();
+  const changes = ranges.reverse().map((range) => {
+    let { from, to } = range;
+    if (range.tag.kind === 'session') {
+      if (spaces.get(to) === 'after') to++;
+      if (to === remaining.length && spaces.get(from - 1) === 'before') from--;
+    }
+    remaining = remaining.slice(0, from) + remaining.slice(to);
+    return { from, to, insert: '' };
+  });
+  const preserveSpaces =
+    spaces.size > 0 && ranges.every((range) => range.tag.kind === 'session');
+  view.dispatch({
+    changes:
+      !preserveSpaces && !remaining.trim()
+        ? { from: 0, to: doc.length, insert: '' }
+        : changes.reverse(),
+    effects: removeInlineTagEffect.of({ predicate }),
+    scrollIntoView: true,
+  });
 }
 
 let nextComposerTagTooltipId = 0;
@@ -618,23 +666,10 @@ class ComposerTagWidget extends WidgetType {
     });
     remove.addEventListener('click', (event) => {
       event.stopPropagation();
-      const changes: Array<{ from: number; to: number; insert: string }> = [];
-      view.state
-        .field(inlineComposerTagField)
-        .between(0, view.state.doc.length, (from, to, value) => {
-          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
-          if (tag?.id === this.tag.id && tag.removable !== false) {
-            changes.push({ from, to, insert: '' });
-          }
-        });
-      if (changes.length === 0) return;
-      view.dispatch({
-        changes: normalizeInlineTagRemovalChanges(view, changes),
-        effects: removeInlineTagEffect.of({
-          predicate: (tag) => tag.id === this.tag.id,
-        }),
-        scrollIntoView: true,
-      });
+      removeInlineTagsFromView(
+        view,
+        (tag) => tag.id === this.tag.id && tag.removable !== false,
+      );
       view.focus();
     });
     remove.addEventListener('mouseenter', () => {
@@ -5159,6 +5194,7 @@ export function useComposerCore(
           () => (name: string) => tRef.current('composer.removeTag', { name }),
         ),
         inlineComposerTagField,
+        sessionSpaces,
         composerUpdateListener,
         triggerCleanupListener,
         // Update hasContent state when document changes
@@ -6444,21 +6480,7 @@ export function useComposerCore(
       const view = viewRef.current;
       if (!view) return;
       if (!historyBrowseActiveRef.current) restoreDeferredDraftReferences();
-      const changes: Array<{ from: number; to: number; insert: string }> = [];
-      view.state
-        .field(inlineComposerTagField)
-        .between(0, view.state.doc.length, (from, to, value) => {
-          const tag = (value.spec as Partial<InlineTagDecorationSpec>).tag;
-          if (tag && (!predicate || predicate(tag))) {
-            changes.push({ from, to, insert: '' });
-          }
-        });
-      if (changes.length === 0) return;
-      view.dispatch({
-        changes: normalizeInlineTagRemovalChanges(view, changes),
-        effects: removeInlineTagEffect.of({ predicate }),
-        scrollIntoView: true,
-      });
+      removeInlineTagsFromView(view, predicate);
     },
     [restoreDeferredDraftReferences],
   );
@@ -6540,7 +6562,15 @@ export function useComposerCore(
         const insert = tags
           .map((tag) => {
             const tagText = serializeComposerTag(tag);
-            ranges.push({ from: at, to: at + tagText.length, tag });
+            const range: InlineTagRange = {
+              from: at,
+              to: at + tagText.length,
+              tag,
+            };
+            if (appendToEnd && tag.kind === 'session') {
+              range.sessionPrefix = ranges.length ? '' : separator;
+            }
+            ranges.push(range);
             at += tagText.length + 1;
             return tagText;
           })

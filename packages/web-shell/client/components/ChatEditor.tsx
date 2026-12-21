@@ -25,6 +25,7 @@ import type {
 } from 'react';
 import { Tooltip as TooltipPrimitive } from 'radix-ui';
 import { useOptionalComposerWorkspace } from '../hooks/useComposerWorkspace.js';
+import { useSessionReferenceDrop } from '../hooks/useSessionReferenceDrop';
 import { prefersReducedMotion } from '../hooks/usePrefersReducedMotion';
 import type { CommandInfo } from '../adapters/types';
 import type { AtMentionWorkspaceActions } from '../hooks/useAtMentionSources';
@@ -2330,6 +2331,8 @@ export const ChatEditor = memo(
           );
       }
     };
+    const { sessionDragActive, clearSessionDrag, handleSessionDrag } =
+      useSessionReferenceDrop(core, atWorkspaceCwd);
     const [uploadDragActive, setUploadDragActive] = useState(false);
     const uploadDragDepthRef = useRef(0);
     const uploadDropEnabled =
@@ -2360,11 +2363,17 @@ export const ChatEditor = memo(
       },
       [uploadDropEnabled, disabled],
     );
-    const handleUploadDragLeave = useCallback(() => {
+    function handleDragLeave(event: ReactDragEvent<HTMLDivElement>) {
+      if (
+        !(event.relatedTarget instanceof Node) ||
+        !event.currentTarget.contains(event.relatedTarget)
+      ) {
+        clearSessionDrag();
+      }
       if (uploadDragDepthRef.current === 0) return;
       uploadDragDepthRef.current = Math.max(0, uploadDragDepthRef.current - 1);
       if (uploadDragDepthRef.current === 0) setUploadDragActive(false);
-    }, []);
+    }
     const clearUploadDragState = useCallback(() => {
       uploadDragDepthRef.current = 0;
       setUploadDragActive(false);
@@ -2591,14 +2600,23 @@ export const ChatEditor = memo(
     }, [uploadEnabled]);
 
     useEffect(() => {
-      if (!uploadDragActive) return;
-      window.addEventListener('dragend', clearUploadDragState);
-      window.addEventListener('blur', clearUploadDragState);
-      return () => {
-        window.removeEventListener('dragend', clearUploadDragState);
-        window.removeEventListener('blur', clearUploadDragState);
+      if (!uploadDragActive && !sessionDragActive) return;
+      const clearDragState = () => {
+        clearUploadDragState();
+        clearSessionDrag();
       };
-    }, [clearUploadDragState, uploadDragActive]);
+      window.addEventListener('dragend', clearDragState);
+      window.addEventListener('blur', clearDragState);
+      return () => {
+        window.removeEventListener('dragend', clearDragState);
+        window.removeEventListener('blur', clearDragState);
+      };
+    }, [
+      clearUploadDragState,
+      clearSessionDrag,
+      uploadDragActive,
+      sessionDragActive,
+    ]);
     useEffect(() => {
       if (disabled || !uploadDropEnabled) clearUploadDragState();
     }, [clearUploadDragState, disabled, uploadDropEnabled]);
@@ -4914,6 +4932,7 @@ export const ChatEditor = memo(
           tabIndex={-1}
           data-at-panel-open={hasAtMenu || undefined}
           data-upload-drag-active={uploadDragActive || undefined}
+          data-session-drag-active={sessionDragActive || undefined}
           data-image-drag-active={
             (core.imageDragActive && !uploadDragActive) || undefined
           }
@@ -4921,8 +4940,15 @@ export const ChatEditor = memo(
           {...core.imageTransferHandlers}
           onDragEnter={handleUploadDragEnter}
           onDragOver={handleUploadDragOver}
-          onDragLeave={handleUploadDragLeave}
-          onDropCapture={handleUploadDrop}
+          onDragOverCapture={(event) => {
+            if (!handleSessionDrag(event)) {
+              core.imageTransferHandlers.onDragOverCapture(event);
+            }
+          }}
+          onDragLeave={handleDragLeave}
+          onDropCapture={(event) => {
+            if (!handleSessionDrag(event)) handleUploadDrop(event);
+          }}
           // Preserve the legacy marker for composers with the glow enabled.
           data-dac-glow={composerGlowEnabled || undefined}
           onClick={(event) => {
