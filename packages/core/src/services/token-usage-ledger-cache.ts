@@ -25,6 +25,19 @@ const DISK_CACHE_MAX_BYTES = 16 * 1024 * 1024;
 const HEAD_ANCHOR_BYTES = 128;
 const TAIL_ANCHOR_BYTES = 256;
 const MIN_ACTIVE_MONTH_CACHE_ENTRIES = 16;
+const MAX_RUST_LEDGER_APPEND_RETRIES = 2;
+const DEFAULT_RUST_APPEND_RETRY_MIN_BYTES = 4 * 1024 * 1024;
+const DEFAULT_ACTIVE_CHECKPOINT_MIN_BYTES = 256 * 1024;
+const ACTIVE_CHECKPOINT_DELTA_BYTES = 1024 * 1024;
+
+export interface MonthTableDiskBody {
+  incompleteEvidence: boolean;
+  validCount: number;
+  days: CompletedMonthDiskDay[];
+  executionRecords?: TokenUsageRecord[];
+  latestDay?: string;
+  latestDayRecords?: TokenUsageRecord[];
+}
 
 export interface ActiveMonthIncrementalState {
   filePath: string;
@@ -32,6 +45,8 @@ export interface ActiveMonthIncrementalState {
   timeZone: string;
   /** Byte offset right after the last complete '\n' folded into `monthTable`. */
   parsedBytes: number;
+  /** Last `parsedBytes` written to the on-disk active-month checkpoint. */
+  persistedBytes?: number;
   headAnchorBytes: Buffer;
   tailAnchorOffset: number;
   tailAnchorBytes: Buffer;
@@ -62,6 +77,29 @@ export interface CompletedMonthDiskSummary {
   size: number;
   mtimeMs: number;
   bytesRead: number;
+  dropped: boolean;
+  incompleteEvidence: boolean;
+  validCount: number;
+  days: CompletedMonthDiskDay[];
+  executionRecords?: TokenUsageRecord[];
+  latestDay?: string;
+  latestDayRecords?: TokenUsageRecord[];
+}
+
+export interface ActiveMonthDiskCheckpoint {
+  version: typeof DISK_CACHE_VERSION;
+  month: string;
+  filePath: string;
+  timeZone: string;
+  dev: string;
+  ino: string;
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  parsedBytes: number;
+  headAnchorHex: string;
+  tailAnchorOffset: number;
+  tailAnchorHex: string;
   dropped: boolean;
   incompleteEvidence: boolean;
   validCount: number;
@@ -450,6 +488,17 @@ function getCompletedMonthDiskCachePath(
   );
 }
 
+function getActiveMonthDiskCheckpointPath(
+  runtimeBaseDir: string,
+  month: string,
+): string {
+  return path.resolve(
+    runtimeBaseDir,
+    ...DISK_CACHE_DIR_PARTS,
+    `token-usage-${month}.active.v${DISK_CACHE_VERSION}.json`,
+  );
+}
+
 function resolveSafeDiskCacheDir(
   runtimeBaseDir: string,
   create: boolean,
@@ -531,29 +580,15 @@ function isValidMonthDay(v: unknown, month: string): v is string {
   return day <= daysInMonth[monthNum - 1]!;
 }
 
-function isValidDiskSummary(
-  value: unknown,
+function isValidDiskSummaryBody(
+  value: Record<string, unknown>,
   expected: {
     month: string;
-    filePath: string;
-    timeZone: string;
-    stats: fs.Stats;
     maxEvidenceRecords: number;
     isValidRecord: (v: unknown) => v is TokenUsageRecord;
   },
-): value is CompletedMonthDiskSummary {
-  if (!isObj(value)) return false;
+): boolean {
   if (
-    value['version'] !== DISK_CACHE_VERSION ||
-    value['month'] !== expected.month ||
-    value['filePath'] !== expected.filePath ||
-    value['timeZone'] !== expected.timeZone ||
-    value['dev'] !== String(expected.stats.dev) ||
-    value['ino'] !== String(expected.stats.ino) ||
-    value['size'] !== expected.stats.size ||
-    value['mtimeMs'] !== expected.stats.mtimeMs ||
-    !isNonNegInt(value['bytesRead']) ||
-    value['bytesRead'] > expected.stats.size ||
     typeof value['dropped'] !== 'boolean' ||
     typeof value['incompleteEvidence'] !== 'boolean' ||
     !isNonNegInt(value['validCount']) ||
@@ -635,6 +670,87 @@ function isValidDiskSummary(
     }
   }
   return true;
+}
+
+function isValidDiskSummary(
+  value: unknown,
+  expected: {
+    month: string;
+    filePath: string;
+    timeZone: string;
+    stats: fs.Stats;
+    maxEvidenceRecords: number;
+    isValidRecord: (v: unknown) => v is TokenUsageRecord;
+  },
+): value is CompletedMonthDiskSummary {
+  if (!isObj(value)) return false;
+  if (
+    value['version'] !== DISK_CACHE_VERSION ||
+    value['month'] !== expected.month ||
+    value['filePath'] !== expected.filePath ||
+    value['timeZone'] !== expected.timeZone ||
+    value['dev'] !== String(expected.stats.dev) ||
+    value['ino'] !== String(expected.stats.ino) ||
+    value['size'] !== expected.stats.size ||
+    value['mtimeMs'] !== expected.stats.mtimeMs ||
+    !isNonNegInt(value['bytesRead']) ||
+    value['bytesRead'] > expected.stats.size
+  ) {
+    return false;
+  }
+  return isValidDiskSummaryBody(value, expected);
+}
+
+const HEX_EVEN_RE = /^(?:[0-9a-f]{2})*$/;
+
+function isValidActiveCheckpoint(
+  value: unknown,
+  expected: {
+    month: string;
+    filePath: string;
+    timeZone: string;
+    stats: fs.Stats;
+    maxEvidenceRecords: number;
+    isValidRecord: (v: unknown) => v is TokenUsageRecord;
+  },
+): value is ActiveMonthDiskCheckpoint {
+  if (!isObj(value)) return false;
+  if (
+    value['version'] !== DISK_CACHE_VERSION ||
+    value['month'] !== expected.month ||
+    value['filePath'] !== expected.filePath ||
+    value['timeZone'] !== expected.timeZone ||
+    value['dev'] !== String(expected.stats.dev) ||
+    value['ino'] !== String(expected.stats.ino) ||
+    !isNonNegInt(value['size']) ||
+    !isNonNegNum(value['mtimeMs']) ||
+    !isNonNegNum(value['ctimeMs']) ||
+    !isNonNegInt(value['parsedBytes']) ||
+    value['parsedBytes'] > value['size'] ||
+    value['parsedBytes'] > expected.stats.size ||
+    expected.stats.mtimeMs < value['mtimeMs'] ||
+    (expected.stats.size === value['size'] &&
+      (expected.stats.mtimeMs !== value['mtimeMs'] ||
+        expected.stats.ctimeMs !== value['ctimeMs'])) ||
+    typeof value['headAnchorHex'] !== 'string' ||
+    !HEX_EVEN_RE.test(value['headAnchorHex']) ||
+    typeof value['tailAnchorHex'] !== 'string' ||
+    !HEX_EVEN_RE.test(value['tailAnchorHex']) ||
+    !isNonNegInt(value['tailAnchorOffset'])
+  ) {
+    return false;
+  }
+  const parsedBytes = value['parsedBytes'];
+  const expectedHeadLen = Math.min(parsedBytes, HEAD_ANCHOR_BYTES);
+  const expectedTailLen = Math.min(parsedBytes, TAIL_ANCHOR_BYTES);
+  if (
+    value['headAnchorHex'].length !== expectedHeadLen * 2 ||
+    value['tailAnchorHex'].length !== expectedTailLen * 2 ||
+    value['tailAnchorOffset'] !== parsedBytes - expectedTailLen
+  ) {
+    return false;
+  }
+  return isValidDiskSummaryBody(value, expected);
 }
 
 async function discardUnmovedCacheFile(
@@ -807,9 +923,392 @@ export async function writeCompletedMonthDiskSummary(options: {
   }
 }
 
+export async function readActiveMonthDiskCheckpoint(options: {
+  runtimeBaseDir: string;
+  month: string;
+  filePath: string;
+  stats: fs.Stats;
+  timeZone: string;
+  maxEvidenceRecords: number;
+  isValidRecord: (value: unknown) => value is TokenUsageRecord;
+}): Promise<
+  | {
+      checkpoint: ActiveMonthDiskCheckpoint;
+      headAnchorBytes: Buffer;
+      tailAnchorBytes: Buffer;
+    }
+  | undefined
+> {
+  if (isTokenUsageDiskCacheDisabled() || options.stats.ino === 0) {
+    return undefined;
+  }
+  let handle: fs.promises.FileHandle | undefined;
+  let target: string | undefined;
+  let cacheStat: fs.BigIntStats | undefined;
+  try {
+    const dir = resolveSafeDiskCacheDir(options.runtimeBaseDir, false);
+    target = path.join(
+      dir,
+      `token-usage-${options.month}.active.v${DISK_CACHE_VERSION}.json`,
+    );
+    handle = await openNoFollow(target, { nonBlocking: true });
+    cacheStat = await handle.stat({ bigint: true });
+    if (
+      !cacheStat.isFile() ||
+      cacheStat.nlink !== 1n ||
+      (process.getuid &&
+        (cacheStat.uid !== BigInt(process.getuid()) ||
+          (cacheStat.mode & 0o077n) !== 0n))
+    ) {
+      return undefined;
+    }
+    const size = Number(cacheStat.size);
+    if (size === 0 || size > DISK_CACHE_MAX_BYTES) {
+      await discardUnmovedCacheFile(target, cacheStat);
+      return undefined;
+    }
+    const raw = await handle.readFile({ encoding: 'utf8' });
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      await discardUnmovedCacheFile(target, cacheStat);
+      return undefined;
+    }
+    if (
+      !isValidActiveCheckpoint(parsed, {
+        month: options.month,
+        filePath: options.filePath,
+        timeZone: options.timeZone,
+        stats: options.stats,
+        maxEvidenceRecords: options.maxEvidenceRecords,
+        isValidRecord: options.isValidRecord,
+      })
+    ) {
+      return undefined;
+    }
+    const headAnchorBytes = Buffer.from(parsed.headAnchorHex, 'hex');
+    const tailAnchorBytes = Buffer.from(parsed.tailAnchorHex, 'hex');
+    const anchorsValid = await verifyFileAnchors(
+      options.filePath,
+      headAnchorBytes,
+      parsed.tailAnchorOffset,
+      tailAnchorBytes,
+    );
+    if (!anchorsValid) {
+      return undefined;
+    }
+    return {
+      checkpoint: parsed,
+      headAnchorBytes,
+      tailAnchorBytes,
+    };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      debugLogger.debug(
+        `Failed to read active-month token-usage checkpoint for ${options.month}: ${error}`,
+      );
+    }
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {
+      // Best-effort close.
+    });
+  }
+}
+
+export async function writeActiveMonthDiskCheckpoint(options: {
+  runtimeBaseDir: string;
+  checkpoint: ActiveMonthDiskCheckpoint;
+  sourceStats: fs.Stats;
+}): Promise<boolean> {
+  if (
+    isTokenUsageDiskCacheDisabled() ||
+    options.sourceStats.ino === 0 ||
+    options.checkpoint.parsedBytes <= 0
+  ) {
+    return false;
+  }
+  let tmpPath: string | undefined;
+  try {
+    // Active ledgers are append-only: concurrent appends past `parsedBytes`
+    // keep the committed `[0 .. parsedBytes)` prefix valid as long as file
+    // identity and prefix length still match.
+    const current = await fs.promises.stat(options.checkpoint.filePath);
+    if (
+      current.dev !== options.sourceStats.dev ||
+      current.ino !== options.sourceStats.ino ||
+      current.size < options.checkpoint.parsedBytes ||
+      current.mtimeMs < options.sourceStats.mtimeMs ||
+      (current.size === options.sourceStats.size &&
+        (current.mtimeMs !== options.sourceStats.mtimeMs ||
+          current.ctimeMs !== options.sourceStats.ctimeMs))
+    ) {
+      return false;
+    }
+    const payload = Buffer.from(JSON.stringify(options.checkpoint), 'utf8');
+    if (payload.length > DISK_CACHE_MAX_BYTES) {
+      return false;
+    }
+    const dir = resolveSafeDiskCacheDir(options.runtimeBaseDir, true);
+    const target = path.join(
+      dir,
+      `token-usage-${options.checkpoint.month}.active.v${DISK_CACHE_VERSION}.json`,
+    );
+    const prior = fs.lstatSync(target, { throwIfNoEntry: false });
+    if (prior && !prior.isFile()) return false;
+    const candidate = path.join(
+      dir,
+      `token-usage-${options.checkpoint.month}.active.v${DISK_CACHE_VERSION}.tmp.${randomUUID()}`,
+    );
+    const handle = await openNoFollowWrite(candidate, {
+      access: 'write',
+      createExclusive: true,
+      mode: 0o600,
+      nonBlocking: true,
+    });
+    tmpPath = candidate;
+    try {
+      let offset = 0;
+      while (offset < payload.length) {
+        const { bytesWritten } = await handle.write(
+          payload,
+          offset,
+          payload.length - offset,
+        );
+        if (!bytesWritten) {
+          throw new Error(
+            'Active token-usage month checkpoint write made no progress',
+          );
+        }
+        offset += bytesWritten;
+      }
+    } finally {
+      await handle.close();
+    }
+    await fs.promises.rename(tmpPath, target);
+    tmpPath = undefined;
+    return true;
+  } catch (error) {
+    debugLogger.debug(
+      `Failed to write active-month token-usage checkpoint for ${options.checkpoint.month}: ${error}`,
+    );
+    if (tmpPath) {
+      await fs.promises.unlink(tmpPath).catch(() => {
+        // Best-effort cleanup.
+      });
+    }
+    return false;
+  }
+}
+
+function getRustLedgerAppendRetryMinBytes(): number {
+  const raw = process.env['QWEN_TOKEN_LEDGER_APPEND_RETRY_MIN_BYTES'];
+  if (raw === undefined || raw.trim() === '') {
+    return DEFAULT_RUST_APPEND_RETRY_MIN_BYTES;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : DEFAULT_RUST_APPEND_RETRY_MIN_BYTES;
+}
+
+function getActiveMonthDiskCheckpointMinBytes(): number {
+  const raw = process.env['QWEN_TOKEN_LEDGER_ACTIVE_CHECKPOINT_MIN_BYTES'];
+  if (raw === undefined || raw.trim() === '') {
+    return DEFAULT_ACTIVE_CHECKPOINT_MIN_BYTES;
+  }
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0
+    ? parsed
+    : DEFAULT_ACTIVE_CHECKPOINT_MIN_BYTES;
+}
+
+export function commitActiveMonthState(
+  activeCache: Map<string, ActiveMonthIncrementalState>,
+  filePath: string,
+  timeZone: string,
+  candidate: ActiveMonthIncrementalState,
+): void {
+  const concurrent = activeCache.get(filePath);
+  const concurrentIsNewerSameFile =
+    concurrent !== undefined &&
+    concurrent.timeZone === timeZone &&
+    concurrent.stats.dev === candidate.stats.dev &&
+    concurrent.stats.ino === candidate.stats.ino &&
+    concurrent.parsedBytes > candidate.parsedBytes;
+  if (!concurrentIsNewerSameFile) {
+    activeCache.delete(filePath);
+    activeCache.set(filePath, candidate);
+  }
+}
+
+export function hydrateActiveMonthCheckpointState(
+  loaded: {
+    checkpoint: ActiveMonthDiskCheckpoint;
+    headAnchorBytes: Buffer;
+    tailAnchorBytes: Buffer;
+  },
+  currentStats: fs.Stats,
+  monthTable: TokenUsageDailyByModel,
+): ActiveMonthIncrementalState {
+  const { checkpoint, headAnchorBytes, tailAnchorBytes } = loaded;
+  const checkpointStats = {
+    ...currentStats,
+    size: checkpoint.size,
+    mtimeMs: checkpoint.mtimeMs,
+    ctimeMs: checkpoint.ctimeMs,
+  } as fs.Stats;
+  return {
+    filePath: checkpoint.filePath,
+    stats: checkpointStats,
+    timeZone: checkpoint.timeZone,
+    parsedBytes: checkpoint.parsedBytes,
+    persistedBytes: checkpoint.parsedBytes,
+    headAnchorBytes,
+    tailAnchorOffset: checkpoint.tailAnchorOffset,
+    tailAnchorBytes,
+    monthTable,
+    dropped: checkpoint.dropped,
+  };
+}
+
+export async function maybePersistActiveMonthDiskCheckpoint(options: {
+  runtimeBaseDir: string;
+  month: string;
+  state: ActiveMonthIncrementalState;
+  effectiveStats: fs.Stats;
+  bytesRead: number;
+  serializeBody: (monthTable: TokenUsageDailyByModel) => MonthTableDiskBody;
+}): Promise<void> {
+  const {
+    runtimeBaseDir,
+    month,
+    state,
+    effectiveStats,
+    bytesRead,
+    serializeBody,
+  } = options;
+  const checkpointBytes = state.parsedBytes;
+  if (
+    effectiveStats.ino === 0 ||
+    bytesRead !== effectiveStats.size ||
+    checkpointBytes <= 0 ||
+    checkpointBytes < getActiveMonthDiskCheckpointMinBytes() ||
+    (state.persistedBytes !== undefined &&
+      checkpointBytes - state.persistedBytes < ACTIVE_CHECKPOINT_DELTA_BYTES)
+  ) {
+    return;
+  }
+  const checkpoint: ActiveMonthDiskCheckpoint = {
+    version: DISK_CACHE_VERSION,
+    month,
+    filePath: state.filePath,
+    timeZone: state.timeZone,
+    dev: String(state.stats.dev),
+    ino: String(state.stats.ino),
+    size: state.stats.size,
+    mtimeMs: state.stats.mtimeMs,
+    ctimeMs: state.stats.ctimeMs,
+    parsedBytes: state.parsedBytes,
+    headAnchorHex: state.headAnchorBytes.toString('hex'),
+    tailAnchorOffset: state.tailAnchorOffset,
+    tailAnchorHex: state.tailAnchorBytes.toString('hex'),
+    dropped: state.dropped,
+    ...serializeBody(state.monthTable),
+  };
+  const wrote = await writeActiveMonthDiskCheckpoint({
+    runtimeBaseDir,
+    checkpoint,
+    sourceStats: effectiveStats,
+  });
+  if (
+    wrote &&
+    (state.persistedBytes === undefined ||
+      checkpointBytes > state.persistedBytes)
+  ) {
+    state.persistedBytes = checkpointBytes;
+  }
+}
+
+export async function aggregateMonthWithRustRetry<TResult>(options: {
+  filePath: string;
+  stats: fs.Stats;
+  requireTrailingNewline: boolean;
+  aggregate: (sizeBytes: number) => Promise<TResult | null>;
+}): Promise<{
+  result: TResult | null;
+  effectiveStats: fs.Stats;
+  anchors?: Awaited<ReturnType<typeof readFileAnchors>>;
+}> {
+  let effectiveStats = options.stats;
+  const maxAttempts =
+    effectiveStats.size >= getRustLedgerAppendRetryMinBytes()
+      ? 1 + MAX_RUST_LEDGER_APPEND_RETRIES
+      : 1;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    let anchors: Awaited<ReturnType<typeof readFileAnchors>> | undefined;
+    if (options.requireTrailingNewline) {
+      anchors = await readFileAnchors(options.filePath, effectiveStats.size);
+      if (!anchors.endsWithNewline) {
+        return { result: null, effectiveStats };
+      }
+    }
+    const result = await options.aggregate(effectiveStats.size);
+    if (result === null) {
+      return { result: null, effectiveStats };
+    }
+    const postStats = await fs.promises.stat(options.filePath);
+    if (
+      postStats.size === effectiveStats.size &&
+      postStats.dev === effectiveStats.dev &&
+      postStats.ino === effectiveStats.ino &&
+      postStats.mtimeMs === effectiveStats.mtimeMs
+    ) {
+      return { result, effectiveStats, anchors };
+    }
+    if (
+      postStats.dev === effectiveStats.dev &&
+      postStats.ino === effectiveStats.ino &&
+      postStats.size > effectiveStats.size
+    ) {
+      effectiveStats = postStats;
+      continue;
+    }
+    return { result: null, effectiveStats: postStats };
+  }
+  return { result: null, effectiveStats };
+}
+
+export async function removeActiveMonthDiskCheckpoint(
+  runtimeBaseDir: string,
+  month: string,
+): Promise<void> {
+  try {
+    const dir = resolveSafeDiskCacheDir(runtimeBaseDir, false);
+    const target = path.join(
+      dir,
+      `token-usage-${month}.active.v${DISK_CACHE_VERSION}.json`,
+    );
+    const st = await fs.promises.lstat(target);
+    if (st.isFile()) {
+      await fs.promises.unlink(target);
+    }
+  } catch {
+    // Best-effort cleanup on month rollover.
+  }
+}
+
 export function _getTokenUsageDiskCachePathForTest(
   runtimeBaseDir: string,
   month: string,
 ): string {
   return getCompletedMonthDiskCachePath(runtimeBaseDir, month);
+}
+
+export function _getActiveMonthDiskCheckpointPathForTest(
+  runtimeBaseDir: string,
+  month: string,
+): string {
+  return getActiveMonthDiskCheckpointPath(runtimeBaseDir, month);
 }

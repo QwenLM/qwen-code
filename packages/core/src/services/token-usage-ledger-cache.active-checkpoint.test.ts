@@ -1,0 +1,288 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import fs from 'node:fs';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { Storage } from '../config/storage.js';
+import * as usageScanner from './usage-scanner.js';
+import {
+  getTokenUsageFilePath,
+  loadTokenUsageDailyByModel,
+  type TokenUsageCompletedMonthCache,
+  type TokenUsageRecord,
+} from './tokenUsageService.js';
+import {
+  _getActiveMonthDiskCheckpointPathForTest,
+  _getTokenUsageDiskCachePathForTest,
+} from './token-usage-ledger-cache.js';
+
+function makeRecord(
+  overrides: Partial<TokenUsageRecord> & {
+    id: string;
+    localDate: string;
+    localMonth: string;
+  },
+): TokenUsageRecord {
+  const inputTokens = overrides.inputTokens ?? 100;
+  const outputTokens = overrides.outputTokens ?? 20;
+  return {
+    schemaVersion: 1,
+    timestamp: `${overrides.localDate}T12:00:00.000Z`,
+    sessionId: 'sess-1',
+    model: 'qwen-max',
+    authType: 'openai',
+    source: 'main',
+    inputTokens,
+    outputTokens,
+    cachedTokens: 0,
+    thoughtsTokens: 0,
+    totalTokens: inputTokens + outputTokens,
+    apiDurationMs: 50,
+    ...overrides,
+  };
+}
+
+describe('token-usage active-month disk checkpoint & Rust append retry', () => {
+  let root: string;
+  let origRuntimeDir: string | undefined;
+  let origQwenHome: string | undefined;
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'qwen-active-ckpt-'));
+    origRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
+    origQwenHome = process.env['QWEN_HOME'];
+    process.env['QWEN_RUNTIME_DIR'] = root;
+    process.env['QWEN_HOME'] = root;
+    Storage.setRuntimeBaseDir(root);
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', String(Number.MAX_SAFE_INTEGER));
+    vi.stubEnv('QWEN_TOKEN_LEDGER_ACTIVE_CHECKPOINT_MIN_BYTES', '1');
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+    if (origRuntimeDir === undefined) delete process.env['QWEN_RUNTIME_DIR'];
+    else process.env['QWEN_RUNTIME_DIR'] = origRuntimeDir;
+    if (origQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = origQwenHome;
+    Storage.setRuntimeBaseDir(origRuntimeDir);
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('persists an active-month disk checkpoint and resumes incrementally after a cold restart', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const r1 = makeRecord({
+      id: 'r1',
+      executionId: 'e1',
+      localDate: '2026-12-20',
+      localMonth: month,
+      inputTokens: 100,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(r1)}\n`, 'utf8');
+    const sizeAfterR1 = fs.statSync(file).size;
+
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const ckptPath = _getActiveMonthDiskCheckpointPathForTest(root, month);
+    expect(fs.existsSync(ckptPath)).toBe(true);
+
+    // Cold restart with unchanged ledger: 0 streams read from ledger file.
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const unchanged = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(unchanged.get('2026-12-20')?.get('qwen-max')?.inputTokens).toBe(100);
+
+    // Append a new row, then cold restart with a fresh cache: only the delta
+    // starting at `sizeAfterR1` should be streamed.
+    const r2 = makeRecord({
+      id: 'r2',
+      executionId: 'e2',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 250,
+    });
+    fs.appendFileSync(file, `${JSON.stringify(r2)}\n`, 'utf8');
+
+    streamSpy.mockClear();
+    const resumed = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const streamOpts = streamSpy.mock.calls[0]?.[1] as {
+      start?: number;
+      end?: number;
+    };
+    expect(streamOpts.start).toBe(sizeAfterR1);
+    expect(streamOpts.end).toBe(fs.statSync(file).size - 1);
+    expect(resumed.get('2026-12-20')?.get('qwen-max')?.inputTokens).toBe(100);
+    expect(resumed.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(250);
+  });
+
+  it('rejects active checkpoint fail-closed on in-place rewrite or truncation and removes it on month rollover', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const r1 = makeRecord({
+      id: 'r1',
+      executionId: 'e1',
+      localDate: '2026-12-20',
+      localMonth: month,
+      inputTokens: 100,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(r1)}\n`, 'utf8');
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const ckptPath = _getActiveMonthDiskCheckpointPathForTest(root, month);
+    expect(fs.existsSync(ckptPath)).toBe(true);
+
+    // Rewrite same-size with altered tokens & bumped mtime: checkpoint must miss
+    // and full-scan from byte 0.
+    const r1Rewritten = makeRecord({
+      id: 'r1',
+      executionId: 'e1',
+      localDate: '2026-12-20',
+      localMonth: month,
+      inputTokens: 900,
+    });
+    const prevMtime = fs.statSync(file).mtimeMs;
+    fs.writeFileSync(file, `${JSON.stringify(r1Rewritten)}\n`, 'utf8');
+    const bumped = new Date(prevMtime + 5_000);
+    fs.utimesSync(file, bumped, bumped);
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const reread = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    expect((streamSpy.mock.calls[0]?.[1] as { start?: number }).start).toBe(0);
+    expect(reread.get('2026-12-20')?.get('qwen-max')?.inputTokens).toBe(900);
+
+    // Advance past month end: completed summary is created and active checkpoint is removed.
+    vi.setSystemTime(new Date(2027, 0, 2, 10, 0, 0));
+    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(fs.existsSync(ckptPath)).toBe(false);
+    expect(fs.existsSync(_getTokenUsageDiskCachePathForTest(root, month))).toBe(
+      true,
+    );
+  });
+
+  it('retries Rust aggregation on a concurrent append for large active ledgers without falling back to full JS streaming', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', '0');
+    vi.stubEnv('QWEN_TOKEN_LEDGER_APPEND_RETRY_MIN_BYTES', '0');
+    vi.spyOn(usageScanner, 'isRustUsageScanDisabled').mockReturnValue(false);
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const r1 = makeRecord({
+      id: 'r1',
+      executionId: 'e1',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    const r2 = makeRecord({
+      id: 'r2',
+      executionId: 'e2',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 300,
+      outputTokens: 50,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(r1)}\n`, 'utf8');
+
+    let attempts = 0;
+    const rustSpy = vi
+      .spyOn(usageScanner, 'aggregateTokenUsageMonthWithRust')
+      .mockImplementation(async () => {
+        attempts++;
+        if (attempts === 1) {
+          // Simulate a live session appending r2 during the first Rust scan.
+          fs.appendFileSync(file, `${JSON.stringify(r2)}\n`, 'utf8');
+          return {
+            dropped: 0,
+            validCount: 1,
+            incompleteEvidence: false,
+            days: [
+              {
+                day: '2026-12-21',
+                models: [
+                  {
+                    model: 'qwen-max',
+                    requests: 1,
+                    inputTokens: 100,
+                    outputTokens: 20,
+                    cachedTokens: 0,
+                    thoughtsTokens: 0,
+                    totalTokens: 120,
+                    apiDurationMs: 50,
+                    sessionIds: ['sess-1'],
+                    unidentifiedSessionIds: [],
+                  },
+                ],
+              },
+            ],
+            executionRecords: [r1],
+            latestDay: '2026-12-21',
+            latestDayRecords: [r1],
+          };
+        }
+        // Second attempt observes both r1 and r2 with a quiet EOF.
+        return {
+          dropped: 0,
+          validCount: 2,
+          incompleteEvidence: false,
+          days: [
+            {
+              day: '2026-12-21',
+              models: [
+                {
+                  model: 'qwen-max',
+                  requests: 2,
+                  inputTokens: 400,
+                  outputTokens: 70,
+                  cachedTokens: 0,
+                  thoughtsTokens: 0,
+                  totalTokens: 470,
+                  apiDurationMs: 100,
+                  sessionIds: ['sess-1'],
+                  unidentifiedSessionIds: [],
+                },
+              ],
+            },
+          ],
+          executionRecords: [r1, r2],
+          latestDay: '2026-12-21',
+          latestDayRecords: [r1, r2],
+        };
+      });
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    const table = await loadTokenUsageDailyByModel('2026-12-01', cache);
+
+    expect(rustSpy).toHaveBeenCalledTimes(2);
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(table.get('2026-12-21')?.get('qwen-max')).toEqual({
+      requests: 2,
+      inputTokens: 400,
+      outputTokens: 70,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 470,
+      apiDurationMs: 100,
+    });
+  });
+});

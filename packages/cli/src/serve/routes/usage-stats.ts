@@ -43,7 +43,10 @@ const DEFAULT_HEATMAP_DAYS = 183;
 const MIN_HEATMAP_DAYS = 1;
 const MAX_HEATMAP_DAYS = 366;
 const DEFAULT_CACHE_TTL_MS = 60_000;
-const DEFAULT_STALE_WHILE_REVALIDATE_MS = 10 * 60_000;
+// Keep a settled snapshot eligible for non-blocking SWR throughout the local
+// day (`rootsKey` already invalidates at local midnight and on workspace trust
+// changes; `?refresh=1` always awaits a fresh foreground load).
+const DEFAULT_STALE_WHILE_REVALIDATE_MS = 24 * 60 * 60_000;
 const MAX_CACHED_DASHBOARDS_PER_SNAPSHOT = 32;
 
 // The summary window the UI toggle exposes (Today / 7D / 30D). A subset of

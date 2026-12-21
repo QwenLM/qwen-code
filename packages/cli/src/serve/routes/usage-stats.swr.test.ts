@@ -793,4 +793,74 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
       vi.useRealTimers();
     }
   });
+
+  it('serves the settled snapshot without blocking well past 10 minutes on the same local day while honoring ?refresh=1 and workspace trust changes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const baseTime = new Date(2026, 11, 14, 9, 0, 0).getTime();
+      vi.setSystemTime(baseTime);
+      let loads = 0;
+      let roots: readonly string[] = ['/ws-a'];
+      let resolveBackground: (value: UsageDashboardSources) => void = () => {};
+      const app = mount({
+        getLedgerRuntimeBaseDirs: () => roots,
+        loadSources: async () => {
+          loads++;
+          if (loads === 1) {
+            return {
+              records: [makeRec(baseTime, 100)],
+              ledgerDaily: new Map(),
+            };
+          }
+          if (loads === 2) {
+            return await new Promise<UsageDashboardSources>((resolve) => {
+              resolveBackground = resolve;
+            });
+          }
+          return {
+            records: [makeRec(baseTime, 300)],
+            ledgerDaily: new Map(),
+          };
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.status).toBe(200);
+      expect(r1.body.summary.totalTokens).toBe(100);
+      expect(loads).toBe(1);
+
+      // Two hours later on the same local day: still serves the settled
+      // snapshot immediately without blocking on load #2.
+      vi.setSystemTime(baseTime + 2 * 60 * 60_000);
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(100);
+      expect(loads).toBe(2);
+
+      // Finish background refresh #2; next request observes updated totals.
+      resolveBackground({
+        records: [makeRec(baseTime, 200)],
+        ledgerDaily: new Map(),
+      });
+      await new Promise<void>((r) => setImmediate(r));
+      const r3 = await request(app).get('/usage/dashboard');
+      expect(r3.status).toBe(200);
+      expect(r3.body.summary.totalTokens).toBe(200);
+
+      // Explicit ?refresh=1 still awaits a fresh foreground load.
+      const rRefresh = await request(app).get('/usage/dashboard?refresh=1');
+      expect(rRefresh.status).toBe(200);
+      expect(rRefresh.body.summary.totalTokens).toBe(300);
+      expect(loads).toBe(3);
+
+      // Revoking workspace trust invalidates immediately without serving stale.
+      roots = ['/ws-a', '/ws-b'];
+      const rTrust = await request(app).get('/usage/dashboard');
+      expect(rTrust.status).toBe(200);
+      expect(rTrust.body.summary.totalTokens).toBe(300);
+      expect(loads).toBe(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
