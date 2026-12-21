@@ -439,7 +439,6 @@ describe('shared-pool test timeout', () => {
     'packages/channels/weixin',
     'packages/chrome-extension',
     'packages/qwen',
-    'packages/serve',
     'packages/settings',
     'packages/web-shell',
   ] as const;
@@ -453,6 +452,7 @@ describe('shared-pool test timeout', () => {
   const OFF_POOL_PINNED: Readonly<Record<string, number>> = {
     'packages/cli': 15_000,
     'packages/core': 15_000,
+    'packages/serve': 15_000,
   };
 
   async function expectOffPoolCeilings() {
