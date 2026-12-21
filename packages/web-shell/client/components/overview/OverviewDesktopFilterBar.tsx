@@ -21,6 +21,7 @@ export interface OverviewDesktopFilterBarProps {
   stackOnly: boolean;
   onStackOnlyChange: () => void;
   isManagedOnly: boolean;
+  managedOnlyHint?: string;
 }
 
 export function OverviewDesktopFilterBar({
@@ -34,11 +35,13 @@ export function OverviewDesktopFilterBar({
   stackOnly,
   onStackOnlyChange,
   isManagedOnly,
+  managedOnlyHint,
 }: OverviewDesktopFilterBarProps) {
   const { t } = useI18n();
   return (
     <div
       className={`flex flex-wrap items-center justify-between gap-2 ${panelStyles.touchControlBar ?? ''}`}
+      data-web-shell-overview-status-row
     >
       <div
         className="flex flex-wrap items-center gap-1"
@@ -62,44 +65,56 @@ export function OverviewDesktopFilterBar({
           </Button>
         ))}
       </div>
-      {!isManagedOnly && (
+      {(!isManagedOnly || managedOnlyHint) && (
         <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            type="button"
-            size="sm"
-            variant={groupByParent ? 'secondary' : 'outline'}
-            aria-pressed={groupByParent}
-            title={t('sessionsOverview.groupByParentHint')}
-            data-web-shell-overview-group-toggle
-            onClick={onGroupByParentChange}
-          >
-            <LayersIcon data-icon="inline-start" />
-            {t('sessionsOverview.groupByParent')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={groupByStack ? 'secondary' : 'outline'}
-            aria-pressed={groupByStack}
-            title={t('sessionsOverview.groupByStackHint')}
-            data-web-shell-overview-stack-group-toggle
-            onClick={onGroupByStackChange}
-          >
-            <ListTreeIcon data-icon="inline-start" />
-            {t('sessionsOverview.groupByStack')}
-          </Button>
-          <Button
-            type="button"
-            size="sm"
-            variant={stackOnly ? 'secondary' : 'outline'}
-            aria-pressed={stackOnly}
-            title={t('sessionsOverview.stackOnlyHint')}
-            data-web-shell-overview-stack-only-toggle
-            onClick={onStackOnlyChange}
-          >
-            <FunnelIcon data-icon="inline-start" />
-            {t('sessionsOverview.stackOnly')}
-          </Button>
+          {managedOnlyHint && (
+            <span
+              className="text-xs text-muted-foreground"
+              data-testid="overview-view-managed-hint"
+            >
+              {managedOnlyHint}
+            </span>
+          )}
+          {!isManagedOnly && (
+            <>
+              <Button
+                type="button"
+                size="sm"
+                variant={groupByParent ? 'secondary' : 'outline'}
+                aria-pressed={groupByParent}
+                title={t('sessionsOverview.groupByParentHint')}
+                data-web-shell-overview-group-toggle
+                onClick={onGroupByParentChange}
+              >
+                <LayersIcon data-icon="inline-start" />
+                {t('sessionsOverview.groupByParent')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={groupByStack ? 'secondary' : 'outline'}
+                aria-pressed={groupByStack}
+                title={t('sessionsOverview.groupByStackHint')}
+                data-web-shell-overview-stack-group-toggle
+                onClick={onGroupByStackChange}
+              >
+                <ListTreeIcon data-icon="inline-start" />
+                {t('sessionsOverview.groupByStack')}
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={stackOnly ? 'secondary' : 'outline'}
+                aria-pressed={stackOnly}
+                title={t('sessionsOverview.stackOnlyHint')}
+                data-web-shell-overview-stack-only-toggle
+                onClick={onStackOnlyChange}
+              >
+                <FunnelIcon data-icon="inline-start" />
+                {t('sessionsOverview.stackOnly')}
+              </Button>
+            </>
+          )}
         </div>
       )}
     </div>

@@ -21,6 +21,7 @@ import {
   DialogTitle,
 } from '../components/ui/dialog';
 import { Input } from '../components/ui/input';
+import styles from './SearchDialogShell.module.css';
 
 export interface SearchDialogShellProps {
   query: string;
@@ -162,7 +163,10 @@ export function SearchDialogShell({
         >
           {children}
         </div>
-        <div className="flex min-h-10 shrink-0 items-center gap-4 border-t border-border/60 px-5 text-[11px] text-muted-foreground">
+        <div
+          className={`flex min-h-10 shrink-0 items-center gap-4 border-t border-border/60 px-5 text-[11px] text-muted-foreground ${styles.searchDialogKeyboardHints}`}
+          data-web-shell-search-shortcuts=""
+        >
           {showNavigateHints && (
             <>
               <span className="flex items-center gap-1">

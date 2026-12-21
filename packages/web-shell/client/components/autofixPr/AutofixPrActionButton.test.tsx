@@ -77,13 +77,14 @@ function makeContext(
 function renderButton(
   ctx: AutofixPrContextValue | null,
   props: Partial<Parameters<typeof AutofixPrActionButton>[0]> = {},
+  language: 'en' | 'zh-CN' = 'en',
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   act(() => {
     root!.render(
-      <I18nProvider language="en">
+      <I18nProvider language={language}>
         <AutofixPrContext.Provider value={ctx}>
           <AutofixPrActionButton
             prNumber={42}
@@ -262,6 +263,79 @@ describe('AutofixPrActionButton', () => {
       sessionTitle: 'Watch PR #42',
       surfaceFailure: true,
     });
+  });
+
+  it('surfaces attention health states without spawning a new session', async () => {
+    for (const [health, label, state] of [
+      ['stalled', 'Interrupted', 'stalled'],
+      ['degraded', 'Degraded', 'degraded'],
+      ['paused', 'Paused', 'paused'],
+      ['needs_human', 'Needs your decision', 'needsHuman'],
+    ] as const) {
+      const ctx = makeContext([
+        makeWatch({
+          health,
+          nativeWorkspaceId: 'ws-linked',
+          checkedRecently: false,
+        }),
+      ]);
+      const btn = renderButton(ctx);
+      expect(btn).not.toBeNull();
+      expect(btn!.textContent).toContain(label);
+      expect(btn!.dataset.autofixPrState).toBe(state);
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(ctx.startInNewSession).not.toHaveBeenCalled();
+      act(() => root?.unmount());
+    }
+  });
+
+  it('withholds health-completed restart and fleet-paused legacy resume', () => {
+    const completed = makeContext([
+      makeWatch({ health: 'completed', stopped: null, ended: null }),
+    ]);
+    expect(renderButton(completed)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+    const paused = makeContext([makeWatch({ checkedRecently: false })], {
+      fleet: {
+        preferences: { mode: 'auto', auditOnStart: false },
+        snapshot: { paused: true, items: [] },
+        pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
+        queuedPrKeys: new Set(),
+      } as never,
+    });
+    expect(renderButton(paused)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+    const pausedStart = makeContext([], {
+      fleet: {
+        preferences: { mode: 'auto', auditOnStart: false },
+        snapshot: { paused: true, items: [] },
+        pendingPrKeys: new Set(),
+        admittedPrKeys: new Set(),
+        queuedPrKeys: new Set(),
+      } as never,
+    });
+    expect(renderButton(pausedStart)).toBeNull();
+    act(() => root?.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+    const ended = makeContext([
+      makeWatch({
+        health: 'completed',
+        ended: { at: '2026-11-28T00:00:00Z', reason: 'stopped' },
+      }),
+    ]);
+    expect(renderButton(ended)?.textContent).toBe('Watch and fix');
   });
 
   it('offers Autofix restart for an ended watch on an open PR, preserving --in-place --watch when inPlace is true', async () => {
@@ -854,6 +928,30 @@ describe('AutofixPrActionButton', () => {
       });
       expect(ctx.startInSession).not.toHaveBeenCalled();
       expect(ctx.startInNewSession).not.toHaveBeenCalled();
+    });
+
+    it('localizes a start rejected because the fleet paused before dispatch', async () => {
+      const { ctx } = makeFleetContext([], {
+        startWatchNonPreemptive: vi.fn().mockResolvedValue({
+          ok: false,
+          transport: 'rest',
+          paused: true,
+          error: 'Autofix fleet is paused.',
+        }),
+      });
+      const btn = renderButton(
+        ctx,
+        { targetSession: { sessionId: 'sess-bg' } },
+        'zh-CN',
+      );
+      await act(async () => {
+        btn!.click();
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-testid="autofix-pr-action-error"]')
+          ?.textContent,
+      ).toBe('所有 PR 监视已暂停。');
     });
 
     it('shows independent Starting… and Queued states plus Ready to Merge and Auto badges', () => {

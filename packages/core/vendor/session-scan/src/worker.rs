@@ -41,6 +41,7 @@ use crate::turn_projection::{
 };
 use crate::usage::{cmd_summarize_usage_with_io, UsageScanError};
 use crate::verify_prefix::cmd_verify_prefix_to;
+use crate::walk_contained::{parse_walk_contained_args, walk_contained_to_writer};
 
 pub(crate) const WORKER_PROTOCOL_VERSION: u32 = 1;
 
@@ -60,6 +61,7 @@ pub(crate) const WORKER_CAPABILITIES: &[&str] = &[
     "scan-posted-comments",
     "scan-artifacts",
     "aggregate-token-ledger",
+    "walk-contained",
 ];
 
 const MAX_REQUEST_LINE_BYTES: usize = 32 * 1024 * 1024;
@@ -1072,6 +1074,16 @@ fn execute_worker_task<W: Write + Send>(
                     WorkerError::io(e)
                 }
             })?;
+        }
+        "walk-contained" => {
+            let parsed = parse_walk_contained_args(&req.args).map_err(WorkerError::usage)?;
+            let permit = runtime.acquire_task_threads(parsed.threads);
+            if cancel.load(Ordering::Relaxed) {
+                let _ = runtime.sink.write_cancelled(req.id);
+                return Ok(());
+            }
+            walk_contained_to_writer(&parsed, permit.total_threads(), &mut output_sink, &cancel)
+                .map_err(WorkerError::io)?;
         }
         other => return Err(WorkerError::unsupported(other)),
     }
@@ -3115,6 +3127,92 @@ mod tests {
         assert!(
             lines.iter().any(|l| l == "{\"id\":3,\"type\":\"pong\"}"),
             "worker must stay alive after summarize-usage usage errors:\n{raw}"
+        );
+    }
+
+    #[test]
+    fn worker_walk_contained_advertises_capability_and_matches_direct_walk() {
+        let tmp = TempDir::new("worker-walk-contained");
+        let root = tmp.0.join("session");
+        fs::create_dir_all(root.join("src")).unwrap();
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".gitignore"), "ignored_dir/\n").unwrap();
+        fs::create_dir_all(root.join("ignored_dir")).unwrap();
+        fs::write(root.join("ignored_dir/skip.ts"), "x").unwrap();
+        fs::write(root.join("src/index.ts"), "ok").unwrap();
+        fs::write(root.join("README.md"), "doc").unwrap();
+
+        let root_str = root.to_str().unwrap();
+        let root_json = json_escape_str(root_str);
+
+        let direct_args = parse_walk_contained_args(&[
+            "--search-dir".into(),
+            root_str.into(),
+            "--containment-root".into(),
+            root_str.into(),
+            "--project-root".into(),
+            root_str.into(),
+            "--respect-git-ignore".into(),
+        ])
+        .unwrap();
+        let mut direct_buf = Vec::new();
+        let cancel = AtomicBool::new(false);
+        walk_contained_to_writer(&direct_args, 2, &mut direct_buf, &cancel).unwrap();
+        let direct_lines: Vec<String> = String::from_utf8(direct_buf)
+            .unwrap()
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('{'))
+            .map(ToOwned::to_owned)
+            .collect();
+        let mut expected_sorted = direct_lines;
+        expected_sorted.sort();
+
+        let input = format!(
+            "{{\"id\":1,\"op\":\"walk-contained\",\"args\":[\"--search-dir\",{root_json},\"--containment-root\",{root_json},\"--project-root\",{root_json},\"--respect-git-ignore\"],\"stream\":true}}\n\
+             {{\"id\":2,\"op\":\"walk-contained\",\"args\":[],\"stream\":true}}\n\
+             {{\"id\":3,\"op\":\"ping\"}}\n\
+             {{\"id\":0,\"op\":\"shutdown\"}}\n"
+        );
+        let lines = run_session(&input, 2);
+        assert!(
+            lines[0].contains("\"walk-contained\""),
+            "ready frame must advertise walk-contained: {}",
+            lines[0]
+        );
+
+        let mut raw_stream = String::new();
+        let mut saw_done = false;
+        let mut saw_usage_err = false;
+        let mut saw_pong = false;
+        for line in &lines {
+            if line.starts_with("{\"id\":1,\"type\":\"chunk\"") {
+                let idx = line.find("\"data\":").unwrap() + "\"data\":".len();
+                let mut p = JsonParser::new(&line.as_bytes()[idx..line.len() - 1]);
+                raw_stream.push_str(&p.parse_string().unwrap());
+            } else if line == "{\"id\":1,\"type\":\"done\"}" {
+                saw_done = true;
+            } else if line.starts_with("{\"id\":2,\"type\":\"error\"")
+                && line.contains("\"exitCode\":2")
+            {
+                saw_usage_err = true;
+            } else if line == "{\"id\":3,\"type\":\"pong\"}" {
+                saw_pong = true;
+            }
+        }
+        assert!(saw_done, "walk-contained request did not complete: {lines:?}");
+        assert!(saw_usage_err, "invalid walk-contained args must return exitCode 2: {lines:?}");
+        assert!(saw_pong, "worker must remain alive after usage error: {lines:?}");
+
+        let mut worker_entries: Vec<String> = raw_stream
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('{'))
+            .map(ToOwned::to_owned)
+            .collect();
+        worker_entries.sort();
+        assert_eq!(worker_entries, expected_sorted);
+        assert!(
+            raw_stream.contains("\"kind\":\"done\",\"truncated\":false"),
+            "missing done frame in worker stream: {raw_stream}"
         );
     }
 }

@@ -172,6 +172,18 @@ export interface DaemonSessionPrAutoMergeRequest {
   enabledBy?: string;
 }
 
+export interface DaemonSessionPrMergeCommitDefault {
+  title?: string;
+  message?: string;
+  /** True when the default message exceeded the preview transfer cap. */
+  messageTruncated?: boolean;
+}
+
+export interface DaemonSessionPrMergeDefaultCommitMessages {
+  squash?: DaemonSessionPrMergeCommitDefault;
+  merge?: DaemonSessionPrMergeCommitDefault;
+}
+
 export interface DaemonSessionPrMergeInfo {
   state: 'open' | 'merged' | 'closed';
   isDraft: boolean;
@@ -181,11 +193,14 @@ export interface DaemonSessionPrMergeInfo {
   baseRefName?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
   allowedMergeMethods: DaemonSessionPrMergeMethod[];
   autoMergeAllowed: boolean;
   autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;
   viewerCanMergeAsAdmin?: boolean;
   viewerLogin?: string;
+  defaultCommitMessages?: DaemonSessionPrMergeDefaultCommitMessages;
 }
 
 export interface DaemonSessionPrMergeOptions {

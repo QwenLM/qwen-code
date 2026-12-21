@@ -219,6 +219,26 @@ describe('ToolRegistry', () => {
     ]);
   });
 
+  it('carries MCP Events only on the main agent registry', async () => {
+    const config = new Config({
+      ...baseConfigParams,
+      interactive: true,
+      mcpEvents: true,
+    });
+    const main = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+    });
+    const subagent = await config.createToolRegistry(undefined, {
+      skipDiscovery: true,
+      forSubAgent: true,
+    });
+
+    expect(main.mcpEvents).toBe(true);
+    expect(main.getAllToolNames()).toContain('mcp_events');
+    expect(subagent.mcpEvents).toBe(false);
+    expect(subagent.getAllToolNames()).not.toContain('mcp_events');
+  });
+
   beforeEach(() => {
     vi.mocked(fs.existsSync).mockReturnValue(true);
     vi.mocked(fs.statSync).mockReturnValue({
@@ -1536,6 +1556,37 @@ describe('ToolRegistry', () => {
       const toolsFromServer2 = toolRegistry.getToolsByServer(server2Name);
       expect(toolsFromServer2).toHaveLength(1);
       expect(toolsFromServer2[0].name).toBe(mcpTool2.name);
+    });
+  });
+
+  describe('replaceMcpToolsByServer', () => {
+    it("replaces one server's tools, keeping the revealed state of tools that remain", () => {
+      const other = mcp('other', 'search');
+      register(toolRegistry, mcp('gate', 'unlock'), mcp('gate', 'lock'), other);
+      for (const name of ['mcp__gate__unlock', 'mcp__gate__lock', other.name]) {
+        toolRegistry.revealDeferredTool(name);
+      }
+
+      toolRegistry.replaceMcpToolsByServer('gate', [
+        mcp('gate', 'unlock'),
+        mcp('gate', 'secret'),
+      ]);
+
+      expect(toolRegistry.getToolsByServer('gate').map((t) => t.name)).toEqual([
+        'mcp__gate__secret',
+        'mcp__gate__unlock',
+      ]);
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__unlock')).toBe(
+        true,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__secret')).toBe(
+        false,
+      );
+      expect(toolRegistry.isDeferredToolRevealed('mcp__gate__lock')).toBe(
+        false,
+      );
+      expect(toolRegistry.getTool(other.name)).toBe(other);
+      expect(toolRegistry.isDeferredToolRevealed(other.name)).toBe(true);
     });
   });
 

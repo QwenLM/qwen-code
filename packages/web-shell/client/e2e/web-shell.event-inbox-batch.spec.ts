@@ -73,7 +73,7 @@ test('Event Inbox confirms filtered cleanup and retries only failed sessions @sm
   });
   await page.setViewportSize({ width: 1360, height: 860 });
   await page.goto('/');
-  const nav = page.getByRole('button', { name: 'Event Inbox', exact: true });
+  const nav = page.getByRole('button', { name: /^Event Inbox/ });
   if (!(await nav.isVisible()))
     await page.getByRole('button', { name: 'More', exact: true }).click();
   await nav.click();

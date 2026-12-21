@@ -105,6 +105,30 @@ describe('Managed transcript projection', () => {
     ]);
   });
 
+  it('trims padded provider call ids on tool rows', () => {
+    const messages = managedEventsToMessages(
+      [
+        event(1, 'tool_started', {
+          itemId: 'item_tool_1',
+          toolCallId: '  call-1  ',
+          toolName: 'read_file',
+        }),
+      ],
+      '[truncated]',
+    );
+    expect(messages[0]).toMatchObject({
+      role: 'tool_group',
+      sourceRecordIds: ['item_tool_1'],
+      tools: [
+        {
+          callId: 'p1:item_tool_1',
+          toolCallId: 'call-1',
+          sourceRecordIds: ['item_tool_1'],
+        },
+      ],
+    });
+  });
+
   it('retains completed Turn duration when replayed text parts share their Item creation time', () => {
     const messages = managedEventsToMessages(
       [

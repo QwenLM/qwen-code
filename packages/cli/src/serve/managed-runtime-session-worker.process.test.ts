@@ -291,9 +291,7 @@ describe.skipIf(process.platform === 'win32')('Managed Runtime tools', () => {
   }, 120_000);
 
   it('does not finish a kernel cancellation while a Managed tool is unresolved', async () => {
-    const { workspace, turns, modelRequests, sourceEnv, bridge } = current();
-    sourceEnv['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = 'acp=1';
-    sourceEnv['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = 'acp=1';
+    const { workspace, turns, modelRequests, bridge } = current();
     const sessionId = await newSession();
     const shellOut = path.join(workspace, 'shell.txt');
     const sleeper = path.join(workspace, 'sleeper.pid');
@@ -369,9 +367,7 @@ describe.skipIf(process.platform === 'win32')('Managed Runtime tools', () => {
   }
 
   it('cancels after Runtime settlement without publishing pending post-tool output', async () => {
-    const { workspace, turns, modelRequests, sourceEnv, bridge } = current();
-    sourceEnv['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = 'acp=1';
-    sourceEnv['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = 'acp=1';
+    const { workspace, turns, modelRequests, bridge } = current();
     const { ready, release } = await holdReadFilePostHook();
     const sessionId = await newSession();
     const file = path.join(workspace, 'input.txt');
@@ -437,15 +433,12 @@ describe.skipIf(process.platform === 'win32')('Managed Runtime tools', () => {
   }, 120_000);
 
   it.each([
-    { mode: 'kernel cancellation', eventBus: 'acp=1', cancel: true },
-    { mode: 'kernel error', eventBus: 'acp=1', cancel: false },
-    { mode: 'shared error', eventBus: '0', cancel: false },
+    { mode: 'cancellation', cancel: true },
+    { mode: 'error', cancel: false },
   ])(
     'reports an unknown outcome with a settled sibling still in a post-tool hook ($mode)',
-    async ({ eventBus, cancel }) => {
-      const { workspace, turns, modelRequests, sourceEnv, bridge } = current();
-      sourceEnv['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'] = 'acp=1';
-      sourceEnv['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'] = eventBus;
+    async ({ cancel }) => {
+      const { workspace, turns, modelRequests, bridge } = current();
       const { ready, release } = await holdReadFilePostHook();
       const sessionId = await newSession();
       const marker = path.join(workspace, 'worker.txt');

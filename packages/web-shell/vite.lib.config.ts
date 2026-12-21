@@ -366,6 +366,10 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
+      './client/components/composer/shell-mode-messages.ts',
+      './client/components/composer/shell-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
@@ -392,6 +396,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/artifacts/token-usage-messages.ts',
       './client/components/artifacts/token-usage-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/composer/composer-compression-strip-messages.ts',
+      './client/components/composer/composer-compression-strip-messages.transcript-stub.ts',
     ],
     [
       './client/components/composer/context-compression-modes-messages.ts',
@@ -458,6 +466,10 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/artifacts/workspace-artifact-library-messages.transcript-stub.ts',
     ],
     [
+      './client/components/context-compression-ux-messages.ts',
+      './client/components/context-compression-ux-messages.transcript-stub.ts',
+    ],
+    [
       './client/components/managed/managed-deliverables-messages.ts',
       './client/components/managed/managed-deliverables-messages.transcript-stub.ts',
     ],
@@ -480,6 +492,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/sidebar/workspace-pagination-messages.ts',
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/background-status-messages.ts',
+      './client/components/background-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/BackgroundShellCard.tsx',
+      './client/components/messages/BackgroundShellCard.transcript-stub.tsx',
     ],
     [
       './client/components/dialogs/daemon-status-controls-messages.ts',
@@ -548,6 +568,18 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-panel-messages.ts',
+      './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-link.ts',
+      './client/components/pr-panel/pr-link.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/image-proxy-auth.ts',
+      './client/components/messages/image-proxy-auth.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',

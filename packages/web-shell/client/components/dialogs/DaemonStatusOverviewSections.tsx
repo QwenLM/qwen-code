@@ -23,6 +23,10 @@ import {
   type ChannelRecoveryFeedback,
 } from './daemon-ops/ChannelRecoveryAction';
 import {
+  WorkspaceRuntimeStopAction,
+  type DaemonWorkspaceRuntimeStopClient,
+} from './daemon-ops/WorkspaceRuntimeStopAction';
+import {
   isChannelWorkerUnhealthy,
   resolveWorkerRecoveryTarget,
   type ChannelRecoveryTarget,
@@ -36,9 +40,9 @@ const STANDARD_LISTENER_ORDER = [
 ] as const;
 
 function pressureBadgeClass(level: string, source: string): string {
+  if (source === 'unknown') return styles.levelUnavailable;
   if (level === 'critical') return styles.levelError;
   if (level === 'hard' || level === 'soft') return styles.levelWarning;
-  if (source === 'unknown') return styles.levelUnavailable;
   return styles.levelOk;
 }
 
@@ -68,6 +72,7 @@ export function MemoryPressureCard({
   }
 
   const pressure = runtimeMemory?.pressure;
+  const treePressure = runtimeMemory?.treePressure;
   const children = runtimeMemory?.children;
   const childHeap = children?.heap ?? null;
   const childHeapPolicy = memoryLimits?.childHeap ?? null;
@@ -89,6 +94,50 @@ export function MemoryPressureCard({
           {pressure.source === 'unknown'
             ? `${displaySource} · ${displayMode}`
             : `${formatPressureRatio(pressure.ratio)} · ${displaySource} · ${displayMode}`}
+        </span>
+      </span>
+    );
+  };
+
+  const renderTreePressureValue = () => {
+    if (!treePressure) return null;
+    const displayLevel = enumLabel(
+      t,
+      'daemon.memory.pressure',
+      treePressure.level,
+    );
+    const displaySource = enumLabel(
+      t,
+      'daemon.memory.source',
+      treePressure.source,
+    );
+    const availableSource = enumLabel(
+      t,
+      'daemon.memory.availableSource',
+      treePressure.availableMemorySource,
+    );
+    const breakdown = t('daemon.memory.treeBreakdown', {
+      root: formatBytes(treePressure.rootRssBytes),
+      children: formatBytes(treePressure.childrenRssBytes),
+    });
+
+    return (
+      <span className={styles.inlineValueGroup} data-daemon-tree-pressure="">
+        <span
+          className={`${styles.badge} ${pressureBadgeClass(treePressure.level, treePressure.source)}`}
+        >
+          {displayLevel}
+        </span>
+        <span className={styles.mutedMeta}>
+          {treePressure.source === 'unknown'
+            ? displaySource
+            : `${formatPressureRatio(treePressure.ratio)} · ${displaySource}`}
+        </span>
+        <span title={breakdown}>
+          {`${formatBytes(treePressure.treeRssBytes)} (${availableSource})`}
+        </span>
+        <span className={styles.mutedMeta} data-daemon-tree-breakdown="">
+          {`(${breakdown})`}
         </span>
       </span>
     );
@@ -162,6 +211,23 @@ export function MemoryPressureCard({
           label={t('daemon.memory.pressure')}
           value={renderPressureValue()}
         />
+      )}
+      {treePressure && (
+        <>
+          <Row
+            label={t('daemon.memory.treePressure')}
+            value={renderTreePressureValue()}
+            valueClassName={styles.wrapRowValue}
+          />
+          {!treePressure.coverageComplete && (
+            <div className={styles.subWarning} data-daemon-tree-partial="">
+              {t('daemon.memory.treePartialCoverage', {
+                sampled: treePressure.childrenSampled,
+                active: treePressure.activeAcpChildren,
+              })}
+            </div>
+          )}
+        </>
       )}
       <Row
         label={t('daemon.memory.mainProcess')}
@@ -462,8 +528,12 @@ export function NativeScannerRow({
 
 export function WorkspacesCard({
   workspaces,
+  runtimeStopClient,
+  onRuntimeStopped,
 }: {
   workspaces?: DaemonStatusReport['workspaces'];
+  runtimeStopClient?: DaemonWorkspaceRuntimeStopClient;
+  onRuntimeStopped?: () => void;
 }) {
   const { t } = useI18n();
   if (!workspaces || workspaces.length === 0) return null;
@@ -499,6 +569,13 @@ export function WorkspacesCard({
             <div className={styles.itemPath} title={ws.cwd}>
               <bdi>{ws.cwd}</bdi>
             </div>
+            <WorkspaceRuntimeStopAction
+              workspaceId={ws.id}
+              primary={ws.primary}
+              trusted={ws.trusted}
+              client={runtimeStopClient}
+              onStopped={onRuntimeStopped}
+            />
           </li>
         ))}
       </ul>

@@ -25,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -58,7 +59,7 @@ import java.util.function.LongSupplier;
  */
 @Service
 @ConditionalOnProperty(prefix = "qwen.managed-agent.session-store", name = "enabled", havingValue = "true")
-public class HarnessWorkPoll {
+public class HarnessWorkPoll implements SmartLifecycle {
     public static final long MAX_WAIT_MILLIS = 20_000;
     // The tick wakes a waiter as soon as it has work; a waiter still checks this often on its own, which covers
     // what no tick reads, such as a writer lease that lapses under recorded demand.
@@ -110,6 +111,7 @@ public class HarnessWorkPoll {
     private final ReentrantLock claiming = new ReentrantLock();
     // A poll skipped its claims while another claimed; that one wakes every poll again when it ends.
     private final AtomicBoolean claimsSkipped = new AtomicBoolean();
+    private final AtomicBoolean running = new AtomicBoolean(true);
     private DemandMark demand;
     private int ticks;
     private volatile PackagePreparationLinks links;
@@ -290,8 +292,42 @@ public class HarnessWorkPoll {
         this.actionParkingMetrics = value == null ? ActionParkingMetrics.NOOP : value;
     }
 
+    @Override
+    public void start() {
+        running.set(true);
+    }
+
+    @Override
+    public void stop() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        releaseOpenWaiters();
+    }
+
+    @Override
+    public boolean isRunning() {
+        return running.get();
+    }
+
+    @Override
+    public int getPhase() {
+        // Stop before WebServerGracefulShutdownLifecycle (DEFAULT_PHASE - 1024) so idle long-poll
+        // requests complete immediately instead of stalling Tomcat graceful shutdown up to 20 s.
+        return SmartLifecycle.DEFAULT_PHASE;
+    }
+
+    private void releaseOpenWaiters() {
+        for (Map.Entry<ProcessKey, Waiter> entry : waiters.entrySet()) {
+            if (waiters.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().reply().complete(Reply.EMPTY);
+            }
+        }
+    }
+
     @PreDestroy
     void shutdown() {
+        stop();
         poller.shutdownNow();
         attempts.shutdownNow();
     }
@@ -299,6 +335,9 @@ public class HarnessWorkPoll {
     /** Answers with claims at once when there are any, otherwise when one appears or the wait elapses. */
     public CompletableFuture<Reply> poll(String token, Poll poll) {
         byte[] capabilities = authenticate(token, poll);
+        if (!running.get()) {
+            return CompletableFuture.completedFuture(Reply.EMPTY);
+        }
         harness.recordHolderPoller(poll.instanceId(), poll.bootId(), capabilities);
         Long bootEpoch = poll.features().contains(BOOT_LEASE_FEATURE) ? renewBootLease(poll) : null;
         if (poll.suspension() != null) {
@@ -324,6 +363,13 @@ public class HarnessWorkPoll {
         Waiter older = waiters.put(key, waiter);
         if (older != null) {
             older.reply().complete(Reply.EMPTY);
+        }
+        if (!running.get()) {
+            if (waiters.remove(key, waiter)) {
+                waiter.reply().complete(Reply.EMPTY);
+            }
+            return bootEpoch == null ? waiter.reply()
+                    : waiter.reply().thenApply(answer -> answer.withBootLeaseEpoch(bootEpoch));
         }
         submitAttempt(() -> attempt(waiter));
         return bootEpoch == null ? waiter.reply()

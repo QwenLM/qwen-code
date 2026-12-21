@@ -8,6 +8,13 @@ import { createHash } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { z } from 'zod';
 import { createPrimaryRuntimeCredentialGate } from '../auth.js';
+import {
+  createInboxAutopilot,
+  createInboxAutopilotTargetValidator,
+  resolveInboxAutopilotConfig,
+  type InboxAutopilotConfig,
+  type InboxAutopilotHandle,
+} from '../inbox/autopilot.js';
 import { dedupeInboxEvents } from '../inbox/cluster.js';
 import { createInboxConversation } from '../inbox/conversation.js';
 import {
@@ -44,7 +51,24 @@ export interface InboxAgentDeps {
   registry: Pick<WorkspaceRegistry, 'list' | 'getByWorkspaceId'>;
   executorDeps?: InboxExecutorDeps<WorkspaceRuntime>;
   inspectorOptions?: InboxRuntimeInspectorOptions;
+  autopilot?: {
+    initialConfig?: Partial<InboxAutopilotConfig> | undefined;
+    getConfig: () => Partial<InboxAutopilotConfig> | undefined;
+    persistEnabled?: (enabled: boolean) => Promise<void>;
+    isClosing?: () => boolean;
+    now?: () => number;
+    onLog?: (message: string) => void;
+  };
 }
+
+export interface InboxAgentRoutesHandle {
+  stop: () => Promise<void>;
+  autopilot?: InboxAutopilotHandle;
+}
+
+const autopilotBody = z.strictObject({
+  enabled: z.boolean(),
+});
 
 const analyzeBody = z.strictObject({
   modelServiceId: z.string().min(1).max(256),
@@ -54,6 +78,13 @@ const analyzeBody = z.strictObject({
 const executeBody = z.strictObject({
   actionIds: z.array(z.string().min(1).max(256)).min(1).max(100),
   confirmed: z.literal(true),
+  modelServiceId: z
+    .string()
+    .max(512)
+    .refine((value) => !/\p{Cc}/u.test(value))
+    .transform((value) => value.trim())
+    .pipe(z.string().min(1).max(256))
+    .optional(),
 });
 
 const undoBody = z.strictObject({
@@ -89,6 +120,7 @@ function createFailClosedExecutorDeps(
     archiveSession: unavailable,
     unarchiveSession: unavailable,
     dispatchPrompt: unavailable,
+    setSessionModel: unavailable,
   };
 }
 
@@ -98,16 +130,69 @@ function createFailClosedExecutorDeps(
 export function registerInboxAgentRoutes(
   app: Application,
   deps: InboxAgentDeps,
-): void {
+): InboxAgentRoutesHandle {
   const authorized = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const primary: RequestHandler = (req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     if (authorized(req)) next();
     else res.status(403).json({ error: 'Primary daemon credential required' });
   };
-  const executor = createInboxActionExecutor(
-    deps.executorDeps ?? createFailClosedExecutorDeps(deps.events),
-  );
+  const trustedWorkspaceIds = () =>
+    new Set(
+      deps.registry
+        .list()
+        .filter((r) => r.trusted)
+        .map((r) => r.workspaceId),
+    );
+  const baseExecutorDeps =
+    deps.executorDeps ?? createFailClosedExecutorDeps(deps.events);
+  const validateAutopilotTarget = createInboxAutopilotTargetValidator({
+    events: deps.events,
+    trustedWorkspaceIds,
+    inspect: (target) => {
+      const freshEvents = dedupeInboxEvents(deps.events());
+      const inspect = createInboxRuntimeInspector(
+        deps.registry,
+        () => freshEvents as readonly InboxEvent[],
+        deps.inspectorOptions,
+      );
+      return inspect(target);
+    },
+    now: () => {
+      const autopilotNow = deps.autopilot?.now;
+      if (autopilotNow) return autopilotNow();
+      const executorNow = deps.executorDeps?.now;
+      if (executorNow) return executorNow();
+      return Date.now();
+    },
+    settleMs: () =>
+      resolveInboxAutopilotConfig(deps.autopilot?.getConfig()).settleMs,
+    isEnabled: () =>
+      deps.autopilot
+        ? resolveInboxAutopilotConfig(deps.autopilot.getConfig()).enabled
+        : true,
+  });
+  const executor = createInboxActionExecutor({
+    ...baseExecutorDeps,
+    revalidateAutopilotCandidate:
+      baseExecutorDeps.revalidateAutopilotCandidate ?? validateAutopilotTarget,
+  });
+  const autopilot = deps.autopilot
+    ? createInboxAutopilot({
+        ...deps.autopilot,
+        now: deps.autopilot.now ?? deps.executorDeps?.now,
+        events: deps.events,
+        trustedWorkspaceIds,
+        createInspector: (tickEvents) =>
+          createInboxRuntimeInspector(
+            deps.registry,
+            () => tickEvents as readonly InboxEvent[],
+            deps.inspectorOptions,
+          ),
+        executor,
+      })
+    : undefined;
+  autopilot?.start();
   let history:
     | {
         modelServiceId: string;
@@ -143,6 +228,7 @@ export function registerInboxAgentRoutes(
         messages: history?.messages ?? [],
         ...(defaultModelId ? { defaultModelId } : {}),
         ...(audit.length > 0 ? { audit } : {}),
+        ...(autopilot ? { autopilot: autopilot.status() } : {}),
       });
     } catch {
       history = undefined;
@@ -195,11 +281,6 @@ export function registerInboxAgentRoutes(
             return false;
           }
         };
-        const conversation = createInboxConversation({
-          messages,
-          getConfig: () => deps.config(),
-          getContextKey: () => (authCurrent() ? authKey : undefined),
-        });
         const prMetaByEventKey = new Map<
           string,
           { number?: number; url?: string }
@@ -231,7 +312,12 @@ export function registerInboxAgentRoutes(
               .map((r) => r.workspaceId),
           ),
           inspect,
-          run: (prompt) => conversation.run({ modelServiceId, prompt, signal }),
+          run: (prompt) =>
+            createInboxConversation({
+              messages,
+              getConfig: () => deps.config(),
+              getContextKey: () => (authCurrent() ? authKey : undefined),
+            }).run({ modelServiceId, prompt, signal }),
         });
         if (signal.aborted) return;
         if (!authCurrent()) {
@@ -269,7 +355,10 @@ export function registerInboxAgentRoutes(
               action.playbookId === 'resolve_pr_conflict' ||
               action.playbookId === 'investigate_pr_ci' ||
               action.playbookId === 'address_pr_review';
+            const mergedMultiPr =
+              action.prNumbers !== undefined && action.prNumbers.length > 1;
             const watchKey =
+              !mergedMultiPr &&
               isPrScopedPlaybook &&
               prMeta?.url !== undefined &&
               prNumber !== undefined
@@ -282,10 +371,17 @@ export function registerInboxAgentRoutes(
               sessionId: action.sessionId,
               eventId: action.eventId,
               eventVersion: action.eventVersion,
+              ...(action.mergedEvents?.length
+                ? { mergedEvents: action.mergedEvents }
+                : {}),
               playbookId: action.playbookId,
               promptText: renderPlaybookPrompt(
                 action.playbookId,
-                prNumber !== undefined ? { prNumber } : undefined,
+                mergedMultiPr
+                  ? { prNumbers: action.prNumbers }
+                  : prNumber !== undefined
+                    ? { prNumber }
+                    : undefined,
               ),
               ...(watchKey !== undefined ? { watchKey } : {}),
               title: action.title,
@@ -322,11 +418,15 @@ export function registerInboxAgentRoutes(
         } else if (previous === undefined && startingHistory !== undefined) {
           history = undefined;
         }
+        const responseActions = result.actions.map(
+          ({ prNumbers: _prNumbers, mergedEvents: _mergedEvents, ...rest }) =>
+            rest,
+        );
         res.json({
           answer: result.answer,
           groups: result.groups,
           events,
-          actions: result.actions,
+          actions: responseActions,
           stats: result.stats,
           reset,
         });
@@ -386,4 +486,40 @@ export function registerInboxAgentRoutes(
       }
     },
   );
+
+  app.patch(
+    '/daemon/inbox/agent/autopilot',
+    deps.strictGate,
+    primary,
+    async (req, res) => {
+      const parsed = autopilotBody.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: 'Invalid inbox autopilot request' });
+        return;
+      }
+      if (!autopilot) {
+        res.status(503).json({ error: 'Inbox autopilot unavailable' });
+        return;
+      }
+      try {
+        const nextStatus = await autopilot.setEnabled(parsed.data.enabled);
+        res.status(200).json({ autopilot: nextStatus });
+      } catch (err) {
+        if (err instanceof InboxExecutionError) {
+          res.status(err.status).json({ error: err.message });
+          return;
+        }
+        res
+          .status(500)
+          .json({ error: 'Failed to update inbox autopilot setting' });
+      }
+    },
+  );
+
+  return {
+    stop: async () => {
+      await autopilot?.stop();
+    },
+    ...(autopilot ? { autopilot } : {}),
+  };
 }
