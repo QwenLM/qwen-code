@@ -185,4 +185,175 @@ describe('submitted prompt provenance', () => {
       await promise;
     }
   });
+
+  it('omits submitted_prompt when an unchanged prompt is recalled from history', async () => {
+    const prompt = 'Describe the shape of a green tile.';
+
+    await rig.setup('submitted-prompt-provenance-history-recall', {
+      settings: {
+        memory: {
+          enableManagedAutoMemory: false,
+          enableManagedAutoDream: false,
+        },
+        security: {
+          auth: {
+            selectedType: 'openai',
+          },
+        },
+      },
+    });
+    const qwenHome = join(rig.testDir!, '.qwen-home');
+    const trustedFoldersPath = join(qwenHome, 'trustedFolders.json');
+    rig.mkdir('.qwen-home');
+    rig.createFile(
+      '.qwen-home/settings.json',
+      JSON.stringify({
+        hooks: {
+          UserPromptSubmit: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'node capture-hook-input.mjs',
+                },
+              ],
+            },
+          ],
+          Stop: [
+            {
+              hooks: [
+                {
+                  type: 'command',
+                  command: 'node capture-stop.mjs',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+    );
+    rig.createFile(
+      '.qwen-home/trustedFolders.json',
+      JSON.stringify({ [rig.testDir!]: 'TRUST_FOLDER' }),
+    );
+    process.env['QWEN_HOME'] = qwenHome;
+    process.env['QWEN_CODE_TRUSTED_FOLDERS_PATH'] = trustedFoldersPath;
+    rig.createFile(
+      'capture-hook-input.mjs',
+      [
+        "import { appendFileSync } from 'node:fs';",
+        "let input = '';",
+        "process.stdin.setEncoding('utf8');",
+        'for await (const chunk of process.stdin) input += chunk;',
+        "appendFileSync('hook-inputs.jsonl', `${input.trimEnd()}\\n`);",
+        "process.stdout.write('{}');",
+      ].join('\n'),
+    );
+    rig.createFile(
+      'capture-stop.mjs',
+      [
+        "import { appendFileSync } from 'node:fs';",
+        'for await (const _chunk of process.stdin) { /* drain */ }',
+        "appendFileSync('stop-events.jsonl', 'stop\\n');",
+        "process.stdout.write('{}');",
+      ].join('\n'),
+    );
+
+    fakeServer = await startFakeOpenAIServer(
+      ({ requestIndex }) => ({
+        content:
+          requestIndex === 0 ? 'RECALL_TURN_1_DONE' : 'RECALL_TURN_2_DONE',
+      }),
+      fakeServerHostOptions(),
+    );
+
+    const { ptyProcess, promise } = rig.runInteractive(
+      '--auth-type',
+      'openai',
+      '--openai-api-key',
+      'fake-key',
+      '--openai-base-url',
+      fakeServer.baseUrl,
+      '--model',
+      'fake-model',
+    );
+
+    const readJsonl = (file: string): CapturedHookInput[] => {
+      try {
+        return rig
+          .readFile(file)
+          .trim()
+          .split('\n')
+          .filter(Boolean)
+          .map((line) => JSON.parse(line) as CapturedHookInput);
+      } catch {
+        return [];
+      }
+    };
+
+    try {
+      const isReady = await rig.waitForText('Type your message', 30_000);
+      expect(isReady, 'CLI did not start in interactive mode').toBe(true);
+
+      await type(ptyProcess, prompt);
+      await type(ptyProcess, '\r');
+
+      const turn1Done = await rig.waitForText('RECALL_TURN_1_DONE', 30_000);
+      expect(turn1Done, 'First fake model turn did not complete').toBe(true);
+
+      const turn1Stopped = await rig.poll(
+        () => {
+          try {
+            return (
+              rig
+                .readFile('stop-events.jsonl')
+                .trim()
+                .split('\n')
+                .filter(Boolean).length >= 1
+            );
+          } catch {
+            return false;
+          }
+        },
+        15_000,
+        100,
+      );
+      expect(turn1Stopped, 'Expected first turn Stop hook to fire').toBe(true);
+
+      // Allow Ink to settle back into idle prompt state before recalling history.
+      await new Promise((resolve) => setTimeout(resolve, 600));
+      ptyProcess.write('\x1b[A');
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      ptyProcess.write('\r');
+
+      const turn2Done = await rig.waitForText('RECALL_TURN_2_DONE', 30_000);
+      expect(turn2Done, 'Recalled turn did not complete').toBe(true);
+
+      const capturedTwo = await rig.poll(
+        () => readJsonl('hook-inputs.jsonl').length >= 2,
+        15_000,
+        100,
+      );
+      expect(
+        capturedTwo,
+        'Expected both turns to trigger UserPromptSubmit',
+      ).toBe(true);
+
+      const inputs = readJsonl('hook-inputs.jsonl');
+      expect(inputs).toHaveLength(2);
+      expect(inputs[0]).toMatchObject({
+        hook_event_name: 'UserPromptSubmit',
+        prompt,
+        submitted_prompt: prompt,
+      });
+      expect(inputs[1]).toMatchObject({
+        hook_event_name: 'UserPromptSubmit',
+        prompt,
+      });
+      expect(inputs[1]).not.toHaveProperty('submitted_prompt');
+    } finally {
+      ptyProcess.kill();
+      await promise;
+    }
+  });
 });

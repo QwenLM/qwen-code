@@ -2,7 +2,7 @@
 
 [English](2026-12-13-managed-harness-boot-lease.md) | [简体中文](2026-12-13-managed-harness-boot-lease.zh-CN.md)
 
-状态：提案，2026-12-13。实施中：存活判断辅助方法、它的表和各读方先行合入（#20392）。控制面在协商了 `boot-lease/1` 的 poll 上续期 boot 记录，获取写租约时记录 epoch，并下发 `bootLease` 和 boot 失效拒绝码（#20471）。Harness 协商这项特性，在 boot 租约下采用最长租约，收到拒绝码时重新获取，并在 epoch 变化时续期持有的写者；Hosted 故障用例和探针随后进行。现状描述基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
+状态：第一阶段已实现，2026-12-14；已验收，2026-12-15。存活判断辅助方法、它的表和各读方先行合入（#20392）。控制面在协商了 `boot-lease/1` 的 poll 上续期 boot 记录，获取写租约时记录 epoch，并下发 `bootLease` 和 boot 失效拒绝码（#20471）。Harness 协商这项特性，在 boot 租约下采用最长租约，收到拒绝码时重新获取，并在 epoch 变化时续期持有的写者（#20479）。回来的 Harness 会退役在 boot 租约中断期间 placement 已被推进的常驻 Session（#20514）。2026-12-14 的空闲探针测得每个常驻 Session 的写租约续期为 0.073 次 JDBC/s，在 0.1 的目标以内，比 12-13 的基线低 5.9 倍（#20215）。禁止直接比较时钟的 guard test 随 #20392 合入。Hosted 故障门禁在每次 full tier 中运行这些真实进程用例（#20647）。2026-12-15 的第一次 CI 运行落在 §9 的上限之内：SIGKILL 后 58.3–58.7 s 内所有 Session 均被接管并恢复运行；90 s 中断后，在第一次成功的 poll 之后 1.26 s 内 Turn 即完成；混合版本用例通过。接管数字来自一次运行中的三个 Session，说明 70 s 的上限成立，但不是 p95 测量。混合版本用例从一个 Harness 的 poll 中去掉 `boot-lease/1`，于是控制面把它当作旧版 Harness，而这个 Harness 收到的正是旧版控制面会发的内容；没有运行任何一方的真实旧版本构建。第二阶段尚未开始；是否推进第二阶段以及开放问题 1–3 由 #20679 跟踪。以上实施状态基于 `main` 的 `fb5b95e3f5` 核对；第 1 节的改造前现状基于 `main` 的 `c25990053e` 核对。本文是 #20215 中写租约续期一项。它修订 [pull-released Sessions](2026-11-27-managed-harness-pull-released-sessions.zh-CN.md) 的存活规则，[journal 租约恢复](2026-10-18-managed-journal-lease-recovery.zh-CN.md) 的 journal fencing 保持不变。
 
 2026-12-13 根据 #20274 的审阅修订。初版声称现有 Store 客户端会在 boot 过期时重新获取租约；实际上它只在自己的租约按本地时钟到期后才会这样做。现在 boot 过期有独立的拒绝码，客户端收到后让本地 grant 立即过期并重新获取；当 poll 应答显示新的 boot epoch 时，Harness 会立即续期它持有的 writer（§4.5）。客户端按实际获得的租约推导续期阈值（§4.4）。`lease_epoch` 的递增按 MySQL 从左到右求值 `SET` 的规则排序（§4.2）。§1 和 §7 正确列出了读方，包括已归档的 Kubernetes 模块；§6 补上了 boot 条件对后台扫描的开销。修订本身的审阅（#20283）又补充了几点：客户端在把拒绝转成错误的地方让 grant 过期，于是每处租约判断都自动跟上；epoch 触发的续期会清掉停滞规则设置的锁存标志；获得的租约变化时重新设定 activation 定时器；没有独立拒绝码时，boot 过期可能让重新获取晚整整一个已获得的租约，而不是 240 秒。
 
@@ -184,4 +184,4 @@ JDBC 一行按续期频率缩放实测的每 Session 开销。续期和提交通
 1. **第二阶段与挂起。** 拆除结果不确定时的门控要等已存租约过期。租约为 30 分钟时需要另一种处理，例如由 boot 租约推导门控，第二阶段才能落地。
 2. **存活 boot 上丢失的 Session。** 第一阶段把上限从 60 秒提高到 300 秒。在第二阶段之前，是否值得让 Harness 在 poll 中上报它持有的 Session？
 3. **方案 E。** 更便宜的续期语句能让第一阶段再省一些。是否作为单独的改动跟进？
-4. **core 的读方。** core 安装新的 activation 时不判断上一个 activation 是否到期，准入由 Java 决定。实现时应确认没有 TypeScript 读方把其他 worker 的租约与时钟比较。
+4. **core 的读方。** core 安装新的 activation 时不判断上一个 activation 是否到期，准入由 Java 决定。实现时应确认没有 TypeScript 读方把其他 worker 的租约与时钟比较。已在 #20479 中确认，并在 #20681 中复核：每个把 activation 到期时间与时钟比较的 TypeScript 读方判断的都是它自己的 activation，分别是 CSI 退役路径和 shell 输出捕获的可写性守卫（`managed-shell-result-session.ts`、`local-shell-stream-result-session.ts`）。只有 Java 判断其他 worker 的租约。

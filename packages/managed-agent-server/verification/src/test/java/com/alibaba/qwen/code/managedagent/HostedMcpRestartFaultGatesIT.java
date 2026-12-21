@@ -727,9 +727,15 @@ class HostedMcpRestartFaultGatesIT {
     }
 
     private void awaitSealed(SessionRef session) {
-        waitFor(() -> assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head"
-                + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
-                session.id())).isEqualTo("SEALED"));
+        waitFor(() -> {
+            assertThat(jdbc.queryForObject("SELECT state FROM ma_session_head"
+                    + " WHERE tenant_id = ? AND session_id = ?", String.class, tenant,
+                    session.id())).isEqualTo("SEALED");
+            assertThat(Files.readString(temporary.resolve("harness.log")))
+                    .as("the suspension gate clears only after teardown finishes")
+                    .contains("qwen serve: Hosted Session " + session.id()
+                            + " suspended idle.");
+        });
     }
 
     @Test

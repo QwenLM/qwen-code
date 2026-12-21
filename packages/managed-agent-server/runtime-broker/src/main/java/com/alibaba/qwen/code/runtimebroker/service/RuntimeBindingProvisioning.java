@@ -148,7 +148,7 @@ final class RuntimeBindingProvisioning {
             BindingContext context = new BindingContext(record, live.lease());
             CompletableFuture<BindingContext> confirmed = new CompletableFuture<>();
             safeStage(() -> provisioner.confirm(request, live.lease()))
-                    .whenComplete((ignored, error) -> {
+                    .whenCompleteAsync((ignored, error) -> {
                         if (error == null) {
                             confirmed.complete(context);
                         } else {
@@ -172,7 +172,7 @@ final class RuntimeBindingProvisioning {
                             }
                             confirmed.completeExceptionally(cause);
                         }
-                    });
+                    }, provisionTracing.tracer().inCurrentContext());
             return confirmed;
         }
         if (record.getState() == RuntimeBindingRecord.State.LOST) {

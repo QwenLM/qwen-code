@@ -14,11 +14,9 @@ const mockReadSessionReferencePage = vi.fn();
 import { handleAtCommand } from './atCommandProcessor.js';
 import { ToolCallStatus } from '../types.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import {
-  FileDiscoveryService,
-  StandardFileSystemService,
-  COMMON_IGNORE_PATTERNS,
-} from '@qwen-code/qwen-code-core';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { COMMON_IGNORE_PATTERNS } from '@qwen-code/qwen-code-core/utils/ignorePatterns.js';
 import * as os from 'node:os';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
 import * as fsPromises from 'node:fs/promises';

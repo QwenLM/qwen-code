@@ -93,6 +93,7 @@ const EXTENSION_ICONS: Readonly<Record<string, ArtifactIconKind>> = {
   pdf: 'pdf',
   png: 'image',
   svg: 'image',
+  tsv: 'csv',
   webm: 'video',
   webp: 'image',
   xls: 'spreadsheet',
@@ -119,7 +120,9 @@ export function getArtifactIconKind(
   if (mimeType === 'application/pdf') return 'pdf';
   if (mimeType.startsWith('image/')) return 'image';
   if (mimeType.startsWith('video/')) return 'video';
-  if (mimeType === 'text/csv') return 'csv';
+  if (mimeType === 'text/csv' || mimeType === 'text/tab-separated-values') {
+    return 'csv';
+  }
   if (mimeType.includes('spreadsheet') || mimeType.includes('ms-excel')) {
     return 'spreadsheet';
   }

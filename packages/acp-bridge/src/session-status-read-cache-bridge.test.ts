@@ -893,4 +893,40 @@ describe('bridge session status read cache (context, stats, sources)', () => {
       await bridge.shutdown();
     }
   });
+
+  it('reports control RPC success and timeout outcomes to onControlRpcOutcome without disrupting callers', async () => {
+    let hangNext = false;
+    const outcomes: Array<{ timedOut: boolean }> = [];
+    const handle = makeChannel({
+      extMethodImpl: async (method, params) => {
+        if (hangNext) {
+          return await new Promise<never>(() => {});
+        }
+        const sid = String(params['sessionId'] ?? SESS_A);
+        if (method === SERVE_STATUS_EXT_METHODS.sessionResources) {
+          return { resources: [] };
+        }
+        return makeContextStatus(sid) as unknown as Record<string, unknown>;
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      initializeTimeoutMs: 40,
+      onControlRpcOutcome: (outcome) => {
+        outcomes.push(outcome);
+        throw new Error('diagnostic listener failure');
+      },
+    });
+    try {
+      const s = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.getSessionResourcesStatus(s.sessionId);
+      hangNext = true;
+      await expect(
+        bridge.getSessionResourcesStatus(s.sessionId),
+      ).rejects.toBeInstanceOf(BridgeTimeoutError);
+      expect(outcomes).toEqual([{ timedOut: false }, { timedOut: true }]);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });

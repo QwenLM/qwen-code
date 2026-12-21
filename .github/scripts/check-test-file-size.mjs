@@ -17,13 +17,8 @@
  * dependency installation and in HELPER_TESTS_DEP_FREE.
  */
 import { execFile } from 'node:child_process';
-import {
-  appendFileSync,
-  existsSync,
-  readFileSync,
-  realpathSync,
-} from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { appendFileSync, realpathSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { curlJson } from './check-test-growth.mjs';
@@ -259,12 +254,6 @@ function makeOfflineGit(env) {
   return (...args) => gitWith({ ...env, ...OFFLINE_GIT_ENV }, ...args);
 }
 
-function defaultReadLines(filePath) {
-  const fullPath = join(process.cwd(), filePath);
-  if (!existsSync(fullPath)) return 0;
-  return countLogicalLines(readFileSync(fullPath, 'utf8'));
-}
-
 function makeRevisionLineReader(runGit, revision) {
   return async (filePath) => {
     const target = `${revision}:${filePath}`;
@@ -279,11 +268,12 @@ function makeRevisionLineReader(runGit, revision) {
 export async function measure({
   fetchJson,
   runGit,
-  readLines = defaultReadLines,
+  readLines,
   repo,
   baseSha,
   headSha,
 }) {
+  const resolveHeadLines = readLines ?? makeRevisionLineReader(runGit, headSha);
   let mergeBase;
   if (fetchJson && repo) {
     const compare = await fetchJson(
@@ -371,7 +361,7 @@ export async function measure({
         status,
         added: entry.added,
         deleted: entry.deleted,
-        headLines: await readLines(entry.path),
+        headLines: await resolveHeadLines(entry.path),
       });
     }
 

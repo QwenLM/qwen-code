@@ -72,9 +72,9 @@ A PR merges when the automated review has no unresolved **Critical** findings an
 
 Deep verification applies to changes it can execute. A PR is treated as `n/a` and needs no verification round only when every changed file (including the previous path of any rename) ends in one of the lowercase extensions `.md`, `.txt`, `.png`, `.jpg`, `.jpeg`, `.gif`, or `.svg`, and no changed path contains a `.qwen/`, `.github/workflows/`, or `scripts/` directory at any depth. An automatic round posts no comment for such a PR; a `@qwen-code /verify` comment does.
 
-**If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository. You do not need to run them locally.
+**If you have write access to this repository**, CI produces both for you — the review bot runs on your PR automatically, and a deep-verification round runs on every push to a non-draft PR whose branch lives in this repository or in your own personal fork. You do not need to run them locally.
 
-**If you are contributing from a fork**, the verification lane can only be sponsored by someone with write access, so every round waits on a maintainer. Running both skills yourself before requesting review is the fastest way to get merged: you fix findings in your own loop instead of waiting for a bot round-trip.
+**If you are contributing from a fork without write access** (or from a shared/organization fork), the verification lane can only be sponsored by someone with write access, so every round waits on a maintainer. Running both skills yourself before requesting review is the fastest way to get merged: you fix findings in your own loop instead of waiting for a bot round-trip.
 
 Install, build, and start the CLI in your clone:
 
@@ -108,9 +108,9 @@ PR 能合入的条件是：自动评审没有未解决的 **Critical** 发现，
 
 深度验证只针对它能执行的改动。只有当每个改动文件（包括重命名文件的原路径）都以小写扩展名 `.md`、`.txt`、`.png`、`.jpg`、`.jpeg`、`.gif` 或 `.svg` 结尾，且没有改动路径在任意层级包含 `.qwen/`、`.github/workflows/` 或 `scripts/` 目录时，PR 才会被视为 `n/a`，不需要再跑一轮验证。自动轮次不会为这类 PR 发布评论；评论 `@qwen-code /verify` 触发的轮次会。
 
-**如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
+**如果你对本仓库有 write 权限**，CI 会替你产出这两个结果——评审 bot 会自动评审你的 PR，只要分支在本仓库或你自己的个人 fork 中且 PR 不是 draft，每次 push 都会自动跑一轮深度验证。你不需要在本地跑。
 
-**如果你从 fork 提交贡献**，验证 lane 只能由有 write 权限的人发起，因此每一轮都要等维护者。在请求评审之前自己先跑这两个 skill，是最快的合入路径：你在自己的循环里修掉发现，而不是等 bot 往返。
+**如果你没有 write 权限且从 fork 提交贡献**（或从共享/组织 fork 提交），验证 lane 只能由有 write 权限的人发起，因此每一轮都要等维护者。在请求评审之前自己先跑这两个 skill，是最快的合入路径：你在自己的循环里修掉发现，而不是等 bot 往返。
 
 在你的 clone 里安装、构建并启动 CLI：
 

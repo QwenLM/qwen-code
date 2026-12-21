@@ -55,6 +55,7 @@ let workspaceActions: {
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
   cancel?: ReturnType<typeof vi.fn>;
@@ -178,6 +179,21 @@ function rows(): HTMLElement[] {
   return Array.from(container!.querySelectorAll('tbody tr'));
 }
 
+function bulkButton(kind: 'stop' | 'release'): HTMLButtonElement {
+  return container!.querySelector(
+    `[data-web-shell-overview-bulk-${kind}]`,
+  ) as HTMLButtonElement;
+}
+
+function rowByTitle(title: string): HTMLElement {
+  return rows().find(
+    (tr) =>
+      tr
+        .querySelector('[data-web-shell-session-title]')
+        ?.textContent?.trim() === title,
+  )!;
+}
+
 function rowTitles(): string[] {
   return rows().map(
     (tr) =>
@@ -222,6 +238,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
@@ -306,6 +323,360 @@ afterEach(() => {
 });
 
 describe('SessionOverviewPanel mission-control filters, progress pills, and grouping', () => {
+  it('selects collapsed descendants within the model and channel filters without opening a session', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = ['parent', 'child', 'other', 'different'].map(
+      (id) =>
+        makeSession(id, {
+          clientCount: 1,
+          parentSessionId: id === 'parent' ? undefined : 'parent',
+        }),
+    );
+    Object.assign(workspaceClient, {
+      sessionContext: async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: sessionId },
+        state: {
+          models: {
+            currentModelId: 'a',
+            availableModels: [
+              {
+                modelId: 'a',
+                _meta: {
+                  authType: 'openai',
+                  baseModelId: sessionId === 'different' ? 'beta' : 'alpha',
+                  baseUrl:
+                    sessionId === 'other'
+                      ? 'https://b.example'
+                      : 'https://a.example',
+                },
+              },
+            ],
+          },
+        },
+      }),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    const select = (name: string, value: string) =>
+      act(() => {
+        const el = container!.querySelector<HTMLSelectElement>(
+          `select[aria-label="${name}"]`,
+        )!;
+        el.value = value;
+        el.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+    select('All models', 'alpha');
+    select('All channels', 'openai · https://a.example/');
+    const toggle = container!.querySelector(
+      '[data-web-shell-overview-group-toggle]',
+    )!;
+    if (toggle.getAttribute('aria-pressed') !== 'true')
+      act(() => click(toggle));
+    expect(rows()).toHaveLength(1);
+    act(() =>
+      click(container!.querySelector('[aria-label="Select group: parent"]')!),
+    );
+    expect(onOpenSession).not.toHaveBeenCalled();
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    act(() => click(action));
+    const preview = document.querySelector('[role="dialog"]')!;
+    expect(preview.querySelectorAll('li')).toHaveLength(2);
+    expect(preview.textContent).toContain('child');
+    expect(preview.textContent).not.toContain('other');
+    expect(preview.textContent).not.toContain('different');
+  });
+
+  it('ignores a hidden model filter when switching to monitor cards view', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [
+      makeSession('alpha-session', {
+        displayName: 'Alpha task',
+        hasActivePrompt: true,
+      }),
+      makeSession('beta-session', {
+        displayName: 'Beta task',
+        hasActivePrompt: true,
+      }),
+    ];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: sessionId },
+        state: {
+          models: {
+            currentModelId: 'a',
+            availableModels: [
+              {
+                modelId: 'a',
+                _meta: {
+                  authType: 'openai',
+                  baseModelId: sessionId === 'alpha-session' ? 'alpha' : 'beta',
+                },
+              },
+            ],
+          },
+        },
+      })),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    act(() => {
+      const select = container!.querySelector<HTMLSelectElement>(
+        'select[aria-label="All models"]',
+      )!;
+      select.value = 'alpha';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(1);
+    expect(rowTitles()).toEqual(['Alpha task']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    await flushAsync();
+    expect(
+      container!.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id')),
+    ).toEqual(['alpha-session', 'beta-session']);
+    expect(
+      container!.querySelector('select[aria-label="All models"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('select[aria-label="All channels"]'),
+    ).toBeNull();
+  });
+
+  it('refreshes model context on demand and keeps the model column populated', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [makeSession('s1', { clientCount: 1 })];
+    let current = 'alpha';
+    const sessionContext = vi.fn(async (sessionId: string) => ({
+      sessionId,
+      workspaceCwd: '/ws-primary',
+      modelSwitchGuard: {
+        workspaceCwd: '/ws-primary',
+        token: `guard-${current}`,
+      },
+      state: {
+        models: {
+          currentModelId: current,
+          availableModels: [
+            {
+              modelId: 'alpha',
+              _meta: { authType: 'openai', baseModelId: 'alpha' },
+            },
+            {
+              modelId: 'beta',
+              _meta: { authType: 'openai', baseModelId: 'beta' },
+            },
+          ],
+        },
+      },
+    }));
+    Object.assign(workspaceClient, {
+      sessionContext,
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    expect(sessionContext).toHaveBeenCalledTimes(1);
+    expect(rows()[0]?.textContent).toContain('alpha');
+    current = 'beta';
+    const refresh = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Refresh models',
+    )!;
+    act(() => click(refresh));
+    for (let i = 0; i < 6; i++) await flushAsync();
+    expect(sessionContext).toHaveBeenCalledTimes(2);
+    expect(rows()[0]?.textContent).toContain('beta');
+  });
+
+  it('disables switching when session_set_model is not advertised', async () => {
+    connectionState.capabilities!.features.push('session_context');
+    sessionsState.sessions = [makeSession('s1', { clientCount: 1 })];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: 'guard' },
+        state: {
+          models: {
+            currentModelId: 'alpha',
+            availableModels: [
+              {
+                modelId: 'alpha',
+                _meta: { authType: 'openai', baseModelId: 'alpha' },
+              },
+            ],
+          },
+        },
+      })),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    const checkbox = container!.querySelector('thead [data-slot="checkbox"]')!;
+    act(() => click(checkbox));
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    expect(action.disabled).toBe(true);
+  });
+
+  it('disables switching when the client lacks setSessionModel', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [makeSession('s1', { clientCount: 1 })];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: 'guard' },
+        state: {
+          models: {
+            currentModelId: 'alpha',
+            availableModels: [
+              {
+                modelId: 'alpha',
+                _meta: { authType: 'openai', baseModelId: 'alpha' },
+              },
+            ],
+          },
+        },
+      })),
+    });
+    renderPanel();
+    await flushAsync();
+    const checkbox = container!.querySelector('thead [data-slot="checkbox"]')!;
+    act(() => click(checkbox));
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    expect(action.disabled).toBe(true);
+    act(() => click(action));
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+  });
+
+  it('gates model previews for ambiguous, foreign-owner, and live-work cards and renders model cells', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [
+      makeSession('dup', { displayName: 'Primary Dup', clientCount: 1 }),
+      makeSession('stale-owner', {
+        displayName: 'Stale Owner',
+        workspaceCwd: '/ws-unknown',
+        clientCount: 1,
+      }),
+      makeSession('live-work', {
+        displayName: 'Live Work',
+        clientCount: 1,
+        hasTurnError: true,
+        activeWorkState: 'active',
+      }),
+      makeSession('no-model', { displayName: 'No Model', clientCount: 1 }),
+    ];
+    otherWorkspaceSessions = {
+      '/ws-trusted': [
+        makeSession('dup', {
+          displayName: 'Trusted Dup',
+          workspaceCwd: '/ws-trusted',
+          clientCount: 1,
+        }),
+      ],
+    };
+    const workspaces: Record<string, string> = {
+      dup: '/ws-primary',
+      'stale-owner': '/ws-unknown',
+      'live-work': '/ws-primary',
+    };
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => {
+        const workspaceCwd = workspaces[sessionId] ?? '/ws-primary';
+        if (sessionId === 'no-model')
+          return { sessionId, workspaceCwd, state: {} };
+        return {
+          sessionId,
+          workspaceCwd: `${workspaceCwd}/worktree`,
+          modelSwitchGuard: { workspaceCwd, token: `guard-${sessionId}` },
+          state: {
+            models: {
+              currentModelId: 'a',
+              availableModels: [
+                {
+                  modelId: 'a',
+                  _meta: {
+                    authType: 'openai',
+                    baseModelId: 'alpha',
+                    baseUrl: 'https://models.example/v1',
+                  },
+                },
+              ],
+            },
+          },
+        };
+      }),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    const dupRow = rowByTitle('Primary Dup');
+    expect(dupRow.textContent).toContain('alpha');
+    expect(dupRow.textContent).toContain('openai · https://models.example/v1');
+    const modelCell = dupRow.querySelector<HTMLElement>(
+      '[title="alpha · openai · https://models.example/v1"]',
+    );
+    expect(modelCell).not.toBeNull();
+    expect(modelCell?.firstElementChild?.textContent).toBe('alpha');
+    const mobileModel = (tr: HTMLElement) =>
+      Array.from(tr.querySelectorAll<HTMLElement>('div'))
+        .filter((el) => el.className.includes('md:hidden'))
+        .map((el) => el.textContent);
+    expect(mobileModel(dupRow)).toContain('alpha');
+    const noModelRow = rowByTitle('No Model');
+    expect(noModelRow.textContent).toContain('—');
+    expect(mobileModel(noModelRow)).toContain('—');
+    act(() => click(container!.querySelector('thead [data-slot="checkbox"]')!));
+    const action = Array.from(container!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Switch model',
+    )!;
+    act(() => click(action));
+    const preview = document.querySelector('[role="dialog"]')!;
+    const item = (name: string) =>
+      Array.from(preview.querySelectorAll('li')).find((li) =>
+        li.textContent?.includes(name),
+      )!;
+    expect(item('Primary Dup').textContent).toContain('Skipped: unsupported');
+    expect(item('Stale Owner').textContent).toContain('Skipped: unsupported');
+    expect(item('Live Work').textContent).toContain('Skipped: busy');
+    expect(item('No Model').textContent).toContain('Skipped: unsupported');
+  });
+
   it('renders error status, inline progress pills, mobile inline summary, and filters by error/background/PR states', async () => {
     sessionsState.sessions = [
       makeSession('s-err', {
@@ -512,6 +883,464 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     ).not.toBeNull();
   });
 
+  it('shows stack position, keeps stack numbering under filters, and opens the dependency chain', async () => {
+    const stackPr = (number: number, head: string, base: string) => ({
+      number,
+      url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+      state: 'open' as const,
+      headRefName: head,
+      baseRefName: base,
+    });
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [stackPr(701, 'feat/base', 'main')],
+      }),
+      makeSession('middle', {
+        displayName: 'Middle Task',
+        hasTurnError: true,
+        prs: [stackPr(702, 'feat/middle', 'feat/base')],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [stackPr(703, 'feat/top', 'feat/middle')],
+      }),
+      makeSession('solo', { displayName: 'Solo Task' }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+
+    const stackBadge = (title: string) =>
+      rowByTitle(title).querySelector<HTMLElement>(
+        '[data-web-shell-overview-stack]',
+      );
+    expect(stackBadge('Base Task')?.textContent?.trim()).toBe('1/3');
+    expect(
+      stackBadge('Middle Task')?.getAttribute('data-web-shell-overview-stack'),
+    ).toBe('2/3');
+    expect(stackBadge('Top Task')?.textContent?.trim()).toBe('3/3');
+    expect(stackBadge('Solo Task')).toBeNull();
+
+    // Filtering away sibling members must not renumber the remaining stack.
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="error"]')!,
+      ),
+    );
+    expect(rowTitles()).toEqual(['Middle Task']);
+    expect(
+      stackBadge('Middle Task')?.getAttribute('data-web-shell-overview-stack'),
+    ).toBe('2/3');
+
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-filter="all"]')!,
+      ),
+    );
+    const stackOnly = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-stack-only-toggle]',
+    )!;
+    act(() => click(stackOnly));
+    expect(stackOnly.getAttribute('aria-pressed')).toBe('true');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Middle Task',
+      'Top Task',
+    ]);
+
+    onOpenSession.mockClear();
+    act(() => click(stackBadge('Middle Task')!));
+    await flushAsync();
+    expect(onOpenSession).not.toHaveBeenCalled();
+    const details = document.body.querySelector(
+      '[data-web-shell-overview-stack-details]',
+    );
+    expect(details?.textContent).toContain('Stack 2/3');
+    const members = Array.from(
+      details!.querySelectorAll('[data-web-shell-overview-stack-member]'),
+    );
+    expect(members.map((member) => member.textContent?.trim())).toEqual([
+      '#701',
+      '#702 (current)',
+      '#703',
+    ]);
+    expect(
+      details!.querySelector('[data-web-shell-overview-stack-current]')
+        ?.textContent,
+    ).toContain('#702');
+    act(() => click(members[0]!));
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'base',
+      '/ws-primary',
+      undefined,
+    );
+  });
+
+  it('switches between flat, parent, and stack grouping with stack-wide aggregates', async () => {
+    const stackPr = (number: number, head: string, base: string) => ({
+      number,
+      url: `https://github.com/QwenLM/qwen-code/pull/${number}`,
+      state: 'open' as const,
+      headRefName: head,
+      baseRefName: base,
+    });
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [stackPr(701, 'feat/base', 'main')],
+      }),
+      makeSession('middle', {
+        displayName: 'Middle Task',
+        hasTurnError: true,
+        prs: [stackPr(702, 'feat/middle', 'feat/base')],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [stackPr(703, 'feat/top', 'feat/middle')],
+      }),
+      makeSession('parent', { displayName: 'Parent Task' }),
+      makeSession('child', {
+        displayName: 'Child Task',
+        parentSessionId: 'parent',
+      }),
+      makeSession('solo', { displayName: 'Solo Task' }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    expect(rowTitles()).toHaveLength(6);
+    const parentToggle = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-group-toggle]',
+      )!;
+    const stackToggle = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-stack-group-toggle]',
+      )!;
+
+    act(() => click(parentToggle()));
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(rowTitles()).toHaveLength(5);
+    expect(rowTitles()).not.toContain('Child Task');
+
+    act(() => click(stackToggle()));
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Child Task',
+      'Parent Task',
+      'Solo Task',
+    ]);
+    const stackRow = rowByTitle('Base Task');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-stack="1/3"]'),
+    ).not.toBeNull();
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-stack-group-count="3"]')
+        ?.textContent,
+    ).toContain('3 stacked sessions');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-child-errors="1"]')
+        ?.textContent,
+    ).toContain('1 error');
+    const expand = stackRow.querySelector(
+      '[data-web-shell-overview-group-expand]',
+    ) as HTMLButtonElement;
+    expect(expand.getAttribute('aria-label')).toBe(
+      'Expand stacked sessions for Base Task',
+    );
+    act(() => click(expand));
+    expect(expand.getAttribute('aria-expanded')).toBe('true');
+    const expandedTitles = rowTitles();
+    expect(expandedTitles.indexOf('Middle Task')).toBeLessThan(
+      expandedTitles.indexOf('Top Task'),
+    );
+    expect(
+      rowByTitle('Middle Task').querySelector(
+        '[data-web-shell-overview-child-row="true"]',
+      ),
+    ).not.toBeNull();
+
+    const stackOnly = container!.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-stack-only-toggle]',
+    )!;
+    act(() => click(stackOnly));
+    expect(rowTitles()).toEqual(['Base Task', 'Middle Task', 'Top Task']);
+    act(() => click(stackToggle()));
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(parentToggle().getAttribute('aria-pressed')).toBe('false');
+    expect(rowTitles().sort()).toEqual([
+      'Base Task',
+      'Middle Task',
+      'Top Task',
+    ]);
+  });
+
+  it('summarizes group merge progress, blockers, and queued prompts', async () => {
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [
+          {
+            number: 901,
+            url: 'https://github.com/QwenLM/qwen-code/pull/901',
+            state: 'merged',
+            headRefName: 'feat/base',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      makeSession('ready', {
+        displayName: 'Ready Task',
+        prs: [
+          {
+            number: 902,
+            url: 'https://github.com/QwenLM/qwen-code/pull/902',
+            state: 'open',
+            headRefName: 'feat/ready',
+            baseRefName: 'feat/base',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              commentsObservedAt: '2026-12-14T10:00:00Z',
+              mergeStateStatus: 'clean',
+              unresolvedReviewThreads: 0,
+            },
+          },
+        ],
+      }),
+      makeSession('blocked', {
+        displayName: 'Blocked Task',
+        pendingPromptCount: 2,
+        prs: [
+          {
+            number: 903,
+            url: 'https://github.com/QwenLM/qwen-code/pull/903',
+            state: 'open',
+            headRefName: 'feat/blocked',
+            baseRefName: 'feat/ready',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const row = rowByTitle('Base Task');
+    const progress = row.querySelector(
+      '[data-web-shell-overview-child-progress="1/3"]',
+    );
+    expect(progress?.textContent).toContain('1/3 merged');
+    expect(progress?.textContent).toContain('1 ready');
+    expect(progress?.getAttribute('data-web-shell-overview-child-ready')).toBe(
+      '1',
+    );
+    expect(
+      row.querySelector('[data-web-shell-overview-child-blocked="1"]')
+        ?.textContent,
+    ).toContain('1 blocked');
+    expect(
+      row.querySelector('[data-web-shell-overview-child-queued="2"]')
+        ?.textContent,
+    ).toContain('+2 queued');
+    expect(
+      row.querySelector('[data-web-shell-overview-child-pr-alerts="1"]')
+        ?.textContent,
+    ).toContain('1 PR alert');
+  });
+
+  it('renders localized group progress and blocker summaries in zh-CN', async () => {
+    sessionsState.sessions = [
+      makeSession('base-zh', {
+        displayName: '基础任务',
+        prs: [
+          {
+            number: 911,
+            url: 'https://github.com/QwenLM/qwen-code/pull/911',
+            state: 'merged',
+            headRefName: 'feat/zh-base',
+            baseRefName: 'main',
+          },
+        ],
+      }),
+      makeSession('top-zh', {
+        displayName: '阻塞任务',
+        pendingPromptCount: 2,
+        prs: [
+          {
+            number: 912,
+            url: 'https://github.com/QwenLM/qwen-code/pull/912',
+            state: 'open',
+            headRefName: 'feat/zh-top',
+            baseRefName: 'feat/zh-base',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('zh-CN');
+    await flushAsync();
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const text = rowByTitle('基础任务').textContent ?? '';
+    expect(text).toContain('2 个堆叠会话');
+    expect(text).toContain('1/2 已合并');
+    expect(text).toContain('1 阻塞');
+    expect(text).toContain('排队 +2');
+    expect(text).toContain('1 PR 告警');
+  });
+
+  it('marks upstream waits and downstream impact on stacked rows and stack groups', async () => {
+    sessionsState.sessions = [
+      makeSession('base', {
+        displayName: 'Base Task',
+        prs: [
+          {
+            number: 1001,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1001',
+            state: 'open',
+            headRefName: 'feat/base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('mid', {
+        displayName: 'Mid Task',
+        prs: [
+          {
+            number: 1002,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1002',
+            state: 'open',
+            headRefName: 'feat/mid',
+            baseRefName: 'feat/base',
+          },
+        ],
+      }),
+      makeSession('top', {
+        displayName: 'Top Task',
+        prs: [
+          {
+            number: 1003,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1003',
+            state: 'open',
+            headRefName: 'feat/top',
+            baseRefName: 'feat/mid',
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('en');
+    await flushAsync();
+    const baseRow = rowByTitle('Base Task');
+    expect(
+      baseRow.querySelector('[data-web-shell-overview-downstream-impact="2"]')
+        ?.textContent,
+    ).toContain('2 downstream');
+    expect(
+      baseRow.querySelector('[data-web-shell-overview-waiting-upstream]'),
+    ).toBeNull();
+    expect(
+      rowByTitle('Mid Task').querySelector(
+        '[data-web-shell-overview-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+    expect(
+      rowByTitle('Top Task').querySelector(
+        '[data-web-shell-overview-waiting-upstream="1"]',
+      )?.textContent,
+    ).toContain('Waiting upstream');
+
+    act(() =>
+      click(
+        container!.querySelector(
+          '[data-web-shell-overview-stack-group-toggle]',
+        )!,
+      ),
+    );
+    const stackRow = rowByTitle('Base Task');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-child-downstream="2"]')
+        ?.textContent,
+    ).toContain('2 downstream');
+    expect(
+      stackRow.querySelector('[data-web-shell-overview-downstream-impact]'),
+    ).toBeNull();
+  });
+
+  it('renders localized upstream waits and downstream impact in zh-CN', async () => {
+    sessionsState.sessions = [
+      makeSession('base-zh', {
+        displayName: '基础任务',
+        prs: [
+          {
+            number: 1011,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1011',
+            state: 'open',
+            headRefName: 'feat/zh-base',
+            baseRefName: 'main',
+            activity: {
+              observedAt: '2026-12-14T10:00:00Z',
+              checks: 'failing',
+              failingChecksTotal: 1,
+            },
+          },
+        ],
+      }),
+      makeSession('top-zh', {
+        displayName: '下游任务',
+        prs: [
+          {
+            number: 1012,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1012',
+            state: 'open',
+            headRefName: 'feat/zh-top',
+            baseRefName: 'feat/zh-base',
+          },
+        ],
+      }),
+    ];
+
+    renderPanel('zh-CN');
+    await flushAsync();
+    expect(rowByTitle('基础任务').textContent).toContain('影响 1 下游');
+    expect(rowByTitle('下游任务').textContent).toContain('等待上游');
+  });
+
   it('renders localized zh-CN mission-control labels, progress pills, and confirmation dialogs', async () => {
     sessionsState.sessions = [
       makeSession('s-err-zh', {
@@ -562,6 +1391,14 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
       container!.querySelector('[data-web-shell-overview-group-toggle]')
         ?.textContent,
     ).toContain('父子归组');
+    expect(
+      container!.querySelector('[data-web-shell-overview-stack-group-toggle]')
+        ?.textContent,
+    ).toContain('Stack 归组');
+    expect(
+      container!.querySelector('[data-web-shell-overview-stack-only-toggle]')
+        ?.textContent,
+    ).toContain('仅堆叠');
 
     const runRow = rows()[1]!;
     expect(runRow.textContent).toContain('排队 +2');
@@ -629,14 +1466,6 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     renderPanel('en');
     await flushAsync();
 
-    const rowByTitle = (title: string) =>
-      rows().find(
-        (tr) =>
-          tr
-            .querySelector('[data-web-shell-session-title]')
-            ?.textContent?.trim() === title,
-      )!;
-
     // Cold disk session and current session must NOT render a Release button.
     expect(
       rowByTitle('Cold Disk Idle').querySelector(
@@ -655,6 +1484,11 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     ) as HTMLButtonElement;
     expect(dupStop.disabled).toBe(true);
     expect(dupStop.title).toContain('same ID');
+
+    // An untrusted workspace is never enumerated into the overview at all, so
+    // its sessions cannot be mutated from here (the trust gate itself is pinned
+    // by the stale-card test below, where such a card does reach the table).
+    expect(rowTitles()).not.toContain('Untrusted Runner');
 
     // Inline Release on detached live idle session (clientCount: 0, activeWorkState: 'idle').
     const releaseBtn = rowByTitle('Detached Live Idle').querySelector(
@@ -687,7 +1521,9 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
       click(document.querySelector('[data-slot="alert-dialog-action"]')!),
     );
     await flushAsync();
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('sa-run', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('sa-run', undefined, {
+      cancelReason: 'user',
+    });
     expect(sessionCatalogController.refreshWorkspace).not.toHaveBeenCalled();
     expect(standaloneListPage).toHaveBeenCalled();
   });
@@ -736,8 +1572,12 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
     );
     await flushAsync();
 
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-ok', undefined);
-    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-fail', undefined);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-ok', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('run-fail', undefined, {
+      cancelReason: 'user',
+    });
     expect(container!.textContent).toContain(
       'Stopped 1 of 2 sessions; 1 failed (Run Fail: bridge busy)',
     );
@@ -747,5 +1587,298 @@ describe('SessionOverviewPanel inline & batch stop/release controls', () => {
       tr.querySelector('td [data-slot="checkbox"]')!.getAttribute('data-state'),
     );
     expect(checkboxes).toEqual(['unchecked', 'checked', 'checked']);
+  });
+
+  it('keeps child selections across a group collapse and still stops collapsed children', async () => {
+    sessionsState.sessions = [
+      makeSession('p', {
+        displayName: 'Parent',
+        updatedAt: '2026-12-14T08:00:00Z',
+      }),
+      makeSession('c1', {
+        displayName: 'Child one',
+        parentSessionId: 'p',
+        hasActivePrompt: true,
+        updatedAt: '2026-12-14T08:05:00Z',
+      }),
+      makeSession('c2', {
+        displayName: 'Child two',
+        parentSessionId: 'p',
+        hasActivePrompt: true,
+        updatedAt: '2026-12-14T08:10:00Z',
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+
+    const expandBtn = () =>
+      rows()[0]!.querySelector(
+        '[data-web-shell-overview-group-expand]',
+      ) as HTMLButtonElement;
+    const checkState = (title: string) =>
+      rowByTitle(title)
+        .querySelector('td [data-slot="checkbox"]')!
+        .getAttribute('data-state');
+
+    act(() =>
+      click(
+        container!.querySelector('[data-web-shell-overview-group-toggle]')!,
+      ),
+    );
+    act(() => click(expandBtn()));
+    act(() =>
+      click(
+        rowByTitle('Child one').querySelector('td [data-slot="checkbox"]')!,
+      ),
+    );
+    act(() =>
+      click(
+        rowByTitle('Child two').querySelector('td [data-slot="checkbox"]')!,
+      ),
+    );
+    const footer = () =>
+      container!.querySelector('[data-web-shell-session-footer]')!
+        .textContent ?? '';
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+
+    // Collapsing hides the child rows but must not destroy their selection.
+    // The denominator stays the selection's universe, never the rendered rows.
+    act(() => click(expandBtn()));
+    expect(rowTitles()).toEqual(['Parent']);
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+
+    // Re-expanding restores the very same checked rows.
+    act(() => click(expandBtn()));
+    expect(checkState('Child one')).toBe('checked');
+    expect(checkState('Child two')).toBe('checked');
+
+    // Toggling grouping is a view change too: it must not discard the batch.
+    const groupToggle = () =>
+      container!.querySelector('[data-web-shell-overview-group-toggle]')!;
+    act(() => click(groupToggle()));
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+    expect(bulkButton('stop').disabled).toBe(false);
+    act(() => click(groupToggle()));
+    act(() => click(expandBtn()));
+    expect(rowTitles()).toEqual(['Parent']);
+    expect(footer()).toContain('2 of 3 row(s) selected.');
+
+    // The header must clear off-screen selections, not only arm them.
+    const header = () =>
+      container!.querySelector('thead [data-slot="checkbox"]')!;
+    expect(header().getAttribute('data-state')).toBe('indeterminate');
+    for (
+      let i = 0;
+      i < 3 && header().getAttribute('data-state') !== 'unchecked';
+      i++
+    ) {
+      act(() => click(header()));
+    }
+    expect(header().getAttribute('data-state')).toBe('unchecked');
+    expect(footer()).not.toContain('selected');
+    expect(
+      container!.querySelector('[data-web-shell-overview-bulk-stop]'),
+    ).toBeNull();
+
+    // Re-arm and confirm a batch launched while collapsed reaches both children.
+    act(() => click(header()));
+    expect(footer()).toContain('3 of 3 row(s) selected.');
+    act(() => click(bulkButton('stop')));
+    act(() =>
+      click(document.querySelector('[data-slot="alert-dialog-action"]')!),
+    );
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c1', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('c2', undefined, {
+      cancelReason: 'user',
+    });
+  });
+
+  it('persists the grouping preference across a remount', async () => {
+    sessionsState.sessions = [makeSession('solo', { displayName: 'Solo' })];
+    renderPanel('en');
+    await flushAsync();
+    const toggle = () =>
+      container!.querySelector(
+        '[data-web-shell-overview-group-toggle]',
+      ) as HTMLButtonElement;
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    act(() => click(toggle()));
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('1');
+
+    act(() => root!.unmount());
+    root = null;
+    container!.remove();
+    container = null;
+    renderPanel('en');
+    await flushAsync();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+
+    const stackToggle = () =>
+      container!.querySelector(
+        '[data-web-shell-overview-stack-group-toggle]',
+      ) as HTMLButtonElement;
+    act(() => click(stackToggle()));
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    expect(
+      window.localStorage.getItem(
+        'qwen-web-shell-session-overview-group-by-parent',
+      ),
+    ).toBe('stack');
+
+    act(() => root!.unmount());
+    root = null;
+    container!.remove();
+    container = null;
+    renderPanel('en');
+    await flushAsync();
+    expect(stackToggle().getAttribute('aria-pressed')).toBe('true');
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+  });
+
+  it('keeps a single batch in flight when stop is re-triggered mid-batch', async () => {
+    sessionsState.sessions = [
+      makeSession('r1', { displayName: 'Runner one', hasActivePrompt: true }),
+      makeSession('r2', { displayName: 'Runner two', hasActivePrompt: true }),
+    ];
+    let openGate!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      openGate = resolve;
+    });
+    workspaceClient.cancel.mockImplementation(() => gate);
+
+    renderPanel('en');
+    await flushAsync();
+    act(() => click(container!.querySelector('thead [data-slot="checkbox"]')!));
+    act(() => click(bulkButton('stop')));
+    act(() =>
+      click(document.querySelector('[data-slot="alert-dialog-action"]')!),
+    );
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
+
+    // In flight: the confirm dialog is gone and every stop entry point is busy.
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+    expect(bulkButton('stop').disabled).toBe(true);
+    for (const tr of rows()) {
+      expect(
+        (tr.querySelector('[data-web-shell-session-stop]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
+    act(() => click(bulkButton('stop')));
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      openGate();
+      await gate;
+    });
+    await flushAsync();
+    expect(workspaceClient.cancel).toHaveBeenCalledTimes(2);
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r1', undefined, {
+      cancelReason: 'user',
+    });
+    expect(workspaceClient.cancel).toHaveBeenCalledWith('r2', undefined, {
+      cancelReason: 'user',
+    });
+  });
+
+  it('withholds Stop and Release for cards outside primary and trusted scopes', async () => {
+    // A landed catalog page can outlive trust revocation or unregistration:
+    // the card still renders, but no owner-routed mutation may target it.
+    sessionsState.sessions = [
+      makeSession('untrusted-stale', {
+        workspaceCwd: '/ws-untrusted',
+        displayName: 'Revoked trust',
+        hasActivePrompt: true,
+        clientCount: 1,
+      }),
+      makeSession('unknown-stale', {
+        workspaceCwd: '/ws-unknown',
+        displayName: 'Unregistered',
+        activeWorkState: 'idle',
+        clientCount: 1,
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+    const stop = rowByTitle('Revoked trust').querySelector(
+      '[data-web-shell-session-stop]',
+    ) as HTMLButtonElement;
+    const release = rowByTitle('Unregistered').querySelector(
+      '[data-web-shell-session-release]',
+    ) as HTMLButtonElement;
+    expect(stop.disabled).toBe(true);
+    expect(release.disabled).toBe(true);
+    expect(
+      rowByTitle('Revoked trust').querySelector(
+        '[data-web-shell-session-release]',
+      ),
+    ).toBeNull();
+    act(() => click(stop));
+    act(() => click(release));
+    expect(
+      document.querySelector('[data-slot="alert-dialog-action"]'),
+    ).toBeNull();
+    expect(workspaceClient.cancel).not.toHaveBeenCalled();
+    expect(workspaceClient.closeSession).not.toHaveBeenCalled();
+    expect(workspaceActions.releaseSession).not.toHaveBeenCalled();
+  });
+
+  it('offers neither Stop nor Release for a realtime voice session', async () => {
+    sessionsState.sessions = [
+      makeSession('voice-active', {
+        displayName: 'Voice active',
+        sourceType: 'qwen-live',
+        hasActivePrompt: true,
+        clientCount: 1,
+      }),
+      makeSession('voice-idle', {
+        displayName: 'Voice idle',
+        sourceId: 'realtime_voice:abc',
+        activeWorkState: 'idle',
+        clientCount: 1,
+      }),
+    ];
+    renderPanel('en');
+    await flushAsync();
+    for (const title of ['Voice active', 'Voice idle']) {
+      const tr = rows().find(
+        (row) =>
+          row
+            .querySelector('[data-web-shell-session-title]')
+            ?.textContent?.trim() === title,
+      )!;
+      expect(tr.querySelector('[data-web-shell-session-stop]')).toBeNull();
+      expect(tr.querySelector('[data-web-shell-session-release]')).toBeNull();
+      expect(
+        (tr.querySelector('button[aria-label="Archive"]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+      expect(
+        (tr.querySelector('button[aria-label="Delete"]') as HTMLButtonElement)
+          .disabled,
+      ).toBe(true);
+    }
+    // Bulk is where the eligibility terms bite: the render guard above cannot
+    // hide a voice row from a selection-driven batch.
+    act(() => click(container!.querySelector('thead [data-slot="checkbox"]')!));
+    expect(bulkButton('stop').disabled).toBe(true);
+    expect(bulkButton('release').disabled).toBe(true);
+    expect(workspaceClient.cancel).not.toHaveBeenCalled();
+    expect(workspaceActions.releaseSession).not.toHaveBeenCalled();
   });
 });

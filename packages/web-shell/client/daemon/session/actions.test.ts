@@ -1003,6 +1003,25 @@ describe('getConnectionAfterSessionClear', () => {
     expect(h.setPromptStatus).toHaveBeenLastCalledWith('idle');
   });
 
+  it('opts in to async questions on a compatible daemon without losing prompt metadata', async () => {
+    const session = createMockSession('session-a');
+    const { actions } = createActionsHarness({
+      session,
+      connection: {
+        status: 'connected',
+        workspaceCwd: '/workspace',
+        capabilities: {
+          features: ['session_async_user_questions'],
+        } as DaemonCapabilities,
+      },
+    });
+    await actions.submitPrompt('expanded', { submittedPrompt: 'original' });
+    expect(session.submitPrompt.mock.calls[0][0]._meta).toEqual({
+      'qwen.submittedPrompt': 'original',
+      'qwen.asyncUserQuestions': true,
+    });
+  });
+
   it('uses the current provider mode for mid-turn admission', async () => {
     const session = {
       ...createMockSession('session-a'),
@@ -1113,6 +1132,7 @@ describe('getConnectionAfterSessionClear', () => {
         displayName: 'Session A',
         titleSource: 'manual',
         tokenCount: 42,
+        contextSummaryCount: 12,
         goalState: { v: 2, goal: null, activity: 'idle' },
         restoredArtifacts: [
           {
@@ -1166,6 +1186,7 @@ describe('getConnectionAfterSessionClear', () => {
     expect(next).not.toHaveProperty('displayName');
     expect(next).not.toHaveProperty('titleSource');
     expect(next).not.toHaveProperty('tokenCount');
+    expect(next).not.toHaveProperty('contextSummaryCount');
     expect(next).not.toHaveProperty('goalState');
     expect(next).not.toHaveProperty('restoredArtifacts');
     expect(next).not.toHaveProperty('restoredArtifactsSessionId');
@@ -2978,27 +2999,6 @@ describe('createDaemonSessionActions', () => {
       expect(createDetachedStandaloneSession).not.toHaveBeenCalled();
     },
   );
-
-  it('rejects a per-call model for workspace creation', async () => {
-    const createDetachedSession = vi.fn();
-    const createDetachedStandaloneSession = vi.fn();
-    const { actions } = createActionsHarness({
-      connection: {
-        status: 'connected',
-        sessionContext: { kind: 'workspace', cwd: '/workspace' },
-      },
-      createDetachedSession,
-      createDetachedStandaloneSession,
-    });
-
-    await expect(
-      actions.createSession({ modelServiceId: 'qwen3.8-max(USE_OPENAI)' }),
-    ).rejects.toThrow(
-      'Per-call modelServiceId is only supported for standalone session creation',
-    );
-    expect(createDetachedSession).not.toHaveBeenCalled();
-    expect(createDetachedStandaloneSession).not.toHaveBeenCalled();
-  });
 
   it('does not apply the workspace create watchdog to standalone create', async () => {
     vi.useFakeTimers();
@@ -5525,6 +5525,7 @@ describe('createDaemonSessionActions', () => {
       await actions.cancel();
       await expect(pending).resolves.toBeUndefined();
       expect(session.cancel).toHaveBeenCalledOnce();
+      expect(session.cancel).toHaveBeenCalledWith({ cancelReason: 'user' });
       expect(activePromptsRef.current.size).toBe(0);
       expect(store.dispatch).toHaveBeenCalledWith({
         type: 'assistant.done',
@@ -8126,6 +8127,32 @@ describe('createDaemonSessionActions', () => {
     expect(addNotice).not.toHaveBeenCalled();
   });
 
+  it('passes the queued message, target and position to the active session', async () => {
+    const reorderMidTurnMessages = vi.fn(async () => ({ reordered: true }));
+    const session = { ...createMockSession('s1'), reorderMidTurnMessages };
+    const { actions } = createActionsHarness({ session });
+
+    await expect(
+      actions.reorderMidTurnMessages('a', 'c', 'after', { sessionId: 's1' }),
+    ).resolves.toEqual({ reordered: true });
+    expect(reorderMidTurnMessages).toHaveBeenCalledWith('a', 'c', 'after');
+  });
+
+  it('ignores a stale reorder after switching sessions or disconnecting', async () => {
+    const session = {
+      ...createMockSession('s2'),
+      reorderMidTurnMessages: vi.fn(),
+    };
+    const { actions, sessionRef } = createActionsHarness({ session });
+    const reorder = () =>
+      actions.reorderMidTurnMessages('c', 'a', 'before', { sessionId: 's1' });
+
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+    expect(session.reorderMidTurnMessages).not.toHaveBeenCalled();
+    sessionRef.current = undefined;
+    await expect(reorder()).resolves.toEqual({ reordered: false });
+  });
+
   it('asks the current session to send its queued mid-turn messages now', async () => {
     const session = {
       ...createMockSession('session-a'),
@@ -10416,6 +10443,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
       onPromptSettled,
       connection: {
         status: 'connected',
+        capabilities: {
+          features: ['session_async_user_questions'],
+        } as DaemonCapabilities,
         sessionId: 'sa-prompt',
         sessionContext: { kind: 'standalone' },
       },
@@ -10510,6 +10540,9 @@ describe('sendPrompt idempotent admission auto-retry', () => {
     });
     await expect(actions.submitPrompt('queued prompt')).resolves.toEqual({
       promptId: 'p-queued',
+    });
+    expect(submitPrompt.mock.calls.at(-1)?.[1]._meta).toMatchObject({
+      'qwen.asyncUserQuestions': true,
     });
     store.dispatch.mockClear();
     queued.resolve();

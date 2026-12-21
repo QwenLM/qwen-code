@@ -7,7 +7,7 @@
 import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedSuspensionStats } from './hosted-harness-session/session-state.js';
 
 export const HOSTED_HARNESS_HEALTH_FILE_ENV = 'QWEN_HOSTED_HARNESS_HEALTH_FILE';

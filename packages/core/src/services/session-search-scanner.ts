@@ -37,6 +37,7 @@ import {
   resolveSessionSearchTextCacheDir,
   SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
 } from './session-search-text-cache.js';
+import { tryOpenWorkerBackedChild } from './session-scanner-worker-ops.js';
 
 export interface SessionContentSearchOptions {
   /**
@@ -714,23 +715,40 @@ async function runSearchSessionsAttempt(
     args.push('--threads', String(Math.min(32, threads)));
   }
 
-  let child: ReturnType<SessionSearchSpawn>;
-  try {
-    child = spawnImpl(binary, args, {
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (
-      code === 'ENOENT' ||
-      code === 'EACCES' ||
-      code === 'ENOEXEC' ||
-      code === 'EPERM'
-    ) {
-      retireSearchBinary(binary, code);
+  const workerChild =
+    !background && spawnImpl === spawn
+      ? await tryOpenWorkerBackedChild({
+          binaryPath: binary,
+          op: options.textCache ? 'search-sessions-text' : 'search-sessions',
+          args: args.slice(1),
+          stdin: lowerQuery,
+          timeoutMs: searchTotalTimeoutMs,
+          hasStderr: false,
+          signal,
+        })
+      : undefined;
+
+  let child: ReturnType<SessionSearchSpawn> | NonNullable<typeof workerChild>;
+  if (workerChild) {
+    child = workerChild;
+  } else {
+    try {
+      child = spawnImpl(binary, args, {
+        stdio: ['pipe', 'pipe', 'ignore'],
+      });
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        code === 'ENOENT' ||
+        code === 'EACCES' ||
+        code === 'ENOEXEC' ||
+        code === 'EPERM'
+      ) {
+        retireSearchBinary(binary, code);
+      }
+      recordSessionScannerOutcome(binary, 'healthy');
+      return undefined;
     }
-    recordSessionScannerOutcome(binary, 'healthy');
-    return undefined;
   }
 
   if (background) {

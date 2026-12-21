@@ -69,6 +69,23 @@ describe('TokenHeatmap', () => {
     expect(text).toContain(`${key} · Tokens: 1395.8M · Cache: 96%`);
   });
 
+  it('caps the hover tooltip cache rate at 100%', () => {
+    const key = todayKey();
+    render(
+      <TokenHeatmap
+        heatmap={{ [key]: { tokens: 1_395_800_000, cacheReadRate: 1.5 } }}
+        days={365}
+      />,
+    );
+    const cell = container!.querySelector(`[data-date="${key}"]`)!;
+    expect(cell.getAttribute('data-cache')).toBe('1');
+    act(() => {
+      cell.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    expect(container!.textContent).toContain('Cache: 100%');
+    expect(container!.textContent).not.toContain('Cache: 150%');
+  });
+
   it('localizes the month labels to the app language (zh-CN)', () => {
     render(
       <TokenHeatmap

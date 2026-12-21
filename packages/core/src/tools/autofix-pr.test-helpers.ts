@@ -88,6 +88,9 @@ export function writeWatchStateIn(
     `autofix-pr-${pr}-state.json`,
   );
   fs.mkdirSync(path.dirname(statePath), { recursive: true });
+  // Every field the CLI's own reader requires, and no `ended`/`inPlace` key
+  // at all: it refuses both when they are present and null/false, so a
+  // fixture carrying them would model a state no helper would ever read.
   const payload = {
     version: 1,
     sessionId: 'session-a',
@@ -95,10 +98,16 @@ export function writeWatchStateIn(
     owner: 'o',
     repo: 'r',
     prNumber: pr,
+    remote: 'origin',
+    pushTarget: 'origin',
+    headRefName: 'qwen-autofix/pr-12',
+    baseRefName: 'main',
     worktreePath: fx.worktree,
     preparedAt: PREPARED_AT,
-    ended: null,
-    inPlace: false,
+    lastKnownHeadSha: 'a'.repeat(40),
+    pushedShas: [],
+    handledCommentIds: [],
+    postedCommentIds: [],
     ...overrides,
   };
   fs.writeFileSync(statePath, `${JSON.stringify(payload)}\n`);

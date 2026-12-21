@@ -29,29 +29,24 @@ let schedulerBehavior: (
   requests: Array<{ callId: string; name: string; args?: unknown }>,
 ) => Promise<void>;
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    CoreToolScheduler: class {
-      constructor(
-        private readonly options: {
-          onToolCallsUpdate?: (calls: unknown[]) => void;
-          onAllToolCallsComplete?: (calls: ScheduledCall[]) => Promise<void>;
-        },
-      ) {}
-      async schedule(
-        request:
-          | { callId: string; name: string; args?: unknown }
-          | Array<{ callId: string; name: string; args?: unknown }>,
-      ): Promise<void> {
-        const requests = Array.isArray(request) ? request : [request];
-        await schedulerBehavior(this.options, requests);
-      }
-    },
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/core/coreToolScheduler.js', () => ({
+  CoreToolScheduler: class {
+    constructor(
+      private readonly options: {
+        onToolCallsUpdate?: (calls: unknown[]) => void;
+        onAllToolCallsComplete?: (calls: ScheduledCall[]) => Promise<void>;
+      },
+    ) {}
+    async schedule(
+      request:
+        | { callId: string; name: string; args?: unknown }
+        | Array<{ callId: string; name: string; args?: unknown }>,
+    ): Promise<void> {
+      const requests = Array.isArray(request) ? request : [request];
+      await schedulerBehavior(this.options, requests);
+    }
+  },
+}));
 
 import { clientToolEvents } from './client-tool-run.js';
 

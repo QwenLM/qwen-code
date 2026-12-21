@@ -219,6 +219,8 @@ final class JournalCommit {
                     records,
                     reader, hostedReferences);
         }
+        ActivationLeaseRows.CommitMetadata activationMetadata =
+                ActivationLeaseRows.extractCommitMetadata(request.operation(), records);
         jdbc.update("INSERT INTO ma_session_journal_tx"
                         + " (tenant_id, workspace_id, session_id,"
                         + " journal_revision, command_ref,"
@@ -230,10 +232,12 @@ final class JournalCommit {
                         + " writer_token_hash, activation_epoch,"
                         + " latest_checkpoint_resource_id,"
                         + " record_encoding, record_bytes, byte_length,"
-                        + " record_digest, gmt_create) VALUES (?, ?, ?, ?,"
+                        + " record_digest, activation_id, activation_event_epoch,"
+                        + " activation_worker_id, activation_initial_renewal_seq,"
+                        + " activation_initial_expires_at, gmt_create) VALUES (?, ?, ?, ?,"
                         + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,"
                         + " ?,"
-                        + " 'identity', ?, ?, ?, ?)",
+                        + " 'identity', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 tenantId, request.workspaceId(), sessionId, revision,
                 ManagedSchemaKeys.identity(JournalStoreRows.commandKeyHash(request.operation(), request.commandId())),
                 request.transactionId(), request.operation(),
@@ -245,7 +249,13 @@ final class JournalCommit {
                 JournalFencing.tokenHash(writerToken), request.activationEpoch(),
                 request.latestCheckpointResourceId(),
                 validated.recordBytes(), validated.recordBytes().length,
-                validated.recordDigest(), now.getTime());
+                validated.recordDigest(),
+                activationMetadata == null ? null : activationMetadata.activationId(),
+                activationMetadata == null ? null : activationMetadata.eventEpoch(),
+                activationMetadata == null ? null : activationMetadata.workerId(),
+                activationMetadata == null ? null : activationMetadata.initialRenewalSeq(),
+                activationMetadata == null ? null : activationMetadata.initialExpiresAt(),
+                now.getTime());
         var activation = JournalStoreRows.activationChange(
                 applied.lastActivation());
         if (placement != null && "QUIESCING".equals(placement.state()) && activation != null

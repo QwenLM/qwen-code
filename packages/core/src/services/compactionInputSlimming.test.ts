@@ -399,6 +399,7 @@ describe('compactionInputSlimming', () => {
         documentsStripped: 0,
         textPartsTruncated: 0,
         thoughtsStripped: 0,
+        foldedToolCalls: 0,
       });
     });
 

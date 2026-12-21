@@ -5,6 +5,10 @@
  */
 
 import { startHookLifecycle } from '../telemetry/hook-lifecycle.js';
+import {
+  isPortableHook,
+  portableHookApplies,
+} from '../extension/agent-plugins-v1/hooks.js';
 import { isShellResultDisplay } from '../utils/shell-result.js';
 import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
@@ -19,6 +23,8 @@ import type {
 } from './sessionHooksManager.js';
 import { getSkillHookConfigKey } from './registerSkillHooks.js';
 import { hookRunsForIf } from './hook-if-condition.js';
+import { emitHookTerminalSequences } from './hook-terminal-sequence.js';
+import { getCustomSessionTitle } from './session-start-outputs.js';
 import { formatCommandHook, HookEventName, HookType } from './types.js';
 import type {
   HookConfig,
@@ -223,6 +229,7 @@ function normalizeHookDisplayResponse(
  * Hook event bus that coordinates hook execution across the system
  */
 export class HookEventHandler {
+  private portableStartedSession?: string;
   private readonly config: Config;
   private readonly hookPlanner: HookPlanner;
   private readonly hookRunner: HookRunner;
@@ -353,6 +360,24 @@ export class HookEventHandler {
     );
   }
 
+  async firePortableSubagentPrompt(prompt: string, signal: AbortSignal) {
+    if (this.managedDispatcher) return undefined;
+    const event = HookEventName.UserPromptSubmit;
+    const input: UserPromptSubmitInput = {
+      ...this.createBaseInput(event),
+      prompt,
+    };
+    const result = await this.executeHooks(
+      event,
+      input,
+      { portableOnly: true },
+      signal,
+    );
+    return result.finalOutput
+      ? createHookOutput(event, result.finalOutput)
+      : undefined;
+  }
+
   /**
    * Fire an InstructionsLoaded event.
    * Called when instruction/context files are loaded during session startup or
@@ -478,6 +503,7 @@ export class HookEventHandler {
       source,
       model,
       agent_type: agentType,
+      session_title: getCustomSessionTitle(this.config),
     };
 
     // Pass source as context for matcher filtering
@@ -980,7 +1006,7 @@ export class HookEventHandler {
   private async executeHooks(
     eventName: HookEventName,
     input: HookInput,
-    context?: HookEventContext,
+    context?: HookEventContext & { portableOnly?: boolean },
     signal?: AbortSignal,
     registerTimeoutOutput?: RegisterHookTimeoutOutput,
   ): Promise<AggregatedHookResult> {
@@ -1105,20 +1131,49 @@ export class HookEventHandler {
         sessionHookConfigs.push(config);
         sessionHookEntries.push(entry);
       }
-      const sequential =
-        (plan?.sequential ?? false) ||
-        sessionHooks.some((entry) => entry.sequential === true);
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
+      const candidateGroupIds: Array<string | undefined> = candidates.map(
+        (_, index) => {
+          if (index < registryHookConfigs.length) {
+            if (plan?.sequentialGroupIds !== undefined) {
+              return plan.sequentialGroupIds[index];
+            }
+            return plan?.sequential ? '__plan__' : undefined;
+          }
+          const sessionEntry =
+            sessionHookEntries[index - registryHookConfigs.length];
+          return sessionEntry?.sequential === true ? '__session__' : undefined;
+        },
+      );
       const breaker = this.hookRunner.getCircuitBreaker?.();
-      const isAutoMuted = (config: HookConfig): boolean =>
-        breaker?.isMuted(
+      const shouldSkip = (config: HookConfig): boolean =>
+        (context?.portableOnly && !isPortableHook(config)) ||
+        (breaker?.isMuted(
           getCircuitBreakerKey(config, eventName),
           config,
           eventName,
-        ) ?? false;
+        ) ??
+          false);
+      const skipped = candidates.map((config) => shouldSkip(config));
       const hasIf = candidates.some((config) => 'if' in config && config.if);
-      const checkBeforeStart =
-        hasIf && sequential && eventName === HookEventName.PreToolUse;
+      const deferredIf: boolean[] = new Array(candidates.length).fill(false);
+      if (hasIf && eventName === HookEventName.PreToolUse) {
+        const seenActiveInGroup = new Set<string>();
+        for (const [index, config] of candidates.entries()) {
+          if (skipped[index] || isPortableHook(config)) continue;
+          const groupId = candidateGroupIds[index];
+          if (groupId !== undefined) {
+            if (
+              seenActiveInGroup.has(groupId) &&
+              'if' in config &&
+              Boolean(config.if)
+            ) {
+              deferredIf[index] = true;
+            }
+            seenActiveInGroup.add(groupId);
+          }
+        }
+      }
       const conditionRuntime = {
         getProjectRoot: () => this.config.getProjectRoot(),
       };
@@ -1137,12 +1192,12 @@ export class HookEventHandler {
       if (hasIf) {
         await Promise.all(
           candidates.map(async (config, index) => {
-            if (isAutoMuted(config)) {
+            if (skipped[index]) {
               initialMatches[index] = false;
               return;
             }
             if (
-              !checkBeforeStart ||
+              !deferredIf[index] ||
               (timeoutTracking && blocksOnFailure(config, eventName))
             ) {
               initialMatches[index] = await runsForIf(config, input);
@@ -1150,12 +1205,42 @@ export class HookEventHandler {
           }),
         );
       }
-      const selected = candidates.flatMap((config, index) =>
-        !isAutoMuted(config) &&
-        (checkBeforeStart || initialMatches[index] !== false)
-          ? [{ config, index }]
-          : [],
-      );
+      const selected: Array<{
+        config: HookConfig;
+        index: number;
+        groupId: string | undefined;
+        deferredIf: boolean;
+      }> = [];
+      const portable: typeof selected = [];
+      for (const [index, config] of candidates.entries()) {
+        if (
+          skipped[index] ||
+          (!deferredIf[index] && initialMatches[index] === false)
+        )
+          continue;
+        const entry = {
+          config,
+          index,
+          groupId: candidateGroupIds[index],
+          deferredIf: deferredIf[index],
+        };
+        if (isPortableHook(config)) {
+          if (!portableHookApplies(input)) continue;
+          if (
+            eventName === HookEventName.SessionStart &&
+            this.portableStartedSession === sessionId
+          )
+            continue;
+          portable.push(entry);
+        } else {
+          selected.push(entry);
+        }
+      }
+      const nativeCount = selected.length;
+      selected.push(...portable);
+      if (portable.length && eventName === HookEventName.SessionStart) {
+        this.portableStartedSession = sessionId;
+      }
       const allHookConfigs = selected.map(({ config }) => config);
 
       if (allHookConfigs.length === 0 || (hasIf && signal?.aborted)) {
@@ -1286,27 +1371,151 @@ export class HookEventHandler {
         });
       };
 
-      // Execute hooks according to the merged strategy
-      const results = sequential
-        ? await this.hookRunner.executeHooksSequential(
-            allHookConfigs,
-            eventName,
-            input,
-            onHookStart,
-            onHookEnd,
-            signal,
-            functionContext,
-            checkBeforeStart ? runsForIf : undefined,
-          )
-        : await this.hookRunner.executeHooksParallel(
-            allHookConfigs,
-            eventName,
-            input,
-            onHookStart,
-            onHookEnd,
-            signal,
-            functionContext,
+      // Native hooks may replace tool input or chain prompt context within
+      // their declaring sequential group. Portable handlers must all see the
+      // final tool input and the original prompt.
+      const results: HookExecutionResult[] = [];
+      if (nativeCount > 0) {
+        type NativeItem = {
+          config: HookConfig;
+          nativeIndex: number;
+          deferredIf: boolean;
+        };
+        const parallelItems: NativeItem[] = [];
+        const sequentialGroups = new Map<string, NativeItem[]>();
+        for (let nativeIndex = 0; nativeIndex < nativeCount; nativeIndex++) {
+          const item = selected[nativeIndex];
+          const nativeItem: NativeItem = {
+            config: item.config,
+            nativeIndex,
+            deferredIf: item.deferredIf,
+          };
+          if (item.groupId === undefined) {
+            parallelItems.push(nativeItem);
+          } else {
+            let group = sequentialGroups.get(item.groupId);
+            if (!group) {
+              group = [];
+              sequentialGroups.set(item.groupId, group);
+            }
+            group.push(nativeItem);
+          }
+        }
+
+        const orderedSlots: HookExecutionResult[][] = Array.from(
+          { length: nativeCount },
+          () => [],
+        );
+        const placeFallbackResults = (
+          groupItems: readonly NativeItem[],
+          groupResults: readonly HookExecutionResult[],
+        ) => {
+          for (let i = 0; i < groupResults.length; i++) {
+            const slotIndex =
+              groupItems[Math.min(i, groupItems.length - 1)].nativeIndex;
+            orderedSlots[slotIndex].push(groupResults[i]);
+          }
+        };
+
+        const units: Array<Promise<void>> = [];
+        if (parallelItems.length > 0) {
+          units.push(
+            this.hookRunner
+              .executeHooksParallel(
+                parallelItems.map((item) => item.config),
+                eventName,
+                input,
+                (config, localIndex) =>
+                  onHookStart(config, parallelItems[localIndex].nativeIndex),
+                (config, result, localIndex) =>
+                  onHookEnd(
+                    config,
+                    result,
+                    parallelItems[localIndex].nativeIndex,
+                  ),
+                signal,
+                functionContext,
+              )
+              .then((parallelResults) => {
+                placeFallbackResults(parallelItems, parallelResults);
+              }),
           );
+        }
+        for (const groupItems of sequentialGroups.values()) {
+          const deferredConfigs = new Set<HookConfig>(
+            groupItems
+              .filter((item) => item.deferredIf)
+              .map((item) => item.config),
+          );
+          const shouldRun =
+            deferredConfigs.size > 0
+              ? (config: HookConfig, hookInput: HookInput) =>
+                  deferredConfigs.has(config)
+                    ? runsForIf(config, hookInput)
+                    : true
+              : undefined;
+          const recorded = new Map<number, HookExecutionResult>();
+          units.push(
+            this.hookRunner
+              .executeHooksSequential(
+                groupItems.map((item) => item.config),
+                eventName,
+                input,
+                (config, localIndex) =>
+                  onHookStart(config, groupItems[localIndex].nativeIndex),
+                (config, result, localIndex) => {
+                  const nativeIndex = groupItems[localIndex].nativeIndex;
+                  recorded.set(nativeIndex, result);
+                  onHookEnd(config, result, nativeIndex);
+                },
+                signal,
+                functionContext,
+                shouldRun,
+              )
+              .then((groupResults) => {
+                if (recorded.size > 0) {
+                  for (const [nativeIndex, result] of recorded) {
+                    orderedSlots[nativeIndex].push(result);
+                  }
+                } else {
+                  placeFallbackResults(groupItems, groupResults);
+                }
+              }),
+          );
+        }
+
+        await Promise.all(units);
+        results.push(...orderedSlots.flat());
+      }
+      if (portable.length && !signal?.aborted) {
+        const replacement =
+          eventName === HookEventName.PreToolUse && results.length
+            ? new PreToolUseHookOutput(
+                this.hookAggregator.aggregateResults(
+                  results,
+                  eventName,
+                ).finalOutput,
+              ).getUpdatedInput()
+            : undefined;
+        results.push(
+          ...(await this.hookRunner.executeHooksParallel(
+            portable.map(({ config }) => config),
+            eventName,
+            replacement
+              ? ({ ...input, tool_input: replacement } as PreToolUseInput)
+              : input,
+            (config, index) => onHookStart(config, nativeCount + index),
+            (config, result, index) =>
+              onHookEnd(config, result, nativeCount + index),
+            signal,
+            functionContext,
+          )),
+        );
+      }
+
+      // Before aggregation: events such as StopFailure discard every other
+      // output field, but a hook's terminalSequence still reaches the user.
+      emitHookTerminalSequences(this.config, results);
 
       // Aggregate results
       const aggregated = this.hookAggregator.aggregateResults(

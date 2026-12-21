@@ -51,6 +51,8 @@ export const AGENT_TOOL_CLASSIFICATION = {
   [ToolNames.LS]: 'allow',
   [ToolNames.LSP]: 'deny',
   [ToolNames.ASK_USER_QUESTION]: 'deny',
+  [ToolNames.ASK_USER_QUESTION_ASYNC]: 'deny',
+  [ToolNames.WAIT_FOR_USER_INPUT]: 'deny',
   [ToolNames.CRON_CREATE]: 'deny',
   [ToolNames.CRON_LIST]: 'deny',
   [ToolNames.CRON_DELETE]: 'deny',

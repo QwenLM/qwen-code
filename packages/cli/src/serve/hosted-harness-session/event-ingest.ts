@@ -10,8 +10,11 @@ import {
   type ManagedEventIngestRequest,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { Application } from 'express';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
-import type { HostedEphemeralDelta } from '../hosted-ephemeral-deltas.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import type {
+  HostedEphemeralDelta,
+  HostedPromptDeltaBuffer,
+} from '../hosted-ephemeral-deltas.js';
 import { HOSTED_UUID } from '../hosted-file-history.js';
 import { eventEnvelope } from './observation-routes.js';
 import { error, identity, object } from './session-http.js';
@@ -22,6 +25,21 @@ const NOT_READY_LIMIT_MS = 60_000;
 const DEFAULT_RENEW_AFTER_MS = 20_000;
 const DEFAULT_INTERVAL_MS = 250;
 const RETRY_CAP_MS = 5_000;
+
+function isCursorOnlyEnvelope(envelope: unknown): boolean {
+  if (!envelope || typeof envelope !== 'object') return false;
+  const record = envelope as {
+    type?: unknown;
+    data?: unknown;
+    _meta?: unknown;
+  };
+  if (record.type !== 'managed_journal_event') return false;
+  if (record._meta !== undefined) return false;
+  if (record.data && typeof record.data === 'object') {
+    return (record.data as { update?: unknown }).update === undefined;
+  }
+  return true;
+}
 
 /** Pushes one admitted Turn's committed envelopes to the control plane. */
 export interface HostedEventIngest {
@@ -65,9 +83,38 @@ export function startHostedEventIngest(options: {
   let paused = false;
   let inFlight: Promise<void> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  const builtEnvelopes = new Map<
+    number,
+    Awaited<ReturnType<typeof eventEnvelope>>
+  >();
+  let cacheBuffer: HostedPromptDeltaBuffer | undefined;
+  let cacheAbandoned = false;
+  let cacheEphemeralIngest = false;
 
   const deltaBuffer = () => session.ephemeralDeltas?.get(promptId);
   deltaBuffer()?.ack(0, cursor);
+
+  const syncEnvelopeCache = (): void => {
+    const buffer = deltaBuffer();
+    const abandoned = buffer?.isAbandoned ?? false;
+    const ephemeralIngest = stores.supportsEphemeralTextDeltas?.() === true;
+    if (
+      buffer !== cacheBuffer ||
+      abandoned !== cacheAbandoned ||
+      ephemeralIngest !== cacheEphemeralIngest
+    ) {
+      builtEnvelopes.clear();
+      cacheBuffer = buffer;
+      cacheAbandoned = abandoned;
+      cacheEphemeralIngest = ephemeralIngest;
+    }
+  };
+
+  const pruneBuiltEnvelopes = (through: number): void => {
+    for (const seq of builtEnvelopes.keys()) {
+      if (seq <= through) builtEnvelopes.delete(seq);
+    }
+  };
 
   const schedule = (delayMs: number): void => {
     if (stopped || paused) return;
@@ -84,6 +131,7 @@ export function startHostedEventIngest(options: {
     wakePending = false;
     clearTimeout(timer);
     timer = undefined;
+    builtEnvelopes.clear();
     session.streams.delete(stop);
     if (session.eventIngests?.get(promptId) === handle)
       session.eventIngests.delete(promptId);
@@ -106,7 +154,10 @@ export function startHostedEventIngest(options: {
     data: {
       sessionId,
       update: {
-        sessionUpdate: 'agent_message_chunk',
+        sessionUpdate:
+          delta.kind === 'thought'
+            ? 'agent_thought_chunk'
+            : 'agent_message_chunk',
         content: {
           type: 'text',
           text: delta.text,
@@ -124,6 +175,7 @@ export function startHostedEventIngest(options: {
     const events: unknown[] = [];
     let through = cursor;
     let sentDeltaThrough = deltaCursor;
+    syncEnvelopeCache();
     const buffer = deltaBuffer();
     const pendingDeltas = buffer?.unacknowledged(deltaCursor, cursor) ?? [];
     let deltaIndex = 0;
@@ -146,7 +198,24 @@ export function startHostedEventIngest(options: {
       if (events.length >= MAX_EVENTS) {
         return { events, through, sentDeltaThrough, hasMore: true };
       }
-      events.push(await eventEnvelope(session, event, true));
+      let envelope = builtEnvelopes.get(event.sequence);
+      if (envelope === undefined) {
+        const snapshotBuffer = cacheBuffer;
+        const snapshotAbandoned = cacheAbandoned;
+        const snapshotEphemeralIngest = cacheEphemeralIngest;
+        envelope = await eventEnvelope(session, event, true);
+        const currentBuffer = deltaBuffer();
+        if (
+          !stopped &&
+          currentBuffer === snapshotBuffer &&
+          (currentBuffer?.isAbandoned ?? false) === snapshotAbandoned &&
+          (stores.supportsEphemeralTextDeltas?.() === true) ===
+            snapshotEphemeralIngest
+        ) {
+          builtEnvelopes.set(event.sequence, envelope);
+        }
+      }
+      events.push(envelope);
       through = event.sequence;
       while (
         deltaIndex < pendingDeltas.length &&
@@ -178,6 +247,7 @@ export function startHostedEventIngest(options: {
       endRefusedThrough = undefined;
       lastSentAt = Date.now();
       cursor = receipt.cursor;
+      pruneBuiltEnvelopes(cursor);
       const acknowledgedDelta = receipt.deltaCursor ?? sentDeltaThrough;
       if (acknowledgedDelta > deltaCursor) deltaCursor = acknowledgedDelta;
       deltaBuffer()?.ack(deltaCursor, cursor);
@@ -195,6 +265,7 @@ export function startHostedEventIngest(options: {
         ) {
           notReadySince = undefined;
           cursor = reported;
+          builtEnvelopes.clear();
           const reportedDelta = cause.details?.['deltaCursor'];
           if (typeof reportedDelta === 'number')
             deltaCursor = Math.max(deltaCursor, reportedDelta);
@@ -257,8 +328,10 @@ export function startHostedEventIngest(options: {
         !hasMore &&
         through === authority.committedSequence &&
         recoveryBlocked();
+      const hasPublic = events.some((event) => !isCursorOnlyEnvelope(event));
       if (
-        events.length === 0 &&
+        !hasPublic &&
+        events.length < MAX_EVENTS &&
         !blocked &&
         Date.now() - lastSentAt < renewAfterMs
       ) {
@@ -266,6 +339,8 @@ export function startHostedEventIngest(options: {
         retryDelayMs = intervalMs;
         return;
       }
+      const beforeCursor = cursor;
+      const beforeDelta = deltaCursor;
       const backoff = await send(
         {
           eventEpoch: epoch,
@@ -286,6 +361,9 @@ export function startHostedEventIngest(options: {
       } else {
         backingOff = false;
         retryDelayMs = intervalMs;
+        if (hasMore && (cursor > beforeCursor || deltaCursor > beforeDelta)) {
+          nextDelayMs = 0;
+        }
       }
     })()
       .catch((cause: unknown) => {

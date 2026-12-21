@@ -31,11 +31,14 @@ export const SESSION_SUB_SESSION_SEND_DAEMON_FEATURE =
 export const WEB_SHELL_SESSION_SOURCE_TYPE = 'default';
 // The daemon's sources for workspace sub-sessions; they act like the above.
 const SUB_SESSION_SOURCE_TYPES = new Set(['sub_session', 'workspace_send']);
+export function isSubSessionSourceType(sourceType: string | undefined) {
+  return sourceType !== undefined && SUB_SESSION_SOURCE_TYPES.has(sourceType);
+}
 export function isWebShellSessionSource(sourceType: string | undefined) {
   return (
     sourceType === undefined ||
     sourceType === WEB_SHELL_SESSION_SOURCE_TYPE ||
-    SUB_SESSION_SOURCE_TYPES.has(sourceType)
+    isSubSessionSourceType(sourceType)
   );
 }
 // Bound controller sessions of a persistent scheduled task. They stay outside
@@ -48,7 +51,7 @@ export function isSplitViewSessionSource(sourceType: string | undefined) {
   );
 }
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
-export const WEB_SHELL_HISTORY_PAGE_SIZE = 40;
+export const WEB_SHELL_HISTORY_PAGE_SIZE = 100;
 // Search and timeline jumps cover distant turns with fewer round trips.
 export const WEB_SHELL_NAVIGATION_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;

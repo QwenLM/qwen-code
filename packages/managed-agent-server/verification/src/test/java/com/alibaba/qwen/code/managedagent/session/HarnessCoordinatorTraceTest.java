@@ -176,8 +176,10 @@ class HarnessCoordinatorTraceTest {
         };
 
         var executor = Executors.newSingleThreadExecutor();
+        var recorder = new SpanRecorder();
         var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
                 mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.configureTracer(recorder.tracer);
         coordinator.configureMetrics(metrics);
         try {
             coordinator.dispatch("tenant", "session", "turn");
@@ -187,6 +189,14 @@ class HarnessCoordinatorTraceTest {
             coordinator.close();
         }
         assertThat(retries).containsExactly("harness_disabled");
+        assertThat(recorder.spans("managed_agent.turn.dispatch")).hasSize(1);
+        SpanData deferred = recorder.spans("managed_agent.turn.dispatch").getFirst();
+        assertThat(deferred.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
+        assertThat(SpanRecorder.attribute(deferred, "managed_agent.outcome")).isEqualTo("deferred_outage");
+        assertThat(SpanRecorder.attribute(deferred, "managed_agent.error_code")).isEqualTo("harness_disabled");
+        assertThat(deferred.getAttributes().get(
+                io.opentelemetry.api.common.AttributeKey.booleanKey("managed_agent.terminal")))
+                .isFalse();
 
         TurnRecord parked = new TurnRecord("tenant", "session", "turn-2", "prompt-2", List.of(), "digest",
                 "RUNNING", true, "epoch-1", 1L, "owner", Long.MAX_VALUE, 1, 0, 0, null,
@@ -240,5 +250,57 @@ class HarnessCoordinatorTraceTest {
             coordinator3.close();
         }
         assertThat(takeoverOutcomes).containsExactly("takeover:blocked");
+    }
+
+    @Test
+    void cancelledAndRecoveryBlockedTurnsDoNotRecordCompletedOutcome() throws Exception {
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        SessionRecord session = new SessionRecord("tenant", "session", "agent", "1", "title", "ACTIVE",
+                "boot-1", "epoch-1", 1L, 1L, 0L, 1L, 1L, null, 1L, null, null, null, null, 0, null);
+        TurnRecord cancelling = new TurnRecord("tenant", "session", "turn-cancel", "prompt-cancel", List.of(),
+                "digest", "CANCELLING", false, null, null, "owner", Long.MAX_VALUE, 0, 0, 0, null, null, null,
+                1, 1, null, 1, ADMITTED);
+        TurnRecord blocked = new TurnRecord("tenant", "session", "turn-blocked", "prompt-blocked", List.of(),
+                "digest", "RUNNING", true, "epoch-1", 1L, "owner", Long.MAX_VALUE, 1, 0, 0, null,
+                AgentStateStore.HARNESS_RECOVERY_BLOCKED, "unconfirmed", 1, 1, null, 1, ADMITTED);
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-cancel"), any(), any()))
+                .thenReturn(Optional.of(cancelling));
+        when(store.claimTurn(eq("tenant"), eq("session"), eq("turn-blocked"), any(), any()))
+                .thenReturn(Optional.of(blocked));
+        when(harness.supportsEventIngest()).thenReturn(true);
+        when(store.markTurnRecoveryBlocked(eq("tenant"), eq("session"), eq("turn-blocked"), any(),
+                eq(AgentStateStore.HARNESS_RECOVERY_BLOCKED), any())).thenReturn(true);
+
+        var recorder = new SpanRecorder();
+        var executor = Executors.newSingleThreadExecutor();
+        var coordinator = new HarnessCoordinator(store, harness, new HarnessEventProjector(),
+                mock(RuntimeWarmer.class), executor, Clock.systemUTC(), new ManagedAgentProperties());
+        coordinator.configureTracer(recorder.tracer);
+        try {
+            coordinator.dispatch("tenant", "session", "turn-cancel");
+            coordinator.dispatch("tenant", "session", "turn-blocked");
+            executor.shutdown();
+            assertThat(executor.awaitTermination(10, TimeUnit.SECONDS)).isTrue();
+        } finally {
+            coordinator.close();
+        }
+
+        List<SpanData> spans = recorder.spans("managed_agent.turn.dispatch");
+        assertThat(spans).hasSize(2);
+
+        SpanData cancelSpan = spans.get(0);
+        assertThat(SpanRecorder.attribute(cancelSpan, "managed_agent.outcome")).isEqualTo("cancelled");
+        assertThat(SpanRecorder.booleanAttribute(cancelSpan, "managed_agent.terminal")).isTrue();
+        assertThat(cancelSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.UNSET);
+
+        SpanData parkedSpan = spans.get(1);
+        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.outcome"))
+                .isEqualTo("parked_harness_recovery");
+        assertThat(SpanRecorder.attribute(parkedSpan, "managed_agent.error_code"))
+                .isEqualTo(AgentStateStore.HARNESS_RECOVERY_BLOCKED);
+        assertThat(SpanRecorder.booleanAttribute(parkedSpan, "managed_agent.terminal")).isFalse();
+        assertThat(parkedSpan.getStatus().getStatusCode()).isEqualTo(StatusCode.ERROR);
     }
 }

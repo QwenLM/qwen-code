@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   hooksMayRunPrCode,
   inspectConfirmedWatch,
+  probeRoundBeginSkip,
   resetHooksConfigCacheForTests,
 } from './autofix-pr-watch-check.js';
 import {
@@ -133,9 +134,16 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
         owner: 'o',
         repo: 'r',
         prNumber: 12,
+        remote: 'origin',
+        pushTarget: 'origin',
+        headRefName: 'qwen-autofix/pr-12',
+        baseRefName: 'main',
         worktreePath: fx.dir,
         preparedAt: PREPARED_AT,
-        ended: null,
+        lastKnownHeadSha: 'a'.repeat(40),
+        pushedShas: [],
+        handledCommentIds: [],
+        postedCommentIds: [],
         inPlace: true,
       })}\n`,
     );
@@ -421,6 +429,244 @@ describe('in-process watch security boundaries (inspectConfirmedWatch)', () => {
       });
     },
   );
+});
+
+describe('the watch-state scan both readers share', () => {
+  it('keeps each reader its own policy on a state path that is no plain file', async () => {
+    const statePath = path.join(
+      fx.dir,
+      '.qwen',
+      'tmp',
+      'autofix-pr-12-state.json',
+    );
+    const probe = (task?: string) =>
+      probeRoundBeginSkip(makeConfig(), 12, task, signal());
+    const inspect = () =>
+      inspectConfirmedWatch(makeConfig(), preparedBase(), signal());
+
+    // Control: a live watch leaves the preflight out of the way and passes
+    // the inspection, so each answer below is the planted shape's doing.
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+
+    for (const shape of ['directory', 'symlink'] as const) {
+      fs.rmSync(statePath, { force: true });
+      if (shape === 'directory') {
+        fs.mkdirSync(statePath);
+      } else {
+        const target = path.join(fx.tmpRoot, 'forged-state.json');
+        fs.writeFileSync(target, '{}');
+        fs.symlinkSync(target, statePath);
+      }
+      // The preflight must not read this as "no watch" (that deletes a live
+      // watch's task); the inspection reads it as no watch it can confirm.
+      expect(`${shape}: ${await probe()}`).toBe(`${shape}: null`);
+      expect(await inspect()).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/has no watch in this clone/),
+      });
+      fs.rmSync(statePath, { recursive: true, force: true });
+    }
+
+    // Content it could read but not parse is the other class: the inspection
+    // names it invalid, so the two classifications stay distinguishable.
+    fs.writeFileSync(statePath, '{"version":1,"prNum');
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/state file is invalid/),
+    });
+    fs.rmSync(statePath, { force: true });
+
+    // A task id the CLI's reader would refuse is the same class: reading it
+    // as a task answers `task_replaced`, which has the round delete a live
+    // watch's task over a file the CLI would not trust.
+    writeWatchState({
+      watch: {
+        every: 2,
+        reply: true,
+        instructions: '',
+        task: 'not-an-id',
+      },
+    });
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/state file is invalid/),
+    });
+    // The same state with a real task id is a live watch again.
+    writeWatchState({
+      watch: {
+        every: 2,
+        reply: true,
+        instructions: '',
+        task: 'aaaaaaaaaaaa',
+      },
+    });
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+
+    // Both directions of the comparison that selects the skip: the task that
+    // woke the round is the watch's own, so the round goes on; a different one
+    // replaced it. An unconditional `task_replaced` would have every round
+    // delete a live watch's task, and no arm above passes a task at all.
+    expect(await probe('aaaaaaaaaaaa')).toBeNull();
+    expect(await probe('bbbbbbbbbbbb')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+      pr: 12,
+    });
+    // The CLI's `assertWatching` refuses a supplied task against a state with
+    // no watch at all; the preflight answers the same.
+    writeWatchState();
+    expect(await probe('aaaaaaaaaaaa')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+    });
+    expect(await probe()).toBeNull();
+
+    // A 12-digit number passes the CLI's task regex by coercion, so its reader
+    // accepts the state — but `assertWatching` compares that number against
+    // the round's string task and refuses. The extraction's string guard is
+    // what keeps the preflight answering the same instead of reading the
+    // number as the watch's own task and letting the round run.
+    writeWatchState({
+      watch: { every: 2, reply: true, instructions: '', task: 123456789012 },
+    });
+    expect(await probe('123456789012')).toMatchObject({
+      action: 'skip',
+      reason: 'task_replaced',
+    });
+    expect(await probe()).toBeNull();
+
+    // The whole state follows the same rule, not only the fields these
+    // decisions read: `stateDefect` refuses a state over any of its fields,
+    // and neither reader may accept one it refuses. Each arm below is a
+    // state the CLI's reader rejects.
+    const validWatch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'aaaaaaaaaaaa',
+    };
+    for (const overrides of [
+      { ended: 'stopped' },
+      { ended: { at: '2026-12-14' } },
+      { ended: { reason: 'stop' } },
+      { ended: null },
+      { preparedAt: null },
+      { inPlace: 'yes' },
+      { inPlace: false },
+      { inPlaceWatch: false },
+      { autonomous: false },
+      { autonomous: 'yes' },
+      { watch: [] },
+      { watch: { every: 2, task: 'aaaaaaaaaaaa' } },
+      { watch: { ...validWatch, every: 999 } },
+      { watch: { ...validWatch, instructions: undefined } },
+      { watch: { ...validWatch, instructions: 'x'.repeat(2001) } },
+      { watch: { ...validWatch, instructions: 'a\nb' } },
+      { watch: { ...validWatch, reply: 'yes' } },
+      { watch: { ...validWatch, resolve: 'yes' } },
+      { lastWatch: { ...validWatch } },
+      { remote: undefined },
+      { remote: '--upload-pack=x' },
+      { remote: 'a b' },
+      // Passes `stateWord` and `stateBranchName`, rejected only by `commandSafe`.
+      { remote: 'a!b' },
+      { pushTarget: undefined },
+      { headRefName: undefined },
+      // Passes `stateWord`, rejected only by `stateBranchName`.
+      { headRefName: 'a..b' },
+      { baseRefName: undefined },
+      { baseRefName: 'a..b' },
+      // Passes `stateWord` and `stateBranchName`, rejected only by `commandSafe`.
+      { baseRefName: 'feat#1' },
+      { lastKnownHeadSha: undefined },
+      { lastKnownHeadSha: 'zz' },
+      { pushedShas: undefined },
+      { pushedShas: ['nope'] },
+      { handledCommentIds: undefined },
+      { postedCommentIds: [1] },
+      { handledChecks: 'x' },
+      { rerunChecks: [1] },
+      { heldChecks: null },
+      { deferredRuns: ['12'] },
+      { deferredRuns: [1.5] },
+      { pendingPosts: [{ where: 'summary' }] },
+      {
+        pendingPosts: [{ where: 'bad', handled: [], bodyHash: 'h', sha: 's' }],
+      },
+      {
+        pendingPosts: [
+          {
+            where: 'summary',
+            handled: [],
+            bodyHash: 'h',
+            sha: 's',
+            needsHuman: [1],
+          },
+        ],
+      },
+      { pushCount: -1 },
+      { pushCount: 1.5 },
+      { lastPush: { sha: 'a'.repeat(40) } },
+      { lastPush: { sha: 'zz', snapshotRoundId: 'r1' } },
+      { needsHuman: [{ sha: 'a'.repeat(40) }] },
+      { reportedNeedsHuman: { sha: 'zz', texts: [] } },
+      { reportedNeedsHuman: { sha: 'a'.repeat(40), texts: [1] } },
+      { failingChecks: [{ identity: 'x' }] },
+      {
+        failingChecks: [
+          {
+            identity: 'i',
+            check: 'c',
+            head: 'a'.repeat(40),
+            pushes: 0,
+            lastPush: 'zz',
+          },
+        ],
+      },
+      {
+        failingChecks: [
+          {
+            identity: 'i',
+            check: 'c',
+            head: 'a'.repeat(40),
+            pushes: 0,
+            unanswered: [{ sha: 'zz', pushes: 0 }],
+          },
+        ],
+      },
+      { owner: '.' },
+      // Passes `owner !== '.' && owner !== '..'`, rejected only by `STATE_OWNER_RE`.
+      { owner: 'a/b' },
+      { repo: '..' },
+      // Passes `repo !== '.' && repo !== '..'`, rejected only by `STATE_REPO_RE`.
+      { repo: 'a/b' },
+      { host: '--help' },
+    ]) {
+      writeWatchState(overrides);
+      expect(`${JSON.stringify(overrides)}: ${await probe()}`).toBe(
+        `${JSON.stringify(overrides)}: null`,
+      );
+      expect(await inspect()).toMatchObject({
+        ok: false,
+        reason: expect.stringMatching(/state file is invalid/),
+      });
+    }
+    writeWatchState();
+    expect(await probe()).toBeNull();
+    expect(await inspect()).toEqual({ ok: true });
+    fs.rmSync(statePath, { force: true });
+
+    // Absence is normal, and both readers treat it as absence.
+    expect(await probe()).toMatchObject({
+      action: 'skip',
+      reason: 'not_prepared',
+    });
+    expect((await inspect()).ok).toBe(false);
+  });
 });
 
 describe('hooksMayRunPrCode cache and fail-closed invalidation', () => {

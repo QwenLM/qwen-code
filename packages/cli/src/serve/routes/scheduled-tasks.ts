@@ -82,7 +82,7 @@ import type {
   CloseSessionOpts,
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
 import type {
   WorkspaceRegistry,
@@ -131,6 +131,7 @@ export interface ScheduledTasksSessionBridge {
     sessionId: string,
     req: {
       sessionId: string;
+      _meta?: Record<string, unknown>;
       prompt: Array<{ type: 'text'; text: string }>;
     },
     signal?: AbortSignal,
@@ -698,6 +699,7 @@ async function dispatchTaskToFreshSession(
       child.sessionId,
       {
         sessionId: child.sessionId,
+        _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
         prompt: [
           {
             type: 'text',

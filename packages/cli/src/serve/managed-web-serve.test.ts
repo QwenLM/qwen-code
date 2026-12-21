@@ -212,6 +212,18 @@ describe('dedicated Managed Web gateway', () => {
     ).toBe(200);
     expect(calls[1]?.headers.range).toBe('bytes=0-2');
     expect(calls[1]?.headers['if-match']).toBe('"revision"');
+    const hookCatalog =
+      '/v1/agents/sessions/6f1c7d7e-3a4b-4c2d-9e8f-0123456789ab/hook-catalog';
+    expect((await get(hookCatalog)).status).toBe(200);
+    expect(calls[2]).toMatchObject({
+      url: hookCatalog,
+      headers: {
+        'x-qwen-tenant-id': 'tenant-a',
+        'x-qwen-actor-id': 'operator-a',
+      },
+    });
+    expect((await get(hookCatalog, { method: 'POST' })).status).toBe(404);
+    expect(calls).toHaveLength(3);
   });
 
   it('signs and proxies /acp POST, SSE GET with resume headers, DELETE, and CORS preflight', async () => {
@@ -885,5 +897,24 @@ describe('dedicated Managed Web gateway', () => {
     vi.stubEnv('QWEN_SERVER_TOKEN', browserToken);
     await start({ token: undefined });
     expect((await get('/health')).ok).toBe(true);
+  });
+
+  it('mounts the authenticated image-proxy route between bearerAuth and the 404 catch-all', async () => {
+    await start();
+    const probe = `/image-proxy?url=${encodeURIComponent('http://127.0.0.1/x.png')}`;
+    // Unauthenticated and wrong-bearer probes must die at bearerAuth, not at
+    // the route (400) or the catch-all (404).
+    expect((await fetch(`${gateway!.url}${probe}`)).status).toBe(401);
+    expect(
+      (await get(probe, { headers: { Authorization: 'Bearer wrong' } })).status,
+    ).toBe(401);
+    // With the browser token the route validates and refuses the private
+    // target without touching the control plane.
+    expect((await get(probe)).status).toBe(400);
+    expect(
+      (await get(probe, { headers: { 'Sec-Fetch-Site': 'cross-site' } }))
+        .status,
+    ).toBe(403);
+    expect(calls).toHaveLength(0);
   });
 });

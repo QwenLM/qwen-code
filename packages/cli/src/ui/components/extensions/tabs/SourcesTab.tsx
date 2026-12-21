@@ -13,16 +13,16 @@ import { keyMatchers, Command } from '../../../keyMatchers.js';
 import { TextInput } from '../../shared/TextInput.js';
 import { RadioButtonSelect } from '../../shared/RadioButtonSelect.js';
 import { t } from '../../../../i18n/index.js';
-import {
-  type Config,
-  type Extension,
-  type ExtensionSource,
-  type ClaudeMarketplaceConfig,
-  parseInstallSource,
-  redactUrlCredentials,
-  createDebugLogger,
-  isExtensionCommittedWithWarningsError,
+import type {
+  Config,
+  Extension,
+  ExtensionSource,
+  ClaudeMarketplaceConfig,
 } from '@qwen-code/qwen-code-core';
+import { isExtensionCommittedWithWarningsError } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+import { parseInstallSource } from '@qwen-code/qwen-code-core/extension/marketplace.js';
+import { redactUrlCredentials } from '@qwen-code/qwen-code-core/extension/redaction.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { getErrorMessage } from '../../../../utils/errors.js';
 import { stripUnsafeCharacters } from '../../../utils/textUtils.js';
 import type { StatusMessage } from '../ExtensionsManagerDialog.js';

@@ -26,6 +26,7 @@ import {
   type ProjectMemoryOwner,
 } from './paths.js';
 import { AUTO_MEMORY_TYPES, type AutoMemoryType } from './types.js';
+import { EXTRACT_TAIL_ENTRIES } from './extract-cadence.js';
 import {
   scanAutoMemoryTopicDocuments,
   scanUserAutoMemoryTopicDocuments,
@@ -424,9 +425,10 @@ export async function runAutoMemoryExtractionByAgent(
     skippedHistory,
     config.getEffectiveInputModalities(),
   ).slimmedHistory;
+  const tail = cacheSafe.history.slice(-EXTRACT_TAIL_ENTRIES);
   const extraHistory = buildAgentHistory([
-    ...uncoveredParkedPrefix(parked, cacheSafe.history),
-    ...cacheSafe.history,
+    ...uncoveredParkedPrefix(parked, tail),
+    ...tail,
   ]);
 
   const { topicSummaries, keywordVocabularySnapshot } =

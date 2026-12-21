@@ -12,7 +12,21 @@ import {
   type SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
 
-export const MAX_DETACHED_RETAINED_SESSIONS = 4;
+import {
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveMaxDetachedRetainedSessions,
+} from './session-attach-tuning.js';
+
+export {
+  MAX_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  MAX_DETACHED_RETAINED_SESSIONS,
+  MIN_ADAPTIVE_DETACHED_RETAINED_SESSIONS,
+  deriveAdaptiveMaxDetachedRetainedSessions,
+  resolveMaxDetachedRetainedSessions,
+};
 
 export interface PromptSettledCloseEntry {
   readonly sessionId: string;
@@ -59,6 +73,7 @@ export function createPromptSettledCloseController<
 >(deps: {
   graceMs: number;
   maxSessions: number;
+  maxDetachedRetainedSessions?: number;
   getEntries: () => Iterable<TEntry>;
   getActiveSlots: () => number;
   isResetPending: (sessionId: string) => boolean;
@@ -91,6 +106,9 @@ export function createPromptSettledCloseController<
     closeForTrigger,
     onExpire,
   } = deps;
+  const maxDetachedRetainedSessions = resolveMaxDetachedRetainedSessions(
+    deps.maxDetachedRetainedSessions,
+  );
 
   const cancelTimer = (entry: TEntry): void => {
     if (entry.promptSettledCloseTimer !== undefined) {
@@ -190,9 +208,10 @@ export function createPromptSettledCloseController<
       }
     }
     const retainDetached =
+      maxDetachedRetainedSessions > 0 &&
       sessionCount < maxSessions &&
       (entry.detachedRetention === true ||
-        retainedCount < MAX_DETACHED_RETAINED_SESSIONS);
+        retainedCount < maxDetachedRetainedSessions);
     if (retainDetached && entry.detachedRetention !== true) {
       cancelTimer(entry);
       entry.promptSettledAt = Date.now();

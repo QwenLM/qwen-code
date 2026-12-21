@@ -57,9 +57,11 @@ export function stripWorkflowHistoryAnchor(
  */
 export async function resolveSessionTasksStatus(params: {
   includeWorkflows: boolean;
+  includeMonitorEvents?: boolean;
   request: (payload: {
     includeWorkflows: boolean;
     includeWorkflowHistory?: boolean;
+    includeMonitorEvents?: boolean;
   }) => Promise<SessionTasksResponseWithAnchor>;
   readLocalWorkflowHistory:
     | ((p: {
@@ -78,10 +80,17 @@ export async function resolveSessionTasksStatus(params: {
 }): Promise<ServeSessionTasksStatus> {
   const omitWorkflowHistory =
     params.includeWorkflows && params.readLocalWorkflowHistory !== undefined;
+  const monitorEventsPayload = params.includeMonitorEvents
+    ? { includeMonitorEvents: true as const }
+    : {};
   const raw = await params.request(
     omitWorkflowHistory
-      ? { includeWorkflows: true, includeWorkflowHistory: false }
-      : { includeWorkflows: params.includeWorkflows },
+      ? {
+          includeWorkflows: true,
+          includeWorkflowHistory: false,
+          ...monitorEventsPayload,
+        }
+      : { includeWorkflows: params.includeWorkflows, ...monitorEventsPayload },
   );
   const { clean, anchor, deletedRunIds } = stripWorkflowHistoryAnchor(raw);
   if (!omitWorkflowHistory || !anchor || !params.readLocalWorkflowHistory) {

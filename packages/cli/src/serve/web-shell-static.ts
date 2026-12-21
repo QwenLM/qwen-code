@@ -8,7 +8,7 @@ import * as path from 'node:path';
 import { readFile } from 'node:fs/promises';
 import express from 'express';
 import type { Application, NextFunction, Request, Response } from 'express';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 import {
   isDocumentNavigation,
@@ -271,7 +271,8 @@ function createSendIndex(
  * bearer via `getDaemonAuthHeaders()`.
  *
  *  - `GET /assets/*` — hashed, immutable build chunks (long-cache).
- *  - `GET /` — the HTML shell, always (so `curl /` shows the UI too).
+ *  - `GET /` and `GET /index.html` — the HTML shell, always (so `curl /`
+ *    shows the UI too).
  *  - `GET /session/:id` and exact page paths in `WEB_SHELL_PAGE_PATHS`
  *    document navigations — the HTML shell, so a browser
  *    refresh can load before the front-end adds its bearer header.
@@ -333,7 +334,9 @@ export function mountWebShellAssets(
     }
     res.status(404).type('text/plain').send('Not found');
   });
-  app.get('/', (req: Request, res: Response) => sendIndex(req, res));
+  app.get(['/', '/index.html'], (req: Request, res: Response) =>
+    sendIndex(req, res),
+  );
   app.get(
     [...WEB_SHELL_PAGE_PATHS, '/session/:id'],
     (req: Request, res: Response, next: NextFunction) => {

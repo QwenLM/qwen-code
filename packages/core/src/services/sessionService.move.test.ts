@@ -35,6 +35,16 @@ import {
   writeSessionTitleSidecar,
 } from './session-title-sidecar.js';
 import {
+  readSessionCwdSidecar,
+  sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
+} from './session-cwd-sidecar.js';
+import {
+  addSessionBookmark,
+  readSessionBookmarksSidecar,
+  sessionBookmarksSidecarPath,
+} from './session-bookmarks-sidecar.js';
+import {
   getSessionWriterLockPath,
   SessionTranscriptIdentityUnavailableError,
   SessionWriterConflictError,
@@ -148,6 +158,49 @@ describe('SessionService.moveSessionToProject', () => {
       ),
     ).toBe(true);
     expect(existsSync(subagentDir)).toBe(false);
+  });
+
+  it('rewrites the cwd sidecar to the target project root on a cross-project move', async () => {
+    const sourcePath = writeTranscript();
+    const sourceMarker = sessionCwdSidecarPath(
+      path.dirname(sourcePath),
+      SESSION_ID,
+    );
+    writeSessionCwdSidecar(sourceMarker, sourceRoot);
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const targetMarker = sessionCwdSidecarPath(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+      SESSION_ID,
+    );
+    expect(existsSync(sourceMarker)).toBe(false);
+    expect(readSessionCwdSidecar(targetMarker)).toEqual({
+      version: 1,
+      cwd: targetRoot,
+    });
+  });
+
+  it('moves the bookmark sidecar to the target chats directory', async () => {
+    const sourcePath = writeTranscript();
+    const sourceBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(sourcePath),
+      SESSION_ID,
+    );
+    addSessionBookmark(sourceBookmarks, 'u1', {
+      createdAt: '2026-01-01T00:00:00.000Z',
+    });
+
+    await source.moveSessionToProject(SESSION_ID, target);
+
+    const targetBookmarks = sessionBookmarksSidecarPath(
+      path.dirname(target.getSessionTranscriptPath(SESSION_ID)),
+      SESSION_ID,
+    );
+    expect(existsSync(sourceBookmarks)).toBe(false);
+    expect(readSessionBookmarksSidecar(targetBookmarks)).toEqual([
+      { turnId: 'u1', createdAt: '2026-01-01T00:00:00.000Z' },
+    ]);
   });
 
   it('rewrites the first recoverable object and preserves every surrounding byte', async () => {
