@@ -2572,8 +2572,11 @@ export function WebShellSidebar({
     };
   }, []);
   useEffect(() => {
-    if (!searchOpen) onSearchQueryChange?.('');
-  }, [onSearchQueryChange, searchOpen]);
+    setSearchOpen(false);
+  }, [sectionView]);
+  useEffect(() => {
+    if (!searchOpen || sectionView) onSearchQueryChange?.('');
+  }, [onSearchQueryChange, searchOpen, sectionView]);
   const [completedUnreadIds, setCompletedUnreadIds] = useState<Set<string>>(
     () => new Set(),
   );
@@ -9579,14 +9582,18 @@ export function WebShellSidebar({
           activeManagedWorkspaceId={searchManagedSnapshot?.activeWorkspaceId}
           managedLoading={searchManagedSnapshot?.searchLoading}
           managedFailed={searchManagedSnapshot?.searchFailed}
+          managedTruncated={searchManagedSnapshot?.searchTruncated}
           onRetryManaged={searchManagedSnapshot?.onRetrySearch}
+          onManagedSearchScopeChange={
+            searchManagedSnapshot?.onSearchScopeChange
+          }
           additionalContent={
             managedWorkspaces && !sectionView && !managedSidebarSnapshot ? (
               <div ref={setManagedSearchSlot} />
             ) : undefined
           }
           onQueryChange={(query) => {
-            onSearchQueryChange?.(query);
+            onSearchQueryChange?.(sectionView ? '' : query);
           }}
           onClose={() => {
             setSearchOpen(false);
