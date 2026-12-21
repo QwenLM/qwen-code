@@ -120,4 +120,120 @@ describe('session list live fingerprint', () => {
       ]),
     );
   });
+
+  it('reuses unchanged snapshots while matching fresh recomputation on every edge change', () => {
+    const createBridge = (fencedIds = new Set<string>()) =>
+      ({
+        getSessionRetirement: (id: string) =>
+          fencedIds.has(id) ? {} : undefined,
+      }) as unknown as AcpSessionBridge;
+    const cachedBridge = createBridge();
+    const coldHash = (
+      sessions: readonly BridgeSessionSummary[],
+      pageSessionIds?: readonly string[],
+      fencedIds?: Set<string>,
+    ) =>
+      hashLiveSessions(
+        createBridge(fencedIds),
+        sessions,
+        true,
+        false,
+        'active',
+        pageSessionIds,
+      ) as string;
+    const liveHash = (
+      sessions: readonly BridgeSessionSummary[],
+      pageSessionIds?: readonly string[],
+    ) =>
+      hashLiveSessions(
+        cachedBridge,
+        sessions,
+        true,
+        false,
+        'active',
+        pageSessionIds,
+      ) as string;
+
+    const a = summary('session-a', {
+      pendingInteractions: [],
+      groupSortAt: '2026-12-01T00:02:00.000Z',
+    } as Record<string, unknown>);
+    const b = summary('session-b', { retryStatus: { attempt: 1 } });
+    expect(liveHash([a, b], ['session-a'])).toBe(
+      coldHash([a, b], ['session-a']),
+    );
+
+    // Fresh objects, reordered rows, and an added hidden source reuse the snapshot.
+    const reordered = [
+      summary('session-b', { retryStatus: { attempt: 1 } }),
+      summary('session-a', {
+        pendingInteractions: [],
+        groupSortAt: '2026-12-01T00:02:00.000Z',
+      } as Record<string, unknown>),
+      summary('agent-child', { sourceType: 'agent' }),
+    ];
+    expect(liveHash(reordered, ['session-a'])).toBe(
+      coldHash([a, b], ['session-a']),
+    );
+
+    // Nested field mutation invalidates and matches a cold computation.
+    const changed = summary('session-b', { retryStatus: { attempt: 2 } });
+    expect(liveHash([a, changed], ['session-a'])).toBe(
+      coldHash([a, changed], ['session-a']),
+    );
+    expect(liveHash([a, changed], ['session-a'])).not.toBe(
+      coldHash([a, b], ['session-a']),
+    );
+
+    // Removal, duplicate ids, workspace changes, and fence changes never go stale.
+    expect(liveHash([a], ['session-a'])).toBe(coldHash([a], ['session-a']));
+    expect(liveHash([a, a], ['session-a'])).toBe(
+      coldHash([a, a], ['session-a']),
+    );
+    expect(liveHash([a, changed], ['session-a'])).toBe(
+      coldHash([a, changed], ['session-a']),
+    );
+    const movedWorkspace = summary('session-a', {
+      workspaceCwd: '/other-project',
+      pendingInteractions: [],
+      groupSortAt: '2026-12-01T00:02:00.000Z',
+    } as Record<string, unknown>);
+    expect(liveHash([movedWorkspace, changed], ['session-a'])).toBe(
+      coldHash([movedWorkspace, changed], ['session-a']),
+    );
+    // Toggle fence state on a bridge whose snapshot is already cached.
+    const fencedIds = new Set<string>();
+    const togglingBridge = createBridge(fencedIds);
+    const togglingLive = (
+      sessions: readonly BridgeSessionSummary[],
+      pageSessionIds?: readonly string[],
+    ) =>
+      hashLiveSessions(
+        togglingBridge,
+        sessions,
+        true,
+        false,
+        'active',
+        pageSessionIds,
+      ) as string;
+    const noFence = togglingLive([a, changed], ['session-a', 'session-b']);
+    expect(noFence).toBe(
+      coldHash([a, changed], ['session-a', 'session-b'], new Set()),
+    );
+    fencedIds.add('session-a');
+    expect(togglingLive([a, changed], ['session-a', 'session-b'])).toBe(
+      coldHash(
+        [a, changed],
+        ['session-a', 'session-b'],
+        new Set(['session-a']),
+      ),
+    );
+    expect(togglingLive([a, changed], ['session-a', 'session-b'])).not.toBe(
+      noFence,
+    );
+    fencedIds.clear();
+    expect(togglingLive([a, changed], ['session-a', 'session-b'])).toBe(
+      noFence,
+    );
+  });
 });
