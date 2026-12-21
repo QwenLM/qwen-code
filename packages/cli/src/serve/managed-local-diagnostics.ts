@@ -1620,6 +1620,9 @@ export async function collectManagedLocalOpsStatus(
 
   const exactSecrets = collectExactSecrets(options);
   const javaBaseUrl = parseManagedLocalJavaUrl(options.javaUrl);
+  const internalBaseUrl = options.localOps?.internalUrl
+    ? parseManagedLocalJavaUrl(options.localOps.internalUrl)
+    : javaBaseUrl;
   const nowMs = now();
   const dataDirectory = options.dataDirectory;
 
@@ -1634,7 +1637,7 @@ export async function collectManagedLocalOpsStatus(
         processAlive,
       ),
       probeControlPlaneOpsStatus(
-        javaBaseUrl,
+        internalBaseUrl,
         options.localOps?.harnessToken,
         fetchImpl,
       ),

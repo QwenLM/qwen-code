@@ -591,6 +591,70 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
     });
   });
 
+  it('probes /internal/managed-ops/v1/status on localOps.internalUrl when an isolated internal listener is active', async () => {
+    await writeFile(
+      path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),
+      JSON.stringify({
+        format: HOSTED_HARNESS_HEALTH_FORMAT,
+        state: 'ACCEPTING',
+        pollStatus: 'ok',
+        pid: 41002,
+        updatedAt: '2026-12-19T10:00:00.000Z',
+      }),
+    );
+
+    const requestedUrls: string[] = [];
+    const fetchImpl: typeof fetch = async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url === 'http://127.0.0.1:41999/actuator/health/readiness') {
+        return new Response(JSON.stringify({ status: 'UP' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      if (url === 'http://127.0.0.1:42999/internal/managed-ops/v1/status') {
+        return new Response(
+          JSON.stringify({
+            capturedAt: '2026-12-19T10:00:01.000Z',
+            sessions: { active: 1, harnessPlaced: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response('not found', { status: 404 });
+    };
+
+    const status = await collectManagedLocalOpsStatus(
+      makeOptions({
+        localOps: {
+          startedAt: '2026-12-19T09:50:00.000Z',
+          javaPid: 41001,
+          harnessPid: 41002,
+          internalUrl: 'http://127.0.0.1:42999',
+          harnessToken: 'harness-secret-token-value',
+        },
+      }),
+      {
+        now: () => Date.parse('2026-12-19T10:00:02.000Z'),
+        fetchImpl,
+        processAlive: () => true,
+        readProcessRssBytes: async () => new Map(),
+      },
+    );
+
+    expect(requestedUrls).toContain(
+      'http://127.0.0.1:41999/actuator/health/readiness',
+    );
+    expect(requestedUrls).toContain(
+      'http://127.0.0.1:42999/internal/managed-ops/v1/status',
+    );
+    expect(status.controlPlane?.sessions).toEqual({
+      active: 1,
+      harnessPlaced: 1,
+    });
+  });
+
   it('falls back cleanly when /internal/managed-ops/v1/status returns 404 or harnessToken is omitted', async () => {
     await writeFile(
       path.join(dataDir, 'harness', HOSTED_HARNESS_HEALTH_FILENAME),

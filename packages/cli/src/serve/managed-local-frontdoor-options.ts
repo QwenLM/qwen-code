@@ -11,7 +11,12 @@ import {
   DEFAULT_RING_SIZE,
 } from '@qwen-code/acp-bridge/eventBus';
 import { DEFAULT_COMPACTED_REPLAY_MAX_BYTES } from '@qwen-code/acp-bridge/replayWindowLimits';
-import type { ServeArgs, ServeOptions } from './types.js';
+import type {
+  ServeArgs,
+  ServeChannelSelection,
+  ServeOptions,
+} from './types.js';
+import { normalizeServeChannelSelection } from './channel-selection.js';
 import {
   assertServeHostnameSyntax,
   assertServeRateLimitValues,
@@ -82,6 +87,7 @@ export interface ManagedLocalServeOptions
   tlsKey?: string;
   allowOrigins?: string[];
   workspace?: string | string[];
+  channelSelection?: ServeChannelSelection;
 }
 
 export type ManagedLocalCliArgv = ServeArgs;
@@ -116,6 +122,7 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--no-open-with-auth',
   '--token-qr',
   '--no-token-qr',
+  '--channel',
 ]);
 
 export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
@@ -143,6 +150,7 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--no-open-with-auth',
   '--web',
   '--http-bridge',
+  '--channel',
   '--workspace',
   '--conversations-dir',
   '--openai-logging-dir',
@@ -633,9 +641,7 @@ export function buildManagedLocalServeOptionsFromArgv(
       'Agent Host join options are not supported with --managed.',
     );
   }
-  if (argv.channel !== undefined) {
-    throw new Error(unsupportedFlagMessage('--channel'));
-  }
+  const channelSelection = normalizeServeChannelSelection(argv.channel);
   if (argv['enable-session-shell']) {
     throw new Error(unsupportedFlagMessage('--enable-session-shell'));
   }
@@ -732,6 +738,7 @@ export function buildManagedLocalServeOptionsFromArgv(
         ? { allowOrigins: argv['allow-origin'] }
         : {}),
       ...(argv['token-qr'] !== undefined ? { tokenQr: argv['token-qr'] } : {}),
+      ...(channelSelection !== undefined ? { channelSelection } : {}),
     };
     const validated = validateManagedLocalFrontDoorConfig(managedOnlyOptions);
     return {
@@ -886,6 +893,7 @@ export function buildManagedLocalServeOptionsFromArgv(
     ...(rateLimitMutation !== undefined ? { rateLimitMutation } : {}),
     ...(rateLimitRead !== undefined ? { rateLimitRead } : {}),
     ...(rateLimitWindowMs !== undefined ? { rateLimitWindowMs } : {}),
+    ...(channelSelection !== undefined ? { channelSelection } : {}),
   };
 
   const validated = validateManagedLocalFrontDoorConfig(options);
