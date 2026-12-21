@@ -26,37 +26,42 @@ const mocks = vi.hoisted(() => ({
   cancel: vi.fn(),
   constructBase: vi.fn(),
 }));
-vi.mock('@qwen-code/channel-base', () => ({
-  getGlobalQwenDir: () => '/unused',
-  ChannelBase: class {
-    constructor(
-      protected name: string,
-      _config: unknown,
-      protected bridge: ChannelAgentBridge,
-    ) {
-      mocks.constructBase();
-    }
-    handleInbound(envelope: Envelope): Promise<void> {
-      return mocks.inbound.call(this, envelope) as Promise<void>;
-    }
-    formatAttributedText(text: string, label?: string): string {
-      return label ? `${label} ${text}` : text;
-    }
-    canStartInboundTurn(): boolean {
-      return true;
-    }
-    registerCancelCommand(): void {}
-    getResponseMessageId(): string | undefined {
-      return mocks.promptId() as string | undefined;
-    }
-    setBridge(bridge: ChannelAgentBridge): void {
-      this.bridge = bridge;
-    }
-    requestActivePromptCancellation(): Promise<boolean> {
-      return mocks.cancel() as Promise<boolean>;
-    }
-  },
-}));
+vi.mock('@qwen-code/channel-base', async (importOriginal) => {
+  const original =
+    await importOriginal<typeof import('@qwen-code/channel-base')>();
+  return {
+    ...original,
+    getGlobalQwenDir: () => '/unused',
+    ChannelBase: class {
+      constructor(
+        protected name: string,
+        _config: unknown,
+        protected bridge: ChannelAgentBridge,
+      ) {
+        mocks.constructBase();
+      }
+      handleInbound(envelope: Envelope): Promise<void> {
+        return mocks.inbound.call(this, envelope) as Promise<void>;
+      }
+      formatAttributedText(text: string, label?: string): string {
+        return label ? `${label} ${text}` : text;
+      }
+      canStartInboundTurn(): boolean {
+        return true;
+      }
+      registerCancelCommand(): void {}
+      getResponseMessageId(): string | undefined {
+        return mocks.promptId() as string | undefined;
+      }
+      setBridge(bridge: ChannelAgentBridge): void {
+        this.bridge = bridge;
+      }
+      requestActivePromptCancellation(): Promise<boolean> {
+        return mocks.cancel() as Promise<boolean>;
+      }
+    },
+  };
+});
 vi.mock('@microsoft/agents-hosting', async (importOriginal) => {
   const original =
     await importOriginal<typeof import('@microsoft/agents-hosting')>();
