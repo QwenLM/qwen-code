@@ -79,6 +79,7 @@ export function createChannelInitializeRequest(
       _meta: {
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         ...(desktopProject ? { [DESKTOP_PROJECT_CAPABILITY]: true } : {}),
         [MOD_ROWS_CLIENT_CAPABILITY]: WEB_SHELL_MOD_ROW_SITES,
