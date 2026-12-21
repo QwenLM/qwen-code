@@ -752,6 +752,8 @@ export async function runManagedLocalServe(
       javaEnv,
       launcherBaseEnv,
     );
+    const withManagedLocalAotFlag = (args: string[]): string[] =>
+      aotEnabled ? ['-Dspring.aot.enabled=true', ...args] : args;
     const waitForJavaReadiness = () =>
       waitFor('Java control plane', async () => {
         const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
@@ -786,9 +788,7 @@ export async function runManagedLocalServe(
     let serverLogOffset = await captureLogOffset(serverLogPath);
     if (closing) throw new Error('Managed startup interrupted.');
     if (harnessStartupFailure) throw harnessStartupFailure;
-    const serverLaunchArgs = aotEnabled
-      ? ['-Dspring.aot.enabled=true', ...javaLaunch.args]
-      : javaLaunch.args;
+    const serverLaunchArgs = withManagedLocalAotFlag(javaLaunch.args);
     let activeServer = start(
       'server',
       runtime.java,
@@ -862,7 +862,7 @@ export async function runManagedLocalServe(
       activeServer = start(
         'server',
         runtime.java,
-        javaLaunch.args,
+        withManagedLocalAotFlag(javaLaunch.args),
         javaEnv,
         false,
       );

@@ -682,6 +682,7 @@ describe('Managed runtime publication gates', () => {
       '<classifier>exec</classifier>',
       '<classifier>exec</classifier>',
     ]);
+    const managedLocalAotProfiles = [];
     for (const pomRelPath of [
       'packages/managed-agent-server/server/pom.xml',
       'packages/managed-agent-server/server-local/pom.xml',
@@ -713,7 +714,20 @@ describe('Managed runtime publication gates', () => {
       expect(targetPom, pomRelPath).toContain(
         '<Qwen-Managed-Local-Aot>true</Qwen-Managed-Local-Aot>',
       );
+      const aotProfile = targetPom.match(
+        /<profile>\s*<id>managed-local-aot<\/id>[\s\S]*?<\/profile>/,
+      )?.[0];
+      expect(
+        aotProfile,
+        `${pomRelPath} managed-local-aot profile`,
+      ).toBeDefined();
+      managedLocalAotProfiles.push(aotProfile);
     }
+    expect(managedLocalAotProfiles).toHaveLength(2);
+    expect(
+      managedLocalAotProfiles[0],
+      'server vs server-local AOT profile',
+    ).toBe(managedLocalAotProfiles[1]);
   });
 });
 

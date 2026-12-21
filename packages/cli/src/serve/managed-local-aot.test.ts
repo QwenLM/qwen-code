@@ -176,6 +176,22 @@ describe('managed-local-aot', () => {
     );
     expect(hasManagedLocalAotArtifact(noInitializer)).toBe(false);
 
+    const falseHeader = makeJar(
+      'false-header.jar',
+      buildZip([
+        {
+          name: 'META-INF/MANIFEST.MF',
+          content:
+            'Manifest-Version: 1.0\r\nQwen-Managed-Local-Aot: false\r\n\r\n',
+        },
+        {
+          name: `BOOT-INF/classes/${AOT_INIT_CLASS}`,
+          content: Buffer.from('cafe'),
+        },
+      ]),
+    );
+    expect(hasManagedLocalAotArtifact(falseHeader)).toBe(false);
+
     const notAZip = makeJar('fake.jar', Buffer.from('not a zip file'));
     expect(hasManagedLocalAotArtifact(notAZip)).toBe(false);
     expect(hasManagedLocalAotArtifact('/nonexistent/server.jar')).toBe(false);
@@ -205,6 +221,29 @@ describe('managed-local-aot', () => {
     };
 
     expect(shouldEnableManagedLocalAot(aotJar, baseJavaEnv, {})).toBe(true);
+
+    const defaultJar = makeJar(
+      'default.jar',
+      buildZip([
+        {
+          name: 'META-INF/MANIFEST.MF',
+          content: 'Manifest-Version: 1.0\r\n\r\n',
+        },
+      ]),
+    );
+    expect(shouldEnableManagedLocalAot(defaultJar, baseJavaEnv, {})).toBe(
+      false,
+    );
+    expect(
+      shouldEnableManagedLocalAot(
+        aotJar,
+        {
+          SPRING_PROFILES_ACTIVE: 'managed-local',
+          SPRING_APPLICATION_JSON: '{malformed',
+        },
+        {},
+      ),
+    ).toBe(false);
 
     // Explicit escape hatch disables AOT (including Spring relaxed spellings).
     for (const [envKey, value] of [
