@@ -42,7 +42,10 @@ class FaultGateControlTest {
                 .getString("state"), rig.logs());
         // Warm attests the worker once during startup; the service validates
         // that returned attestation without issuing a duplicate round trip.
-        assertEquals(1, proxy.count("attest"));
+        assertEquals(1, proxy.count("attest"),
+                "Warm must reuse the provisioner's startup attestation; verify the "
+                        + "Broker runs freshly built reactor classes with -am\n"
+                        + rig.diagnostics() + rig.logs());
         broker.acquire(HARNESS, SESSION).requireOk();
         // A later use of the in-memory lease re-proves its identity.
         assertEquals(2, proxy.count("attest"));

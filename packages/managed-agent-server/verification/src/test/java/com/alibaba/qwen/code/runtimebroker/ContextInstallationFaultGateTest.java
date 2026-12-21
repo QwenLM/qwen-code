@@ -78,7 +78,10 @@ class ContextInstallationFaultGateTest {
         assertEquals(List.of(rig.directory.toString()), rig.runs());
         // Warm attests the new worker once (validated by the service),
         // and acquire re-attests it once.
-        assertEquals(2, proxy.count("attest"));
+        assertEquals(2, proxy.count("attest"),
+                "Warm + acquire must issue two attest RPCs; verify the Broker runs "
+                        + "freshly built reactor classes with -am\n"
+                        + rig.diagnostics() + rig.logs());
         assertEquals(1, proxy.count("context"));
         assertEquals(1, proxy.count("activation"));
         assertEquals(1, proxy.count("execute"));

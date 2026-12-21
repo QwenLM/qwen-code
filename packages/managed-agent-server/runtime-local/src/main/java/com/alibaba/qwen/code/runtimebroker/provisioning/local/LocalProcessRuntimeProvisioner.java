@@ -571,7 +571,7 @@ public final class LocalProcessRuntimeProvisioner
             if (remainingNanos <= 0L) {
                 break;
             }
-            long delayMs = STOP_POLL_MS[Math.min(attempt++, STOP_POLL_MS.length - 1)];
+            long delayMs = pollDelayMillis(STOP_POLL_MS, attempt++);
             long sleepMs = Math.min(delayMs, Math.max(1L, TimeUnit.NANOSECONDS.toMillis(remainingNanos)));
             try {
                 Thread.sleep(sleepMs);
@@ -581,6 +581,10 @@ public final class LocalProcessRuntimeProvisioner
                         "Worker stop was interrupted.", true, error);
             }
         }
+    }
+
+    private static long pollDelayMillis(long[] schedule, int attempt) {
+        return schedule[Math.min(attempt, schedule.length - 1)];
     }
 
     @Override
@@ -998,8 +1002,7 @@ public final class LocalProcessRuntimeProvisioner
     }
 
     static long durableReadyPollMillis(int attempt) {
-        int index = Math.min(Math.max(attempt, 0), DURABLE_READY_POLL_MS.length - 1);
-        return DURABLE_READY_POLL_MS[index];
+        return pollDelayMillis(DURABLE_READY_POLL_MS, attempt);
     }
 
     private static void retireFailedLaunch(LocalRuntimeStore.Resource resource,
