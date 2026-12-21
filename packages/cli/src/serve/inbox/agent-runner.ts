@@ -80,6 +80,7 @@ export interface InboxRunnerOptions {
     work: InboxAgentWork,
     settingsRevision: number,
     signal: AbortSignal,
+    budgetCurrent: () => boolean,
   ): Promise<void>;
 }
 
@@ -195,7 +196,51 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       try {
         if (row.phase === 'decide')
           await options.decide(row, revision, controller.signal);
-        else await options.execute(row, revision, controller.signal);
+        else {
+          await options.execute(row, revision, controller.signal, () => {
+            if (
+              stopped ||
+              controller.signal.aborted ||
+              active.get(id)?.controller !== controller ||
+              !state
+            )
+              return false;
+            const current = options.settings();
+            const { limits } = current;
+            const events = inbox.current();
+            const tasks = new Map(
+              options
+                .work()
+                .filter((r) => r.phase === 'running')
+                .map((r) => [key(r), r.workspaceId]),
+            );
+            for (const [task, item] of active)
+              if (item.row.phase !== 'decide')
+                tasks.set(task, item.row.workspaceId);
+            return (
+              current.revision === revision &&
+              row.requiredRefs.every((r) =>
+                events.some(
+                  (e) =>
+                    e.workspaceId === row.workspaceId &&
+                    e.id === r.id &&
+                    e.version === r.version,
+                ),
+              ) &&
+              current.mode !== 'observe' &&
+              current.mode !== 'off' &&
+              current.workspaceIds.includes(row.workspaceId) &&
+              options.trusted(row.workspaceId) &&
+              row.attempts < limits.maxAttemptsPerCase &&
+              tasks.size <= limits.maxConcurrentTasks &&
+              [...tasks.values()].filter((ws) => ws === row.workspaceId)
+                .length <= limits.maxTasksPerWorkspace &&
+              (row.phase !== 'create' ||
+                state.created.filter((t) => t > Date.now() - day).length <=
+                  limits.maxNewSessionsPerDay)
+            );
+          });
+        }
       } catch {
         if (!controller.signal.aborted) lastError = 'Inbox work failed';
       } finally {

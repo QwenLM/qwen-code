@@ -84,6 +84,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
   archiveSession: (
     runtime: TRuntime,
     sessionId: string,
+    assertAdmission?: () => void,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Unarchive session for undo; returns ok or error reason. */
   unarchiveSession: (
@@ -540,9 +541,25 @@ function makeAuditEntry(
   };
 }
 
+export interface InboxAgentExecutor extends InboxActionExecutor {
+  archiveProof(actionId: string): InboxAuditEntry | undefined;
+  withTargetLock(
+    workspaceId: string,
+    sessionId: string,
+    decisionId: string,
+    run: (
+      archive: (
+        candidate: InboxActionCandidate,
+        reserve: () => boolean,
+        assertCurrent: () => void,
+      ) => Promise<InboxAuditEntry | undefined>,
+    ) => Promise<void>,
+  ): Promise<boolean>;
+}
+
 export function createInboxActionExecutor<TRuntime = unknown>(
   deps: InboxExecutorDeps<TRuntime>,
-): InboxActionExecutor {
+): InboxAgentExecutor {
   const now = deps.now ?? Date.now;
   const candidateTtlMs =
     typeof deps.candidateTtlMs === 'number' &&
@@ -572,6 +589,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
 
   const candidateMap = new Map<string, StoredCandidate>();
   const inFlightTargets = new Set<string>();
+  const activeDecisions = new Set<string>();
   const inFlightUndos = new Set<string>();
   const restoredAudit = auditFilePath
     ? restoreAudit(auditFilePath, maxAuditEntries, maxSuppressionEntries)
@@ -781,7 +799,10 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     }
   }
 
-  function recordAudit(entry: InboxAuditEntry): InboxAuditEntry {
+  function recordAudit(
+    entry: InboxAuditEntry,
+    strict = false,
+  ): InboxAuditEntry {
     if (entry.kind === 'archive_session' && entry.status === 'succeeded') {
       for (const existing of auditEntries) {
         if (
@@ -811,7 +832,8 @@ export function createInboxActionExecutor<TRuntime = unknown>(
     trimAuditHistory();
     pruneLifts();
     invalidateSuppressionIndex();
-    persistAudit();
+    if (strict) writeAuditSnapshot();
+    else persistAudit();
     return { ...entry };
   }
 
@@ -1149,6 +1171,77 @@ export function createInboxActionExecutor<TRuntime = unknown>(
   }
 
   return {
+    archiveProof(actionId) {
+      if (!auditFilePath) return;
+      const { entries, suppressions } = restoreAudit(
+        auditFilePath,
+        maxAuditEntries,
+        maxSuppressionEntries,
+      );
+      return [...entries, ...suppressions].find(
+        (e) =>
+          e.actionId === actionId &&
+          e.kind === 'archive_session' &&
+          e.source === 'autopilot' &&
+          (e.status === 'succeeded' ||
+            e.status === 'undone' ||
+            e.status === 'failed'),
+      );
+    },
+    async withTargetLock(workspaceId, sessionId, decisionId, run) {
+      const key = makeTargetKey(workspaceId, sessionId);
+      if (inFlightTargets.has(key)) return activeDecisions.has(decisionId);
+      inFlightTargets.add(key);
+      activeDecisions.add(decisionId);
+      try {
+        await run(async (input, reserve, assertCurrent) => {
+          const candidate = validateCandidate(input);
+          if (
+            !auditFilePath ||
+            candidate.kind !== 'archive_session' ||
+            candidate.workspaceId !== workspaceId ||
+            candidate.sessionId !== sessionId ||
+            candidate.source !== 'autopilot' ||
+            isAutopilotSuppressed(candidate) ||
+            pendingUndos.some(
+              (p) => p.workspaceId === workspaceId && p.sessionId === sessionId,
+            )
+          )
+            return;
+          const runtime = deps.getTrustedRuntime(workspaceId);
+          if (
+            runtime === undefined ||
+            (await deps.isSessionIdle(runtime, sessionId)) !== true ||
+            (await deps.hasActivePrWatch(runtime, sessionId)) !== false ||
+            deps.getTrustedRuntime(workspaceId) !== runtime ||
+            ![candidate, ...(candidate.mergedEvents ?? [])].every(
+              (r) =>
+                deps.isEventVersionCurrent(r.eventId, r.eventVersion) === true,
+            )
+          )
+            return;
+          writeAuditSnapshot();
+          if (reserve() !== true) return;
+          const result = await deps.archiveSession(
+            runtime,
+            sessionId,
+            assertCurrent,
+          );
+          return recordAudit(
+            makeAuditEntry(
+              candidate,
+              result.ok ? 'succeeded' : 'failed',
+              now(),
+            ),
+            true,
+          );
+        });
+        return true;
+      } finally {
+        activeDecisions.delete(decisionId);
+        inFlightTargets.delete(key);
+      }
+    },
     registerCandidates(candidates: readonly InboxActionCandidate[]): void {
       if (!Array.isArray(candidates)) {
         throw new InboxExecutionError('Candidates must be an array', 400);

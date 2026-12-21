@@ -101,7 +101,7 @@ type Outcome =
       sessionId: string;
     };
 
-async function matchesIsolation(
+export async function matchesInboxIsolation(
   runtime: WorkspaceRuntime,
   sessionId: string,
   expectedSlug?: string,
@@ -276,7 +276,11 @@ export async function resolveInboxSession(
       return reconcile;
     if (
       operation.action === 'create_session' &&
-      !(await matchesIsolation(runtime, sessionId, operation.worktree?.slug))
+      !(await matchesInboxIsolation(
+        runtime,
+        sessionId,
+        operation.worktree?.slug,
+      ))
     )
       return reconcile;
     const after = await inspect(sessionId);

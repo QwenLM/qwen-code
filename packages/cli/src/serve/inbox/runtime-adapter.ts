@@ -1147,13 +1147,18 @@ export function createInboxRuntimeExecutorDeps(
     async archiveSession(
       runtime: WorkspaceRuntime,
       sessionId: string,
+      assertAdmission?: () => void,
     ): Promise<{ ok: true } | { ok: false; reason: string }> {
       try {
-        const assertCanMutate = captureRuntimeGenerationAssertion(
+        const assertGeneration = captureRuntimeGenerationAssertion(
           workspaceRegistry,
           runtime,
         );
-        assertCanMutate?.();
+        const assertCanMutate = () => {
+          assertGeneration?.();
+          assertAdmission?.();
+        };
+        assertCanMutate();
         const service = createWorkspaceRuntimeSessionService(runtime, {
           onWarning: logSessionArchiveWarning,
         });
@@ -1172,7 +1177,7 @@ export function createInboxRuntimeExecutorDeps(
               }),
             ),
         );
-        assertCanMutate?.();
+        assertGeneration?.();
         if (result.errors.length > 0) {
           return {
             ok: false,

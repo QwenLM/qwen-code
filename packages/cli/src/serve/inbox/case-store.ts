@@ -70,7 +70,14 @@ const item = z.strictObject({
   decision: decision.optional(),
 });
 const receipt = z.strictObject({ id, sessionId: id, turnId: id.optional() });
+const evidence = z.strictObject({
+  head: id,
+  threads: z.array(id),
+  signals: z.array(id),
+});
 const entry = z.strictObject({
+  evidence: evidence.optional(),
+  verified: z.strictObject({ head: id, at: revision }).optional(),
   case: item,
   seen: z.array(ref).min(1),
   history: z.array(
@@ -96,6 +103,9 @@ const entry = z.strictObject({
       key: id,
       decisionId: id,
       action: decision.shape.action,
+      target: id.optional(),
+      worktree: z.boolean().optional(),
+      threads: z.array(id).optional(),
       receipt: receipt.optional(),
     }),
   ),
@@ -263,9 +273,10 @@ export function createInboxCaseStore(deps: Dependencies) {
           ),
         );
       }
-      if (origin && terminal(origin.case.state))
+      // Worker notifications must not invalidate a proposal or become PR evidence.
+      if (origin)
         return { accepted: false, case: structuredClone(origin.case) };
-      const key = origin?.case.correlationKey ?? correlation(input);
+      const key = correlation(input);
       const event = input.event;
       let active: Entry | undefined;
       for (const row of rows.values()) {
@@ -311,9 +322,11 @@ export function createInboxCaseStore(deps: Dependencies) {
       c.title = input.title;
       c.summary = input.summary;
       const tracking =
+        c.state === 'verifying' ||
         c.state === 'dispatching' ||
         c.state === 'running' ||
         row.intents.some((i) => !i.receipt);
+      delete row.verified;
       if (tracking) row.review = true;
       else clearPlan(row);
       return {
@@ -324,6 +337,24 @@ export function createInboxCaseStore(deps: Dependencies) {
           tracking ? 'review_required' : 'evidence',
         ),
       };
+    },
+    *scheduling() {
+      for (const row of rows.values()) {
+        const c = row.case;
+        const uncertain = row.intents.some((i) => !i.receipt);
+        if (
+          (uncertain ||
+            [
+              'pending',
+              'analyzing',
+              'ready',
+              'dispatching',
+              'running',
+            ].includes(c.state)) &&
+          deps.visible(c.workspaceId)
+        )
+          yield structuredClone(c);
+      }
     },
     list({
       state,
@@ -354,8 +385,8 @@ export function createInboxCaseStore(deps: Dependencies) {
       return structuredClone({ case: c, history });
     },
     journal(caseId: string) {
-      const { feedback, intents, review } = lookup(caseId);
-      return structuredClone({ feedback, intents, review });
+      const { feedback, intents, review, evidence, verified } = lookup(caseId);
+      return structuredClone({ feedback, intents, review, evidence, verified });
     },
     analyze(caseId: string, expected: number) {
       return save(edit(caseId, expected, ['pending']), 'analyzing', 'analysis');
@@ -366,6 +397,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       plan: Omit<InboxDecision, 'id' | 'caseRevision'>,
       policyIds: string[],
       mode: 'assist' | 'automatic',
+      snapshot?: z.input<typeof evidence>,
     ) {
       const row = edit(caseId, expected, ['analyzing']);
       check(plan.settingsRevision === deps.settingsRevision());
@@ -386,6 +418,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       )
         check(d.targetSessionId, 400);
       if (d.action === 'dispatch_playbook') check(d.playbookId, 400);
+      row.evidence = snapshot;
       row.case.decision = d;
       row.case.policyIds = policyIds;
       if (d.action === 'defer') return save(row, 'deferred', 'defer');
@@ -443,7 +476,31 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (choice === 'redirect') clearPlan(row);
       return save(row, state, choice, decisionId);
     },
-    reserve(caseId: string, expected: number, decisionId: string) {
+    hold(caseId: string, expected: number, reason: string) {
+      const row = edit(caseId, expected, [
+        'ready',
+        'analyzing',
+        'verifying',
+        'pending',
+      ]);
+      record(row, 'result', reason);
+      return save(row, 'awaiting_user', reason);
+    },
+    replan(caseId: string, expected: number) {
+      const row = edit(caseId, expected, ['verifying']);
+      const reason = row.verified ? 'archive_review' : 'retry';
+      record(row, 'result', reason);
+      const decisionId = row.case.decision?.id;
+      clearPlan(row);
+      return save(row, 'pending', reason, decisionId);
+    },
+    reserve(
+      caseId: string,
+      expected: number,
+      decisionId: string,
+      target?: string,
+      worktree?: boolean,
+    ) {
       const current = lookup(caseId);
       const previous = current.intents.find((i) => i.decisionId === decisionId);
       if (previous) return { fresh: false, key: previous.key };
@@ -465,10 +522,33 @@ export function createInboxCaseStore(deps: Dependencies) {
         ].includes(d.action),
       );
       const key = randomUUID();
-      row.intents.push({ key, decisionId, action: d.action });
+      check(!target || !d.targetSessionId || target === d.targetSessionId);
+      row.review = false;
+      if (d.action !== 'archive_session') delete row.verified;
+      row.intents.push({
+        key,
+        decisionId,
+        action: d.action,
+        target,
+        worktree,
+        threads: row.evidence?.threads,
+      });
       row.case.attempts++;
       save(row, 'dispatching', 'intent');
       return { fresh: true, key };
+    },
+    notDelivered(caseId: string, key: string) {
+      const row = structuredClone(lookup(caseId));
+      const intent = row.intents.at(-1);
+      check(intent && intent.key === key && !intent.receipt);
+      // Only a proven negative can release the slot. Never fabricate a receipt.
+      row.intents.pop();
+      record(row, 'result', 'not_delivered');
+      return save(
+        row,
+        row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
+        'not_delivered',
+      );
     },
     uncertain(caseId: string, key: string) {
       const row = structuredClone(lookup(caseId));
@@ -505,7 +585,7 @@ export function createInboxCaseStore(deps: Dependencies) {
           ),
         );
       }
-      const target = row.case.decision?.targetSessionId;
+      const target = intent.target ?? row.case.decision?.targetSessionId;
       check(!target || target === result.sessionId);
       intent.receipt = result;
       row.case.sessionId = result.sessionId;
@@ -518,6 +598,13 @@ export function createInboxCaseStore(deps: Dependencies) {
         return save(row, 'pending', 'bound', intent.decisionId);
       }
       return save(row, 'running', 'receipt');
+    },
+    verified(caseId: string, expected: number, head: string) {
+      const row = edit(caseId, expected, ['verifying']);
+      row.review = false;
+      row.verified = { head, at: Date.now() };
+      record(row, 'result', 'verified');
+      return save(row, 'verifying', 'archive_cooldown');
     },
     verify(caseId: string, expected: number) {
       const row = edit(caseId, expected, ['running']);

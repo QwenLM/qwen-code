@@ -349,7 +349,14 @@ it('aborts execution before admission but leaves recovered turns alone', async (
       ),
   );
   start();
+  const budget = options.execute.mock.calls[0][3];
+  expect(budget()).toBe(true);
+  rows.set('3', row('3', 'running'));
+  expect(budget()).toBe(false);
+  rows.delete('3');
+  expect(budget()).toBe(true);
   settings.workspaceIds = ['b'];
+  expect(budget()).toBe(false);
   runner.refresh();
   await vi.advanceTimersByTimeAsync(0);
   expect(options.execute).toHaveBeenCalledTimes(1);
