@@ -122,8 +122,8 @@ describe('project tools', () => {
           ...args,
           path: canonical,
           expectedDirectory: {
-            dev: expect.any(Number),
-            ino: expect.any(Number),
+            dev: expect.stringMatching(/^\d+$/),
+            ino: expect.stringMatching(/^\d+$/),
           },
           action: 'create',
         },

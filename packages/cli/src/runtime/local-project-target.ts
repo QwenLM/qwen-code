@@ -9,8 +9,8 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
 
 interface DirectoryIdentity {
-  dev: number;
-  ino: number;
+  dev: string;
+  ino: string;
 }
 
 function isLocalPath(path: string): boolean {
@@ -29,6 +29,11 @@ export function prepareLocalProjectTarget(
   if (!isLocalPath(rawPath)) {
     throw new Error('Project path must be an absolute local path');
   }
+  if (
+    rawPath.split(process.platform === 'win32' ? /[\\/]/ : '/').includes('..')
+  ) {
+    throw new Error('Project path must not contain parent-directory segments');
+  }
   const absolute = resolve(rawPath);
   if (kind !== 'existing' && dirname(absolute) === absolute) {
     throw new Error('Project path must name a new directory');
@@ -41,22 +46,23 @@ export function prepareLocalProjectTarget(
   if (!isLocalPath(path)) {
     throw new Error('Project path must resolve to an absolute local path');
   }
-  const identity = lstatSync(directory);
-  assertLocalProjectDirectory(directory, identity);
-  return { path, expectedDirectory: { dev: identity.dev, ino: identity.ino } };
+  return { path, expectedDirectory: readLocalProjectDirectory(directory) };
 }
 
 export function assertLocalProjectDirectory(
   path: string,
   expected: DirectoryIdentity,
 ): void {
-  const current = lstatSync(path);
-  if (
-    !current.isDirectory() ||
-    current.dev !== expected.dev ||
-    current.ino !== expected.ino ||
-    realpathSync.native(path) !== path
-  ) {
+  const current = readLocalProjectDirectory(path);
+  if (current.dev !== expected.dev || current.ino !== expected.ino) {
     throw new Error('Workspace directory changed before registration');
   }
+}
+
+export function readLocalProjectDirectory(path: string): DirectoryIdentity {
+  const current = lstatSync(path, { bigint: true });
+  if (!current.isDirectory() || realpathSync.native(path) !== path) {
+    throw new Error('Workspace directory changed before registration');
+  }
+  return { dev: String(current.dev), ino: String(current.ino) };
 }

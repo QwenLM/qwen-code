@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { assertLocalProjectDirectory } from '../../runtime/local-project-target.js';
+import {
+  assertLocalProjectDirectory,
+  readLocalProjectDirectory,
+} from '../../runtime/local-project-target.js';
 import {
   readWorkspaceActivity,
   type WorkspaceRemovalActivity,
@@ -20,7 +23,7 @@ import {
   translateAndCheckAbsoluteWorkspacePath,
   MAX_WORKSPACE_PATH_LENGTH,
 } from '@qwen-code/acp-bridge/workspacePaths';
-import { lstatSync, readlinkSync, realpathSync, type Stats } from 'node:fs';
+import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
@@ -1666,9 +1669,11 @@ export function registerWorkspaceManagementRoutes(
       return sealedRegistration;
     }
 
-    let directory: Stats;
+    let directoryIdentity:
+      | ReturnType<typeof readLocalProjectDirectory>
+      | undefined;
     try {
-      directory = await stat(canonical);
+      const directory = await stat(canonical);
       if (!directory.isDirectory()) {
         return registrationError(
           400,
@@ -1676,6 +1681,8 @@ export function registerWorkspaceManagementRoutes(
           'invalid_path',
         );
       }
+      if (checkModelCaller)
+        directoryIdentity = readLocalProjectDirectory(canonical);
     } catch {
       return registrationError(
         400,
@@ -1690,12 +1697,14 @@ export function registerWorkspaceManagementRoutes(
       return sealedRegistration;
     }
 
-    const assertCanCommit = checkModelCaller
-      ? () => {
-          checkModelCaller();
-          assertLocalProjectDirectory(canonical, directory);
-        }
-      : undefined;
+    const approvedDirectory = directoryIdentity;
+    const assertCanCommit =
+      checkModelCaller && approvedDirectory
+        ? () => {
+            checkModelCaller();
+            assertLocalProjectDirectory(canonical, approvedDirectory);
+          }
+        : undefined;
 
     // The duplicate / in-flight / nesting checks and `inFlight.add` below run
     // synchronously (no `await` between them), so concurrent POSTs for the
@@ -3141,7 +3150,8 @@ export function registerWorkspaceManagementRoutes(
         }
         const parent = dirname(path);
         try {
-          const parentIdentity = expectedDirectory ?? lstatSync(parent);
+          const parentIdentity =
+            expectedDirectory ?? readLocalProjectDirectory(parent);
           const checkParent = () => {
             checkCaller();
             assertLocalProjectDirectory(parent, parentIdentity);
@@ -3253,7 +3263,7 @@ export function registerWorkspaceManagementRoutes(
               operationFinished();
             }
           }
-          const directory = lstatSync(path);
+          const directory = readLocalProjectDirectory(path);
           checkTarget = () => {
             checkParent();
             assertLocalProjectDirectory(path, directory);

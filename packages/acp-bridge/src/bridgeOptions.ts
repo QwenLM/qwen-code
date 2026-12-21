@@ -274,7 +274,7 @@ export type ProjectOperation =
       path: string;
       name?: string;
       url?: string;
-      expectedDirectory?: { dev: number; ino: number };
+      expectedDirectory?: { dev: string; ino: string };
     }
   | { action: 'rename'; id: string; name: string }
   | { action: 'remove'; id: string };

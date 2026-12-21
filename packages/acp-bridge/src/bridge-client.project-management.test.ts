@@ -129,6 +129,22 @@ describe('BridgeClient project operations', () => {
     expect(execute).not.toHaveBeenCalled();
   });
 
+  it('preserves directory identities beyond the JavaScript safe integer range', async () => {
+    const { call, execute } = setup();
+    const request = {
+      action: 'create',
+      kind: 'empty',
+      path: '/projects/folder',
+      expectedDirectory: { dev: '42', ino: '9223372036854775811' },
+    };
+    await call(request);
+    expect(execute).toHaveBeenCalledWith(
+      request,
+      expect.any(Function),
+      expect.any(AbortSignal),
+    );
+  });
+
   it('lists in a verified standalone prompt and rejects unverified prompts', async () => {
     const { call, entry, execute, publish } = setup();
     execute.mockResolvedValue({ projects: [] });

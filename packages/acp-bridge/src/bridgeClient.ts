@@ -340,10 +340,10 @@ function parseProjectOperation(value: unknown): ProjectOperation {
       (name === undefined || typeof name === 'string') &&
       only('action', 'kind', 'path', 'name', 'url', 'expectedDirectory') &&
       isRecord(expectedDirectory) &&
-      typeof expectedDirectory['dev'] === 'number' &&
-      Number.isSafeInteger(expectedDirectory['dev']) &&
-      typeof expectedDirectory['ino'] === 'number' &&
-      Number.isSafeInteger(expectedDirectory['ino']) &&
+      typeof expectedDirectory['dev'] === 'string' &&
+      /^[0-9]{1,20}$/.test(expectedDirectory['dev']) &&
+      typeof expectedDirectory['ino'] === 'string' &&
+      /^[0-9]{1,20}$/.test(expectedDirectory['ino']) &&
       (kind === 'git'
         ? typeof url === 'string'
         : (kind === 'empty' || kind === 'existing') && url === undefined)

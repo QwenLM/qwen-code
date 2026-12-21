@@ -7,7 +7,7 @@
 import { mkdir, mkdtemp, rename, rm, symlink } from 'node:fs/promises';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { expect, it } from 'vitest';
 import {
   assertLocalProjectDirectory,
@@ -45,3 +45,12 @@ it.each(['existing', 'empty', 'git'] as const)(
     }
   },
 );
+
+it('rejects ambiguous paths that traverse parent segments', () => {
+  expect(() =>
+    prepareLocalProjectTarget(
+      [realpathSync.native(tmpdir()), 'symlink', '..', 'new'].join(sep),
+      'empty',
+    ),
+  ).toThrow('parent-directory segments');
+});
