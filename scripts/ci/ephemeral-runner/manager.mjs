@@ -694,6 +694,11 @@ export function createManager(config, dependencies = {}) {
   }
 
   async function cleanup(slot, state) {
+    // Every teardown step below can throw, and a throw leaves the slot live
+    // until a retry succeeds. Revoke the model bearer first so a failed
+    // cleanup cannot keep serving the job's token; close() stays on the
+    // confirmed path below, so replenishment still waits for real teardown.
+    slotProxies.get(slot)?.revoke?.();
     const containers = await listContainers(slot);
     const networks = await listNetworks(slot);
     let orphanLabels = null;

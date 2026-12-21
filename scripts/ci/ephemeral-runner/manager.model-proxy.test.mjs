@@ -250,3 +250,61 @@ test('modelProxy fails closed when proxy close fails during cleanup', async (t) 
   failClose = false;
   await manager.cycle(1);
 });
+
+test('modelProxy revokes the slot token when container cleanup fails', async (t) => {
+  const f = await minimalFixture(t);
+  const keyFile = join(f.config.stateDir, 'model.key');
+  await writeFile(keyFile, 'real-upstream-key\n', { mode: 0o600 });
+
+  let failRemove = true;
+  const command = (program, args, options) => {
+    if (failRemove && program === 'docker' && args[0] === 'rm')
+      return Promise.reject(new Error('container removal failed'));
+    return f.command(program, args, options);
+  };
+
+  const started = [];
+  const startModelProxy = async (opts) => {
+    const handle = {
+      port: 43001,
+      bindHost: opts.bindHost,
+      clientHost: opts.clientHost,
+      baseUrl: `http://${opts.clientHost}:43001`,
+      token: 'ephemeral-token',
+      revoked: false,
+      closed: false,
+      revoke() {
+        this.revoked = true;
+      },
+      async close() {
+        this.revoked = true;
+        this.closed = true;
+      },
+    };
+    started.push(handle);
+    return handle;
+  };
+
+  const manager = createManager(
+    {
+      ...f.config,
+      modelProxy: {
+        upstreamBaseUrl: 'https://example.invalid/v1',
+        upstreamApiKeyFile: keyFile,
+        allowedModels: ['test-model'],
+      },
+    },
+    { command, startModelProxy },
+  );
+
+  await assert.rejects(manager.cycle(1), /container removal failed/);
+  // Access is gone even though teardown is not: a failed container removal
+  // must not leave the job's model bearer usable, and must not report the
+  // proxy as closed either, so the slot is not replenished.
+  assert.equal(started[0].revoked, true);
+  assert.equal(started[0].closed, false);
+
+  failRemove = false;
+  await manager.cycle(1);
+  assert.equal(started[0].closed, true);
+});
