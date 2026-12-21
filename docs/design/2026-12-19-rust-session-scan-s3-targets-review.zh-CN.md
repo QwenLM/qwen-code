@@ -2,7 +2,7 @@
 
 [English](2026-12-19-rust-session-scan-s3-targets-review.md) | [简体中文](2026-12-19-rust-session-scan-s3-targets-review.zh-CN.md)
 
-- **状态：** 已实现；六枚预编译二进制均已提交，内嵌源码摘要 `0d40a4f33f16`（见 §6）
+- **状态：** 已实现；六枚预编译二进制均已提交，内嵌源码摘要 `b3b7735e1e93`（见 §6）
 - **日期：** 2026-12-19
 - **基线提交：** `f35841226fd2d6877de95daf32ed306289c032f8`
 - **承接：** [#21164 常驻 worker](rust-session-scan-persistent-worker.zh-CN.md)、[#21165 walk-contained](2026-12-17-rust-walk-contained-managed-glob.zh-CN.md)
@@ -49,7 +49,7 @@
 | 风险 / 约束                                                                                       | 缓解                                                                                                                                                                                                                                                                           |
 | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | 宿主机仅能交叉编译 `x64-linux` 与 `riscv64-linux`（无 arm64/darwin/win32 交叉链接器或 macOS SDK） | 本机重编这两枚；从 `Verify Session Scan helper` CI 工件回填 `arm64-linux`、`arm64-darwin`、`x64-darwin`、`x64-win32`（§6）。绝不伪造二进制。                                                                                                                                   |
-| 移动摘要会使已提交二进制在回填前过期                                                              | 回填已完成：六枚二进制均内嵌 `0d40a4f33f16`；digest 守卫（`session-scan-build.test.js`）现从 release 矩阵推导 target 列表，而非硬编码四个，未来新增 target 不会再绕过它。                                                                                                      |
+| 移动摘要会使已提交二进制在回填前过期                                                              | 回填已完成：六枚二进制均内嵌 `b3b7735e1e93`；digest 守卫（`session-scan-build.test.js`）现从 release 矩阵推导 target 列表，而非硬编码四个，未来新增 target 不会再绕过它。                                                                                                      |
 | 为两个新平台要求 `session-scan`，会让「打包已发布 CLI 包」的路径失败                              | `release-sdk.yml` 默认 `npm_latest`，打包的是已发布 stable CLI（0.30.6、0.30.8 与 0.30.9 在这两个平台只有 ripgrep）。`nativeToolShipsAtVersion` 对所有读取已发布包的消费者按 0.30.10 门控这两个晚到 target；从工作树构建的路径仍无条件严格。                                   |
 | Windows 无法表达 FIFO / nofollow 软链夹具                                                         | `isUnix` 守卫在 Windows 上恰好跳过这些夹具；digest + 跨平台 parity 仍门禁 Windows 二进制。Unix 路径不变并已本机复验。                                                                                                                                                          |
 | 共享路径的 Rust 改动可能破坏非宿主 target                                                         | `cargo check --release -D warnings`（生产、非测试）在全部 6 个 target 通过，含新增 `x86_64-apple-darwin` 与 `x86_64-pc-windows-msvc`。                                                                                                                                         |
@@ -59,7 +59,7 @@
 
 ## 5. 验证
 
-- **Rust 单测：** `QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo test --offline` → **180 过，0 败**（原 178；+2 新夹具，−1 合并）。
+- **Rust 单测：** `QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 CARGO_ENCODED_RUSTFLAGS="-D\x1fwarnings" cargo test --offline` → **180 过，0 败**（原 178；+2 新夹具，−1 合并）。同一命令现在在 Windows runner 上原生运行：junction containment 用例与 `unsupported` 指纹帧均通过；7 个 `search_text` 缓存/probe 用例（生产代码即 Unix-only）改为 `cfg(unix)` 门控，不再在 Windows 上失败。
 - **6 target 生产交叉检查：** `cargo check --release --offline --target <t>` 配 `-D warnings` 对 `x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`aarch64-apple-darwin`、`riscv64gc-unknown-linux-musl`、`x86_64-pc-windows-msvc`、`x86_64-apple-darwin` 全部通过。`cargo check --tests --target x86_64-pc-windows-msvc` 配 `-D warnings` 现在同样干净，这正是 Windows 腿能跑原生 `cargo test` 的前提。
 - **变异见证（均 KILLED 后还原）：**
   - (b) `OpaqueFallback => parent`（当作 Missing）→ `symlinked_nested_gitignore_fails_open_and_keeps_root_ignored_build` 失败（keep.ts 被剪）。
@@ -79,7 +79,7 @@
 
 - [x] CI 矩阵以相同 digest/parity battery 构建并验证 `x64-darwin` 与 `x64-win32`；release 矩阵与 `PREBUILT_SESSION_SCAN_TARGETS` 均发货两者。
 - [x] Rust 评审项 (a)–(d) 落地并附变异/夹具证据；6 target `-D warnings` 交叉检查干净。
-- [x] 六枚二进制均内嵌源码摘要 `0d40a4f33f163d78e7c1dbb496a2619e0eb683bb1b823dd86a98c881e2addf75`：`x64-linux` 与 `riscv64-linux` 本机重编，其余四枚在校验格式与内嵌摘要后从本 head 的 `Verify Session Scan helper` run 回填。
+- [x] 六枚二进制均内嵌源码摘要 `b3b7735e1e93636f19c6d69034c73d4ab414001be6eb93971c4fa8786a8d99c9`：`x64-linux` 与 `riscv64-linux` 本机重编，其余四枚在校验格式与内嵌摘要后从本 head 的 `Verify Session Scan helper` run 回填。
 - [x] digest 守卫覆盖每个发货 target：列表从 `NATIVE_PLATFORM_SPECS` 推导（`.exe` 叶名取自 `NATIVE_VENDOR_TOOLS`），不再硬编码四个。
 - [x] 已发布包兼容性保持：`macos-native-helpers` 夹具补齐新成员，`nativeToolShipsAtVersion` 在 `bundle-cli-from-npm` 与 SDK tarball 校验器中按 0.30.10 门控两个晚到 target。
 - [x] `x64-win32/qwen-session-scan.exe` 提交权限位为 `100644`，与 `ripgrep/x64-win32/rg.exe` 及下方步骤一致。出于同一原因，helper 工作流对已提交二进制的断言改为按平台分支（win32 用 `test -f`，其余用 `test -x`），与本就排除 `-win32` 的 `check-release-tarball-exec-bits.mjs` 对齐；该分支由工作流用例钉住。

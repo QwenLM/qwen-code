@@ -270,13 +270,15 @@ pub(crate) fn cmd_dir_fingerprint(dir: &str, threads: usize, max_files: usize) -
     cmd_dir_fingerprint_with_io(dir, threads, max_files, stdout.lock(), &cancel)
 }
 
-// Every case here needs Unix stat semantics (inode/ctime, non-UTF-8 names) or
-// symlinks; the Windows helper only emits the `unsupported` frame.
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
+    #[cfg(unix)]
     use super::*;
+    #[cfg(unix)]
     use std::fs;
+    #[cfg(unix)]
     use std::path::PathBuf;
+    #[cfg(unix)]
     use std::sync::atomic::{AtomicU64, Ordering};
 
     #[cfg(unix)]
@@ -495,29 +497,20 @@ mod tests {
         assert!(out.contains("[\"ok.jsonl\","), "{out}");
         assert_eq!(out.matches("[\"").count(), 1, "{out}");
     }
-}
 
-// The TS layer maps this frame to `undefined`; the worker suites assert that
-// fallback on Windows, so pin the frame itself here.
-#[cfg(all(test, windows))]
-mod windows_tests {
-    use super::*;
-    use std::sync::atomic::AtomicBool;
-
+    // The TS layer maps this frame to `undefined`; the worker suites assert
+    // that fallback on Windows, so pin the frame itself here.
+    #[cfg(windows)]
     #[test]
     fn windows_dir_fingerprint_reports_unsupported() {
         let dir = std::env::temp_dir().join(format!(
-            "qwen-dir-fp-win-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "qwen-dir-fp-win-{}",
+            std::process::id()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let mut buf = Vec::new();
-        let cancel = AtomicBool::new(false);
-        fingerprint_dir_to_writer_with_cancel(&dir, 1, 10, &mut buf, &cancel).unwrap();
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        super::fingerprint_dir_to_writer_with_cancel(&dir, 1, 10, &mut buf, &cancel).unwrap();
         assert_eq!(
             String::from_utf8(buf).unwrap().trim(),
             r#"{"version":1,"kind":"unsupported"}"#
