@@ -78,6 +78,7 @@ function isExcludedByNoProxy(url: URL, noProxy: string): boolean {
         : 0;
   for (const token of value.split(/[,\s]+/)) {
     if (token === '') continue;
+    if (token === '*') return true;
     let hostToken = token;
     let entryPort = 0;
     const bracketed = /^(\[[^\]]+\])(?::(\d+))?$/.exec(token);

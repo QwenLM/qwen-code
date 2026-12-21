@@ -217,6 +217,46 @@ describe('GET /image-proxy proxy environment handling', () => {
     expect(dispatchers[2]).toBeInstanceOf(ProxyAgent);
   });
 
+  it('treats wildcard * inside a comma-separated NO_PROXY list as matching all hosts', async () => {
+    const base = await startProxyApp({
+      HTTPS_PROXY: 'http://127.0.0.1:1',
+      NO_PROXY: 'localhost, *',
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(PNG, {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+
+    const res = await clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('https://img.example/wildcard.png')}`,
+    );
+    expect(res.status).toBe(200);
+    const dispatcher = (
+      fetchSpy.mock.calls[0]![1] as RequestInit & { dispatcher?: unknown }
+    ).dispatcher;
+    expect(dispatcher).toBeInstanceOf(Agent);
+  });
+
+  it('prefers lowercase https_proxy over uppercase HTTPS_PROXY', async () => {
+    const { port: lowerPort, connects: lowerConnects } =
+      await startTunnelingProxy();
+    const { port: upperPort, connects: upperConnects } =
+      await startTunnelingProxy();
+    const base = await startProxyApp({
+      https_proxy: `http://127.0.0.1:${lowerPort}`,
+      HTTPS_PROXY: `http://127.0.0.1:${upperPort}`,
+    });
+
+    const res = await clientFetch(
+      `${base}/image-proxy?url=${encodeURIComponent('https://img.example/case.png')}`,
+    );
+    expect(res.status).toBe(502);
+    expect(lowerConnects).toHaveLength(1);
+    expect(upperConnects).toEqual([]);
+  });
+
   it('still rejects private and rebinding targets before touching the configured proxy', async () => {
     const { port: proxyPort, connects } = await startTunnelingProxy();
     const base = await startProxyApp({
