@@ -2652,20 +2652,58 @@ globalThis.fetch = async (url) => {
   });
   fs.mkdirSync(path.dirname(legacyX64Rg), { recursive: true });
   fs.writeFileSync(legacyX64Rg, 'broken-no-trace-x64-rg');
+  // Every shape that yields no usable declaration for the selected target:
+  // non-array export, a module that throws on import, an empty array, an entry
+  // without requiredTools, and a non-array requiredTools.
+  for (const brokenShape of [
+    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';",
+    "throw new Error('matrix cannot be loaded');",
+    'export const NATIVE_PLATFORM_SPECS = [];',
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64' }];",
+    "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: 'ripgrep' }];",
+  ]) {
+    fs.rmSync(runtimeDir, { recursive: true, force: true });
+    fs.writeFileSync(legacyReleaseMatrix, `${brokenShape}\n`);
+    const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.notEqual(brokenNoTraceRes.status, 0, brokenShape);
+    assert.match(
+      brokenNoTraceRes.stderr,
+      /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
+      brokenShape,
+    );
+  }
+
+  // An early release (module loads, no NATIVE_PLATFORM_SPECS export) stays
+  // accepted on a target whose pre-S3 table already required session-scan:
+  // arm64 has no late-target filtering to mask the early-release exclusion.
+  fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
+    recursive: true,
+    force: true,
+  });
+  const earlyArm64Rg = path.join(
+    sourceRoot,
+    'packages',
+    'core',
+    'vendor',
+    'ripgrep',
+    'arm64-darwin',
+    'rg',
+  );
+  fs.mkdirSync(path.dirname(earlyArm64Rg), { recursive: true });
+  fs.writeFileSync(earlyArm64Rg, 'early-arm64-rg');
   fs.rmSync(runtimeDir, { recursive: true, force: true });
   fs.writeFileSync(
     legacyReleaseMatrix,
-    "export const NATIVE_PLATFORM_SPECS = 'not-an-array';\n",
+    'export const INDEPENDENT_PACKAGES = [];\n',
   );
-  const brokenNoTraceRes = spawnSync(process.execPath, [testScript], {
+  const earlyArm64Res = spawnSync(process.execPath, [testScript], {
     encoding: 'utf8',
-    env,
+    env: arm64Env,
   });
-  assert.notEqual(brokenNoTraceRes.status, 0);
-  assert.match(
-    brokenNoTraceRes.stderr,
-    /Required vendored binary missing for desktop target darwin-x64: vendor\/session-scan\/x64-darwin\/qwen-session-scan/,
-  );
+  assert.equal(earlyArm64Res.status, 0, earlyArm64Res.stderr);
   fs.rmSync(path.join(sourceRoot, 'packages', 'core', 'vendor'), {
     recursive: true,
     force: true,

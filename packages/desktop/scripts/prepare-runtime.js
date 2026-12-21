@@ -32,13 +32,16 @@ if (refreshChecksums !== -1) {
 // ripgrep only there). Let the selected checkout's own matrix decide which
 // tools it must ship; isolated fixtures without that module fall back to the
 // table above.
-const sourceReleaseModule = fs.existsSync(
-  path.join(sourceRoot, 'scripts', 'release-packages.mjs'),
-)
-  ? await import(
-      pathToFileURL(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
-        .href
-    ).catch(() => null)
+const releaseMatrixPath = path.join(
+  sourceRoot,
+  'scripts',
+  'release-packages.mjs',
+);
+// Presence is tracked separately from a successful import: a matrix that exists
+// but cannot be loaded is broken data, not an absent one.
+const releaseMatrixPresent = fs.existsSync(releaseMatrixPath);
+const sourceReleaseModule = releaseMatrixPresent
+  ? await import(pathToFileURL(releaseMatrixPath).href).catch(() => null)
   : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
@@ -599,10 +602,12 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   const earlyRelease =
     sourceReleaseModule !== null &&
     !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
-  // A present but unusable export is a broken matrix: it must fail closed even
-  // when no directory trace of the tool exists to trip the heuristic below.
+  // A matrix that is present but yields no usable declaration for this target —
+  // an unloadable module, a non-array export, or an entry without a usable
+  // requiredTools — is broken data and must fail closed even when no directory
+  // trace of the tool exists to trip the heuristic below.
   const brokenMatrix =
-    sourceReleaseModule !== null && !earlyRelease && !declaresPlatforms;
+    releaseMatrixPresent && !earlyRelease && !hasExplicitDeclaration;
   const requiredTools = hasExplicitDeclaration
     ? declaredTools
     : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
