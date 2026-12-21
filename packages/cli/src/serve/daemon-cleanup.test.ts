@@ -20,6 +20,12 @@ import {
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
+import {
+  resetServeHost,
+  setServeHost,
+  type ServeManagedNpmPruneResult,
+  type ServeSelfUpdateHost,
+} from '@qwen-code/serve/host.js';
 
 const worktreeSweep = vi.hoisted(() => ({ impl: vi.fn() }));
 vi.mock(
@@ -57,6 +63,13 @@ describe('createDaemonCleanupController', () => {
   let workspace: string;
   let secondary: string;
   const nowMs = Date.parse('2026-12-13T12:00:00.000Z');
+  const nothingPruned: ServeManagedNpmPruneResult = {
+    removed: 0,
+    orphanedStagingRemoved: 0,
+    reclaimedBytes: 0,
+    errors: 0,
+  };
+  const prune = vi.fn<ServeSelfUpdateHost['pruneManagedNpmVersions']>();
 
   function registry(entries: Array<{ cwd: string; trusted?: boolean }>) {
     const runtimes = entries.map((entry, index) => ({
@@ -116,27 +129,6 @@ describe('createDaemonCleanupController', () => {
     return file;
   }
 
-  function seedUpdates(): { versions: string; old: string; active: string } {
-    const launcher = path.join(qwenHome, 'updates/npm', '574c8526593fb595');
-    const versions = path.join(launcher, 'versions');
-    for (const version of ['0.29.9', '0.29.8', '0.29.7', '0.29.6']) {
-      const dir = path.join(versions, version);
-      fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
-      fs.writeFileSync(path.join(dir, 'node_modules', 'bundle.js'), 'payload');
-      const old = new Date(nowMs - 10 * 24 * HOUR_MS);
-      fs.utimesSync(dir, old, old);
-    }
-    fs.writeFileSync(
-      path.join(launcher, 'active.json'),
-      JSON.stringify({ version: '0.29.7' }),
-    );
-    return {
-      versions,
-      old: path.join(versions, '0.29.6'),
-      active: path.join(versions, '0.29.7'),
-    };
-  }
-
   beforeEach(() => {
     rootDir = fs.mkdtempSync(
       path.join(fs.realpathSync(os.tmpdir()), 'qwen-daemon-cleanup-'),
@@ -148,17 +140,21 @@ describe('createDaemonCleanupController', () => {
       fs.mkdirSync(dir, { recursive: true });
     }
     vi.stubEnv('QWEN_HOME', qwenHome);
-    vi.stubEnv(
-      'QWEN_CODE_MANAGED_NPM_ROOT',
-      path.join(qwenHome, 'updates/npm'),
-    );
-    vi.stubEnv('QWEN_CODE_MANAGED_NPM_PIN', '');
     Storage.setRuntimeBaseDir(qwenHome);
+    prune.mockReset();
+    prune.mockResolvedValue(nothingPruned);
+    setServeHost({
+      getVersion: async () => '1.0.0',
+      selfUpdate: {
+        pruneManagedNpmVersions: prune,
+      } as unknown as ServeSelfUpdateHost,
+    });
     worktreeSweep.impl.mockReset();
     worktreeSweep.impl.mockResolvedValue({ removed: 0, reclaimedBytes: 0 });
   });
 
   afterEach(() => {
+    resetServeHost();
     Storage.setRuntimeBaseDir(null);
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
@@ -175,7 +171,6 @@ describe('createDaemonCleanupController', () => {
 
   it('dry-run reports every category and deletes nothing', async () => {
     const toolResult = seedOldToolResult();
-    const { old } = seedUpdates();
     const controller = makeController();
     const report = await controller.runCleanup({ dryRun: true });
     expect(report.dryRun).toBe(true);
@@ -183,20 +178,36 @@ describe('createDaemonCleanupController', () => {
       ...DAEMON_CLEANUP_CATEGORIES,
     ]);
     expect(fs.existsSync(toolResult)).toBe(true);
-    expect(fs.existsSync(old)).toBe(true);
+    expect(prune).toHaveBeenCalledWith(
+      expect.objectContaining({ dryRun: true }),
+    );
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(false);
     await controller.stop();
   });
 
-  it('reclaims old tool results and the oldest update while keeping the active version', async () => {
+  it('reclaims old tool results and prunes managed updates through the host', async () => {
     const toolResult = seedOldToolResult();
-    const { old, active } = seedUpdates();
+    prune.mockResolvedValue({
+      ...nothingPruned,
+      removed: 1,
+      orphanedStagingRemoved: 1,
+      reclaimedBytes: 7,
+    });
     const controller = makeController();
     const report = await controller.runCleanup({ reason: 'manual' });
     expect(report.totalErrors).toBe(0);
     expect(fs.existsSync(toolResult)).toBe(false);
-    expect(fs.existsSync(old)).toBe(false);
-    expect(fs.existsSync(active)).toBe(true);
+    expect(prune).toHaveBeenCalledWith(
+      expect.objectContaining({ keepVersions: 2, dryRun: false }),
+    );
+    expect(
+      report.categories.find((entry) => entry.category === 'updates'),
+    ).toEqual({
+      category: 'updates',
+      removed: 2,
+      reclaimedBytes: 7,
+      errors: 0,
+    });
     expect(fs.existsSync(daemonCleanupMarkerPath(workspace))).toBe(true);
     await controller.stop();
   });
@@ -476,13 +487,13 @@ describe('createDaemonCleanupController', () => {
   });
 
   it('reports the updates category skipped when its prune is incomplete', async () => {
-    const { versions } = seedUpdates();
-    const leases = path.join(path.dirname(versions), 'leases');
-    fs.mkdirSync(leases, { recursive: true });
-    // An unparseable lease proves nothing about its owner, so the pruner keeps
-    // the launcher's versions and reports incomplete. That must surface as a
-    // skipped category and withhold the marker, exactly like the other two.
-    fs.writeFileSync(path.join(leases, `${process.pid}.json`), '{not json');
+    // An incomplete prune must surface as a skipped category and withhold the
+    // marker, exactly like the other two.
+    prune.mockResolvedValue({
+      ...nothingPruned,
+      incomplete: true,
+      incompleteReason: 'managed_updates_unreadable',
+    });
     const controller = makeController();
     const report = await controller.runCleanup({ reason: 'scheduled' });
     expect(
@@ -499,11 +510,10 @@ describe('createDaemonCleanupController', () => {
     // The pruner's own debugLogger is a no-op without an active session, which
     // is exactly this context. Without the injected sink the operator sees a
     // permanently skipped updates category with no way to find the cause.
-    const { versions } = seedUpdates();
-    const leases = path.join(path.dirname(versions), 'leases');
-    fs.mkdirSync(leases, { recursive: true });
-    const leasePath = path.join(leases, `${process.pid}.json`);
-    fs.writeFileSync(leasePath, '{not json');
+    prune.mockImplementation(async (options) => {
+      options.onWarning?.('lease 1.json: unparseable record');
+      return { ...nothingPruned, incomplete: true };
+    });
     const warnings: string[] = [];
     const controller = makeController({
       daemonLog: { info: () => {}, warn: (message) => warnings.push(message) },
@@ -512,9 +522,17 @@ describe('createDaemonCleanupController', () => {
     expect(
       report.categories.find((entry) => entry.category === 'updates'),
     ).toMatchObject({ skipped: true });
-    const named = warnings.filter((line) => line.includes(leasePath));
-    expect(named.length).toBeGreaterThan(0);
-    expect(named.join('\n')).toContain('unparseable record');
+    expect(warnings).toEqual(['lease 1.json: unparseable record']);
+    await controller.stop();
+  });
+
+  it('reports nothing to prune when the host provides no self-update', async () => {
+    resetServeHost();
+    const controller = makeController();
+    const report = await controller.runCleanup({ categories: ['updates'] });
+    expect(report.categories).toEqual([
+      { category: 'updates', removed: 0, reclaimedBytes: 0, errors: 0 },
+    ]);
     await controller.stop();
   });
 

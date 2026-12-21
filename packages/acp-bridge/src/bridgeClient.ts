@@ -42,7 +42,7 @@ import {
   readAndUnlinkStagedPayload,
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
-} from './same-host-staging.js';
+} from './utils/same-host-staging.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -81,7 +81,7 @@ import {
   RETRY_STATUS_EVENT_TYPE,
   RETRY_STATUS_NOTIFICATION_METHOD,
   updateSessionRetryStatus,
-} from './retry-status.js';
+} from './utils/retry-status.js';
 import {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
@@ -92,8 +92,8 @@ import {
   parseWorkflowAncestorTrustRequest,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
   type WorkflowAncestorTrustHandler,
-} from './workflow-ancestor-trust.js';
-import { isValidExternalToolGuardDenialReason } from './externalToolGuard.js';
+} from './session/workflow-ancestor-trust.js';
+import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
 import type {
   BridgeOptions,
   ChannelDeliveryErrorCode,
@@ -127,31 +127,31 @@ import {
   mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
+import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
   isScheduledTaskRunSource,
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from './session-source.js';
-import type { PermissionMediator } from './permission.js';
+} from './session/session-source.js';
+import type { PermissionMediator } from './permission/permission.js';
 import type {
   PermissionRequestRecord,
   PermissionResolution,
-} from './permission.js';
+} from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type {
   SessionArtifactChange,
   SessionArtifactInput,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import {
   isSessionAttachmentReference,
   SessionAttachmentReferenceError,
   withAttachmentDegradationMarker,
   type SessionAttachmentReference,
   type SessionAttachmentStore,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -1192,6 +1192,7 @@ export class BridgeClient implements Client {
       event: ModelRouteHealthEvent,
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
+    private readonly onSessionReference?: BridgeOptions['onSessionReference'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1858,7 +1859,7 @@ export class BridgeClient implements Client {
       const resolve = this.onResolveSubSessionWorkspace;
       if (!resolve) throw RequestError.methodNotFound(method);
 
-      const callerSessionId = this.requireSubSessionCaller(params);
+      const callerSessionId = this.requireCallerSessionId(params);
       const workspace = params['workspace'];
       if (!isSubSessionWorkspaceSelector(workspace)) {
         throw RequestError.invalidParams(
@@ -1880,6 +1881,47 @@ export class BridgeClient implements Client {
     }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.sessionReference) {
+      if (!this.onSessionReference) throw RequestError.methodNotFound(method);
+      const callerSessionId = this.requireCallerSessionId(params);
+      const { promptId, sessionId, workspaceGeneration, cursor } = params;
+      if (
+        typeof promptId !== 'string' ||
+        !promptId ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        sessionId.toLowerCase() === callerSessionId.toLowerCase() ||
+        (workspaceGeneration !== undefined &&
+          (typeof workspaceGeneration !== 'string' || !workspaceGeneration)) ||
+        (cursor !== undefined &&
+          (!workspaceGeneration || typeof cursor !== 'string' || !cursor))
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid session reference',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const active = () =>
+        entry?.sessionId === callerSessionId &&
+        this.ownsSession(callerSessionId) &&
+        this.resolveEntry(callerSessionId) === entry &&
+        entry.activePromptId === promptId &&
+        ownsActivePrompt(entry, promptId);
+      if (!active()) return {};
+      const result = await this.onSessionReference({
+        sessionId,
+        ...(workspaceGeneration ? { workspaceGeneration } : {}),
+        ...(cursor ? { cursor } : {}),
+      }).catch(() => undefined);
+      if (!active() || !result) return {};
+      if (!workspaceGeneration) {
+        return 'workspaceGeneration' in result
+          ? { workspaceGeneration: result.workspaceGeneration }
+          : {};
+      }
+      return 'text' in result ? result : {};
     }
     if (
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
@@ -2692,7 +2734,7 @@ export class BridgeClient implements Client {
         `\`name\` exceeds the ${MAX_SUB_SESSION_NAME_CHARS}-character limit`,
       );
     }
-    const callerSessionId = this.requireSubSessionCaller(params);
+    const callerSessionId = this.requireCallerSessionId(params);
     const workspace = params['workspace'];
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];
@@ -2909,7 +2951,7 @@ export class BridgeClient implements Client {
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     if (!this.onQuerySubSessions) throw RequestError.methodNotFound(method);
-    const callerSessionId = this.requireSubSessionCaller(params);
+    const callerSessionId = this.requireCallerSessionId(params);
     const { requestId, taskIds, mode, timeoutMs } = params;
     if (
       typeof requestId !== 'string' ||
@@ -2976,7 +3018,7 @@ export class BridgeClient implements Client {
     }
   }
 
-  private requireSubSessionCaller(params: Record<string, unknown>): string {
+  private requireCallerSessionId(params: Record<string, unknown>): string {
     const callerSessionId = params['callerSessionId'];
     if (
       typeof callerSessionId !== 'string' ||

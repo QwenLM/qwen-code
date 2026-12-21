@@ -34,11 +34,13 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
 const extensionHarness = vi.hoisted(() => ({
   extensions: [] as unknown[],
   managerError: undefined as Error | undefined,
+  managerWorkspaceDir: undefined as string | undefined,
   registered: [] as unknown[],
 }));
 
 vi.mock('../extensions/utils.js', () => ({
-  getExtensionManager: async () => {
+  getExtensionManager: async (workspaceDir: string) => {
+    extensionHarness.managerWorkspaceDir = workspaceDir;
     if (extensionHarness.managerError) throw extensionHarness.managerError;
     return { getLoadedExtensions: () => extensionHarness.extensions };
   },
@@ -558,6 +560,7 @@ describe('loadChannelsFromExtensions', () => {
   beforeEach(() => {
     extensionHarness.extensions = [];
     extensionHarness.managerError = undefined;
+    extensionHarness.managerWorkspaceDir = undefined;
     extensionHarness.registered = [];
     extensionDir = mkdtempSync(path.join(tmpdir(), 'qws-ext-channel-'));
     stderr = vi
@@ -604,6 +607,12 @@ describe('loadChannelsFromExtensions', () => {
     expect(stdout.mock.calls.join('')).toContain(
       'Loaded channel "demo-ext" from "demo-extension"',
     );
+  });
+
+  it('scopes extension discovery to the explicit workspace directory', async () => {
+    await expect(loadChannelsFromExtensions('/workspace')).resolves.toBe(0);
+
+    expect(extensionHarness.managerWorkspaceDir).toBe('/workspace');
   });
 
   it('reports an unresolvable channel entry instead of registering it', async () => {
