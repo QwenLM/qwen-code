@@ -28,9 +28,10 @@ const mocks = vi.hoisted(() => {
     runCleanup: vi.fn(),
   }));
   const release = vi.fn(async () => {});
-  const ensureProcessManagedNpmVersionLease = vi.fn(async () => ({ release }));
+  const ensureManagedNpmVersionLease = vi.fn(async () => ({ release }));
   const registerDaemonCleanupRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
+  const registerDaemonStorageInventoryRoute = vi.fn();
   const registerDaemonUpdateRoutes = vi.fn();
   return {
     notifyDiskPressure,
@@ -39,9 +40,10 @@ const mocks = vi.hoisted(() => {
     getStatus,
     createDaemonCleanupController,
     release,
-    ensureProcessManagedNpmVersionLease,
+    ensureManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
     registerDaemonStatusRoutes,
+    registerDaemonStorageInventoryRoute,
     registerDaemonUpdateRoutes,
   };
 });
@@ -49,21 +51,26 @@ const mocks = vi.hoisted(() => {
 vi.mock('./daemon-cleanup.js', () => ({
   createDaemonCleanupController: mocks.createDaemonCleanupController,
 }));
-vi.mock('../utils/managed-npm-update.js', () => ({
-  ensureProcessManagedNpmVersionLease:
-    mocks.ensureProcessManagedNpmVersionLease,
-}));
 vi.mock('./routes/daemon-cleanup.js', () => ({
   registerDaemonCleanupRoutes: mocks.registerDaemonCleanupRoutes,
 }));
 vi.mock('./routes/daemon-status.js', () => ({
   registerDaemonStatusRoutes: mocks.registerDaemonStatusRoutes,
 }));
+vi.mock('./routes/daemon-storage-inventory.js', () => ({
+  registerDaemonStorageInventoryRoute:
+    mocks.registerDaemonStorageInventoryRoute,
+}));
 vi.mock('./routes/daemon-update.js', () => ({
   registerDaemonUpdateRoutes: mocks.registerDaemonUpdateRoutes,
 }));
 
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import {
+  resetServeHost,
+  setServeHost,
+  type ServeSelfUpdateHost,
+} from '@qwen-code/serve/host.js';
 
 const warnSnapshot: DiskSpaceSnapshot = {
   enabled: true,
@@ -94,9 +101,16 @@ function makeOptions(
 describe('registerDaemonControlRoutes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setServeHost({
+      getVersion: async () => '1.0.0',
+      selfUpdate: {
+        ensureManagedNpmVersionLease: mocks.ensureManagedNpmVersionLease,
+      } as unknown as ServeSelfUpdateHost,
+    });
   });
 
   afterEach(() => {
+    resetServeHost();
     vi.useRealTimers();
   });
 
@@ -107,6 +121,7 @@ describe('registerDaemonControlRoutes', () => {
     );
     expect(mocks.createDaemonCleanupController).not.toHaveBeenCalled();
     expect(mocks.registerDaemonCleanupRoutes).not.toHaveBeenCalled();
+    expect(mocks.registerDaemonStorageInventoryRoute).not.toHaveBeenCalled();
     expect(mocks.start).not.toHaveBeenCalled();
     expect(handle.getCleanupSnapshot()).toBeUndefined();
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledTimes(1);
@@ -188,7 +203,7 @@ describe('registerDaemonControlRoutes', () => {
   it('wires the cleanup controller into the cleanup routes and /daemon/status', () => {
     const handle = registerDaemonControlRoutes(
       {} as Application,
-      makeOptions(),
+      makeOptions({ opts: { token: 'runtime-token' } } as never),
     );
     expect(mocks.createDaemonCleanupController).toHaveBeenCalledTimes(1);
     const controller =
@@ -196,6 +211,13 @@ describe('registerDaemonControlRoutes', () => {
     expect(mocks.registerDaemonCleanupRoutes).toHaveBeenCalledWith(
       expect.anything(),
       expect.objectContaining({ cleanup: controller }),
+    );
+    expect(mocks.registerDaemonStorageInventoryRoute).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        collectInventory: expect.any(Function),
+        runtimeToken: 'runtime-token',
+      }),
     );
     expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledWith(
       expect.anything(),
@@ -220,7 +242,7 @@ describe('registerDaemonControlRoutes', () => {
         serveAppLifecycle: { addAppDrain } as never,
       }),
     );
-    expect(mocks.ensureProcessManagedNpmVersionLease).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureManagedNpmVersionLease).toHaveBeenCalledTimes(1);
     expect(addAppDrain).toHaveBeenCalledWith(handle.stop);
     await handle.stop();
     await handle.stop();

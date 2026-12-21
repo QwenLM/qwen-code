@@ -20,6 +20,7 @@ const repoRoot = path.resolve(
 
 const scannedRoots = [
   path.join(repoRoot, 'packages', 'cli', 'src', 'serve'),
+  path.join(repoRoot, 'packages', 'serve', 'src'),
   path.join(repoRoot, 'packages', 'acp-bridge', 'src'),
 ];
 
@@ -48,12 +49,33 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/inbox/conversation-model.ts',
+    {
+      reason:
+        'Anthropic proxy compatibility sends the build-injected CLI version in the claude-cli User-Agent, mirroring the Anthropic content generator client identity; the value is a read-only process-scoped version string.',
+      accesses: {
+        'key:CLI_VERSION': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/memory-import.ts',
     {
       reason:
         'Import refuses process-global legacy memory path overrides because native memory readers still consume them, even if a runtime overlay clears them.',
       accesses: {
         'computed:key': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/hosted-deliverable-publisher.ts',
+    {
+      reason:
+        'Session deliverables are a deployment-owned capability: the record_artifact opt-in and the per-deliverable content byte cap are process-scoped defaults, each read only as the fallback when the Workspace supplies no explicit value, and the cap is clamped to MANAGED_DELIVERABLE_MAX_TOTAL_BYTES.',
+      accesses: {
+        'key:QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES': 1,
+        'key:QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED': 1,
       },
     },
   ],
@@ -143,6 +165,20 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/hosted-settings-cache.ts',
+    {
+      reason:
+        'Hosted Harness settings caching validates the process-scoped settings root overrides (QWEN_HOME, QWEN_RUNTIME_DIR, QWEN_CODE_SYSTEM_SETTINGS_PATH, QWEN_CODE_SYSTEM_DEFAULTS_PATH) and snapshots any $VAR/${VAR} placeholders referenced in the loaded system/user settings, mirroring loadSettings() which resolves placeholders against the daemon process environment.',
+      accesses: {
+        'computed:name': 2,
+        'key:QWEN_CODE_SYSTEM_DEFAULTS_PATH': 1,
+        'key:QWEN_CODE_SYSTEM_SETTINGS_PATH': 1,
+        'key:QWEN_HOME': 1,
+        'key:QWEN_RUNTIME_DIR': 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/hosted-workspace-tool-turn.ts',
     {
       reason:
@@ -177,14 +213,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/session-control-plane.ts',
+    'packages/acp-bridge/src/session/session-control-plane.ts',
     {
       reason: 'The ACP bridge debug switch is process-scoped.',
       accesses: { 'key:QWEN_SERVE_DEBUG': 1 },
     },
   ],
   [
-    'packages/acp-bridge/src/process-registry.ts',
+    'packages/acp-bridge/src/channel/process-registry.ts',
     {
       reason:
         'Windows process-tree cleanup resolves the trusted System32 taskkill path from the process-scoped OS root.',
@@ -192,7 +228,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/spawnChannel.ts',
+    'packages/acp-bridge/src/channel/spawnChannel.ts',
     {
       reason:
         'Standalone channel spawning keeps a process-environment compatibility fallback.',
@@ -200,7 +236,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/acp-bridge/src/workspacePaths.ts',
+    'packages/acp-bridge/src/utils/workspacePaths.ts',
     {
       reason:
         'Whether the daemon runs inside a container sandbox is process-scoped: ' +
@@ -361,14 +397,36 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/managed-local-database.ts',
+    {
+      reason:
+        'The foreground Managed launcher resolves deployment-owned QWEN_MANAGED_LOCAL_DB_* overrides and operator-scoped managed.database.passwordEnv variables from its process environment at startup before any Workspace exists; callers may pass deps.env explicitly.',
+      accesses: {
+        whole: 1,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-local-runtime.ts',
     {
       reason:
-        'The foreground Managed launcher resolves its version-matched runtime and Java from deployment-owned process settings before any Workspace exists.',
+        'The foreground Managed launcher resolves its version-matched runtime and Java from deployment-owned process settings before any Workspace exists, checks DEV to decide whether to append source-checkout hints to diagnostics, and reads QWEN_MANAGED_LOCAL_STRICT_RUNTIME to disable compatible cache fallback.',
       accesses: {
+        'key:DEV': 1,
         'key:JAVA_HOME': 1,
         'key:PATH': 1,
         'key:QWEN_MANAGED_LOCAL_RUNTIME_DIR': 1,
+        'key:QWEN_MANAGED_LOCAL_STRICT_RUNTIME': 1,
+      },
+    },
+  ],
+  [
+    'packages/cli/src/serve/managed-local-state.ts',
+    {
+      reason:
+        'Opening the launcher-owned Managed local state directory locates git via host PATH with an otherwise scrubbed environment to verify that an ambient $HOME/.git or ~/.qwen/.git repository does not track the private data directory.',
+      accesses: {
+        'key:PATH': 1,
       },
     },
   ],
@@ -376,12 +434,13 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed-local-serve.ts',
     {
       reason:
-        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, and derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children.',
+        'The foreground Managed launcher starts its private Java and Hosted Harness processes from its own deployment environment, before any Workspace environment is resolved, derives the Hosted Harness OTEL_SERVICE_NAME from the launcher deployment env, and inspects deployment-level QWEN_MANAGED_AGENT_AOT when choosing whether to enable Spring AOT. It also reads the deployment-owned QWEN_SERVER_TOKEN override for the fused front-door bearer token without forwarding it to the private Java or Hosted Harness children, and scrubs configured database credential variables from the launcher environment before spawning children and restores them on shutdown.',
       accesses: {
+        'computed:name': 3,
         'key:OTEL_SERVICE_NAME': 2,
         'key:QWEN_HOSTED_HARNESS_OTEL_SERVICE_NAME': 1,
         'key:QWEN_SERVER_TOKEN': 1,
-        whole: 2,
+        whole: 3,
       },
     },
   ],
@@ -479,6 +538,26 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/__tests__/server-session-fixture.ts',
+    {
+      reason:
+        'Session list and transcript tests isolate QWEN_RUNTIME_DIR per test and restore or delete it during teardown.',
+      accesses: { 'key:QWEN_RUNTIME_DIR': 4 },
+    },
+  ],
+  [
+    'packages/cli/src/serve/__tests__/server-test-fixture.ts',
+    {
+      reason:
+        'The serve fixture saves and overrides QWEN_HOME and QWEN_RUNTIME_DIR for suite isolation, then restores or deletes each key during teardown.',
+      accesses: {
+        'key:QWEN_HOME': 2,
+        'key:QWEN_RUNTIME_DIR': 2,
+        'computed:key': 2,
+      },
+    },
+  ],
+  [
     'packages/cli/src/serve/managed-runtime-tool-executor.ts',
     {
       reason:
@@ -532,7 +611,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'embedded daemons restore the ambient value only at last close (delete when unset), and releases the same ' +
         'refcount on startup failure — four accesses: read, stamp, restore-delete, restore-write. The inherit-drop ' +
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
-        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
+        'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup. ' +
+        'The whole-object read passed to the reload result filter applies the Managed launcher child-env exclusions after env overrides reload.',
       accesses: {
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
@@ -550,7 +630,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:QWEN_SERVE_NO_MCP_POOL': 1,
         'key:QWEN_SERVE_NO_PERSISTENT_REGISTRATION': 1,
         'key:VITEST_WORKER_ID': 1,
-        whole: 7,
+        whole: 8,
       },
     },
   ],
@@ -630,6 +710,18 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'key:no_proxy': 2,
         whole: 6,
       },
+    },
+  ],
+  [
+    'packages/cli/src/serve/execution-sandbox/guards.ts',
+    {
+      reason:
+        'The execution-sandbox startup gate and its runtime re-check resolve ' +
+        'LSP opt-in through the shared helper, passing the process ' +
+        'environment so a daemon cannot certify a sandbox boot that would ' +
+        'still start language servers; only the process-scoped opt-in and ' +
+        'kill-switch keys are read.',
+      accesses: { whole: 2 },
     },
   ],
   [
@@ -741,6 +833,235 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'Reading the recorded daemon process start time shells out to ps, which must parse dates in the C locale regardless of the operator locale. The child inherits the process environment with LC_ALL/LANG pinned, so the whole env is copied once; no workspace overlay applies to a process-identity probe.',
       accesses: { whole: 1 },
+    },
+  ],
+  // The serve package; most of these modules moved here from the CLI.
+  [
+    'packages/serve/src/host.ts',
+    {
+      reason:
+        'The default host, used when no CLI host is installed, reports the build-injected version and default sandbox image; both are build constants of the process.',
+      accesses: { 'key:CLI_SANDBOX_IMAGE_URI': 1, 'key:CLI_VERSION': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/autofix-pr/schedule.ts',
+    {
+      reason:
+        'QWEN_CODE_SERVE marks a process that `qwen serve` spawned; whether this process runs in a daemon session is a property of the process.',
+      accesses: { 'key:QWEN_CODE_SERVE': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/autofix-pr/state.ts',
+    {
+      reason:
+        'QWEN_CODE_SERVE marks a process that `qwen serve` spawned, QWEN_CODE_SESSION_ID names the session the process belongs to, and QWEN_AUTOFIX_ANCHOR_DIR relocates the anchor store for the whole process; each describes the process, not a workspace.',
+      accesses: {
+        'key:QWEN_AUTOFIX_ANCHOR_DIR': 1,
+        'key:QWEN_CODE_SERVE': 1,
+        'key:QWEN_CODE_SESSION_ID': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/autofix-pr/watch-profile.ts',
+    {
+      reason:
+        'The watch-profile readers take the QWEN_AUTOFIX_PR_* overrides from an environment argument that defaults to the process environment.',
+      accesses: { whole: 3 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/autofix-pr/worktree.ts',
+    {
+      reason:
+        "The autofix worktree's git child keeps the user's git transport variables (GIT_SSH_COMMAND, GIT_ASKPASS, GIT_CONFIG_GLOBAL, ...) from the process environment, so fetches authenticate as the process owner.",
+      accesses: { 'computed:key': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/config-utils.ts',
+    {
+      reason:
+        'Channel webhook configs resolve `$NAME` references against the environment of the process running the channel, refusing internal secrets; the parsers take an environment argument that defaults to the process environment.',
+      accesses: { 'computed:envName': 1, whole: 4 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/review/lib/paths.ts',
+    {
+      reason:
+        'Generated review scripts live under the project directory and session named by QWEN_CODE_PROJECT_DIR and QWEN_CODE_SESSION_ID, read from the environment so the model cannot choose the path; the helpers take an environment argument that defaults to the process environment.',
+      accesses: { whole: 3 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/review/lib/sanitized-git-env.ts',
+    {
+      reason:
+        "Review's git children inherit the process environment with the GIT_* redirect variables removed, so git resolves the tree it is given.",
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/agent-execution.ts',
+    {
+      reason:
+        'The agent execution backend is chosen from environment keys (the backend switch, SANDBOX, QWEN_CODE_SERVE) read from an environment argument that defaults to the process environment.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/config.ts',
+    {
+      reason:
+        "CLI configuration loading, shared by the CLI and the daemon's in-process runtimes. The debug, TLS, proxy, web search, language, sandbox, browser and disabled-command keys are environment overrides of the settings, the same for every workspace the process serves; --debug and --insecure write their process-wide switches back; telemetry and model generation config are resolved against the process environment.",
+      accesses: {
+        'key:DEBUG': 1,
+        'key:DEBUG_MODE': 1,
+        'key:ENABLE_WEB_SEARCH': 1,
+        'key:HTTPS_PROXY': 1,
+        'key:HTTP_PROXY': 1,
+        'key:NODE_TLS_REJECT_UNAUTHORIZED': 2,
+        'key:NO_BROWSER': 1,
+        'key:QWEN_CODE_LANG': 1,
+        'key:QWEN_DEBUG_LOG_FILE': 2,
+        'key:QWEN_DISABLED_SLASH_COMMANDS': 1,
+        'key:QWEN_TLS_INSECURE': 1,
+        'key:SANDBOX': 1,
+        'key:WEB_SEARCH_ALLOWED_HOSTS': 1,
+        'key:WEB_SEARCH_API_KEY': 1,
+        'key:WEB_SEARCH_BASE_URL': 1,
+        'key:WEB_SEARCH_EXTRACTOR': 1,
+        'key:WEB_SEARCH_MAX_PER_SESSION': 1,
+        'key:WEB_SEARCH_MODEL': 1,
+        'key:WEB_SEARCH_TIMEOUT_MS': 1,
+        'key:http_proxy': 1,
+        'key:https_proxy': 1,
+        whole: 2,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/hook-approvals.ts',
+    {
+      reason:
+        'QWEN_CODE_HOOK_APPROVALS_PATH relocates the user-level hook approvals file for the whole process.',
+      accesses: { 'key:QWEN_CODE_HOOK_APPROVALS_PATH': 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/lsp-opt-in.ts',
+    {
+      reason:
+        'The LSP opt-in reads its environment switch from an environment argument that defaults to the process environment.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/mcpApprovals.ts',
+    {
+      reason:
+        'QWEN_CODE_MCP_APPROVALS_PATH relocates the user-level MCP approvals file for the whole process.',
+      accesses: { 'key:QWEN_CODE_MCP_APPROVALS_PATH': 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/config/sandboxConfig.ts',
+    {
+      reason:
+        'SANDBOX marks a process already running inside the sandbox; QWEN_SANDBOX and QWEN_SANDBOX_IMAGE are environment overrides of the sandbox settings for the whole process.',
+      accesses: {
+        'key:QWEN_SANDBOX': 1,
+        'key:QWEN_SANDBOX_IMAGE': 1,
+        'key:SANDBOX': 1,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/external-agents/acp-subagent-executor.ts',
+    {
+      reason:
+        'An external ACP agent child starts from the process environment, sanitized by sanitizeChildEnv.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/external-agents/codex-subagent-executor.ts',
+    {
+      reason:
+        "The Codex child starts from the process environment, sanitized by sanitizeChildEnv and without the parent's thread id.",
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/i18n/index.ts',
+    {
+      reason:
+        'The UI language falls back to QWEN_CODE_LANG and LANG, the locale of the process.',
+      accesses: { 'key:LANG': 1, 'key:QWEN_CODE_LANG': 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/services/voice-transcriber.ts',
+    {
+      reason:
+        'The transcription API key is looked up in the environment the caller passes, else in the process environment.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/test-utils/latency-budget.ts',
+    {
+      reason:
+        'Test helper: QWEN_SKIP_LATENCY_BUDGETS turns latency assertions off for a whole test run.',
+      accesses: { 'key:QWEN_SKIP_LATENCY_BUDGETS': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/test-utils/permission-bits.ts',
+    {
+      reason:
+        'Test helper: marks an inconclusive probe as a GitHub Actions warning when the run is on Actions.',
+      accesses: { 'key:GITHUB_ACTIONS': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/test-utils/slow-test-host.ts',
+    {
+      reason:
+        'Test helper: recognises the shared CI runner pool by RUNNER_NAME.',
+      accesses: { 'key:RUNNER_NAME': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/utils/headlessSafetyWarnings.ts',
+    {
+      reason:
+        'Headless safety warnings check SANDBOX and the warning opt-out in an environment argument that defaults to the process environment.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/utils/modelConfigUtils.ts',
+    {
+      reason:
+        'Auth-type detection and generation-config resolution take an environment argument and fall back to the process environment.',
+      accesses: { whole: 2 },
+    },
+  ],
+  [
+    'packages/serve/src/support/utils/startupProfiler.ts',
+    {
+      reason:
+        'Startup profiling is switched on for the whole process by QWEN_CODE_PROFILE_STARTUP*; SANDBOX tells a sandbox child from its parent.',
+      accesses: {
+        'key:QWEN_CODE_PROFILE_STARTUP': 1,
+        'key:QWEN_CODE_PROFILE_STARTUP_NO_HEAP': 1,
+        'key:QWEN_CODE_PROFILE_STARTUP_OUTER': 1,
+        'key:SANDBOX': 1,
+      },
     },
   ],
 ]);

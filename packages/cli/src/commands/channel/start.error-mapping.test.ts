@@ -142,21 +142,24 @@ vi.mock('../extensions/utils.js', () => ({
   getExtensionManager: mockGetExtensionManager,
 }));
 
-vi.mock('./pidfile.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/pidfile.js', () => ({
   readServiceInfo: mockReadServiceInfo,
   removeServiceInfo: mockRemoveServiceInfo,
   writeServiceInfo: mockWriteServiceInfo,
 }));
 
-vi.mock('./config-utils.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/config-utils.js', () => ({
   findCliEntryPath: mockFindCliEntryPath,
   parseChannelConfig: mockParseChannelConfig,
 }));
 
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: mockGetPlugin,
-  registerPlugin: mockRegisterPlugin,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mockGetPlugin,
+    registerPlugin: mockRegisterPlugin,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', () => ({
   AcpBridge: mockAcpBridge,

@@ -60,14 +60,14 @@ describe('autofix-pr watch workspace actions', () => {
         v: 1,
         available: true,
         now: '2026-10-27T00:00:00.000Z',
-        watches: [{ pr: 12 }],
+        watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
       }),
     });
     const actions = makeActions('tok');
     expect(await actions.listAutofixPrWatches()).toEqual({
       available: true,
       now: '2026-10-27T00:00:00.000Z',
-      watches: [{ pr: 12 }],
+      watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
     });
     await actions.listAutofixPrWatches('w/1');
     expect(fetchMock.mock.calls.map((call) => call[0])).toEqual([
@@ -113,7 +113,10 @@ describe('autofix-pr watch workspace actions', () => {
             available: true,
             root: '/repo/main',
             now: '2026-10-27T00:00:00.000Z',
-            watches: [{ pr: 12 }],
+            watches: [
+              { pr: 12 },
+              { pr: 13, health: 'degraded', lastCheck: null },
+            ],
           },
         },
         workspaces: [
@@ -179,7 +182,7 @@ describe('autofix-pr watch workspace actions', () => {
         available: true,
         root: '/repo/main',
         now: '2026-10-27T00:00:00.000Z',
-        watches: [{ pr: 12 }],
+        watches: [{ pr: 12 }, { pr: 13, health: 'degraded', lastCheck: null }],
       });
     }
     expect(result.get('ws-nogit')).toEqual({

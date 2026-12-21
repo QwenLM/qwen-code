@@ -156,9 +156,9 @@ class ToolPublicationStoreTest {
         try (var pool = Executors.newSingleThreadExecutor()) {
             new TransactionTemplate(manager).executeWithoutResult(status -> {
                 JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, "tenant-1");
-                jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'output_publication')"
+                jdbc.update("INSERT INTO ma_tenant_guard (tenant_id, guard_domain) VALUES (?, 'publication')"
                         + " ON DUPLICATE KEY UPDATE tenant_id = tenant_id", "tenant-1");
-                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'output_publication' AND tenant_id = ? FOR UPDATE",
+                jdbc.queryForList("SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain = 'publication' AND tenant_id = ? FOR UPDATE",
                         "tenant-1");
                 try {
                     assertThat(pool.submit(() -> reserve()).get(3, java.util.concurrent.TimeUnit.SECONDS)
@@ -331,7 +331,7 @@ class ToolPublicationStoreTest {
                     "ssh-process");
             default -> throw new AssertionError("Unexpected target conflict");
         }
-        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'");
+        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'placement'");
         var before = producerTables();
         assertThatThrownBy(() -> new TransactionTemplate(manager).execute(status -> {
             try {
@@ -342,7 +342,7 @@ class ToolPublicationStoreTest {
                         "writer-1", 1, WRITER_TOKEN, JSON.createObjectNode().put("schemaVersion", 1));
             } catch (RuntimeException failure) {
                 assertThat(jdbc.queryForList(
-                                                                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'")).isEmpty();
+                                                                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'placement'")).isEmpty();
                 assertThat(producerTables()).usingRecursiveComparison().isEqualTo(before);
                 throw failure;
             }
@@ -352,7 +352,7 @@ class ToolPublicationStoreTest {
                         : "binding-generation".equals(conflict) ? "Broker execution identity conflicts"
                         : "Publication scope conflicts");
         assertThat(jdbc.queryForList(
-                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'")).isEmpty();
+                                "SELECT " + ManagedSchemaProjection.TENANT_GUARD.columns() + " FROM ma_tenant_guard WHERE guard_domain = 'placement'")).isEmpty();
         assertThat(producerTables()).usingRecursiveComparison().isEqualTo(before);
     }
 
@@ -360,12 +360,12 @@ class ToolPublicationStoreTest {
     void newOrdinaryReservationDoesNotRecreatePlacementWhenPublicSessionIsMissing() {
         // An ordinary original publishes below its Session root, without
         // placement (design 2026-11-04-managed-publication-placement).
-        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'runtime_placement'");
+        jdbc.update("DELETE FROM ma_tenant_guard WHERE guard_domain = 'placement'");
         assertThat(jdbc.queryForList("SELECT " + ManagedSchemaProjection.SESSION.columns() + " FROM ma_session WHERE session_kind = 'PUBLIC'")).isEmpty();
         assertThat(reserve().path("state").asText()).isEqualTo("OPEN");
         assertThat(jdbc.queryForList(
                                 "SELECT tenant_id FROM ma_tenant_guard WHERE guard_domain ="
-                                        + " 'runtime_placement'")).isEmpty();
+                                        + " 'placement'")).isEmpty();
         assertThat(reserve().path("state").asText()).isEqualTo("OPEN");
     }
 
@@ -810,11 +810,11 @@ class ToolPublicationStoreTest {
                                             if (call.getName().startsWith("execute")) {
                                                 if (sql.startsWith(
                                                                                 "INSERT INTO"
-                                                                                    + " ma_tenant_guard") && sql.contains("'runtime_placement'")) {
+                                                                                    + " ma_tenant_guard") && sql.contains("'placement'")) {
                                                     lockOrder.add("placement");
                                                 } else if (sql.startsWith(
                                                                                 "INSERT INTO"
-                                                                                    + " ma_tenant_guard") && sql.contains("'output_publication'")) {
+                                                                                    + " ma_tenant_guard") && sql.contains("'publication'")) {
                                                     lockOrder.add("retention");
                                                 }
                                             }

@@ -24,6 +24,9 @@ async function installWatch(page: Page, baseURL: string) {
   await page.route('**/scheduled-tasks', (route) =>
     route.fulfill({ json: { v: 1, tasks: [] } }),
   );
+  await page.route('**/autofix-pr/fleet', (route) =>
+    route.fulfill({ status: 404, body: 'Cannot GET fleet' }),
+  );
   await page.route('**/autofix-pr/watches', (route) =>
     route.fulfill({
       json: {
@@ -156,6 +159,11 @@ test('inspects a watch in a bottom sheet and returns to its trigger @smoke', asy
   await expect(trigger).toBeHidden();
   await management.getByRole('searchbox').tap({ timeout: 5000 });
   await management.getByRole('searchbox').fill('WIDGETS');
+  const toggle = management.getByTestId('watch-compact-toggle');
+  await expect(toggle).toBeVisible();
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') {
+    await toggle.tap();
+  }
   await expect(management.getByText('Choose a strategy')).toBeVisible();
   await expect(
     management.getByRole('button', { name: 'Stop watch' }),

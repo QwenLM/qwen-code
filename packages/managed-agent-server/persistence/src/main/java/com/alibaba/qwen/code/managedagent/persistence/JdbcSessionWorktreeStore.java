@@ -13,10 +13,14 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.util.ConcurrentReferenceHashMap;
+
+import javax.sql.DataSource;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -39,28 +43,38 @@ public class JdbcSessionWorktreeStore
     public void configureWorktreeFiles(WorktreeFiles value) { worktreeFiles = value; }
 
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Map<DataSource, TransactionTemplate> BLOCK_TRANSACTIONS = new ConcurrentReferenceHashMap<>();
     private static final String SELECT = "SELECT w.*, o.claim_owner, o.claim_generation, o.claim_until, o.phase, o.attempt_count"
             + " FROM ma_session_worktree w JOIN ma_operation o ON o.operation_kind = 'SESSION_WORKTREE'"
             + " AND o.tenant_id = w.tenant_id AND o.operation_id = w.operation_id";
     private final JdbcTemplate jdbc;
     private final TransactionTemplate transaction;
     private final TransactionTemplate readTransaction;
+    private final TransactionTemplate requiresNewTransaction;
     private final JdbcManagedWorkspaceRegistry registry;
     private final WorkspaceStorageGuard guard;
     private String resumeAfter = "";
 
-    @Autowired
-    public JdbcSessionWorktreeStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+    public JdbcSessionWorktreeStore(JdbcTemplate jdbc,
             JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard) {
         this(jdbc, new DataSourceTransactionManager(jdbc.getDataSource()), registry, guard);
     }
 
-    public JdbcSessionWorktreeStore(JdbcTemplate jdbc, PlatformTransactionManager manager,
+    @Autowired
+    public JdbcSessionWorktreeStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager,
             JdbcManagedWorkspaceRegistry registry, WorkspaceStorageGuard guard) {
+        PlatformTransactionManager resolved = manager != null
+                ? manager : new DataSourceTransactionManager(Objects.requireNonNull(jdbc.getDataSource()));
         this.jdbc = jdbc;
-        this.transaction = new TransactionTemplate(manager);
-        this.readTransaction = new TransactionTemplate(manager);
+        this.transaction = new TransactionTemplate(resolved);
+        this.readTransaction = new TransactionTemplate(resolved);
         this.readTransaction.setIsolationLevel(TransactionDefinition.ISOLATION_REPEATABLE_READ);
+        this.requiresNewTransaction = new TransactionTemplate(resolved);
+        this.requiresNewTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        if (jdbc.getDataSource() != null) {
+            BLOCK_TRANSACTIONS.put(jdbc.getDataSource(), this.requiresNewTransaction);
+        }
         this.registry = registry;
         this.guard = guard;
     }
@@ -398,9 +412,12 @@ public class JdbcSessionWorktreeStore
 
     private static long blockIdentity(JdbcTemplate jdbc, Row row, String code) {
         // The refused caller may roll back its own admission transaction.
-        var update = new TransactionTemplate(new DataSourceTransactionManager(
-                Objects.requireNonNull(jdbc.getDataSource())));
-        update.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        DataSource dataSource = Objects.requireNonNull(jdbc.getDataSource());
+        TransactionTemplate update = BLOCK_TRANSACTIONS.computeIfAbsent(dataSource, ds -> {
+            TransactionTemplate template = new TransactionTemplate(new DataSourceTransactionManager(ds));
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            return template;
+        });
         return Objects.requireNonNull(update.execute(status -> {
             jdbc.update("UPDATE ma_session_worktree SET state = 'BLOCKED', failure_code = ?, revision = revision + 1"
                             + " WHERE tenant_id = ? AND session_id = ? AND state = 'READY'", code, row.tenantId(), row.sessionId());

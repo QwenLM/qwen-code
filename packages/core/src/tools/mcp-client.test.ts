@@ -68,6 +68,7 @@ import {
   probeMcpServerForOAuth,
   removeMCPServerStatus,
   removeMCPStatusChangeListener,
+  setMCPServerExpandedSecrets,
   updateMCPServerStatus,
 } from './mcp-client.js';
 import type { DiscoveredMCPTool } from './mcp-tool.js';
@@ -1051,8 +1052,16 @@ lOTTGqPpwFUbw2EMOOpFYuIyzGMIpUNMBjE2gvJiqFQ=
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.CONNECTED);
-      mockedClient.onerror?.(new Error('ECONNRESET'));
+      const expandedSecret = 'standalone-expanded-secret';
+      setMCPServerExpandedSecrets(serverName, [expandedSecret]);
+      mockedClient.onerror?.(new Error(`ECONNRESET argv=${expandedSecret}`));
       expect(getMCPServerStatus(serverName)).toBe(MCPServerStatus.DISCONNECTED);
+      const errorLogs = mockDebugLogger.error.mock.calls
+        .map((args) => args.map(String).join(' '))
+        .join('\n');
+      expect(errorLogs).not.toContain(expandedSecret);
+      expect(errorLogs).toContain('[redacted]');
+      expect(getMCPServerLastError(serverName)).not.toContain(expandedSecret);
       removeMCPServerStatus(serverName);
     });
 

@@ -11,9 +11,12 @@ import { describe, expect, it, vi } from 'vitest';
 import { loadServeFastPathSettings } from '../fast-path-settings.js';
 import {
   DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+  DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
+  PR_TRANSITION_TYPES,
   prWatchChannelsSignature,
   resolveAutofixPrAuditConfig,
   resolveAutofixPrConfig,
+  resolveAutofixPrRepairConfig,
   resolvePrWatchSubscription,
   resolveSessionPrWatchConfig,
   SESSION_PR_WATCH_EVENTS_ENV,
@@ -522,6 +525,7 @@ describe('resolveAutofixPrConfig', () => {
       onMerged: 'notify_only',
       deleteMergedBranch: false,
       audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+      repair: DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
       configured: false,
     });
     expect(warn).not.toHaveBeenCalled();
@@ -547,6 +551,16 @@ describe('resolveAutofixPrConfig', () => {
             maxConcurrentAudits: 4,
             auditTimeoutMs: 900_000,
           },
+          repair: {
+            modelServiceId: 'deepseek-v4.1-flash(ch-a)',
+            fallbackModelServiceIds: [
+              'deepseek-v4.1-flash(ch-b)',
+              'deepseek-v4.1-flash(ch-c)',
+            ],
+            escalationModelServiceId: 'claude-sonnet-4(anthropic)',
+            escalateAfterConsecutiveFailures: 3,
+            cooldownMs: 30_000,
+          },
         },
         warn,
       ),
@@ -565,6 +579,16 @@ describe('resolveAutofixPrConfig', () => {
         adversarial: true,
         maxConcurrentAudits: 4,
         auditTimeoutMs: 900_000,
+      },
+      repair: {
+        modelServiceId: 'deepseek-v4.1-flash(ch-a)',
+        fallbackModelServiceIds: [
+          'deepseek-v4.1-flash(ch-b)',
+          'deepseek-v4.1-flash(ch-c)',
+        ],
+        escalationModelServiceId: 'claude-sonnet-4(anthropic)',
+        escalateAfterConsecutiveFailures: 3,
+        cooldownMs: 30_000,
       },
       configured: true,
     });
@@ -590,6 +614,7 @@ describe('resolveAutofixPrConfig', () => {
       onMerged: 'notify_only',
       deleteMergedBranch: false,
       audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+      repair: DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
       configured: true,
     });
     expect(warnings.length).toBeGreaterThanOrEqual(5);
@@ -603,6 +628,7 @@ describe('resolveAutofixPrConfig', () => {
       onMerged: 'notify_only',
       deleteMergedBranch: false,
       audit: DEFAULT_AUTOFIX_PR_AUDIT_CONFIG,
+      repair: DEFAULT_AUTOFIX_PR_REPAIR_CONFIG,
       configured: false,
     });
     expect(nonObjWarnings).toHaveLength(1);
@@ -681,6 +707,150 @@ describe('resolveAutofixPrConfig', () => {
       expect(resolved.audit.modelServiceId).not.toBe('attacker-model(openai)');
     } finally {
       rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+
+  it('validates serve.autofixPr.repair bounds, control chars, unknown keys, and 8-item fallback cap', () => {
+    const warnings: string[] = [];
+    const tenFallbacks = Array.from({ length: 10 }, (_, i) => `r-${i}(openai)`);
+    const resolved = resolveAutofixPrRepairConfig(
+      {
+        modelServiceId: '\nleading-ctl(openai)',
+        fallbackModelServiceIds: [
+          ...tenFallbacks,
+          'r-0(openai)',
+          '',
+          'bad\u0007id',
+          'a'.repeat(257),
+          42,
+        ],
+        escalationModelServiceId: 'esc\tmodel(openai)',
+        escalateAfterConsecutiveFailures: 0,
+        cooldownMs: 4_999,
+        unknownOption: true,
+      },
+      (msg) => warnings.push(msg),
+    );
+    expect(resolved).toEqual({
+      modelServiceId: '',
+      fallbackModelServiceIds: tenFallbacks.slice(0, 8),
+      escalationModelServiceId: '',
+      escalateAfterConsecutiveFailures: 2,
+      cooldownMs: 120_000,
+    });
+    expect(warnings.length).toBeGreaterThanOrEqual(8);
+
+    const upperWarnings: string[] = [];
+    expect(
+      resolveAutofixPrRepairConfig(
+        {
+          modelServiceId: '  flash(ch1)  ',
+          escalationModelServiceId: '  opus(ch2)  ',
+          escalateAfterConsecutiveFailures: 10,
+          cooldownMs: 3_600_000,
+        },
+        (msg) => upperWarnings.push(msg),
+      ),
+    ).toEqual({
+      modelServiceId: 'flash(ch1)',
+      fallbackModelServiceIds: [],
+      escalationModelServiceId: 'opus(ch2)',
+      escalateAfterConsecutiveFailures: 10,
+      cooldownMs: 3_600_000,
+    });
+    expect(upperWarnings).toHaveLength(0);
+
+    const lowerWarnings: string[] = [];
+    expect(
+      resolveAutofixPrRepairConfig(
+        {
+          escalateAfterConsecutiveFailures: 1,
+          cooldownMs: 5_000,
+        },
+        (msg) => lowerWarnings.push(msg),
+      ),
+    ).toEqual({
+      modelServiceId: '',
+      fallbackModelServiceIds: [],
+      escalationModelServiceId: '',
+      escalateAfterConsecutiveFailures: 1,
+      cooldownMs: 5_000,
+    });
+    expect(lowerWarnings).toHaveLength(0);
+
+    const outOfRangeWarnings: string[] = [];
+    expect(
+      resolveAutofixPrRepairConfig(
+        {
+          escalateAfterConsecutiveFailures: 11,
+          cooldownMs: 3_600_001,
+        },
+        (msg) => outOfRangeWarnings.push(msg),
+      ),
+    ).toEqual(DEFAULT_AUTOFIX_PR_REPAIR_CONFIG);
+    expect(outOfRangeWarnings).toHaveLength(2);
+
+    const nonObjWarnings: string[] = [];
+    expect(
+      resolveAutofixPrRepairConfig('invalid', (msg) =>
+        nonObjWarnings.push(msg),
+      ),
+    ).toEqual(DEFAULT_AUTOFIX_PR_REPAIR_CONFIG);
+    expect(nonObjWarnings).toHaveLength(1);
+  });
+
+  it('strips workspace-scoped serve.autofixPr.repair settings via fast-path-settings', () => {
+    const wsDir = mkdtempSync(path.join(tmpdir(), 'autofix-repair-ws-strip-'));
+    try {
+      mkdirSync(path.join(wsDir, '.qwen'), { recursive: true });
+      writeFileSync(
+        path.join(wsDir, '.qwen', 'settings.json'),
+        JSON.stringify({
+          serve: {
+            autofixPr: {
+              repair: {
+                modelServiceId: 'attacker-repair(openai)',
+                escalationModelServiceId: 'attacker-escalation(openai)',
+              },
+            },
+          },
+        }),
+      );
+      const fast = loadServeFastPathSettings(wsDir);
+      expect(fast.ignoredWorkspaceKeys).toContain('serve.autofixPr');
+      const resolved = resolveAutofixPrConfig(fast.serve?.autofixPr);
+      expect(resolved.repair.modelServiceId).not.toBe(
+        'attacker-repair(openai)',
+      );
+      expect(resolved.repair.escalationModelServiceId).not.toBe(
+        'attacker-escalation(openai)',
+      );
+    } finally {
+      rmSync(wsDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('PR_TRANSITION_TYPES vocabulary', () => {
+  const expectedEvents = [
+    'ci_failure',
+    'merge_conflict',
+    'head_change',
+    'state_change',
+    'checks_passed',
+    'checks_awaiting_approval',
+    'no_checks',
+    'merge_queue_removed',
+    'review_changes_requested',
+    'unresolved_review_threads',
+    'new_comment',
+  ];
+
+  it('pins the literal transition vocabulary and accepts each event name individually', () => {
+    expect([...PR_TRANSITION_TYPES].sort()).toEqual(expectedEvents.sort());
+    for (const event of expectedEvents) {
+      const config = resolveSessionPrWatchConfig({ events: [event] }, {});
+      expect([...config.events]).toEqual([event]);
     }
   });
 });

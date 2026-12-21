@@ -469,6 +469,54 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(text).not.toContain(stalePermissions.message);
   });
 
+  it.each([
+    'daemon_fd_high',
+    'daemon_fd_critical',
+    'daemon_inotify_high',
+    'daemon_inotify_critical',
+    'daemon_process_tree_memory_high',
+    'daemon_process_tree_memory_critical',
+    'daemon_acp_rpc_timeouts_high',
+  ])('replaces a cached %s row that the fresher summary re-derives', (code) => {
+    const staleIssue = {
+      code,
+      severity: 'warning',
+      message: `stale ${code} pressure row`,
+    };
+    const freshIssue = {
+      code,
+      severity: 'warning',
+      message: `fresh ${code} pressure row`,
+    };
+    fullState = {
+      report: {
+        ...fullWithCriticalDisk('2026-12-11T08:00:00.000Z'),
+        issues: [criticalDiskIssue, staleIssue],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryWithDisk('2026-12-11T08:01:00.000Z', {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          mounts: [],
+        }),
+        issues: [freshIssue],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    const text = container!.textContent ?? '';
+    expect(text).toContain(freshIssue.message);
+    expect(text).not.toContain(staleIssue.message);
+  });
+
   it('suppresses the cached warning row when an incomplete tick resolves the same severity', () => {
     // Equality side of the severity boundary: the localized warning card already
     // reports this filesystem, so the raw English row must not sit beside it.

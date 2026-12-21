@@ -85,4 +85,57 @@ describe('createServeHealthMonitors default host memory wiring', () => {
     expect(options.getBudgetTotalBytes?.()).toBe(4_096 * 1024 * 1024);
     monitors.dispose();
   });
+
+  it('wires default host resource limits monitor, forwards RPC outcomes, and stops it on dispose', () => {
+    const stop = vi.fn();
+    const recordAcpControlRpcOutcome = vi.fn();
+    const fakeSnapshot = {
+      enabled: true,
+      sampledAtMs: 123,
+      fd: { open: 10, softLimit: 1024, ratio: 0.01, level: 'ok' as const },
+      inotify: {
+        daemonWatches: 5,
+        userWatches: 10,
+        maxUserWatches: 8192,
+        ratio: 0.001,
+        level: 'ok' as const,
+      },
+      processTree: {
+        processCount: 2,
+        totalRssBytes: 1024,
+        totalBytes: 1024 * 1024,
+        ratio: 0.001,
+        level: 'ok' as const,
+      },
+      acpControlRpc: {
+        windowMs: 60_000,
+        total: 0,
+        timeouts: 0,
+        timeoutRatio: 0,
+        level: 'ok' as const,
+      },
+    };
+    const monitors = createServeHealthMonitors(
+      true,
+      false,
+      {
+        getDiskSpaceSnapshot: disabledDiskSpaceSnapshot,
+        createHostResourceLimitsMonitor: () => ({
+          start: vi.fn(),
+          stop,
+          refresh: async () => fakeSnapshot,
+          snapshot: () => fakeSnapshot,
+          recordAcpControlRpcOutcome,
+        }),
+      },
+      {},
+      '/workspace',
+      budget(8_192),
+    );
+    expect(monitors.getHostResourceLimitsSnapshot?.()).toBe(fakeSnapshot);
+    monitors.recordAcpControlRpcOutcome({ timedOut: true });
+    expect(recordAcpControlRpcOutcome).toHaveBeenCalledWith({ timedOut: true });
+    monitors.dispose();
+    expect(stop).toHaveBeenCalledTimes(1);
+  });
 });

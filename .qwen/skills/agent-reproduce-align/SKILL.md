@@ -1,6 +1,6 @@
 ---
 name: agent-reproduce-align
-description: Use after a Codex or Claude Code feature has been implemented in Qwen Code to run the selected reference agent and Qwen Code under the same scenario, capture HTTP and terminal traces, compare request bodies, tool/function schemas, outputs, and iterate until the reproduced behavior is close enough.
+description: Compare HTTP and terminal traces to align a ported feature with Codex or Claude Code.
 ---
 
 # Agent Reproduce Align

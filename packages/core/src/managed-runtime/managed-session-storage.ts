@@ -11,13 +11,13 @@ import {
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
   createManagedSessionEventInterner,
-  decodedManagedSessionCommitDigest,
-  decodedManagedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarkerFromRecordJson,
   parseManagedSessionEventFromRecordJson,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  parsedManagedSessionCommitDigest,
+  parsedManagedSessionEventsDigest,
   type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
@@ -265,6 +265,12 @@ export interface ManagedSessionJournalStore {
 
 export interface ManagedSessionResourceStore {
   /**
+   * True when the store accepts oversized immutable bodies (such as
+   * `managed-message` > 64 KiB) directly in external object storage without
+   * splitting them into inline chunks.
+   */
+  readonly supportsExternalObjects?: boolean;
+  /**
    * An explicit resourceId republishes bytes another owner already named
    * (a worker-owned delivery entry carries its complete refs); omitting it
    * mints a fresh identity.
@@ -428,7 +434,7 @@ export function decodeManagedSessionJournalLine(
       record,
       byteLength,
       marker,
-      commitDigest: decodedManagedSessionCommitDigest(marker),
+      commitDigest: parsedManagedSessionCommitDigest(marker),
     } as ManagedSessionJournalLine;
   }
   return { record, byteLength } as ManagedSessionJournalLine;
@@ -563,7 +569,7 @@ function scanJournalLines(
         `session log line ${index + 1} does not cover the preceding events.`,
       );
     }
-    if (marker.eventsDigest !== decodedManagedSessionEventsDigest(pending)) {
+    if (marker.eventsDigest !== parsedManagedSessionEventsDigest(pending)) {
       throw new ManagedSessionRecordError(
         `session log line ${index + 1} does not match the preceding event content.`,
       );

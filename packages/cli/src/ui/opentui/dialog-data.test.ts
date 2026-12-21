@@ -1782,7 +1782,7 @@ describe('MCP OAuth enrichment (real token state)', () => {
   });
 });
 
-vi.mock('../../config/mcpApprovals.js', () => ({
+vi.mock('@qwen-code/serve/support/config/mcpApprovals.js', () => ({
   loadMcpApprovals: () => ({
     setState: vi.fn(),
     getState: vi.fn(() => 'pending'),
@@ -1912,13 +1912,19 @@ describe('applyMcpServerAction (real server actions)', () => {
     expect(result.message).toContain('Enabled');
   });
 
-  it('clear-auth deletes stored tokens and disconnects', async () => {
-    const { MCPOAuthTokenStorage } = await import('@qwen-code/qwen-code-core');
-    const deleteCredentials = vi
-      .spyOn(MCPOAuthTokenStorage.prototype, 'deleteCredentials')
+  it('clear-auth revokes stored tokens and disconnects', async () => {
+    const { MCPOAuthProvider } = await import('@qwen-code/qwen-code-core');
+    const revokeAndClearCredentials = vi
+      .spyOn(MCPOAuthProvider.prototype, 'revokeAndClearCredentials')
       .mockResolvedValue(undefined);
     const disconnectServer = vi.fn(async () => {});
     const config = stubConfig({
+      getMcpServers: (() => ({
+        srv: {
+          oauth: { enabled: true, clientId: 'cid' },
+          httpUrl: 'https://mcp.example/mcp',
+        },
+      })) as unknown as Config['getMcpServers'],
       getToolRegistry: (() => ({
         disconnectServer,
       })) as unknown as Config['getToolRegistry'],
@@ -1930,7 +1936,11 @@ describe('applyMcpServerAction (real server actions)', () => {
       serverInfo({ hasOAuthTokens: true }),
       'clear-auth',
     );
-    expect(deleteCredentials).toHaveBeenCalledWith('srv');
+    expect(revokeAndClearCredentials).toHaveBeenCalledWith(
+      'srv',
+      { enabled: true, clientId: 'cid' },
+      'https://mcp.example/mcp',
+    );
     expect(disconnectServer).toHaveBeenCalledWith('srv');
     expect(result.changed).toBe(true);
   });

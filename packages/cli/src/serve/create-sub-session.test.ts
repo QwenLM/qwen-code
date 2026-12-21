@@ -113,6 +113,17 @@ describe('sub-session launcher', () => {
       },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
+    // A tool dispatch is agent-originated (not a person's /send).
+    expect(fake.promptMetas[0]).toEqual({
+      inputAnnotations: [
+        {
+          type: 'source',
+          sessionId: 'caller-1',
+          workspaceCwd: WS,
+          origin: 'agent',
+        },
+      ],
+    });
     // A tool-made session is titled like any other: no thread glyph.
     expect(fake.names[0]!.displayName).toBe('my task');
     expect(fake.names[0]!.titleSource).toBe('auto');
@@ -163,6 +174,7 @@ describe('sub-session launcher', () => {
       sourceType: 'default',
       sourceId: 'scheduled_task_run:task-1',
     });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     expect(send.mock.calls[0][1]).toMatchObject({
       _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
     });
@@ -1300,6 +1312,7 @@ describe('sub-session launcher', () => {
       prompt: 'research <it>',
     });
     expect(fake.spawns[0]).toMatchObject({ sourceType: 'workspace_send' });
+    expect(fake.spawns[0]).not.toHaveProperty('startupConfig');
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     const target = `session="${launched.sessionId}" workspace="${WS}" task-id="${launched.sessionId}"`;
     expect(fake.externalRecords).toEqual([
@@ -1358,6 +1371,7 @@ describe('sub-session launcher', () => {
             sessionId: 'parent-1',
             workspaceCwd: WS,
             title: 'Caller title',
+            origin: 'user',
           },
         ],
       },
@@ -4210,20 +4224,29 @@ describe('following up a sub-session', () => {
 
   it.each([
     {
-      state: 'valid' as const,
-      session: {
-        slug: 'my-task',
-        worktreePath: `${WS}/.qwen/worktrees/my-task`,
-        worktreeBranch: 'worktree-my-task',
-        originalCwd: WS,
-        originalBranch: 'main',
-        originalHeadCommit: 'abc123',
+      name: 'valid sidecar without a restore pipeline',
+      sidecar: {
+        state: 'valid' as const,
+        session: {
+          slug: 'my-task',
+          worktreePath: `${WS}/.qwen/worktrees/my-task`,
+          worktreeBranch: 'worktree-my-task',
+          originalCwd: WS,
+          originalBranch: 'main',
+          originalHeadCommit: 'abc123',
+        },
       },
+      message:
+        'Open the destination worktree session before sending a follow-up',
     },
-    { state: 'invalid' as const, reason: 'invalid sidecar JSON' },
+    {
+      name: 'invalid sidecar',
+      sidecar: { state: 'invalid' as const, reason: 'invalid sidecar JSON' },
+      message: 'destination worktree state is invalid',
+    },
   ])(
-    'refuses a cold worktree target with a $state sidecar before restoring',
-    async (sidecar) => {
+    'refuses a cold worktree target with $name before restoring',
+    async ({ sidecar, message }) => {
       const sessionId = 'abcdef00-0000-4000-8000-000000000001';
       const storedId = sessionId.toUpperCase();
       const resolve = vi
@@ -4246,12 +4269,11 @@ describe('following up a sub-session', () => {
           getBridge: () => fake.bridge,
           boundWorkspace: WS,
           getArchiveCoordinator,
+          isTrusted: () => true,
         });
         await expect(
           followUp(launcher, 'first-turn', sessionId),
-        ).rejects.toThrow(
-          'Open the destination worktree session before sending a follow-up',
-        );
+        ).rejects.toThrow(message);
         expect(readWorktree).toHaveBeenCalledWith(
           new SessionService(WS).getWorktreeSessionPath(storedId),
         );
@@ -4974,7 +4996,12 @@ describe('following up a sub-session', () => {
     expect(b.externalRecords).toEqual([]);
     expect(b.promptMetas[0]).toEqual({
       inputAnnotations: [
-        { type: 'source', sessionId: 'caller', workspaceCwd: WS },
+        {
+          type: 'source',
+          sessionId: 'caller',
+          workspaceCwd: WS,
+          origin: 'user',
+        },
       ],
     });
     expect(b.prompts).toEqual([
@@ -4999,6 +5026,16 @@ describe('following up a sub-session', () => {
       text: 'from the model',
       expectedApprovalMode: 'default',
       approvalModeBeforeStart: 'yolo',
+    });
+    expect(b.promptMetas[1]).toEqual({
+      inputAnnotations: [
+        {
+          type: 'source',
+          sessionId: 'caller',
+          workspaceCwd: WS,
+          origin: 'agent',
+        },
+      ],
     });
     expect(b.modeChanges).toEqual([]);
   });

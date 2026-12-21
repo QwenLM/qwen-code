@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { plural, ruPlural } from '../../utils/plural.js';
+import { arPlural, plural, ruPlural } from '../../utils/plural.js';
 
 type MessageEntry =
   | string
@@ -98,4 +98,45 @@ export const ARCHIVED_SESSIONS_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.showAllWorkspaces': 'Показать все рабочие области',
   'sidebar.archivedPaginationHint':
     'Сортировка применяется к загруженным диалогам в каждой рабочей области. Загрузите ещё, чтобы включить более ранние.',
+};
+
+export const ARCHIVED_SESSIONS_MESSAGES_AR: Record<string, MessageEntry> = {
+  'sidebar.archiveFilterAndSort': 'تصفية وفرز المحادثات المؤرشفة',
+  'sidebar.archiveType': 'النوع',
+  'sidebar.archiveTypeAll': 'كل المحادثات',
+  'sidebar.archiveTypeLocal': 'محلي',
+  'sidebar.archiveTypeCloud': 'سحابي',
+  'sidebar.archivedSearchPlaceholder': 'البحث في المحادثات المؤرشفة',
+  'sidebar.clearSearch': 'مسح البحث',
+  'sidebar.sortArchived': 'تاريخ الأرشفة',
+  'sidebar.sortUpdated': 'تاريخ التحديث',
+  'sidebar.sortCreated': 'تاريخ الإنشاء',
+  'sidebar.sortAlphabetical': 'أبجديًا',
+  'sidebar.archivedAtLabel': (v) => `أُرشفت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.updatedAtLabel': (v) => `حُدّثت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.createdAtLabel': (v) => `أُنشئت في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.lastQuestionAtLabel': (v) =>
+    `آخر سؤال في ${v?.['time'] ?? ''}`.trim(),
+  'sidebar.allWorkspaces': 'كل مساحات العمل',
+  'sidebar.archivedCount': (v) => {
+    const c = v?.['count'] ?? 0;
+    return arPlural(
+      c,
+      '0 محادثات',
+      'محادثة واحدة',
+      'محادثتان',
+      `${c} محادثات`,
+      `${c} محادثة`,
+      `${c} محادثة`,
+    );
+  },
+  'sidebar.archivedCountMore': (v) => `${v?.['count'] ?? 0}+ محادثة`,
+  'sidebar.archivedLoadMore': 'تحميل المزيد',
+  'sidebar.archivedFilteredEmpty': 'لا توجد محادثات مؤرشفة مطابقة.',
+  'sidebar.archivedWorkspaceEmpty':
+    'لا توجد محادثات مؤرشفة في مساحة العمل هذه.',
+  'sidebar.clearFilters': 'مسح عوامل التصفية',
+  'sidebar.showAllWorkspaces': 'عرض كل مساحات العمل',
+  'sidebar.archivedPaginationHint':
+    'ينطبق الفرز على المحادثات المحمّلة في كل مساحة عمل. حمّل المزيد لتضمين العناصر الأقدم.',
 };

@@ -10,54 +10,29 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   DaemonClient,
-  type DaemonRestartRecoveryBatchResult,
   type DaemonRestartRecoveryContinueBatchResult,
 } from '@qwen-code/sdk/daemon';
-import { I18nProvider } from '../i18n';
 import { formatTimestamp } from './MessageTimestamp';
-import { RestartRecoveryPanel } from './RestartRecoveryPanel';
+import {
+  RECOVERY_SESSION_A as SESSION_A,
+  RECOVERY_SESSION_B as SESSION_B,
+  createRecoveryClient,
+  recoveryButtonByText,
+  recoveryResult,
+  renderRecoveryPanel,
+  resetRecoveryClient,
+  waitForRecovery,
+  type RecoveryPanelClient,
+} from '../test/restartRecoveryHarness';
 
-const SESSION_A = '11111111-1111-4111-8111-111111111111';
-const SESSION_B = '22222222-2222-4222-8222-222222222222';
-
-const client = {
-  getRestartRecoveries: vi.fn(),
-  continueRestartRecoveries: vi.fn(),
-};
-
-function recoveryResult(
-  items: Array<{
-    sessionId: string;
-    interruption: string;
-    lastActivityAt?: string;
-  }>,
-  truncated = false,
-): DaemonRestartRecoveryBatchResult {
-  return {
-    workspaces: [
-      {
-        workspace: '/ws',
-        workspaceId: 'workspace-1',
-        cwd: '/ws',
-        v: 1,
-        items: items.map((item) => ({
-          sessionId: item.sessionId,
-          lastActivityAt: item.lastActivityAt ?? '2026-11-17T09:12:31.000Z',
-          interruption: item.interruption,
-        })),
-        truncated,
-      },
-    ],
-  };
-}
+const client = createRecoveryClient();
 
 describe('RestartRecoveryPanel', () => {
   let container: HTMLDivElement;
   let root: Root;
 
   beforeEach(() => {
-    client.getRestartRecoveries.mockReset();
-    client.continueRestartRecoveries.mockReset();
+    resetRecoveryClient(client);
     container = document.createElement('div');
     document.body.append(container);
     root = createRoot(container);
@@ -70,12 +45,10 @@ describe('RestartRecoveryPanel', () => {
 
   function render(
     options: {
-      client?: Pick<
-        DaemonClient,
-        'getRestartRecoveries' | 'continueRestartRecoveries'
-      >;
+      client?: RecoveryPanelClient;
       available?: boolean;
       supported?: boolean;
+      dismissSupported?: boolean;
       workspaceCwds?: string[];
       language?: 'en' | 'zh-CN';
     } = {},
@@ -84,46 +57,24 @@ describe('RestartRecoveryPanel', () => {
       client: panelClient = client,
       available = true,
       supported = true,
+      dismissSupported = false,
       workspaceCwds = ['/ws'],
       language = 'en',
     } = options;
-    act(() => {
-      root.render(
-        <I18nProvider language={language}>
-          <RestartRecoveryPanel
-            client={panelClient}
-            available={available}
-            supported={supported}
-            workspaceCwds={workspaceCwds}
-            workspaceLabels={new Map([['/ws', 'workspace-one']])}
-          />
-        </I18nProvider>,
-      );
+    renderRecoveryPanel(root, {
+      client: panelClient,
+      available,
+      supported,
+      dismissSupported,
+      workspaceCwds,
+      language,
     });
   }
 
-  async function waitFor(check: () => void) {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < 20; attempt += 1) {
-      await act(async () => {
-        await Promise.resolve();
-      });
-      try {
-        check();
-        return;
-      } catch (error) {
-        lastError = error;
-      }
-    }
-    throw lastError;
-  }
+  const waitFor = waitForRecovery;
 
   function buttonByText(text: string): HTMLButtonElement {
-    const button = [...container.querySelectorAll('button')].find(
-      (candidate) => candidate.textContent === text,
-    );
-    expect(button, `button "${text}"`).toBeTruthy();
-    return button as HTMLButtonElement;
+    return recoveryButtonByText(container, text);
   }
 
   it('lists interrupted tasks and continues one without opening the session', async () => {
@@ -489,7 +440,7 @@ describe('RestartRecoveryPanel', () => {
     act(() =>
       (
         container.querySelector(
-          '[data-testid="restart-recovery-row-dismiss"]',
+          '[data-testid="restart-recovery-row-hide"]',
         ) as HTMLButtonElement
       ).click(),
     );

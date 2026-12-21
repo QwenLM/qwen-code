@@ -9,7 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
-import type { WorkspaceVoiceStatus } from '../../services/voice-service.js';
+import type { WorkspaceVoiceStatus } from '@qwen-code/serve/support/services/voice-service.js';
 import { WorkspaceVoiceStatusCache } from './voice-status-cache.js';
 
 const originalQwenHome = process.env['QWEN_HOME'];

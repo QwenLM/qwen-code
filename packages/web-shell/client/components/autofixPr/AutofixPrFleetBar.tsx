@@ -19,6 +19,7 @@ import {
 import { useI18n } from '../../i18n';
 import { Button } from '../ui/button';
 import type { AutofixPrFleetNotice } from './AutofixPrContext';
+import { AutofixPrSelectionCheckbox } from './AutofixPrSelectionCheckbox';
 import type {
   AutofixPrFleetSnapshot,
   ClassifiedFleetPr,
@@ -29,15 +30,29 @@ import type {
 } from './watch-fleet-model';
 import styles from './AutofixPrFleetBar.module.css';
 
+export interface AutofixPrFleetSelectionControls {
+  selectedCount: number;
+  selectableCount: number;
+  allSelected: boolean;
+  partiallySelected: boolean;
+  failedCount: number;
+  onToggleAll: () => void;
+  onClearSelection: () => void;
+  onStartSelected: () => void;
+  onRetryFailed: () => void;
+}
+
 export interface AutofixPrFleetBarProps {
   counts: WatchFleetBucketCounts;
   activeFilter: WatchFleetFilter;
   onFilterChange: (filter: WatchFleetFilter) => void;
   batchTargetCount: number;
   onWatchAll: () => void;
+  selection?: AutofixPrFleetSelectionControls;
   preferences: WatchFleetPreferences;
   onModeChange: (mode: WatchFleetMode) => void;
   onAuditOnStartChange: (enabled: boolean) => void;
+  onStrictChange: (enabled: boolean) => void;
   fleetSnapshot: AutofixPrFleetSnapshot | null;
   fleetApiAvailable: boolean;
   fleetMutationAvailable: boolean;
@@ -50,15 +65,24 @@ export interface AutofixPrFleetBarProps {
   onDismissNotice: () => void;
 }
 
+const AUDIT_TRIGGER_NOTICE_KEY = {
+  started: 'watchFleet.audit.notice.started',
+  queued: 'watchFleet.audit.notice.queued',
+  already_running: 'watchFleet.audit.notice.alreadyRunning',
+  already_clean: 'watchFleet.audit.notice.alreadyClean',
+} as const;
+
 export function AutofixPrFleetBar({
   counts,
   activeFilter,
   onFilterChange,
   batchTargetCount,
   onWatchAll,
+  selection,
   preferences,
   onModeChange,
   onAuditOnStartChange,
+  onStrictChange,
   fleetSnapshot,
   fleetApiAvailable,
   fleetMutationAvailable,
@@ -75,6 +99,8 @@ export function AutofixPrFleetBar({
   const isPauseBusy = busyAction === 'pause';
   const isResumeBusy = busyAction === 'resume';
   const anyBusy = busyAction !== null;
+  const strictAvailable =
+    directStartAvailable && fleetSnapshot?.strictSupported === true;
   const paused = fleetSnapshot?.paused === true;
   const preferenceTitle = directStartAvailable
     ? null
@@ -105,6 +131,12 @@ export function AutofixPrFleetBar({
       count: counts.needsHuman,
       toneClass: styles.filterAttention,
       icon: AlertTriangleIcon,
+    },
+    {
+      id: 'auditing',
+      label: t('watchFleet.filter.auditing'),
+      count: counts.auditing,
+      icon: ShieldCheckIcon,
     },
     {
       id: 'active',
@@ -160,6 +192,8 @@ export function AutofixPrFleetBar({
         return t('watchFleet.notice.resumed');
       case 'control_unsupported':
         return t('watchFleet.notice.controlUnsupported');
+      case 'audit_triggered':
+        return t(AUDIT_TRIGGER_NOTICE_KEY[notice.status]);
       case 'error':
         return t('watchFleet.notice.fleetActionFailed', {
           error: notice.message,
@@ -220,6 +254,19 @@ export function AutofixPrFleetBar({
                 })}
               </span>
             </span>
+            {(fleetSnapshot.auditing?.length ?? 0) > 0 && (
+              <span
+                className={styles.queueBadge}
+                data-testid="watch-fleet-auditing-count"
+              >
+                <ShieldCheckIcon size={13} aria-hidden="true" />
+                <span>
+                  {t('watchFleet.queue.auditing', {
+                    count: fleetSnapshot.auditing!.length,
+                  })}
+                </span>
+              </span>
+            )}
             {paused && (
               <span
                 className={`${styles.queueBadge} ${styles.pausedBadge}`}
@@ -233,18 +280,115 @@ export function AutofixPrFleetBar({
         )}
       </div>
 
-      <div className={styles.controlsRow}>
-        <Button
-          type="button"
-          size="sm"
-          className={styles.touchControl}
-          disabled={anyBusy || batchTargetCount === 0}
-          onClick={onWatchAll}
-          data-testid="watch-fleet-watch-all"
+      {selection && (
+        <div
+          className={styles.selectionRow}
+          role="group"
+          aria-label={t('watchFleet.selection.actionsLabel')}
+          data-testid="watch-fleet-selection"
         >
-          <SparklesIcon className="size-4" aria-hidden="true" />
-          <span>{watchAllLabel}</span>
-        </Button>
+          <AutofixPrSelectionCheckbox
+            checked={selection.allSelected}
+            indeterminate={selection.partiallySelected}
+            disabled={anyBusy || selection.selectableCount === 0}
+            ariaLabel={t('watchFleet.selection.selectAll', {
+              count: selection.selectableCount,
+            })}
+            testId="watch-fleet-select-all"
+            onToggle={selection.onToggleAll}
+          >
+            {t('watchFleet.selection.selectAll', {
+              count: selection.selectableCount,
+            })}
+          </AutofixPrSelectionCheckbox>
+          <span
+            className={styles.selectionCount}
+            data-testid="watch-fleet-selection-count"
+          >
+            {t('watchFleet.selection.selectedCount', {
+              selected: selection.selectedCount,
+              total: selection.selectableCount,
+            })}
+          </span>
+          <Button
+            type="button"
+            size="sm"
+            className={styles.touchControl}
+            disabled={
+              anyBusy ||
+              paused ||
+              selection.selectedCount === 0 ||
+              (preferences.strict && !strictAvailable)
+            }
+            onClick={selection.onStartSelected}
+            data-testid="watch-fleet-start-selected"
+          >
+            <SparklesIcon className="size-4" aria-hidden="true" />
+            <span>
+              {isBatchBusy && batchProgress
+                ? t('watchFleet.action.watchAllRunning', {
+                    completed: batchProgress.completed,
+                    total: batchProgress.total,
+                  })
+                : t('watchFleet.selection.startSelected', {
+                    count: selection.selectedCount,
+                  })}
+            </span>
+          </Button>
+          {selection.selectedCount > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={styles.touchControl}
+              disabled={anyBusy}
+              onClick={selection.onClearSelection}
+              data-testid="watch-fleet-clear-selection"
+            >
+              <span>{t('watchFleet.selection.clear')}</span>
+            </Button>
+          )}
+          {selection.failedCount > 0 && (
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              className={styles.touchControl}
+              disabled={
+                anyBusy || paused || (preferences.strict && !strictAvailable)
+              }
+              onClick={selection.onRetryFailed}
+              data-testid="watch-fleet-retry-failed"
+            >
+              <span>
+                {t('watchFleet.selection.retryFailed', {
+                  count: selection.failedCount,
+                })}
+              </span>
+            </Button>
+          )}
+        </div>
+      )}
+
+      <div className={styles.controlsRow}>
+        {!selection && (
+          <Button
+            type="button"
+            size="sm"
+            className={styles.touchControl}
+            disabled={
+              anyBusy ||
+              paused ||
+              batchTargetCount === 0 ||
+              (preferences.strict && !strictAvailable)
+            }
+            onClick={onWatchAll}
+            data-testid="watch-fleet-watch-all"
+          >
+            <SparklesIcon className="size-4" aria-hidden="true" />
+            <span>{watchAllLabel}</span>
+          </Button>
+        )}
 
         <div
           className={styles.modeSegment}
@@ -290,6 +434,25 @@ export function AutofixPrFleetBar({
           <ShieldCheckIcon size={15} aria-hidden="true" />
           <span>{t('watchFleet.option.auditOnStart')}</span>
         </button>
+
+        <button
+          type="button"
+          className={`${styles.auditToggle}${preferences.strict ? ` ${styles.auditToggleActive}` : ''}`}
+          aria-pressed={preferences.strict === true}
+          disabled={isBatchBusy || (!strictAvailable && !preferences.strict)}
+          title={t(
+            strictAvailable
+              ? 'watchFleet.option.strictHint'
+              : 'watchFleet.option.strictUnavailable',
+          )}
+          data-testid="watch-fleet-strict-toggle"
+          onClick={() => onStrictChange(!preferences.strict)}
+        >
+          {t('watchFleet.option.strict')}
+        </button>
+        {preferences.strict && !strictAvailable && (
+          <span role="status">{t('watchFleet.option.strictUnavailable')}</span>
+        )}
 
         {fleetApiAvailable && fleetMutationAvailable && (
           <Button
@@ -339,7 +502,9 @@ export function AutofixPrFleetBar({
                       <li key={`${failure.prNumber}:${failure.prUrl}`}>
                         {t('watchFleet.notice.batchFailureLine', {
                           pr: failure.prNumber,
-                          error: failure.error,
+                          error: failure.paused
+                            ? t('autofixPrWatches.fleetPaused')
+                            : failure.error,
                         })}
                       </li>
                     ))}
@@ -367,6 +532,17 @@ export function AutofixPrFleetBar({
 export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
   const { t } = useI18n();
   const fleetReason = item.fleetItem?.reason;
+  const health = item.watchEntry?.watch.health;
+  const healthLabel = health
+    ? t(`autofixPrWatches.health.${health}`)
+    : undefined;
+  const attentionHealthLabel =
+    health === 'stalled' ||
+    health === 'degraded' ||
+    health === 'paused' ||
+    health === 'needs_human'
+      ? healthLabel
+      : undefined;
   return (
     <div
       className={styles.badgeRow}
@@ -393,7 +569,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
               ? t('watchFleet.badge.needsHumanCount', {
                   count: item.needsHumanCount,
                 })
-              : t('watchFleet.badge.needsHuman')}
+              : (attentionHealthLabel ?? t('watchFleet.badge.needsHuman'))}
           </span>
         </span>
       )}
@@ -442,6 +618,15 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           <span>{t('watchFleet.badge.fixing')}</span>
         </span>
       )}
+      {item.bucket === 'auditing' && (
+        <span
+          className={`${styles.statusBadge} ${styles.badgeRunning}`}
+          data-fleet-badge="auditing"
+        >
+          <ShieldCheckIcon size={12} aria-hidden="true" />
+          <span>{t('watchFleet.badge.auditing')}</span>
+        </span>
+      )}
       {item.bucket === 'queued' && (
         <span
           className={`${styles.statusBadge} ${styles.badgeQueued}`}
@@ -465,7 +650,7 @@ export function WatchFleetPrBadges({ item }: { item: ClassifiedFleetPr }) {
           data-fleet-badge="watching"
         >
           <EyeIcon size={12} aria-hidden="true" />
-          <span>{t('watchFleet.badge.watching')}</span>
+          <span>{healthLabel ?? t('watchFleet.badge.watching')}</span>
         </span>
       )}
       {item.bucket === 'unwatched' && (

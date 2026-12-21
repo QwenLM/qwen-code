@@ -157,9 +157,9 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     // Jump past watchedTtlMs (30s) repeatedly while staying below idle eviction (300s).
     for (const stepMs of [31_000, 62_000, 95_000]) {
       now += stepMs;
-      // Before lookup advances lastRevalidatedAt, peekFreshVersion returns undefined
-      // so one lookup runs soft revalidation.
-      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeUndefined();
+      // Past watchedTtlMs the servable snapshot stays available during the
+      // background soft revalidation instead of dropping to undefined.
+      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeDefined();
 
       const hit = await cache.lookup(SCOPE, loader, {
         watchDir: dir,
@@ -261,6 +261,79 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     expect(loader).toHaveBeenCalledTimes(1);
     expect(refreshFiles).toHaveBeenCalledTimes(1);
     expect([...refreshFiles.mock.calls[0]![0]]).toEqual([`${idB}.jsonl`]);
+    cache.clear();
+  });
+
+  it('keeps the servable version during a background soft revalidation and applies drift afterward', async () => {
+    const idA = '550e8400-e29b-41d4-a716-446655440251';
+    const baseMtime = now - 60_000;
+    const nextMtime = baseMtime + 20_000;
+    await writeTranscriptFile(idA, baseMtime);
+
+    const watcher = makeFakeWatcher();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      watchedIdleEvictMs: 300_000,
+      watchDirectory: watcher.watchDirectory,
+    });
+    const loader = vi.fn(async () =>
+      buildSnapshot([{ id: idA, mtimeMs: baseMtime }]),
+    );
+    const refreshFiles = vi.fn(
+      async (
+        dirtyFilenames: ReadonlySet<string>,
+        prev: PersistedSessionListSnapshot,
+      ) => {
+        const nextSessions = prev.sessions.map((session) =>
+          dirtyFilenames.has(`${session.sessionId}.jsonl`)
+            ? makeSummary(idA, nextMtime)
+            : session,
+        );
+        const nextMeta = new Map(prev.storageMetaById);
+        nextMeta.set(idA, { fileName: `${idA}.jsonl`, mtimeMs: nextMtime });
+        return {
+          snapshot: {
+            ...prev,
+            sessions: nextSessions,
+            storageMetaById: nextMeta,
+          },
+        };
+      },
+    );
+    const first = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    await first.promise;
+
+    // Silently overwrite the existing transcript in place (directory mtime
+    // stays unchanged), then cross the soft TTL.
+    now += 31_000;
+    await writeTranscriptFile(idA, nextMtime, 'changed\n');
+
+    // The first conditional request past the TTL still sees a servable version
+    // and only kicks off the dir probe in the background.
+    expect(await cache.peekFreshVersion(SCOPE, dir)).toBeDefined();
+    expect(loader).toHaveBeenCalledTimes(1);
+
+    await vi.waitFor(async () => {
+      expect(await cache.peekFreshVersion(SCOPE, dir)).toBeUndefined();
+    });
+
+    const hit = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(hit.status).toBe('cache_hit');
+    const updated = await hit.promise;
+    expect(updated.sessions[0]!.updatedAt).toBe(
+      new Date(nextMtime).toISOString(),
+    );
+    expect(loader).toHaveBeenCalledTimes(1);
+    expect(refreshFiles).toHaveBeenCalledTimes(1);
+    expect([...refreshFiles.mock.calls[0]![0]]).toEqual([`${idA}.jsonl`]);
     cache.clear();
   });
 
@@ -424,6 +497,80 @@ describe('PersistedSessionListCache healthy-watcher soft revalidation and idle e
     // Past the re-armed 300 s idle window the timer evicts and closes the watcher.
     await vi.advanceTimersByTimeAsync(120_000);
     expect(watcher.isClosed()).toBe(true);
+    cache.clear();
+  });
+
+  it('keeps the cache slot healthy when a foreground caller aborts while background soft revalidation is in flight', async () => {
+    const idA = '550e8400-e29b-41d4-a716-446655440399';
+    const fileMtime = now - 60_000;
+    await writeTranscriptFile(idA, fileMtime);
+
+    const watcher = makeFakeWatcher();
+    const cache = new PersistedSessionListCache(2_000, 50_000, {
+      watchedTtlMs: 30_000,
+      watchedIdleEvictMs: 300_000,
+      watchDirectory: watcher.watchDirectory,
+    });
+    const loader = vi.fn(async () =>
+      buildSnapshot([{ id: idA, mtimeMs: fileMtime }]),
+    );
+    const refreshFiles = vi.fn(
+      async (
+        _dirty: ReadonlySet<string>,
+        prev: PersistedSessionListSnapshot,
+      ) => ({
+        snapshot: prev,
+      }),
+    );
+
+    const first = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    await first.promise;
+
+    // Cross watchedTtlMs while holding the background dir-probe open so the
+    // foreground caller genuinely joins the in-flight probe and then aborts.
+    let releaseReaddir!: () => void;
+    const readdirGate = new Promise<void>((resolve) => {
+      releaseReaddir = resolve;
+    });
+    const origReaddir = fs.readdir.bind(fs);
+    const readdirSpy = vi.spyOn(fs, 'readdir').mockImplementation((async (
+      ...args: Parameters<typeof fs.readdir>
+    ) => {
+      await readdirGate;
+      return origReaddir(...args);
+    }) as typeof fs.readdir);
+
+    now += 31_000;
+    expect(await cache.peekFreshVersion(SCOPE, dir)).toBeDefined();
+
+    // A foreground lookup that joins the in-flight soft revalidation and aborts
+    // must not cancel the background probe or evict the cached slot.
+    const ac = new AbortController();
+    const fgPromise = cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+      signal: ac.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    ac.abort();
+    await expect(fgPromise).rejects.toThrow();
+
+    releaseReaddir();
+    readdirSpy.mockRestore();
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    const after = await cache.lookup(SCOPE, loader, {
+      watchDir: dir,
+      trustHealthyWatcher: true,
+      refreshFiles,
+    });
+    expect(after.status).toBe('cache_hit');
+    await after.promise;
+    expect(loader).toHaveBeenCalledTimes(1);
     cache.clear();
   });
 });

@@ -19,6 +19,7 @@ import {
   ghConfigDir,
   isAllowedPrSelectorHost,
   readGhConfiguredHosts,
+  readGhConfiguredUsers,
 } from './pr-watch-gh-hosts.js';
 
 let root: string;
@@ -519,5 +520,29 @@ describe('isAllowedPrSelectorHost', () => {
         { allowWorkspaceRemote: false },
       ),
     ).toBe(true);
+  });
+});
+
+describe('readGhConfiguredUsers', () => {
+  it('extracts normalized host -> user login without returning or logging oauth tokens', () => {
+    const logs: string[] = [];
+    const env = configWith(
+      [
+        'github.com:',
+        '  user: Alice-Dev',
+        '  oauth_token: gho_super_secret_token',
+        'ghe.corp.example:8443:',
+        '  user: corp_user',
+        '  oauth_token: ghe_secret_token',
+        'bad.example:',
+        '  user: "not a valid login!"',
+      ].join('\n'),
+    );
+    const users = readGhConfiguredUsers(env, (m) => logs.push(m));
+    expect(users.get('github.com')).toBe('alice-dev');
+    expect(users.get('ghe.corp.example')).toBe('corp_user');
+    expect(users.has('bad.example')).toBe(false);
+    expect(logs.join('\n')).not.toContain('gho_super_secret_token');
+    expect(logs.join('\n')).not.toContain('ghe_secret_token');
   });
 });

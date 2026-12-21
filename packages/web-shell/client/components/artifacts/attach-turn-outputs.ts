@@ -4,6 +4,7 @@ import type {
 } from './TurnOutputs';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
 import type { DisplayItem } from '../MessageList';
+import { summaryRunFirstMemberId } from '../summaryRunId';
 
 declare const __QWEN_HTML_EXPORT__: true | undefined;
 
@@ -68,7 +69,9 @@ export function attachTurnOutputs(
       pushTurnOutputs(currentTurnId, false);
       currentTurnId = item.message.id;
     } else if (!currentTurnId && item.type === 'message') {
-      currentTurnId = item.message.id;
+      const { id, role } = item.message;
+      currentTurnId =
+        role === 'tool_group' ? (summaryRunFirstMemberId(id) ?? id) : id;
     } else if (!currentTurnId && item.type === 'parallel_agents') {
       currentTurnId = item.turnId;
     }
