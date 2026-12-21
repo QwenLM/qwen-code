@@ -1,0 +1,134 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { initDaemonLogger } from '../daemon-logger.js';
+import { redactDaemonLogText } from './daemon-logs.js';
+
+describe('daemon log redaction escape boundaries', () => {
+  it('redacts deeper-run inner quotes before structural tails and escaped header values', async () => {
+    const bs = (n: number) => '\\'.repeat(n);
+    const rq = (run = 1) => `${bs(run)}"`;
+    const uq = (run = 1) => `${bs(run)}u0022`;
+    const boundaryShapes = [
+      String.raw`{\"password\":\"prefix${rq(5)}}newBoundaryBraceSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\"password\":\"prefix${rq(5)}${rq()}newBoundaryQuoteSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\"password\":\"prefix${rq(5)};newBoundarySemiSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\"password\":\"prefix${rq(5)},\"host\":\"newBoundarySiblingSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\u0022password\u0022:\u0022prefix${uq(3)}}newBoundaryUnicodeSecret\u0022,\u0022user\u0022:\u0022BENIGN\u0022}`,
+      String.raw`upstream password=\"prefix${rq(5)}}newBoundaryBareSecret\" status=503`,
+      String.raw`upstream password=\u0022prefix${uq(3)}}newBoundaryBareUniSecret\u0022 status=503`,
+    ];
+    const headerShapes = [
+      String.raw`Cookie: a=${rq()}newCookieEscSecret${rq()}; b=2`,
+      String.raw`Set-Cookie: session=${rq()}newSetCookieEscSecret${rq()}; Path=/`,
+      String.raw`Cookie: sid=1; b=${rq()}newCookieSecondEscSecret${rq()}`,
+      String.raw`Set-Cookie: a=1; session=${rq()}newSetCookieSecondEscSecret${rq()}`,
+      String.raw`authorization=${rq()}newAuthEscSecret${rq()}`,
+      String.raw`authorization=${rq()}Token newAuthTokenSchemeSecret${rq()}`,
+      String.raw`authorization=${rq()}Digest username=u response=newAuthDigestSecret${rq()}`,
+      String.raw`proxy-authorization=${rq()}newProxyAuthEscSecret${rq()}`,
+      String.raw`authorization: ${rq()}newAuthColonEscSecret${rq()}`,
+      String.raw`authorization = ${rq()}newAuthSpacedEscSecret${rq()}`,
+    ];
+    const redacted = [...boundaryShapes, ...headerShapes]
+      .map((line) => redactDaemonLogText(line))
+      .join('\n');
+    for (const secret of [
+      'newBoundaryBraceSecret',
+      'newBoundaryQuoteSecret',
+      'newBoundarySemiSecret',
+      'newBoundarySiblingSecret',
+      'newBoundaryUnicodeSecret',
+      'newBoundaryBareSecret',
+      'newBoundaryBareUniSecret',
+      'newCookieEscSecret',
+      'newSetCookieEscSecret',
+      'newCookieSecondEscSecret',
+      'newSetCookieSecondEscSecret',
+      'newAuthEscSecret',
+      'newAuthTokenSchemeSecret',
+      'newAuthDigestSecret',
+      'newProxyAuthEscSecret',
+      'newAuthColonEscSecret',
+      'newAuthSpacedEscSecret',
+    ]) {
+      expect(redacted).not.toContain(secret);
+    }
+    expect(redacted).toContain('Cookie: [REDACTED]');
+    expect(redacted).toContain(String.raw`authorization=\"[REDACTED]\"`);
+    const sameDepth = redactDaemonLogText(
+      String.raw`upstream password=\"sameDepthSecret\" host=\"orders.example\" status=503`,
+    );
+    expect(sameDepth).not.toContain('sameDepthSecret');
+    expect(sameDepth).toContain('status=503');
+
+    // Deeper-run trailing-backslash closes keep their delimiters.
+    expect(redactDaemonLogText(String.raw`{\"password\":\"abc${rq(5)}}`)).toBe(
+      String.raw`{\"password\":\"[REDACTED]\"}`,
+    );
+    expect(
+      redactDaemonLogText(
+        String.raw`upstream password=\"abc${rq(5)}; status=503`,
+      ),
+    ).toBe(String.raw`upstream password=\"[REDACTED]\"; status=503`);
+
+    for (const [truncated, secret] of [
+      [
+        String.raw`{\"password\":\"prefix${rq(5)}}unclosedBoundarySecret`,
+        'unclosedBoundarySecret',
+      ],
+      [
+        String.raw`{\"password\":\"prefix${rq(5)};unclosedBoundarySemiSecret`,
+        'unclosedBoundarySemiSecret',
+      ],
+      [
+        String.raw`{\"password\":\"prefix${rq(5)},\"host\":\"unclosedSiblingSecret`,
+        'unclosedSiblingSecret',
+      ],
+    ]) {
+      expect(redactDaemonLogText(truncated)).not.toContain(secret);
+    }
+
+    const dir = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'daemon-logs-redaction-test-'),
+    );
+    try {
+      const logger = await initDaemonLogger({
+        boundWorkspace: dir,
+        baseDir: dir,
+        runId: 'run-redact-r16',
+        stderr: () => {},
+      });
+      logger.warn('failed', {
+        error: 'upstream password="abc\\\\"}newBoundaryWriterTail" refused',
+        status: 503,
+      });
+      logger.warn('cookie', {
+        headers: 'Cookie: a="newWriterCookieSecret"; b=2',
+      });
+      logger.warn('auth', { headers: 'authorization="newWriterAuthSecret"' });
+      await logger.flush();
+      const logPath = logger.getLogPath();
+      await logger.close();
+      const writerOut = redactDaemonLogText(await fs.readFile(logPath, 'utf8'));
+      for (const secret of [
+        'newBoundaryWriterTail',
+        'newWriterCookieSecret',
+        'newWriterAuthSecret',
+      ]) {
+        expect(writerOut).not.toContain(secret);
+      }
+      expect(writerOut).toContain('Cookie: [REDACTED]');
+      expect(writerOut).toContain(String.raw`authorization=\"[REDACTED]\"`);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+});

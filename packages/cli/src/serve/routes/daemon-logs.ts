@@ -64,7 +64,7 @@ const AUTH_HEADER_QUOTED_RE = new RegExp(
 const DIGEST_AUTH_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
 const AUTH_HEADER_UNQUOTED_RE =
-  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|(?:Bearer|Basic|Digest)\s+\[REDACTED\])(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|\\+["']|\\+u002[27]|(?:Bearer|Basic|Token|Digest)\s+(?:\[REDACTED\]|\\+["']|\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
 // without crossing into subsequent space-separated log fields.
 const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
@@ -89,7 +89,7 @@ const SENSITIVE_KEY_ALT_FLEX = SENSITIVE_KEY_ALT.replace(
 // `password=\"v\"`). The escaped scanner reads this shape: this pattern marks
 // where a sensitive bare key ends right before an escaped quote token.
 const BARE_KEY_BEFORE_ESCAPED_VALUE_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?=\\\\+["']|\\\\+u002[27])`,
+  `(["']?(?:${SENSITIVE_KEY_ALT_FLEX}|(?:proxy-)?authorization)["']?\\s*[:=]\\s*(?:(?:Bearer|Basic|Token|Digest)\\s+)?)(?=\\\\+["']|\\\\+u002[27])`,
   'gi',
 );
 const SENSITIVE_KV_QUOTED_RE = new RegExp(
@@ -100,7 +100,7 @@ const SENSITIVE_KV_QUOTED_RE = new RegExp(
 // not a string; the lookahead keeps an escaped-quoted value from being split
 // into its leading backslash.
 const SENSITIVE_KV_UNQUOTED_RE = new RegExp(
-  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|\\\\+["'])([^\\s,;"'&}\\]]+)`,
+  `(["']?${SENSITIVE_KEY_ALT_FLEX}["']?\\s*[:=]\\s*)(?!\\[REDACTED\\]|\\\\+["']|\\\\+u002[27])([^\\s,;"'&}\\]]+)`,
   'gi',
 );
 // JSON-escaped pairs (`{\"password\":\"v\"}`, deeper `\\\"…\\\"`, `\u0022…`)
@@ -161,13 +161,43 @@ function closesEscapedValue(
   return token.run % period === open.run;
 }
 
-// A deeper-run token in the closing residue class is ambiguous: it is either
-// the value's close after trailing literal backslashes (`abc\\\"`) or a literal
-// backslash immediately before an inner quote (`prefix\\\\\"tail`). The close
-// form is followed by a structural end; an inner quote is followed by more
-// value text. A comma alone does not decide — only a comma plus a same-depth
-// key and separator does, through closesBeforeSiblingField.
-function isStructuralValueEnd(line: string, end: number): boolean {
+// A deeper-run congruent token is ambiguous: it is either the value's close
+// after trailing literal backslashes (`abc\\\"`) or a literal backslash
+// immediately before an inner quote (`prefix\\\\\"tail`). A safe structural
+// tail (line end, enclosing punctuation, trailing key=value fields) or a comma
+// plus a sensitive same-depth sibling key decides it; anything else fails
+// closed and redacts through the end of the line.
+function isBenignTrailingTail(line: string, from: number): boolean {
+  let cursor = from;
+  while (
+    cursor < line.length &&
+    (line[cursor] === '}' ||
+      line[cursor] === ']' ||
+      line[cursor] === ')' ||
+      line[cursor] === '"' ||
+      line[cursor] === "'")
+  ) {
+    cursor += 1;
+  }
+  const field = /[A-Za-z_][A-Za-z0-9_.-]*=[^\s"'\\]*/y;
+  while (cursor < line.length) {
+    const ch = line[cursor]!;
+    if (ch === ' ' || ch === '\t' || ch === '\r') {
+      cursor += 1;
+      continue;
+    }
+    field.lastIndex = cursor;
+    const match = field.exec(line);
+    if (!match) return false;
+    cursor += match[0].length;
+  }
+  return true;
+}
+
+function classifyStructuralTail(
+  line: string,
+  end: number,
+): 'none' | 'safe' | 'ambiguous' {
   let cursor = end;
   while (
     cursor < line.length &&
@@ -175,44 +205,53 @@ function isStructuralValueEnd(line: string, end: number): boolean {
   ) {
     cursor += 1;
   }
-  return cursor >= line.length || /[}\])"';]/.test(line[cursor]!);
+  if (cursor >= line.length) return 'safe';
+  if (!/[}\])"';]/.test(line[cursor]!)) return 'none';
+  return isBenignTrailingTail(line, cursor + 1) ? 'safe' : 'ambiguous';
 }
 
-function closesEscapedValueAt(
-  line: string,
+function valueEndBefore(
+  open: EscapedQuoteToken,
+  closingToken: EscapedQuoteToken,
+): number {
+  // Keep the closing escape itself; backslashes ahead of it belong to the
+  // value and must not survive redaction.
+  return Math.max(
+    closingToken.start,
+    closingToken.end - (open.run + (open.unicode ? 5 : 1)),
+  );
+}
+
+function isGluedToDeeperCongruentToken(
   tokens: EscapedQuoteToken[],
   index: number,
   open: EscapedQuoteToken,
 ): boolean {
-  const token = tokens[index]!;
-  if (!closesEscapedValue(open, token)) {
-    return false;
-  }
-  if (token.run === open.run) {
-    return true;
-  }
+  const prev = index > 0 ? tokens[index - 1]! : undefined;
   return (
-    isStructuralValueEnd(line, token.end) ||
-    closesBeforeSiblingField(line, tokens, index, open)
+    !!prev &&
+    prev.end === tokens[index]!.start &&
+    prev.run !== open.run &&
+    closesEscapedValue(open, prev)
   );
 }
 
 // Log writers that escape quotes without doubling backslashes spell a
-// backslash-terminated value's close one level deeper (`abc\\\"`). Such a token
-// is the real close only when a comma and a fresh quote at the opener's depth
-// follow it; an inner quote followed by more value text must stay inside.
-function closesBeforeSiblingField(
+// backslash-terminated value's close one level deeper (`abc\\\"`), followed by
+// a comma and a fresh quote at the opener's depth. An inner quote followed by
+// more value text must stay inside.
+function siblingFieldKey(
   line: string,
   tokens: EscapedQuoteToken[],
   index: number,
   open: EscapedQuoteToken,
-): boolean {
+): string | null {
   let cursor = tokens[index]!.end;
   while (cursor < line.length && /\s/.test(line[cursor]!)) {
     cursor += 1;
   }
   if (line[cursor] !== ',') {
-    return false;
+    return null;
   }
   cursor += 1;
   while (cursor < line.length && /\s/.test(line[cursor]!)) {
@@ -228,10 +267,37 @@ function closesBeforeSiblingField(
     !nextClose ||
     !closesEscapedValue(next, nextClose)
   ) {
-    return false;
+    return null;
   }
   ESCAPED_COLON_RE.lastIndex = nextClose.end;
-  return ESCAPED_COLON_RE.exec(line) !== null;
+  if (ESCAPED_COLON_RE.exec(line) === null) {
+    return null;
+  }
+  return line.slice(next.end, nextClose.start).replace(/\\+$/, '');
+}
+
+function closesBeforeSiblingField(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  return siblingFieldKey(line, tokens, index, open) !== null;
+}
+
+function closesBeforeSensitiveSiblingField(
+  line: string,
+  tokens: EscapedQuoteToken[],
+  index: number,
+  open: EscapedQuoteToken,
+): boolean {
+  const key = siblingFieldKey(line, tokens, index, open);
+  return (
+    key !== null &&
+    key.length > 0 &&
+    !key.includes(':') &&
+    ESCAPED_KEY_SUFFIX_RE.test(key)
+  );
 }
 
 // One left-to-right pass: a backslash run is consumed whole, so a long run
@@ -272,23 +338,42 @@ function findEscapedValueEnd(
   open: EscapedQuoteToken,
 ): { valueEnd: number; next: number } {
   let closing = openIndex + 1;
-  while (
-    closing < tokens.length &&
-    !closesEscapedValueAt(line, tokens, closing, open) &&
-    !closesBeforeSiblingField(line, tokens, closing, open)
-  ) {
-    closing += 1;
+  while (closing < tokens.length) {
+    const token = tokens[closing]!;
+    if (!closesEscapedValue(open, token)) {
+      if (closesBeforeSiblingField(line, tokens, closing, open)) break;
+      closing += 1;
+      continue;
+    }
+    if (token.run === open.run) {
+      if (isGluedToDeeperCongruentToken(tokens, closing, open)) {
+        closing += 1;
+        continue;
+      }
+      break;
+    }
+    const boundary = classifyStructuralTail(line, token.end);
+    const sibling =
+      boundary === 'none' &&
+      closesBeforeSiblingField(line, tokens, closing, open);
+    if (boundary === 'none' && !sibling) {
+      closing += 1;
+      continue;
+    }
+    if (boundary === 'safe') {
+      break;
+    }
+    if (
+      boundary === 'ambiguous' ||
+      !closesBeforeSensitiveSiblingField(line, tokens, closing, open)
+    ) {
+      return { valueEnd: line.length, next: tokens.length };
+    }
+    break;
   }
   const closingToken = tokens[closing];
-  // Keep the closing escape itself; backslashes ahead of it belong to the
-  // value and must not survive redaction.
   return {
-    valueEnd: closingToken
-      ? Math.max(
-          closingToken.start,
-          closingToken.end - (open.run + (open.unicode ? 5 : 1)),
-        )
-      : line.length,
+    valueEnd: closingToken ? valueEndBefore(open, closingToken) : line.length,
     next: closing + 1,
   };
 }
@@ -383,8 +468,21 @@ function redactEscapedJsonPairs(line: string): string {
   return out ? out + line.slice(cursor) : line;
 }
 
+// A Cookie/Set-Cookie header value written through JSON.stringify spells its
+// inner quotes as escaped tokens; the plain pair pattern would replace only
+// the leading backslash and leave the value visible, so redact the rest of
+// that header line.
+function redactEscapedCookieHeaders(line: string): string {
+  const match = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/i.exec(line);
+  if (!match || match.index === undefined) return line;
+  const end = match.index + match[0].length;
+  return /\\+(?:["']|u002[27])/i.test(line.slice(end))
+    ? line.slice(0, end) + '[REDACTED]'
+    : line;
+}
+
 function redactSingleLogLine(line: string): string {
-  return redactEscapedJsonPairs(line)
+  return redactEscapedCookieHeaders(redactEscapedJsonPairs(line))
     .replace(BEARER_OR_BASIC_RE, '$1 [REDACTED]')
     .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
     .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
