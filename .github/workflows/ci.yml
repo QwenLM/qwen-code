@@ -2066,6 +2066,54 @@ jobs:
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
         run: 'node scripts/check-flyway-migrations.js packages/managed-agent-server packages/sdk-java/qwencode'
 
+      - name: 'Check managed-schema migrations are immutable'
+        if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
+        env:
+          GH_TOKEN: '${{ github.token }}'
+          REPO: '${{ github.repository }}'
+          PR_NUMBER: '${{ github.event.pull_request.number }}'
+        run: |-
+          set -euo pipefail
+          SCHEMA_DIR='packages/managed-agent-server/persistence/src/main/resources/db/managed-schema'
+          if [[ ! "${LINT_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::managed-schema immutability check requires a valid 40-char LINT_BASE_SHA, got '${LINT_BASE_SHA:-}'."
+            exit 2
+          fi
+          BASE_COMMIT="${LINT_BASE_SHA}"
+          partial=(-c extensions.partialClone=origin -c remote.origin.promisor=true)
+          if ! git cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null; then
+            git "${partial[@]}" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_COMMIT}"
+          fi
+          BASE_ROOT="${RUNNER_TEMP}/managed-schema-base"
+          CHECK_LOG="${RUNNER_TEMP}/managed-schema-check.log"
+          rm -rf -- "${BASE_ROOT}" "${CHECK_LOG}"
+          mkdir -p -- "${BASE_ROOT}"
+          git "${partial[@]}" archive "${BASE_COMMIT}" -- "${SCHEMA_DIR}" | tar -x -C "${BASE_ROOT}"
+          set +e
+          node scripts/check-immutable-managed-schema.js "${BASE_ROOT}/${SCHEMA_DIR}" "${SCHEMA_DIR}" >"${CHECK_LOG}" 2>&1
+          rc=$?
+          set -e
+          if [ "${rc}" -eq 0 ]; then
+            cat "${CHECK_LOG}"
+            exit 0
+          fi
+          if [ "${rc}" -ne 1 ]; then
+            cat "${CHECK_LOG}" >&2
+            exit "${rc}"
+          fi
+          HAS_OVERRIDE='false'
+          if LABEL_OUT="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '[.labels[].name] | index("breaking-managed-schema-reset") != null' 2>/dev/null)"; then
+            HAS_OVERRIDE="${LABEL_OUT}"
+          else
+            echo "::warning::Could not query PR #${PR_NUMBER} labels for breaking-managed-schema-reset override; failing closed."
+          fi
+          if [ "${HAS_OVERRIDE}" = 'true' ]; then
+            node scripts/check-immutable-managed-schema.js --allow-breaking-reset "${BASE_ROOT}/${SCHEMA_DIR}" "${SCHEMA_DIR}"
+            exit $?
+          fi
+          cat "${CHECK_LOG}" >&2
+          exit 1
+
       - name: 'Check the API contract version advances'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
         env:
