@@ -10,7 +10,7 @@ import {
 } from '@modelcontextprotocol/client';
 import { createServer, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import type { Config, MCPServerConfig } from '../config/config.js';
 import type { PromptRegistry } from '../prompts/prompt-registry.js';
 import type { WorkspaceContext } from '../utils/workspaceContext.js';
@@ -209,7 +209,7 @@ describe('McpClient with a remote server that opts into negotiation', () => {
       createTransport(): Promise<Transport>;
     };
     const create = internals.createTransport.bind(client);
-    const terminateSessions: Array<ReturnType<typeof vi.fn>> = [];
+    const terminateSessions: Array<MockInstance<() => Promise<void>>> = [];
     vi.spyOn(internals, 'createTransport').mockImplementation(async () => {
       const transport = await create();
       const withTermination = transport as Transport & {
