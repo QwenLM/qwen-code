@@ -44,6 +44,10 @@ import {
 } from './verify-publish-harness.js';
 
 const workflow = readFileSync('.github/workflows/qwen-triage.yml', 'utf8');
+const preflightWorkflow = readFileSync(
+  '.github/workflows/qwen-verify-preflight.yml',
+  'utf8',
+);
 const cacheProducerWorkflow = readFileSync(
   '.github/workflows/pnpm-store.yml',
   'utf8',
@@ -1858,8 +1862,13 @@ describe('qwen-triage verify workflow', () => {
   // report or previous-report.md from ANOTHER PR's run must never leak
   // into this run's artifacts or agent context.
   it('resets RUNNER_TEMP verify dirs before reuse on the persistent pool', () => {
-    const resolveStep = step('Resolve PR and snapshot metadata');
+    const resolveStep = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     expect(resolveStep).toContain('rm -rf "$RUNNER_TEMP/verify-context"');
+    const clearContextStep = stepIn('verify', 'Clear stale verify context');
+    expect(clearContextStep).toContain('rm -rf "$RUNNER_TEMP/verify-context"');
     // 'Install and build PR app' also exists in the tmux job, so scope the
     // prepare assertions to the verify job's text.
     const verifyJob = job('verify');
@@ -1877,7 +1886,10 @@ describe('qwen-triage verify workflow', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'snapshots review threads in the shape the local preflight writes',
     () => {
-      const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+      const resolveStep = stepIn(
+        'verify-preflight',
+        'Resolve PR and snapshot metadata',
+      );
       const snippet = resolveStep
         .match(/\n( {10}if ! gh api graphql[\s\S]*?\n {10}fi)\n/)?.[1]
         ?.replace(/^ {10}/gm, '');
@@ -2483,7 +2495,10 @@ describe('qwen-triage verify workflow', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'dates the history cutoff from the PR commits and their parents',
     () => {
-      const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+      const resolveStep = stepIn(
+        'verify-preflight',
+        'Resolve PR and snapshot metadata',
+      );
       const snippet = resolveStep
         .match(
           /\n( {10}# How far back[\s\S]*?\n {10}echo "history_since=\$\{history_since\}" >> "\$GITHUB_OUTPUT")\n/,
@@ -4258,7 +4273,10 @@ describe('qwen-triage verify hardening', () => {
   // fetch/parse/fail-closed logic is what executes — not a re-statement
   // of it. Every arm asserts on the step's real GITHUB_OUTPUT.
   it('screens sponsored runs mechanically and via the model, fail-closed', async () => {
-    const resolveStep = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolveStep = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const script = resolveStep
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
@@ -6765,7 +6783,10 @@ describe('qwen-triage verify hardening round 2', () => {
   // long list with an early code file classify as n/a via SIGPIPE) while
   // every substring test stays green.
   it('classifies changed-file lists without a SIGPIPE false negative', () => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const body = resolve.match(/run: \|-\n([\s\S]*)$/)?.[1];
     const full = body.replace(/^ {10}/gm, '');
     const start = full.indexOf('# Behavioral paths first');
@@ -6878,18 +6899,18 @@ describe('qwen-triage verify hardening round 2', () => {
   // Status/report lifecycle is keyed on machine markers, and identity
   // failures must not widen the ownership filter to every user.
   it('keys the status comment on markers and fails closed on identity', () => {
-    for (const name of [
-      'Resolve PR and snapshot metadata',
-      'Post verification report comment',
+    for (const [jobName, name] of [
+      ['verify-preflight', 'Resolve PR and snapshot metadata'],
+      ['publish-verify', 'Post verification report comment'],
     ]) {
-      const s = step(name);
+      const s = stepIn(jobName, name);
       expect(s).toContain('qwen-triage:verify-run=${GITHUB_RUN_ID}');
       expect(s).not.toContain('$bot == ""');
       expect(s).toContain('.user.login == $bot');
     }
-    expect(step('Resolve PR and snapshot metadata')).toContain(
-      'qwen-triage:verify-state=running',
-    );
+    expect(
+      stepIn('verify-preflight', 'Resolve PR and snapshot metadata'),
+    ).toContain('qwen-triage:verify-state=running');
   });
 
   it('hosts only valid, unique, in-limit PNGs and reports upload failures', () => {
@@ -10927,7 +10948,10 @@ describe('qwen-triage verify hardening round 2', () => {
 
     // The example needs a JDK in CI but falls outside the verify lane's
     // automatic toolchain provisioning.
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const javaTrigger = resolve.match(
       /grep -qE '([^']+)' <<<.*\n\s*echo "java=true"/,
     )?.[1];
@@ -12182,7 +12206,9 @@ describe('qwen-triage verify publish fidelity', () => {
       // checked against the checkout — never an OID the agent's report wrote.
       expect(
         stepIn('publish-verify', 'Post verification report comment'),
-      ).toContain("VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid }}'");
+      ).toContain(
+        "VERIFY_HEAD_OID: '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}'",
+      );
       expect(job('verify')).toContain(
         "head_oid: '${{ steps.pr.outputs.head_oid }}'",
       );
@@ -13311,7 +13337,10 @@ describe('qwen-triage verify publish fidelity', () => {
   // gh that serves one page of `gh api --paginate` output and records every
   // write and the snapshot read.
   const statusComment = (comments) => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const start = resolve.indexOf("MARKER='<!-- qwen-triage:verify -->'");
     const end = resolve.indexOf('echo "decision=run"', start);
     expect(start).toBeGreaterThan(-1);
@@ -13616,7 +13645,10 @@ describe('qwen-triage verify execution-time controls', () => {
   // would execute a revoked author's code or an unreviewed head while every
   // queue-time test stayed green.
   it('refuses to run when the author lost write access after queueing', () => {
-    const resolve = step('Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const body = resolve
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
@@ -15102,7 +15134,7 @@ describe('qwen-triage verify maintainer-review round', () => {
     const publishJob = job('publish-verify');
     // The fallback has to live where the value is READ.
     expect(publishJob).toContain(
-      'needs.verify.outputs.pr_number || github.event.issue.number',
+      'needs.verify.outputs.pr_number || needs.verify-preflight.outputs.pr_number || github.event.issue.number',
     );
     // Same one-line class in the tmux sibling: a job cancelled while
     // pending never evaluates its outputs either, so without the fallback
@@ -15840,7 +15872,8 @@ describe('qwen-triage pnpm store producer', () => {
 
   it('keeps the container bridge out of model traffic and PR test workloads', () => {
     const workflows = parse(workflow);
-    const resolve = workflows.jobs.verify.steps.find(
+    const preflight = parse(preflightWorkflow);
+    const resolve = preflight.jobs.preflight.steps.find(
       (candidate) => candidate.id === 'pr',
     );
     expect(resolve.run).toContain(
@@ -16060,7 +16093,10 @@ describe('qwen-triage verify Java toolchain', () => {
   }
 
   it('sets java from the full paginated file list, not a pipe', () => {
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     const javaLine = resolve
       .split('\n')
       .find((line) =>
@@ -16398,7 +16434,10 @@ describe('qwen-triage verify Java toolchain', () => {
 
 describe('verify lane path-gated WebKit', () => {
   it('classifies packages/web-shell/ paths in Resolve PR and snapshot metadata', () => {
-    const resolve = stepIn('verify', 'Resolve PR and snapshot metadata');
+    const resolve = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    );
     expect(resolve).toContain(
       'if grep -qE \'^packages/web-shell/\' <<< "$files"; then',
     );
@@ -17956,14 +17995,19 @@ describe('qwen-triage automatic verify on push', () => {
 
   it('threads the PR number through every reader of both event shapes', () => {
     const verify = doc().jobs.verify;
+    const preflightCall = doc().jobs['verify-preflight'];
+    const preflight = parse(preflightWorkflow).jobs.preflight;
     expect(verify.outputs.pr_number).toBe(
       '${{ steps.pr.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
-    const prStep = verify.steps.find(
+    expect(preflightCall.with.pr_number).toBe(
+      '${{ github.event.issue.number || github.event.pull_request.number }}',
+    );
+    const prStep = preflight.steps.find(
       (s) => s.name === 'Resolve PR and snapshot metadata',
     );
     expect(prStep.env.PR_NUMBER).toBe(
-      '${{ github.event.issue.number || github.event.pull_request.number }}',
+      '${{ inputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
     // The resolve step must NOT receive the event head. An automatic round
     // targets the LIVE head, because the per-PR group's queue order is
@@ -17975,7 +18019,7 @@ describe('qwen-triage automatic verify on push', () => {
       (s) => s.name === 'Post verification report comment',
     );
     expect(publish.env.PR_NUMBER).toBe(
-      '${{ needs.verify.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
+      '${{ needs.verify.outputs.pr_number || needs.verify-preflight.outputs.pr_number || github.event.issue.number || github.event.pull_request.number }}',
     );
     expect(publish.env.AUTOMATIC_ROUND).toBe(
       "${{ github.event_name == 'pull_request_target' }}",
@@ -17986,7 +18030,7 @@ describe('qwen-triage automatic verify on push', () => {
     // and the silence rule would never fire. head_oid has no fallback, and the
     // resolve step writes it before any live status comment exists.
     expect(publish.env.VERIFY_JOB_HEAD_OID).toBe(
-      '${{ needs.verify.outputs.head_oid }}',
+      '${{ needs.verify.outputs.head_oid || needs.verify-preflight.outputs.head_oid }}',
     );
     expect(verify.outputs.head_oid).toBe('${{ steps.pr.outputs.head_oid }}');
   });
@@ -18166,7 +18210,10 @@ describe('qwen-triage automatic verify on push', () => {
   // implementation that reads one is killed here even though production no
   // longer sets it.
   it('verifies the live head regardless of which push spawned the round', () => {
-    const script = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const script = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    )
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     expect(script).toBeTruthy();
@@ -18833,7 +18880,10 @@ describe('qwen-triage automatic verify on push', () => {
     const permScript = step('Check principal write permission')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const resolveScript = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    )
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     const publishScript = stepIn(
@@ -19034,7 +19084,10 @@ describe('qwen-triage automatic verify on push', () => {
     const authScript = step('Check principal write permission')
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
-    const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+    const resolveScript = stepIn(
+      'verify-preflight',
+      'Resolve PR and snapshot metadata',
+    )
       .match(/run: \|-\n([\s\S]*)$/)?.[1]
       .replace(/^ {10}/gm, '');
     expect(authScript && resolveScript).toBeTruthy();
@@ -19266,7 +19319,10 @@ describe('qwen-triage automatic verify on push', () => {
   it.skipIf(spawnSync('jq', ['--version']).status !== 0)(
     'keeps a code-to-docs rename out of the n/a branch in Resolve PR',
     () => {
-      const resolveScript = stepIn('verify', 'Resolve PR and snapshot metadata')
+      const resolveScript = stepIn(
+        'verify-preflight',
+        'Resolve PR and snapshot metadata',
+      )
         .match(/run: \|-\n([\s\S]*)$/)?.[1]
         .replace(/^ {10}/gm, '');
       expect(resolveScript).toBeTruthy();
