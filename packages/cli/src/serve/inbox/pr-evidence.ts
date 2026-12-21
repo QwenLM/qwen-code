@@ -19,7 +19,23 @@ import { computePrEventId } from './runtime-adapter.js';
 type Dependencies = Pick<
   InboxExecutionDeps,
   'registry' | 'service' | 'store' | 'collectPrWatches'
-> & { inbox: Pick<DaemonInbox, 'current' | 'prBinding'> };
+> & {
+  inbox: Pick<DaemonInbox, 'current' | 'prBinding'>;
+  completedTurn?(
+    workspaceId: string,
+    key: string,
+  ):
+    | {
+        workspaceId: string;
+        key: string;
+        receiptId: string;
+        sessionId: string;
+        turnId: string;
+        promptId: string;
+        terminal: 'completed';
+      }
+    | undefined;
+};
 type Receipt = Parameters<InboxExecutionDeps['result']>[1];
 type Sample = {
   snapshot: InboxPrSnapshot;
@@ -241,6 +257,28 @@ export function createInboxPrEvidence(deps: Dependencies) {
         receipt.sessionId !== last?.target)
     )
       return false;
+    const completedPrompt = () => {
+      if (
+        !receipt ||
+        !last ||
+        !['dispatch_playbook', 'resume_session'].includes(last.action)
+      )
+        return;
+      const proof = deps.completedTurn?.(workspaceId, last.key);
+      if (
+        proof?.workspaceId === workspaceId &&
+        proof.key === last.key &&
+        proof.receiptId === receipt.id &&
+        proof.sessionId === sessionId &&
+        proof.turnId === receipt.turnId &&
+        proof.terminal === 'completed' &&
+        proof.promptId.trim()
+      )
+        return proof.promptId;
+      return undefined;
+    };
+    const promptId = completedPrompt();
+    if (tracking && !promptId) return false;
     const created =
       !!sessionId &&
       journal.intents.some(
@@ -257,7 +295,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
       pr,
       developer,
       sessionId,
-      receipt?.turnId,
+      receipt?.turnId && promptId
+        ? { turnId: receipt.turnId, promptId }
+        : undefined,
     );
     if (!view || view.runtime !== rt) return false;
     for (const row of rows) {
@@ -294,7 +334,8 @@ export function createInboxPrEvidence(deps: Dependencies) {
         return false;
       if (
         receipt &&
-        (!['running', 'verifying'].includes(live.state) ||
+        (completedPrompt() !== promptId ||
+          !['running', 'verifying'].includes(live.state) ||
           store.journal(id).intents.at(-1)?.receipt?.id !== receipt.id)
       )
         return false;

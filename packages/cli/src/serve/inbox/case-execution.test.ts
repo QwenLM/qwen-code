@@ -347,8 +347,16 @@ it('runs S2 through S5 with one bounded prompt, no self-trigger, and accepts onl
   expect(f.open().journal(f.id).feedback.at(-1)?.outcome).toBe('completed');
 });
 
-it('drives a real case from collector to approved admission and reconciles after restart', async () => {
+async function daemonFixture(create = false) {
   const f = await fixture(true);
+  if (create) {
+    f.sessions.length = 0;
+    Object.assign(f.settings.session, {
+      allowCreate: true,
+      useWorktree: false,
+    });
+    f.run.mockResolvedValue(reply({ action: 'create_session' }));
+  }
   vi.stubEnv('QWEN_HOME', f.base);
   onTestFinished(() => {
     vi.unstubAllEnvs();
@@ -370,7 +378,7 @@ it('drives a real case from collector to approved admission and reconciles after
   Object.assign(f.deps.registry, { list: () => [f.rt] });
   let notify!: () => void;
   const events: Array<(typeof f.facts)[number]['event']> = [];
-  const refresh = vi.fn(async () => {});
+  const refresh = vi.fn(async () => true);
   function start() {
     const app = express();
     app.use(express.json());
@@ -402,11 +410,70 @@ it('drives a real case from collector to approved admission and reconciles after
     const auth = { Authorization: 'Bearer test' };
     return {
       stop: agent.stop,
+      status: async () =>
+        (await api.get('/daemon/inbox/agent/status').set(auth).expect(200))
+          .body,
       list: async () => (await api.get(base).set(auth).expect(200)).body.items,
       decide: (id: string, body: object) =>
         api.post(`${base}/${id}/decision`).set(auth).send(body),
     };
   }
+  return { f, start, route, refresh, events, notify: () => notify() };
+}
+
+it.each([false, true])(
+  'charges creation only with current approval and fresh evidence (restart: %s)',
+  async (restart) => {
+    const { f, start, refresh, events, notify } = await daemonFixture(true);
+    let agent = start();
+    try {
+      events.push(f.facts[0]!.event);
+      notify();
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+      notify();
+      await vi.waitFor(async () =>
+        expect((await agent.list())[0].decision?.action).toBe('create_session'),
+      );
+      const [c] = await agent.list();
+      refresh.mockResolvedValue(false);
+      await agent
+        .decide(c.id, {
+          revision: c.revision,
+          decisionId: c.decision.id,
+          choice: 'accept',
+        })
+        .expect(200);
+      expect((await agent.status()).createdLastDay).toBe(0);
+      expect(f.admit).not.toHaveBeenCalled();
+      if (restart) {
+        await agent.stop();
+        refresh.mockResolvedValue(true);
+        agent = start();
+        const [pending] = await agent.list();
+        expect(pending.state).toBe('pending');
+        expect(pending.decision).toBeUndefined();
+        expect(await agent.status()).toMatchObject({
+          createdLastDay: 0,
+          callsLastHour: 1,
+        });
+        expect(f.admit).not.toHaveBeenCalled();
+        return;
+      }
+      refresh.mockResolvedValue(true);
+      notify();
+      await vi.waitFor(async () =>
+        expect((await agent.list())[0].state).toBe('pending'),
+      );
+      expect((await agent.status()).createdLastDay).toBe(1);
+      expect(f.admit).toHaveBeenCalledTimes(1);
+    } finally {
+      await agent.stop();
+    }
+  },
+);
+
+it('drives a real case from collector to approved admission and reconciles after restart', async () => {
+  const { f, start, route, refresh, events, notify } = await daemonFixture();
   let agent = start();
   try {
     events.push(f.facts[0]!.event);
@@ -426,16 +493,26 @@ it('drives a real case from collector to approved admission and reconciles after
       decisionId: c.decision.id,
       choice: 'accept',
     };
+    refresh.mockResolvedValue(false);
     await agent.decide(c.id, body).expect(200);
     await agent.decide(c.id, body).expect(409);
+    expect((await agent.list())[0].state).toBe('ready');
+    expect(f.admit).not.toHaveBeenCalled();
+    refresh.mockResolvedValue(true);
+    notify();
     await vi.waitFor(
       async () => expect((await agent.list())[0].state).toBe('running'),
       { timeout: 5000 },
     );
     await agent.stop();
+    f.pass();
+    refresh.mockResolvedValue(false);
     agent = start();
     expect((await agent.list())[0].state).toBe('running');
-    f.pass();
+    refresh.mockRejectedValueOnce(new Error('offline'));
+    notify();
+    expect((await agent.list())[0].state).toBe('running');
+    refresh.mockResolvedValue(true);
     notify();
     await vi.waitFor(async () =>
       expect((await agent.list())[0].state).toBe('completed'),

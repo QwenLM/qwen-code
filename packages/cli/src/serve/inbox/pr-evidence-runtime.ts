@@ -43,7 +43,7 @@ export async function inspectPrSources(
   pr: { url: string; number: number },
   developer: string,
   bound?: string,
-  turnId?: string,
+  completedTurn?: { turnId: string; promptId: string },
 ) {
   const { workspaceId, workspaceCwd: cwd, bridge } = runtime;
   const common = (await resolveGitCommonDirAsync(cwd))?.commonDir;
@@ -135,7 +135,7 @@ export async function inspectPrSources(
         stamp(service.getPrSessionPathForArchiveState(id, 'active')),
       ]),
       [...ids].map((id) => stamp(service.getSessionTranscriptPath(id))),
-      bound && turnId && stamp(service.getPromptLedgerPath(bound)),
+      bound && completedTurn && stamp(service.getPromptLedgerPath(bound)),
     ]);
   }
   const initial = signature();
@@ -167,7 +167,8 @@ export async function inspectPrSources(
   if (!view || view.runtime !== runtime || view.developer !== developer) return;
   const states = [...ids].map((id) => view.status(id));
   if (states.some((s) => !s)) return;
-  if (turnId) {
+  if (completedTurn) {
+    const { turnId, promptId } = completedTurn;
     if (
       !bound ||
       view.status(bound) !== 'idle' ||
@@ -184,7 +185,7 @@ export async function inspectPrSources(
       .filter((t) => t.turnId === turnId);
     const completed = turns[0];
     if (turns.length !== 1 || completed?.terminal !== 'completed') return;
-    const matches = records.filter((t) => t.promptId === completed.promptId);
+    const matches = records.filter((t) => t.promptId === promptId);
     if (
       matches.at(-1) !== completed ||
       matches.filter(isPromptLedgerTerminalRecord).length !== 1

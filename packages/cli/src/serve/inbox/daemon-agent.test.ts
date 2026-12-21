@@ -12,6 +12,7 @@ import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_INBOX_AGENT_SETTINGS as defaults } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { InboxPrSnapshot } from './case-result.js';
 import {
   startDaemonInboxAgent,
   type InboxAgentAdapters,
@@ -216,6 +217,48 @@ it('retains unresolved PR versions across eviction and restart without blocking 
   ]);
   expect((await g.get('/status')).body.callsLastHour).toBe(0);
 });
+
+it.each(['case', 'settings'])(
+  'does not charge a residual snapshot on false, rejection or superseded %s refresh',
+  async (change) => {
+    let release!: (ok: boolean) => void;
+    const refresh = vi
+      .fn(async () => false)
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+      );
+    const snapshot = vi.fn(
+      () =>
+        ({ repository: 'github.com/o/r', complete: false }) as InboxPrSnapshot,
+    );
+    const f = start({
+      resolvePr: () => ({ repository: 'github.com/o/r', pr: 1 }),
+      snapshot,
+      refresh,
+    });
+    await f.enable();
+    const pr = { ...event('pr'), kind: 'pr_attention' };
+    f.emit(pr);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    if (change === 'case') f.emit({ ...pr, version: 'new' });
+    else f.provider.baseUrl = 'https://replacement.invalid';
+    release(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect((await f.get('/status')).body.callsLastHour).toBe(0);
+    expect((await f.get('/cases')).body.items[0].state).toBe('pending');
+    refresh.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await f.get('/status')).body.callsLastHour).toBe(1);
+    expect((await f.get('/cases')).body.items[0].state).toBe('awaiting_user');
+  },
+);
 
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');

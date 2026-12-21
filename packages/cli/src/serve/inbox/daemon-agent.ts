@@ -54,7 +54,7 @@ export interface InboxAgentAdapters
     c: InboxCase,
     receipt: Receipt | undefined,
     signal: AbortSignal,
-  ): Promise<void>;
+  ): Promise<boolean>;
 }
 
 interface DaemonAgentDeps
@@ -203,12 +203,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       snapshot: evidence.snapshot,
       result: evidence.result,
       targetCurrent: evidence.targetCurrent,
-      async refresh(c) {
-        // The PR sweep still enriches sidecars after notification. Sampling
-        // inside the debounce window can waste the five-minute read budget.
-        if (c.state === 'pending' && Date.now() < c.updatedAt + 5000) return;
-        await evidence.refresh(c);
-      },
+      refresh: evidence.refresh,
       restricted: createInboxRestrictedAdmission({
         registry,
         stateDir: dirname(auditFilePath),
@@ -255,6 +250,8 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     );
     return true;
   }
+  // Only the synchronous runner pass immediately after refresh may spend budget.
+  let refreshed: { id: string; revision: number; settings: number } | undefined;
   let pending: Promise<void> | undefined;
   let dirty = false;
   async function reconcile() {
@@ -271,17 +268,42 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
             store.recoverInterrupted(c.id);
           continue;
         }
+        if (store.get(c.id).case.revision !== c.revision) continue;
         const last = store.journal(c.id).intents.at(-1);
-        if (
-          c.state === 'pending' ||
-          c.state === 'ready' ||
-          c.state === 'running' ||
-          c.state === 'verifying'
-        ) {
-          await adapters.refresh?.(c, last?.receipt, shutdown.signal);
+        const scheduling = c.state === 'pending' || c.state === 'ready';
+        if (last && (!last.receipt || last.action === 'archive_session')) {
+          await execution.reconcile(c.id);
+          if (
+            !scheduling ||
+            !last.receipt ||
+            closing() ||
+            service.current().revision !== revision ||
+            store.get(c.id).case.revision !== c.revision
+          )
+            continue;
         }
+        if (scheduling && !adapters.refresh) continue;
+        // Let the PR sweep enrich sidecars before spending the read budget.
+        if (c.state === 'pending' && Date.now() < c.updatedAt + 5000) continue;
+        if (c.state === 'ready' && c.decision?.settingsRevision !== revision) {
+          store.retry(c.id, c.revision);
+          continue;
+        }
+        if (
+          adapters.refresh &&
+          (await adapters.refresh(c, last?.receipt, shutdown.signal)) !== true
+        )
+          continue;
         if (closing() || service.current().revision !== revision) return;
-        if (last) await execution.reconcile(c.id);
+        if (store.get(c.id).case.revision !== c.revision) continue;
+        if (scheduling) {
+          refreshed = { id: c.id, revision: c.revision, settings: revision };
+          try {
+            runner?.refresh();
+          } finally {
+            refreshed = undefined;
+          }
+        } else if (last) await execution.reconcile(c.id);
       } catch {
         failure = 'Inbox evidence or receipt unavailable';
       }
@@ -340,6 +362,13 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
       });
     },
     available(row) {
+      if (
+        adapters.refresh &&
+        (refreshed?.id !== row.key ||
+          refreshed.revision !== row.revision ||
+          refreshed.settings !== evidenceRevision)
+      )
+        return false;
       const c = store.get(row.key).case;
       return c.state !== 'analyzing' && !!adapters.snapshot?.(c);
     },

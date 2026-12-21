@@ -607,7 +607,7 @@ it('requires the exact completed turn before another read, then validates thread
     ready.decision!.id,
     sessionId,
   );
-  const receipt = { id: 'r', turnId: 'turn', sessionId };
+  const receipt = { id: 'r', turnId: 'actual-turn', sessionId };
   const running = store.acknowledge(c.id, key, receipt);
   expect(e.result(workspaceId, receipt)).toBeUndefined();
   const ledger = runWithWorkspaceRuntimeStorage(rt, () =>
@@ -623,18 +623,46 @@ it('requires the exact completed turn before another read, then validates thread
       JSON.stringify({ v: 1, promptId, turnId, terminal, at: Date.now() }) +
         '\n',
     );
-  for (const [id, state] of [
-    [undefined, 'completed'],
-    ['other', 'completed'],
-    ['turn', 'error'],
+  await terminal(receipt.turnId, 'completed');
+  expect(await e.refresh(running)).toBe(false);
+  expect(e.result(workspaceId, receipt)).toBeUndefined();
+  const proof = {
+    workspaceId,
+    key,
+    receiptId: receipt.id,
+    sessionId,
+    turnId: receipt.turnId,
+    promptId: 'prompt',
+    terminal: 'completed' as const,
+  };
+  const completedTurn = vi.fn((_workspaceId: string, _key: string) => proof);
+  const verified = { ...deps, completedTurn };
+  const reader = createInboxPrEvidence(verified);
+  for (const field of [
+    'workspaceId',
+    'key',
+    'receiptId',
+    'sessionId',
+    'turnId',
+    'promptId',
+    'terminal',
   ] as const) {
-    await terminal(id, state, 'turn');
-    expect(await e.refresh(running)).toBe(false);
+    const mismatch = createInboxPrEvidence({
+      ...deps,
+      completedTurn: () => ({ ...proof, [field]: 'wrong' }),
+    });
+    expect(await mismatch.refresh(running)).toBe(false);
   }
-  expect(
-    (await readFile(join(ws, 'calls'), 'utf8')).match(/query=/g),
-  ).toHaveLength(2);
-  await terminal('turn', 'completed');
+  for (const [id, state, prompt] of [
+    [undefined, 'completed', proof.promptId],
+    ['other', 'completed', proof.promptId],
+    [receipt.turnId, 'error', proof.promptId],
+    [receipt.turnId, 'completed', receipt.turnId],
+  ] as const) {
+    await terminal(id, state, prompt);
+    expect(await reader.refresh(running)).toBe(false);
+  }
+  await terminal(receipt.turnId, 'completed');
   await writeFile(
     ledger,
     JSON.stringify({
@@ -645,28 +673,40 @@ it('requires the exact completed turn before another read, then validates thread
     }) + '\n',
     { flag: 'a' },
   );
-  expect(await e.refresh(running)).toBe(false);
-  await terminal('turn', 'completed');
+  expect(await reader.refresh(running)).toBe(false);
+  expect(
+    (await readFile(join(ws, 'calls'), 'utf8')).match(/query=/g),
+  ).toHaveLength(2);
+  await terminal(receipt.turnId, 'completed');
   remote.check.conclusion = remote.rollup.state = 'SUCCESS';
   remote.pr.mergeStateStatus = 'CLEAN';
   remote.pr.reviewDecision = 'APPROVED';
   remote.threads.nodes[0]!.isResolved = true;
   remote.threads.nodes[0]!.id = 'replacement';
   await respond();
-  const restarted = createInboxPrEvidence(deps);
+  const restarted = createInboxPrEvidence(verified);
   expect(await restarted.refresh(running)).toBe(false);
   remote.threads.nodes[0]!.id = 'thread';
   await respond();
-  expect(await e.refresh(running)).toBe(true);
-  expect(e.result(workspaceId, { ...receipt, id: 'other' })).toBeUndefined();
+  expect(await reader.refresh(running)).toBe(true);
+  expect(completedTurn).toHaveBeenCalledWith(workspaceId, key);
   expect(
-    e.result(workspaceId, { ...receipt, turnId: 'other' }),
+    reader.result(workspaceId, { ...receipt, id: 'other' }),
   ).toBeUndefined();
   expect(
-    inspectCaseResult(running, e.result(workspaceId, receipt)!, ['thread'])
+    reader.result(workspaceId, { ...receipt, turnId: 'other' }),
+  ).toBeUndefined();
+  expect(
+    inspectCaseResult(running, reader.result(workspaceId, receipt)!, ['thread'])
       ?.passed,
   ).toBe(true);
-  expect(e.snapshot(running)).toEqual(e.result(workspaceId, receipt));
-  await terminal('turn', 'cancelled');
-  expect(e.result(workspaceId, receipt)).toBeUndefined();
+  expect(reader.snapshot(running)).toEqual(reader.result(workspaceId, receipt));
+  const second = createInboxPrEvidence(verified);
+  expect(await second.refresh(running)).toBe(true);
+  proof.promptId = 'other';
+  expect(reader.result(workspaceId, receipt)).toBeUndefined();
+  proof.promptId = 'prompt';
+  expect(second.result(workspaceId, receipt)).toBeDefined();
+  await terminal(receipt.turnId, 'cancelled');
+  expect(second.result(workspaceId, receipt)).toBeUndefined();
 });
