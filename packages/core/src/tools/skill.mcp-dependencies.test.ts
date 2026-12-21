@@ -358,6 +358,43 @@ describe('SkillTool MCP dependencies (#17323)', () => {
     expect(text).not.toContain('MCP dependencies');
   });
 
+  it('reports the server mcp.serverCommand starts as excluded when mcp.excluded names it', async () => {
+    const skill = mcpSkill('mcp-command-excluded', ['mcp']);
+    setSkills([skill]);
+    loads(skill);
+    // Discovery skips the implicit server when mcp.excluded names it; the
+    // admission classifier knows nothing of it, since it is in no list.
+    setMcpServers();
+    setUnavailableReasons({});
+    Object.assign(config, {
+      getMcpServerCommand: vi.fn().mockReturnValue('npx -y some-server'),
+      isMcpServerDisabled: vi.fn((name: string) => name === 'mcp'),
+    });
+
+    const text = await execText('mcp-command-excluded');
+    expect(text).toContain('configured but currently unusable: mcp');
+    expect(text).toContain('remove them from mcp.excluded');
+    // It is no extension's server and /mcp does not list it.
+    expect(text).not.toContain('disabled');
+  });
+
+  // The name alone is not a server: with nothing starting it, `mcp.excluded`
+  // naming it changes nothing.
+  it('still calls the name unconfigured when nothing starts the implicit server', async () => {
+    const skill = mcpSkill('mcp-name-only', ['mcp']);
+    setSkills([skill]);
+    loads(skill);
+    setMcpServers();
+    setUnavailableReasons({});
+    Object.assign(config, {
+      isMcpServerDisabled: vi.fn((name: string) => name === 'mcp'),
+    });
+
+    const text = await execText('mcp-name-only');
+    expect(text).toContain('not configured: mcp');
+    expect(text).not.toContain('currently unusable');
+  });
+
   it('guides each unusable reason and joins two of them once (#17323 R21-3)', async () => {
     const skill = mcpSkill('mcp-gates', ['awaiting', 'gone']);
     setSkills([skill]);

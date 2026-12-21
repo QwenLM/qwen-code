@@ -138,7 +138,10 @@ const UNAVAILABLE_GUIDANCE: Record<McpServerUnavailableReason, string> = {
  * server `mcp.serverCommand` starts is connected under a fixed name that
  * neither Config list carries. And no server at all is connected in a
  * workspace that is not trusted, so a configured name is reported as not
- * connected there, ahead of any admission reason (#17323).
+ * connected there, ahead of any admission reason. And a dependency the
+ * admission classifier does not know, the server `mcp.serverCommand`
+ * starts, is classified the way discovery treats it: `mcp.excluded` names
+ * it as excluded (#17323).
  */
 export function buildMcpDependencyWarning(
   config: Config,
@@ -146,11 +149,25 @@ export function buildMcpDependencyWarning(
 ): string {
   if (!skill.mcpServers || skill.mcpServers.length === 0) return '';
   const usable = new Set(Object.keys(config.getMcpServers?.() ?? {}));
-  const configured = new Set(config.getMcpServerNames?.() ?? []);
-  if (config.getMcpServerCommand?.()) {
+  const configuredByUser = new Set(config.getMcpServerNames?.() ?? []);
+  const configured = new Set(configuredByUser);
+  const serverCommand = config.getMcpServerCommand?.();
+  if (serverCommand) {
     usable.add(MCP_SERVER_COMMAND_NAME);
     configured.add(MCP_SERVER_COMMAND_NAME);
   }
+  // That server is in no Config list, so the admission classifier knows
+  // nothing of it. Discovery still honours `mcp.excluded` for it, so the
+  // reason is read the way discovery reads it.
+  const implicitServerReason = (
+    name: string,
+  ): McpServerUnavailableReason | undefined =>
+    !!serverCommand &&
+    name === MCP_SERVER_COMMAND_NAME &&
+    !configuredByUser.has(name) &&
+    config.isMcpServerDisabled?.(name)
+      ? 'excluded'
+      : undefined;
   const untrustedWorkspace = config.isTrustedFolder?.() === false;
   const missing: string[] = [];
   const notLoaded: string[] = [];
@@ -163,7 +180,9 @@ export function buildMcpDependencyWarning(
       notConnected.push(name);
       continue;
     }
-    const reason = config.getMcpServerUnavailableReason?.(name);
+    const reason =
+      config.getMcpServerUnavailableReason?.(name) ??
+      implicitServerReason(name);
     if (reason) {
       unusable.push({ name, reason });
     } else if (!usable.has(name)) {

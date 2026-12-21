@@ -533,6 +533,6 @@ The check distinguishes five cases:
 
 Servers an agent declares in the `mcpServers` block of its own frontmatter count as configured inside that agent.
 
-The check runs on the activation paths above only. A skill activated from the managed catalog of a Hosted session is returned without it, and with `tools.executionSandbox` on, skill commands are refused before it runs.
+The check runs on the activation paths above only. A skill activated from the managed catalog of a Hosted session is returned without it. With `tools.executionSandbox` on, the skill tool is not registered and skill commands are refused, so the check is unavailable in that mode.
 
 This is a presence check only: installing or enabling servers remains a manual configuration step.
