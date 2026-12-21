@@ -106,6 +106,20 @@ export type JavaAgentSessionPage = Omit<
   data: JavaAgentSession[];
 };
 
+export type JavaAgentSessionSearchHit = Omit<
+  Schemas['WebShellSessionSearchHit'],
+  'session'
+> & {
+  session: JavaAgentSession;
+};
+
+export type JavaAgentSessionSearchResponse = Omit<
+  Schemas['WebShellSessionSearchResponse'],
+  'data'
+> & {
+  data: JavaAgentSessionSearchHit[];
+};
+
 export type JavaAgentEvent = Schemas['WebShellEvent'];
 
 export type JavaAgentResyncRequired = Schemas['WebShellResyncRequired'];
@@ -196,6 +210,13 @@ export class JavaManagedAgentClient {
     signal?: AbortSignal,
   ): Promise<JavaAgentSessionPage> {
     return this.post('/sessions/query', request, signal);
+  }
+
+  searchSessions(
+    request: Schemas['WebShellSessionSearchRequest'],
+    signal?: AbortSignal,
+  ): Promise<JavaAgentSessionSearchResponse> {
+    return this.post('/sessions/search', request, signal);
   }
 
   getSession(sessionId: string, signal?: AbortSignal) {

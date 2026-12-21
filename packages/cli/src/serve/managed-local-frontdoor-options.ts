@@ -73,6 +73,10 @@ export interface ManagedLocalServeOptions
   managedOnly?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
+  databaseUrl?: string;
+  databaseUsername?: string;
+  databasePassword?: string;
+  databasePasswordFile?: string;
   token?: string;
   tlsCert?: string;
   tlsKey?: string;
@@ -94,6 +98,10 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--managed-db-url',
+  '--managed-db-username',
+  '--managed-db-password',
+  '--managed-db-password-file',
   '--port',
   '--hostname',
   '--tls-cert',
@@ -116,6 +124,10 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--no-managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--managed-db-url',
+  '--managed-db-username',
+  '--managed-db-password',
+  '--managed-db-password-file',
   '--port',
   '--hostname',
   '--tls-cert',
@@ -677,6 +689,10 @@ export function buildManagedLocalServeOptionsFromArgv(
     ['--tls-key', argv['tls-key']],
     ['--managed-approval-mode', argv['managed-approval-mode']],
     ['--managed-data-dir', argv['managed-data-dir']],
+    ['--managed-db-url', argv['managed-db-url']],
+    ['--managed-db-username', argv['managed-db-username']],
+    ['--managed-db-password', argv['managed-db-password']],
+    ['--managed-db-password-file', argv['managed-db-password-file']],
   ] as const) {
     if (Array.isArray(value)) {
       throw new Error(`pass ${flag} once.`);
@@ -696,6 +712,18 @@ export function buildManagedLocalServeOptionsFromArgv(
       approvalMode,
       ...(argv['managed-data-dir'] !== undefined
         ? { dataDirectory: argv['managed-data-dir'] }
+        : {}),
+      ...(argv['managed-db-url'] !== undefined
+        ? { databaseUrl: argv['managed-db-url'] }
+        : {}),
+      ...(argv['managed-db-username'] !== undefined
+        ? { databaseUsername: argv['managed-db-username'] }
+        : {}),
+      ...(argv['managed-db-password'] !== undefined
+        ? { databasePassword: argv['managed-db-password'] }
+        : {}),
+      ...(argv['managed-db-password-file'] !== undefined
+        ? { databasePasswordFile: argv['managed-db-password-file'] }
         : {}),
       ...(argv.token !== undefined ? { token: argv.token } : {}),
       ...(argv['tls-cert'] !== undefined ? { tlsCert: argv['tls-cert'] } : {}),
@@ -758,6 +786,18 @@ export function buildManagedLocalServeOptionsFromArgv(
     approvalMode,
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }
+      : {}),
+    ...(argv['managed-db-url'] !== undefined
+      ? { databaseUrl: argv['managed-db-url'] }
+      : {}),
+    ...(argv['managed-db-username'] !== undefined
+      ? { databaseUsername: argv['managed-db-username'] }
+      : {}),
+    ...(argv['managed-db-password'] !== undefined
+      ? { databasePassword: argv['managed-db-password'] }
+      : {}),
+    ...(argv['managed-db-password-file'] !== undefined
+      ? { databasePasswordFile: argv['managed-db-password-file'] }
       : {}),
     ...(argv.token !== undefined ? { token: argv.token } : {}),
     ...(argv['tls-cert'] !== undefined ? { tlsCert: argv['tls-cert'] } : {}),
