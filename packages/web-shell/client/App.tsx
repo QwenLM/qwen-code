@@ -23405,10 +23405,10 @@ export function App({
               );
               return true;
             }
+            const auxScopeWorkspace = auxSlashAction?.scope === 'workspace';
             if (
               !workspaceContextActive &&
-              ((auxSlashAction !== null &&
-                auxSlashAction.scope === 'workspace') ||
+              (auxScopeWorkspace ||
                 /^(?:--voice|--vision)(?:\s|$)/.test(modelArg))
             ) {
               pushToast('info', t('session.workspaceActionUnavailable'));
@@ -23427,10 +23427,7 @@ export function App({
               auxSlashAction?.kind === 'set' ||
               auxSlashAction?.kind === 'unset'
             ) {
-              if (
-                !projectFeaturesAvailable &&
-                auxSlashAction.scope === 'workspace'
-              ) {
+              if (!projectFeaturesAvailable && auxScopeWorkspace) {
                 pushToast('info', t('session.workspaceActionUnavailable'));
                 return true;
               }
