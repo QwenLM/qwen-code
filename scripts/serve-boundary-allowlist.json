@@ -1,0 +1,15 @@
+{
+  "$comment": "Modules of the CLI package that serve may import. Checked by scripts/check-serve-boundary.mjs (#19476). Delete an entry once serve stops importing the module; add one only with a line under \"Plan changes\" in #19476.",
+  "modules": [
+    "packages/cli/src/commands/channel/channel-cwd.ts",
+    "packages/cli/src/commands/channel/channel-registry.ts",
+    "packages/cli/src/commands/channel/config-utils.ts",
+    "packages/cli/src/commands/channel/daemon-worker.ts",
+    "packages/cli/src/commands/channel/observed-contact-store.ts",
+    "packages/cli/src/commands/channel/runtime.ts",
+    "packages/cli/src/commands/serve.ts",
+    "packages/cli/src/test-utils/hosted-approval-hold.ts",
+    "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts",
+    "packages/cli/src/utils/managed-npm-update.ts"
+  ]
+}

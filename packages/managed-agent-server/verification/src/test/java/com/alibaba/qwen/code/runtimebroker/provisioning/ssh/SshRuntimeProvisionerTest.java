@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.ssh;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -41,6 +43,7 @@ import java.util.concurrent.CompletionStage;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -61,6 +64,8 @@ class SshRuntimeProvisionerTest {
     private static final RuntimeScope SCOPE = new RuntimeScope("tenant", "workspace", "1", "/workspace/project",
             WorkspaceExecutionProfile.CAPABILITY_DIGEST, "session");
     private final List<Map<String, Object>> commands = new ArrayList<>();
+    private final AtomicReference<String> lastAttestTraceparent = new AtomicReference<>();
+    private final AtomicReference<String> lastAttestTracestate = new AtomicReference<>();
     private Map<String, Object> boot;
     private Map<String, Object> attestation;
     private String state = "INTENT";
@@ -76,6 +81,8 @@ class SshRuntimeProvisionerTest {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/internal/managed-runtime/v3/attest", exchange -> {
             assertEquals("Bearer " + boot.get("token"), exchange.getRequestHeaders().getFirst("Authorization"));
+            lastAttestTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            lastAttestTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
             attestation = JsonCodec.parseObject(exchange.getRequestBody().readAllBytes(), "test attestation");
             byte[] response = JsonCodec.encode(ManagedContextProtocol.attestationResponse(boot));
             exchange.getResponseHeaders().set("Cache-Control", "no-store");
@@ -354,6 +361,86 @@ class SshRuntimeProvisionerTest {
         assertThrows(RuntimeBrokerException.class, () -> provisioner.createRequest(new RuntimeScope("tenant", "workspace",
                 "1", "/workspace/project", WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace"), null));
         assertEquals(1, commands.size());
+    }
+
+    @Test
+    void configureTracerPropagatesCallerTraceContextAcrossProvisionerPoolToWorkerAttestation() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        provisioner.configureTracer(spans.tracer);
+        var request = provisioner.createRequest(SCOPE, "session");
+        var seed = RuntimeProvisionSeed.create("traced-binding", 1);
+        await(provisioner.ensureResource(request, seed, null));
+
+        String traceId = "4bf92f3577b34da6a3ce929d0e0e4736";
+        TraceContext inbound = TraceContext.parse("00-" + traceId + "-00f067aa0ba902b7-01", "vendor=ssh");
+        AtomicReference<RuntimeLease> leaseRef = new AtomicReference<>();
+        String provisionCallerSpanId = spans.tracer.spanBuilder("managed_agent.runtime.provision")
+                .parent(inbound)
+                .call(span -> {
+                    try {
+                        leaseRef.set(await(provisioner.provision(request, seed)));
+                        return span.traceContext().orElseThrow().spanId();
+                    } catch (Exception failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                });
+
+        var workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(1, workerCalls.size());
+        var provisionWorkerCall = workerCalls.getFirst();
+        assertEquals(traceId, provisionWorkerCall.getTraceId());
+        assertEquals(provisionCallerSpanId, provisionWorkerCall.getParentSpanId());
+        assertEquals("00-" + traceId + "-" + provisionWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
+        assertEquals("vendor=ssh", lastAttestTracestate.get());
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.prepare_ms") >= 0L);
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.response_headers_ms") >= 0L);
+        assertTrue(SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.response_body_ms") >= 0L);
+        assertEquals("ok", SpanRecorder.attribute(provisionWorkerCall, "managed_agent.runtime.worker_call.outcome"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.dns_ms"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.connect_ms"));
+        assertEquals(null, SpanRecorder.longAttribute(provisionWorkerCall, "managed_agent.runtime.worker_call.tls_ms"));
+        lastAttestTraceparent.set(null);
+        lastAttestTracestate.set(null);
+
+        String confirmCallerSpanId = spans.tracer.spanBuilder("managed_agent.runtime.attest")
+                .parent(inbound)
+                .call(span -> {
+                    try {
+                        await(provisioner.confirm(request, leaseRef.get()));
+                        return span.traceContext().orElseThrow().spanId();
+                    } catch (Exception failure) {
+                        throw new IllegalStateException(failure);
+                    }
+                });
+
+        workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(2, workerCalls.size());
+        var confirmWorkerCall = workerCalls.get(1);
+        assertEquals(traceId, confirmWorkerCall.getTraceId());
+        assertEquals(confirmCallerSpanId, confirmWorkerCall.getParentSpanId());
+        assertEquals("00-" + traceId + "-" + confirmWorkerCall.getSpanId() + "-01", lastAttestTraceparent.get());
+        assertEquals("vendor=ssh", lastAttestTracestate.get());
+
+        // Exercise the SSH adapter endpoint-resolution seam inside worker_call.
+        URI localServer = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
+        HttpRuntimeTransport sshWiredTransport = new HttpRuntimeTransport(lease -> {
+            connections.resolveEndpoint(lease);
+            return localServer;
+        }).withTracer(spans.tracer);
+        await(sshWiredTransport.attest(leaseRef.get(), request, seed));
+        await(sshWiredTransport.attest(leaseRef.get(), request, seed));
+        var sshResolveSpans = spans.spans("managed_agent.runtime.ssh.resolve_endpoint");
+        assertEquals(2, sshResolveSpans.size());
+        workerCalls = spans.spans("managed_agent.runtime.worker_call");
+        assertEquals(4, workerCalls.size());
+        assertEquals(workerCalls.get(2).getSpanId(), sshResolveSpans.get(0).getParentSpanId());
+        assertEquals(Boolean.FALSE, SpanRecorder.booleanAttribute(sshResolveSpans.get(0),
+                "managed_agent.runtime.ssh.forward_reused"));
+        assertTrue(SpanRecorder.longAttribute(sshResolveSpans.get(0), "managed_agent.runtime.ssh.forward_ms") >= 0L);
+        assertEquals(workerCalls.get(3).getSpanId(), sshResolveSpans.get(1).getParentSpanId());
+        assertEquals(Boolean.TRUE, SpanRecorder.booleanAttribute(sshResolveSpans.get(1),
+                "managed_agent.runtime.ssh.forward_reused"));
+        assertEquals(null, SpanRecorder.longAttribute(sshResolveSpans.get(1), "managed_agent.runtime.ssh.forward_ms"));
     }
 
     private SshRuntimeProvisioner provisioner() {

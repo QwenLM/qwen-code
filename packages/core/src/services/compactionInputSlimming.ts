@@ -8,6 +8,16 @@ import type { Content, Part } from '@google/genai';
 import type { ChatCompressionSettings } from '../config/config.js';
 import type { InputModalities } from '../core/contentGenerator.js';
 import { ToolNames } from '../tools/tool-names.js';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+  TASK_NOTIFICATION_CLOSE,
+  TASK_NOTIFICATION_OPEN,
+} from '../core/environmentContext.js';
+import {
+  USER_PROMPT_SUBMIT_CONTEXT_CLOSE,
+  USER_PROMPT_SUBMIT_CONTEXT_OPEN,
+} from '../utils/transcript-records.js';
 
 /**
  * Prepares `historyToCompress` for the side-query summary model by
@@ -215,7 +225,10 @@ export function estimatePartChars(
     return imageTokenEstimate * TOKEN_TO_CHAR_RATIO;
   }
   if (typeof part.text === 'string') {
-    return part.text.length;
+    // A thought's signature is replayed beside its text, so it takes room in
+    // the request too (#9455). Other parts reach `JSON.stringify` below,
+    // which already counts it.
+    return part.text.length + (part.thoughtSignature?.length ?? 0);
   }
   // Tool results in qwen-code carry media on `functionResponse.parts`
   // (an extension to the @google/genai schema; see
@@ -279,6 +292,8 @@ interface SlimResult {
 /** Appended to text payloads truncated by `maxTextChars`. */
 export const SLIM_TEXT_TRUNCATION_MARKER = '\n[...truncated for compaction]';
 
+const OMITTED_THOUGHT_PLACEHOLDER = '[thought omitted]';
+
 export interface SlimOptions {
   /**
    * When set, text payloads larger than this (top-level `text` parts,
@@ -290,12 +305,30 @@ export interface SlimOptions {
    * nothing and keep text intact.
    */
   maxTextChars?: number;
+  /**
+   * When true, strip historical `thought: true` parts that do not carry a
+   * `thoughtSignature`. Cold compression side-queries do not share prompt
+   * cache and do not need prior unsigned reasoning transcripts, which can
+   * otherwise crowd out the compaction output budget. Signed thought parts
+   * stay intact for providers that validate replayed signatures.
+   */
+  stripUnsignedThoughts?: boolean;
+  /**
+   * When true, locally fold completed `functionCall`/`functionResponse` pairs
+   * into plain text in the working copy before summarization (#20673).
+   * Adjacent repeated calls sharing the same canonical name and arguments are
+   * collapsed while preserving execution order, state changes, errors, the
+   * latest result, and any non-tool turns. Never mutates the input history.
+   */
+  foldCompletedToolCalls?: boolean;
 }
 
 interface SlimStats {
   imagesStripped: number;
   documentsStripped: number;
   textPartsTruncated: number;
+  thoughtsStripped: number;
+  foldedToolCalls: number;
 }
 
 /**
@@ -312,6 +345,8 @@ export function slimCompactionInput(
     imagesStripped: 0,
     documentsStripped: 0,
     textPartsTruncated: 0,
+    thoughtsStripped: 0,
+    foldedToolCalls: 0,
   };
   let anyChange = false;
 
@@ -319,7 +354,24 @@ export function slimCompactionInput(
     if (!content.parts || content.parts.length === 0) return content;
 
     let touched = false;
-    const newParts: Part[] = content.parts.map((part) => {
+    const newParts: Part[] = [];
+    for (const part of content.parts) {
+      if (
+        options?.stripUnsignedThoughts &&
+        part.thought === true &&
+        // Only a pure thought part is dropped: one that also carries a tool
+        // call or result must stay so tool_call/tool_response pairing survives.
+        !part.functionCall &&
+        !part.functionResponse &&
+        !(
+          typeof part.thoughtSignature === 'string' &&
+          part.thoughtSignature.length > 0
+        )
+      ) {
+        stats.thoughtsStripped++;
+        touched = true;
+        continue;
+      }
       const replacement = transformPart(
         part,
         stats,
@@ -328,18 +380,33 @@ export function slimCompactionInput(
       );
       if (replacement !== part) {
         touched = true;
-        return replacement;
       }
-      return part;
-    });
+      newParts.push(replacement);
+    }
 
     if (!touched) return content;
     anyChange = true;
-    return { ...content, parts: newParts };
+    return {
+      ...content,
+      parts:
+        newParts.length > 0
+          ? newParts
+          : [{ text: OMITTED_THOUGHT_PLACEHOLDER }],
+    };
   });
 
+  const baseHistory = anyChange ? slimmed : history;
+  if (options?.foldCompletedToolCalls) {
+    const folded = foldCompletedToolCallsForCompaction(baseHistory);
+    stats.foldedToolCalls = folded.foldedCallCount;
+    return {
+      slimmedHistory: folded.foldedHistory,
+      stats,
+    };
+  }
+
   return {
-    slimmedHistory: anyChange ? slimmed : history,
+    slimmedHistory: baseHistory,
     stats,
   };
 }
@@ -399,7 +466,8 @@ function transformPart(
   // Truncate oversized tool-result text on the payload-overflow compaction
   // path so the side-query itself fits under the gateway byte limit that
   // rejected the main request (#10380). Mirrors `estimatePartChars`, which
-  // bills exactly these carriers for tool results.
+  // bills exactly these carriers for tool results. The scheduler appends
+  // reminders after a tool's own text, so a cut can land inside one.
   const maxTextChars = options?.maxTextChars;
   const fr = nextPart.functionResponse;
   if (maxTextChars !== undefined && fr?.response) {
@@ -408,8 +476,10 @@ function transformPart(
     const newResponse: Record<string, unknown> = { ...response };
     for (const key of ['output', 'error'] as const) {
       const value = response[key];
-      if (typeof value === 'string' && value.length > maxTextChars) {
-        newResponse[key] = truncateTextForSlimming(value, maxTextChars);
+      if (typeof value !== 'string' || value.length <= maxTextChars) continue;
+      const cut = truncateKeepingEnvelopes(value, maxTextChars);
+      if (cut !== value) {
+        newResponse[key] = cut;
         stats.textPartsTruncated++;
         touched = true;
       }
@@ -429,15 +499,19 @@ function transformPart(
   // `functionCall.args.content`, and `estimatePartChars` bills them through
   // the JSON.stringify fallthrough — left untouched they ride into the
   // side-query at full size (#10380). Bridge calls carry those same args one
-  // level deeper under `tool_call.arguments`, so walk that envelope too.
+  // level deeper under `tool_call.arguments`, so walk that envelope too. A
+  // file's contents can quote a block, so the cut closes it as it does in
+  // text (#15936 R8-1).
   const fc = nextPart.functionCall;
   if (maxTextChars !== undefined && fc?.args) {
     const args = fc.args;
     let argsTouched = false;
     const newArgs: Record<string, unknown> = { ...args };
     for (const [key, value] of Object.entries(args)) {
-      if (typeof value === 'string' && value.length > maxTextChars) {
-        newArgs[key] = truncateTextForSlimming(value, maxTextChars);
+      if (typeof value !== 'string' || value.length <= maxTextChars) continue;
+      const cut = truncateKeepingEnvelopes(value, maxTextChars);
+      if (cut !== value) {
+        newArgs[key] = cut;
         stats.textPartsTruncated++;
         argsTouched = true;
       }
@@ -452,8 +526,10 @@ function transformPart(
       let bridgedArgsTouched = false;
       const newBridgedArgs: Record<string, unknown> = { ...bridgedArgs };
       for (const [key, value] of Object.entries(bridgedArgs)) {
-        if (typeof value === 'string' && value.length > maxTextChars) {
-          newBridgedArgs[key] = truncateTextForSlimming(value, maxTextChars);
+        if (typeof value !== 'string' || value.length <= maxTextChars) continue;
+        const cut = truncateKeepingEnvelopes(value, maxTextChars);
+        if (cut !== value) {
+          newBridgedArgs[key] = cut;
           stats.textPartsTruncated++;
           bridgedArgsTouched = true;
         }
@@ -472,19 +548,179 @@ function transformPart(
   }
   if (
     maxTextChars !== undefined &&
+    // A signed thought is a replay unit: providers validate the signature
+    // against the exact text, so truncating the text while keeping the
+    // signature would silently relabel a mutated unit as intact. Keep signed
+    // units byte-exact; the unsigned cap still applies to everything else.
+    !(
+      typeof nextPart.thoughtSignature === 'string' &&
+      nextPart.thoughtSignature.length > 0
+    ) &&
     typeof nextPart.text === 'string' &&
     nextPart.text.length > maxTextChars
   ) {
-    stats.textPartsTruncated++;
-    // Spread rather than rebuilding a bare `{ text }` so sibling properties
-    // (`thought`, `thoughtSignature`, ...) survive truncation — the converter
-    // pipeline keys reasoning parts off those flags (#10380).
-    return {
-      ...nextPart,
-      text: truncateTextForSlimming(nextPart.text, maxTextChars),
-    };
+    const text = truncateKeepingEnvelopes(nextPart.text, maxTextChars);
+    if (text !== nextPart.text) {
+      stats.textPartsTruncated++;
+      // Spread rather than rebuilding a bare `{ text }` so sibling properties
+      // (`thought`, `thoughtSignature`, ...) survive truncation — the
+      // converter pipeline keys reasoning parts off those flags (#10380).
+      return { ...nextPart, text };
+    }
   }
   return nextPart;
+}
+
+/**
+ * Blocks the writers wrap whole. One opens a text part (the IDE context before
+ * the prompt, hook context, a task notification) or ends a tool result (the
+ * reminders appended after its output). Left open by a cut, one reads as open
+ * over every part after it.
+ */
+const ENVELOPES = [
+  { open: SYSTEM_REMINDER_OPEN, close: SYSTEM_REMINDER_CLOSE },
+  {
+    open: USER_PROMPT_SUBMIT_CONTEXT_OPEN,
+    close: USER_PROMPT_SUBMIT_CONTEXT_CLOSE,
+  },
+  { open: TASK_NOTIFICATION_OPEN, close: TASK_NOTIFICATION_CLOSE },
+] as const;
+
+/** Where an envelope's body starts and where its closing tag starts. */
+interface EnvelopeSpan {
+  bodyAt: number;
+  closeAt: number;
+  close: string;
+}
+
+/**
+ * The envelopes at the start and at the end of `value`, the two places a
+ * writer puts one. Writers stack them there: the CLI prepends one reminder
+ * over another, and a tool result can end with more than one, so each end
+ * holds a run of envelopes apart only by whitespace (#15936 R3-3). The
+ * writers escape tags inside an envelope's body, so the first closing tag
+ * after a leading opening, and the last opening tag before a trailing closing
+ * tag, are the envelope's own. The text around them, such as a file a tool
+ * read or what the user typed, is not escaped, so a tag inside it is never
+ * taken for an envelope.
+ */
+function envelopesAtEnds(value: string): EnvelopeSpan[] {
+  const spans: EnvelopeSpan[] = [];
+  let openAt = 0;
+  for (;;) {
+    const leading = ENVELOPES.find(({ open }) =>
+      value.startsWith(open, openAt),
+    );
+    if (!leading) break;
+    const closeAt = value.indexOf(leading.close, openAt + leading.open.length);
+    if (closeAt === -1) break;
+    spans.push({
+      bodyAt: openAt + leading.open.length,
+      closeAt,
+      close: leading.close,
+    });
+    const next = closeAt + leading.close.length;
+    openAt =
+      next + (value.length - next - value.slice(next).trimStart().length);
+  }
+  let end = value.trimEnd().length;
+  for (;;) {
+    const text = value.slice(0, end);
+    const trailing = ENVELOPES.find(({ close }) => text.endsWith(close));
+    if (!trailing) break;
+    const closeAt = end - trailing.close.length;
+    const lastOpenAt = text.lastIndexOf(trailing.open, closeAt);
+    if (lastOpenAt === -1) break;
+    spans.push({
+      bodyAt: lastOpenAt + trailing.open.length,
+      closeAt,
+      close: trailing.close,
+    });
+    end = value.slice(0, lastOpenAt).trimEnd().length;
+  }
+  return spans;
+}
+
+/**
+ * The closing tags of the blocks that are open at `cutAt`, the inner one
+ * first, read from the whole of `value`. Text that is not an envelope's body,
+ * such as a file a tool read, can quote a block anywhere, so this pairs every
+ * opening tag with its closing tag and keeps the pairs the cut falls between.
+ * An opening tag with no closing tag after it has no pair, so a tag quoted
+ * alone gets no close (#15936 R7-1).
+ */
+function closesOfBlocksOpenAt(value: string, cutAt: number): string[] {
+  return ENVELOPES.flatMap(({ open, close }) => {
+    const openAt: number[] = [];
+    const cutBlocks: Array<{ openAt: number; close: string }> = [];
+    let at = 0;
+    let nextOpen = value.indexOf(open);
+    let nextClose = value.indexOf(close);
+    while (nextClose !== -1) {
+      if (nextOpen !== -1 && nextOpen < nextClose) {
+        openAt.push(nextOpen);
+        at = nextOpen + open.length;
+        nextOpen = value.indexOf(open, at);
+        continue;
+      }
+      const pairedOpenAt = openAt.pop();
+      if (
+        pairedOpenAt !== undefined &&
+        pairedOpenAt + open.length <= cutAt &&
+        nextClose + close.length > cutAt
+      ) {
+        cutBlocks.push({ openAt: pairedOpenAt, close });
+      }
+      at = nextClose + close.length;
+      nextClose = value.indexOf(close, at);
+    }
+    return cutBlocks;
+  })
+    .sort((a, b) => b.openAt - a.openAt)
+    .map(({ close }) => close);
+}
+
+/**
+ * Cuts text like other text, except where the cut lands in an envelope at its
+ * start or its end: a cut inside the body closes the envelope again after the
+ * marker, and a cut that would remove only the closing tag keeps the envelope
+ * whole. An envelope can open a part without ending it, as the IDE context
+ * does before the prompt, or end a tool result without opening it. A cut
+ * before an envelope's body leaves nothing of it to close. A cut inside a
+ * block that sits at neither end, as one quoted in a tool's output does,
+ * closes that block after the marker too. Wherever the text ends, every block
+ * open there is closed, the inner one first: an envelope can hold another
+ * block, and a file's contents carried in a tool call's arguments are not
+ * escaped the way an envelope's body is (#15936 R8-1).
+ */
+function truncateKeepingEnvelopes(value: string, maxTextChars: number): string {
+  const span = envelopesAtEnds(value).find(
+    ({ bodyAt, closeAt, close }) =>
+      bodyAt <= maxTextChars && closeAt + close.length > maxTextChars,
+  );
+  if (!span) {
+    const cut = truncateTextForSlimming(value, maxTextChars);
+    return [cut, ...closesOfBlocksOpenAt(value, maxTextChars)].join('\n');
+  }
+  if (span.closeAt > maxTextChars) {
+    const cut = truncateTextForSlimming(value, maxTextChars);
+    const closes = closesOfBlocksOpenAt(value, maxTextChars);
+    // The pairing gives a closing tag to the nearest opening tag before it,
+    // so an opening tag of the same kind later in the text takes this
+    // envelope's own. The envelope is still open at the cut, so its closing
+    // tag is added unless the pairing already closes a block of that kind or
+    // the kept text closed it (#15936 R11-1).
+    const ownCloseMissing =
+      !closes.includes(span.close) &&
+      !value.slice(span.bodyAt, maxTextChars).includes(span.close);
+    return [cut, ...closes, ...(ownCloseMissing ? [span.close] : [])].join(
+      '\n',
+    );
+  }
+  const closedAt = span.closeAt + span.close.length;
+  if (value.slice(closedAt).trim() === '') return value;
+  const kept = value.slice(0, closedAt) + SLIM_TEXT_TRUNCATION_MARKER;
+  return [kept, ...closesOfBlocksOpenAt(value, closedAt)].join('\n');
 }
 
 function truncateTextForSlimming(value: string, maxTextChars: number): string {
@@ -528,4 +764,337 @@ function isNonImageMime(mime: string): boolean {
   // the placeholder is purely informational, so the conservative
   // grouping is acceptable.
   return !mime.startsWith('image/');
+}
+
+function stableStringify(value: unknown, seen = new Set<unknown>()): string {
+  if (value === null || value === undefined) return String(value);
+  if (typeof value !== 'object') return JSON.stringify(value);
+  if (seen.has(value)) return '"[Circular]"';
+  seen.add(value);
+  try {
+    if (Array.isArray(value)) {
+      return `[${value.map((item) => stableStringify(item, seen)).join(',')}]`;
+    }
+    const keys = Object.keys(value as Record<string, unknown>).sort();
+    const pairs = keys.map(
+      (key) =>
+        `${JSON.stringify(key)}:${stableStringify((value as Record<string, unknown>)[key], seen)}`,
+    );
+    return `{${pairs.join(',')}}`;
+  } finally {
+    seen.delete(value);
+  }
+}
+
+function summarizeFunctionResponseForFolding(part: Part): {
+  resultText: string;
+  isError: boolean;
+} {
+  const response = part.functionResponse?.response as
+    | Record<string, unknown>
+    | undefined;
+  const isError =
+    response?.['error'] !== undefined || response?.['isError'] === true;
+
+  let mainText: string;
+  if (typeof response?.['error'] === 'string') {
+    mainText = response['error'];
+  } else if (response?.['error'] !== undefined) {
+    mainText = stableStringify(response['error']);
+  } else if (typeof response?.['output'] === 'string') {
+    mainText = response['output'];
+  } else if (response !== undefined) {
+    mainText = stableStringify(response);
+  } else {
+    mainText = '(empty)';
+  }
+
+  const nestedParts = getFunctionResponseParts(part);
+  if (nestedParts && nestedParts.length > 0) {
+    const nestedTexts = nestedParts
+      .map((inner) => (typeof inner.text === 'string' ? inner.text.trim() : ''))
+      .filter((t) => t.length > 0);
+    if (nestedTexts.length > 0) {
+      mainText = mainText
+        ? `${mainText} ${nestedTexts.join(' ')}`
+        : nestedTexts.join(' ');
+    }
+  }
+
+  return { resultText: mainText.trim() || '(empty)', isError };
+}
+
+interface CompletedCallRecord {
+  signature: string;
+  resultText: string;
+  isError: boolean;
+}
+
+/**
+ * One folded segment item, kept in execution order so narration and calls
+ * interleave the way they actually ran.
+ */
+type SegmentItem =
+  | { kind: 'narration'; lines: string[] }
+  | ({ kind: 'call' } & CompletedCallRecord);
+
+/**
+ * Locally folds completed `functionCall`/`functionResponse` pairs into plain
+ * text in a fresh working copy for compaction side-queries (#20673).
+ *
+ * Calls and narration are emitted in execution order, and only adjacent calls
+ * with identical canonical `(name, args)` collapse into an indexed run, so two
+ * segments that end on different tool results never fold into the same text.
+ * State changes, errors, the latest result, model narration, and non-tool
+ * user turns are preserved. Unpaired calls/responses are left intact and the
+ * input array is never mutated.
+ */
+export function foldCompletedToolCallsForCompaction(history: Content[]): {
+  foldedHistory: Content[];
+  foldedCallCount: number;
+} {
+  interface PendingCall {
+    entryIdx: number;
+    partIdx: number;
+    id?: string;
+    name: string;
+    args: unknown;
+  }
+
+  const pending: PendingCall[] = [];
+  const completedCalls = new Map<string, CompletedCallRecord>();
+  const completedResponses = new Set<string>();
+
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i];
+    if (!entry?.parts) continue;
+    if (entry.role === 'model') {
+      for (let p = 0; p < entry.parts.length; p++) {
+        const fc = entry.parts[p]?.functionCall;
+        if (!fc) continue;
+        pending.push({
+          entryIdx: i,
+          partIdx: p,
+          id: fc.id,
+          name: fc.name ?? '',
+          args: fc.args ?? {},
+        });
+      }
+    } else if (entry.role === 'user') {
+      for (let p = 0; p < entry.parts.length; p++) {
+        const part = entry.parts[p];
+        const fr = part?.functionResponse;
+        if (!part || !fr) continue;
+        const matchIdx = fr.id
+          ? pending.findIndex((call) => call.id === fr.id)
+          : pending.findIndex(
+              (call) => !call.id && call.name === (fr.name ?? ''),
+            );
+        if (matchIdx < 0) continue;
+        const [matched] = pending.splice(matchIdx, 1);
+        const signature = `${matched.name}(${stableStringify(matched.args)})`;
+        const { resultText, isError } =
+          summarizeFunctionResponseForFolding(part);
+        completedCalls.set(`${matched.entryIdx}:${matched.partIdx}`, {
+          signature,
+          resultText,
+          isError,
+        });
+        completedResponses.add(`${i}:${p}`);
+      }
+    }
+  }
+
+  if (completedCalls.size === 0) {
+    return { foldedHistory: history, foldedCallCount: 0 };
+  }
+
+  const output: Content[] = [];
+  const pushMerged = (role: string | undefined, parts: Part[]) => {
+    if (parts.length === 0) return;
+    const last = output[output.length - 1];
+    if (last && last.role === role) {
+      output[output.length - 1] = {
+        ...last,
+        parts: [...(last.parts ?? []), ...parts],
+      };
+      return;
+    }
+    output.push({ role, parts: [...parts] });
+  };
+
+  let segment: SegmentItem[] = [];
+
+  const renderCallRun = (
+    signature: string,
+    entries: CompletedCallRecord[],
+    isLatestRun: boolean,
+  ): string => {
+    if (entries.length === 1) {
+      const only = entries[0]!;
+      return `[Completed tool call: ${signature}]${only.isError ? ' (error)' : ''} -> ${only.resultText}`;
+    }
+    const lines: string[] = [
+      `[Folded completed tool calls: ${signature} (${entries.length} calls)]`,
+    ];
+    let runStart = 0;
+    while (runStart < entries.length) {
+      const current = entries[runStart]!;
+      let runEnd = runStart;
+      while (
+        runEnd + 1 < entries.length &&
+        entries[runEnd + 1]!.resultText === current.resultText &&
+        entries[runEnd + 1]!.isError === current.isError
+      ) {
+        runEnd++;
+      }
+      const oneBasedStart = runStart + 1;
+      const oneBasedEnd = runEnd + 1;
+      const indexLabel =
+        oneBasedStart === oneBasedEnd
+          ? `#${oneBasedStart}`
+          : `#${oneBasedStart}-#${oneBasedEnd}`;
+      const tags: string[] = [];
+      if (current.isError) tags.push('error');
+      if (isLatestRun && oneBasedEnd === entries.length) tags.push('latest');
+      const tagSuffix = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+      lines.push(`- ${indexLabel}${tagSuffix}: ${current.resultText}`);
+      runStart = runEnd + 1;
+    }
+    return lines.join('\n');
+  };
+
+  const pushSegmentItems = (items: SegmentItem[]) => {
+    for (const item of items) {
+      const last = segment.at(-1);
+      if (item.kind === 'narration' && last?.kind === 'narration') {
+        for (const line of item.lines) {
+          if (last.lines.at(-1) !== line) last.lines.push(line);
+        }
+        continue;
+      }
+      segment.push(item);
+    }
+  };
+
+  const flushSegment = () => {
+    if (segment.length === 0) return;
+    const lastRunEndBySignature = new Map<string, number>();
+    segment.forEach((item, index) => {
+      if (item.kind === 'call') {
+        lastRunEndBySignature.set(item.signature, index);
+      }
+    });
+    const blocks: string[] = [];
+    let cursor = 0;
+    while (cursor < segment.length) {
+      const item = segment[cursor]!;
+      if (item.kind === 'narration') {
+        blocks.push(item.lines.join('\n'));
+        cursor++;
+        continue;
+      }
+      let runEnd = cursor;
+      while (runEnd + 1 < segment.length) {
+        const next = segment[runEnd + 1]!;
+        if (next.kind !== 'call' || next.signature !== item.signature) break;
+        runEnd++;
+      }
+      const entries = segment
+        .slice(cursor, runEnd + 1)
+        .map((call) => call as { kind: 'call' } & CompletedCallRecord);
+      blocks.push(
+        renderCallRun(
+          item.signature,
+          entries,
+          lastRunEndBySignature.get(item.signature) === runEnd,
+        ),
+      );
+      cursor = runEnd + 1;
+    }
+    pushMerged('model', [{ text: blocks.join('\n\n') }]);
+    segment = [];
+  };
+
+  for (let i = 0; i < history.length; i++) {
+    const entry = history[i];
+    if (!entry) continue;
+    const parts = entry.parts ?? [];
+    if (entry.role === 'model') {
+      let hasCompletedCall = false;
+      for (let p = 0; p < parts.length; p++) {
+        if (completedCalls.has(`${i}:${p}`)) {
+          hasCompletedCall = true;
+          break;
+        }
+      }
+      if (!hasCompletedCall) {
+        flushSegment();
+        pushMerged(entry.role, parts);
+        continue;
+      }
+      const remainingParts: Part[] = [];
+      const turnTexts: string[] = [];
+      const turnItems: SegmentItem[] = [];
+      for (let p = 0; p < parts.length; p++) {
+        const part = parts[p]!;
+        const completed = completedCalls.get(`${i}:${p}`);
+        if (completed) {
+          turnItems.push({ kind: 'call', ...completed });
+          continue;
+        }
+        if (part.thought && !part.functionCall && !part.functionResponse) {
+          continue;
+        }
+        if (
+          typeof part.text === 'string' &&
+          !part.thought &&
+          !part.functionCall &&
+          !part.functionResponse
+        ) {
+          const trimmed = part.text.trim();
+          if (trimmed.length > 0) {
+            turnTexts.push(trimmed);
+            turnItems.push({ kind: 'narration', lines: [trimmed] });
+          }
+          continue;
+        }
+        remainingParts.push(part);
+      }
+      if (remainingParts.length > 0) {
+        pushSegmentItems(
+          turnItems.filter(
+            (item): item is { kind: 'call' } & CompletedCallRecord =>
+              item.kind === 'call',
+          ),
+        );
+        flushSegment();
+        const preserved: Part[] = [
+          ...turnTexts.map((text) => ({ text })),
+          ...remainingParts,
+        ];
+        pushMerged(entry.role, preserved);
+      } else {
+        pushSegmentItems(turnItems);
+      }
+    } else {
+      const remainingParts: Part[] = [];
+      for (let p = 0; p < parts.length; p++) {
+        if (!completedResponses.has(`${i}:${p}`)) {
+          remainingParts.push(parts[p]!);
+        }
+      }
+      if (remainingParts.length === 0) {
+        continue;
+      }
+      flushSegment();
+      pushMerged(entry.role, remainingParts);
+    }
+  }
+  flushSegment();
+
+  return {
+    foldedHistory: output,
+    foldedCallCount: completedCalls.size,
+  };
 }

@@ -12,14 +12,18 @@ import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.Pendi
 import com.alibaba.qwen.code.managedagent.repository.ChildResultRelayStore.RelayRow;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerOperations;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
@@ -89,11 +93,17 @@ public class ChildResultRelay {
     private final ChildWorkspaceService childWorkspaces;
     private final Supplier<Long> clock;
     private final String owner = "child-relay-" + UUID.randomUUID();
+    private volatile ManagedAgentSettings settings;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired(required = false)
+    public void configureSettings(ManagedAgentSettings settings) {
+        this.settings = settings;
+    }
+
+    @Autowired
     public ChildResultRelay(ChildResultRelayStore relayStore,
             ManagedAgentService sessions,
-            org.springframework.beans.factory.ObjectProvider<RuntimeBrokerOperations> broker,
+            ObjectProvider<RuntimeBrokerOperations> broker,
             HarnessConnector harness, @Qualifier("managedAgentObjectMapper") ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
             ChildWorkspaceService childWorkspaces) {
@@ -103,7 +113,7 @@ public class ChildResultRelay {
 
     ChildResultRelay(ChildResultRelayStore relayStore,
             ManagedAgentService sessions,
-            org.springframework.beans.factory.ObjectProvider<RuntimeBrokerOperations> broker,
+            ObjectProvider<RuntimeBrokerOperations> broker,
             HarnessConnector harness, ObjectMapper mapper,
             ChildLifecycleAdmissions childCloses,
             ChildWorkspaceService childWorkspaces,
@@ -125,6 +135,12 @@ public class ChildResultRelay {
             "${qwen.managed-agent.child-relay.scan-delay:2s}")
     public void scan() {
         if (broker == null) {
+            return;
+        }
+        ManagedAgentSettings current = settings;
+        if (current != null && current.getHarness() != null
+                && !current.getHarness().isWorkspaceChildAgentsEnabled()
+                && !current.admitsExternalPackageChildAgents()) {
             return;
         }
         for (PendingChild pending : relayStore
@@ -311,8 +327,7 @@ public class ChildResultRelay {
             settleStopped(row, null, false, true, false, now);
             return true;
         }
-        ChildResultRelayStore.TurnLine turn = relayStore.latestTurn(
-                row.tenantId(), child);
+        ChildResultRelayStore.TurnLine turn = ChildDispatchEvidence.originalTurn(relayStore, row, child);
         if (turn == null) {
             throw new RelayRetry("child Session has no Turn yet");
         }
@@ -377,12 +392,17 @@ public class ChildResultRelay {
                 try {
                     harness.runMessageOperation(row.tenantId(), child, stop);
                 } catch (HarnessHttpFailure error) {
-                    // A child that waits on its recovery or is closing takes
-                    // no stop yet: the heartbeat asks again, spending no
-                    // attempt, and the bound above ends the wait.
+                    // A child that waits on its recovery, is closing, or is
+                    // out of cold-open slots takes no stop yet: the
+                    // heartbeat asks again, spending no attempt, and the
+                    // bound above ends the wait. A teardown that cannot
+                    // finish escalates to hosted_session_teardown_blocked,
+                    // which is a real fault and spends the attempt budget.
                     if (!"hosted_turn_recovery_required"
                             .equals(error.getErrorCode())
                             && !"hosted_session_closing"
+                                    .equals(error.getErrorCode())
+                            && !"hosted_session_open_busy"
                                     .equals(error.getErrorCode())) {
                         stopFailure = error;
                     }
@@ -485,15 +505,23 @@ public class ChildResultRelay {
             case "workflow" -> {
                 JsonNode definition = envelope.required("definition");
                 JsonNode args = envelope.get("args");
-                admission = sessions.createWorkflowChildSession(
-                        pending.tenantId(), pending.parentSessionId(),
-                        pending.childRunId(),
-                        definition.required("definitionId").asText(),
-                        definition.required("definitionRevision").asLong(),
-                        definition.required("definitionDigest").asText(),
-                        envelope.required("script").asText(),
-                        args == null || args.isNull() ? null
-                                : mapper.convertValue(args, Object.class));
+                try {
+                    admission = sessions.createWorkflowChildSession(
+                            pending.tenantId(), pending.parentSessionId(),
+                            pending.childRunId(),
+                            definition.required("definitionId").asText(),
+                            definition.required("definitionRevision").asLong(),
+                            definition.required("definitionDigest").asText(),
+                            envelope.required("script").asText(),
+                            args == null || args.isNull() ? null
+                                    : mapper.convertValue(args, Object.class));
+                } catch (ManagedAgentException refused) {
+                    if ("child_parent_unavailable".equals(refused.getCode())) {
+                        failCreation(row, refused.getCode(), now);
+                        return;
+                    }
+                    throw refused;
+                }
             }
             case "child_agent" -> {
                 String description = envelope.required("description").asText();
@@ -530,6 +558,10 @@ public class ChildResultRelay {
                     // check): the row moved off the parent's binding or was
                     // asked to finish since it read ready, and it never
                     // becomes ready again.
+                    if ("child_parent_unavailable".equals(refused.getCode())) {
+                        failCreation(row, refused.getCode(), now);
+                        return;
+                    }
                     if (!isolated || !"child_workspace_not_ready"
                             .equals(refused.getCode())) {
                         throw refused;
@@ -759,7 +791,7 @@ public class ChildResultRelay {
     private int jsonBytes(String text) {
         try {
             return mapper.writeValueAsBytes(text).length;
-        } catch (com.fasterxml.jackson.core.JsonProcessingException error) {
+        } catch (JsonProcessingException error) {
             throw new IllegalStateException("A conflict path is not serializable", error);
         }
     }
@@ -850,8 +882,8 @@ public class ChildResultRelay {
         }
     }
 
-    private static final java.util.Set<String> SETTLED_FINISH_REFUSALS =
-            java.util.Set.of("child_workspace_conflict",
+    private static final Set<String> SETTLED_FINISH_REFUSALS =
+            Set.of("child_workspace_conflict",
                     "child_workspace_finishing", "child_workspace_not_found");
 
     private void bind(RelayRow row, long now) {
@@ -860,13 +892,34 @@ public class ChildResultRelay {
                     "creation answer lost", now + LEASE_MS, now);
             return;
         }
-        // The physical Runtime binding exists from the construction of the
-        // child's Hosted tool turn — a child that answers end-to-end in
-        // plain text holds one without ever acquiring a tool Session.
-        RuntimeBindingRecord binding = broker == null ? null
-                : broker.findLatestBindingByHarnessSession(row.tenantId(),
-                        row.childSessionId());
+        ChildDispatchEvidence evidence = dispatchEvidence(row, row.childSessionId(), false);
+        RuntimeBindingRecord binding = evidence.binding();
         if (binding == null) {
+            // A binding that never appears is not always a wait: the child's
+            // Session load can fail before it acquires a Runtime at all (a
+            // refused profile, an unreadable inherited configuration), and
+            // the coordinator then settles that Turn FAILED with no dispatch
+            // ever sent. Such a child will never bind, and `watching` -- the
+            // only arm that reads the child's Turn -- is unreachable from
+            // here, so retrying the binding alone would hide a decided
+            // failure until the parent's Turn hits its deadline with no
+            // output at all (#17261). Read the Turn the same way `watch`
+            // does and let the proven pre-admission terminal shape settle
+            // through the ordinary give-up chain, which already pairs
+            // `creation_failed` with the child's own committed evidence.
+            // A live Turn (enqueued, or dispatched) is still a genuine wait:
+            // only preAdmissionTerminal() may decide anything here.
+            ChildResultRelayStore.TurnLine childTurn = evidence.turn();
+            if (childTurn != null && childTurn.preAdmissionTerminal()) {
+                settleThenClassifyGaveUp(row, new RelayRetry(
+                        "child Turn " + childTurn.status()
+                                + " before admission without a Runtime"
+                                + " binding: " + childTurn.errorCode()), now);
+                return;
+            }
+            if (childTurn != null && childTurn.completedAt() != null && childTurn.dispatched()) {
+                throw new RelayRetry("terminal child Turn has no answerable dispatch Runtime; reconciliation required");
+            }
             throw new RelayRetry("child runtime binding is not visible yet");
         }
         String generation = Long.toString(binding.getGeneration());
@@ -896,8 +949,7 @@ public class ChildResultRelay {
                     "creation answer lost", now + LEASE_MS, now);
             return;
         }
-        ChildResultRelayStore.TurnLine turn = relayStore.latestTurn(
-                row.tenantId(), row.childSessionId());
+        ChildResultRelayStore.TurnLine turn = ChildDispatchEvidence.originalTurn(relayStore, row, row.childSessionId());
         if (turn == null) {
             throw new RelayRetry("child Session has no Turn yet");
         }
@@ -1477,6 +1529,8 @@ public class ChildResultRelay {
             String child = row.childSessionId() != null ? row.childSessionId()
                     : relayStore.findLineageChild(row.tenantId(),
                             row.parentSessionId(), row.childRunId());
+            ChildResultRelayStore.TurnLine last = child == null ? null
+                    : ChildDispatchEvidence.originalTurn(relayStore, row, child);
             boolean started = reconcileAttach(row, child);
             // A no-child proof read before the create side resumed is only
             // pre-collapse evidence: a creation committing between that
@@ -1508,8 +1562,6 @@ public class ChildResultRelay {
             // its creation answer was lost — is discarded instead: the
             // hold a merge would owe leaves the row `creating`, so the
             // next scan re-enters this chain and never settles.
-            ChildResultRelayStore.TurnLine last = child == null ? null
-                    : relayStore.latestTurn(row.tenantId(), child);
             if (!childWorkspaceFinished(row, row.childSessionId() != null
                     && last != null && "COMPLETED".equals(last.status()))) {
                 awaitMerge(row, now);
@@ -1580,8 +1632,8 @@ public class ChildResultRelay {
             return false;
         }
         if ("intent".equals(execution)) {
-            ChildResultRelayStore.TurnLine childTurn = child == null ? null
-                    : relayStore.latestTurn(row.tenantId(), child);
+            ChildDispatchEvidence evidence = child == null ? null : dispatchEvidence(row, child, true);
+            ChildResultRelayStore.TurnLine childTurn = evidence == null ? null : evidence.turn();
             if (childTurn != null && !childTurn.dispatched()
                     && !childTurn.preAdmissionTerminal()) {
                 // The Turn is enqueued, not failed: a live Turn with an
@@ -1593,9 +1645,7 @@ public class ChildResultRelay {
                 throw new RelayRetry("child Turn admitted but its"
                         + " admission never landed yet");
             }
-            RuntimeBindingRecord binding = child == null ? null
-                    : broker.findLatestBindingByHarnessSessionAnyState(
-                            row.tenantId(), child);
+            RuntimeBindingRecord binding = evidence == null ? null : evidence.binding();
             if ((childTurn != null && childTurn.dispatched())
                     || binding != null) {
                 // Dispatch evidence of one honest kind or the other: the
@@ -1636,6 +1686,11 @@ public class ChildResultRelay {
         }
         // running_attached or past it: the record confirms alone.
         return true;
+    }
+
+    private ChildDispatchEvidence dispatchEvidence(RelayRow row, String child, boolean historical) {
+        return ChildDispatchEvidence.read(relayStore, broker, row.tenantId(), row.parentSessionId(),
+                row.childRunId(), row.creationKey(), child, historical);
     }
 
     private void attachReplay(RelayRow row, String child) {

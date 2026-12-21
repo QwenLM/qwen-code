@@ -26,7 +26,10 @@ import {
 import { ChevronDown, FileText, LoaderCircle, Plus, X } from 'lucide-react';
 import { useVSCode } from './hooks/useVSCode.js';
 import { QwenOnboarding } from './components/QwenOnboarding.js';
-import { SessionHistoryDropdown } from './components/SessionHistoryDropdown.js';
+import {
+  normalizeTranscriptQuery,
+  SessionHistoryDropdown,
+} from './components/SessionHistoryDropdown.js';
 import {
   createChromeStrings,
   readLanguage,
@@ -41,9 +44,16 @@ import {
 } from './utils/copyTranscript.js';
 import { resolveFileLinkFromAnchor } from './utils/fileLinks.js';
 import { isDiscontinuedModel } from './utils/discontinuedModel.js';
+import {
+  DAEMON_PROXY_TRANSPORT,
+  type DaemonTransportMode,
+} from './daemonProxyProtocol.js';
+import { createWebviewDaemonProxyFetch } from './utils/daemonProxyFetch.js';
 
 const SESSION_SWITCH_TIMEOUT_MS = 15_000;
 const SESSION_SWITCH_MIN_VISIBLE_MS = 120;
+const TRANSCRIPT_LIST_SELECTOR = '[data-web-shell-message-list][tabindex]';
+const CHAT_PANE_SELECTOR = '[data-web-shell-chat-pane]';
 
 /** Longest an edit submit waits for the rewind to land in the transcript. */
 const REWIND_APPLIED_TIMEOUT_MS = 2_000;
@@ -128,6 +138,7 @@ function buildVsCodeSlashCommands(
     {
       name: 'account',
       description: t('cmd.account.description'),
+      source: 'custom-command',
       completionLabel: t('cmd.account.label'),
       completionSection: t('cmd.section.account'),
       completionPriority: -100,
@@ -136,6 +147,7 @@ function buildVsCodeSlashCommands(
     {
       name: 'export',
       description: t('cmd.export.description'),
+      source: 'custom-command',
       completionSection: t('cmd.section.session'),
       completionPriority: -90,
       subcommands: ['html', 'md', 'json', 'jsonl'],
@@ -261,6 +273,7 @@ function readTheme(): WebShellTheme {
 interface RuntimeConfig {
   baseUrl: string;
   token?: string;
+  daemonTransport?: DaemonTransportMode;
   clientId?: string;
   workspaceCwd?: string;
   subscriptionEnabled?: boolean;
@@ -360,6 +373,27 @@ function permissionDiffPreview(
   return undefined;
 }
 
+/**
+ * The session-visibility contract the history list and the transcript search
+ * share: drop child sessions, live voice threads, and non-chat catalog sources
+ * so a content-search hit cannot surface a session the list deliberately hides.
+ */
+function isVisibleSession(session: DaemonSessionSummary): boolean {
+  return (
+    !session.parentSessionId &&
+    // Live voice threads are ordinary 'default' sessions carrying a
+    // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
+    // the literal is inlined since the CLI is not a bundle dependency.
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    ) &&
+    !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
+      session.sourceType ?? '',
+    )
+  );
+}
+
 export function EmbeddedApp() {
   const vscode = useVSCode();
   const language = useMemo(readLanguage, []);
@@ -405,6 +439,9 @@ export function EmbeddedApp() {
   const [sessionCursor, setSessionCursor] = useState<string>();
   const [sessionListLoading, setSessionListLoading] = useState(false);
   const [sessionListError, setSessionListError] = useState<string>();
+  const [sessionListNotice, setSessionListNotice] = useState<string>();
+  const [sessionSearchError, setSessionSearchError] = useState<string>();
+  const previousTranscriptQueryRef = useRef('');
   const [switchingSessionId, setSwitchingSessionId] = useState<string>();
   const [creatingSession, setCreatingSession] = useState(false);
   const [editingMessage, setEditingMessage] = useState<EditingMessage>();
@@ -438,18 +475,34 @@ export function EmbeddedApp() {
   const webShellPermissionRequestIdRef = useRef<string | undefined>(undefined);
   const focusedPermissionRequestIdRef = useRef<string | undefined>(undefined);
   const contextMenuRowKeyRef = useRef<string | null>(null);
+  const [bootstrapGeneration, setBootstrapGeneration] = useState(0);
   const daemonBaseUrl = runtime?.baseUrl;
   const daemonToken = runtime?.token;
+  const daemonTransport = runtime?.daemonTransport;
+  const daemonProxy = useMemo(() => {
+    // Re-create on each bootstrap so proxy mode (where baseUrl/token stay
+    // constant) disposes stale requests and rebuilds DaemonWorkspaceProvider.
+    if (daemonTransport !== DAEMON_PROXY_TRANSPORT || bootstrapGeneration < 0) {
+      return null;
+    }
+    return createWebviewDaemonProxyFetch(vscode);
+  }, [daemonTransport, bootstrapGeneration, vscode]);
+  useEffect(() => {
+    daemonProxy?.attach();
+    return () => daemonProxy?.dispose();
+  }, [daemonProxy]);
+  const daemonFetch = daemonProxy?.fetch;
   const daemonClient = useMemo(
     () =>
       daemonBaseUrl
         ? new DaemonClient({
             baseUrl: daemonBaseUrl,
             token: daemonToken,
+            ...(daemonFetch ? { fetch: daemonFetch } : {}),
             subscriptionPaywallScene: 'plugin',
           })
         : null,
-    [daemonBaseUrl, daemonToken],
+    [daemonBaseUrl, daemonToken, daemonFetch],
   );
 
   const authRequest = useRef<AbortController | null>(null);
@@ -615,6 +668,7 @@ export function EmbeddedApp() {
       const requestId = ++sessionHistoryRequestRef.current;
       setSessionListLoading(true);
       setSessionListError(undefined);
+      setSessionListNotice(undefined);
       try {
         const page = await daemonClient
           .workspaceByCwd(runtime.workspaceCwd)
@@ -627,20 +681,7 @@ export function EmbeddedApp() {
           });
         const pageSessions = (
           Array.isArray(page.sessions) ? page.sessions : []
-        ).filter(
-          (session) =>
-            !session.parentSessionId &&
-            // Live voice threads are ordinary 'default' sessions carrying a
-            // sourceId built from LIVE_SESSION_SOURCE_PREFIX in packages/cli;
-            // the literal is inlined since the CLI is not a bundle dependency.
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ) &&
-            !['scheduled_task', 'side_task', 'channel', 'qwen-live'].includes(
-              session.sourceType ?? '',
-            ),
-        );
+        ).filter(isVisibleSession);
         if (requestId !== sessionHistoryRequestRef.current) return;
         setSessions((current) => {
           const merged = new Map(
@@ -666,7 +707,7 @@ export function EmbeddedApp() {
           return Array.from(merged.values());
         });
         setSessionCursor(page.nextCursor);
-        setSessionListError(
+        setSessionListNotice(
           page.truncated ? t('session.historyIncomplete') : undefined,
         );
       } catch (error) {
@@ -690,9 +731,56 @@ export function EmbeddedApp() {
     ],
   );
 
+  const searchSessionTranscripts = useCallback(
+    async (query: string, signal: AbortSignal) => {
+      if (!daemonClient || !runtime?.workspaceCwd) {
+        return [];
+      }
+      try {
+        const result = await daemonClient.searchWorkspaceSessions(
+          runtime.workspaceCwd,
+          query,
+          { maxResults: 50, signal },
+        );
+        if (signal.aborted) {
+          // The query changed mid-flight; a superseded success must not clear
+          // the newer search's error.
+          return [];
+        }
+        setSessionSearchError(undefined);
+        return result.results.filter((match) =>
+          isVisibleSession(match.session),
+        );
+      } catch (error) {
+        if (signal.aborted) {
+          // The query changed mid-flight; the abort is not a search failure.
+          return [];
+        }
+        // A daemon too old for the content-search route answers 404 (501 for an
+        // unimplemented route) — a supported legacy configuration, so degrade to
+        // display-name search. Anything else (auth, network, a failing scanner)
+        // is surfaced through the history error slot so a dead search never
+        // masquerades as "no matches".
+        if (
+          error instanceof DaemonHttpError &&
+          (error.status === 404 || error.status === 501)
+        ) {
+          setSessionSearchError(undefined);
+          return [];
+        }
+        console.error('Failed to search session content', error);
+        setSessionSearchError(t('session.searchFailed'));
+        return [];
+      }
+    },
+    [daemonClient, runtime?.workspaceCwd, t],
+  );
+
   const openSessionHistory = useCallback(() => {
     setSessionHistoryOpen(true);
     setSessionSearchQuery('');
+    setSessionSearchError(undefined);
+    previousTranscriptQueryRef.current = '';
     void loadSessionHistory();
   }, [loadSessionHistory]);
 
@@ -857,10 +945,11 @@ export function EmbeddedApp() {
   // context-menu Copy). The last focused element here is the composer's
   // contenteditable, and focusing an editable collapses the document text
   // selection, so the copy runs on an empty selection and lands nothing in
-  // the clipboard. Keep the app root (a non-editable element) focused while
-  // the pointer presses into a non-interactive area: focusing a
-  // non-editable div preserves the selection, and an activeElement that is
-  // not <body> makes the guest script skip the refocus.
+  // the clipboard. Prefer focusing the scrollable transcript container when
+  // the pointer presses inside it (falling back to the app root outside it):
+  // both are non-editable divs that preserve the selection and keep
+  // activeElement off <body> so the guest script skips the refocus, while
+  // keeping keyboard scroll focus on the scroller itself.
   useEffect(() => {
     const keepSelectionFocus = (event: PointerEvent) => {
       const target = event.target instanceof Element ? event.target : null;
@@ -872,11 +961,107 @@ export function EmbeddedApp() {
       ) {
         return;
       }
-      appRootRef.current?.focus({ preventScroll: true });
+      const focusTarget =
+        target.closest<HTMLElement>(TRANSCRIPT_LIST_SELECTOR) ??
+        appRootRef.current;
+      focusTarget?.focus({ preventScroll: true });
     };
     document.addEventListener('pointerdown', keepSelectionFocus, true);
     return () =>
       document.removeEventListener('pointerdown', keepSelectionFocus, true);
+  }, []);
+
+  // When keyboard focus lands on an outer non-scrollable container (e.g. the
+  // app root, chat pane wrapper, or body after clicking chrome whitespace or
+  // scrolling with the wheel), route bare vertical scroll keys to the
+  // transcript scroller and hand focus to it for subsequent native scrolling.
+  useEffect(() => {
+    const scrollTranscriptFromOuterFocus = (event: KeyboardEvent) => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.altKey ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.shiftKey
+      ) {
+        return;
+      }
+      if (
+        event.key !== 'ArrowUp' &&
+        event.key !== 'ArrowDown' &&
+        event.key !== 'PageUp' &&
+        event.key !== 'PageDown'
+      ) {
+        return;
+      }
+      const appRoot = appRootRef.current;
+      if (!appRoot) return;
+
+      const active = document.activeElement;
+      if (
+        active instanceof Element &&
+        active.closest(TRANSCRIPT_LIST_SELECTOR)
+      ) {
+        return;
+      }
+      const activePane =
+        active instanceof HTMLElement &&
+        appRoot.contains(active) &&
+        active.matches(CHAT_PANE_SELECTOR)
+          ? active
+          : null;
+      const isStrandedOuterFocus =
+        active === null ||
+        active === document.body ||
+        active === document.documentElement ||
+        active === appRoot ||
+        activePane !== null;
+      if (!isStrandedOuterFocus) return;
+
+      const searchRoot =
+        activePane?.querySelector<HTMLElement>(
+          `${CHAT_PANE_SELECTOR}[data-pane-active]`,
+        ) ??
+        activePane ??
+        appRoot.querySelector<HTMLElement>(
+          `${CHAT_PANE_SELECTOR}[data-pane-active]`,
+        ) ??
+        appRoot;
+      const list = searchRoot.querySelector<HTMLElement>(
+        TRANSCRIPT_LIST_SELECTOR,
+      );
+      if (!list || list.scrollHeight <= list.clientHeight) return;
+
+      if (
+        document.querySelector(
+          '[aria-modal="true"], [role="menu"], [role="listbox"], [data-slot="dialog-content"][data-state="open"], [data-slot="alert-dialog-content"][data-state="open"], [data-slot="drawer-content"][data-state="open"], [data-slot="popover-content"][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]',
+        )
+      ) {
+        return;
+      }
+
+      event.preventDefault();
+      const lineStep = 40;
+      const pageStep = Math.max(lineStep, list.clientHeight - lineStep);
+      const delta =
+        event.key === 'ArrowUp'
+          ? -lineStep
+          : event.key === 'ArrowDown'
+            ? lineStep
+            : event.key === 'PageUp'
+              ? -pageStep
+              : pageStep;
+      list.focus({ preventScroll: true });
+      const maxScrollTop = Math.max(0, list.scrollHeight - list.clientHeight);
+      list.scrollTop = Math.max(
+        0,
+        Math.min(maxScrollTop, list.scrollTop + delta),
+      );
+    };
+    window.addEventListener('keydown', scrollTranscriptFromOuterFocus);
+    return () =>
+      window.removeEventListener('keydown', scrollTranscriptFromOuterFocus);
   }, []);
 
   useEffect(() => {
@@ -945,6 +1130,8 @@ export function EmbeddedApp() {
         setSessionCursor(undefined);
         setSessionListLoading(false);
         setSessionListError(undefined);
+        setSessionListNotice(undefined);
+        setBootstrapGeneration((current) => current + 1);
         setRuntime(nextRuntime);
       } else if (message.type === 'webShellBootstrapError') {
         const errorData = message.data as {
@@ -1324,9 +1511,21 @@ export function EmbeddedApp() {
           searchQuery={sessionSearchQuery}
           loading={sessionListLoading}
           hasMore={Boolean(sessionCursor)}
-          error={sessionListError}
-          onSearchChange={setSessionSearchQuery}
+          notice={sessionListNotice}
+          error={sessionListError ?? sessionSearchError}
+          onSearchChange={(query) => {
+            setSessionSearchQuery(query);
+            // The transcript scan keys on the normalized query, so a raw edit
+            // that leaves it unchanged (e.g. trailing whitespace) schedules no
+            // new scan and must not invalidate the current search's error.
+            const transcriptQuery = normalizeTranscriptQuery(query);
+            if (transcriptQuery !== previousTranscriptQueryRef.current) {
+              previousTranscriptQueryRef.current = transcriptQuery;
+              setSessionSearchError(undefined);
+            }
+          }}
           onClose={closeSessionHistory}
+          onSearchTranscripts={searchSessionTranscripts}
           onLoadMore={() => void loadSessionHistory(sessionCursor)}
           onSelect={(session) => {
             if (session.sessionId === runtime.sessionId) return;
@@ -1800,6 +1999,7 @@ export function EmbeddedApp() {
         <WebShellWithProviders
           baseUrl={runtime.baseUrl}
           token={runtime.token}
+          fetch={daemonFetch}
           clientId={runtime.clientId}
           lockWorkspaceCwd={runtime.workspaceCwd}
           sessionId={runtime.sessionId}

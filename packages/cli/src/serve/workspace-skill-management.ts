@@ -17,6 +17,18 @@ import {
   type Entry,
   type ZipFile,
 } from 'yauzl';
+import {
+  MAX_SKILL_ARCHIVE_ENTRIES,
+  MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
+  MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
+} from './skill-archive-limits.js';
+
+export {
+  MAX_SKILL_ARCHIVE_BYTES,
+  MAX_SKILL_ARCHIVE_ENTRIES,
+  MAX_SKILL_ARCHIVE_EXPANDED_BYTES,
+  MAX_SKILL_ARCHIVE_MANIFEST_BYTES,
+} from './skill-archive-limits.js';
 
 export type WorkspaceSkillScope = 'workspace' | 'global';
 
@@ -51,10 +63,6 @@ export const MAX_ZIP_ARCHIVE_BYTES = 7_864_071;
 export const MAX_FILE_BYTES = 32 * 1024 * 1024;
 export const MAX_PACKAGE_BYTES = 64 * 1024 * 1024;
 export const MAX_FILES = 2000;
-export const MAX_SKILL_ARCHIVE_BYTES = 50 * 1024 * 1024;
-export const MAX_SKILL_ARCHIVE_EXPANDED_BYTES = 200 * 1024 * 1024;
-export const MAX_SKILL_ARCHIVE_ENTRIES = 4096;
-export const MAX_SKILL_ARCHIVE_MANIFEST_BYTES = 32 * 1024 * 1024;
 const LEGACY_ZIP_LIMITS = {
   fileBytes: MAX_FILE_BYTES,
   packageBytes: MAX_PACKAGE_BYTES,

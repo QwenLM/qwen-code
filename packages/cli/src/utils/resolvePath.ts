@@ -4,8 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expandHomeDir } from '@qwen-code/qwen-code-core';
-
-export function resolvePath(p: string): string {
-  return expandHomeDir(p);
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/utils/resolvePath.js';

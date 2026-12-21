@@ -15,7 +15,7 @@ vi.mock('../ui/themes/theme-manager.js', () => ({
   AUTO_THEME_NAME: 'auto',
 }));
 
-vi.mock('../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (msg: string, params?: Record<string, string>) => {
     if (params) {
       return msg.replace(

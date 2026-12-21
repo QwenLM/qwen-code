@@ -22,7 +22,7 @@ import {
   writeLiveDiscoveryFile,
 } from '../live/discovery.js';
 import { LIVE_HOST_PROTOCOL_VERSION } from '../live/types.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const recordReadFailure = vi.hoisted(() => ({
   path: undefined as string | undefined,

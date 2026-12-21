@@ -9,14 +9,35 @@ import type { CommandModule } from 'yargs';
 import { loadSettings } from '../../config/settings.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  MCPServerStatus,
   createMcpClient,
   createTransport,
-  ExtensionManager,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { connectWithLegacyFallback } from '@qwen-code/qwen-code-core/tools/mcp-legacy-fallback.js';
+import { runWithTimeout } from '@qwen-code/qwen-code-core/tools/mcp-discovery-timeout.js';
+import {
+  appendStderrContext,
+  getStderrTail,
+  sanitizeStderrText,
+  truncateMiddleSafeUtf16,
+} from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
+import {
+  collectExpandedMcpSecretValues,
+  resolveProjectMcpServerEnvVars,
+} from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
+import {
+  setMCPServerExpandedSecrets,
+  MCPServerStatus,
+  getMCPServerLastError,
+  recordMCPServerLastError,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  matchesAnyServerPattern,
   isGatedMcpScope,
-  runWithTimeout,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
@@ -26,23 +47,77 @@ const COLOR_GREEN = '\u001b[32m';
 const COLOR_YELLOW = '\u001b[33m';
 const COLOR_RED = '\u001b[31m';
 const RESET_COLOR = '\u001b[0m';
-// Stdio `createMcpClient` spends up to 5s on `server/discover` before
-// falling back to `initialize`. The list probe must keep leftover
-// budget for that handshake, or silent legacy servers time out as
-// Disconnected after R13-1 started sharing the session factory.
+// With `versionNegotiation: "auto"`, `createMcpClient` spends up to 5s on
+// `server/discover` before falling back to `initialize` (stdio and Streamable
+// HTTP). The list probe must keep leftover budget for that handshake, or
+// silent legacy servers time out as Disconnected after R13-1 started sharing
+// the session factory.
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
+const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
+const ERROR_SUMMARY_STDERR_SEPARATOR = ' — stderr: ';
+
+function foldLines(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .join(' | ');
+}
+
+/**
+ * Folds a recorded MCP cause into one bounded line. Shared with `mcp reconnect`,
+ * which interpolates the same value into a single-line status sentence.
+ */
+export function formatMcpErrorSummary(rawError: string): string {
+  const normalized = sanitizeStderrText(rawError);
+  const markerMatch = /\nstderr:(?:\n| )/.exec(normalized);
+  if (markerMatch && markerMatch.index !== undefined) {
+    const base = foldLines(normalized.slice(0, markerMatch.index));
+    const tail = foldLines(
+      normalized.slice(markerMatch.index + markerMatch[0].length),
+    );
+    if (tail) {
+      const combined = `${base}${base ? ERROR_SUMMARY_STDERR_SEPARATOR : ''}${tail}`;
+      if (combined.length <= MCP_LIST_ERROR_SUMMARY_MAX_CHARS) {
+        return combined;
+      }
+      const separator = base ? ERROR_SUMMARY_STDERR_SEPARATOR : '';
+      const maxBase = Math.min(
+        base.length,
+        Math.floor((MCP_LIST_ERROR_SUMMARY_MAX_CHARS - separator.length) / 2),
+      );
+      const boundedBase = truncateMiddleSafeUtf16(base, maxBase);
+      const tailBudget = Math.max(
+        1,
+        MCP_LIST_ERROR_SUMMARY_MAX_CHARS -
+          boundedBase.length -
+          separator.length,
+      );
+      return `${boundedBase}${separator}${truncateMiddleSafeUtf16(tail, tailBudget)}`;
+    }
+  }
+  return truncateMiddleSafeUtf16(
+    foldLines(normalized),
+    MCP_LIST_ERROR_SUMMARY_MAX_CHARS,
+  );
+}
 
 interface McpConnectionResult {
   status: MCPServerStatus;
   timedOut: boolean;
 }
 
-async function getMcpServersFromConfig(): Promise<
-  Record<string, MCPServerConfig>
-> {
+async function getMcpServersFromConfig(): Promise<{
+  servers: Record<string, MCPServerConfig>;
+  display: Record<string, MCPServerConfig>;
+  isTrusted: boolean;
+  allowedMcpServers: string[] | undefined;
+  excludedMcpServers: string[] | undefined;
+}> {
   const settings = loadSettings();
+  const isTrusted = isWorkspaceTrusted(settings.merged).isTrusted === true;
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+    isWorkspaceTrusted: isTrusted,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });
@@ -56,22 +131,35 @@ async function getMcpServersFromConfig(): Promise<
     settings.merged.mcpServers,
     process.cwd(),
   );
+  // Probing needs the hydrated config (Keychain references resolved), but the
+  // terminal must keep printing what the extension authored. Record the
+  // un-hydrated entry for the display path instead of the substituted one.
+  const displayServers: Record<string, MCPServerConfig> = {};
   for (const extension of extensions) {
     if (extension.isActive) {
-      Object.entries(extension.config.mcpServers || {}).forEach(
-        ([key, server]) => {
-          if (mcpServers[key]) {
-            return;
-          }
-          mcpServers[key] = {
-            ...server,
-            extensionName: extension.config.name,
-          };
-        },
-      );
+      Object.entries(
+        extensionManager.getRuntimeMcpServers?.(extension) ??
+          extension.config.mcpServers ??
+          {},
+      ).forEach(([key, server]) => {
+        if (mcpServers[key]) {
+          return;
+        }
+        mcpServers[key] = {
+          ...server,
+          extensionName: extension.config.name,
+        };
+        displayServers[key] = extension.config.mcpServers?.[key] ?? server;
+      });
     }
   }
-  return mcpServers;
+  return {
+    servers: mcpServers,
+    display: displayServers,
+    isTrusted,
+    allowedMcpServers: settings.merged.mcp?.allowed,
+    excludedMcpServers: settings.merged.mcp?.excluded,
+  };
 }
 
 async function testMCPConnection(
@@ -80,20 +168,36 @@ async function testMCPConnection(
 ): Promise<McpConnectionResult> {
   const client = createMcpClient('mcp-test-client', config);
 
-  let transport;
+  let transport: Awaited<ReturnType<typeof createTransport>>;
   try {
     // Use the same transport creation logic as core
     transport = await createTransport(serverName, config, false);
-  } catch (_error) {
+  } catch (error) {
+    recordMCPServerLastError(serverName, getErrorMessage(error));
     await client.close();
     return { status: MCPServerStatus.DISCONNECTED, timedOut: false };
   }
 
+  let timedOut = false;
   try {
     // The SDK timeout only covers initialization after transport.start().
     // Guard the transport startup too so a silent SSE server cannot hang this command.
     await runWithTimeout(
-      client.connect(transport, { timeout: MCP_CONNECT_TIMEOUT_MS }),
+      connectWithLegacyFallback(
+        client,
+        transport,
+        { timeout: MCP_CONNECT_TIMEOUT_MS },
+        async (probeError) => {
+          if (timedOut) throw probeError;
+          const fresh = await createTransport(serverName, config, false);
+          if (timedOut) {
+            await fresh.close().catch(() => {});
+            throw probeError;
+          }
+          transport = fresh;
+          return fresh;
+        },
+      ),
       MCP_CONNECT_TIMEOUT_MS,
       `MCP connection for ${serverName}`,
     );
@@ -104,11 +208,22 @@ async function testMCPConnection(
     await client.close();
     return { status: MCPServerStatus.CONNECTED, timedOut: false };
   } catch (error) {
-    await transport.close();
+    timedOut =
+      error instanceof Error && error.message.startsWith('Timed out after ');
+    try {
+      await transport.close();
+    } catch {
+      // Ignore teardown failures so the original connect error is preserved.
+    }
+    // Read after teardown: the ring keeps whatever the child emitted while the
+    // transport was shutting down, which is often the actual failure reason.
+    recordMCPServerLastError(
+      serverName,
+      appendStderrContext(getErrorMessage(error), getStderrTail(transport)),
+    );
     return {
       status: MCPServerStatus.DISCONNECTED,
-      timedOut:
-        error instanceof Error && error.message.startsWith('Timed out after '),
+      timedOut,
     };
   }
 }
@@ -121,8 +236,20 @@ async function getServerStatus(
   return await testMCPConnection(serverName, server);
 }
 
-export async function listMcpServers(): Promise<void> {
-  const mcpServers = await getMcpServersFromConfig();
+export async function listMcpServers(argv?: {
+  safeMode?: boolean;
+}): Promise<void> {
+  // Honour both the --safe-mode flag (argv) and the QWEN_CODE_SAFE_MODE env
+  // form; the flag is resolved by loadCliConfig for sessions but this standalone
+  // command receives argv directly.
+  const safeMode = argv?.safeMode === true || isSafeModeEnv();
+  const {
+    servers: mcpServers,
+    display: displayServers,
+    isTrusted,
+    allowedMcpServers,
+    excludedMcpServers,
+  } = await getMcpServersFromConfig();
   const serverNames = Object.keys(mcpServers);
 
   if (serverNames.length === 0) {
@@ -140,13 +267,16 @@ export async function listMcpServers(): Promise<void> {
   for (const serverName of serverNames) {
     const server = mcpServers[serverName];
 
+    // Print the authored config, never the hydrated one: the substitution for
+    // the connection probe resolves Keychain references into plain text.
+    const display = displayServers[serverName] ?? server;
     let serverInfo = `${serverName}: `;
-    if (server.httpUrl) {
-      serverInfo += `${server.httpUrl} (http)`;
-    } else if (server.url) {
-      serverInfo += `${server.url} (sse)`;
-    } else if (server.command) {
-      serverInfo += `${server.command} ${server.args?.join(' ') || ''} (stdio)`;
+    if (display.httpUrl) {
+      serverInfo += `${display.httpUrl} (http)`;
+    } else if (display.url) {
+      serverInfo += `${display.url} (sse)`;
+    } else if (display.command) {
+      serverInfo += `${display.command} ${display.args?.join(' ') || ''} (stdio)`;
     }
 
     // Gated (project `.mcp.json` / workspace `.qwen/settings.json`) servers that
@@ -166,7 +296,68 @@ export async function listMcpServers(): Promise<void> {
       }
     }
 
-    const { status, timedOut } = await getServerStatus(serverName, server);
+    // Never probe extension MCP servers in an untrusted workspace — matches
+    // `mcp reconnect`'s fail-closed posture without hiding the listed entry.
+    if (!isTrusted && server.extensionName) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Untrusted workspace`,
+      );
+      continue;
+    }
+
+    // Mirror the runtime's admission gates before expanding/probing. Approvals
+    // are keyed by project root + config hash and never consult trust, so an
+    // approval granted while trusted survives a later trust revocation (or a
+    // fresh untrusted clone at the same path). The runtime refuses untrusted,
+    // excluded, and not-allowed servers; expanding here would otherwise read
+    // process.env and connect for a server the runtime itself never reaches.
+    if (!isTrusted && isGatedMcpScope(server.scope)) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Untrusted workspace`,
+      );
+      continue;
+    }
+    // Safe mode refuses every non-top-tier server (the session keeps only
+    // explicit --mcp-config entries). This list map is assembled from settings
+    // with no top-tier survivors, so under safe mode none of it may be expanded
+    // or probed — regardless of scope. Both the --safe-mode flag and the env
+    // form are honoured.
+    if (safeMode) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Safe mode`,
+      );
+      continue;
+    }
+    if (matchesAnyServerPattern(serverName, excludedMcpServers)) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Excluded (mcp.excluded)`,
+      );
+      continue;
+    }
+    if (
+      allowedMcpServers &&
+      !matchesAnyServerPattern(serverName, allowedMcpServers)
+    ) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Not in mcp.allowed`,
+      );
+      continue;
+    }
+
+    const connectConfig =
+      server.scope === 'project'
+        ? resolveProjectMcpServerEnvVars(server)
+        : server;
+    if (connectConfig !== server) {
+      setMCPServerExpandedSecrets(
+        serverName,
+        collectExpandedMcpSecretValues(server, connectConfig),
+      );
+    }
+    const { status, timedOut } = await getServerStatus(
+      serverName,
+      connectConfig,
+    );
 
     let statusIndicator = '';
     let statusText = '';
@@ -189,13 +380,32 @@ export async function listMcpServers(): Promise<void> {
     }
 
     writeStdoutLine(`${statusIndicator} ${serverInfo} - ${statusText}`);
+    if (status === MCPServerStatus.DISCONNECTED) {
+      const lastError = getMCPServerLastError(serverName);
+      if (lastError) {
+        const summary = formatMcpErrorSummary(lastError);
+        const redundantTimeout =
+          timedOut &&
+          !lastError.includes('\nstderr:') &&
+          summary.startsWith(`Timed out after ${MCP_CONNECT_TIMEOUT_MS}ms`);
+        if (summary && !redundantTimeout) {
+          writeStdoutLine(`  Error: ${summary}`);
+        }
+      }
+    }
   }
 }
 
 export const listCommand: CommandModule = {
   command: 'list',
   describe: 'List all configured MCP servers',
-  handler: async () => {
-    await listMcpServers();
+  builder: (yargs) =>
+    yargs.option('safe-mode', {
+      type: 'boolean',
+      describe:
+        'List configured servers without expanding placeholders or connecting',
+    }),
+  handler: async (argv) => {
+    await listMcpServers(argv as { safeMode?: boolean });
   },
 };

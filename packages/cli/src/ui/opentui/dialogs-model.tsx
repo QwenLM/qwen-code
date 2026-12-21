@@ -17,7 +17,8 @@
  * row's selection key unchanged.
  */
 
-import { useState } from 'react';
+import { useMemo } from 'react';
+import { useModelSearch } from '../hooks/use-model-search.js';
 import { useKeyboard, useTerminalDimensions } from '@opentui/react';
 import { C } from './theme.js';
 import { t } from '../../i18n/index.js';
@@ -35,7 +36,6 @@ import {
   useDialogSelect,
   type DialogListItem,
 } from './dialogs-shared.js';
-import { useDialogFrameKeys } from './dialogs-shared.js';
 
 export const MAX_MODEL_ITEMS_TO_SHOW = 10;
 
@@ -43,12 +43,27 @@ export const MAX_MODEL_ITEMS_TO_SHOW = 10;
  * Height-cap parity of the ink ModelDialog: non-list chrome to reserve when
  * capping the visible model rows — outer border (2) + title/gap (2) + the
  * highlighted-entry detail panel (divider + up to 4 rows + margin, ~7) +
- * footer hint (2) + error-box rows when present. Mirrors
- * `MODEL_DIALOG_FIXED_ROWS` in ui/components/ModelDialog.tsx.
+ * footer hint (2) + error-box rows when present. Compact mode removes the
+ * detail panel and vertical padding, reclaiming 8 rows, as in ModelDialog.
  */
 export const MODEL_DIALOG_FIXED_ROWS = 14;
 export const MODEL_OPTION_ROW_HEIGHT = 1;
 export const MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION = 2;
+
+function isCompactModelDialog(
+  availableTerminalHeight: number | undefined,
+  hasDescriptions: boolean,
+  errorMessageRows: number,
+): boolean {
+  const rowHeight = hasDescriptions
+    ? MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION
+    : MODEL_OPTION_ROW_HEIGHT;
+  return (
+    availableTerminalHeight !== undefined &&
+    availableTerminalHeight <
+      MODEL_DIALOG_FIXED_ROWS + rowHeight + errorMessageRows
+  );
+}
 
 /** Parity of the ink dialog's `maxModelItemsToShow` computation. */
 export function computeModelDialogMaxItems(
@@ -62,13 +77,21 @@ export function computeModelDialogMaxItems(
   const rowHeight = hasDescriptions
     ? MODEL_OPTION_ROW_HEIGHT_WITH_DESCRIPTION
     : MODEL_OPTION_ROW_HEIGHT;
+  const fixedRows =
+    MODEL_DIALOG_FIXED_ROWS -
+    (isCompactModelDialog(
+      availableTerminalHeight,
+      hasDescriptions,
+      errorMessageRows,
+    )
+      ? 8
+      : 0);
   return Math.max(
     1,
     Math.min(
       MAX_MODEL_ITEMS_TO_SHOW,
       Math.floor(
-        (availableTerminalHeight - MODEL_DIALOG_FIXED_ROWS - errorMessageRows) /
-          rowHeight,
+        (availableTerminalHeight - fixedRows - errorMessageRows) / rowHeight,
       ),
     ),
   );
@@ -237,6 +260,7 @@ export interface OpenTuiModelDialogProps {
   persistScope?: 'workspace' | 'user';
   initialKey?: string;
   errorMessage?: string | null;
+  loading?: boolean;
   onSelect: (selectionKey: string) => void;
   onClose: () => void;
   availableTerminalHeight?: number;
@@ -244,19 +268,35 @@ export interface OpenTuiModelDialogProps {
 
 export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
   const {
-    entries,
+    entries: allEntries,
     mode,
     authType,
     persistScope,
     initialKey,
     errorMessage,
+    loading = false,
     onSelect,
     onClose,
     availableTerminalHeight,
   } = props;
 
   const isAuxMode = mode !== 'primary';
-  const [highlightedKey, setHighlightedKey] = useState<string | null>(null);
+  const {
+    searching,
+    matches,
+    handleKey,
+    exitSearch,
+    ignoreListKey,
+    hint,
+    footer,
+  } = useModelSearch();
+  const entries = useMemo(
+    () =>
+      allEntries.filter((entry) =>
+        matches(entry.modelId, entry.label, entry.authType),
+      ),
+    [allEntries, matches],
+  );
   const { width: terminalWidth } = useTerminalDimensions();
   const ruleWidth = dialogContentWidth(terminalWidth);
 
@@ -267,47 +307,59 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
       )
     : 0;
 
-  // Height-capped list window (ink parity): on short terminals the detail
-  // panel and footer stay visible instead of being pushed off-screen.
+  // Short views omit details and padding so the list and footer still fit.
   const errorMessageRows = errorMessage
     ? 2 + errorMessage.split('\n').length
     : 0;
+  const hasDescriptions = entries.some(
+    (entry) =>
+      typeof entry.description === 'string' &&
+      entry.description.trim().length > 0,
+  );
+  const compact = isCompactModelDialog(
+    availableTerminalHeight,
+    hasDescriptions,
+    errorMessageRows,
+  );
   const maxItemsToShow = computeModelDialogMaxItems(
     availableTerminalHeight,
-    entries.some(
-      (entry) =>
-        typeof entry.description === 'string' &&
-        entry.description.trim().length > 0,
-    ),
+    hasDescriptions,
     errorMessageRows,
   );
 
   const list = useDialogSelect({
     items: entries,
     initialIndex,
-    focused: true,
-    numbers: true,
+    focused: !loading,
+    numbers: !searching,
+    ignoreKey: ignoreListKey,
     // The original intentionally omits the ▲/▼ arrows; window only.
     maxItemsToShow,
     onSelect: (key) => onSelect(key),
-    onHighlight: (key) => setHighlightedKey(key),
   });
 
-  useDialogFrameKeys({
-    onEscape: onClose,
+  const hasModels = allEntries.length > 0;
+  useKeyboard((raw) => {
+    const key = toOriginalKey(raw);
+    if (
+      (key.name === 'escape' && (!hasModels || !exitSearch())) ||
+      (isAuxMode && key.name === 'left')
+    ) {
+      onClose();
+    } else if (hasModels && !loading) {
+      handleKey(key);
+    }
   });
-  useLeftCloses({ enabled: isAuxMode, onClose });
 
-  const highlightedEntry =
-    entries.find((entry) => entry.key === (highlightedKey ?? initialKey)) ??
-    undefined;
-  const hasModels = entries.length > 0;
+  const highlightedEntry = entries[list.activeIndex];
 
   return (
-    <DialogFrame>
+    <DialogFrame bodyLayout={{ compact, border: true }}>
       <text fg={C.text} attributes={1}>
         {modelDialogTitle(mode, persistScope)}
       </text>
+
+      {loading && <text fg={C.dim}>{t('Loading models from provider…')}</text>}
 
       {!hasModels ? (
         <box flexDirection="column" marginTop={1}>
@@ -326,14 +378,17 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
           </box>
         </box>
       ) : (
-        <box marginTop={1}>
+        <box flexDirection="column">
+          <text fg={C.dim} wrapMode="none">
+            {hint(entries.length)}
+          </text>
           <DialogSelect
             items={entries}
             activeIndex={list.activeIndex}
             scrollOffset={list.scrollOffset}
             maxItemsToShow={maxItemsToShow}
-            showNumbers={true}
-            focused={true}
+            showNumbers={!searching}
+            focused={!loading}
             onHover={list.setActiveIndex}
             onSelectIndex={list.selectIndex}
             onWheel={(direction) =>
@@ -351,38 +406,41 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
         </box>
       )}
 
-      {highlightedEntry && highlightedEntry.key !== ADVISOR_OFF_OPTION && (
-        <box flexDirection="column" marginTop={1}>
-          <text fg={C.dim}>{'─'.repeat(ruleWidth)}</text>
-          {highlightedEntry.isQwenOAuth && !highlightedEntry.isRuntime && (
-            <box marginTop={1}>
-              <text fg={C.yellow}>
-                ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
-              </text>
-            </box>
-          )}
-          <DetailRow
-            label={t('Modality')}
-            value={formatModalities(highlightedEntry.modalities)}
-          />
-          <DetailRow
-            label={t('Context Window')}
-            value={formatContextWindow(highlightedEntry.contextWindowSize)}
-          />
-          {!highlightedEntry.isQwenOAuth && (
-            <box flexDirection="column">
-              <DetailRow
-                label="Base URL"
-                value={highlightedEntry.baseUrl ?? t('(default)')}
-              />
-              <DetailRow
-                label="API Key"
-                value={highlightedEntry.envKey ?? t('(not set)')}
-              />
-            </box>
-          )}
-        </box>
-      )}
+      {highlightedEntry &&
+        highlightedEntry.key !== ADVISOR_OFF_OPTION &&
+        !compact && (
+          <box flexDirection="column" marginTop={1}>
+            <text fg={C.dim}>{'─'.repeat(ruleWidth)}</text>
+            {highlightedEntry.isQwenOAuth && !highlightedEntry.isRuntime && (
+              <box marginTop={1}>
+                <text fg={C.yellow}>
+                  ⚠ {t('Discontinued — switch to Coding Plan or API Key')}
+                </text>
+              </box>
+            )}
+            <DetailRow
+              label={t('Modality')}
+              value={formatModalities(highlightedEntry.modalities)}
+            />
+            <DetailRow
+              label={t('Context Window')}
+              value={formatContextWindow(highlightedEntry.contextWindowSize)}
+            />
+            {!highlightedEntry.isQwenOAuth &&
+              highlightedEntry.authType !== 'qwen-subscription' && (
+                <box flexDirection="column">
+                  <DetailRow
+                    label="Base URL"
+                    value={highlightedEntry.baseUrl ?? t('(default)')}
+                  />
+                  <DetailRow
+                    label="API Key"
+                    value={highlightedEntry.envKey ?? t('(not set)')}
+                  />
+                </box>
+              )}
+          </box>
+        )}
 
       {errorMessage && (
         <box marginTop={1} paddingX={1}>
@@ -390,7 +448,7 @@ export function OpenTuiModelDialog(props: OpenTuiModelDialogProps) {
         </box>
       )}
 
-      <FooterHint text={t('Enter to select, ↑↓ to navigate, Esc to close')} />
+      <FooterHint text={footer} />
     </DialogFrame>
   );
 }
@@ -404,13 +462,4 @@ function DetailRow(props: { label: string; value: string }) {
       <text fg={C.text}>{props.value}</text>
     </box>
   );
-}
-
-/** In auxiliary model modes the original binds ← to close as well. */
-function useLeftCloses(options: { enabled: boolean; onClose: () => void }) {
-  useKeyboard((key) => {
-    if (!options.enabled) return;
-    const original = toOriginalKey(key);
-    if (original.name === 'left') options.onClose();
-  });
 }

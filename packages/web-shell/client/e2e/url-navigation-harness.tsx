@@ -24,7 +24,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
                   footer: { items: ['settings'] },
                 }
       }
-      language="en-US"
+      language="en"
     />
   </React.StrictMode>,
 );

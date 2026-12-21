@@ -26,11 +26,11 @@ import {
   type PrWatchDrainState,
 } from './pr-watch-drain.js';
 import {
-  claimPrWatchOwnershipSync,
+  claimPrWatchOwnership,
   prWatchOwnerPath,
-  readPrWatchStateSync,
-  releaseOwnedPrWatchSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  releaseOwnedPrWatch,
+  writePrWatchState,
   type PrWatchIdentity,
 } from './pr-watch-store.js';
 
@@ -73,8 +73,8 @@ function binding(): SessionPrBindingSummary {
   };
 }
 
-function seedPending(): void {
-  writePrWatchStateSync(dir, identity, {
+async function seedPending(): Promise<void> {
+  await writePrWatchState(dir, identity, {
     pr: identity,
     observedAt: T0,
     state: 'open',
@@ -148,7 +148,7 @@ describe('PrWatchDrainState.idle', () => {
   });
 
   it('waits for an off-tick restore and resolves once it settles', async () => {
-    seedPending();
+    await seedPending();
     const wake = gatedWake();
     const deps = makeDeps(wake.deps);
     await runPrWatchDrainTick([runtime()], deps, state);
@@ -177,7 +177,7 @@ describe('PrWatchDrainState.idle', () => {
     // fires at that tick's end with the restore still in flight and must not
     // resolve — idle()'s fast-path check cannot cover this, because the waiter
     // was registered while both were active.
-    seedPending();
+    await seedPending();
     const wake = gatedWake();
     await runPrWatchDrainTick([runtime()], makeDeps(wake.deps), state);
     expect(state.restoring.size).toBe(1);
@@ -209,7 +209,7 @@ describe('PrWatchDrainState.idle', () => {
   });
 
   it('does not settle at restore end while another tick is still running', async () => {
-    seedPending();
+    await seedPending();
     const wake = gatedWake();
     await runPrWatchDrainTick([runtime()], makeDeps(wake.deps), state);
     expect(state.restoring.size).toBe(1);
@@ -244,7 +244,7 @@ describe('PrWatchDrainState.idle', () => {
 
   it('settles every waiter, not just the first', async () => {
     const wake = gatedWake();
-    seedPending();
+    await seedPending();
     await runPrWatchDrainTick([runtime()], makeDeps(wake.deps), state);
     const all = Promise.all([state.idle(), state.idle(), state.idle()]);
     wake.open();
@@ -254,7 +254,7 @@ describe('PrWatchDrainState.idle', () => {
 
 describe('stopPrWatch', () => {
   it('stops the timer and releases the record once idle', async () => {
-    expect(claimPrWatchOwnershipSync(dir, () => {}).kind).toBe('claimed');
+    expect((await claimPrWatchOwnership(dir, () => {})).kind).toBe('claimed');
     const order: string[] = [];
     const logs: string[] = [];
     await stopPrWatch({
@@ -274,8 +274,8 @@ describe('stopPrWatch', () => {
   });
 
   it('keeps the record until an in-flight restore settles', async () => {
-    claimPrWatchOwnershipSync(dir, () => {});
-    seedPending();
+    await claimPrWatchOwnership(dir, () => {});
+    await seedPending();
     const wake = gatedWake();
     await runPrWatchDrainTick([runtime()], makeDeps(wake.deps), state);
     const stopped = stopPrWatch({
@@ -297,7 +297,7 @@ describe('stopPrWatch', () => {
   it('keeps the record until the claim-holding tick settles', async () => {
     // Drain-idle alone is not enough: the observation holds the claim without
     // ever entering a drain tick.
-    claimPrWatchOwnershipSync(dir, () => {});
+    await claimPrWatchOwnership(dir, () => {});
     let openTick: () => void = () => {};
     const tickGate = new Promise<void>((resolve) => {
       openTick = resolve;
@@ -317,7 +317,7 @@ describe('stopPrWatch', () => {
   });
 
   it('keeps the record when the tick outlasts the shutdown wait', async () => {
-    claimPrWatchOwnershipSync(dir, () => {});
+    await claimPrWatchOwnership(dir, () => {});
     const logs: string[] = [];
     let openTick: () => void = () => {};
     const tickGate = new Promise<void>((resolve) => {
@@ -337,8 +337,8 @@ describe('stopPrWatch', () => {
   });
 
   it('keeps the record on timeout rather than letting a successor overlap', async () => {
-    claimPrWatchOwnershipSync(dir, () => {});
-    seedPending();
+    await claimPrWatchOwnership(dir, () => {});
+    await seedPending();
     const wake = gatedWake();
     const logs: string[] = [];
     await runPrWatchDrainTick([runtime()], makeDeps(wake.deps), state);
@@ -352,7 +352,7 @@ describe('stopPrWatch', () => {
     expect(existsSync(prWatchOwnerPath(dir))).toBe(true);
     expect(logs.some((l) => l.includes('keeping the owner record'))).toBe(true);
     // The pending entry is untouched: the successor resumes it.
-    const stored = readPrWatchStateSync(dir, identity);
+    const stored = await readPrWatchState(dir, identity);
     expect(stored.kind).toBe('state');
     wake.open();
     await vi.waitFor(() => expect(state.restoring.size).toBe(0));
@@ -371,7 +371,7 @@ describe('stopPrWatch', () => {
   });
 
   it('leaves a foreign owner record alone', async () => {
-    claimPrWatchOwnershipSync(dir, () => {});
+    await claimPrWatchOwnership(dir, () => {});
     // A record this machine cannot verify blocks the claim and must survive
     // our shutdown: it is not ours to remove.
     writeFileSync(
@@ -391,7 +391,7 @@ describe('stopPrWatch', () => {
     // where no token is readable (macOS/Windows) it degrades to PID liveness.
     // The claim still refuses the record, so the release must apply the claim's
     // identity rule too. Reproduces on every platform, not just those two.
-    expect(claimPrWatchOwnershipSync(dir, () => {}).kind).toBe('claimed');
+    expect((await claimPrWatchOwnership(dir, () => {})).kind).toBe('claimed');
     const ownerPath = prWatchOwnerPath(dir);
     const record = JSON.parse(readFileSync(ownerPath, 'utf8')) as {
       pidNs?: number | null;
@@ -400,8 +400,8 @@ describe('stopPrWatch', () => {
       ownerPath,
       JSON.stringify({ ...record, pidNs: (record.pidNs ?? 0) + 1 }),
     );
-    expect(claimPrWatchOwnershipSync(dir, () => {}).kind).toBe('blocked');
-    expect(releaseOwnedPrWatchSync(dir)).toBe('foreign');
+    expect((await claimPrWatchOwnership(dir, () => {})).kind).toBe('blocked');
+    expect(await releaseOwnedPrWatch(dir)).toBe('foreign');
     expect(existsSync(ownerPath)).toBe(true);
   });
 
@@ -427,7 +427,7 @@ describe('stopPrWatch', () => {
           startedAt: new Date().toISOString(),
         }),
       );
-      expect(releaseOwnedPrWatchSync(dir)).toBe('foreign');
+      expect(await releaseOwnedPrWatch(dir)).toBe('foreign');
       expect(existsSync(ownerPath)).toBe(true);
     } finally {
       child.kill('SIGKILL');
@@ -446,7 +446,7 @@ describe('stopPrWatch', () => {
     });
     expect(logs).toEqual([]);
 
-    claimPrWatchOwnershipSync(dir, () => {});
+    await claimPrWatchOwnership(dir, () => {});
     writeFileSync(
       prWatchOwnerPath(dir),
       JSON.stringify({
@@ -469,7 +469,7 @@ describe('stopPrWatch', () => {
   });
 
   it('reports an unreadable owner record rather than a clean release', async () => {
-    claimPrWatchOwnershipSync(dir, () => {});
+    await claimPrWatchOwnership(dir, () => {});
     writeFileSync(prWatchOwnerPath(dir), '{ not json', 'utf8');
     const logs: string[] = [];
     await stopPrWatch({
@@ -488,8 +488,8 @@ describe('stopPrWatch', () => {
     // then enters a drain and dispatches a restore that outlives it. Sampling
     // the two arms in parallel releases the record while that restore is still
     // admitting; drain-idle has to be sampled after the tick ends.
-    claimPrWatchOwnershipSync(dir, () => {});
-    seedPending();
+    await claimPrWatchOwnership(dir, () => {});
+    await seedPending();
     const wake = gatedWake();
     let openTick: () => void = () => {};
     const tickGate = new Promise<void>((resolve) => {

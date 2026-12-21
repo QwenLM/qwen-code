@@ -65,6 +65,7 @@ function fixture() {
   const waiters = new HostedApprovalWaiters();
   const abort = new AbortController();
   const released = vi.fn();
+  let freeze: (() => boolean) | undefined;
   const wait = (expiresAt = Date.now() + 60000) =>
     waitForHostedQuestion({
       session,
@@ -75,6 +76,9 @@ function fixture() {
       expiresAt,
       signal: abort.signal,
       released,
+      registerFreeze: (callback) => {
+        freeze = callback;
+      },
     });
   const answer = () => {
     action.state = 'decided';
@@ -91,6 +95,7 @@ function fixture() {
     answer,
     abort,
     released,
+    park: () => freeze?.(),
   };
 }
 
@@ -111,8 +116,39 @@ describe('question wait ownership', () => {
     expect(f.brokerOptions.mountHandbacks.size).toBe(0);
   });
 
+  it('freezes a completed handback without resolving the question', async () => {
+    const f = fixture();
+    let settled = false;
+    void f.wait().then(() => {
+      settled = true;
+    });
+    await vi.waitFor(() => expect(f.released).toHaveBeenCalledOnce());
+
+    expect(f.park()).toBe(true);
+    expect(f.brokerOptions.mountHandbacks.size).toBe(0);
+    expect(f.release).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    expect(f.action.state).toBe('requested');
+  });
+
+  it('refuses to freeze while the handback is still running', async () => {
+    const f = fixture();
+    let complete!: () => void;
+    f.release.mockReturnValue(
+      new Promise<void>((resolve) => (complete = resolve)),
+    );
+    const waiting = f.wait();
+    expect(f.park()).toBe(false);
+    expect(f.brokerOptions.mountHandbacks.size).toBe(1);
+    f.answer();
+    await waiting;
+    complete();
+  });
+
   it.each([
     new HostedWorkspaceBrokerRejection(409, 'runtime_session_busy'),
+    new HostedWorkspaceBrokerRejection(503, 'tenant_guard_contended'),
     new Error('lost response'),
   ])(
     'keeps the question answerable and retries the same claim: %s',
@@ -214,7 +250,9 @@ describe('question wait ownership', () => {
   it.each(['cancel', 'expire'] as const)(
     'stops definite busy acquisition on %s',
     async (terminal) => {
+      vi.useFakeTimers({ toFake: ['Date'] });
       const f = fixture();
+      const expiresAt = Date.now() + 30;
       f.acquire.mockRejectedValue(
         new HostedWorkspaceBrokerRejection(409, 'workspace_busy'),
       );
@@ -222,10 +260,12 @@ describe('question wait ownership', () => {
         f.broker,
         original,
         f.abort.signal,
-        terminal === 'expire' ? Date.now() + 30 : undefined,
+        terminal === 'expire' ? expiresAt : undefined,
       );
-      await vi.waitFor(() => expect(f.acquire).toHaveBeenCalledOnce());
+      await Promise.resolve();
+      expect(f.acquire).toHaveBeenCalledOnce();
       if (terminal === 'cancel') f.abort.abort();
+      else vi.setSystemTime(expiresAt);
       await expect(acquiring).resolves.toBe(false);
       expect(f.acquire).toHaveBeenCalledOnce();
     },
