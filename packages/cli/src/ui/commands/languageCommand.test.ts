@@ -11,7 +11,7 @@ import { createMockCommandContext } from '../../test-utils/mockCommandContext.js
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 
 // Mock i18n module
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   setLanguageAsync: vi.fn().mockResolvedValue(undefined),
   getCurrentLanguage: vi.fn().mockReturnValue('en'),
   detectSystemLanguage: vi.fn().mockReturnValue('en'),
@@ -58,10 +58,10 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 
 // Import modules after mocking
-import * as i18n from '../../i18n/index.js';
+import * as i18n from '@qwen-code/serve/support/i18n/index.js';
 import { SUPPORTED_LANGUAGES } from '../../i18n/languages.js';
 import { languageCommand } from './languageCommand.js';
-import { initializeLlmOutputLanguage } from '../../i18n/languageUtils.js';
+import { initializeLlmOutputLanguage } from '@qwen-code/serve/support/i18n/languageUtils.js';
 
 describe('languageCommand', () => {
   let mockContext: CommandContext;

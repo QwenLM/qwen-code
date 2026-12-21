@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useId, type ReactNode } from 'react';
+import { useCallback, useId, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangleIcon,
   ArchiveIcon,
@@ -21,7 +22,6 @@ import {
 import {
   DaemonSessionProvider,
   useConnection,
-  useSession,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonProductSessionContext } from '../../daemon/session/types';
@@ -29,21 +29,25 @@ import { AssistantTurnSettlementObserver } from '../../assistant-turn-settlement
 import { WebShellCustomizationProvider } from '../../customization';
 import { useI18n } from '../../i18n';
 import { McpAppVisibilityContext } from '../../mcpAppHostContext';
-import {
-  WEB_SHELL_HISTORY_PAGE_SIZE,
-  WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
-} from '../../constants/sessions';
 import { workspaceLabelForCwd } from '../../utils/workspace';
 import { ChatPane } from '../ChatPane';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { SessionPrBadge } from '../SessionPrBadge';
+import { EventInboxPrActions, type InboxPrProps } from './EventInboxPrActions';
 import { openSessionContext } from '../overview/overview-model';
 import { Badge } from '../ui/badge';
+import { InboxDeleteMenu } from './InboxBatch';
 import { Button } from '../ui/button';
 import {
+  SidePaneArchivedReporter,
+  SidePaneLiveReporter,
+} from '../side-session/SidePaneSessionReporters';
+import {
   canEmbedCardInSidePane,
-  type InboxQueueNavigation,
-} from './event-inbox-model';
+  resolveSidePaneHistoryPageSize,
+  SIDE_PANE_EMBEDDED_SESSION_DEFAULTS,
+} from '../side-session/side-pane-shared';
+import { type InboxQueueNavigation } from './event-inbox-model';
 import {
   formatEventDetailChip,
   formatEventHeadline,
@@ -56,6 +60,12 @@ import type {
   EventInboxItem,
   EventInboxSideSessionHost,
 } from './event-inbox-types';
+import {
+  InboxParent,
+  InboxPrCounts,
+  type InboxRelations,
+} from './InboxRelations';
+import { InboxRetry } from './InboxRetry';
 import styles from './EventInboxSidePane.module.css';
 
 export interface SidePaneLiveSessionReport {
@@ -64,54 +74,14 @@ export interface SidePaneLiveSessionReport {
   isStandalone: boolean;
 }
 
-function SidePaneLiveReporter({
-  sessionId,
-  workspaceCwd,
-  isStandalone,
-  onReport,
-}: {
-  sessionId: string;
-  workspaceCwd?: string;
-  isStandalone: boolean;
-  onReport: (report: SidePaneLiveSessionReport | null) => void;
-}) {
-  const { connection } = useSession();
-  const live =
-    connection.status === 'connected' && connection.sessionId === sessionId;
-  useEffect(() => {
-    if (!live) return;
-    onReport({ sessionId, workspaceCwd, isStandalone });
-    return () => onReport(null);
-  }, [isStandalone, live, onReport, sessionId, workspaceCwd]);
-  return null;
-}
-
-function TerminalArchivedReporter({
-  sessionId,
-  onArchived,
-}: {
-  sessionId: string;
-  onArchived: (sessionId: string) => void;
-}) {
-  const { connection } = useSession();
-  const archived =
-    connection.sessionArchived === true &&
-    connection.status === 'disconnected' &&
-    connection.sessionId === undefined;
-  useEffect(() => {
-    if (!archived) return;
-    onArchived(sessionId);
-  }, [archived, onArchived, sessionId]);
-  return null;
-}
-
-export interface EventInboxSidePaneProps {
+export interface EventInboxSidePaneProps extends InboxPrProps {
+  relations: InboxRelations;
   item: EventInboxItem;
   isResolved: boolean;
   resolvedReason?: 'auto_resolved' | 'acked';
   narrow: boolean;
   navigation: InboxQueueNavigation;
-  actionCapabilities: EventInboxSessionActionCapabilities;
+  actionCapabilities?: EventInboxSessionActionCapabilities;
   actionBusy: boolean;
   actionError: string | null;
   sideSessionHost?: EventInboxSideSessionHost;
@@ -134,7 +104,10 @@ export interface EventInboxSidePaneProps {
 }
 
 export function EventInboxSidePane({
+  relations,
   item,
+  prOwner,
+  onPrChange,
   isResolved,
   resolvedReason,
   narrow,
@@ -155,6 +128,7 @@ export function EventInboxSidePane({
 }: EventInboxSidePaneProps) {
   const { t } = useI18n();
   const instanceId = useId();
+  const [prSlot, setPrSlot] = useState<HTMLSpanElement | null>(null);
   const outerConnection = useConnection();
   const workspace = useWorkspace();
   const card = item.card;
@@ -169,6 +143,30 @@ export function EventInboxSidePane({
   const embedCheck = card ? canEmbedCardInSidePane(card) : undefined;
   const headline = formatEventHeadline(item, t);
   const detailChip = formatEventDetailChip(item, t);
+  const cardSessionId = card?.sessionId;
+  const reportWorkspaceCwd =
+    card && !isStandalone ? card.workspaceCwd : undefined;
+  const handleLiveReport = useCallback(
+    (_reportKey: string, live: boolean) => {
+      if (!cardSessionId) return;
+      onLiveSessionChange(
+        live
+          ? {
+              sessionId: cardSessionId,
+              workspaceCwd: reportWorkspaceCwd,
+              isStandalone,
+            }
+          : null,
+      );
+    },
+    [cardSessionId, isStandalone, onLiveSessionChange, reportWorkspaceCwd],
+  );
+  const handleArchivedReport = useCallback(
+    (_reportKey: string, archived: boolean) => {
+      if (archived && cardSessionId) onTerminalArchived(cardSessionId);
+    },
+    [cardSessionId, onTerminalArchived],
+  );
 
   const wsLabel =
     card && !isStandalone && card.workspaceCwd
@@ -185,6 +183,19 @@ export function EventInboxSidePane({
         ? styles.contextP1
         : styles.contextP2;
 
+  const archiveButton = actionCapabilities?.archive && (
+    <Button
+      type="button"
+      size="xs"
+      variant="outline"
+      disabled={actionBusy}
+      onClick={() => onSessionMutation(item, 'archive')}
+      data-testid="event-inbox-side-archive"
+    >
+      <ArchiveIcon size={12} aria-hidden="true" />
+      <span>{t('eventInbox.side.archive')}</span>
+    </Button>
+  );
   const renderEmbeddedBody = (): ReactNode => {
     if (item.daemonIssue) {
       return (
@@ -257,6 +268,17 @@ export function EventInboxSidePane({
               : t('eventInbox.side.removedWorktreeUnsupported')}
           </p>
           <div className={styles.fallbackActions}>
+            {actionCapabilities?.restore && (
+              <Button
+                disabled={actionBusy}
+                size="sm"
+                onClick={() => onSessionMutation(item, 'restore')}
+                data-testid="event-inbox-restore-worktree"
+              >
+                {t('sessionsOverview.restoreWorktree')}
+              </Button>
+            )}
+            {archiveButton}
             <Button
               type="button"
               size="sm"
@@ -317,33 +339,59 @@ export function EventInboxSidePane({
           workspaceCwd={providerWorkspaceCwd}
           sessionContext={sessionContext}
           clientId={`event-inbox:${instanceId}:${card.sessionId}`}
-          historyPageSize={
-            sideSessionHost?.historyPageSize ?? WEB_SHELL_HISTORY_PAGE_SIZE
-          }
-          subagentTranscriptMode="summary"
-          maxBlocks={WEB_SHELL_MAX_TRANSCRIPT_BLOCKS}
-          suppressOwnUserEcho
-          autoConnect
+          historyPageSize={resolveSidePaneHistoryPageSize(
+            sideSessionHost?.historyPageSize,
+          )}
+          {...SIDE_PANE_EMBEDDED_SESSION_DEFAULTS}
           restartEventStreamOnPrompt={sideSessionHost?.restartSseOnPrompt}
         >
           <SidePaneLiveReporter
+            reportKey={providerKey}
             sessionId={card.sessionId}
-            workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
-            isStandalone={isStandalone}
-            onReport={onLiveSessionChange}
+            onReport={handleLiveReport}
           />
-          <TerminalArchivedReporter
+          <SidePaneArchivedReporter
+            reportKey={providerKey}
             sessionId={card.sessionId}
-            onArchived={onTerminalArchived}
+            onReport={handleArchivedReport}
           />
           {sideSessionHost?.onAssistantTurnSettled ? (
             <AssistantTurnSettlementObserver
               onAssistantTurnSettled={sideSessionHost.onAssistantTurnSettled}
             />
           ) : null}
+          {prSlot && card.prs?.length
+            ? createPortal(
+                <EventInboxPrActions
+                  key={`${item.id}:${item.fingerprint}`}
+                  item={item}
+                  card={card}
+                  prOwner={actionBusy || isResolved ? undefined : prOwner}
+                  onPrChange={onPrChange}
+                  narrow={narrow}
+                />,
+                prSlot,
+              )
+            : null}
           <ChatPane
             sessionId={card.sessionId}
             title={card.label}
+            renderTurnRecovery={
+              !isResolved &&
+              !actionBusy &&
+              relations.canRetry(card) &&
+              (item.kind === 'turn_errored' ||
+                item.kind === 'sub_session_failed')
+                ? (models, blocks) => (
+                    <InboxRetry
+                      key={item.id}
+                      card={card}
+                      models={models}
+                      blocks={blocks}
+                    />
+                  )
+                : undefined
+            }
             workspaceCwd={isStandalone ? undefined : card.workspaceCwd}
             embedded
             isActive
@@ -444,6 +492,11 @@ export function EventInboxSidePane({
             </div>
             {card ? (
               <div className={styles.metaRow}>
+                <InboxParent
+                  card={card}
+                  relations={relations}
+                  open={onOpenSessionFull}
+                />
                 {wsLabel ? (
                   <span className={styles.metaPill}>{wsLabel}</span>
                 ) : null}
@@ -453,13 +506,22 @@ export function EventInboxSidePane({
                     <span>{card.gitBranch}</span>
                   </span>
                 ) : null}
-                {card.prs && card.prs.length > 0 ? (
-                  <SessionPrBadge
-                    prs={card.prs}
-                    sessionId={card.sessionId}
-                    compact
-                  />
+                {card.prs?.length ? (
+                  <>
+                    <SessionPrBadge
+                      prs={card.prs}
+                      sessionId={card.sessionId}
+                      workspaceCwd={
+                        isStandalone ? undefined : card.workspaceCwd
+                      }
+                      gitCwd={card.worktree?.path}
+                      gitSessionId={card.worktree ? card.sessionId : undefined}
+                      compact
+                    />
+                    <span className="contents" ref={setPrSlot} />
+                  </>
                 ) : null}
+                <InboxPrCounts card={card} relations={relations} />
               </div>
             ) : null}
           </div>
@@ -587,7 +649,7 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.doneAndNext')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canStop ? (
+            {card && actionCapabilities?.cancel ? (
               <Button
                 type="button"
                 size="xs"
@@ -600,7 +662,7 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.stop')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canRelease ? (
+            {card && actionCapabilities?.release ? (
               <Button
                 type="button"
                 size="xs"
@@ -613,19 +675,13 @@ export function EventInboxSidePane({
                 <span>{t('eventInbox.side.release')}</span>
               </Button>
             ) : null}
-            {card && actionCapabilities.canArchive ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={actionBusy}
-                onClick={() => onSessionMutation(item, 'archive')}
-                data-testid="event-inbox-side-archive"
-              >
-                <ArchiveIcon size={12} aria-hidden="true" />
-                <span>{t('eventInbox.side.archive')}</span>
-              </Button>
-            ) : null}
+            {embedCheck?.ok && archiveButton}
+            {actionCapabilities?.delete && (
+              <InboxDeleteMenu
+                busy={actionBusy}
+                remove={() => onSessionMutation(item, 'delete')}
+              />
+            )}
             {item.ackable && !isResolved ? (
               <Button
                 type="button"

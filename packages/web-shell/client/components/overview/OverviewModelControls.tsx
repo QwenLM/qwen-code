@@ -37,6 +37,7 @@ interface Props {
   onChannel: (v: string) => void;
   onResult: (row: ModelRow) => void;
   onRefresh: () => void;
+  switchOnly?: boolean;
 }
 
 function label(route: ModelRoute) {
@@ -58,6 +59,7 @@ export function OverviewModelControls({
   onChannel,
   onResult,
   onRefresh,
+  switchOnly = false,
 }: Props) {
   const { t } = useI18n();
   const [snapshot, setSnapshot] = useState<ModelRow[]>([]);
@@ -120,28 +122,36 @@ export function OverviewModelControls({
     );
   }
 
+  if (switchOnly && selected.length === 0 && snapshot.length === 0) {
+    return null;
+  }
+
   return (
     <div className="flex flex-wrap items-center gap-2 text-sm">
-      {filter('model', model, onModel, t('sessionsOverview.model.all'))}
-      {filter(
-        'channel',
-        channel,
-        onChannel,
-        t('sessionsOverview.model.channels'),
+      {!switchOnly && (
+        <>
+          {filter('model', model, onModel, t('sessionsOverview.model.all'))}
+          {filter(
+            'channel',
+            channel,
+            onChannel,
+            t('sessionsOverview.model.channels'),
+          )}
+          <Button
+            type="button"
+            variant="outline"
+            className="min-h-11 sm:min-h-9"
+            disabled={blocked}
+            onClick={onRefresh}
+          >
+            {t(
+              loading
+                ? 'sessionsOverview.model.loading'
+                : 'sessionsOverview.model.refresh',
+            )}
+          </Button>
+        </>
       )}
-      <Button
-        type="button"
-        variant="outline"
-        className="min-h-11 sm:min-h-9"
-        disabled={blocked}
-        onClick={onRefresh}
-      >
-        {t(
-          loading
-            ? 'sessionsOverview.model.loading'
-            : 'sessionsOverview.model.refresh',
-        )}
-      </Button>
       <Dialog
         open={snapshot.length > 0}
         onOpenChange={(open) => {

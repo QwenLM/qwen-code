@@ -15,6 +15,7 @@ import type { AutofixPrFleetController } from '../server/autofix-concurrency-gat
 import { applyReadHeaders } from './workspace-file-read.js';
 
 export interface AutofixPrFleetAuditSnapshot {
+  strictSupported?: boolean;
   auditing?: readonly AutofixFleetAuditEntry[];
   auditStates?: Readonly<Record<string, AutofixFleetAuditEntry>>;
   collisionGroups?: readonly AutofixFleetCollisionGroupSummary[];
@@ -123,18 +124,29 @@ function isDrainingError(err: unknown): boolean {
   return (err as { name?: unknown }).name === 'WorkspaceGenerationClosedError';
 }
 
-function pickAuditSnapshot(
+function cloneAuditSnapshot(
   snapshot: AutofixPrFleetAuditSnapshot,
 ): AutofixPrFleetAuditSnapshot {
-  return {
-    ...(snapshot.auditing !== undefined ? { auditing: snapshot.auditing } : {}),
-    ...(snapshot.auditStates !== undefined
-      ? { auditStates: snapshot.auditStates }
-      : {}),
-    ...(snapshot.collisionGroups !== undefined
-      ? { collisionGroups: snapshot.collisionGroups }
-      : {}),
-  };
+  const out: AutofixPrFleetAuditSnapshot = {};
+  if (snapshot.strictSupported) out.strictSupported = true;
+  if (snapshot.auditing !== undefined) {
+    out.auditing = snapshot.auditing.map((entry) => ({ ...entry }));
+  }
+  if (snapshot.auditStates !== undefined) {
+    const clonedStates: Record<string, AutofixFleetAuditEntry> = {};
+    for (const [key, entry] of Object.entries(snapshot.auditStates)) {
+      clonedStates[key] = { ...entry };
+    }
+    out.auditStates = clonedStates;
+  }
+  if (snapshot.collisionGroups !== undefined) {
+    out.collisionGroups = snapshot.collisionGroups.map((group) => ({
+      ...group,
+      prKeys: [...group.prKeys],
+      sharedFiles: [...group.sharedFiles],
+    }));
+  }
+  return out;
 }
 
 /**
@@ -161,7 +173,7 @@ export function registerAutofixPrFleetRoutes(
       res.status(200).json(base);
       return;
     }
-    res.status(200).json({ ...base, ...pickAuditSnapshot(auditExtra) });
+    res.status(200).json({ ...base, ...cloneAuditSnapshot(auditExtra) });
   });
 
   app.post('/autofix-pr/fleet/pause', (_req, res) => {

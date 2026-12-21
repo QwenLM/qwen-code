@@ -351,6 +351,21 @@ describe('runSuggestSessionTitle', () => {
       reason: 'empty_history',
     });
 
+    const rateLimitedDeps = createDeps({
+      workspaceExtMethod: vi.fn(async () => ({
+        sessionId: 'sess-limited',
+        title: null,
+        reason: 'rate_limited',
+      })),
+    });
+    expect(
+      await runSuggestSessionTitle(rateLimitedDeps.deps, 'sess-limited'),
+    ).toEqual({
+      sessionId: 'sess-limited',
+      title: null,
+      reason: 'rate_limited',
+    });
+
     const unknownDeps = createDeps({
       workspaceExtMethod: vi.fn(async () => ({
         sessionId: 'sess-weird',

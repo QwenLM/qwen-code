@@ -30,6 +30,7 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { ToolMode } from '@qwen-code/qwen-code-core/tools/code-mode.js';
+import { isDirectToolBridgeAvailable } from '@qwen-code/qwen-code-core/tools/tool-search.js';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 import { isHiddenCatalogSource } from './agent-session-source.js';
 import {
@@ -278,11 +279,13 @@ export class ReadSessionTool extends BaseDeclarativeTool<
 export function createSessionReferencePart(
   config: Config,
   references: readonly SessionReference[],
+  directBridge = false,
 ): Part {
   const part = {
     text: renderSessionReferences(
       references,
       config.getToolMode?.() === ToolMode.CodeModeOnly,
+      directBridge,
     ),
   };
   referenceParts.set(part, references);
@@ -333,7 +336,7 @@ export class SessionReferenceScope {
     const tool = new ReadSessionTool(
       this.config,
       (id) => authorize(id, promptIdContext.getStore()),
-      status === 'deferred',
+      status === 'deferred' || isDirectToolBridgeAvailable(registry),
     );
     registry.registerTool(tool);
     if (registry.getTool(tool.name) !== tool) return false;
@@ -386,6 +389,7 @@ export class SessionReferenceScope {
         preparedParts.push(part);
         continue;
       }
+      const firstBlock = shown.size === 0;
       const allowed = references.filter(({ session_id }) => {
         if (shown.has(session_id)) return false;
         if (!ids.has(session_id) && ids.size >= MAX_REFERENCES) return false;
@@ -394,7 +398,14 @@ export class SessionReferenceScope {
         return true;
       });
       if (allowed.length > 0) {
-        preparedParts.push(createSessionReferencePart(this.config, allowed));
+        preparedParts.push(
+          createSessionReferencePart(
+            this.config,
+            allowed,
+            firstBlock &&
+              isDirectToolBridgeAvailable(this.config.getToolRegistry()),
+          ),
+        );
       }
     }
     return {

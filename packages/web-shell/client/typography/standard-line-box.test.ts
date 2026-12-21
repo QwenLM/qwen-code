@@ -110,8 +110,8 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
       ['.workspacePickerLabel', 12, 1.33334, 16],
       ['.sessionDetailsTooltip', 12, 1.66667, 20],
       ['.sessionSearchSnippet', 12, 1.33334, 16],
-      ['.sessionAttention', 12, 1.66667, 20],
-      ['.sessionContinuation', 12, 1.66667, 20],
+      ['.sessionAttention', 11, 1.5, 16.5],
+      ['.sessionContinuation', 11, 1.5, 16.5],
       [
         '.sessionSecondaryMeta .sessionAttention, .sessionSecondaryMeta .sessionContinuation',
         11,
@@ -163,6 +163,13 @@ const RATIO_ENTRIES: Array<[string, RatioEntry[]]> = [
     ],
   ],
   ['Markdown.module.css', [['.content', 14, 1.6, 22.4]]],
+  [
+    'ShellHistoryQuickStrip.module.css',
+    [
+      ['.item', 12, 1.5, 18],
+      [':global([data-web-shell-mobile-composer]) .item', 13, 1.38462, 18],
+    ],
+  ],
 ];
 
 const TOLERANCE_PX = 0.001;
@@ -176,6 +183,8 @@ const FILE_PATHS: Record<string, string> = {
   'Markdown.module.css': 'messages/Markdown.module.css',
   'EnhancedMarkdownTable.module.css':
     'messages/EnhancedMarkdownTable.module.css',
+  'ShellHistoryQuickStrip.module.css':
+    'composer/ShellHistoryQuickStrip.module.css',
 };
 
 function readRules(
@@ -212,7 +221,7 @@ function tokenStandardPx(token: string): number | null {
 function baselinePx(value: string | undefined): number | null {
   if (!value) return null;
   const viaToken = value.match(
-    /^var\((--web-shell-text-[\w-]+),\s*[\d.]+px\)$/,
+    /^var\(\s*(--web-shell-text-[\w-]+)\s*,\s*(?:[\d.]+px|calc\(\s*[\d.]+px\s*\*\s*var\(\s*--web-shell-font-scale\s*,\s*1\s*\)\s*\))\s*\)$/,
   );
   if (viaToken) return tokenStandardPx(viaToken[1]!);
   const viaCalcToken = value.match(
@@ -311,6 +320,35 @@ describe('standard preset line-box baseline', () => {
       );
     },
   );
+
+  it('keeps ShellHistoryQuickStrip chip line boxes proportional at larger font scales', () => {
+    const rules = readRules('ShellHistoryQuickStrip.module.css');
+    for (const selector of [
+      '.item',
+      ':global([data-web-shell-mobile-composer]) .item',
+    ]) {
+      const decls = (rules.get(selector) ?? []).find((candidate) =>
+        candidate['font-size']?.includes('--web-shell-text-'),
+      );
+      expect(
+        decls,
+        `${selector} must declare a scaled font-size`,
+      ).toBeDefined();
+      const ratio = standardRatio(decls!['line-height']);
+      expect(ratio, `${selector} line-height must be unitless`).not.toBeNull();
+      const fontPx = baselinePx(decls!['font-size']);
+      expect(
+        fontPx,
+        `${selector} font-size must use a known token`,
+      ).not.toBeNull();
+      const standardBox = fontPx! * ratio!;
+      expect(standardBox).toBeGreaterThanOrEqual(18 - TOLERANCE_PX);
+      expect(standardBox).toBeLessThanOrEqual(18 + TOLERANCE_PX);
+      expect(fontPx! * 1.5 * ratio!).toBeGreaterThanOrEqual(
+        18 * 1.5 - TOLERANCE_PX,
+      );
+    }
+  });
 
   it('gives the details-popover title its own leading instead of inheriting the tooltip ratio', () => {
     // `.sessionDetailsTooltip` owns a 1.66667 ratio derived from its 12px font.

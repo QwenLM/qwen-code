@@ -89,7 +89,7 @@ Because multiple workspaces can share an immutable version slot under `extension
 
 Copied versioned artifacts omit the source's root settings and install sidecars. For content-addressed sources, symlink targets contribute to the digest when the install copies their contents.
 
-User-scoped settings for versioned installs are shared across versions of the same extension name. Non-sensitive values live in `extension-store/user-settings/<name>/.env` and are shared across sources of the same name. Sensitive values use a source-stable Keychain namespace keyed by the resolved install source (the extension's stable id without the version key) rather than the version ID. Same-named extensions that resolve to distinct artifacts keep their secrets isolated; equivalent artifacts that deduplicate to the same identity share their user settings, including secrets, without re-prompting. Non-sensitive preferences stay name-shared. Switching, uninstalling, or pruning version slots retains these user settings. Workspace settings still override user settings and remain isolated by version and workspace. Installation prompts only for settings missing from both layers. Primary installs retain their existing settings storage.
+Non-sensitive user-scoped settings for versioned installs live in `extension-store/user-settings/<name>/.env` and are shared across sources of the same extension name. Sensitive values use a source-stable Keychain namespace keyed by the resolved install source (the extension's stable id without the version key) rather than the version ID: same-named extensions that resolve to distinct artifacts keep their secrets isolated, while equivalent artifacts that deduplicate to the same identity share their user settings, including secrets, without re-prompting. Switching, uninstalling, or pruning version slots retains these user settings. Workspace settings still override user settings and remain isolated by version and workspace. Installation prompts only for settings missing from both layers. Primary installs retain their existing settings storage.
 
 In a trusted workspace, the runtime applies the declared settings of the selected version to its MCP servers. Values stay in those server configurations and out of the process-wide environment and the extension catalog.
 
@@ -106,7 +106,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 
 - `qwen extensions install <source> --scope workspace`: Installs into a versioned slot (or idempotently reuses an existing identical slot) and activates it exclusively for the current workspace.
 - `qwen extensions link <path> --scope workspace`: Links a local branch into a versioned slot scoped to the current workspace.
-- `qwen extensions list [--all]`: Defaults to primary extensions plus versions active in the current workspace. `--all` shows all installed versions, their slot names, and their bound workspace paths.
+- `qwen extensions list [--all]`: Defaults to the current workspace's effective view (each workspace-bound version, enabled or disabled, plus unshadowed primary extensions). `--all` shows all installed versions, their slot names, and their bound workspace paths.
 - `qwen extensions uninstall <name> [--slot <slot|primary>]`: Removes the current workspace's version binding. Pass the exact slot name shown by `list --all` (or `primary` for a shadowed global install) to choose a copy explicitly. Versioned artifacts remain on disk even after the last reference is removed; use `prune` to reclaim them. Uninstalling the primary still removes its artifact.
 - `qwen extensions prune [--dry-run] [--missing-workspaces]`: Reclaims unreferenced versioned slots (and optionally drops bindings for deleted workspace directories first).
 
@@ -114,7 +114,7 @@ User-scope activation applies to primary installs and keeps the existing home-ro
 
 - **Legacy binary compatibility**: Older binaries ignore `<QWEN_HOME>/extension-versions/` and continue reading `<QWEN_HOME>/extensions/` and `extension-enablement.json` (which projects the primary/default entry per name).
 - **Daemon compatibility**: Existing Daemon requests that specify workspace activation install the primary artifact and restrict its activation to that workspace. The CLI's workspace install and link commands explicitly request a version slot.
-- **Workspace rename / ephemeral worktrees**: A renamed workspace has a new path key, matching existing Folder Trust and V2 activation semantics. References to its old path are retained.
+- **Workspace rename / ephemeral worktrees**: A renamed workspace has a new path key, matching existing Folder Trust and V2 activation semantics. References to its old path are retained until cleared with `qwen extensions prune --missing-workspaces`.
 - **Team sharing**: Sharing extension recommendations via Git is intentionally decoupled from binary artifact storage and left for a declarative project manifest follow-up.
 
 ## Validation Plan and Acceptance Criteria

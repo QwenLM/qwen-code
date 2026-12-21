@@ -1,0 +1,550 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, createRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  DaemonSessionSubSessionTaskStatus,
+  DaemonSessionSummary,
+  DaemonSessionTaskWithWorkflowStatus,
+  SessionAgentRunFrame,
+} from '@qwen-code/sdk/daemon';
+import { I18nProvider, type WebShellLanguage } from '../i18n';
+import {
+  getRemoteRunChipTasks,
+  type ComposerChipTask,
+} from '../utils/composerTasks';
+import {
+  ComposerTaskChips,
+  type ComposerSubSessionFleetProps,
+} from './ComposerTaskChips';
+
+function makeSubSession(
+  overrides: Partial<DaemonSessionSubSessionTaskStatus> = {},
+): DaemonSessionSubSessionTaskStatus {
+  const id = overrides.id ?? 'sub-1';
+  return {
+    kind: 'session',
+    id,
+    sessionId: overrides.sessionId ?? `sess-${id}`,
+    workspaceCwd: '/work/qwen-code',
+    label: `Worker ${id}`,
+    status: 'running',
+    startTime: Date.now() - 15_000,
+    runtimeMs: 15_000,
+    byPerson: false,
+    ...overrides,
+  };
+}
+
+function makeShell(id = 'shell-1'): DaemonSessionTaskWithWorkflowStatus {
+  return {
+    kind: 'shell',
+    id,
+    label: `run ${id}`,
+    command: `echo ${id}`,
+    cwd: '/work/qwen-code',
+    status: 'running',
+    startTime: Date.now() - 10_000,
+    runtimeMs: 10_000,
+  };
+}
+
+let container: HTMLDivElement;
+let root: Root | null = null;
+
+beforeEach(() => {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  if (root) {
+    act(() => root!.unmount());
+    root = null;
+  }
+  container.remove();
+});
+
+function renderChips(options: {
+  tasks: readonly ComposerChipTask[];
+  fleet: ComposerSubSessionFleetProps;
+  sessionKey?: string;
+  language?: WebShellLanguage;
+  onSelectTask?: ReturnType<typeof vi.fn>;
+  withPortalSlot?: boolean;
+}) {
+  const onSelectTask = options.onSelectTask ?? vi.fn();
+  const slotRef = createRef<HTMLDivElement>();
+  const ui = (
+    <I18nProvider language={options.language ?? 'en'}>
+      {options.withPortalSlot && (
+        <div ref={slotRef} data-testid="portal-slot" />
+      )}
+      <ComposerTaskChips
+        tasks={options.tasks}
+        sessionKey={options.sessionKey}
+        includeAgents={false}
+        onSelectTask={onSelectTask}
+        subSessionFleet={options.fleet}
+        listContainerRef={options.withPortalSlot ? slotRef : undefined}
+      />
+    </I18nProvider>
+  );
+  act(() => {
+    root!.render(ui);
+  });
+  return { onSelectTask, slotRef };
+}
+
+describe('ComposerTaskChips unified sub-session fleet', () => {
+  it('stays in simple single-session mode for one launch and hides when all fleet items settle', () => {
+    const single = makeSubSession({ id: 'one', status: 'running' });
+    const { onSelectTask } = renderChips({
+      tasks: [single],
+      fleet: { subSessions: [single] },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-chips"] button[data-kind="session"]',
+    );
+    expect(chip?.textContent).toBe('1 other session');
+    expect(chip?.getAttribute('data-fleet')).toBeNull();
+    act(() => chip!.click());
+    expect(onSelectTask).toHaveBeenCalledWith(single, true);
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+
+    const doneA = makeSubSession({ id: 'a', status: 'completed' });
+    const doneB = makeSubSession({ id: 'b', status: 'cancelled' });
+    renderChips({
+      tasks: [doneA, doneB],
+      fleet: { subSessions: [doneA, doneB] },
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-chips"]'),
+    ).toBeNull();
+  });
+
+  it('shows compact running, waiting, and failed fleet progress chips alongside other background tasks', () => {
+    const runningTasks = Array.from({ length: 5 }, (_, index) =>
+      makeSubSession({ id: `r-${index}`, status: 'running' }),
+    );
+    const cancelledTasks = Array.from({ length: 5 }, (_, index) =>
+      makeSubSession({ id: `c-${index}`, status: 'cancelled' }),
+    );
+    const allTen = [...runningTasks, ...cancelledTasks];
+
+    renderChips({
+      tasks: [...allTen, makeShell('s-1')],
+      fleet: { subSessions: allTen },
+    });
+
+    const chips = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="composer-task-chips"] button[data-kind]',
+      ),
+    );
+    expect(chips.map((c) => c.textContent)).toEqual([
+      '5 sub-sessions (0/10)',
+      'BG 1 shell',
+    ]);
+    expect(chips[0]!.getAttribute('data-fleet')).toBe('true');
+    expect(chips[0]!.getAttribute('title')).toContain('5 running');
+    expect(chips[0]!.getAttribute('title')).toContain('out of 10');
+
+    // Failed-only fleet stays visible even when zero sessions are running.
+    const failedFleet = [
+      makeSubSession({ id: 'f-1', status: 'failed' }),
+      makeSubSession({ id: 'd-1', status: 'completed' }),
+    ];
+    renderChips({
+      tasks: failedFleet,
+      fleet: { subSessions: failedFleet },
+    });
+    const failedChip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    );
+    expect(failedChip?.textContent).toBe('1 sub-session failed (1/2)');
+    expect(failedChip?.hasAttribute('data-failed')).toBe(true);
+    expect(failedChip?.hasAttribute('data-waiting')).toBe(false);
+
+    // Waiting outranks running and failed on the collapsed chip.
+    const mixedFleet = [
+      makeSubSession({ id: 'w-1', status: 'running', waitingForInput: true }),
+      makeSubSession({ id: 'r-1', status: 'running' }),
+      makeSubSession({ id: 'f-2', status: 'failed' }),
+      makeSubSession({ id: 'd-2', status: 'completed' }),
+    ];
+    renderChips({
+      tasks: mixedFleet,
+      fleet: { subSessions: mixedFleet },
+    });
+    const waitingChip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    );
+    expect(waitingChip?.textContent).toBe('1 sub-session waiting (1/4)');
+    expect(waitingChip?.hasAttribute('data-waiting')).toBe(true);
+    expect(waitingChip?.hasAttribute('data-failed')).toBe(false);
+
+    // Running + failed (no waiting) surfaces both counts.
+    const runningFailedFleet = [
+      makeSubSession({ id: 'r-1', status: 'running' }),
+      makeSubSession({ id: 'f-2', status: 'failed' }),
+    ];
+    renderChips({
+      tasks: runningFailedFleet,
+      fleet: { subSessions: runningFailedFleet },
+    });
+    const runningFailedChip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    );
+    expect(runningFailedChip?.textContent).toBe(
+      '1 sub-session · 1 failed (0/2)',
+    );
+    expect(runningFailedChip?.hasAttribute('data-failed')).toBe(true);
+  });
+
+  it('expands a bottom fleet popover with progress bar, priority order, PR/location signals, stop, and fleet panel opener', () => {
+    const waiting = makeSubSession({
+      id: 'w-1',
+      sessionId: 'sess-wait',
+      label: 'Needs Approval',
+      status: 'running',
+      waitingForInput: true,
+    });
+    const localRunning = makeSubSession({
+      id: 'r-1',
+      sessionId: 'sess-local',
+      label: 'Local Worker',
+      status: 'running',
+      workspaceCwd: '/work/other-repo',
+    });
+    const remoteRunning = makeSubSession({
+      id: 'r-remote',
+      sessionId: 'sess-remote',
+      label: 'Remote Worker',
+      status: 'running',
+      daemonLink: 'devbox',
+    });
+    const completed = makeSubSession({
+      id: 'c-1',
+      sessionId: 'sess-done',
+      label: 'Finished Worker',
+      status: 'completed',
+    });
+
+    const summaries = new Map<string, DaemonSessionSummary>([
+      [
+        'sess-local',
+        {
+          sessionId: 'sess-local',
+          workspaceCwd: '/work/other-repo',
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/org/repo/pull/42',
+              state: 'open',
+              source: 'branch',
+              failingChecksCount: 1,
+            },
+          ],
+        },
+      ],
+    ]);
+
+    const onSelectTask = vi.fn();
+    const onCancelSubSession = vi.fn();
+    const onOpenPanel = vi.fn();
+    const fleetTasks = [completed, remoteRunning, localRunning, waiting];
+
+    renderChips({
+      tasks: fleetTasks,
+      onSelectTask,
+      withPortalSlot: true,
+      fleet: {
+        subSessions: fleetTasks,
+        baseWorkspaceCwd: '/work/qwen-code',
+        catalogSummaries: summaries,
+        onCancelSubSession,
+        onOpenPanel,
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+
+    const slot = container.querySelector('[data-testid="portal-slot"]')!;
+    const list = slot.querySelector<HTMLElement>(
+      '[data-testid="composer-task-list"]',
+    );
+    expect(list).not.toBeNull();
+    expect(list?.getAttribute('data-fleet')).toBe('true');
+
+    // Initial keyboard focus lands on the first task opener, not Fleet panel.
+    const firstOpen = list!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    );
+    expect(document.activeElement).toBe(firstOpen);
+
+    // Progress bar reflects completed/total.
+    const progress = list!.querySelector('[role="progressbar"]');
+    expect(progress?.getAttribute('aria-valuenow')).toBe('1');
+    expect(progress?.getAttribute('aria-valuemax')).toBe('4');
+
+    // Priority order: waiting -> running (input order preserved) -> completed.
+    const rows = Array.from(
+      list!.querySelectorAll<HTMLElement>('[data-testid="composer-task-row"]'),
+    );
+    expect(rows.map((r) => r.getAttribute('data-session-id'))).toEqual([
+      'sess-wait',
+      'sess-remote',
+      'sess-local',
+      'sess-done',
+    ]);
+
+    // Location badge + PR quick signal render for local cross-workspace worker.
+    const localRow = rows[2]!;
+    expect(localRow.textContent).toContain('other-repo');
+    expect(
+      localRow.querySelector('[data-testid="pr-quick-signal"]')?.textContent,
+    ).toContain('#42');
+
+    // Remote daemonLink worker has location badge and omits Stop button.
+    const remoteRow = rows[1]!;
+    expect(remoteRow.textContent).toContain('devbox');
+    expect(
+      remoteRow.querySelector('[data-testid="composer-fleet-stop"]'),
+    ).toBeNull();
+
+    // Local running row Stop button cancels without closing the popover.
+    const stopButton = localRow.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-fleet-stop"]',
+    )!;
+    expect(stopButton).not.toBeNull();
+    act(() => stopButton.click());
+    expect(onCancelSubSession).toHaveBeenCalledWith(localRunning);
+    expect(
+      slot.querySelector('[data-testid="composer-task-list"]'),
+    ).not.toBeNull();
+
+    // Fleet panel button closes popover and opens panel.
+    const panelButton = list!.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-fleet-open-panel"]',
+    )!;
+    act(() => panelButton.click());
+    expect(onOpenPanel).toHaveBeenCalledTimes(1);
+    expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
+
+    // Reopen and click a row to open that sub-session.
+    act(() => chip.click());
+    const openButtons = slot.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    );
+    act(() => openButtons[0]!.click());
+    expect(onSelectTask).toHaveBeenCalledWith(waiting);
+    expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
+  });
+
+  it('routes fleet row activation through onOpenSubSession when provided', () => {
+    const a = makeSubSession({ id: 'a', sessionId: 'sess-a' });
+    const b = makeSubSession({ id: 'b', sessionId: 'sess-b' });
+    const onSelectTask = vi.fn();
+    const onOpenSubSession = vi.fn();
+    renderChips({
+      tasks: [a, b],
+      onSelectTask,
+      withPortalSlot: true,
+      fleet: {
+        subSessions: [a, b],
+        onOpenSubSession,
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    act(() => chip.click());
+    const slot = container.querySelector('[data-testid="portal-slot"]')!;
+    const openButtons = slot.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="composer-task-open"]',
+    );
+    act(() => openButtons[1]!.click());
+
+    expect(onOpenSubSession).toHaveBeenCalledWith(b);
+    expect(onSelectTask).not.toHaveBeenCalled();
+    expect(slot.querySelector('[data-testid="composer-task-list"]')).toBeNull();
+  });
+
+  it('counts waiting remote runs in the fleet chip label', () => {
+    const local = makeSubSession({ id: 'local', sessionId: 'sess-local' });
+    const done = makeSubSession({
+      id: 'done',
+      sessionId: 'sess-done',
+      status: 'completed',
+      endTime: 5,
+    });
+    const remoteRun: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'parent-1',
+      runId: 'remote-wait',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'awaiting_approval',
+      activityAt: 100,
+    };
+    renderChips({
+      tasks: [local, ...getRemoteRunChipTasks([remoteRun])],
+      fleet: {
+        subSessions: [local, done],
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session (1/2) · 1 run waiting');
+    expect(chip.getAttribute('title')).toContain('1 run waiting');
+    act(() => chip.click());
+    const slot = container.querySelector('[data-testid="composer-task-list"]')!;
+    expect(slot.textContent).toContain('1 run waiting');
+    expect(
+      slot.querySelector('[role="progressbar"]')?.getAttribute('aria-label'),
+    ).toContain('1 run waiting');
+  });
+
+  it('keeps the sub-session failure count and failed styling when a remote run is waiting', () => {
+    const failed = makeSubSession({
+      id: 'failed',
+      sessionId: 'sess-failed',
+      status: 'failed',
+    });
+    const done = makeSubSession({
+      id: 'done',
+      sessionId: 'sess-done',
+      status: 'completed',
+    });
+    const remoteRun: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'parent-1',
+      runId: 'remote-wait',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'awaiting_approval',
+      activityAt: 100,
+    };
+    renderChips({
+      tasks: [failed, ...getRemoteRunChipTasks([remoteRun])],
+      fleet: { subSessions: [failed, done] },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session failed (1/2) · 1 run waiting');
+    expect(chip.hasAttribute('data-failed')).toBe(true);
+    expect(chip.hasAttribute('data-waiting')).toBe(false);
+  });
+
+  it('opens the fleet popover with only one chip-eligible session task', () => {
+    const running = makeSubSession({ id: 'run', status: 'running' });
+    const done = makeSubSession({
+      id: 'done',
+      status: 'completed',
+      endTime: 5,
+    });
+    renderChips({
+      tasks: [running, done],
+      fleet: { subSessions: [running, done] },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 sub-session (1/2)');
+    act(() => chip.click());
+
+    const list = container.querySelector<HTMLElement>(
+      '[data-testid="composer-task-list"]',
+    );
+    expect(list).not.toBeNull();
+    expect(
+      list!.querySelectorAll('[data-testid="composer-task-row"]'),
+    ).toHaveLength(2);
+  });
+
+  it('resets popover state on session switch, supports zh-CN, and keeps coexisting remote-run rows', () => {
+    const a = makeSubSession({
+      id: 'a',
+      sessionId: 'sess-a',
+      status: 'running',
+    });
+    const b = makeSubSession({
+      id: 'b',
+      sessionId: 'sess-b',
+      status: 'completed',
+    });
+    const remoteRun: SessionAgentRunFrame = {
+      type: 'run',
+      sessionId: 'parent-1',
+      runId: 'remote-1',
+      author: { agentId: 'reviewer', name: 'Reviewer' },
+      executionMode: 'managed-host',
+      status: 'running',
+      activityAt: 100,
+    };
+
+    const onCancel = vi.fn();
+    renderChips({
+      language: 'zh-CN',
+      sessionKey: 'parent-1',
+      tasks: [a, b, ...getRemoteRunChipTasks([remoteRun])],
+      fleet: {
+        subSessions: [a, b],
+        cancellingSubSessionIds: new Set(['sess-a']),
+        onCancelSubSession: onCancel,
+        onOpenPanel: vi.fn(),
+      },
+    });
+
+    const chip = container.querySelector<HTMLButtonElement>(
+      'button[data-kind="session"]',
+    )!;
+    expect(chip.textContent).toBe('1 个子会话 (1/2)');
+    act(() => chip.click());
+
+    const list = container.querySelector('[data-testid="composer-task-list"]')!;
+    expect(list.textContent).toContain('子任务集群 (1/2)');
+    expect(list.textContent).toContain('集群面板');
+    expect(list.textContent).toContain('Reviewer');
+    const stopBtn = list.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-fleet-stop"]',
+    )!;
+    expect(stopBtn.getAttribute('aria-disabled')).toBe('true');
+    expect(stopBtn.textContent).toContain('停止中…');
+    act(() => stopBtn.click());
+    expect(onCancel).not.toHaveBeenCalled();
+
+    // Switching sessions collapses the open popover.
+    renderChips({
+      language: 'zh-CN',
+      sessionKey: 'parent-2',
+      tasks: [a, b],
+      fleet: {
+        subSessions: [a, b],
+      },
+    });
+    expect(
+      container.querySelector('[data-testid="composer-task-list"]'),
+    ).toBeNull();
+  });
+});

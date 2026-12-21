@@ -257,6 +257,13 @@ final class AgentStoreRows {
                         "The Session was not found."));
     }
 
+    void lockOperationSession(String tenantId, String sessionId) {
+        // Match lifecycle admission's Session -> operation -> head order without
+        // creating a root when a stale caller names a missing Session.
+        jdbc.queryForList("SELECT 1 FROM ma_session WHERE tenant_id = ?"
+                        + " AND session_id = ? FOR UPDATE", Integer.class, tenantId, sessionId);
+    }
+
     record LockedSessionPolicy(SessionRecord session, boolean planEnabled,
             String effectiveApprovalMode, Long approvalRevision) {
     }
@@ -345,10 +352,37 @@ final class AgentStoreRows {
         return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
     }
 
+    // Session, then Turn, then stream: the order every Turn writer takes, so an ordinary Harness
+    // event batch can lock only its Turn and the stream (#20962).
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
             String turnId, boolean lockStream) {
-        return new LockedSessionTurn(requireSessionPolicyForUpdate(tenantId, sessionId, lockStream).session(),
-                requireTurnForUpdate(tenantId, sessionId, turnId));
+        SessionRecord session = requireSessionForUpdate(tenantId, sessionId);
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedSessionTurn(lockStream ? requireSessionWithStreamForUpdate(tenantId, sessionId) : session, turn);
+    }
+
+    record LockedIngestTurn(TurnRecord turn, long lastSequence) {
+    }
+
+    // Only a batch that ends its Turn writes the Session row.
+    LockedIngestTurn requireIngestTurnForUpdate(String tenantId, String sessionId, String turnId,
+            boolean appends, boolean ends) {
+        if (ends) {
+            var locked = requireSessionTurnForUpdate(tenantId, sessionId, turnId, appends);
+            return new LockedIngestTurn(locked.turn(), locked.session().lastSequence());
+        }
+        TurnRecord turn = requireTurnForUpdate(tenantId, sessionId, turnId);
+        return new LockedIngestTurn(turn, appends ? lockSessionSequence(tenantId, sessionId) : 0);
+    }
+
+    long lockSessionSequence(String tenantId, String sessionId) {
+        List<Long> sequence = jdbc.queryForList("SELECT last_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
+                + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = '' FOR UPDATE",
+                Long.class, tenantId, sessionId);
+        if (sequence.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return sequence.getFirst();
     }
 
     TurnRecord requireTurn(String tenantId, String sessionId,

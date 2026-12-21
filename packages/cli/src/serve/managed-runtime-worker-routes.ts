@@ -13,6 +13,7 @@ import {
 import { MANAGED_RUNTIME_PROVIDER_ROUTE } from './managed-runtime-provider-protocol.js';
 import { MANAGED_RUNTIME_TOOL_V4_ROUTES } from './managed-runtime-tool-v4-routes.js';
 import {
+  MANAGED_EXTENSION_PROBE_ROUTE,
   MANAGED_EXTENSION_RETIRE_ROUTE,
   MANAGED_EXTENSION_RUNTIME_ROUTE,
   MANAGED_EXTENSION_UPLOAD_ROUTE,
@@ -119,6 +120,7 @@ export function resolveManagedRuntimeWorkerRoutePlan(
         ? [
             MANAGED_EXTENSION_RUNTIME_ROUTE,
             MANAGED_EXTENSION_UPLOAD_ROUTE,
+            MANAGED_EXTENSION_PROBE_ROUTE,
             MANAGED_EXTENSION_RETIRE_ROUTE,
             MANAGED_EXTENSION_COMMAND_ROUTE,
           ]

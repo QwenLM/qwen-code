@@ -15,11 +15,15 @@ export const DISK_SPACE_SAMPLE_MS = 30_000;
 
 export const DISK_BYTES_WARN_ENTER_CAP = 5 * 1024 ** 3;
 export const DISK_BYTES_WARN_EXIT_CAP = 6 * 1024 ** 3;
-export const DISK_BYTES_CRIT_ENTER_CAP = 1024 ** 3;
-export const DISK_BYTES_CRIT_EXIT_CAP = 1.5 * 1024 ** 3;
+export const DISK_BYTES_WARN_ENTER_MAX = 50 * 1024 ** 3;
+export const DISK_BYTES_WARN_EXIT_MAX = 60 * 1024 ** 3;
+export const DISK_BYTES_CRIT_ENTER_MAX = 20 * 1024 ** 3;
+export const DISK_BYTES_CRIT_EXIT_MAX = 25 * 1024 ** 3;
 
 export const DISK_BYTES_WARN_ENTER_RATIO = 0.1;
 export const DISK_BYTES_WARN_EXIT_RATIO = 0.12;
+export const DISK_BYTES_WARN_ENTER_SCALE_RATIO = 0.05;
+export const DISK_BYTES_WARN_EXIT_SCALE_RATIO = 0.06;
 export const DISK_BYTES_CRIT_ENTER_RATIO = 0.02;
 export const DISK_BYTES_CRIT_EXIT_RATIO = 0.03;
 
@@ -292,22 +296,44 @@ export function advanceDiskMetricLevel(
   return 'critical';
 }
 
+function computeLargeVolumeThreshold(
+  totalBytes: number,
+  smallCap: number,
+  smallRatio: number,
+  scaleRatio: number,
+  max: number,
+): number {
+  return Math.min(
+    max,
+    Math.max(
+      Math.min(smallCap, totalBytes * smallRatio),
+      totalBytes * scaleRatio,
+    ),
+  );
+}
+
 export function computeByteThresholds(totalBytes: number): MetricThresholds {
   return {
-    warnEnter: Math.min(
+    warnEnter: computeLargeVolumeThreshold(
+      totalBytes,
       DISK_BYTES_WARN_ENTER_CAP,
-      totalBytes * DISK_BYTES_WARN_ENTER_RATIO,
+      DISK_BYTES_WARN_ENTER_RATIO,
+      DISK_BYTES_WARN_ENTER_SCALE_RATIO,
+      DISK_BYTES_WARN_ENTER_MAX,
     ),
-    warnExit: Math.min(
+    warnExit: computeLargeVolumeThreshold(
+      totalBytes,
       DISK_BYTES_WARN_EXIT_CAP,
-      totalBytes * DISK_BYTES_WARN_EXIT_RATIO,
+      DISK_BYTES_WARN_EXIT_RATIO,
+      DISK_BYTES_WARN_EXIT_SCALE_RATIO,
+      DISK_BYTES_WARN_EXIT_MAX,
     ),
     critEnter: Math.min(
-      DISK_BYTES_CRIT_ENTER_CAP,
+      DISK_BYTES_CRIT_ENTER_MAX,
       totalBytes * DISK_BYTES_CRIT_ENTER_RATIO,
     ),
     critExit: Math.min(
-      DISK_BYTES_CRIT_EXIT_CAP,
+      DISK_BYTES_CRIT_EXIT_MAX,
       totalBytes * DISK_BYTES_CRIT_EXIT_RATIO,
     ),
   };

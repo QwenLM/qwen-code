@@ -1086,6 +1086,7 @@ describe('Hosted Harness no-tool session', () => {
     ).send({ managedSessionStore: store(), toolProfile: body.toolProfile });
     expect(unsealed.status).toBe(503);
     expect(unsealed.body.code).toBe('managed_session_open_failed');
+    expect(unsealed.body.reason).toBeUndefined();
     expect(log.mock.calls.map(([line]) => line)).toContain(verifyLine);
     damaged.mockRestore();
     const loaded = await headers(
@@ -1540,6 +1541,42 @@ describe('Hosted Harness no-tool session', () => {
       );
     },
   );
+
+  it('reports store guard contention on a cold load and admits the next load', async () => {
+    const server = await app(true);
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+      toolProfile: 'hosted-workspace-files/1',
+    });
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      created.body.clientId as string,
+    );
+    vi.spyOn(
+      LocalJsonlManagedSessionJournalStore.prototype,
+      'open',
+    ).mockRejectedValueOnce(
+      new ManagedSessionStoreHttpError(503, 'tenant_guard_contended', 'busy'),
+    );
+    const load = () =>
+      headers(supertest(server).post(`/session/${SESSION_ID}/load`)).send({
+        managedSessionStore: store(),
+      });
+    const refused = await load();
+    expect(refused.status).toBe(503);
+    expect(refused.body).toMatchObject({
+      code: 'managed_session_open_failed',
+      reason: 'tenant_guard_contended',
+    });
+    const loaded = await load();
+    expect(loaded.status).toBe(200);
+    await headers(supertest(server).delete(`/session/${SESSION_ID}`)).set(
+      'X-Qwen-Client-Id',
+      loaded.body.clientId as string,
+    );
+  });
 
   it('refuses attachment if writer ownership is lost during restore validation', async () => {
     const server = await app(true);

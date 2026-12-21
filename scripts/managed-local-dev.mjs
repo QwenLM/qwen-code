@@ -1313,9 +1313,9 @@ export async function runManagedLocalDev(
   );
   const serverJar = path.join(
     serverDir,
-    'server',
+    'server-local',
     'target',
-    `qwen-managed-agent-server-${serverVersion}-exec.jar`,
+    `qwen-managed-agent-server-local-${serverVersion}-exec.jar`,
   );
   const devStateDir = path.join(repoRoot, '.qwen', 'managed-local-dev');
   const stampPath = path.join(devStateDir, 'sdk-java-stamp.json');
@@ -1405,7 +1405,7 @@ export async function runManagedLocalDev(
           '-f',
           path.join(serverDir, 'pom.xml'),
           '-pl',
-          'server',
+          'server-local',
           '-am',
           'package',
           '-DskipTests',
@@ -1479,6 +1479,28 @@ export async function runManagedLocalDev(
     QWEN_MANAGED_LOCAL_RUNTIME_DIR: staged.runtimeDir,
   };
 
+  const redactedLaunchArgs = [];
+  for (let i = 0; i < launchArgs.length; i += 1) {
+    const arg = launchArgs[i];
+    if (arg === '--managed-db-password' || arg === '--token') {
+      redactedLaunchArgs.push(arg);
+      if (i + 1 < launchArgs.length) {
+        redactedLaunchArgs.push('[REDACTED]');
+        i += 1;
+      }
+      continue;
+    }
+    if (arg.startsWith('--managed-db-password=')) {
+      redactedLaunchArgs.push('--managed-db-password=[REDACTED]');
+      continue;
+    }
+    if (arg.startsWith('--token=')) {
+      redactedLaunchArgs.push('--token=[REDACTED]');
+      continue;
+    }
+    redactedLaunchArgs.push(arg);
+  }
+
   if (parsed.dryRun) {
     const plan = {
       cliVersion,
@@ -1490,14 +1512,14 @@ export async function runManagedLocalDev(
       runtimeDir: staged.runtimeDir,
       serverSha256: staged.manifest.serverSha256,
       cliEntry,
-      command: [nodeExecPath, ...launchArgs],
+      command: [nodeExecPath, ...redactedLaunchArgs],
     };
     writeStdout(`${JSON.stringify(plan, null, 2)}\n`);
     return { exitCode: 0, dryRun: true, plan };
   }
 
   log(
-    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${launchArgs.join(' ')}`,
+    `[dev:managed-local] Starting: ${path.basename(nodeExecPath)} ${redactedLaunchArgs.join(' ')}`,
   );
   return await new Promise((resolve, reject) => {
     const child = spawnServer(nodeExecPath, launchArgs, {

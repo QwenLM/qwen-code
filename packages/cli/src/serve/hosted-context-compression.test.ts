@@ -22,7 +22,7 @@ import {
   ChatCompressionService,
   type ChatCompressionCandidate,
 } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
-import { loadCliConfig } from '../config/config.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
 import { HostedContextCompression } from './hosted-context-compression.js';
 import { readManagedMessageBody } from '@qwen-code/qwen-code-core/managed-runtime/managed-message-chunks.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -38,7 +38,9 @@ vi.mock('@qwen-code/settings/config/settings.js', () => ({
     getProjectHooks: () => undefined,
   }),
 }));
-vi.mock('../config/config.js', () => ({ loadCliConfig: vi.fn() }));
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
+  loadCliConfig: vi.fn(),
+}));
 vi.mock('@qwen-code/qwen-code-core/telemetry/prompt-cache-break-tracking.js');
 
 const chat = {
@@ -419,7 +421,11 @@ describe('Hosted context compression', () => {
       };
       await compression.admit(request);
       expect(project).not.toHaveBeenCalled();
-      expect(projectModel).toHaveBeenCalledExactlyOnceWith(cut);
+      expect(projectModel).toHaveBeenCalledTimes(1);
+      expect(projectModel.mock.calls[0]?.[0]).toBe(cut);
+      expect(typeof projectModel.mock.calls[0]?.[1]?.fromLastCompaction).toBe(
+        'function',
+      );
       await compression.wait();
       expect(compression.status(request.operationId)?.status).toBe('completed');
       const history = chat.setHistory.mock.calls[0]![0];

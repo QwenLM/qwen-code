@@ -291,7 +291,7 @@ test('continuous history prefetches one page at a time without displaying it @sm
       /Historical snapshot|历史快照|Open earlier history|打开更早历史/,
     ),
   ).toHaveCount(0);
-  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 40 }]);
+  await expect.poll(() => requests).toEqual([{ anchored: false, limit: 100 }]);
   await expect(scroll).not.toContainText('HISTORY');
   await scroll.hover();
   await page.mouse.wheel(0, -100000);

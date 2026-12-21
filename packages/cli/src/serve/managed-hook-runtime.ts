@@ -42,7 +42,16 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type { ManagedExtensionProcessOwners } from './managed-extension-process.js';
-import { executeManagedExtensionCommandHook } from './managed-extension-hook.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  executeManagedExtensionCommandHook,
+  type ManagedExtensionCommandStage,
+} from './managed-extension-hook.js';
 
 export interface ManagedHookDefinition
   extends Omit<ManagedHookDescriptor, 'config' | 'handler' | 'plannerKey'> {
@@ -198,6 +207,7 @@ function settleAbandoned(
   entry.view = { operationId: entry.view.operationId, ...view };
 }
 
+const debugLogger = createDebugLogger('MANAGED_HOOK');
 const identifier = /^[a-zA-Z0-9:_.-]{1,512}$/u;
 const MAX_OPERATIONS = 4096;
 const MAX_BYTES = 60 * 1024;
@@ -364,6 +374,7 @@ function parseManifest(value: unknown): ManagedHookManifest {
         'eventName',
         'matcher',
         'sequential',
+        'sequentialGroup',
         'onceKey',
         'failClosed',
         'async',
@@ -413,6 +424,8 @@ function parseManifest(value: unknown): ManagedHookManifest {
         !['sequential', 'failClosed', 'async'].every(
           (key) => typeof hook[key] === 'boolean',
         ) ||
+        (hook['sequentialGroup'] !== undefined &&
+          (hook['sequential'] !== true || !text(hook['sequentialGroup']))) ||
         !(hook['onceKey'] === null || text(hook['onceKey'])) ||
         (hook['matcher'] !== undefined &&
           typeof hook['matcher'] !== 'string') ||
@@ -649,6 +662,7 @@ export class ManagedHookRuntime {
     runtimeSessionId: string,
     value: unknown,
   ): Promise<ManagedHookOperationView> {
+    const receivedAt = performance.now();
     const control = parseManagedHookControl(value);
     if (
       control.sessionKey.tenantId !== this.workspace.tenantId ||
@@ -796,8 +810,53 @@ export class ManagedHookRuntime {
         : { operationId: control.operationId, state: 'running' },
     };
     this.operations.set(key, entry);
-    if (!atRunningLimit)
-      entry.done = this.execute(entry, definition, control, directory);
+    if (!atRunningLimit) {
+      // Stage offsets from receipt of the control, kept in the order they
+      // happen, go to the Session's debug log to attribute Hook latency.
+      const stages = new Map<string, number>();
+      const mark = (stage: string) =>
+        stages.set(stage, performance.now() - receivedAt);
+      let answer!: () => void;
+      const answered = new Promise<void>((resolve) => {
+        answer = resolve;
+      });
+      // Allow fast hooks to settle within a single HTTP RTT instead of forcing
+      // the Harness into a 100ms sleep + hook-status poll round-trip. The
+      // Harness lets an async command's caller go on its first `running`, so
+      // an async command run by an extension process owner is answered as
+      // soon as that owner has started.
+      const timer = setTimeout(answer, 250);
+      timer.unref?.();
+      mark('admitted');
+      const done = this.execute(
+        entry,
+        definition,
+        control,
+        directory,
+        (stage) => {
+          mark(stage);
+          if (stage === 'started' && definition.async) answer();
+        },
+      );
+      entry.done = done;
+      void done.finally(() => {
+        mark('settled');
+        answer();
+      });
+      await answered;
+      clearTimeout(timer);
+      mark('answered');
+      void done.then(() => {
+        const timing = [...stages]
+          .map(([stage, ms]) => `${stage}=${ms.toFixed(1)}`)
+          .join(' ');
+        sessionIdContext.run(control.sessionKey.sessionId, () =>
+          debugLogger.debug(
+            `Hook execution timing (ms): operation=${control.operationId} hook=${control.hookId} async=${definition.async} state=${entry.view.state} ${timing}`,
+          ),
+        );
+      });
+    }
     return structuredClone(entry.view);
   }
 
@@ -963,6 +1022,7 @@ export class ManagedHookRuntime {
     definition: ManagedHookDefinition,
     control: ManagedHookExecute,
     directory: string,
+    onStage: (stage: 'dispatched' | ManagedExtensionCommandStage) => void,
   ): Promise<void> {
     let dispatched = false;
     let functionCompletion: Promise<boolean> | undefined;
@@ -1081,71 +1141,100 @@ export class ManagedHookRuntime {
           : undefined,
       );
       dispatched = true;
-      const result =
-        config.type === HookType.Command && this.extensionProcesses
-          ? await executeManagedExtensionCommandHook(
-              runner,
-              this.extensionProcesses,
-              control.sessionKey.sessionId,
-              control.pin.catalogRevision,
-              config,
-              {
-                ...control.input,
-                cwd: directory,
-                session_id: control.sessionKey.sessionId,
-              },
-              entry.controller.signal,
-              managedExtensionEnvironment(process.env, directory),
-            )
-          : await runner.executeHook(
-              config,
-              definition.eventName,
-              {
-                ...control.input,
-                cwd: directory,
-                session_id: control.sessionKey.sessionId,
-              },
-              {
-                signal: entry.controller.signal,
-                ...(Array.isArray(
-                  (control.input as unknown as Record<string, unknown>)[
-                    'messages'
-                  ],
-                )
-                  ? {
-                      messages: (
-                        control.input as unknown as {
-                          messages: Array<Record<string, unknown>>;
-                        }
-                      ).messages,
-                    }
-                  : {}),
-                ...('tool_use_id' in control.input &&
-                typeof control.input.tool_use_id === 'string'
-                  ? { toolUseID: control.input.tool_use_id }
-                  : {}),
-              },
-              config.type === HookType.Command
-                ? {
-                    waitForProcessTree: true,
-                    cgroupRoot: process.env['QWEN_MANAGED_HOOK_CGROUP_ROOT'],
-                    environment: {
-                      PATH: process.env['PATH'] ?? '',
-                      HOME: directory,
-                      USERPROFILE: directory,
-                      ...(process.env['SystemRoot']
-                        ? { SYSTEMROOT: process.env['SystemRoot'] }
+      onStage('dispatched');
+      const hookPromptId =
+        'prompt_id' in control.input &&
+        typeof control.input.prompt_id === 'string' &&
+        control.input.prompt_id.length > 0
+          ? control.input.prompt_id
+          : undefined;
+      const hookToolCallId =
+        'tool_use_id' in control.input &&
+        typeof control.input.tool_use_id === 'string' &&
+        control.input.tool_use_id.length > 0
+          ? control.input.tool_use_id
+          : undefined;
+      const runWithPrompt = <T>(fn: () => T): T =>
+        hookPromptId !== undefined
+          ? promptIdContext.run(hookPromptId, fn)
+          : promptIdContext.exit(fn);
+      const runWithToolCall = <T>(fn: () => T): T =>
+        hookToolCallId !== undefined
+          ? toolCallIdContext.run(hookToolCallId, fn)
+          : toolCallIdContext.exit(fn);
+      const result = await sessionIdContext.run(
+        control.sessionKey.sessionId,
+        () =>
+          runWithPrompt(() =>
+            runWithToolCall(() =>
+              config.type === HookType.Command && this.extensionProcesses
+                ? executeManagedExtensionCommandHook(
+                    runner,
+                    this.extensionProcesses,
+                    control.sessionKey.sessionId,
+                    control.pin.catalogRevision,
+                    config,
+                    {
+                      ...control.input,
+                      cwd: directory,
+                      session_id: control.sessionKey.sessionId,
+                    },
+                    entry.controller.signal,
+                    managedExtensionEnvironment(process.env, directory),
+                    onStage,
+                  )
+                : runner.executeHook(
+                    config,
+                    definition.eventName,
+                    {
+                      ...control.input,
+                      cwd: directory,
+                      session_id: control.sessionKey.sessionId,
+                    },
+                    {
+                      signal: entry.controller.signal,
+                      ...(Array.isArray(
+                        (control.input as unknown as Record<string, unknown>)[
+                          'messages'
+                        ],
+                      )
+                        ? {
+                            messages: (
+                              control.input as unknown as {
+                                messages: Array<Record<string, unknown>>;
+                              }
+                            ).messages,
+                          }
+                        : {}),
+                      ...(hookToolCallId !== undefined
+                        ? { toolUseID: hookToolCallId }
                         : {}),
                     },
-                  }
-                : config.type === HookType.Http
-                  ? {
-                      trackHttpRequest: true,
-                      // Preserve the response as completion proof after user cancel.
-                      httpRequestSignal: this.shutdown.signal,
-                    }
-                  : undefined,
-            );
+                    config.type === HookType.Command
+                      ? {
+                          waitForProcessTree: true,
+                          cgroupRoot:
+                            process.env['QWEN_MANAGED_HOOK_CGROUP_ROOT'],
+                          environment: {
+                            PATH: process.env['PATH'] ?? '',
+                            HOME: directory,
+                            USERPROFILE: directory,
+                            ...(process.env['SystemRoot']
+                              ? { SYSTEMROOT: process.env['SystemRoot'] }
+                              : {}),
+                          },
+                        }
+                      : config.type === HookType.Http
+                        ? {
+                            trackHttpRequest: true,
+                            // Preserve the response as completion proof after user cancel.
+                            httpRequestSignal: this.shutdown.signal,
+                          }
+                        : undefined,
+                  ),
+            ),
+          ),
+      );
       if (result.error instanceof HookCommandIsolationUnavailableError) {
         entry.view = {
           operationId: control.operationId,

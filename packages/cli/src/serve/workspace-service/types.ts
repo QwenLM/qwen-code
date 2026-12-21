@@ -37,7 +37,7 @@ import type {
   EnvReloadResult,
   LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
-import type { WorkspaceVoiceStatus } from '../../services/voice-service.js';
+import type { WorkspaceVoiceStatus } from '@qwen-code/serve/support/services/voice-service.js';
 import type { VoiceMode } from '@qwen-code/serve/support/services/voice-settings.js';
 import type { WorkspaceProvidersStatusProvider } from '../workspace-providers-status.js';
 import type { WorkspaceSkillsStatusProvider } from '../workspace-skills-status.js';

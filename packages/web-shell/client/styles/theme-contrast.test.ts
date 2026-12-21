@@ -8,6 +8,8 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
 import { describe, expect, it } from 'vitest';
+import { presetCss } from '../../theme-build';
+import { editStyle, presetIds, presets, readable } from '../themes/presets';
 
 type Rgba = { r: number; g: number; b: number; a: number };
 
@@ -493,6 +495,110 @@ describe('App.module.css theme contrast (WCAG 2.1 AA >= 4.5:1)', () => {
         ratio,
         `Shadcn Dark ${fg} on ${bg} contrast ${ratio.toFixed(2)}:1 must be >= 4.5:1`,
       ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe('timeline bookmark filter pill contrast', () => {
+  it('keeps pill and pressed text readable in light and dark themes', () => {
+    for (const tokens of [
+      buildThemeTokens('light', APP_CSS),
+      buildThemeTokens('dark', APP_CSS),
+      buildThemeTokens('dark', APP_CSS, true),
+    ]) {
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-text',
+          '--timeline-bookmark-pill-bg',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+      expect(
+        pairContrast(
+          tokens,
+          '--timeline-bookmark-pressed-text',
+          '--timeline-bookmark',
+        ),
+      ).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+});
+
+describe('generated Web Shell presets', () => {
+  it('keeps the pre-#20883 light surfaces in Classic White', () => {
+    const classic = extractCustomProps(presetCss(), (selector) =>
+      selector.includes('[data-web-shell-preset="classic-light"]'),
+    );
+    const tokens = new Map([...buildThemeTokens('light', APP_CSS), ...classic]);
+    expect(Object.fromEntries(tokens)).toMatchObject({
+      '--background': '#ffffff',
+      '--foreground': '#0a0a0b',
+      '--sidebar-background': '#fafafa',
+      '--sidebar-accent': '#f3f3f5',
+      '--agent-gray-200': '#d4d7e2',
+      '--chat-editor-text-primary': '#22231f',
+      '--chat-editor-shadow': 'none',
+    });
+    expect(tokens.get('--message-user-bg') ?? tokens.get('--accent')).toBe(
+      '#f3f3f5',
+    );
+    expect(tokens.get('--code-block-bg') ?? tokens.get('--secondary')).toBe(
+      '#f3f3f5',
+    );
+  });
+
+  it.each(presetIds)('keeps core text and controls readable in %s', (id) => {
+    const { mode } = presets[id];
+    const base = buildThemeTokens(mode, APP_CSS, mode === 'dark');
+    const generated = extractCustomProps(presetCss(), (selector) =>
+      selector.includes(`[data-web-shell-preset="${id}"]`),
+    );
+    const tokens = new Map([...base, ...generated]);
+    expect(generated.get('--interactive-accent')).toBe(presets[id].accent);
+    const background = mode === 'light' ? '#ededed' : '#373737';
+    expect(readable(mode, background, presets[id].foreground)).toBe(true);
+    const edited = new Map(tokens);
+    for (const [key, value] of Object.entries(editStyle(id, { background }))) {
+      if (key.startsWith('--')) edited.set(key, String(value));
+    }
+    for (const fg of [
+      '--agent-blue-500',
+      '--muted-foreground',
+      '--success-color',
+      '--error-color',
+      '--streaming-label-color',
+    ]) {
+      expect(pairContrast(edited, fg, '--background')).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
+    const codeSurface = tokens.has('--code-block-bg')
+      ? '--code-block-bg'
+      : '--secondary';
+    for (const [fg, bg] of [
+      ['--foreground', '--background'],
+      [
+        '--foreground',
+        tokens.has('--message-user-bg') ? '--message-user-bg' : '--accent',
+      ],
+      ['--foreground', codeSurface],
+      ['--muted-foreground', '--background'],
+      ['--muted-foreground', '--secondary'],
+      ['--muted-foreground', '--sidebar-background'],
+      ['--chat-editor-text-primary', '--chat-editor-bg-primary'],
+    ]) {
+      expect(pairContrast(tokens, fg, bg)).toBeGreaterThanOrEqual(4.5);
+    }
+    expect(
+      pairContrast(tokens, '--interactive-accent', '--background'),
+    ).toBeGreaterThanOrEqual(3);
+    if (mode === 'light') {
+      expect(
+        pairContrast(tokens, '--muted-foreground', '--background'),
+      ).toBeGreaterThanOrEqual(6);
+      const step = pairContrast(tokens, '--tool-card-bg', codeSurface);
+      if (id === 'classic-light') expect(step).toBe(1);
+      else expect(step).toBeGreaterThan(1.1);
     }
   });
 });

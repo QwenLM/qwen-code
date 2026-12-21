@@ -626,7 +626,7 @@ jobs:
     # manifest index (linux/amd64).
     container: >-
       ${{ needs.review-trust.outputs.untrusted == 'true' &&
-          fromJSON('{"image":"node:22-bookworm@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e","options":"--init --user root --security-opt=no-new-privileges"}') ||
+          fromJSON('{"image":"ghcr.io/qwenlm/qwen-code-mirror/node@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e","options":"--init --user root --security-opt=no-new-privileges"}') ||
           null }}
     defaults:
       run:

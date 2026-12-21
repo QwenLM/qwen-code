@@ -29,6 +29,11 @@ const SUGGESTION_REASON_ALLOWLIST: Record<
   no_client: true,
   empty_result: true,
   aborted: true,
+  rate_limited: true,
+  auth_error: true,
+  network_error: true,
+  timeout: true,
+  invalid_response: true,
   model_error: true,
   transcript_too_large: true,
 };

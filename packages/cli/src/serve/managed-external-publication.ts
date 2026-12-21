@@ -156,6 +156,10 @@ export class ManagedExternalPublication
     return result;
   }
 
+  hasExecution(executionCallId: string): boolean {
+    return this.executions.has(executionCallId);
+  }
+
   private live(channel: Channel): void {
     if (channel.horizon.expiresAt <= Date.now()) throw new Error(CLOSED);
   }

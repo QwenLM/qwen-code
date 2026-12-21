@@ -6,13 +6,15 @@
 
 import { useEffect, useRef } from 'react';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
-import { useTheme } from '../../themeContext';
+import { usePresetId } from '../../themeContext';
+import { presets } from '../../themes/presets';
 import { getDaemonToken } from '../../config/daemon';
 import { useI18n } from '../../i18n';
 import { findDaemonAvailability } from '../../daemon/availability.js';
 import { useDaemonAvailabilityController } from '../../daemon/availability-context.js';
 import {
   CONTROL_FRAME_PREFIX,
+  xtermTheme,
   NON_RETRYABLE_CLOSE_CODES,
   RECONNECT_INITIAL_MS,
   RECONNECT_MAX_MS,
@@ -130,7 +132,7 @@ export function TerminalPanel({
   active = true,
   enabled = true,
 }: TerminalPanelProps) {
-  const theme = useTheme();
+  const theme = presets[usePresetId()].terminal;
   const { baseUrl } = useWorkspace();
   const { t } = useI18n();
   const availability = useDaemonAvailabilityController();
@@ -346,7 +348,7 @@ export function TerminalPanel({
         display: 'flex',
         flexDirection: 'column',
         height: '100%',
-        background: theme !== 'light' ? '#0a0a0a' : '#ffffff',
+        background: xtermTheme(theme).background,
       }}
     >
       {runtime && runtime !== 'failed' && <style>{runtime.styles}</style>}

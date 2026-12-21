@@ -58,7 +58,7 @@ const setupGithubMocks = vi.hoisted(() => {
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../services/setup-github.js', () => ({
+vi.mock('@qwen-code/serve/support/services/setup-github.js', () => ({
   setupGithub: setupGithubMocks.setupGithub,
   SetupGithubError: setupGithubMocks.SetupGithubError,
 }));
