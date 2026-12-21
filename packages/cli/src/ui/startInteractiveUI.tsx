@@ -5,7 +5,7 @@
  */
 
 import { stat } from 'node:fs/promises';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { render } from 'ink';
 import React from 'react';
 import {
@@ -29,6 +29,7 @@ import {
   isCrossSessionMessagingActive,
   isCrossSessionMessagingOptedIn,
 } from '../peerMessaging/enabled.js';
+import { manualSessionDisplayName } from '@qwen-code/qwen-code-core/services/session-title-sidecar.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { isValidSessionId } from '../config/config.js';
 import type { InitializationResult } from '../core/initializer.js';
@@ -467,11 +468,20 @@ export async function startInteractiveUI(
   // Config owns the ordering with /clear, /cd, and exit: transitions queued
   // while registration is pending run after it, and unregister runs last.
   const storageProjectRoot = config.storage?.getProjectRoot?.();
+  // A manual rename is the handle peers address this session by; re-apply
+  // it on restart so `--resume` does not re-register the directory name.
+  const manualName = config.storage?.getProjectDir
+    ? manualSessionDisplayName(
+        join(config.storage.getProjectDir(), 'chats'),
+        config.getSessionId(),
+      )
+    : undefined;
   config.trackSessionRegistration(
     registerSession({
       sessionId: config.getSessionId(),
       cwd: config.getTargetDir(),
       ...(storageProjectRoot ? { projectRoot: storageProjectRoot } : {}),
+      ...(manualName ? { name: manualName } : {}),
       qwenVersion: version,
       kind: 'tui',
     }),

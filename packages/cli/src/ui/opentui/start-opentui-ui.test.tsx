@@ -119,6 +119,7 @@ const mocks = vi.hoisted(() => {
       registered: true,
       slot: 'shared',
     })),
+    manualSessionDisplayName: vi.fn((): string | undefined => undefined),
   };
   async function buildJsxRuntime() {
     const React = await import('react');
@@ -227,6 +228,15 @@ vi.mock(
     registerSession: mocks.state.registerSession,
   }),
 );
+vi.mock(
+  '@qwen-code/qwen-code-core/services/session-title-sidecar.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/session-title-sidecar.js')
+    >()),
+    manualSessionDisplayName: mocks.state.manualSessionDisplayName,
+  }),
+);
 vi.mock('@qwen-code/qwen-code-core/utils/shellAstParser.js', () => ({
   initParser: () => {
     mocks.state.bootOrder.push('warmup');
@@ -323,6 +333,7 @@ vi.mock('./early-input.js', () => ({
   armCapturedInputInjection: () => () => {},
 }));
 
+import path from 'node:path';
 import type { ReactElement } from 'react';
 import { render, renderHook, screen } from '@testing-library/react';
 import { act, cloneElement } from 'react';
@@ -407,6 +418,7 @@ describe('startOpenTuiUI fallback contract', () => {
     mocks.state.runtime.shutdown.mockClear();
     mocks.state.runtime.dualOutputBridge.finalizeAssistantMessage.mockClear();
     mocks.state.registerSession.mockClear();
+    mocks.state.manualSessionDisplayName.mockReturnValue(undefined);
   });
 
   // root.render is mocked, so the tree is never executed; the boot-computed
@@ -495,6 +507,27 @@ describe('startOpenTuiUI fallback contract', () => {
           sessionId: 'test-session-id',
           cwd: '/tmp/project',
           projectRoot: '/work/main-repo',
+          kind: 'tui',
+        }),
+      );
+    }, config);
+  });
+
+  it('re-registers a manual title as the session name', async () => {
+    mocks.state.manualSessionDisplayName.mockReturnValue('coder-agent-rs');
+    const config = Object.assign(buildConfig(), {
+      storage: { getProjectDir: () => '/tmp/project/.qwen' },
+    });
+    await withEntryApp(() => {
+      expect(mocks.state.manualSessionDisplayName).toHaveBeenCalledWith(
+        path.join('/tmp/project/.qwen', 'chats'),
+        'test-session-id',
+      );
+      expect(mocks.state.registerSession).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionId: 'test-session-id',
+          cwd: '/tmp/project',
+          name: 'coder-agent-rs',
           kind: 'tui',
         }),
       );

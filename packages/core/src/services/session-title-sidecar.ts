@@ -125,6 +125,21 @@ export function sessionTitleSidecarPath(
   return path.join(chatsDir, `${sessionId}${SESSION_TITLE_SIDECAR_SUFFIX}`);
 }
 
+/**
+ * The display name to re-register for a session: only a manual rename is a
+ * handle the user chose. Auto and prompt labels stay decorative, so a
+ * restart re-derives the directory name for them.
+ */
+export function manualSessionDisplayName(
+  chatsDir: string,
+  sessionId: string,
+): string | undefined {
+  const sidecar = readSessionTitleSidecar(
+    sessionTitleSidecarPath(chatsDir, sessionId),
+  );
+  return sidecar?.source === 'manual' ? sidecar.displayName : undefined;
+}
+
 function parseSessionTitleSidecar(
   raw: string,
 ): SessionTitleSidecar | undefined {

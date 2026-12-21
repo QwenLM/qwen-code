@@ -17,6 +17,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+  manualSessionDisplayName,
   moveSessionTitleSidecar,
   readSessionTitleSidecar,
   removeSessionTitleSidecar,
@@ -114,5 +115,27 @@ describe('session title sidecar', () => {
 
     removeSessionTitleSidecar(to);
     expect(readSessionTitleSidecar(to)).toBeUndefined();
+  });
+
+  it('re-registers only a manual display name', () => {
+    expect(manualSessionDisplayName(dir, sessionId)).toBeUndefined();
+
+    writeSessionTitleSidecar(
+      sessionTitleSidecarPath(dir, sessionId),
+      'coder-agent-rs',
+      'manual',
+    );
+    expect(manualSessionDisplayName(dir, sessionId)).toBe('coder-agent-rs');
+
+    // Auto and prompt labels are decorative: a restart re-derives the
+    // directory name for them rather than addressing peers by a sentence.
+    for (const source of ['auto', 'prompt'] as const) {
+      writeSessionTitleSidecar(
+        sessionTitleSidecarPath(dir, sessionId),
+        'a generated sentence',
+        source,
+      );
+      expect(manualSessionDisplayName(dir, sessionId)).toBeUndefined();
+    }
   });
 });
