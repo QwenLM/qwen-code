@@ -735,7 +735,6 @@ export function registerManagedContextRoutes(
           candidateCwds.add(binding.cwdRelative);
         }
       }
-      if (candidateCwds.size === 0) return false;
       // A target inside the caller's own directory is the caller's business
       // only when that directory is private: a Session bound at the mount
       // root (`'.'`, a Workspace selection without `cwd_relative`) delimits
