@@ -339,7 +339,7 @@ export async function markPendingTaskSessions(
 export interface BaselineEntry<TKey> {
   readonly summary: Readonly<BridgeSessionSummary>;
   readonly key: TKey;
-  readonly persistedTime: number;
+  readonly persistedTime: number | undefined;
 }
 
 export interface PersistedQueryBaseline<TKey> {
@@ -659,7 +659,7 @@ export async function selectPageWithPersistedBaseline<TKey>(params: {
         dynamicPersistedTimeById.get(row.sessionId) ??
         (persistedRow
           ? getCachedActivityTime(persistedRow as BridgeSessionSummary)
-          : getCachedActivityTime(row)),
+          : undefined),
     };
     dynamicEntries.push(entry);
     dynamicById.set(row.sessionId, entry);
@@ -693,7 +693,9 @@ export async function selectPageWithPersistedBaseline<TKey>(params: {
       const dynamicEntry = dynamicById.get(sessionId);
       if (dynamicEntry !== undefined) {
         listedById.set(sessionId, dynamicEntry.summary as BridgeSessionSummary);
-        persistedTimeById.set(sessionId, dynamicEntry.persistedTime);
+        if (dynamicEntry.persistedTime !== undefined) {
+          persistedTimeById.set(sessionId, dynamicEntry.persistedTime);
+        }
         continue;
       }
       const baselineEntry = baseline.entryById.get(sessionId);
@@ -702,7 +704,9 @@ export async function selectPageWithPersistedBaseline<TKey>(params: {
           sessionId,
           baselineEntry.summary as BridgeSessionSummary,
         );
-        persistedTimeById.set(sessionId, baselineEntry.persistedTime);
+        if (baselineEntry.persistedTime !== undefined) {
+          persistedTimeById.set(sessionId, baselineEntry.persistedTime);
+        }
       }
     }
   }

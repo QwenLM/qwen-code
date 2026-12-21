@@ -582,7 +582,9 @@ export function useWorkspaceSessionLiveState(
         !state.invalidationRequested &&
         versionsEqual(state.acceptedVersion, live.catalogVersion)
       ) {
-        catalogStore.markLiveStateCatalogVerified(state.workspaceCwd);
+        if (live.catalogVersion !== undefined) {
+          catalogStore.markLiveStateCatalogVerified(state.workspaceCwd);
+        }
         state.lastLiveSessionsDigest = nextLiveDigest;
         if (liveDigestChanged) {
           onCatalogVersionChangeRef.current?.(state.workspaceCwd);
