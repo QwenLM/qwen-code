@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { Message } from '../adapters/types';
 import { getTranslator } from '../i18n';
+import { getMessageProjectionDelta } from '../utils/modelSwitchMessages';
 import {
   computeTodoDetails,
   computeTodoTimeline,
@@ -174,6 +175,33 @@ function trackIndexedReads(messages: Message[]) {
     },
   });
   return { proxy, getReads: () => reads };
+}
+
+function trackPropertyRead<K extends keyof Message>(
+  target: Message,
+  key: K,
+): { reads: () => number; restore: () => void } {
+  const originalDescriptor = Object.getOwnPropertyDescriptor(target, key);
+  const value = target[key];
+  let reads = 0;
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: originalDescriptor?.enumerable ?? true,
+    get() {
+      reads += 1;
+      return value;
+    },
+  });
+  return {
+    reads: () => reads,
+    restore: () => {
+      if (originalDescriptor) {
+        Object.defineProperty(target, key, originalDescriptor);
+      } else {
+        delete (target as Partial<Message>)[key];
+      }
+    },
+  };
 }
 
 function syncFromStore(store: DaemonTranscriptStore) {
@@ -533,9 +561,27 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
       buildDisplayMessages(messagesRef.current, anchoredRecap),
     );
 
-    // Pure streaming tail updates keep todo Map references identical and update viewport text.
-    store.dispatch({ type: 'assistant.text.delta', text: ' on R4' });
-    syncFromStore(store);
+    // Pure streaming tail updates must use the recorded delta and avoid reading
+    // historical message roles (guards against silent fallback to full scans).
+    const priorStreamingMessages = messagesRef.current;
+    const firstRoleReads = trackPropertyRead(
+      priorStreamingMessages[0]!,
+      'role',
+    );
+    try {
+      store.dispatch({ type: 'assistant.text.delta', text: ' on R4' });
+      syncFromStore(store);
+      expect(firstRoleReads.reads()).toBe(0);
+    } finally {
+      firstRoleReads.restore();
+    }
+    expect(messagesRef.current).not.toBe(priorStreamingMessages);
+    const streamingDelta = getMessageProjectionDelta(messagesRef.current);
+    expect(streamingDelta?.kind).toBe('replace-one');
+    expect(streamingDelta?.previous).toBe(priorStreamingMessages);
+    if (streamingDelta?.kind === 'replace-one') {
+      expect(streamingDelta.index).toBe(priorStreamingMessages.length - 1);
+    }
     expect(harness.todoTimeline).toBe(initialTimeline);
     expect(harness.todoDetails).toBe(initialDetails);
     expect(harness.viewportMessages).toEqual(
@@ -638,6 +684,75 @@ describe('LiveMessageList end-to-end incremental pipeline with real store and us
     expect(harness.viewportMessages).toEqual([welcome]);
     expect(harness.todoTimeline?.size).toBe(0);
     expect(harness.todoDetails?.size).toBe(0);
+  });
+
+  it('emits an append-tail delta for standalone user messages and preserves todo references and viewport output', () => {
+    const now = 1_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const store = createDaemonTranscriptStore();
+    store.dispatch([
+      {
+        type: 'status',
+        source: 'model_switch_summary',
+        text: 'AuthType: openai\nUsing model: qwen-max',
+      },
+      {
+        type: 'tool.update',
+        toolCallId: 'todo-1',
+        toolName: 'todo_write',
+        toolKind: 'think',
+        status: 'completed',
+        rawInput: {
+          todos: [{ id: '1', content: 'Ship fix', status: 'in_progress' }],
+        },
+        rawOutput: {
+          todos: [{ id: '1', content: 'Ship fix', status: 'in_progress' }],
+        },
+      },
+      { type: 'assistant.text.delta', text: 'Working' },
+      { type: 'assistant.done' },
+    ]);
+    harness.snapshot = {
+      blocks: store.getSnapshot().blocks,
+      blockChangeSummary: store.getBlockChangeSummary?.(),
+    };
+    const messagesRef = { current: [] as Message[] };
+
+    mount(
+      <StrictMode>
+        <LiveMessageList
+          sessionKey="session-1"
+          pendingApproval={null}
+          recapMessage={null}
+          messagesRef={messagesRef}
+          t={t}
+        />
+      </StrictMode>,
+    );
+
+    const initialTimeline = harness.todoTimeline;
+    const initialDetails = harness.todoDetails;
+    const priorMessages = messagesRef.current;
+
+    store.appendLocalUserMessage('follow-up question');
+    syncFromStore(store);
+
+    expect(messagesRef.current).not.toBe(priorMessages);
+    const appendDelta = getMessageProjectionDelta(messagesRef.current);
+    expect(appendDelta?.kind).toBe('append-tail');
+    expect(appendDelta?.previous).toBe(priorMessages);
+    if (appendDelta?.kind === 'append-tail') {
+      expect(appendDelta.appendedStartIndex).toBe(priorMessages.length);
+    }
+    expect(harness.todoTimeline).toBe(initialTimeline);
+    expect(harness.todoDetails).toBe(initialDetails);
+    expect(harness.viewportMessages).toEqual(
+      buildDisplayMessages(messagesRef.current, null),
+    );
+    expect(harness.viewportMessages.at(-1)).toMatchObject({
+      role: 'user',
+      content: 'follow-up question',
+    });
   });
 
   it('recomputes when streaming text splits on insight marker or when background-agent resolution arrives alongside streaming', async () => {
