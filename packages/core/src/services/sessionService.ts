@@ -176,6 +176,7 @@ import {
   acquireSessionArchiveWriteLock,
   withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
+  replaceSessionForWorkspaceMove,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
   type SessionArchiveReadIdentity,
@@ -248,6 +249,7 @@ import {
   readSessionCwdSidecar,
   removeSessionCwdSidecar,
   sessionCwdSidecarPath,
+  writeSessionCwdSidecar,
 } from './session-cwd-sidecar.js';
 import {
   moveSessionArtifactSummarySidecar,
@@ -1516,24 +1518,29 @@ export class SessionService {
    */
   async sessionPrSidecarBelongsToCurrentProject(
     sessionId: string,
-    archiveState: SessionArchiveState,
+    state: SessionArchiveState,
   ): Promise<boolean> {
-    let records: ChatRecord[];
     try {
-      records = await jsonl.readLines<ChatRecord>(
-        this.getSessionFilePath(sessionId, archiveState),
-        1,
-      );
+      return (await this.readSessionHeadOwnership(sessionId, state)) ?? true;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        this.warn(
-          `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
-        );
-      }
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      this.warn(
+        `sessionPrSidecarBelongsToCurrentProject: failed to read ${sessionId}: ${error}`,
+      );
       return true;
     }
-    const head = records[0];
-    if (!head || typeof head.cwd !== 'string') return true;
+  }
+
+  /** Missing or unreadable ownership evidence is inconclusive. */
+  async readSessionHeadOwnership(
+    sessionId: string,
+    archiveState: SessionArchiveState,
+  ): Promise<boolean | undefined> {
+    const [head] = await jsonl.readLines<ChatRecord>(
+      this.getSessionFilePath(sessionId, archiveState),
+      1,
+    );
+    if (typeof head?.cwd !== 'string') return undefined;
     return this.sessionBelongsToCurrentProject(sessionId, head.cwd);
   }
 
@@ -5656,17 +5663,16 @@ export class SessionService {
     sessionId: string,
     target: SessionService,
   ): void {
-    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+    const sourceName = `${sessionId}.jsonl`;
+    if (!SESSION_FILE_PATTERN.test(sourceName)) {
       throw new SessionMoveError(sessionId, 'not_found');
     }
-    const sourceSubagents = path.join(
-      this.storage.getProjectDir(),
-      'subagents',
-    );
-    const targetSubagents = path.join(
-      target.storage.getProjectDir(),
-      'subagents',
-    );
+    const sourceDir = this.storage.getProjectDir();
+    const targetDir = target.storage.getProjectDir();
+    const shared =
+      sourceDir === targetDir && this.projectHash !== target.projectHash;
+    const sourceSubagents = path.join(sourceDir, 'subagents');
+    const targetSubagents = path.join(targetDir, 'subagents');
     const hasSourceSubagents =
       fs.lstatSync(path.join(sourceSubagents, sessionId), {
         throwIfNoEntry: false,
@@ -5679,7 +5685,7 @@ export class SessionService {
       throw new SessionMoveError(sessionId, 'cross_device');
     }
 
-    const filename = `${sessionId}.jsonl`.toLowerCase();
+    const filename = sourceName.toLowerCase();
     for (const state of ['active', 'archived'] as const) {
       let entries: string[];
       try {
@@ -5688,11 +5694,14 @@ export class SessionService {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
         throw error;
       }
-      if (entries.some((entry) => entry.toLowerCase() === filename)) {
+      for (const entry of entries) {
+        if (entry.toLowerCase() !== filename) continue;
+        if (shared && state === 'active' && entry === sourceName) continue;
         throw new SessionMoveError(sessionId, 'target_exists');
       }
     }
     if (
+      !shared &&
       fs.lstatSync(path.join(targetSubagents, sessionId), {
         throwIfNoEntry: false,
       })
@@ -5772,11 +5781,9 @@ export class SessionService {
   }
 
   /**
-   * Moves an active session into `target`'s project storage. Project
-   * membership is decided by the transcript's first record `cwd`, so the
-   * moved copy gets the target root there; the rest of the transcript is
-   * copied byte for byte. The target copy is in place before the source is
-   * removed, so a crash can leave a duplicate but never lose the session.
+   * Move by rewriting the first record's cwd and preserving all other bytes.
+   * Publish before unlinking across directories, or atomically replace the
+   * verified source when both roots share a directory.
    */
   async moveSessionToProject(
     sessionId: string,
@@ -5815,7 +5822,9 @@ export class SessionService {
       const createdDirectory = fs.mkdirSync(targetDirectory, {
         recursive: true,
       });
-      targetLock = await acquireSessionArchiveWriteLock(targetPath);
+      if (sourcePath !== targetPath) {
+        targetLock = await acquireSessionArchiveWriteLock(targetPath);
+      }
       this.assertSessionMoveStorageCompatible(sessionId, target);
       if (
         !shareSessionWriterDirectory(
@@ -5840,9 +5849,27 @@ export class SessionService {
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
-        targetLock.assertHeld();
+        targetLock?.assertHeld();
         targetWriter?.assertCleanupOwned();
         this.assertSessionMoveStorageCompatible(sessionId, target);
+        if (sourcePath === targetPath) {
+          // Moving sidecars onto themselves could unlink them. Only the
+          // runtime status and cwd marker need updating after publication.
+          replaceSessionForWorkspaceMove(
+            sourcePath,
+            tempPath,
+            this.storage.getRuntimeStatusPath(sessionId),
+          );
+          this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+          const marker = sessionCwdSidecarPath(targetDirectory, sessionId);
+          if (!writeSessionCwdSidecar(marker, target.projectRoot)) {
+            removeSessionCwdSidecar(marker);
+            this.warn(`Failed to update cwd marker for ${sessionId}`);
+          }
+          await fsyncDirectoryBestEffort(targetDirectory);
+          await this.removeSessionOrganization(sessionId, assertCleanupOwned);
+          return;
+        }
         try {
           fs.linkSync(tempPath, targetPath);
         } catch (error) {
@@ -5870,7 +5897,7 @@ export class SessionService {
         options.assertCanMutate?.();
         this.assertMaintainableSessionUnchanged(sessionId, snapshot);
         lock.assertHeld();
-        targetLock.assertHeld();
+        targetLock?.assertHeld();
         targetWriter?.assertCleanupOwned();
         advanceSessionArchiveGeneration(sourcePath);
         try {
@@ -5881,7 +5908,7 @@ export class SessionService {
       } catch (error) {
         if (targetPublished) {
           assertCleanupOwned();
-          targetLock.assertHeld();
+          targetLock?.assertHeld();
           // A legacy recorder can have observed the temporary published copy
           // while waiting for the archive lock. Fence it before removing it.
           advanceSessionArchiveGeneration(targetPath);

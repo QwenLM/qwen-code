@@ -36,6 +36,7 @@ import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
 function makeBridge(): AcpSessionBridge {
   return {
     listSessions: vi.fn(() => []),
+    listWorkspaceSessions: vi.fn(() => []),
     getSessionSummary: vi.fn((sessionId: string) => {
       throw new SessionNotFoundError(sessionId);
     }),
@@ -55,6 +56,7 @@ function makeRuntime(opts: {
     workspaceCwd: opts.workspaceCwd,
     primary: true,
     trusted: true,
+    crossWorkspaceSessionReferences: true,
     bridge: makeBridge(),
     sessionRuntimeBaseDir: opts.runtimeBaseDir,
     routeFileSystemFactory: {
@@ -110,11 +112,17 @@ describe('session search routes integration', () => {
 
   async function writeSession(
     index: number,
-    opts: { title: string; sourceType?: string; mtimeMs: number },
+    opts: {
+      title: string;
+      sourceType?: string;
+      mtimeMs: number;
+      reply?: string;
+    },
+    cwd = workspaceCwd,
   ): Promise<string> {
     const sessionId = `770e8400-e29b-41d4-a716-${String(index).padStart(12, '0')}`;
     const chatsDir = path.join(
-      new Storage(workspaceCwd, runtimeDir).getProjectDir(),
+      new Storage(cwd, runtimeDir).getProjectDir(),
       'chats',
     );
     await fs.mkdir(chatsDir, { recursive: true });
@@ -125,7 +133,7 @@ describe('session search routes integration', () => {
       sessionId,
       timestamp: new Date(opts.mtimeMs).toISOString(),
       type: 'user',
-      cwd: workspaceCwd,
+      cwd,
       ...(opts.sourceType
         ? {
             systemPayload: undefined,
@@ -134,6 +142,17 @@ describe('session search routes integration', () => {
       message: { role: 'user', parts: [{ text: opts.title }] },
     };
     const lines = [JSON.stringify(record)];
+    if (opts.reply) {
+      lines.push(
+        JSON.stringify({
+          ...record,
+          uuid: `a-${index}`,
+          parentUuid: record.uuid,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: opts.reply }] },
+        }),
+      );
+    }
     if (opts.sourceType) {
       lines.unshift(
         JSON.stringify({
@@ -143,7 +162,7 @@ describe('session search routes integration', () => {
           timestamp: new Date(opts.mtimeMs).toISOString(),
           type: 'system',
           subtype: 'session_source',
-          cwd: workspaceCwd,
+          cwd,
           systemPayload: { sourceType: opts.sourceType },
         }),
       );
@@ -154,7 +173,7 @@ describe('session search routes integration', () => {
     return sessionId;
   }
 
-  function makeApp() {
+  function makeApp(otherWorkspaces: string[] = []) {
     const app = express();
     app.use(express.json());
     const registry = createWorkspaceRegistry([
@@ -163,6 +182,14 @@ describe('session search routes integration', () => {
         workspaceCwd,
         runtimeBaseDir: runtimeDir,
       }),
+      ...otherWorkspaces.map((cwd, i) => ({
+        ...makeRuntime({
+          workspaceId: `other-${i}`,
+          workspaceCwd: cwd,
+          runtimeBaseDir: runtimeDir,
+        }),
+        primary: false,
+      })),
     ]);
     registerSessionSearchStreamRoutes(app, { workspaceRegistry: registry });
     registerSessionRoutes(app, {
@@ -183,6 +210,91 @@ describe('session search routes integration', () => {
     });
     return app;
   }
+
+  it('lists recent references and searches older titles and IDs without scanning content', async () => {
+    const base = Date.parse('2026-12-10T00:00:00Z');
+    const older = await writeSession(123, {
+      title: 'Parser review',
+      reply: 'transcript-only-token',
+      mtimeMs: base,
+    });
+    const newest = await writeSession(456, {
+      title: 'Recent work',
+      mtimeMs: base + 1000,
+    });
+    const scan = vi.spyOn(SessionService.prototype, 'searchSessionContent');
+    const app = makeApp();
+    for (const [q, expected] of [
+      ['', newest],
+      ['parSER', older],
+      ['0000123', older],
+      ['transcript-only-token', undefined],
+    ]) {
+      const res = await request(app)
+        .post('/sessions/search/stream')
+        .send({
+          q,
+          referencesOnly: true,
+          workspaces: ['primary-id'],
+          maxResults: 1,
+        })
+        .expect(200);
+      const frames = parseSse(res.text);
+      const hits = frames.filter((f) => f.event === 'metadata_hits');
+      expect(
+        hits.map((f) => (f.data['session'] as { sessionId: string }).sessionId),
+      ).toEqual(expected ? [expected] : []);
+      expect(frames.find((f) => f.event === 'workspace_done')?.data).toEqual({
+        v: 1,
+        workspaceCwd,
+      });
+      expect(frames.some((f) => f.event === 'content_hit')).toBe(false);
+      expect(res.text).not.toContain('transcript-only-token');
+    }
+    expect(scan).not.toHaveBeenCalled();
+  });
+
+  it('checks ownership before title filtering and the per-workspace limit', async () => {
+    const b = path.join(tmpRoot, 'b');
+    const c = path.join(tmpRoot, 'c');
+    await Promise.all([fs.mkdir(b), fs.mkdir(c)]);
+    const mtimeMs = Date.now();
+    await writeSession(1, { title: 'Local', mtimeMs });
+    await writeSession(1, { title: 'Shadowed', mtimeMs }, b);
+    await writeSession(2, { title: 'Duplicate', mtimeMs }, b);
+    await writeSession(2, { title: 'Other title', mtimeMs }, c);
+    await writeSession(3, { title: 'Shared old', mtimeMs }, b);
+    await writeSession(3, { title: 'Shared hidden', mtimeMs });
+    await writeSession(4, { title: 'Shared new', mtimeMs: mtimeMs + 1000 });
+    await writeSession(5, { title: 'Unique B', mtimeMs }, b);
+    await writeSession(6, { title: 'Unique C', mtimeMs }, c);
+    const app = makeApp([b, c]);
+    for (const [q, expected] of [
+      ['Local', ['Local']],
+      ['Unique B', ['Unique B']],
+      ['Unique C', ['Unique C']],
+      ['Shadowed', []],
+      ['Duplicate', []],
+      ['Shared', ['Shared new']],
+    ] as const) {
+      const res = await request(app)
+        .post('/sessions/search/stream')
+        .send({
+          q,
+          referencesOnly: true,
+          workspaces: ['primary-id', 'other-0', 'other-1'],
+          maxResults: 1,
+        })
+        .expect(200);
+      const titles = parseSse(res.text)
+        .filter((frame) => frame.event === 'metadata_hits')
+        .map(
+          (frame) =>
+            (frame.data['session'] as { displayName: string }).displayName,
+        );
+      expect(titles).toEqual(expected);
+    }
+  });
 
   it('spends the Phase A metadata quota only on matching sourceType rows', async () => {
     const base = Date.parse('2026-12-10T00:00:00Z');
