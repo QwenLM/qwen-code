@@ -548,6 +548,7 @@ interface Operation {
   view: ManagedHookOperationView;
   controller: AbortController;
   done?: Promise<void>;
+  started?: Promise<void>;
   // Stays set after the operation settles when the module's top-level code
   // outlived the abandoned wait, so hold accounting reflects the unfinished
   // effects. A never-settling evaluation keeps the hold forever: the slot and
@@ -675,6 +676,7 @@ export class ManagedHookRuntime {
           state: 'outcome_unknown',
         };
       if (control.kind === 'hook-cancel') existing.controller.abort();
+      await existing.started;
       return structuredClone(existing.view);
     }
     const { pin: expected } = control;
@@ -703,6 +705,7 @@ export class ManagedHookRuntime {
         existing.fingerprint !== digest
       )
         throw new ManagedHookError('managed_hook_operation_conflict');
+      await existing.started;
       return structuredClone(existing.view);
     }
     this.requireAdmission();
@@ -819,10 +822,13 @@ export class ManagedHookRuntime {
       // Allow fast hooks to settle within a single HTTP RTT instead of forcing
       // the Harness into a 100ms sleep + hook-status poll round-trip. The
       // Harness lets an async command's caller go on its first `running`, so
-      // an async command run by an extension process owner is answered as
-      // soon as that owner has started.
-      const timer = setTimeout(answer, 250);
-      timer.unref?.();
+      // an async command run by an extension process owner shows `running`,
+      // in this answer or any later one, only once that owner has started.
+      const ownerStart =
+        definition.async && this.extensionProcesses !== undefined;
+      if (ownerStart) entry.started = answered;
+      const timer = ownerStart ? undefined : setTimeout(answer, 250);
+      timer?.unref?.();
       mark('admitted');
       const done = this.execute(
         entry,
@@ -831,7 +837,7 @@ export class ManagedHookRuntime {
         directory,
         (stage) => {
           mark(stage);
-          if (stage === 'started' && definition.async) answer();
+          if (stage === 'started' && ownerStart) answer();
         },
       );
       entry.done = done;

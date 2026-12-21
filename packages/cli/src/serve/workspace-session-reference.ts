@@ -12,9 +12,10 @@ import {
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { isWorkspaceSession } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { isBridgeSessionRetirementFenced } from './server/session-list.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  getSessionReferenceGeneration,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from './workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from './workspace-runtime-storage.js';
 
@@ -38,17 +39,9 @@ export async function readWorkspaceSessionReference(
   const id = parsed.sessionId;
   const generation = (runtime: WorkspaceRuntime) => {
     const entry = registry.getEntryByWorkspaceId(runtime.workspaceId);
-    if (
-      entry?.state === 'active' &&
-      entry.current?.runtime === runtime &&
-      !entry.current.guard.closed &&
-      runtime.trusted &&
-      !runtime.routeFileSystemFactory.sshWorkspace &&
-      runtime.provenance !== 'managed-scratch'
-    ) {
-      return entry.current.guard.id;
-    }
-    return undefined;
+    return entry?.current?.runtime === runtime
+      ? getSessionReferenceGeneration(entry)
+      : undefined;
   };
   const caller = generation(receiver);
   if (!caller) return;
