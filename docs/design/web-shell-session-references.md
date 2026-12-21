@@ -8,7 +8,7 @@ Web Shell users need to reference an earlier session from the composer so they c
 
 ## Design
 
-Web Shell adds a Sessions category to its desktop `@` picker and to the touch composer's Add menu. It loads a page of 20 recent active tasks from the existing catalog for the composer's workspace and searches tasks with recorded user input by title or ID. Selecting a result displays its title and submits `@session:<uuid>`. Users can also type an ID or an exact, unique session title. Spaces in a manually entered title use the terminal's backslash escaping.
+The Sessions category in the desktop `@` picker and the touch composer's Add menu searches active sessions with recorded user input by title or ID. [Cross-workspace search](cross-workspace-session-references.md) is available when the daemon supports it in the receiving workspace and at least one other trusted local workspace. Otherwise the picker filters 20 recent local sessions. Selecting a result displays its title and submits `@session:<uuid>`. Users can also type an ID or an exact, unique local session title. Spaces in a manually entered title use the terminal's backslash escaping.
 
 The daemon advertises `session_references`. Web Shell exposes the category when the capability is present and the composer resolves to a trusted local workspace. The main composer and split panes use their respective workspace identities. Managed, SSH, Live, and standalone composers are outside this feature's scope.
 
@@ -18,7 +18,7 @@ The model can call `read_session` to read an explicitly referenced session durin
 
 Manual title resolution scans the active workspace catalog up to the existing title lookup limit to detect ambiguous titles. Picking a session uses a direct UUID lookup.
 
-References to the current, archived, hidden, missing, or foreign sessions and ambiguous titles stay as literal prompt text. Channel-delivered prompts and automatic Goal prompts keep their existing resolution behavior.
+References to the current, archived, hidden, missing, or ambiguous sessions stay as literal prompt text. Channel-delivered prompts and automatic Goal prompts keep their existing resolution behavior.
 
 ## Verification
 
