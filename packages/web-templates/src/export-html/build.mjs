@@ -936,7 +936,10 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
 // 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
 // 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_182;
+// Compact MCP summaries and their EN/ZH-CN messages (#21771) bring main
+// 8e968fed7d5 from 2,181,002 to 2,190,403 injected JS bytes on Node 22.23.5
+// (+9,401). The third-party inputs are unchanged. Keep the 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_190_403;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
