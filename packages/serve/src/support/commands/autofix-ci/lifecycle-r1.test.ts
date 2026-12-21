@@ -764,4 +764,57 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
+  it('rejects enabling a skip value or literal reason through publish', async () => {
+    const skipFalse =
+      "test(\n  'adds',\n  {\n    skip:\n      false,\n  },\n  () => {},\n);\n";
+    writeFileSync(join(repo.cloneDir, 'value.test.js'), skipFalse);
+    writeFileSync(
+      join(repo.cloneDir, 'reason.test.js'),
+      "test(\n  'docs',\n  { skip: false },\n  () => {},\n);\n",
+    );
+    gitIn(repo.cloneDir, 'add', 'value.test.js', 'reason.test.js');
+    gitIn(repo.cloneDir, 'commit', '-m', 'add tests');
+    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
+    gitIn(repo.cloneDir, 'push', 'origin', 'main');
+    const provider = makeProvider(baseSha);
+    const prepared = await prepare(repo, provider);
+    writeFileSync(
+      join(prepared.worktreePath, 'value.test.js'),
+      skipFalse.replace('false', 'true'),
+    );
+    writeFileSync(
+      join(prepared.worktreePath, 'reason.test.js'),
+      "test(\n  'docs',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
+    );
+    gitIn(prepared.worktreePath, 'add', 'value.test.js', 'reason.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip both');
+    const { createDraftPr, publish } = draftSetup(108);
+    await expect(publish()).rejects.toMatchObject({
+      code: 'test_skip_detected',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
+  });
+  it('rejects skipped tests in the default root test.js entry point', async () => {
+    const baseTest = "test('root', () => {});\n";
+    writeFileSync(join(repo.cloneDir, 'test.js'), baseTest);
+    gitIn(repo.cloneDir, 'add', 'test.js');
+    gitIn(repo.cloneDir, 'commit', '-m', 'add root test');
+    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
+    gitIn(repo.cloneDir, 'push', 'origin', 'main');
+    const provider = makeProvider(baseSha);
+    const prepared = await prepare(repo, provider);
+    writeFileSync(
+      join(prepared.worktreePath, 'test.js'),
+      baseTest.replace('test(', 'test.skip('),
+    );
+    gitIn(prepared.worktreePath, 'add', 'test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'skip root');
+    const { createDraftPr, publish } = draftSetup(109);
+    await expect(publish()).rejects.toMatchObject({
+      code: 'test_skip_detected',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
+  });
 });

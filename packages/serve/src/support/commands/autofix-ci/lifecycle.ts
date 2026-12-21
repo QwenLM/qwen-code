@@ -68,6 +68,7 @@ import {
   type AutofixCiState,
   type CiGuardConfig,
   type CiGuardStatusResult,
+  type CiOpenPr,
   type PrepareResult,
   type PublishResult,
   type ReconcileResult,
@@ -1866,6 +1867,46 @@ export async function runReconcile(options: {
       const marker = parseAutofixCiMarker(pr.body);
       return marker !== null && marker.branch === branch;
     });
+    const loadPrState = async (prNumber: number): Promise<CiOpenPr | null> =>
+      provider.getPullRequest
+        ? await provider.getPullRequest({
+            host: repoInfo.host,
+            owner: repoInfo.owner,
+            repo: repoInfo.repo,
+            prNumber,
+          })
+        : ((
+            await provider.listOpenPrs({
+              host: repoInfo.host,
+              owner: repoInfo.owner,
+              repo: repoInfo.repo,
+              baseBranch: branch,
+            })
+          ).find((entry) => entry.number === prNumber) ?? null);
+    const prIneligibleReason = (
+      candidate: CiOpenPr | null,
+      originalMarker: ReturnType<typeof parseAutofixCiMarker>,
+    ): string | null => {
+      if (!candidate) return 'PR is no longer open; skipped close';
+      if (!candidate.isDraft) {
+        return 'PR is no longer a draft; left open for human review';
+      }
+      const marker = parseAutofixCiMarker(candidate.body);
+      if (
+        candidate.baseRefName !== branch ||
+        !isTrustedAutofixCiPr(candidate, persistedOpenNumbers) ||
+        !originalMarker ||
+        !marker ||
+        marker.branch !== branch ||
+        marker.sig12 !== originalMarker.sig12 ||
+        marker.runId !== originalMarker.runId ||
+        marker.workflowName !== originalMarker.workflowName ||
+        marker.workflowId !== originalMarker.workflowId
+      ) {
+        return 'PR base, trust, or marker changed before closing; left open';
+      }
+      return null;
+    };
     const workflowByRunId = await resolveMissingDraftWorkflowNames({
       prs: candidatePrs.filter((pr) => pr.isDraft),
       openFixPrs: persistedOpenFixPrs,
@@ -1975,54 +2016,14 @@ export async function runReconcile(options: {
         skippedPrs.push({ number: pr.number, url: pr.url, reason });
         continue;
       }
-      const freshPr = provider.getPullRequest
-        ? await provider.getPullRequest({
-            host: repoInfo.host,
-            owner: repoInfo.owner,
-            repo: repoInfo.repo,
-            prNumber: pr.number,
-          })
-        : ((
-            await provider.listOpenPrs({
-              host: repoInfo.host,
-              owner: repoInfo.owner,
-              repo: repoInfo.repo,
-              baseBranch: branch,
-            })
-          ).find((entry) => entry.number === pr.number) ?? null);
       const initialMarker = parseAutofixCiMarker(pr.body);
-      const freshMarker = freshPr ? parseAutofixCiMarker(freshPr.body) : null;
-      if (!freshPr) {
+      const freshPr = await loadPrState(pr.number);
+      const freshPrReason = prIneligibleReason(freshPr, initialMarker);
+      if (freshPrReason) {
         skippedPrs.push({
           number: pr.number,
           url: pr.url,
-          reason: 'PR is no longer open; skipped close',
-        });
-        continue;
-      }
-      if (!freshPr.isDraft) {
-        skippedPrs.push({
-          number: pr.number,
-          url: pr.url,
-          reason: 'PR is no longer a draft; left open for human review',
-        });
-        continue;
-      }
-      if (
-        freshPr.baseRefName !== branch ||
-        !isTrustedAutofixCiPr(freshPr, persistedOpenNumbers) ||
-        !initialMarker ||
-        !freshMarker ||
-        freshMarker.branch !== branch ||
-        freshMarker.sig12 !== initialMarker.sig12 ||
-        freshMarker.runId !== initialMarker.runId ||
-        freshMarker.workflowName !== initialMarker.workflowName ||
-        freshMarker.workflowId !== initialMarker.workflowId
-      ) {
-        skippedPrs.push({
-          number: pr.number,
-          url: pr.url,
-          reason: 'PR base, trust, or marker changed before closing; left open',
+          reason: freshPrReason,
         });
         continue;
       }
@@ -2080,6 +2081,32 @@ export async function runReconcile(options: {
           number: pr.number,
           url: pr.url,
           reason: freshBlockedReason,
+        });
+        continue;
+      }
+      const finalTipSha = await provider.getBranchTipSha({
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+      });
+      if (finalTipSha !== latestTipSha) {
+        tipMovedDuringClose = true;
+        const reason = `branch "${branch}" tip moved from ${latestTipSha.slice(0, 12)} to ${finalTipSha.slice(0, 12)} during CI refresh; skipped close`;
+        blockedDrafts.push(`#${pr.number} (${reason})`);
+        skippedPrs.push({ number: pr.number, url: pr.url, reason });
+        continue;
+      }
+      const finalPrReason = prIneligibleReason(
+        await loadPrState(pr.number),
+        initialMarker,
+      );
+      if (finalPrReason) {
+        blockedDrafts.push(`#${pr.number} (${finalPrReason})`);
+        skippedPrs.push({
+          number: pr.number,
+          url: pr.url,
+          reason: finalPrReason,
         });
         continue;
       }

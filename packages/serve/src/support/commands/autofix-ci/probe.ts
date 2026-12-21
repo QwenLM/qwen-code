@@ -588,6 +588,44 @@ function findLastGreenSha(runs: readonly CiWorkflowRun[]): string | null {
   return null;
 }
 
+async function confirmGreenBaselineSha(input: {
+  provider: CiGuardProvider;
+  host: string;
+  owner: string;
+  repo: string;
+  branch: string;
+  sha: string;
+  workflows: readonly string[];
+  ignoreWorkflows: readonly string[];
+}): Promise<boolean> {
+  if (!input.provider.listTipRuns) return true;
+  try {
+    const res = await input.provider.listTipRuns({
+      host: input.host,
+      owner: input.owner,
+      repo: input.repo,
+      branch: input.branch,
+      headSha: input.sha,
+    });
+    if (!res.complete) return false;
+    const latestPerWorkflow = new Map<string, CiWorkflowRun>();
+    for (const run of sortRunsNewestFirst(res.runs)) {
+      if (run.headSha !== input.sha) continue;
+      if (
+        !matchesWorkflowFilter(run.name, input.workflows, input.ignoreWorkflows)
+      ) {
+        continue;
+      }
+      const key = workflowGroupKey(run);
+      if (!latestPerWorkflow.has(key)) latestPerWorkflow.set(key, run);
+    }
+    const entries = [...latestPerWorkflow.values()];
+    return entries.length > 0 && entries.every(isSettledGreenRun);
+  } catch {
+    return false;
+  }
+}
+
 export async function runProbe(
   options: ProbeOptions = {},
 ): Promise<ProbeResult> {
@@ -707,13 +745,28 @@ export async function runProbe(
     const filteredRuns = allRuns.filter((run) =>
       matchesWorkflowFilter(run.name, config.workflows, config.ignoreWorkflows),
     );
-    const lastGreenSha = tipComplete
+    const previousBaseline = existingState.lastProbe?.lastGreenSha ?? null;
+    const proposedGreenSha = tipComplete
       ? findLastGreenSha(filteredRuns)
-      : (findLastGreenSha(
-          filteredRuns.filter((run) => run.headSha !== tipSha),
-        ) ??
-        existingState.lastProbe?.lastGreenSha ??
-        null);
+      : findLastGreenSha(filteredRuns.filter((run) => run.headSha !== tipSha));
+    let lastGreenSha: string | null;
+    if (proposedGreenSha === null) {
+      lastGreenSha = tipComplete ? null : previousBaseline;
+    } else if (proposedGreenSha === tipSha) {
+      lastGreenSha = tipComplete ? proposedGreenSha : previousBaseline;
+    } else {
+      const confirmed = await confirmGreenBaselineSha({
+        provider,
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+        sha: proposedGreenSha,
+        workflows: config.workflows,
+        ignoreWorkflows: config.ignoreWorkflows,
+      });
+      lastGreenSha = confirmed ? proposedGreenSha : previousBaseline;
+    }
 
     const openPrs = await provider.listOpenPrs({
       host: repoInfo.host,

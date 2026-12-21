@@ -345,8 +345,8 @@ describe('autofix-ci signature & guardrails', () => {
     ]) {
       expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }
-    const zeroContext = (line: string) =>
-      `diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -2,0 +3,1 @@\n+${line}`;
+    const zeroContext = (line: string, lineNo = 3) =>
+      `diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -${lineNo - 1},0 +${lineNo},1 @@\n+${line}`;
     expect(
       detectAddedTestSkips(zeroContext('  { skip: true },'), {
         readSource: () =>
@@ -359,5 +359,17 @@ describe('autofix-ci signature & guardrails', () => {
           'it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n',
       }),
     ).toEqual([]);
+    expect(
+      detectAddedTestSkips(zeroContext('      true,', 5), {
+        readSource: () =>
+          "test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n",
+      }),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(zeroContext("  { skip: 'flaky on macOS' },", 3), {
+        readSource: () =>
+          "test(\n  'adds',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
+      }),
+    ).toEqual(['js_ts_test_skip']);
   });
 });

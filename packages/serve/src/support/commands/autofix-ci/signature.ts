@@ -1113,7 +1113,8 @@ export function matchGlobPath(filePath: string, pattern: string): boolean {
 
 const UNDER_TEST_DIR_RE = /(?:^|\/)(?:__tests__|tests?|specs?)\//i;
 const JS_TS_EXT_RE = /\.[cm]?[jt]sx?$/i;
-const JS_TS_TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+const JS_TS_TEST_FILE_RE =
+  /(?:^|\/)(?:test\.[cm]?[jt]sx?|test-[^/]+\.[cm]?[jt]sx?|[^/]+[-_]test\.[cm]?[jt]sx?|[^/]+\.(?:test|spec)\.[cm]?[jt]sx?)$/i;
 const isJsTsTestFile = (file: string): boolean =>
   JS_TS_EXT_RE.test(file) &&
   (JS_TS_TEST_FILE_RE.test(file) || UNDER_TEST_DIR_RE.test(file));
@@ -1477,7 +1478,7 @@ interface TestCallOptionTracker {
 }
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*true\b/;
+  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*(?:true\b|''|""|``)/;
 
 /**
  * Stack-based scanner for `it/test/describe(...)` argument lists across nested
@@ -1631,9 +1632,6 @@ function scanJsTestCallsOnLine(
     }
     if (ch === '}') {
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
-        if (JS_SKIP_OPTION_RE.test(top.optionText)) {
-          foundSkip = true;
-        }
         top.inOptionsObject = false;
         top.optionText = '';
       }
@@ -1642,8 +1640,9 @@ function scanJsTestCallsOnLine(
       continue;
     }
     if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
+      const wasMatching = JS_SKIP_OPTION_RE.test(top.optionText);
       top.optionText += ch;
-      if (JS_SKIP_OPTION_RE.test(top.optionText)) {
+      if (!wasMatching && JS_SKIP_OPTION_RE.test(top.optionText)) {
         foundSkip = true;
       }
     }
@@ -1710,13 +1709,11 @@ function detectJsTestSkipsInSource(
     if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
       hits.add('js_ts_test_skip');
     }
-    if (!isAdded) {
-      for (const call of jsCallState.callStack) call.optionText = '';
-      continue;
-    }
-    for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
-      if (!matchesFile(file)) continue;
-      if (re.test(sanitized)) hits.add(label);
+    if (isAdded) {
+      for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
+        if (!matchesFile(file)) continue;
+        if (re.test(sanitized)) hits.add(label);
+      }
     }
   }
   return [...hits];
@@ -1886,9 +1883,6 @@ export function detectAddedTestSkips(
         );
       if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
         hits.add('js_ts_test_skip');
-      }
-      if (!isAdded) {
-        for (const call of jsCallState.callStack) call.optionText = '';
       }
     }
     if (isAdded) {

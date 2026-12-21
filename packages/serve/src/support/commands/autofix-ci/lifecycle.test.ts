@@ -501,6 +501,35 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     const state = readCiState(autofixCiPaths(cloneDir, 'main').statePath);
     expect(state?.lastProbe?.action).not.toBe('healthy');
   });
+  it('rechecks tip and PR state after the pre-close CI refresh', async () => {
+    const closePrSpy = vi.fn();
+    const base = makeFailingProvider({
+      tipConclusion: 'success',
+      closePrSpy,
+      openPrs: [fixPr(70, 101)],
+    });
+    await runProbe({ cwd: cloneDir, ...REPO, provider: base });
+    let prCalls = 0;
+    const readyLate = await reconcile({
+      ...base,
+      getPullRequest: async () =>
+        ++prCalls === 1 ? fixPr(70, 101) : fixPr(70, 101, { isDraft: false }),
+    });
+    expect(readyLate.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    expect(readyLate.skippedPrs[0]?.reason).toMatch(/no longer a draft/);
+    const state = readCiState(autofixCiPaths(cloneDir, 'main').statePath);
+    expect(state?.lastProbe?.action).not.toBe('healthy');
+    let tipCalls = 0;
+    const movedLate = await reconcile({
+      ...base,
+      getBranchTipSha: async () =>
+        ++tipCalls < 3 ? brokenSha : 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee',
+    });
+    expect(movedLate.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    expect(movedLate.skippedPrs[0]?.reason).toMatch(/during CI refresh/);
+  });
   it('looks up the original workflow by marker run id before treating a same-name run as recovered', async () => {
     const tip = 'abababababababababababababababababababab';
     const closePrSpy = vi.fn();
