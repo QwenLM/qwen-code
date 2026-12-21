@@ -325,6 +325,11 @@ describe('extractShellOperations', () => {
       [read('/etc/passwd')],
     ],
     [
+      'command builtin: preserves quoted filenames containing spaces',
+      'command -p -- /usr/bin/cat "/work/private/my secret.txt"',
+      [read('/work/private/my secret.txt')],
+    ],
+    [
       'command -v: lookup-only does not execute inner command',
       'command -v cat',
       [],
@@ -333,6 +338,16 @@ describe('extractShellOperations', () => {
       'exec builtin: transparent wrapper skips -a arg0',
       'exec -a fake /usr/bin/cat /etc/passwd',
       [read('/etc/passwd')],
+    ],
+    [
+      'exec builtin: preserves single-quoted filenames containing spaces',
+      "exec -a fake /usr/bin/cat '/work/private/my secret.txt'",
+      [read('/work/private/my secret.txt')],
+    ],
+    [
+      'nested wrappers: preserve token boundaries for quoted paths with spaces',
+      'sudo -u root env FOO=1 command cat "dir with spaces/my secret.txt"',
+      [read('/home/user/project/dir with spaces/my secret.txt')],
     ],
     [
       'timeout cmd: transparent wrapper',

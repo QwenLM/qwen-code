@@ -133,6 +133,55 @@ describe('handleAtCommand read permission deny enforcement', () => {
     );
   });
 
+  it('blocks symlinks located inside a Read-denied subtree even when their target is outside', async () => {
+    const symlinkPath = path.join(testRootDir, 'private', 'link-to-public.txt');
+    const targetPath = path.join(testRootDir, 'public', 'readme.txt');
+    await fsPromises.symlink(targetPath, symlinkPath);
+
+    expect(
+      await isAtReadDenied(mockConfig, symlinkPath, false, targetPath),
+    ).toBe(true);
+
+    const result = await handleAtCommand({
+      query: 'Inspect @private/link-to-public.txt',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 21,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    expect(JSON.stringify(result.processedQuery)).not.toContain(
+      'PUBLIC-CONTENT',
+    );
+    expect(mockOnDebugMessage).toHaveBeenCalledWith(
+      expect.stringContaining('denied by read permission rules'),
+    );
+  });
+
+  it('blocks directory symlinks located inside a Read-denied subtree pointing to an allowed directory', async () => {
+    const symlinkDir = path.join(testRootDir, 'private', 'public-link');
+    const targetDir = path.join(testRootDir, 'public');
+    await fsPromises.symlink(targetDir, symlinkDir);
+
+    expect(await isAtReadDenied(mockConfig, symlinkDir, true, targetDir)).toBe(
+      true,
+    );
+
+    const result = await handleAtCommand({
+      query: 'List @private/public-link',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 22,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    expect(JSON.stringify(result.processedQuery)).not.toContain(
+      'PUBLIC-CONTENT',
+    );
+  });
+
   it('blocks directory @-references when the directory subtree is Read-denied', async () => {
     expect(
       await isAtReadDenied(mockConfig, path.join(testRootDir, 'private'), true),

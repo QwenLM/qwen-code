@@ -91,28 +91,36 @@ export interface ResolveAtCommandResult extends HandleAtCommandResult {
 
 /**
  * Returns true when an explicit read permission deny rule forbids reading
- * `targetPath` (used by `@`-reference expansion across CLI and ACP sessions
- * so prompt-level file references cannot bypass user or enterprise deny rules).
+ * `targetPath` or its optional resolved `canonicalPath` (used by `@`-reference
+ * expansion across CLI and ACP sessions so prompt-level file references cannot
+ * bypass user or enterprise deny rules in either symlink direction).
  */
 export async function isAtReadDenied(
   config: Config,
   targetPath: string,
   isDirectory: boolean,
+  canonicalPath?: string,
 ): Promise<boolean> {
   const pm = config.getPermissionManager?.();
   if (!pm) return false;
   const toolName = isDirectory ? ToolNames.LS : ToolNames.READ_FILE;
-  if ((await pm.evaluate({ toolName, filePath: targetPath })) === 'deny') {
-    return true;
-  }
-  if (
-    isDirectory &&
-    (await pm.evaluate({
-      toolName: ToolNames.READ_FILE,
-      filePath: path.join(targetPath, '__dir_probe__'),
-    })) === 'deny'
-  ) {
-    return true;
+  const candidatePaths =
+    canonicalPath && canonicalPath !== targetPath
+      ? [targetPath, canonicalPath]
+      : [targetPath];
+  for (const candidatePath of candidatePaths) {
+    if ((await pm.evaluate({ toolName, filePath: candidatePath })) === 'deny') {
+      return true;
+    }
+    if (
+      isDirectory &&
+      (await pm.evaluate({
+        toolName: ToolNames.READ_FILE,
+        filePath: path.join(candidatePath, '__dir_probe__'),
+      })) === 'deny'
+    ) {
+      return true;
+    }
   }
   return false;
 }
@@ -311,6 +319,7 @@ export async function resolveAtCommandQuery({
   const contentLabelsForDisplay: string[] = [];
   const displayPaths = new Map<string, string>();
   const displayPathsByCanonicalPath = new Map<string, Set<string>>();
+  const suppliedPathsByCanonicalPath = new Map<string, Set<string>>();
   const ignoredByReason: Record<string, string[]> = {
     git: [],
     qwen: [],
@@ -559,7 +568,14 @@ export async function resolveAtCommandQuery({
           );
           continue;
         }
-        if (await isAtReadDenied(config, canonicalPath, stats.isDirectory())) {
+        if (
+          await isAtReadDenied(
+            config,
+            absolutePath,
+            stats.isDirectory(),
+            canonicalPath,
+          )
+        ) {
           onDebugMessage(
             `Path ${pathName} is denied by read permission rules and will be skipped.`,
           );
@@ -578,6 +594,10 @@ export async function resolveAtCommandQuery({
           displayPathsByCanonicalPath.get(canonicalPath) ?? new Set<string>();
         canonicalDisplays.add(pathName);
         displayPathsByCanonicalPath.set(canonicalPath, canonicalDisplays);
+        const canonicalSupplied =
+          suppliedPathsByCanonicalPath.get(canonicalPath) ?? new Set<string>();
+        canonicalSupplied.add(absolutePath);
+        suppliedPathsByCanonicalPath.set(canonicalPath, canonicalSupplied);
         resolvedSuccessfully = true;
       } catch (error) {
         if (isNodeError(error) && error.code === 'ENOENT') {
@@ -1144,6 +1164,28 @@ export async function resolveAtCommandQuery({
     try {
       const currentPath = await fs.realpath(approvedPath);
       const stats = await fs.stat(currentPath);
+      const suppliedPaths = suppliedPathsByCanonicalPath.get(approvedPath);
+      let readDenied = await isAtReadDenied(
+        config,
+        currentPath,
+        stats.isDirectory(),
+      );
+      if (!readDenied && suppliedPaths) {
+        for (const suppliedPath of suppliedPaths) {
+          if (
+            suppliedPath !== currentPath &&
+            (await isAtReadDenied(
+              config,
+              suppliedPath,
+              stats.isDirectory(),
+              currentPath,
+            ))
+          ) {
+            readDenied = true;
+            break;
+          }
+        }
+      }
       if (
         currentPath === approvedPath &&
         (stats.isFile() || stats.isDirectory()) &&
@@ -1151,7 +1193,7 @@ export async function resolveAtCommandQuery({
           isSubpath(projectTempDir, currentPath) ||
           config.getWorkspaceContext().isPathWithinWorkspace(currentPath)) &&
         getIgnoreReason(currentPath) === undefined &&
-        !(await isAtReadDenied(config, currentPath, stats.isDirectory()))
+        !readDenied
       ) {
         revalidatedPathSpecs.push(currentPath);
         const displayPath = displayPaths.get(approvedPath);

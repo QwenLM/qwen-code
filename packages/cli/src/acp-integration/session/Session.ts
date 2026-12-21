@@ -18942,7 +18942,18 @@ export class Session implements SessionContext {
           continue;
         }
         const stats = statSync(textPath);
-        if (await isAtReadDenied(this.config, textPath, stats.isDirectory())) {
+        const suppliedPath = path.resolve(
+          this.config.getTargetDir(),
+          displayPath,
+        );
+        if (
+          await isAtReadDenied(
+            this.config,
+            suppliedPath,
+            stats.isDirectory(),
+            textPath,
+          )
+        ) {
           continue;
         }
         revalidatedTextPaths.push(textPath);

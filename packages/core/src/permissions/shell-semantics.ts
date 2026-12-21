@@ -2297,6 +2297,79 @@ function normalizeCommandName(rawName: string): string {
 // Main entry point
 // ─────────────────────────────────────────────────────────────────────────────
 
+function extractOperationsFromTokens(
+  rawTokens: readonly string[],
+  cwd: string,
+): ShellOperation[] {
+  let idx = 0;
+  while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
+    idx++;
+  }
+
+  const rawCmdName = rawTokens[idx];
+  if (!rawCmdName) return [];
+
+  const cmdName = normalizeCommandName(rawCmdName);
+
+  // ── Transparent prefix commands ───────────────────────────────────────────
+  if (PREFIX_COMMANDS.has(cmdName)) {
+    const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
+    // Find where the actual command starts (after flags, flag-values, and env
+    // variable assignments).  For example:
+    //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
+    let startIdx = idx + 1;
+    let isLookupOnly = false;
+    while (startIdx < rawTokens.length) {
+      const t = rawTokens[startIdx]!;
+      if (t === '--') {
+        startIdx++;
+        break;
+      }
+      if (t.startsWith('-')) {
+        if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
+          isLookupOnly = true;
+        }
+        // Skip the flag itself
+        startIdx++;
+        // If this flag takes a separate value argument, skip that too
+        if (
+          flagsWithVal?.has(t) &&
+          startIdx < rawTokens.length &&
+          !rawTokens[startIdx]!.startsWith('-')
+        ) {
+          startIdx++;
+        }
+      } else if (isEnvAssignmentToken(t)) {
+        // Environment variable assignment: skip
+        startIdx++;
+      } else {
+        break;
+      }
+    }
+    // `timeout DURATION command` — the duration is a numeric positional that
+    // precedes the actual command.  Skip it.
+    if (
+      cmdName === 'timeout' &&
+      startIdx < rawTokens.length &&
+      /^\d/.test(rawTokens[startIdx]!)
+    ) {
+      startIdx++;
+    }
+    if (!isLookupOnly && startIdx < rawTokens.length) {
+      // Preserve exact token boundaries when unwrapping prefix commands
+      // (avoid joining with spaces and re-tokenizing stripped quotes).
+      return extractOperationsFromTokens(rawTokens.slice(startIdx), cwd);
+    }
+    return [];
+  }
+
+  return extractShellArgumentOperations(
+    cmdName,
+    rawTokens.slice(idx + 1),
+    cwd,
+  );
+}
+
 /**
  * Extract virtual file/network operations from a single simple shell command.
  *
@@ -2334,74 +2407,7 @@ export function extractShellOperations(
   const { readFiles: redirectReads, writeFiles: redirectWrites } =
     extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
 
-  while (tokens[0] && isEnvAssignmentToken(tokens[0])) {
-    tokens.shift();
-  }
-
-  const rawCmdName = tokens[0];
-  if (!rawCmdName) {
-    // Only assignments and/or redirections were present.
-    return toRedirectOperations({
-      readFiles: redirectReads,
-      writeFiles: redirectWrites,
-    });
-  }
-
-  const cmdName = normalizeCommandName(rawCmdName);
-  const ops: ShellOperation[] = [];
-
-  // ── Transparent prefix commands ───────────────────────────────────────────
-  if (PREFIX_COMMANDS.has(cmdName)) {
-    const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
-    // Find where the actual command starts (after flags, flag-values, and env
-    // variable assignments).  For example:
-    //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
-    let startIdx = 1;
-    let isLookupOnly = false;
-    while (startIdx < tokens.length) {
-      const t = tokens[startIdx]!;
-      if (t === '--') {
-        startIdx++;
-        break;
-      }
-      if (t.startsWith('-')) {
-        if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
-          isLookupOnly = true;
-        }
-        // Skip the flag itself
-        startIdx++;
-        // If this flag takes a separate value argument, skip that too
-        if (
-          flagsWithVal?.has(t) &&
-          startIdx < tokens.length &&
-          !tokens[startIdx]!.startsWith('-')
-        ) {
-          startIdx++;
-        }
-      } else if (isEnvAssignmentToken(t)) {
-        // Environment variable assignment: skip
-        startIdx++;
-      } else {
-        break;
-      }
-    }
-    // `timeout DURATION command` — the duration is a numeric positional that
-    // precedes the actual command.  Skip it.
-    if (
-      cmdName === 'timeout' &&
-      startIdx < tokens.length &&
-      /^\d/.test(tokens[startIdx]!)
-    ) {
-      startIdx++;
-    }
-    if (!isLookupOnly && startIdx < tokens.length) {
-      // Reconstruct the inner command and recurse
-      const innerCommand = tokens.slice(startIdx).join(' ');
-      ops.push(...extractShellOperations(innerCommand, cwd));
-    }
-  } else {
-    ops.push(...extractShellArgumentOperations(cmdName, tokens.slice(1), cwd));
-  }
+  const ops = extractOperationsFromTokens(tokens, cwd);
 
   // Append redirect-derived operations
   ops.push(
