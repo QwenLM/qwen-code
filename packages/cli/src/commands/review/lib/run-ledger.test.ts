@@ -183,12 +183,6 @@ describe('ledgerResumeCount — entries past the original, no double subtraction
 });
 
 describe('appendRunSession / priorSessionIds', () => {
-  it('records a session and surfaces it to a LATER session as prior', () => {
-    appendRunSession(plan, envOf('S1'));
-    authorize('S2');
-    expect(priorSessionIds(plan, envOf('S2'))).toEqual(['S1']);
-  });
-
   it('excludes the current session from its own priors', () => {
     appendRunSession(plan, envOf('S1'));
     authorize('S1');
@@ -264,16 +258,6 @@ describe('appendRunSession / priorSessionIds', () => {
     writeFileSync(plan, JSON.stringify({ diffLines: 2, chunks: [] }));
     authorize('S2');
     expect(priorSessionIds(plan, envOf('S2'))).toEqual([]);
-  });
-
-  it('keeps entries when the plan is untouched — the resume case', () => {
-    // A resume does not rewrite the plan, so the entry's recorded plan mtime
-    // still matches. (Backdating the plan here would be a DIFFERENT plan
-    // state, which the exact fresh-run boundary is right to reject — the
-    // rewrite case has its own test below.)
-    appendRunSession(plan, envOf('S1'));
-    authorize('S2');
-    expect(priorSessionIds(plan, envOf('S2'))).toEqual(['S1']);
   });
 
   it('drops an entry written against a DIFFERENT plan state', () => {

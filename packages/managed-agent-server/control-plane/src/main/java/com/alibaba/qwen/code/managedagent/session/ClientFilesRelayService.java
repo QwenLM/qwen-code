@@ -6,6 +6,8 @@ import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModel
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Registration;
 import com.alibaba.qwen.code.managedagent.contracts.clientfiles.ClientFilesModels.Status;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ClientFilesRelay;
@@ -18,7 +20,9 @@ import jakarta.annotation.PreDestroy;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -33,9 +37,12 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Ephemeral client filesystem registrations. The browser keeps its directory
@@ -60,6 +67,14 @@ public class ClientFilesRelayService {
     private final ManagedAgentSettings settings;
     private final HarnessConnector harness;
     private final ObjectMapper json;
+    private final ExecutorService executor;
+    private final WriterCredentialPolicy credentials;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
 
     /**
      * Pending MCP waiters, settled by one shared poller instead of one
@@ -68,6 +83,8 @@ public class ClientFilesRelayService {
      */
     private final ConcurrentHashMap<WaiterKey, CopyOnWriteArrayList<Waiter>> waiters =
             new ConcurrentHashMap<>();
+    private final AtomicBoolean polling = new AtomicBoolean();
+    private volatile boolean shuttingDown;
     private final ScheduledExecutorService waiterPoller =
             Executors.newSingleThreadScheduledExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "client-files-waiter-poller");
@@ -78,20 +95,50 @@ public class ClientFilesRelayService {
     public ClientFilesRelayService(ClientFilesRelay relay, ManagedAgentService agentService,
             ManagedWorkspaceRegistry workspaces, ManagedAgentSettings settings,
             HarnessConnector harness,
-            @Qualifier("managedAgentObjectMapper") ObjectMapper json) {
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            @Qualifier("managedAgentExecutor") ExecutorService executor) {
         this.relay = relay;
         this.agentService = agentService;
         this.workspaces = workspaces;
         this.settings = settings;
         this.harness = harness;
         this.json = json;
-        waiterPoller.scheduleWithFixedDelay(this::settleWaiters,
-                POLL_INTERVAL_MILLIS, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+        this.executor = executor;
+        this.credentials = new WriterCredentialPolicy(settings);
     }
 
     @PreDestroy
     void shutdown() {
+        shuttingDown = true;
         waiterPoller.shutdownNow();
+        waiters.forEach((key, list) -> {
+            if (waiters.remove(key, list)) {
+                for (Waiter waiter : list) {
+                    settle(waiter, null, "client_files_shutdown");
+                }
+            }
+        });
+    }
+
+    private void schedulePollerIfNeeded() {
+        if (!shuttingDown && !waiters.isEmpty() && polling.compareAndSet(false, true)) {
+            try {
+                waiterPoller.schedule(this::pollWaitersTick, POLL_INTERVAL_MILLIS, TimeUnit.MILLISECONDS);
+            } catch (RuntimeException rejected) {
+                polling.set(false);
+            }
+        }
+    }
+
+    private void pollWaitersTick() {
+        try {
+            settleWaiters();
+        } finally {
+            polling.set(false);
+            if (!shuttingDown && !waiters.isEmpty()) {
+                schedulePollerIfNeeded();
+            }
+        }
     }
 
     private record WaiterKey(String tenant, String session, long generation, String requestId) { }
@@ -99,11 +146,14 @@ public class ClientFilesRelayService {
     private static final class Waiter {
         private final long deadline;
         private final JsonNode id;
+        private final ManagedTracer.SpanHandle span;
+        private final AtomicBoolean settled = new AtomicBoolean();
         private final CompletableFuture<String> future = new CompletableFuture<>();
 
-        private Waiter(long deadline, JsonNode id) {
+        private Waiter(long deadline, JsonNode id, ManagedTracer.SpanHandle span) {
             this.deadline = deadline;
             this.id = id;
+            this.span = span;
         }
     }
 
@@ -114,9 +164,11 @@ public class ClientFilesRelayService {
         requireExecutionAuthority(tenant, actor, session);
         String relayUrl = requireRelayUrl();
         long now = System.currentTimeMillis();
-        byte[] secret = new byte[32];
+        // A refused registration rewinds the generation, so the token is bound to a fresh nonce instead.
+        byte[] secret = new byte[16];
         RANDOM.nextBytes(secret);
-        String token = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String nonce = Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
+        String token = credentials.clientFilesToken(tenant, session, SERVER_ID, nonce);
         long expiresAt = now + settings.getClientFiles().getBindingTtl().toMillis();
         // The compensation target must be the binding this attempt atomically
         // replaced, not one read here outside the store lock: a concurrent
@@ -127,15 +179,20 @@ public class ClientFilesRelayService {
         Binding previous = outcome.previous();
         int toolCount;
         try {
-            Map<String, Object> registered = harness.clientFilesOperation(tenant, session, Map.of(
-                    "action", "register",
-                    "serverId", binding.serverId(),
-                    "generation", binding.generation(),
-                    "url", relayEndpoint(relayUrl, session),
-                    "token", token));
+            // The pool connector waits for a claim of a released Session only on a virtual thread.
+            Map<String, Object> registered = executor.submit(() -> harness.clientFilesOperation(tenant, session,
+                    Map.of("action", "register",
+                            "serverId", binding.serverId(),
+                            "generation", binding.generation(),
+                            "url", relayEndpoint(relayUrl, session),
+                            "token", token,
+                            "tokenNonce", nonce))).get();
             toolCount = registered.get("toolCount") instanceof Number count
                     ? count.intValue() : 0;
-        } catch (RuntimeException cause) {
+        } catch (RuntimeException | ExecutionException | InterruptedException cause) {
+            if (cause instanceof InterruptedException) {
+                Thread.currentThread().interrupt();
+            }
             LOG.warn("Client files registration dispatch failed for session {}", session, cause);
             long compensationNow = System.currentTimeMillis();
             // The harness keeps its previous client and credential when the
@@ -344,7 +401,7 @@ public class ClientFilesRelayService {
         // A null answer means failure; each waiter keeps its original id node
         // so a numeric JSON-RPC id is not coerced to a string.
         completeWaiters(tenant, session, binding.generation(), requestId,
-                answer ? responseJson : null);
+                answer ? responseJson : null, answer ? null : errorCode);
     }
 
     /**
@@ -379,34 +436,55 @@ public class ClientFilesRelayService {
         if (method == null || !method.isTextual() || method.asText().isBlank()) {
             throw error(400, "client_files_invalid");
         }
+        ManagedTracer.SpanHandle span = tracer.spanBuilder("managed_agent.client_files.relay")
+                .attribute("managed_agent.tenant_id", tenant)
+                .attribute("session.id", session)
+                .attribute("managed_agent.client_files.method", method.asText())
+                .startDetached();
+        try {
+            return forward(binding, request.get("id"), body, span);
+        } catch (RuntimeException refused) {
+            span.recordSafeError(refused);
+            span.end();
+            throw refused;
+        }
+    }
+
+    private CompletableFuture<String> forward(Binding binding, JsonNode id, String body,
+            ManagedTracer.SpanHandle span) {
         long now = System.currentTimeMillis();
-        JsonNode id = request.get("id");
         if (id == null || id.isNull()) {
-            enqueue(binding, "n-" + UUID.randomUUID(), body, now);
+            try (var ignored = span.makeCurrent()) {
+                enqueue(binding, "n-" + UUID.randomUUID(), body, now);
+            }
+            span.setAttribute("managed_agent.outcome", "notification_enqueued");
+            span.end();
             return CompletableFuture.completedFuture(null);
         }
         String requestId = id.asText();
         if (requestId.isBlank() || requestId.length() > 128) {
             throw error(400, "client_files_invalid");
         }
-        try {
+        span.setAttribute("managed_agent.request_id", requestId);
+        try (var ignored = span.makeCurrent()) {
             enqueue(binding, requestId, body, now);
-        } catch (org.springframework.dao.DuplicateKeyException retried) {
+        } catch (DuplicateKeyException retried) {
             // A retried JSON-RPC id attaches to the existing queue row; the
             // waiter shares its answer (or its settled failure).
         }
         long deadline = now + settings.getClientFiles().getRequestTtl().toMillis();
-        Waiter waiter = new Waiter(deadline, id);
+        Waiter waiter = new Waiter(deadline, id, span);
         // Publish atomically: a separate computeIfAbsent + add lets a concurrent
         // settleWaiters removal detach the fresh list between the two calls,
         // stranding the waiter's future until the controller timeout.
-        waiters.compute(new WaiterKey(tenant, session, binding.generation(), requestId),
+        waiters.compute(new WaiterKey(binding.tenantId(), binding.sessionId(), binding.generation(), requestId),
                 (key, list) -> {
                     CopyOnWriteArrayList<Waiter> target =
                             list == null ? new CopyOnWriteArrayList<>() : list;
                     target.add(waiter);
                     return target;
                 });
+        schedulePollerIfNeeded();
         return waiter.future;
     }
 
@@ -416,49 +494,79 @@ public class ClientFilesRelayService {
      * with the structured offline error.
      */
     void settleWaiters() {
-        long now = System.currentTimeMillis();
-        waiters.forEach((key, list) -> {
-            for (Waiter waiter : list) {
-                String answer;
-                if (now >= waiter.deadline) {
-                    answer = offlineError(waiter.id);
-                } else {
-                    QueuedRequest row;
-                    try {
-                        row = relay.request(key.tenant(), key.session(), key.generation(),
-                                key.requestId());
-                    } catch (RuntimeException unavailable) {
-                        // Transient store failure: retry next tick; the
-                        // deadline still bounds the wait.
-                        continue;
+        try {
+            long now = System.currentTimeMillis();
+            waiters.forEach((key, list) -> {
+                for (Waiter waiter : list) {
+                    String answer;
+                    String failureCode = null;
+                    if (now >= waiter.deadline) {
+                        answer = null;
+                        failureCode = "client_files_timeout";
+                    } else {
+                        QueuedRequest row;
+                        try {
+                            row = relay.request(key.tenant(), key.session(), key.generation(),
+                                    key.requestId());
+                        } catch (RuntimeException unavailable) {
+                            // Transient store failure: retry next tick; the
+                            // deadline still bounds the wait.
+                            continue;
+                        }
+                        if (row != null && ClientFilesModels.REQUEST_QUEUED.equals(row.state())) {
+                            continue;
+                        }
+                        answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
+                                ? row.responseJson() : null;
+                        if (answer == null) {
+                            failureCode = row != null && row.errorCode() != null && !row.errorCode().isBlank()
+                                    ? row.errorCode() : ClientFilesModels.ERROR_OFFLINE;
+                        }
                     }
-                    if (row != null && ClientFilesModels.REQUEST_QUEUED.equals(row.state())) {
-                        continue;
-                    }
-                    answer = row != null && ClientFilesModels.REQUEST_ANSWERED.equals(row.state())
-                            ? row.responseJson() : offlineError(waiter.id);
+                    list.remove(waiter);
+                    settle(waiter, answer, failureCode);
                 }
-                list.remove(waiter);
-                waiter.future.complete(answer);
+                // Remove only if still empty, atomically against a concurrent mcp()
+                // compute that may have added a waiter to this same list.
+                waiters.computeIfPresent(key, (k, l) -> l.isEmpty() ? null : l);
+            });
+        } catch (Throwable error) {
+            if (error instanceof Error fatal && !(fatal instanceof AssertionError)) {
+                throw fatal;
             }
-            // Remove only if still empty, atomically against a concurrent mcp()
-            // compute that may have added a waiter to this same list.
-            waiters.computeIfPresent(key, (k, l) -> l.isEmpty() ? null : l);
-        });
+            LOG.warn("client-files waiter settlement failed: {}", error.getMessage(), error);
+        }
     }
 
     private void completeWaiters(String tenant, String session, long generation,
-            String requestId, String responseJson) {
+            String requestId, String responseJson, String failureCode) {
         List<Waiter> list = waiters.remove(new WaiterKey(tenant, session, generation, requestId));
         if (list != null) {
             for (Waiter waiter : list) {
-                waiter.future.complete(responseJson != null
-                        ? responseJson : offlineError(waiter.id));
+                settle(waiter, responseJson, failureCode);
             }
         }
     }
 
-    @Scheduled(fixedDelay = 30_000)
+    /** Completes one waiter; a null response is the structured offline error. */
+    private void settle(Waiter waiter, String responseJson, String failureCode) {
+        if (!waiter.settled.compareAndSet(false, true)) {
+            return;
+        }
+        if (responseJson == null) {
+            String code = failureCode == null || failureCode.isBlank()
+                    ? ClientFilesModels.ERROR_OFFLINE : failureCode;
+            waiter.span.setAttribute("managed_agent.outcome", "failed");
+            waiter.span.setAttribute("managed_agent.error_code", code);
+            waiter.span.setError(code, null);
+        } else {
+            waiter.span.setAttribute("managed_agent.outcome", "answered");
+        }
+        waiter.span.end();
+        waiter.future.complete(responseJson != null ? responseJson : offlineError(waiter.id));
+    }
+
+    @Scheduled(scheduler = "managedAgentScheduler", fixedDelay = 30_000)
     public void expireRequests() {
         // Maintenance only: the sweeps create no state, so they must keep
         // running even when the feature flag is turned back off — otherwise

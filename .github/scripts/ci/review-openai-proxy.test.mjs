@@ -1,0 +1,568 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const proxy = fileURLToPath(
+  new URL('./review-openai-proxy.cjs', import.meta.url),
+);
+const proxyWrapper = fileURLToPath(
+  new URL('./run-with-openai-proxy.sh', import.meta.url),
+);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Boot the proxy against `upstream`; resolves to its loopback port. */
+async function startProxy(upstream, timeoutMs) {
+  const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-'));
+  const portFile = join(dir, 'port');
+  const keyFile = join(dir, 'key');
+  writeFileSync(keyFile, 'file-upstream-key');
+  const child = spawn(process.execPath, [proxy], {
+    env: {
+      ...process.env,
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+      HTTPS_PROXY: '',
+      HTTP_PROXY: '',
+      https_proxy: '',
+      http_proxy: '',
+      PATH: process.env.PATH,
+      PROXY_TOKEN: 'short-run-token',
+      UPSTREAM_API_KEY_FILE: keyFile,
+      UPSTREAM_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+      OPENAI_PROXY_PORT: '0',
+      OPENAI_PROXY_PORT_FILE: portFile,
+      OPENAI_PROXY_TIMEOUT_MS: String(timeoutMs),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  child.stderr.on('data', (data) => console.error(String(data)));
+  for (
+    let attempt = 0;
+    attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+    attempt++
+  ) {
+    await sleep(20);
+  }
+  return {
+    dir,
+    child,
+    port: Number(readFileSync(portFile, 'utf8')),
+    stop: async () => {
+      child.kill();
+      if (child.exitCode === null) await once(child, 'exit');
+      rmSync(dir, { recursive: true, force: true });
+    },
+  };
+}
+
+test('moves the model key behind the bearer and path boundary', async () => {
+  let proxied;
+  let upstream;
+  try {
+    const requests = [];
+    upstream = createServer(async (req, res) => {
+      let body = '';
+      for await (const chunk of req) body += chunk;
+      if (body === '{"stall":true}') {
+        res.writeHead(200);
+        res.flushHeaders();
+        return;
+      }
+      requests.push({
+        url: req.url,
+        authorization: req.headers.authorization,
+        customHeader: req.headers['x-test-header'],
+      });
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{}');
+    });
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    proxied = await startProxy(upstream, 250);
+    const { port } = proxied;
+    assert.ok(port > 0);
+    assert.equal(statSync(join(proxied.dir, 'port')).mode & 0o077, 0);
+    const request = (path, token, body = false) =>
+      fetch(`http://127.0.0.1:${port}${path}`, {
+        method: body ? 'POST' : 'GET',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'x-test-header': 'client',
+        },
+        body: body ? '{}' : undefined,
+      });
+    assert.equal(
+      (await request('/v1/chat/completions', 'wrong', true)).status,
+      401,
+    );
+    // Same length as the fixture token, so the length gate admits it and
+    // only the timing-safe content comparison can reject it (R3-4).
+    assert.equal(
+      (await request('/v1/chat/completions', 'short-run-tokeN', true)).status,
+      401,
+    );
+    // The fork lane exports a bare origin, so this is the production path.
+    assert.equal(
+      (await request('/chat/completions', 'short-run-token', true)).status,
+      200,
+    );
+    assert.equal(
+      (await request('/v1/other', 'short-run-token', true)).status,
+      403,
+    );
+    assert.equal((await request('/__health', '')).status, 200);
+    assert.equal(
+      (await request('/v1/chat/completions', 'short-run-token', true)).status,
+      200,
+    );
+    assert.equal((await request('/v1/responses', 'wrong', true)).status, 401);
+    assert.equal(
+      (await request('/v1/responses', 'short-run-token', false)).status,
+      403,
+    );
+    assert.equal(
+      (await request('/v1/responses/resp_123', 'short-run-token', true)).status,
+      403,
+    );
+    assert.equal(
+      (await request('/responses', 'short-run-token', true)).status,
+      200,
+    );
+    assert.equal(
+      (await request('/v1/responses', 'short-run-token', true)).status,
+      200,
+    );
+    // The proxy's own budget must be what rejects this, not the client's
+    // signal: the caller's abort is far longer than OPENAI_PROXY_TIMEOUT_MS
+    // (R3-6).
+    for (const stallPath of ['/v1/chat/completions', '/v1/responses']) {
+      const started = Date.now();
+      await assert.rejects(
+        fetch(`http://127.0.0.1:${port}${stallPath}`, {
+          method: 'POST',
+          headers: { authorization: 'Bearer short-run-token' },
+          body: '{"stall":true}',
+          signal: AbortSignal.timeout(20_000),
+        }),
+      );
+      assert.ok(Date.now() - started < 5_000);
+    }
+    assert.deepEqual(requests, [
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+      {
+        url: '/v1/responses',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+      {
+        url: '/v1/responses',
+        authorization: 'Bearer file-upstream-key',
+        customHeader: undefined,
+      },
+    ]);
+  } finally {
+    await proxied?.stop();
+    upstream?.close();
+  }
+});
+
+test('aborts the upstream when the client drops before its headers', async () => {
+  for (const requestPath of ['/v1/chat/completions', '/v1/responses']) {
+    let proxied;
+    let upstream;
+    try {
+      let upstreamGone;
+      const gone = new Promise((resolve) => {
+        upstreamGone = resolve;
+      });
+      upstream = createServer(async (req, res) => {
+        for await (const chunk of req) {
+          // Drain the body so the disconnect is observable on the response.
+          void chunk;
+        }
+        req.socket.on('close', upstreamGone);
+        res.socket?.on('close', upstreamGone);
+        // Headers never arrive inside the test's window. Unref'd: an armed
+        // timer keeps the process alive to its 10 s deadline after the test
+        // ends, and this file runs in both helper lanes.
+        setTimeout(() => res.end('{}'), 10_000).unref();
+      });
+      upstream.listen(0, '127.0.0.1');
+      await once(upstream, 'listening');
+      proxied = await startProxy(upstream, 600_000);
+      const body = '{}';
+      const socket = connect(proxied.port, '127.0.0.1');
+      await once(socket, 'connect');
+      socket.write(
+        `POST ${requestPath} HTTP/1.1\r\n` +
+          'host: 127.0.0.1\r\n' +
+          'authorization: Bearer short-run-token\r\n' +
+          'content-type: application/json\r\n' +
+          `content-length: ${body.length}\r\n\r\n${body}`,
+      );
+      await sleep(300);
+      socket.destroy();
+      const outcome = await Promise.race([
+        gone.then(() => 'closed'),
+        sleep(3_000).then(() => 'open'),
+      ]);
+      assert.equal(outcome, 'closed', `expected abort for ${requestPath}`);
+    } finally {
+      await proxied?.stop();
+      upstream?.close();
+    }
+  }
+});
+
+test('refuses wildcard, public and IPv6 OPENAI_PROXY_BIND_HOST values', () => {
+  // `::1` is refused because run-with-openai-proxy.sh interpolates the bind
+  // host unbracketed into http:// URLs; 172.15/172.32 pin both edges of the
+  // 172.16/12 range the acceptance table below asserts on.
+  for (const unsafeHost of [
+    '0.0.0.0',
+    '::',
+    '::1',
+    '8.8.8.8',
+    'example.com',
+    '172.15.255.254',
+    '172.32.0.1',
+  ]) {
+    const result = spawnSync(process.execPath, [proxy], {
+      encoding: 'utf8',
+      // Without a timeout a proxy that wrongly accepts the host binds and
+      // stays up, so this assertion blocks until the CI job timeout.
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY: 'real-secret',
+        UPSTREAM_BASE_URL: 'http://127.0.0.1:1/v1',
+        OPENAI_PROXY_BIND_HOST: unsafeHost,
+        OPENAI_PROXY_PORT: '0',
+      },
+    });
+    assert.notEqual(
+      result.status,
+      0,
+      `expected bind host ${unsafeHost} to be rejected`,
+    );
+    assert.match(result.stderr, /refused unsafe bind host/);
+  }
+});
+
+test('accepts RFC 1918 OPENAI_PROXY_BIND_HOST values', () => {
+  // Only the allowlist decision is observable here: these addresses are not
+  // local to the test host, so the proxy is refused by the kernel afterwards.
+  for (const privateHost of [
+    '10.255.255.254',
+    '172.16.255.254',
+    '172.31.255.254',
+    '192.168.255.254',
+  ]) {
+    const result = spawnSync(process.execPath, [proxy], {
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: {
+        ...process.env,
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY: 'real-secret',
+        UPSTREAM_BASE_URL: 'http://127.0.0.1:1/v1',
+        OPENAI_PROXY_BIND_HOST: privateHost,
+        OPENAI_PROXY_PORT: '0',
+      },
+    });
+    assert.doesNotMatch(
+      result.stderr,
+      /refused unsafe bind host/,
+      `expected bind host ${privateHost} to pass the allowlist`,
+    );
+  }
+});
+
+test('run-with-openai-proxy.sh strips upstream secrets and proxies child calls', async () => {
+  const requests = [];
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    requests.push({
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  // Dedicated TMPDIR so the child can inspect the wrapper's state dir without
+  // racing other runs.
+  const stateRoot = mkdtempSync(join(tmpdir(), 'proxy-state-'));
+  try {
+    const childScript = [
+      'const assert = require("node:assert/strict");',
+      'const { existsSync, readdirSync } = require("node:fs");',
+      'const { join } = require("node:path");',
+      'assert.equal(process.env.UPSTREAM_OPENAI_API_KEY, undefined);',
+      'assert.equal(process.env.UPSTREAM_OPENAI_BASE_URL, undefined);',
+      'const stateDirs = readdirSync(process.env.TMPDIR).filter((n) =>',
+      '  n.startsWith("qwen-openai-proxy."));',
+      'assert.equal(stateDirs.length, 1, "expected one wrapper state dir");',
+      'assert.equal(existsSync(join(process.env.TMPDIR, stateDirs[0], "key")), false,',
+      '  "the upstream key file must be gone before the child runs");',
+      'assert.notEqual(process.env.OPENAI_API_KEY, "real-upstream-secret");',
+      'assert.ok(process.env.OPENAI_API_KEY && process.env.OPENAI_API_KEY.length >= 32);',
+      'assert.match(process.env.OPENAI_BASE_URL, /^http:\\/\\/127\\.0\\.0\\.1:\\d+$/);',
+      '(async () => {',
+      '  const res = await fetch(`${process.env.OPENAI_BASE_URL}/v1/chat/completions`, {',
+      '    method: "POST",',
+      '    headers: {',
+      '      authorization: `Bearer ${process.env.OPENAI_API_KEY}`,',
+      '      "content-type": "application/json",',
+      '    },',
+      '    body: "{}",',
+      '  });',
+      '  assert.equal(res.status, 200);',
+      '})().catch((err) => { console.error(err); process.exit(1); });',
+    ].join('\n');
+
+    const child = spawn(
+      'bash',
+      [proxyWrapper, process.execPath, '-e', childScript],
+      {
+        env: {
+          ...process.env,
+          NO_PROXY: '127.0.0.1,localhost',
+          no_proxy: '127.0.0.1,localhost',
+          HTTPS_PROXY: '',
+          HTTP_PROXY: '',
+          https_proxy: '',
+          http_proxy: '',
+          TMPDIR: stateRoot,
+          OPENAI_PROXY_SCRIPT: proxy,
+          OPENAI_PROXY_MODE: 'loopback',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    const [status] = await once(child, 'close');
+    assert.equal(status, 0, stderr || stdout);
+    assert.deepEqual(requests, [
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer real-upstream-secret',
+      },
+    ]);
+  } finally {
+    upstream.close();
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('run-with-openai-proxy.sh fails closed when the health check is not ok', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-unhealthy-'));
+  try {
+    // Stands in for a proxy that publishes a port but never serves /__health
+    // as `ok`, so the wrapper must refuse to run the child.
+    const stubProxy = join(dir, 'stub-proxy.cjs');
+    writeFileSync(
+      stubProxy,
+      'require("node:fs").writeFileSync(process.env.OPENAI_PROXY_PORT_FILE, "1");\n',
+    );
+    const marker = join(dir, 'child-ran');
+    const childScript = join(dir, 'child.cjs');
+    writeFileSync(
+      childScript,
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, 'ran');\n`,
+    );
+    const result = spawnSync(
+      'bash',
+      [proxyWrapper, process.execPath, childScript],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          TMPDIR: dir,
+          OPENAI_PROXY_SCRIPT: stubProxy,
+          OPENAI_PROXY_MODE: 'loopback',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+        },
+      },
+    );
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /health check failed/);
+    assert.equal(
+      existsSync(marker),
+      false,
+      'the child must not run when the health check fails',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * PATH stub for `docker network inspect bridge`, echoing `gateway`. Returns the
+ * PATH to hand the wrapper.
+ */
+function writeDockerStub(root, gateway) {
+  const binDir = join(root, 'bin');
+  mkdirSync(binDir, { recursive: true });
+  const stub = join(binDir, 'docker');
+  writeFileSync(stub, `#!/bin/sh\nprintf '%s\\n' '${gateway}'\n`);
+  chmodSync(stub, 0o755);
+  return `${binDir}:${process.env.PATH}`;
+}
+
+test('run-with-openai-proxy.sh binds the discovered docker-bridge gateway', async () => {
+  const requests = [];
+  const upstream = createServer(async (req, res) => {
+    for await (const chunk of req) void chunk;
+    requests.push({
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  upstream.listen(0, '127.0.0.1');
+  await once(upstream, 'listening');
+  const stateRoot = mkdtempSync(join(tmpdir(), 'proxy-bridge-'));
+  try {
+    // The stub reports loopback as the bridge gateway so this host can reach
+    // the address the wrapper discovers, health-checks and binds.
+    const stubPath = writeDockerStub(stateRoot, '127.0.0.1');
+    const childScript = [
+      'const assert = require("node:assert/strict");',
+      // host.docker.internal does not resolve outside a container, so the
+      // request reuses the port the wrapper published over loopback.
+      'assert.match(process.env.OPENAI_BASE_URL, /^http:\\/\\/host\\.docker\\.internal:\\d+$/);',
+      'const port = process.env.OPENAI_BASE_URL.split(":")[2];',
+      '(async () => {',
+      '  const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {',
+      '    method: "POST",',
+      '    headers: {',
+      '      authorization: `Bearer ${process.env.OPENAI_API_KEY}`,',
+      '      "content-type": "application/json",',
+      '    },',
+      '    body: "{}",',
+      '  });',
+      '  assert.equal(res.status, 200);',
+      '})().catch((err) => { console.error(err); process.exit(1); });',
+    ].join('\n');
+
+    const child = spawn(
+      'bash',
+      [proxyWrapper, process.execPath, '-e', childScript],
+      {
+        env: {
+          ...process.env,
+          PATH: stubPath,
+          NO_PROXY: '127.0.0.1,localhost',
+          no_proxy: '127.0.0.1,localhost',
+          HTTPS_PROXY: '',
+          HTTP_PROXY: '',
+          https_proxy: '',
+          http_proxy: '',
+          TMPDIR: stateRoot,
+          OPENAI_PROXY_SCRIPT: proxy,
+          OPENAI_PROXY_MODE: 'docker-bridge',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: `http://127.0.0.1:${upstream.address().port}/v1`,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      },
+    );
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk) => {
+      stdout += String(chunk);
+    });
+    child.stderr.on('data', (chunk) => {
+      stderr += String(chunk);
+    });
+    const [status] = await once(child, 'close');
+    assert.equal(status, 0, stderr || stdout);
+    assert.deepEqual(requests, [
+      {
+        url: '/v1/chat/completions',
+        authorization: 'Bearer real-upstream-secret',
+      },
+    ]);
+  } finally {
+    upstream.close();
+    rmSync(stateRoot, { recursive: true, force: true });
+  }
+});
+
+test('run-with-openai-proxy.sh fails closed when the bridge gateway is empty', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'proxy-nogw-'));
+  try {
+    const stubPath = writeDockerStub(dir, '');
+    const marker = join(dir, 'child-ran');
+    const childScript = join(dir, 'child.cjs');
+    writeFileSync(
+      childScript,
+      `require("node:fs").writeFileSync(${JSON.stringify(marker)}, 'ran');\n`,
+    );
+    const result = spawnSync(
+      'bash',
+      [proxyWrapper, process.execPath, childScript],
+      {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          PATH: stubPath,
+          TMPDIR: dir,
+          OPENAI_PROXY_MODE: 'docker-bridge',
+          UPSTREAM_OPENAI_API_KEY: 'real-upstream-secret',
+          UPSTREAM_OPENAI_BASE_URL: 'http://127.0.0.1:1/v1',
+        },
+      },
+    );
+    assert.notEqual(result.status, 0, result.stdout);
+    assert.match(result.stderr, /Could not determine Docker bridge gateway IP/);
+    assert.equal(
+      existsSync(marker),
+      false,
+      'the child must not run without a bridge gateway',
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

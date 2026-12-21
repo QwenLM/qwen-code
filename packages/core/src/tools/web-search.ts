@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../code-mode/tool-call-runtime.js';
 import { measureToolOutput } from './tool-output-size.js';
 import { logToolResultSize } from '../telemetry/loggers.js';
 import { ToolResultSizeEvent } from '../telemetry/types.js';
@@ -31,6 +32,12 @@ import type {
 import { sliceAtCharBoundary } from './web-search-backend.js';
 import { DashScopeWebSearchBackend } from './web-search-dashscope.js';
 import { SubscriptionWebSearchBackend } from './web-search-subscription.js';
+import {
+  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
+  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+  MAX_WEB_SEARCH_MAX_PER_SESSION,
+  MAX_WEB_SEARCH_TIMEOUT_MS,
+} from './web-search-constants.js';
 import type {
   ToolCallConfirmationDetails,
   ToolConfirmationOutcome,
@@ -67,15 +74,12 @@ const MAX_OPENED_URLS = 25;
  */
 export const DEFAULT_WEB_SEARCH_MODEL = 'qwen3.8-flash';
 
-/**
- * Wall-clock budget for one search, covering both attempts. Live side
- * requests take 13-107s (n=12) once the agent opens result pages, so the
- * original 60s budget routinely cut searches off mid-read and handed the
- * model a partial result.
- */
-export const DEFAULT_WEB_SEARCH_TIMEOUT_MS = 120_000;
-/** Guard against a misconfigured budget pinning a turn for many minutes. */
-export const MAX_WEB_SEARCH_TIMEOUT_MS = 600_000;
+export {
+  DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
+  DEFAULT_WEB_SEARCH_TIMEOUT_MS,
+  MAX_WEB_SEARCH_MAX_PER_SESSION,
+  MAX_WEB_SEARCH_TIMEOUT_MS,
+} from './web-search-constants.js';
 
 /**
  * Effective budget for `tools.webSearch.timeoutMs`: a positive integer up to
@@ -91,17 +95,6 @@ export function resolveWebSearchTimeoutMs(value: number | undefined): number {
     ? value
     : DEFAULT_WEB_SEARCH_TIMEOUT_MS;
 }
-
-/**
- * Per-session cap on web_search calls. Each call is a full side request plus
- * server-side search and page-read charges on the user's own key, and the
- * default Auto approval mode approves searches without prompting, so a
- * looping turn or a subagent fan-out needs a ceiling. Matches Claude Code's
- * default for CLAUDE_CODE_MAX_WEB_SEARCHES_PER_SESSION.
- */
-export const DEFAULT_WEB_SEARCH_MAX_PER_SESSION = 200;
-/** Upper bound for a configured cap; larger values fall back to the default. */
-export const MAX_WEB_SEARCH_MAX_PER_SESSION = 10_000;
 
 /**
  * Effective cap for `tools.webSearch.maxPerSession`: a positive integer up to
@@ -777,7 +770,7 @@ function formatLlmContent(
   query: string,
   outcome: WebSearchOutcome,
   applyLimit = true,
-): string {
+): Pick<ToolResult, 'codeModeData'> & { llmContent: string } {
   const allOpened = outcome.sources.filter((source) => source.opened);
   const opened = allOpened.slice(0, MAX_OPENED_URLS);
   const omittedOpened = allOpened.length - opened.length;
@@ -785,17 +778,30 @@ function formatLlmContent(
   const candidates = unopened.slice(0, MAX_CANDIDATE_URLS);
   const omittedCandidates = unopened.length - candidates.length;
 
+  const openedHeading =
+    'Opened evidence pages (read in full by the search agent):';
+  const candidatesHeading =
+    'Additional search candidates (returned by search, not opened — weaker evidence):';
+  let answerStart = 0;
+  let queriesStart = 0;
+  let openedStart = 0;
+  let candidatesStart = 0;
   const buildBody = (answerText: string): string => {
     const sections: string[] = [`Web search results for query: "${query}"`];
     if (outcome.partialNote) {
       sections.push(outcome.partialNote);
     }
+    const nextSectionStart = () =>
+      sections.reduce((length, section) => length + section.length + 2, 0);
     if (answerText) {
+      answerStart = nextSectionStart();
       sections.push(answerText);
     }
     if (opened.length > 0) {
+      openedStart = nextSectionStart() + openedHeading.length;
       sections.push(
-        'Opened evidence pages (read in full by the search agent):\n' +
+        openedHeading +
+          '\n' +
           opened.map((source) => `- ${source.url}`).join('\n') +
           (omittedOpened > 0
             ? `\n[Note: ${omittedOpened} more opened page(s) omitted.]`
@@ -803,8 +809,10 @@ function formatLlmContent(
       );
     }
     if (candidates.length > 0) {
+      candidatesStart = nextSectionStart() + candidatesHeading.length;
       sections.push(
-        'Additional search candidates (returned by search, not opened — weaker evidence):\n' +
+        candidatesHeading +
+          '\n' +
           candidates.map((source) => `- ${source.url}`).join('\n') +
           (omittedCandidates > 0
             ? `\n[Note: ${omittedCandidates} more candidate URL(s) omitted.]`
@@ -812,14 +820,18 @@ function formatLlmContent(
       );
     }
     if (outcome.executedQueries.length > 0) {
+      queriesStart = nextSectionStart() + 'Queries executed: '.length;
       sections.push(`Queries executed: ${outcome.executedQueries.join(' | ')}`);
     }
     return sections.join('\n\n');
   };
 
   const answer = outcome.answerText.trim();
+  let visibleAnswer = answer;
   let body = buildBody(answer);
-  if (applyLimit && body.length > MAX_RESULT_SIZE_CHARS) {
+  const shortened = applyLimit && body.length > MAX_RESULT_SIZE_CHARS;
+  let visibleChars = Infinity;
+  if (shortened) {
     // The URL sections are the citation evidence the policy below demands —
     // an oversized narrated answer must not push them past the limit. Shrink
     // the answer first; the hard slice is only a backstop for the (bounded)
@@ -827,20 +839,50 @@ function formatLlmContent(
     const note = `[Note: answer truncated to fit the ${MAX_RESULT_SIZE_CHARS}-character result limit.]`;
     const overflow = body.length - MAX_RESULT_SIZE_CHARS;
     const keep = Math.max(0, answer.length - overflow - note.length - 1);
+    visibleAnswer = sliceAtCharBoundary(answer, keep);
     body = buildBody(
-      keep > 0
-        ? `${sliceAtCharBoundary(answer, keep)}\n${note}`
-        : answer
-          ? note
-          : '',
+      keep > 0 ? `${visibleAnswer}\n${note}` : answer ? note : '',
     );
     if (body.length > MAX_RESULT_SIZE_CHARS) {
+      const visibleBody = sliceAtCharBoundary(body, MAX_RESULT_SIZE_CHARS);
+      visibleChars = visibleBody.length;
       body =
-        sliceAtCharBoundary(body, MAX_RESULT_SIZE_CHARS) +
+        visibleBody +
         `\n\n[Note: result body truncated to ${MAX_RESULT_SIZE_CHARS} characters.]`;
     }
   }
-  return body + CITATION_POLICY + SAFETY_FOOTER;
+  return {
+    llmContent: body + CITATION_POLICY + SAFETY_FOOTER,
+    ...(applyLimit &&
+      codeModeFields(() => {
+        const visible = (group: typeof opened, start: number) =>
+          group
+            .filter(({ url }) => {
+              start += 3 + url.length; // Each URL starts with a newline and "- ".
+              return start <= visibleChars;
+            })
+            .map(({ url, opened }) => ({ url, opened }));
+        return {
+          answer: visibleAnswer.slice(
+            0,
+            Math.max(0, visibleChars - answerStart),
+          ),
+          queries: outcome.executedQueries.filter((query, index) => {
+            queriesStart += (index ? 3 : 0) + query.length;
+            return queriesStart <= visibleChars;
+          }),
+          sources: [
+            ...visible(opened, openedStart),
+            ...visible(candidates, candidatesStart),
+          ],
+          truncated:
+            shortened ||
+            omittedOpened > 0 ||
+            omittedCandidates > 0 ||
+            !!outcome.partialNote,
+        };
+      })),
+  };
 }
 
 /** Pick the backend implementation the gate resolved. */
@@ -976,10 +1018,10 @@ class WebSearchToolInvocation extends BaseToolInvocation<
     startedAt: number,
   ): ToolResult {
     const rawOutputSize = measureToolOutput(
-      formatLlmContent(this.params.query, outcome, false),
+      formatLlmContent(this.params.query, outcome, false).llmContent,
     );
-    const llmContent = formatLlmContent(this.params.query, outcome);
-    const processed = measureToolOutput(llmContent);
+    const formatted = formatLlmContent(this.params.query, outcome);
+    const processed = measureToolOutput(formatted.llmContent);
     logToolResultSize(
       this.config,
       new ToolResultSizeEvent(
@@ -999,7 +1041,7 @@ class WebSearchToolInvocation extends BaseToolInvocation<
     const returnDisplay =
       `Did ${outcome.searchCount} search${outcome.searchCount === 1 ? '' : 'es'} in ${seconds}s` +
       (outcome.partialNote ? ' (partial result)' : '');
-    return { llmContent, returnDisplay, rawOutputSize };
+    return { ...formatted, returnDisplay, rawOutputSize };
   }
 }
 
@@ -1043,6 +1085,8 @@ export class WebSearchTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name: string = ToolNames.WEB_SEARCH;
+  override readonly codeModeResultSignature =
+    'answer?: string; queries?: string[]; sources?: Array<{url: string; opened: boolean}>; truncated?: boolean';
 
   // Results are self-truncated section-aware in formatLlmContent (the
   // narrated answer shrinks first so the URL evidence sections survive);

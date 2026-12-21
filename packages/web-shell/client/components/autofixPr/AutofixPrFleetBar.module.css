@@ -1,0 +1,392 @@
+.fleetBar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--muted) 35%, var(--background));
+}
+
+.topRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+
+.filterGroup {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.filterChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.filterChip:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.filterChipActive {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 14%, var(--background));
+  color: var(--primary);
+}
+
+.filterReady {
+  border-color: color-mix(in srgb, var(--success-color) 50%, var(--border));
+  color: var(--success-color);
+}
+
+.filterReady.filterChipActive {
+  border-color: var(--success-color);
+  background: color-mix(in srgb, var(--success-color) 16%, var(--background));
+}
+
+.filterAttention {
+  border-color: color-mix(in srgb, var(--warning-color) 55%, var(--border));
+  color: var(--warning-color);
+}
+
+.filterAttention.filterChipActive {
+  border-color: var(--warning-color);
+  background: color-mix(in srgb, var(--warning-color) 16%, var(--background));
+}
+
+.countPill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.queueCluster {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.queueBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pausedBadge {
+  border-color: color-mix(in srgb, var(--warning-color) 65%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 14%, var(--background));
+  color: var(--warning-color);
+}
+
+.selectionRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.selectionCount {
+  color: var(--muted-foreground);
+  font-size: var(--web-shell-text-xs, 12px);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.controlsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.touchControl {
+  min-height: 44px;
+}
+
+.modeSegment {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--background);
+}
+
+.modeOption {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.modeOption + .modeOption {
+  border-inline-start: 1px solid var(--border);
+}
+
+.modeOptionActive {
+  background: color-mix(in srgb, var(--primary) 16%, var(--background));
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.modeOption:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: -2px;
+}
+
+.modeOption:disabled,
+.auditToggle:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.auditToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.auditToggleActive {
+  border-color: color-mix(in srgb, var(--primary) 55%, var(--border));
+  background: color-mix(in srgb, var(--primary) 12%, var(--background));
+  color: var(--primary);
+}
+
+.auditToggle:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.notice {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 6px;
+  padding-inline: 12px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.noticeBody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.noticeDetails {
+  margin: 0;
+  padding-inline-start: 16px;
+  list-style: disc;
+  font-size: 11px;
+}
+
+.noticeWarning {
+  border-color: color-mix(in srgb, var(--warning-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 10%, var(--background));
+}
+
+.noticeError {
+  border-color: color-mix(in srgb, var(--error-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--error-color) 10%, var(--background));
+  color: var(--error-color);
+}
+
+.noticeDismiss {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  min-height: 44px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: currentColor;
+  cursor: pointer;
+}
+
+.noticeDismiss:focus-visible {
+  outline: 2px solid var(--ring, var(--primary));
+  outline-offset: 2px;
+}
+
+.badgeRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.statusBadge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.badgeReady {
+  border-color: color-mix(in srgb, var(--success-color) 55%, var(--border));
+  background: color-mix(in srgb, var(--success-color) 12%, var(--background));
+  color: var(--success-color);
+}
+
+.badgeAttention {
+  border-color: color-mix(in srgb, var(--warning-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--warning-color) 12%, var(--background));
+  color: var(--warning-color);
+}
+
+.badgeDanger {
+  border-color: color-mix(in srgb, var(--error-color) 60%, var(--border));
+  background: color-mix(in srgb, var(--error-color) 12%, var(--background));
+  color: var(--error-color);
+}
+
+.badgeRunning {
+  border-color: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 55%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--status-running-fg, var(--primary)) 12%,
+    var(--background)
+  );
+  color: var(--status-running-fg, var(--primary));
+}
+
+.badgeQueued {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+  background: color-mix(in srgb, var(--primary) 10%, var(--background));
+  color: var(--primary);
+}
+
+.badgeAuto {
+  border-color: color-mix(in srgb, var(--success-color) 45%, var(--border));
+  background: color-mix(in srgb, var(--success-color) 8%, var(--background));
+  color: var(--success-color);
+}
+
+@media (max-width: 639px) {
+  .fleetBar {
+    padding: 6px;
+    gap: 4px;
+  }
+
+  .topRow {
+    gap: 4px;
+  }
+
+  .filterGroup {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+  }
+
+  .selectionRow {
+    gap: 4px;
+  }
+
+  .selectionRow .touchControl {
+    padding-inline: 6px;
+  }
+
+  .controlsRow {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    align-items: stretch;
+  }
+
+  .controlsRow > [data-testid='watch-fleet-watch-all'],
+  .controlsRow > .modeSegment {
+    grid-column: 1 / -1;
+  }
+
+  .modeSegment {
+    width: 100%;
+  }
+
+  .modeOption {
+    flex: 1 1 0;
+  }
+
+  .auditToggle {
+    justify-content: center;
+  }
+
+  .controlsRow > .auditToggle:last-child {
+    grid-column: 1 / -1;
+  }
+}

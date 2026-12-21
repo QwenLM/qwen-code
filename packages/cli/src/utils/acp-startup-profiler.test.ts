@@ -14,6 +14,7 @@ import {
   isAcpStartupProfilerEnabled,
   markAcpStartup,
   recordAcpConfigStartupEvent,
+  resetAcpStartupProfilerForStandbyClaim,
   resetAcpStartupProfilerForTesting,
 } from './acp-startup-profiler.js';
 
@@ -24,8 +25,6 @@ const CONFIG_EVENTS = [
   'config_initialize_hooks_end',
   'config_initialize_skills_start',
   'config_initialize_skills_end',
-  'config_initialize_extensions_final_start',
-  'config_initialize_extensions_final_end',
   'config_initialize_hierarchical_memory_start',
   'config_initialize_hierarchical_memory_end',
   'config_initialize_tool_registry_start',
@@ -93,7 +92,7 @@ describe('ACP startup profiler', () => {
       phases: {
         processToProfilerReadyMs: 10,
         geminiImportMs: 10,
-        bootstrapConfigInitializationMs: 170,
+        bootstrapConfigInitializationMs: 150,
         transportSetupMs: 10,
         initializeHandlerMs: 10,
       },
@@ -101,7 +100,7 @@ describe('ACP startup profiler', () => {
         extensionsInitialMs: 10,
         hooksMs: 10,
         skillsMs: 10,
-        extensionsFinalMs: 10,
+        extensionsFinalMs: 0,
         hierarchicalMemoryMs: 10,
         toolRegistryMs: 30,
         ripgrepProbeMs: 10,
@@ -140,5 +139,33 @@ describe('ACP startup profiler', () => {
 
     expect(profile!.complete).toBe(false);
     expect(profile!.config.extensionsInitialMs).toBeUndefined();
+  });
+
+  it('excludes idle standby dwell from processToResponseMs and processToProfilerReadyMs', () => {
+    initializeAcpStartupProfiler();
+    // Parked dwell: the clock advances while nothing is being measured.
+    for (let i = 0; i < 100; i++) performance.now();
+    resetAcpStartupProfilerForStandbyClaim();
+    const dwellEnd = performance.now();
+    recordCompleteProfile();
+
+    const profile = buildAndFreezeAcpStartupProfile();
+
+    // Re-anchoring zeroes the pre-claim phases and measures only post-claim work.
+    expect(profile!.phases.processToProfilerReadyMs).toBe(0);
+    expect(profile!.phases.geminiImportMs).toBe(0);
+    expect(profile!.processToResponseMs).toBe(
+      profile!.phases.argsParseMs! +
+        profile!.phases.settingsLoadMs! +
+        profile!.phases.configConstructionMs! +
+        profile!.phases.appInitializationMs! +
+        profile!.phases.acpImportMs! +
+        profile!.phases.bootstrapConfigInitializationMs! +
+        profile!.phases.transportSetupMs! +
+        profile!.phases.initializeHandlerMs! +
+        profile!.phases.unattributedMs!,
+    );
+    // Without the offset subtraction the reported total would include the dwell.
+    expect(profile!.processToResponseMs).toBeLessThan(dwellEnd);
   });
 });

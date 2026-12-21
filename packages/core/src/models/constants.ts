@@ -51,6 +51,7 @@ export const MODEL_GENERATION_CONFIG_FIELDS = [
   'extra_body',
   'thinkingMandatory',
   'modalities',
+  'imageDetail',
   'splitToolMedia',
   'toolResultContentFormat',
 ] as const satisfies ReadonlyArray<keyof ContentGeneratorConfig>;
@@ -93,7 +94,7 @@ export const AUTH_ENV_MAPPINGS = {
   'openai-responses': {
     apiKey: ['OPENAI_API_KEY'],
     baseUrl: ['OPENAI_BASE_URL'],
-    model: ['OPENAI_MODEL'],
+    model: ['OPENAI_MODEL', 'QWEN_MODEL'],
   },
   anthropic: {
     apiKey: ['ANTHROPIC_API_KEY'],

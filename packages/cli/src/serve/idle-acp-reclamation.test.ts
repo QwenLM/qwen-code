@@ -11,7 +11,11 @@ import {
 } from '@qwen-code/acp-bridge/childHeapPolicy';
 import { resolveDaemonMemoryBudget } from '@qwen-code/acp-bridge/daemonMemoryBudget';
 import { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
-import { createIdleAcpReclaimer } from './idle-acp-reclamation.js';
+import {
+  createIdleAcpReclamation,
+  createIdleAcpReclaimer,
+  resolveIdleAcpReclaimAfterMs,
+} from './idle-acp-reclamation.js';
 import {
   readWorkspaceActivity,
   type WorkspaceRemovalActivity,
@@ -68,13 +72,15 @@ function setup(mode: ChildHeapMode) {
       readWorkspaceActivity(runtime),
   );
   const ownsBridge = vi.fn(() => true);
-  const reclaim = createIdleAcpReclaimer({
+  const options = {
     registry,
     processes,
     policy,
     ownsBridge,
     getActivity,
-  });
+  };
+  const reclaim = createIdleAcpReclaimer(options);
+  const sweep = createIdleAcpReclamation(options).sweep;
   return {
     a,
     b,
@@ -83,6 +89,7 @@ function setup(mode: ChildHeapMode) {
     processes,
     occupied,
     reclaim,
+    sweep,
     getActivity,
     ownsBridge,
   };
@@ -199,6 +206,21 @@ describe.each(['admit', 'enforce'] as const)('idle ACP (%s)', (mode) => {
     expect(b.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
   });
 
+  it('reclaims the requester workspace idle overflow shard when no sibling is idle', async () => {
+    const { a, b, c, reclaim, getActivity } = setup(mode);
+    getActivity.mockImplementation((runtime) => ({
+      ...readWorkspaceActivity(runtime),
+      sessions: 1,
+    }));
+    Object.assign(a.bridge, { liveChannelCount: 2 });
+    Object.assign(b.bridge, { liveChannelCount: 1 });
+    Object.assign(c.bridge, { liveChannelCount: 1 });
+    await reclaim(a.workspaceId);
+    expect(a.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(b.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+    expect(c.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+  });
+
   it('does nothing if capacity was already released or the requester aborted', async () => {
     const { a, occupied, reclaim } = setup(mode);
     const controller = new AbortController();
@@ -219,3 +241,141 @@ it.each(['off', 'observe'] as const)(
       expect(runtime.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
   },
 );
+
+describe('proactive idle ACP channel sweep', () => {
+  it('reclaims every eligible channel idle for at least minIdleMs, oldest first', async () => {
+    const { a, b, c, sweep } = setup('observe');
+    const order: string[] = [];
+    for (const runtime of [a, b, c]) {
+      vi.mocked(runtime.bridge.reclaimIdleChannel!).mockImplementation(
+        async (candidate) => {
+          order.push(candidate.channelId);
+          return true;
+        },
+      );
+    }
+    await expect(sweep({ minIdleMs: 1_985, now: 2_000 })).resolves.toBe(1);
+    expect(order).toEqual(['a']);
+    expect(b.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+    expect(c.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+  });
+
+  it('reclaims all idle channels when minIdleMs is zero and coalesces overlap', async () => {
+    const { a, b, c, sweep } = setup('off');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.mocked(a.bridge.reclaimIdleChannel!).mockImplementation(async () => {
+      await gate;
+      return true;
+    });
+    const first = sweep({ minIdleMs: 0, now: 100 });
+    const second = sweep({ minIdleMs: 0, now: 100 });
+    expect(second).toBe(first);
+    release();
+    await expect(first).resolves.toBe(3);
+    expect(b.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(c.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips busy, missing-observation and unowned runtimes', async () => {
+    const { a, b, c, sweep, getActivity, ownsBridge } = setup('observe');
+    getActivity.mockImplementation((runtime) =>
+      runtime === a
+        ? { ...readWorkspaceActivity(runtime), sessions: 1 }
+        : runtime === b
+          ? undefined
+          : readWorkspaceActivity(runtime),
+    );
+    ownsBridge.mockImplementation((...args: unknown[]) => args[0] !== c.bridge);
+    await expect(sweep({ minIdleMs: 0, now: 1_000 })).resolves.toBe(0);
+    for (const runtime of [a, b, c])
+      expect(runtime.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+  });
+
+  it('rejects aborted or invalid thresholds and revalidates candidates before reclaiming', async () => {
+    const { a, b, c, sweep } = setup('observe');
+    const controller = new AbortController();
+    controller.abort();
+    await expect(
+      sweep({ minIdleMs: 0, now: 1_000, signal: controller.signal }),
+    ).resolves.toBe(0);
+    await expect(sweep({ minIdleMs: -1, now: 1_000 })).resolves.toBe(0);
+    await expect(sweep({ minIdleMs: Number.NaN, now: 1_000 })).resolves.toBe(0);
+    expect(a.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+
+    vi.mocked(a.bridge.getIdleChannelCandidate!)
+      .mockReturnValueOnce({
+        channelId: 'a',
+        runtimeEpoch: 1,
+        lastUsedAt: 10,
+      })
+      .mockReturnValueOnce({
+        channelId: 'a',
+        runtimeEpoch: 2,
+        lastUsedAt: 10,
+      });
+    vi.mocked(b.bridge.reclaimIdleChannel!).mockResolvedValue(false);
+    await expect(sweep({ minIdleMs: 0, now: 1_000 })).resolves.toBe(1);
+    expect(a.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+    expect(b.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(c.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks workspace activity before reclaiming a collected candidate', async () => {
+    const { a, b, sweep, getActivity } = setup('observe');
+    let readCount = 0;
+    getActivity.mockImplementation((runtime) => ({
+      ...readWorkspaceActivity(runtime),
+      sessions: runtime === a && ++readCount > 1 ? 1 : 0,
+    }));
+    await expect(sweep({ minIdleMs: 0, now: 1_000 })).resolves.toBe(2);
+    expect(a.bridge.reclaimIdleChannel).not.toHaveBeenCalled();
+    expect(b.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats a channel at exactly minIdleMs as idle', async () => {
+    const { a, b, c, sweep } = setup('observe');
+    vi.mocked(b.bridge.getIdleChannelCandidate!).mockReturnValue(undefined);
+    vi.mocked(c.bridge.getIdleChannelCandidate!).mockReturnValue(undefined);
+    await expect(sweep({ minIdleMs: 1_990, now: 2_000 })).resolves.toBe(1);
+    expect(a.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+
+  it('continues sweeping later idle candidates when one candidate rejects', async () => {
+    const { a, b, c, sweep } = setup('observe');
+    vi.mocked(a.bridge.reclaimIdleChannel!).mockRejectedValue(
+      new Error('transient ipc failure'),
+    );
+    await expect(sweep({ minIdleMs: 0, now: 1_000 })).resolves.toBe(2);
+    expect(a.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(b.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+    expect(c.bridge.reclaimIdleChannel).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('resolveIdleAcpReclaimAfterMs', () => {
+  it('uses the default, honors disable, and never undercuts an explicit channel timeout', () => {
+    expect(resolveIdleAcpReclaimAfterMs({})).toBe(300_000);
+    expect(resolveIdleAcpReclaimAfterMs({ configuredAfterMs: 0 })).toBe(0);
+    expect(
+      resolveIdleAcpReclaimAfterMs({
+        configuredAfterMs: 0,
+        channelIdleTimeoutMs: 900_000,
+      }),
+    ).toBe(0);
+    expect(resolveIdleAcpReclaimAfterMs({ configuredAfterMs: 120_000 })).toBe(
+      120_000,
+    );
+    expect(
+      resolveIdleAcpReclaimAfterMs({
+        configuredAfterMs: 120_000,
+        channelIdleTimeoutMs: 900_000,
+      }),
+    ).toBe(900_000);
+    expect(resolveIdleAcpReclaimAfterMs({ channelIdleTimeoutMs: 60_000 })).toBe(
+      300_000,
+    );
+  });
+});

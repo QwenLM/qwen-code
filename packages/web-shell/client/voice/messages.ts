@@ -9,6 +9,7 @@ type VoiceMessage =
   | ((vars?: Record<string, string | number>) => string);
 
 export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected': 'No voice detected. Please start speaking',
   'voice.noSpeech': 'No speech detected.',
   'voice.stopDictation': 'Stop dictation',
   'voice.transcribing': 'Transcribing…',
@@ -61,6 +62,7 @@ export const VOICE_MESSAGES_EN: Record<string, VoiceMessage> = {
 };
 
 export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
+  'voice.error.noVoiceDetected': '暂未检测到声音，请开始说话。',
   'voice.noSpeech': '未检测到语音。',
   'voice.stopDictation': '停止语音输入',
   'voice.transcribing': '正在转录…',
@@ -103,4 +105,112 @@ export const VOICE_MESSAGES_ZH: Record<string, VoiceMessage> = {
   'voice.closeReason.runtimeChanged': '工作区运行时已重新配置',
   'voice.closeReason.voiceError': '语音转写失败',
   'voice.closeReason.unknown': '未知原因',
+};
+
+export const VOICE_MESSAGES_RU: Record<string, VoiceMessage> = {
+  'voice.noSpeech': 'Речь не обнаружена.',
+  'voice.stopDictation': 'Остановить диктовку',
+  'voice.transcribing': 'Транскрибирование…',
+  'voice.starting': 'Запуск…',
+  'voice.errorRetry': (v) =>
+    `Ошибка голоса — нажмите, чтобы повторить${v?.message ? `: ${v.message}` : ''}`,
+  'voice.noSpeechRetry': 'Речь не обнаружена — нажмите, чтобы повторить',
+  'voice.startDictation': 'Начать голосовую диктовку',
+  'voice.error': 'Ошибка голоса',
+  'voice.dismissFeedback': 'Скрыть голосовое сообщение',
+  'voice.error.noModel':
+    'Для этой рабочей области не настроена голосовая модель.',
+  'voice.error.transcription':
+    'Голосовая транскрипция не удалась. Попробуйте снова.',
+  'voice.error.tooManySessions':
+    'Слишком много голосовых сессий; повторите чуть позже.',
+  'voice.error.microphoneBlocked':
+    'Микрофон заблокирован. Нажмите значок камеры или замка в адресной строке, чтобы разрешить микрофон для этого сайта, и включите браузер в «Системные настройки → Конфиденциальность → Микрофон», затем повторите.',
+  'voice.error.noMicrophone': 'Микрофон не найден. Подключите его и повторите.',
+  'voice.error.microphoneInUse':
+    'Микрофон занят другим приложением. Закройте его и повторите.',
+  'voice.error.unsupportedBrowser':
+    'Захват с микрофона в этом браузере не поддерживается.',
+  'voice.error.insecureContext':
+    'Микрофону нужен защищённый контекст — откройте Web Shell через localhost/127.0.0.1 или https.',
+  'voice.error.sampleRate': (v) =>
+    `Частота аудио браузера ${v?.actual} Гц, требуется ${v?.required} Гц.`,
+  'voice.error.startTimeout':
+    'Захват голоса превысил время ожидания при запуске.',
+  'voice.error.bufferLimit':
+    'Достигнут предел буфера захвата голоса при запуске.',
+  'voice.error.noResponse':
+    'Нет ответа от сервера. Проверьте, что голосовая модель запущена.',
+  'voice.error.capacityUnavailable':
+    'Голосовая ёмкость временно недоступна. Повторите чуть позже.',
+  'voice.error.connectionClosed': (v) =>
+    `Голосовое соединение закрыто (code=${v?.code}, reason=${v?.reason}).`,
+  'voice.error.transcriptionTimeout': 'Время транскрипции истекло.',
+  'voice.error.finalize': 'Не удалось завершить голосовую транскрипцию.',
+  'voice.error.sessionTimeLimit': 'Голосовая сессия превысила лимит времени.',
+  'voice.error.recordingTooLong':
+    'Запись слишком длинная для транскрипции (макс. ~5 минут).',
+  'voice.error.queueLimit': 'Очередь голосового аудио превысила лимит памяти.',
+  'voice.closeReason.none': 'причина не указана',
+  'voice.closeReason.busy': 'голосовой сервис занят',
+  'voice.closeReason.connectionLimit': 'достигнут лимит соединений',
+  'voice.closeReason.serverShutdown': 'сервер завершает работу',
+  'voice.closeReason.workspaceRemoved': 'рабочая область удалена',
+  'voice.closeReason.trustChanged':
+    'изменены настройки доверия рабочей области',
+  'voice.closeReason.runtimeChanged': 'runtime рабочей области перенастроен',
+  'voice.closeReason.voiceError': 'голосовая транскрипция не удалась',
+  'voice.closeReason.unknown': 'неизвестная причина',
+};
+
+export const VOICE_MESSAGES_AR: Record<string, VoiceMessage> = {
+  'voice.noSpeech': 'لم يتم اكتشاف أي كلام.',
+  'voice.stopDictation': 'إيقاف الإملاء',
+  'voice.transcribing': 'جارٍ النسخ…',
+  'voice.starting': 'جارٍ البدء…',
+  'voice.errorRetry': (v) =>
+    `خطأ صوتي — انقر لإعادة المحاولة${v?.message ? `: ${v.message}` : ''}`,
+  'voice.noSpeechRetry': 'لم يتم اكتشاف أي كلام — انقر لإعادة المحاولة',
+  'voice.startDictation': 'بدء الإملاء الصوتي',
+  'voice.error': 'خطأ صوتي',
+  'voice.dismissFeedback': 'إغلاق رسالة الصوت',
+  'voice.error.noModel': 'لم يتم تهيئة نموذج صوتي لمساحة العمل هذه.',
+  'voice.error.transcription': 'فشل نسخ الصوت. يُرجى المحاولة مجدداً.',
+  'voice.error.tooManySessions':
+    'عدد جلسات الصوت الجارية كبير جداً؛ حاول بعد قليل.',
+  'voice.error.microphoneBlocked':
+    'الميكروفون محظور. انقر على أيقونة الكاميرا/القفل في شريط العنوان للسماح بالميكروفون لهذا الموقع، وفعّل متصفحك ضمن إعدادات النظام ← الخصوصية ← الميكروفون، ثم أعد المحاولة.',
+  'voice.error.noMicrophone':
+    'لم يتم العثور على ميكروفون. وصّل واحداً وأعد المحاولة.',
+  'voice.error.microphoneInUse':
+    'الميكروفون قيد الاستخدام بواسطة تطبيق آخر. أغلقه وأعد المحاولة.',
+  'voice.error.unsupportedBrowser':
+    'التقاط الميكروفون غير مدعوم في هذا المتصفح.',
+  'voice.error.insecureContext':
+    'يتطلب الميكروفون سياقاً آمناً — افتح Web Shell عبر localhost/127.0.0.1 أو https.',
+  'voice.error.sampleRate': (v) =>
+    `معدل صوت المتصفح ${v?.actual} Hz لا يطابق المطلوب ${v?.required} Hz.`,
+  'voice.error.startTimeout': 'انتهت مهلة التقاط الصوت أثناء البدء.',
+  'voice.error.bufferLimit': 'بلغ مخزن التقاط الصوت حده أثناء البدء.',
+  'voice.error.noResponse':
+    'لا توجد استجابة من الخادم. تحقق من أن نموذج الصوت يعمل.',
+  'voice.error.capacityUnavailable':
+    'سعة الصوت غير متاحة مؤقتاً. أعد المحاولة بعد قليل.',
+  'voice.error.connectionClosed': (v) =>
+    `أُغلق اتصال الصوت (الرمز=${v?.code}، السبب=${v?.reason}).`,
+  'voice.error.transcriptionTimeout': 'انتهت مهلة النسخ الصوتي.',
+  'voice.error.finalize': 'فشل إنهاء النسخ الصوتي.',
+  'voice.error.sessionTimeLimit': 'تجاوزت الجلسة الصوتية الحد الزمني.',
+  'voice.error.recordingTooLong':
+    'التسجيل طويل جداً للنسخ (الحد الأقصى ~5 دقائق).',
+  'voice.error.queueLimit': 'تجاوز الصوت المنتظر حد الذاكرة.',
+  'voice.closeReason.none': 'لم يُقدَّم سبب',
+  'voice.closeReason.busy': 'خدمة الصوت مشغولة',
+  'voice.closeReason.connectionLimit': 'تم بلوغ حد الاتصالات',
+  'voice.closeReason.serverShutdown': 'الخادم قيد الإيقاف',
+  'voice.closeReason.workspaceRemoved': 'تمت إزالة مساحة العمل',
+  'voice.closeReason.trustChanged': 'تغيّرت إعدادات موثوقية مساحة العمل',
+  'voice.closeReason.runtimeChanged': 'أُعيدت تهيئة بيئة تشغيل مساحة العمل',
+  'voice.closeReason.voiceError': 'فشل نسخ الصوت',
+  'voice.closeReason.unknown': 'سبب غير معروف',
 };

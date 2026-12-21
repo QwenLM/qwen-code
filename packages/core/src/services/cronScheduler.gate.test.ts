@@ -20,7 +20,12 @@ import type {
   CronGateRunOptions,
   CronGateRunner,
 } from './cron-gate.js';
-import { CronScheduler, type CronJob } from './cronScheduler.js';
+import {
+  CronScheduler,
+  nextCronJobFireMs,
+  nextDurableFireMs,
+  type CronJob,
+} from './cronScheduler.js';
 import {
   readCronTasks,
   taskHasLegacyCondition,
@@ -411,6 +416,89 @@ describe('CronScheduler gate', () => {
           loadFileTasks(handleMissed: boolean): Promise<void>;
         }
       ).loadFileTasks(false);
+
+    it('skips covered slots outside the jitter window at lease expiry', () => {
+      const job = {
+        id: 'covered',
+        cronExpr: '*/5 * * * *',
+        recurring: true,
+        createdAt: at(10, 29).getTime(),
+        jitterMs: 5000,
+        coveredUntil: at(10, 32).getTime(),
+      };
+      expect(nextCronJobFireMs(job)).toBe(at(10, 35, 5).getTime());
+    });
+
+    it('does not catch up a covered slot when loading after expiry', async () => {
+      await scheduler.createDurable('*/5 * * * *', 'p', true, './probe.sh');
+      await updateCronTasks(tmpDir, (tasks) =>
+        tasks.map((t) => ({
+          ...t,
+          sessionId: 'session-1',
+          prLink: {
+            url: 'https://github.com/o/r/pull/7',
+            owner: 'owner',
+            changedAt: Date.now(),
+            state: 'active',
+            coveredUntil: at(10, 33).getTime(),
+          },
+        })),
+      );
+      vi.setSystemTime(at(10, 34));
+      await scheduler.enableDurable('session-1');
+      scheduler.start((j) => fired.push(j));
+      expect(script.calls).toHaveLength(0);
+      const next = nextCronJobFireMs(scheduler.list()[0]!)!;
+      expect(next).toBeGreaterThanOrEqual(at(10, 35).getTime());
+      scheduler.tick(new Date(next));
+      expect(script.calls).toHaveLength(1);
+      await script.release(output('event'));
+    });
+
+    it.each([6, 20])(
+      'resumes after coverage expires or patrol is due (%i min)',
+      async (minutes) => {
+        await scheduler.createDurable('* * * * *', 'p', true, './probe.sh');
+        await updateCronTasks(tmpDir, (tasks) =>
+          tasks.map((t) => ({
+            ...t,
+            sessionId: 'session-1',
+            prLink: {
+              url: 'https://github.com/o/r/pull/7',
+              owner: 'owner',
+              changedAt: Date.now(),
+              state: 'active',
+              coveredUntil: Date.now() + minutes * 60_000,
+            },
+          })),
+        );
+        vi.setSystemTime(at(10, 32));
+        await scheduler.enableDurable('session-1');
+        scheduler.start((j) => fired.push(j));
+        scheduler.tick(at(10, 33, 59));
+        expect(script.calls).toHaveLength(0);
+        const job = scheduler.list()[0]!;
+        const task = (await readCronTasks(tmpDir))[0]!;
+        const first = at(10, 30).getTime() + job.jitterMs;
+        expect(nextCronJobFireMs({ ...job, coveredUntil: undefined })).toBe(
+          first,
+        );
+        expect(nextDurableFireMs({ ...task, prLink: undefined })).toBe(first);
+        const resume = at(10, 29 + Math.min(minutes, 15)).getTime();
+        expect(nextCronJobFireMs(job)).toBe(resume);
+        expect(nextDurableFireMs(task)).toBe(resume);
+        scheduler.tick(new Date(resume));
+        expect(script.calls).toHaveLength(1);
+        await script.release(output('event'));
+        if (minutes === 20) {
+          const renewed = {
+            ...scheduler.list()[0]!,
+            coveredUntil: resume + 20 * 60_000,
+          };
+          expect(nextCronJobFireMs(renewed)).toBe(resume + 15 * 60_000);
+        }
+      },
+    );
 
     it.each<[string, (tasks: DurableCronTask[]) => DurableCronTask[]]>([
       ['disabled', (tasks) => tasks.map((t) => ({ ...t, enabled: false }))],

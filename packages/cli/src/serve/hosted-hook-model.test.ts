@@ -14,18 +14,18 @@ import {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadCliConfig } from '../config/config.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   createHostedPromptHookRunner,
   runHostedHookOperation,
 } from './hosted-hook-model.js';
 
 const state = vi.hoisted(() => ({ config: undefined as unknown }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),
 }));
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(async () => state.config),
 }));
 
@@ -145,7 +145,11 @@ describe('Hosted Hook model boundary', () => {
       sessionId: 'session-1',
       sessionIdGenerated: true,
       chatRecording: false,
+      acp: true,
     });
+    expect(vi.mocked(loadCliConfig).mock.calls[0]?.[1]).not.toHaveProperty(
+      'channel',
+    );
     expect(config.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
         skipHooks: true,
