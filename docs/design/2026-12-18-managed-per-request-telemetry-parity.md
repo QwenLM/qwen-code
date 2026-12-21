@@ -50,11 +50,12 @@ Web Shell reuses shared observability panels (`TokenUsagePanel`, `TrajectoryPane
 - **Ordering key:** `gmt_create = at` (observation completion epoch ms), tie-breaker `record_id`
 - **Turn filter column:** `turn_id` stores raw UTF-8 bytes of `turnId` when present, `NULL` otherwise.
 
-Every time `ManagedModelDiagnosticProjection.projectModelStatistics(...)` commits under the Session head fence, `ManagedModelAttemptProjection` projects any new `executionId` entries from `statistics.recent[]`:
+Every time `ManagedModelDiagnosticProjection.projectModelStatistics(...)` commits under the Session head fence, it always updates the O(1) `statistics.version = 2` aggregate snapshot row; when `qwen.managed-agent.diagnostics.persist-model-attempts` is enabled (defaults to `false` on standard server deployments and `true` for `managed-local`), `ManagedModelAttemptProjection` projects any new `executionId` entries from `statistics.recent[]`:
 
 1. Batch-checks already stored IDs in a single `SELECT record_id FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ? AND domain = 'hosted_model_attempts' AND record_id IN (...)` query.
-2. For each absent `executionId`, writes a canonical immutable JSON body into `ma_resource`, inserts into `ma_session_record`, and records the `SESSION_RECORD` reference in `ma_resource_ref`.
-3. Handles both `statistics.version = 1` (resolving model name from `models[]` and leaving absent token/turn fields `null`) and `statistics.version = 2` (persisting all 21 fields). Because `recent[]` slides across commits and inserts are keyed by `executionId`, projection is idempotent across retries and restarts.
+2. For each absent `executionId`, writes a canonical immutable JSON body into `ma_resource` (skipping read-back on the normal insert path and verifying contents only on `DuplicateKeyException`), then batch-inserts the new `ma_session_record` and `ma_resource_ref` rows without redundant ref deletes.
+3. Enforces a per-session rolling retention cap of **1,000** rows (`DEFAULT_MAX_ATTEMPTS_PER_SESSION = 1,000`): normal sessions within the cap run zero extra count queries; once `totals.requests.total` exceeds the cap, the oldest `hosted_model_attempts` rows, their `SESSION_RECORD` refs, and any unreferenced `managed-model-attempt-projection` resources are evicted atomically inside the commit transaction.
+4. Handles both `statistics.version = 1` (resolving model name from `models[]` and leaving absent token/turn fields `null`) and `statistics.version = 2` (persisting all 21 fields). Because `recent[]` slides across commits and inserts are keyed by `executionId`, projection is idempotent across retries and restarts.
 
 ### 4.2 Backward-Compatible `statistics.version = 2` Contract
 
@@ -82,9 +83,11 @@ Existing resource kinds (`managed-hosted-model-usage-v2`, `managed-hook-model-us
 - **Authorization:** `RuleClass.READER_ACTOR` (`Capability.SESSION_MODEL_ATTEMPTS`). Calls `sessions.requireReadableSession(tenantId, actorId, sessionId)` before any database read. Response carries `Cache-Control: private, no-store`.
 - **Bounds & cursor:** `limit` in `[1, 200]` (default `50`); `source` in `main | hook | compression`; `turnId` max 128 chars; cursor is an opaque Base64URL string bound via SHA-256 subject digest to `(tenantId, actorId, sessionId, turnId, source)` plus snapshot `upperSequence`, `lastAt`, and `lastExecutionId` (matching `ManagedSessionActivityService`). Page reads enforce a 1 MiB byte budget and scan cap of 512 rows per call, signaling `partial` + `page_budget_exhausted` if hit.
 
+- **Deployment switch & capability gate:** `qwen.managed-agent.diagnostics.persist-model-attempts` (`QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS`) defaults to `false` on standard multi-tenant servers and `true` on `managed-local`. `WebShellSessionCapabilities.modelAttempts` is present and `true` only when the switch is enabled, the Session is visible, and it is bound to a Workspace. When disabled, `session-model-attempts/query` returns `availability: "unsupported"` with zero attempt-table scans, and Web Shell skips both `listModelAttempts` and `includeHistory=true` requests.
+
 #### Additive Fields on `GET /v1/agents/sessions/{sessionId}/stats` & `POST /api/agent/web-shell/v1/session-stats/query`
 
-All new top-level fields on `ManagedDiagnosticStats` are optional/additive so existing clients remain compatible:
+`GET /v1/agents/sessions/{sessionId}/stats` accepts `include_history` (boolean, default `false`), and `POST /api/agent/web-shell/v1/session-stats/query` (`WebShellModelStatsRequest`) accepts optional `includeHistory` (boolean, default `false`). Lightweight callers (`ComposerUsageStats`, `ManagedInvocationTree`, Session Diagnostics dialog, Trajectory) omit `includeHistory` and receive only the O(1) `statistics` snapshot plus `promptCount` without scanning attempt history. Only `ManagedUsageTab` (when `capabilities.modelAttempts === true`) requests `includeHistory: true` to populate the optional history fields below (skipped server-side when `persist-model-attempts` is disabled):
 
 - `promptCount`: authoritative user turn count (`COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?`).
 - `recentSamples`: up to **200** latest persisted attempts (chronological ascending), projected from `hosted_model_attempts` (with `recentSamplesTruncated: boolean`).

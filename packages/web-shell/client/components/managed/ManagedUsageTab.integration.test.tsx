@@ -391,6 +391,7 @@ describe('ManagedUsageTab S1-S4 integration', () => {
                   tasks: true,
                   diagnostics: true,
                   componentTimings: true,
+                  modelAttempts: true,
                   artifacts: false,
                   actions: false,
                   workspaceTurns: false,
@@ -436,6 +437,7 @@ describe('ManagedUsageTab S1-S4 integration', () => {
 
     const listed = await provider.listSessions({ clientId: 'c1' });
     expect(listed.sessions[0]?.capabilities.componentTimings).toBe(true);
+    expect(listed.sessions[0]?.capabilities.modelAttempts).toBe(true);
 
     const timings = await provider.diagnostics?.getComponentTimings?.(
       'sess-live',

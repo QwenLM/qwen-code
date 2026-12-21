@@ -1364,7 +1364,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
+        /** @description Durable model statistics owned by this Session, including Hook and compression calls. Set includeChildren=true for a separate bounded rollup of readable descendants and this Session. Set includeHistory=true to also aggregate recentSamples, recentFailures, failuresByKind and usageHistory when per-request model attempt persistence is enabled. Coverage gaps are retained. Passive persisted Session read; never starts a Runtime, Harness or MCP discovery. Requires an authenticated actor and current Session read access. */
         post: operations["querySessionDiagnosticModelStatistics"];
         delete?: never;
         options?: never;
@@ -2172,6 +2172,8 @@ export interface components {
             clientFiles?: boolean;
             /** @description Present and true only when process-local session component timing diagnostics are enabled on this deployment and the Session is visible with task diagnostics. Omitted when disabled. */
             componentTimings?: boolean;
+            /** @description Present and true only when durable per-request model attempt persistence is enabled on this deployment, the Session is visible, and it is bound to a Workspace. Omitted when disabled. */
+            modelAttempts?: boolean;
         };
         WebShellComponentTimingPhase: {
             key: string;
@@ -4097,6 +4099,20 @@ export interface components {
              * @default false
              */
             includeChildren?: boolean | null;
+        };
+        WebShellModelStatsRequest: {
+            /** Format: uuid */
+            sessionId: string;
+            /**
+             * @description Only true requests a subtree rollup. Null and omission select self only.
+             * @default false
+             */
+            includeChildren?: boolean | null;
+            /**
+             * @description Only true requests recentSamples, recentFailures, failuresByKind and usageHistory aggregated from persisted model attempts (when attempt persistence is enabled). Null and omission return only the lightweight statistics snapshot and promptCount.
+             * @default false
+             */
+            includeHistory?: boolean | null;
         };
         WebShellModelAttemptsQueryRequest: {
             /** Format: uuid */
@@ -7515,7 +7531,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WebShellDiagnosticStatsRequest"];
+                "application/json": components["schemas"]["WebShellModelStatsRequest"];
             };
         };
         responses: {

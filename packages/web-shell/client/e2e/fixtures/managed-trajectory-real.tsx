@@ -40,6 +40,7 @@ createRoot(document.getElementById('root')!).render(
             actions: false,
             artifacts: true,
             diagnostics: true,
+            modelAttempts: true,
             workspaceTurns: false,
           },
         }}

@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedModelAttemptStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
@@ -22,7 +23,9 @@ import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 
 @Service
 @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true,
@@ -34,6 +37,7 @@ public class ManagedSessionDiagnosticsService {
     private final ManagedExtensionRecordStore records;
     private final SessionAdmissionStore lineage;
     private final ManagedModelAttemptStore attempts;
+    private BooleanSupplier persistModelAttempts = () -> false;
 
     public ManagedSessionDiagnosticsService(ManagedAgentService sessions, ManagedExtensionRecordStore records) {
         this(sessions, records, null, null);
@@ -51,6 +55,18 @@ public class ManagedSessionDiagnosticsService {
         this.records = records;
         this.lineage = lineage;
         this.attempts = attempts;
+    }
+
+    @Autowired(required = false)
+    void configureSettings(ManagedAgentSettings settings) {
+        this.persistModelAttempts = settings == null
+                ? () -> false
+                : () -> settings.getDiagnostics() != null
+                        && settings.getDiagnostics().isPersistModelAttempts();
+    }
+
+    public void configurePersistModelAttempts(BooleanSupplier enabled) {
+        this.persistModelAttempts = Objects.requireNonNull(enabled);
     }
 
     public JsonNode context(String tenantId, String actorId, String sessionId) {
@@ -86,10 +102,15 @@ public class ManagedSessionDiagnosticsService {
     }
 
     public JsonNode statistics(String tenantId, String actorId, String sessionId) {
-        return statistics(tenantId, actorId, sessionId, false);
+        return statistics(tenantId, actorId, sessionId, false, false);
     }
 
     public JsonNode statistics(String tenantId, String actorId, String sessionId, boolean includeChildren) {
+        return statistics(tenantId, actorId, sessionId, includeChildren, false);
+    }
+
+    public JsonNode statistics(String tenantId, String actorId, String sessionId,
+            boolean includeChildren, boolean includeHistory) {
         SessionRecord session = sessions.requireReadableSession(tenantId, actorId, sessionId);
         var read = records.findModelDiagnostics(tenantId, sessionId);
         JsonNode statistics = read.statistics();
@@ -115,28 +136,30 @@ public class ManagedSessionDiagnosticsService {
         if (attempts != null) {
             long promptCount = attempts.countSessionTurns(tenantId, sessionId);
             result.put("promptCount", promptCount);
-            String head = records.diagnosticCommittedSequence(tenantId, sessionId);
-            long upper = head == null ? 0L : Long.parseLong(head);
-            ManagedModelAttemptStore.RecentAttempts recent = head == null
-                    ? new ManagedModelAttemptStore.RecentAttempts(List.of(), false)
-                    : attempts.listRecentAttempts(tenantId, sessionId, upper,
-                            ManagedModelHistoryAggregator.RECENT_ATTEMPT_WINDOW);
-            List<ManagedModelAttemptStore.TurnWindow> turns = attempts.listSessionTurns(
-                    tenantId, sessionId, ManagedModelHistoryAggregator.MAX_HISTORY_TURNS);
-            List<Long> compactions = head == null ? List.of()
-                    : attempts.listCompactionTimestamps(tenantId, sessionId, upper,
-                            ManagedModelHistoryAggregator.MAX_HISTORY_MINUTES);
-            long recordedTotalRequests = statistics == null ? 0L
-                    : statistics.path("totals").path("requests").path("total").asLong(0L);
-            var aggregated = ManagedModelHistoryAggregator.aggregate(
-                    new ManagedModelAttemptStore.RecentAttempts(
-                            withPublicTurnIds(tenantId, sessionId, recent.items()), recent.truncated()),
-                    turns, promptCount > turns.size(), compactions, recordedTotalRequests);
-            result.set("recentSamples", aggregated.recentSamples());
-            result.put("recentSamplesTruncated", aggregated.recentSamplesTruncated());
-            result.set("recentFailures", aggregated.recentFailures());
-            result.set("failuresByKind", aggregated.failuresByKind());
-            result.set("usageHistory", aggregated.usageHistory());
+            if (includeHistory && persistModelAttempts.getAsBoolean()) {
+                String head = records.diagnosticCommittedSequence(tenantId, sessionId);
+                long upper = head == null ? 0L : Long.parseLong(head);
+                ManagedModelAttemptStore.RecentAttempts recent = head == null
+                        ? new ManagedModelAttemptStore.RecentAttempts(List.of(), false)
+                        : attempts.listRecentAttempts(tenantId, sessionId, upper,
+                                ManagedModelHistoryAggregator.RECENT_ATTEMPT_WINDOW);
+                List<ManagedModelAttemptStore.TurnWindow> turns = attempts.listSessionTurns(
+                        tenantId, sessionId, ManagedModelHistoryAggregator.MAX_HISTORY_TURNS);
+                List<Long> compactions = head == null ? List.of()
+                        : attempts.listCompactionTimestamps(tenantId, sessionId, upper,
+                                ManagedModelHistoryAggregator.MAX_HISTORY_MINUTES);
+                long recordedTotalRequests = statistics == null ? 0L
+                        : statistics.path("totals").path("requests").path("total").asLong(0L);
+                var aggregated = ManagedModelHistoryAggregator.aggregate(
+                        new ManagedModelAttemptStore.RecentAttempts(
+                                withPublicTurnIds(tenantId, sessionId, recent.items()), recent.truncated()),
+                        turns, promptCount > turns.size(), compactions, recordedTotalRequests);
+                result.set("recentSamples", aggregated.recentSamples());
+                result.put("recentSamplesTruncated", aggregated.recentSamplesTruncated());
+                result.set("recentFailures", aggregated.recentFailures());
+                result.set("failuresByKind", aggregated.failuresByKind());
+                result.set("usageHistory", aggregated.usageHistory());
+            }
         }
         return result;
     }
@@ -157,6 +180,23 @@ public class ManagedSessionDiagnosticsService {
                 || normalizedTurnId.chars().anyMatch(Character::isISOControl))) {
             throw new ManagedAgentException(400, "invalid_turn_id", "Turn id is invalid.");
         }
+        if (attempts == null || !persistModelAttempts.getAsBoolean()) {
+            if (cursor != null && !cursor.isEmpty()) {
+                throw new ManagedAgentException(400, "invalid_cursor", "Model attempts cursor is invalid.");
+            }
+            ObjectNode disabled = JsonNodeFactory.instance.objectNode()
+                    .put("schemaVersion", 1)
+                    .put("sessionId", session.sessionId())
+                    .put("scope", "self")
+                    .putNull("readRevision")
+                    .putNull("coveredThroughSequence")
+                    .put("availability", "unsupported")
+                    .put("hasMore", false)
+                    .putNull("nextCursor");
+            disabled.putArray("coverageReasons");
+            disabled.putArray("items");
+            return disabled;
+        }
         String readRevision = records.diagnosticReadRevision(tenantId, sessionId);
         String head = records.diagnosticCommittedSequence(tenantId, sessionId);
         ObjectNode result = JsonNodeFactory.instance.objectNode()
@@ -176,7 +216,7 @@ public class ManagedSessionDiagnosticsService {
         ArrayNode coverageReasons = result.putArray("coverageReasons");
         ArrayNode items = result.putArray("items");
         result.put("hasMore", false).putNull("nextCursor");
-        if (attempts == null || head == null) {
+        if (head == null) {
             if (cursor != null && !cursor.isEmpty()) {
                 throw new ManagedAgentException(400, "invalid_cursor", "Model attempts cursor is invalid.");
             }

@@ -532,11 +532,18 @@ export function createJavaManagedAgentProvider(
         );
       },
       async getStatistics(sessionId, request) {
+        const statsOptions =
+          request.includeChildren || request.includeHistory
+            ? {
+                ...(request.includeChildren ? { includeChildren: true } : {}),
+                ...(request.includeHistory ? { includeHistory: true } : {}),
+              }
+            : undefined;
         return requireDiagnosticSnapshot(
           await client.getDiagnosticStatistics(
             sessionId,
             request.signal,
-            request.includeChildren ? { includeChildren: true } : undefined,
+            statsOptions,
           ),
           sessionId,
         );
@@ -1340,6 +1347,9 @@ function toSessionSummary(
         : {}),
       ...(session.capabilities?.componentTimings === true
         ? { componentTimings: true }
+        : {}),
+      ...(session.capabilities?.modelAttempts === true
+        ? { modelAttempts: true }
         : {}),
       ...(session.capabilities?.artifacts === true ? { artifacts: true } : {}),
       ...(session.capabilities?.btw === true ? { btw: true } : {}),

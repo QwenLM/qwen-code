@@ -26,13 +26,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-type DiagnosticCallOptions = { clientId?: string; includeChildren?: boolean };
+type DiagnosticCallOptions = {
+  clientId?: string;
+  includeChildren?: boolean;
+  includeHistory?: boolean;
+};
 
 function renderTab(
   getStatistics: ReturnType<typeof vi.fn>,
   options?: {
     sessionId?: string;
     getActivityStatistics?: ReturnType<typeof vi.fn>;
+    modelAttemptsEnabled?: boolean;
   },
 ): {
   container: HTMLElement;
@@ -67,6 +72,7 @@ function renderTab(
           diagnostics={diagnostics}
           sessionId={sessionId}
           clientId="client-a"
+          modelAttemptsEnabled={options?.modelAttemptsEnabled}
         />
       </I18nProvider>,
     );
@@ -584,8 +590,20 @@ describe('ManagedUsageTab', () => {
         ],
       },
     });
-    const { container } = renderTab(getStatistics);
+    const getActivityStatistics = vi
+      .fn()
+      .mockResolvedValue(measuredActivityStats());
+    const { container, calls, activityCalls } = renderTab(getStatistics, {
+      getActivityStatistics,
+      modelAttemptsEnabled: true,
+    });
     await act(async () => {});
+    expect(calls).toEqual([
+      { clientId: 'client-a', includeChildren: true, includeHistory: true },
+    ]);
+    expect(activityCalls).toEqual([
+      { clientId: 'client-a', includeChildren: true },
+    ]);
     const historyDetails = container.querySelector<HTMLDetailsElement>(
       '[data-testid="token-usage-history"]',
     );

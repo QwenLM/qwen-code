@@ -556,6 +556,23 @@ describe('managed trajectory real link', () => {
       live: true,
       toolTiming: true,
       modelStats: true,
+      modelAttempts: false,
+    });
+    expect(
+      managedTrajectoryCapabilities(provider(), {
+        capabilities: {
+          canSend: true,
+          canCancel: true,
+          diagnostics: true,
+          modelAttempts: true,
+        },
+      }),
+    ).toEqual({
+      history: true,
+      live: true,
+      toolTiming: true,
+      modelStats: true,
+      modelAttempts: true,
     });
     expect(unauthorized).toBe(0);
     expect(Object.keys(counts).every((url) => url.startsWith(PREFIX))).toBe(

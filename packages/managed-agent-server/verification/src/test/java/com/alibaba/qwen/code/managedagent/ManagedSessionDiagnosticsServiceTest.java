@@ -108,7 +108,58 @@ class ManagedSessionDiagnosticsServiceTest {
     }
 
     @Test
+    void skipsHistoryScanByDefaultAndWhenPersistenceDisabled() throws Exception {
+        var mapper = new ObjectMapper();
+        var v2 = mapper.readTree(VerificationFixtures.moduleRoot()
+                .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
+                .get("valid").get(0).get("body");
+        var session = mock(SessionRecord.class);
+        when(session.sessionId()).thenReturn("session");
+        when(sessions.requireReadableSession("tenant", "actor", "session")).thenReturn(session);
+        when(records.findModelDiagnostics("tenant", "session")).thenReturn(new ModelDiagnostics(
+                null, v2.get("statistics"), null, 20L, 0L, 20L, false, List.of()));
+        when(attempts.countSessionTurns("tenant", "session")).thenReturn(2L);
+        when(attempts.publicTurnIds(eq("tenant"), eq("session"), anyCollection()))
+                .thenReturn(Map.of("turn-1", "turn_pub_1"));
+
+        // Persistence disabled by default: even includeHistory=true skips history scans,
+        // and modelAttempts returns unsupported without reading records or attempts.
+        JsonNode disabledStats = service.statistics("tenant", "actor", "session", false, true);
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", disabledStats))
+                .isEmpty();
+        assertThat(disabledStats.path("promptCount").asLong()).isEqualTo(2L);
+        assertThat(disabledStats.has("recentSamples")).isFalse();
+        assertThat(disabledStats.has("usageHistory")).isFalse();
+        verify(attempts, never()).listRecentAttempts(eq("tenant"), eq("session"), eq(20L), anyInt());
+        verify(attempts, never()).listSessionTurns(eq("tenant"), eq("session"), anyInt());
+        verify(attempts, never()).listCompactionTimestamps(eq("tenant"), eq("session"), eq(20L), anyInt());
+
+        JsonNode disabledAttempts = service.modelAttempts("tenant", "actor", "session", null, null, null, 20);
+        assertThat(OpenApiContract.load()
+                .validate("/components/schemas/ManagedDiagnosticModelAttemptsPage", disabledAttempts)).isEmpty();
+        assertThat(disabledAttempts.path("availability").asText()).isEqualTo("unsupported");
+        assertThat(disabledAttempts.path("items")).isEmpty();
+        verify(records, never()).diagnosticCommittedSequence("tenant", "session");
+        assertThatThrownBy(() -> service.modelAttempts("tenant", "actor", "session", null, null, "any-cursor", 20))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("cursor");
+
+        // Persistence enabled, but includeHistory=false (lightweight default): still skips history scans.
+        service.configurePersistModelAttempts(() -> true);
+        JsonNode lightweightStats = service.statistics("tenant", "actor", "session", false, false);
+        assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", lightweightStats))
+                .isEmpty();
+        assertThat(lightweightStats.path("promptCount").asLong()).isEqualTo(2L);
+        assertThat(lightweightStats.has("recentSamples")).isFalse();
+        assertThat(lightweightStats.has("usageHistory")).isFalse();
+        verify(attempts, never()).listRecentAttempts(eq("tenant"), eq("session"), eq(20L), anyInt());
+        verify(attempts, never()).listSessionTurns(eq("tenant"), eq("session"), anyInt());
+        verify(attempts, never()).listCompactionTimestamps(eq("tenant"), eq("session"), eq(20L), anyInt());
+    }
+
+    @Test
     void enrichesStatisticsAndPaginatesModelAttemptsWithOpenApiConformance() throws Exception {
+        service.configurePersistModelAttempts(() -> true);
         var mapper = new ObjectMapper();
         var v2 = mapper.readTree(VerificationFixtures.moduleRoot()
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
@@ -143,7 +194,7 @@ class ManagedSessionDiagnosticsServiceTest {
         when(attempts.listCompactionTimestamps("tenant", "session", 20L, 60))
                 .thenReturn(List.of(1766000061000L));
 
-        JsonNode stats = service.statistics("tenant", "actor", "session");
+        JsonNode stats = service.statistics("tenant", "actor", "session", false, true);
         assertThat(OpenApiContract.load().validate("/components/schemas/ManagedDiagnosticStats", stats)).isEmpty();
         assertThat(stats.path("promptCount").asLong()).isEqualTo(2L);
         assertThat(stats.path("recentSamples")).hasSize(2);
@@ -194,6 +245,7 @@ class ManagedSessionDiagnosticsServiceTest {
 
     @Test
     void filtersAttemptsByPublicTurnIdAndReadsUnmappedPromptsAsNoTurn() throws Exception {
+        service.configurePersistModelAttempts(() -> true);
         var mapper = new ObjectMapper();
         ObjectNode attempt = mapper.readTree(VerificationFixtures.moduleRoot()
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
@@ -227,6 +279,7 @@ class ManagedSessionDiagnosticsServiceTest {
 
     @Test
     void roundTripsAttemptCursorAndMarksPartialPages() throws Exception {
+        service.configurePersistModelAttempts(() -> true);
         var mapper = new ObjectMapper();
         ObjectNode first = mapper.readTree(VerificationFixtures.moduleRoot()
                 .resolve("../core/src/managed-runtime/contracts/managed-model-statistics-v2.fixtures.json").toFile())
@@ -275,6 +328,7 @@ class ManagedSessionDiagnosticsServiceTest {
 
     @Test
     void handlesAbsentHeadEmptyFirstPageAndRejectsInvalidAttemptInputs() throws Exception {
+        service.configurePersistModelAttempts(() -> true);
         var workspace = mock(ContextBinding.class);
         var bound = mock(SessionRecord.class);
         when(bound.sessionId()).thenReturn("bound");

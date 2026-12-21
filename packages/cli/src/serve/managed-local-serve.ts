@@ -175,13 +175,16 @@ export function managedLocalJavaEnvironment(
       // `MANAGEMENT_SERVER_PORT` would otherwise override the loopback and
       // approval-mode pins or move actuator off the probed main port.
       const normalized = name.replace(/\./g, '_').toUpperCase();
+      const canonical = normalized.replace(/-/g, '_');
       return (
         !JVM_LAUNCH_ENV_KEYS.has(normalized) &&
         !normalized.startsWith('SPRING_') &&
         !normalized.startsWith('SERVER_') &&
         !normalized.startsWith('MANAGEMENT_') &&
         (!normalized.startsWith('QWEN_MANAGED_AGENT_') ||
-          normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_')) &&
+          normalized.startsWith('QWEN_MANAGED_AGENT_TELEMETRY_') ||
+          canonical ===
+            'QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS') &&
         !normalized.startsWith('QWEN_HOSTED_') &&
         normalized !== 'QWEN_SERVER_TOKEN'
       );
@@ -191,6 +194,13 @@ export function managedLocalJavaEnvironment(
     ([key, value]) =>
       key.replace(/[.-]/g, '_').toUpperCase() ===
         'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED' &&
+      typeof value === 'string' &&
+      value.trim().length > 0,
+  );
+  const hasExplicitPersistModelAttemptsEnv = Object.entries(environment).some(
+    ([key, value]) =>
+      key.replace(/[.-]/g, '_').toUpperCase() ===
+        'QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS' &&
       typeof value === 'string' &&
       value.trim().length > 0,
   );
@@ -215,6 +225,11 @@ export function managedLocalJavaEnvironment(
         ? {}
         : {
             'qwen.managed-agent.telemetry.session-component-timings-enabled': true,
+          }),
+      ...(hasExplicitPersistModelAttemptsEnv
+        ? {}
+        : {
+            'qwen.managed-agent.diagnostics.persist-model-attempts': true,
           }),
       'qwen.managed-agent.model-catalog': models,
       'qwen.managed-agent.definition-models': models.map(

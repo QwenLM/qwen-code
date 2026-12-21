@@ -166,10 +166,13 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private BooleanSupplier componentTimingsEnabled = () -> false;
+    private BooleanSupplier modelAttemptsEnabled = () -> false;
 
     @Autowired
     void configureComponentTimings(ManagedAgentSettings properties) {
         componentTimingsEnabled = properties::isSessionComponentTimingsEnabled;
+        modelAttemptsEnabled = () -> properties.getDiagnostics() != null
+                && properties.getDiagnostics().isPersistModelAttempts();
     }
 
     @Autowired
@@ -2001,7 +2004,9 @@ public class ManagedAgentService implements UserMessagePolicy {
                         // requires a bound Workspace), so the capability must not
                         // advertise it there.
                         session.workspace() != null && maySubmit && supportsClientFiles(session),
-                        componentTimingsEnabled.getAsBoolean() && visible ? Boolean.TRUE : null),
+                        componentTimingsEnabled.getAsBoolean() && visible ? Boolean.TRUE : null,
+                        modelAttemptsEnabled.getAsBoolean() && visible && session.workspace() != null
+                                ? Boolean.TRUE : null),
                 session.workspace() != null || session.agentDefinitionDigest() != null
                         ? approvalSelection == null ? session.approvalMode() : approvalSelection.mode() : null,
                 modelContext, modelSelection, approvalSelection == null ? null : approvalSelection.revision(),

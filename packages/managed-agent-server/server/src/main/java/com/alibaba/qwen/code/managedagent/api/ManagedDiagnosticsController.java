@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellActivityQueryR
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellDiagnosticTraceRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelAttemptsQueryRequest;
+import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelStatsRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellSessionRequest;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellTurnTimingsQueryRequest;
 import com.alibaba.qwen.code.managedagent.model.TenantContext;
@@ -57,14 +58,17 @@ public class ManagedDiagnosticsController {
 
     @GetMapping("/v1/agents/sessions/{sessionId}/stats")
     public ResponseEntity<JsonNode> statistics(TenantContext tenant, @PathVariable String sessionId,
-            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren) {
-        return noStore(diagnostics.statistics(tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren));
+            @RequestParam(name = "include_children", defaultValue = "false") boolean includeChildren,
+            @RequestParam(name = "include_history", defaultValue = "false") boolean includeHistory) {
+        return noStore(diagnostics.statistics(
+                tenant.tenantId(), tenant.requireActorId(), sessionId, includeChildren, includeHistory));
     }
 
     @PostMapping("/api/agent/web-shell/v1/session-stats/query")
     public ResponseEntity<JsonNode> queryStatistics(TenantContext tenant,
-            @Valid @RequestBody WebShellDiagnosticStatsRequest request) {
-        return statistics(tenant, request.sessionId(), Boolean.TRUE.equals(request.includeChildren()));
+            @Valid @RequestBody WebShellModelStatsRequest request) {
+        return statistics(tenant, request.sessionId(),
+                Boolean.TRUE.equals(request.includeChildren()), Boolean.TRUE.equals(request.includeHistory()));
     }
 
     @GetMapping("/v1/agents/sessions/{sessionId}/model-attempts")

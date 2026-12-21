@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore.ModelDiagnostics;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.lang3.StringUtils;
@@ -20,6 +21,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Function;
 import java.util.stream.StreamSupport;
 
@@ -35,11 +37,24 @@ final class ManagedModelDiagnosticProjection {
     private final JdbcTemplate jdbc;
     private final JdbcManagedExtensionRecordStore store;
     private final ManagedModelAttemptProjection attemptProjection;
+    private BooleanSupplier persistModelAttempts = () -> false;
 
     ManagedModelDiagnosticProjection(JdbcTemplate jdbc, JdbcManagedExtensionRecordStore store) {
         this.jdbc = jdbc;
         this.store = store;
         this.attemptProjection = new ManagedModelAttemptProjection(jdbc, store);
+    }
+
+    void configureSettings(ManagedAgentSettings settings) {
+        this.persistModelAttempts = settings == null
+                ? () -> false
+                : () -> settings.getDiagnostics() != null
+                        && settings.getDiagnostics().isPersistModelAttempts();
+    }
+
+    void configureModelAttempts(boolean enabled, int maxPerSession) {
+        this.persistModelAttempts = () -> enabled;
+        this.attemptProjection.setMaxAttemptsPerSession(maxPerSession);
     }
 
     static boolean hasActivityDiagnostics(List<JsonNode> records,
@@ -218,7 +233,9 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
-        attemptProjection.project(tenantId, workspaceId, sessionId, statistics, sequence);
+        if (persistModelAttempts.getAsBoolean()) {
+            attemptProjection.project(tenantId, workspaceId, sessionId, statistics, sequence);
+        }
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {

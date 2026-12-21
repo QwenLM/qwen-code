@@ -18,6 +18,7 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceLifecycleStore;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -133,10 +134,13 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
     private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
-
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
-
+    @Autowired(required = false)
+    void setSettings(ManagedAgentSettings settings) { modelDiagnostics.configureSettings(settings); }
+    public void configureModelAttempts(boolean enabled, int maxPerSession) {
+        modelDiagnostics.configureModelAttempts(enabled, maxPerSession);
+    }
     JdbcJournalPacks journalPacks() { return packs; }
 
     @Autowired
@@ -152,13 +156,10 @@ public class JdbcManagedExtensionRecordStore
     }
 
     /** A store beside no public Session table, which announces nothing. */
-    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc) {
-        this(jdbc, (AgentStateStore) null);
-    }
+    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc) { this(jdbc, (AgentStateStore) null); }
 
     /** A store that journals its own task events beside the table. */
-    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc,
-            AgentStateStore sessions) {
+    public JdbcManagedExtensionRecordStore(JdbcTemplate jdbc, AgentStateStore sessions) {
         this(jdbc, sessions, new JdbcManagedTaskEventStore(jdbc));
     }
 

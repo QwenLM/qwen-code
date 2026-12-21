@@ -50,11 +50,12 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
 - **排序键：** `gmt_create = at`（观测结束时间戳 ms），平局按 `record_id` 排序
 - **回合过滤列：** `turn_id` 存 `turnId` 的 UTF-8 原始字节，不存在时为 `NULL`。
 
-每次 `ManagedModelDiagnosticProjection.projectModelStatistics(...)` 在 Session head 围栏内提交统计快照时，由 `ManagedModelAttemptProjection` 将 `statistics.recent[]` 中尚未落盘的 `executionId` 投影写入 `hosted_model_attempts`：
+每次 `ManagedModelDiagnosticProjection.projectModelStatistics(...)` 在 Session head 围栏内提交统计快照时，始终更新 O(1) 覆盖单行的 `statistics.version = 2` 聚合快照；仅当 `qwen.managed-agent.diagnostics.persist-model-attempts` 开启时（标准服务端部署默认 `false`，`managed-local` 默认 `true`），再由 `ManagedModelAttemptProjection` 将 `statistics.recent[]` 中尚未落盘的 `executionId` 投影写入 `hosted_model_attempts`：
 
 1. 先用单条 `SELECT record_id FROM ma_session_record WHERE record_kind = 'DOMAIN' AND tenant_id = ? AND session_id = ? AND domain = 'hosted_model_attempts' AND record_id IN (...)` 批量查重。
-2. 对缺失的 `executionId`，将规范不可变 JSON 写入 `ma_resource`，插入 `ma_session_record`，并写入 `ma_resource_ref`（`owner_kind = 'SESSION_RECORD'`）。
-3. 同时兼容 `statistics.version = 1`（从 `models[]` 回填模型名，未知 token/turn 字段置 `null`）与 `statistics.version = 2`（完整保存 21 个字段）。由于 `recent[]` 跨提交滑动且写入按 `executionId` 幂等，重试或重启不会漏记或重复落盘。
+2. 对缺失的 `executionId`，将规范不可变 JSON 写入 `ma_resource`（正常插入成功路径跳过回读，仅在 `DuplicateKeyException` 分支回读校验摘要），随后使用 `batchUpdate` 批量插入 `ma_session_record` 与 `ma_resource_ref`（`owner_kind = 'SESSION_RECORD'`），不执行多余的 `DELETE FROM ma_resource_ref`。
+3. 实施单会话 **1,000** 条滚动保留上限（`DEFAULT_MAX_ATTEMPTS_PER_SESSION = 1,000`）：常规会话未超限时零额外 `COUNT(*)` 查询；当 `totals.requests.total` 超过上限时，在同一提交事务内按最旧顺序批量淘汰超出的 `hosted_model_attempts` 记录、对应 `SESSION_RECORD` 引用以及不再被引用的 `managed-model-attempt-projection` 资源。
+4. 同时兼容 `statistics.version = 1`（从 `models[]` 回填模型名，未知 token/turn 字段置 `null`）与 `statistics.version = 2`（完整保存 21 个字段）。由于 `recent[]` 跨提交滑动且写入按 `executionId` 幂等，重试或重启不会漏记或重复落盘。
 
 ### 4.2 向后兼容的 `statistics.version = 2` 契约
 
@@ -82,9 +83,11 @@ Web Shell 在 Legacy Daemon 会话与 Managed Agent 会话间复用了同一套�
 - **权限与缓存：** `RuleClass.READER_ACTOR`（`Capability.SESSION_MODEL_ATTEMPTS`），任何数据库读取前必须先过 `sessions.requireReadableSession(tenantId, actorId, sessionId)`；响应带 `Cache-Control: private, no-store`。
 - **边界与游标：** `limit` 范围 `[1, 200]`（默认 `50`）；`source` 允许 `main | hook | compression`；`turnId` 最长 128 字符；游标采用 Base64URL 编码，以 SHA-256 subject 摘要绑定 `(tenantId, actorId, sessionId, turnId, source)` 及快照上界 `upperSequence`、`lastAt`、`lastExecutionId`（与 `ManagedSessionActivityService` 同构）。单页强制 1 MiB 字节预算与 512 行扫描上限，触顶返回 `partial` 与 `page_budget_exhausted`。
 
+- **部署开关与能力门控：** `qwen.managed-agent.diagnostics.persist-model-attempts`（环境变量 `QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS`）在标准多租户服务端默认 `false`，在 `managed-local` 默认 `true`。`WebShellSessionCapabilities.modelAttempts` 仅在开关开启、会话可见且已绑定 Workspace 时返回 `true`，否则省略。开关关闭时 `session-model-attempts/query` 直接返回 `availability: "unsupported"` 且零查库，Web Shell 同步跳过 `listModelAttempts` 与 `includeHistory=true` 请求。
+
 #### `GET /v1/agents/sessions/{sessionId}/stats` 与 `POST /api/agent/web-shell/v1/session-stats/query` 增量字段
 
-所有新增顶层字段在 `ManagedDiagnosticStats` 中均为可选增量字段，保障既有调用方完全兼容：
+`GET /v1/agents/sessions/{sessionId}/stats` 新增 `include_history` 查询参数（布尔，默认 `false`），`POST /api/agent/web-shell/v1/session-stats/query`（`WebShellModelStatsRequest`）新增可选 `includeHistory`（布尔，默认 `false`）。高频轻量调用方（`ComposerUsageStats`、`ManagedInvocationTree`、诊断弹窗、Trajectory）不传 `includeHistory`，仅获取 O(1) `statistics` 快照与 `promptCount` 而不触发 500 条明细回溯；仅 `ManagedUsageTab` 在 `capabilities.modelAttempts === true` 时按需传 `includeHistory: true` 获取以下增量历史字段（开关关闭时服务端同样直接跳过）：
 
 - `promptCount`：权威用户回合数（`COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?`）。
 - `recentSamples`：最多 **200** 条最新持久化模型观测（按时间正序），从 `hosted_model_attempts` 读取（附带 `recentSamplesTruncated: boolean`）。

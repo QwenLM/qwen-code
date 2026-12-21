@@ -50,6 +50,7 @@ class ManagedModelAttemptProjectionTest {
         DataSource source = dataSource();
         jdbc = new ObservedJdbc(source);
         records = new JdbcManagedExtensionRecordStore(jdbc);
+        records.configureModelAttempts(true, 1_000);
         attempts = new JdbcManagedModelAttemptStore(jdbc);
         sessions = VerificationFixtures.managedSessionStore(jdbc, records);
         transactions = new TransactionTemplate(new DataSourceTransactionManager(source));
@@ -282,6 +283,99 @@ class ManagedModelAttemptProjectionTest {
     }
 
     @Test
+    void skipsAttemptProjectionWhenDisabledWhilePersistingV2Snapshot() throws Exception {
+        String sessionId = "attempts-disabled-" + UUID.randomUUID().toString().substring(0, 8);
+        var journal = open(TENANT, sessionId);
+        records.configureModelAttempts(false, 1_000);
+
+        List<ObjectNode> samples = List.of(
+                v2Sample(1, "turn-1", "main"),
+                v2Sample(2, "turn-1", "main"));
+        commit(journal, snapshotRequest(journal, "snap-disabled", v2SnapshotBody(1, samples, 2)));
+
+        var diagnostics = records.findModelDiagnostics(TENANT, sessionId);
+        assertThat(diagnostics.statistics()).isNotNull();
+        assertThat(diagnostics.statistics().path("version").asInt()).isEqualTo(2);
+        assertThat(diagnostics.statistics().at("/totals/requests/total").asLong()).isEqualTo(2L);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_record WHERE tenant_id = ? AND session_id = ? AND domain = ?",
+                Integer.class, TENANT, sessionId, ManagedModelDiagnostics.ATTEMPTS_DOMAIN)).isZero();
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND kind = ?",
+                Integer.class, TENANT, sessionId, ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND)).isZero();
+    }
+
+    @Test
+    void avoidsNormalPathReadBackAndRefDeleteAndEvictsOldestBeyondSessionCap() throws Exception {
+        String sessionId = "attempts-cap-" + UUID.randomUUID().toString().substring(0, 8);
+        var journal = open(TENANT, sessionId);
+        records.configureModelAttempts(true, 5);
+
+        List<ObjectNode> all = new ArrayList<>();
+        for (int i = 1; i <= 8; i++) {
+            all.add(v2Sample(i, "turn-1", "main"));
+        }
+
+        // First commit (4 samples <= cap 5): no ma_resource SELECT read-back, no redundant ref DELETE,
+        // and no overflow COUNT query on the hot commit path.
+        jdbc.queries.clear();
+        jdbc.updates.clear();
+        commit(journal, snapshotRequest(journal, "snap-cap-1", v2SnapshotBody(1, all.subList(0, 4), 4)));
+        long attemptResourceSelects = jdbc.queries.stream()
+                .filter(sql -> sql.contains("FROM ma_resource") && !sql.contains("ma_resource_ref"))
+                .count();
+        long attemptRefDeletes = jdbc.updates.stream()
+                .filter(sql -> sql.contains("DELETE FROM ma_resource_ref"))
+                .count();
+        // Only the latest snapshot record writes one ref delete; per-attempt inserts add zero ref deletes.
+        assertThat(attemptRefDeletes).isEqualTo(1L);
+        // Only the incoming stats resource is read back for commit validation; projected attempts do not read back.
+        assertThat(attemptResourceSelects).isLessThanOrEqualTo(2L);
+        assertThat(jdbc.queries.stream()
+                .filter(sql -> sql.contains("COUNT(*)") && sql.contains("ma_session_record"))
+                .count()).isZero();
+
+        // Second commit brings total to 8 > cap 5: oldest 3 rows (1..3) are evicted cleanly across all 3 tables.
+        commit(journal, snapshotRequest(journal, "snap-cap-2", v2SnapshotBody(2, all.subList(4, 8), 8)));
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_session_record WHERE tenant_id = ? AND session_id = ? AND domain = ?",
+                Integer.class, TENANT, sessionId, ManagedModelDiagnostics.ATTEMPTS_DOMAIN)).isEqualTo(5);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND kind = ?",
+                Integer.class, TENANT, sessionId, ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND)).isEqualTo(5);
+        assertThat(jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
+                        + " AND owner_kind = 'SESSION_RECORD' AND resource_id LIKE ?",
+                Integer.class, TENANT, sessionId, ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND + ":%"))
+                .isEqualTo(5);
+
+        long head = Long.parseLong(records.diagnosticCommittedSequence(TENANT, sessionId));
+        var page = attempts.listAttempts(TENANT, sessionId, null, null, head, null, null, 20);
+        assertThat(page.items()).hasSize(5);
+        assertThat(page.items().getFirst().path("executionId").asText())
+                .isEqualTo(all.get(7).path("executionId").asText());
+        assertThat(page.items().getLast().path("executionId").asText())
+                .isEqualTo(all.get(3).path("executionId").asText());
+
+        // DuplicateKeyException branch still reads back and rejects a conflicting digest.
+        ObjectNode conflictSample = v2Sample(9, "turn-1", "main");
+        byte[] sampleBytes = conflictSample.toString().getBytes(StandardCharsets.UTF_8);
+        String digest = ExtensionRecordJournal.sha256(sampleBytes);
+        String resourceId = ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND + ":" + digest;
+        byte[] mismatched = "{\"wrong\":true}".getBytes(StandardCharsets.UTF_8);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
+                        + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)"
+                        + " VALUES (?, ?, ?, ?, ?, 1, ?, ?, 'MYSQL_INLINE', ?, 'REFERENCED', 1)",
+                TENANT, WORKSPACE, sessionId, resourceId, ManagedModelDiagnostics.ATTEMPT_PROJECTION_KIND,
+                mismatched.length, ExtensionRecordJournal.sha256(mismatched), mismatched);
+        var conflictReq = snapshotRequest(journal, "snap-conflict",
+                v2SnapshotBody(3, List.of(conflictSample), 9));
+        assertThatThrownBy(() -> commit(journal, conflictReq))
+                .isInstanceOf(ManagedAgentException.class)
+                .hasMessageContaining("digest conflict");
+    }
+
+    @Test
     void projectsCompressionAttemptsFromSchemaVersion3HistoryMaintenanceWithoutSubsequentTurn() throws Exception {
         String sessionId = "manual-compress-v3-" + UUID.randomUUID().toString().substring(0, 8);
         var journal = open(TENANT, sessionId);
@@ -468,6 +562,7 @@ class ManagedModelAttemptProjectionTest {
 
     private static final class ObservedJdbc extends ManagedSchemaJdbcTemplate {
         private final List<String> queries = new ArrayList<>();
+        private final List<String> updates = new ArrayList<>();
 
         private ObservedJdbc(DataSource source) {
             super(source);
@@ -483,6 +578,18 @@ class ManagedModelAttemptProjectionTest {
         public void query(String sql, PreparedStatementSetter setter, RowCallbackHandler handler) {
             queries.add(sql);
             super.query(sql, setter, handler);
+        }
+
+        @Override
+        public int update(String sql, Object... args) {
+            updates.add(sql);
+            return super.update(sql, args);
+        }
+
+        @Override
+        public int[] batchUpdate(String sql, List<Object[]> batchArgs) {
+            updates.add(sql);
+            return super.batchUpdate(sql, batchArgs);
         }
     }
 }

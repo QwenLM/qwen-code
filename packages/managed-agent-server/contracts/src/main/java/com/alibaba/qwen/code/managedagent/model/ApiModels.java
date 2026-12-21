@@ -169,7 +169,21 @@ public final class ApiModels {
             @JsonInclude(JsonInclude.Include.NON_NULL) Boolean terminal,
             @JsonInclude(JsonInclude.Include.NON_NULL) @JsonProperty("userShell") Boolean userShell,
             boolean clientFiles,
-            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean componentTimings) {
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean componentTimings,
+            @JsonInclude(JsonInclude.Include.NON_NULL) Boolean modelAttempts) {
+        public WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
+                boolean workspaceTurns, boolean sessionClose, boolean sessionArchive,
+                boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange,
+                Boolean foregroundShell, Boolean modelChange, Boolean approvalModeChange,
+                Boolean inputAttachments, Boolean rename, boolean contextCompression,
+                Boolean childAgents, boolean btw, boolean recap, Boolean terminal,
+                Boolean userShell, boolean clientFiles, Boolean componentTimings) {
+            this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive,
+                    sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
+                    approvalModeChange, inputAttachments, rename, contextCompression,
+                    childAgents, btw, recap, terminal, userShell, clientFiles, componentTimings, null);
+        }
+
         public WebShellSessionCapabilities(boolean tasks, boolean artifacts, boolean actions,
                 boolean workspaceTurns, boolean sessionClose, boolean sessionArchive,
                 boolean sessionUnarchive, boolean sessionDelete, boolean cwdChange,
@@ -180,7 +194,7 @@ public final class ApiModels {
             this(tasks, artifacts, actions, workspaceTurns, sessionClose, sessionArchive,
                     sessionUnarchive, sessionDelete, cwdChange, foregroundShell, modelChange,
                     approvalModeChange, inputAttachments, rename, contextCompression,
-                    childAgents, btw, recap, terminal, userShell, clientFiles, null);
+                    childAgents, btw, recap, terminal, userShell, clientFiles, null, null);
         }
 
         @JsonProperty("diagnostics")
@@ -1079,6 +1093,15 @@ public final class ApiModels {
         public void rejectUnknown(String name, JsonNode value) {
             throw new IllegalArgumentException(
                     "Unknown diagnostic statistics request field: " + name);
+        }
+    }
+
+    public record WebShellModelStatsRequest(@NotBlank String sessionId,
+            Boolean includeChildren, Boolean includeHistory) {
+        @JsonAnySetter
+        public void rejectUnknown(String name, JsonNode value) {
+            throw new IllegalArgumentException(
+                    "Unknown model statistics request field: " + name);
         }
     }
 

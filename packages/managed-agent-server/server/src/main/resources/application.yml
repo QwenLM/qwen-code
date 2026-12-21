@@ -158,6 +158,7 @@ qwen:
       read-revalidation-interval: '${QWEN_MANAGED_AGENT_DELIVERABLES_READ_REVALIDATION_INTERVAL:5s}'
     diagnostics:
       expose-trace-id: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID:true}'
+      persist-model-attempts: '${QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS:false}'
     automation:
       enabled: '${QWEN_MANAGED_AGENT_AUTOMATION_ENABLED:true}'
       scan-delay: '${QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY:10s}'

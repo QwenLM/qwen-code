@@ -58,4 +58,37 @@ describe('JavaManagedAgentClient usage rollup options', () => {
       fetchImpl.mock.calls.every(([, init]) => init?.signal === signal),
     ).toBe(true);
   });
+
+  it('passes includeHistory only when true on session-stats/query', async () => {
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(diagnosticStats))
+      .mockResolvedValueOnce(jsonResponse(diagnosticStats))
+      .mockResolvedValueOnce(jsonResponse(diagnosticStats));
+
+    const client = new JavaManagedAgentClient({
+      baseUrl: 'https://product.example',
+      fetch: fetchImpl,
+    });
+    const signal = new AbortController().signal;
+
+    await client.getDiagnosticStatistics('s1', signal, {
+      includeHistory: false,
+    });
+    await client.getDiagnosticStatistics('s1', signal, {
+      includeHistory: true,
+    });
+    await client.getDiagnosticStatistics('s1', signal, {
+      includeChildren: true,
+      includeHistory: true,
+    });
+
+    expect(
+      fetchImpl.mock.calls.map(([, init]) => JSON.parse(String(init?.body))),
+    ).toEqual([
+      { sessionId: 's1' },
+      { sessionId: 's1', includeHistory: true },
+      { sessionId: 's1', includeChildren: true, includeHistory: true },
+    ]);
+  });
 });

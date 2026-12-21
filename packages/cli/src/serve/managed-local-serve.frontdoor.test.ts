@@ -176,6 +176,39 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
         'qwen.managed-agent.telemetry.session-component-timings-enabled'
       ],
     ).toBe(true);
+    expect(
+      springJson['qwen.managed-agent.diagnostics.persist-model-attempts'],
+    ).toBe(true);
+  });
+
+  it('lets an explicit QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS env (including relaxed forms) override the default', () => {
+    for (const envKey of [
+      'QWEN_MANAGED_AGENT_DIAGNOSTICS_PERSIST_MODEL_ATTEMPTS',
+      'qwen.managed_agent.diagnostics.persist_model_attempts',
+      'qwen.managed-agent.diagnostics.persist-model-attempts',
+    ]) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(envKey, 'false');
+      const env = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+        'default',
+      );
+      expect(env[envKey]).toBe('false');
+      const springJson = JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >;
+      expect(springJson).not.toHaveProperty(
+        'qwen.managed-agent.diagnostics.persist-model-attempts',
+      );
+    }
   });
 
   it('lets an explicit QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED env (including Spring Boot relaxed forms) override the default', () => {

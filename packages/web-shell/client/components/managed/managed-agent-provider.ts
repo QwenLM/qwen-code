@@ -195,7 +195,10 @@ export interface ManagedDiagnosticsProvider {
   ): Promise<ManagedDiagnosticContextUsage>;
   getStatistics(
     sessionId: string,
-    options: ManagedAgentRequestOptions & { includeChildren?: boolean },
+    options: ManagedAgentRequestOptions & {
+      includeChildren?: boolean;
+      includeHistory?: boolean;
+    },
   ): Promise<ManagedDiagnosticStats>;
   getResources(
     sessionId: string,
@@ -330,6 +333,7 @@ export interface ManagedAgentSessionSummary {
     tasks?: boolean;
     diagnostics?: boolean;
     componentTimings?: boolean;
+    modelAttempts?: boolean;
     artifacts?: boolean;
     /** The caller may submit later Turns to this Workspace-bound Session. */
     workspaceTurns?: boolean;

@@ -824,4 +824,49 @@ describe('managed-trajectory-stats edge coverage (R1-12..R1-14)', () => {
     expect(finished.complete).toBe(true);
     expect(finished.attempts).toHaveLength(2);
   });
+
+  it('skips listModelAttempts when modelAttempts option is explicitly false while still reading lightweight stats', async () => {
+    const getStatistics = vi.fn().mockResolvedValue({
+      schemaVersion: 1,
+      sessionId: SESSION_ID,
+      scope: 'self',
+      readRevision: '5',
+      sourceSequence: '5',
+      availability: 'not_recorded',
+      coverageReasons: ['not_recorded'],
+      statistics: null,
+    });
+    const listModelAttempts = vi.fn();
+    const provider = {
+      storageKey: 'test',
+      getTranscript: vi.fn().mockResolvedValue({
+        items: [],
+        events: [],
+        coveredSequence: 5,
+        hasMore: false,
+      }),
+      subscribeEvents: vi.fn(),
+      diagnostics: { getStatistics, listModelAttempts },
+    } as unknown as ManagedAgentProvider;
+
+    const onStatsRead = vi.fn();
+    const client = createManagedTrajectoryTranscriptClient(provider, REQUEST, {
+      toolTiming: false,
+      modelStats: true,
+      modelAttempts: false,
+      turnTimings: false,
+      onStatsRead,
+    });
+    await client.getSessionTranscriptPage(SESSION_ID, {
+      limit: 20,
+    });
+    expect(getStatistics).toHaveBeenCalledTimes(1);
+    expect(getStatistics.mock.calls[0]?.[1]).not.toHaveProperty(
+      'includeHistory',
+    );
+    expect(listModelAttempts).not.toHaveBeenCalled();
+    expect(onStatsRead).toHaveBeenCalledWith(expect.anything(), {
+      hasPersistedAttempts: false,
+    });
+  });
 });

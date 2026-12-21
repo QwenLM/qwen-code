@@ -71,6 +71,8 @@ export interface ManagedTrajectoryCapabilities {
   toolTiming: boolean;
   /** Session model statistics may be joined from `session-stats/query`. */
   modelStats: boolean;
+  /** Paginated per-request attempts may be joined from `session-model-attempts/query`. */
+  modelAttempts: boolean;
 }
 
 /**
@@ -83,6 +85,10 @@ export function managedTrajectoryCapabilities(
   session: Pick<ManagedAgentSessionSummary, 'capabilities'>,
 ): ManagedTrajectoryCapabilities {
   const diagnostics = session.capabilities.diagnostics === true;
+  const modelAttempts =
+    diagnostics &&
+    session.capabilities.modelAttempts === true &&
+    typeof provider.diagnostics?.listModelAttempts === 'function';
   return {
     history: typeof provider.getTranscript === 'function',
     live: typeof provider.subscribeEvents === 'function',
@@ -91,7 +97,8 @@ export function managedTrajectoryCapabilities(
     modelStats:
       diagnostics &&
       (typeof provider.diagnostics?.getStatistics === 'function' ||
-        typeof provider.diagnostics?.listModelAttempts === 'function'),
+        modelAttempts),
+    modelAttempts,
   };
 }
 
@@ -108,6 +115,12 @@ export interface ManagedTrajectoryOptions {
    * Defaults to true when `provider.diagnostics.getStatistics` is exposed.
    */
   modelStats?: boolean;
+  /**
+   * Walk paginated per-request observations from `diagnostics.listModelAttempts`.
+   * Defaults to true when `modelStats` is enabled and `listModelAttempts` is
+   * exposed; set to false when the server does not advertise `modelAttempts`.
+   */
+  modelAttempts?: boolean;
   /**
    * Join sanitized backend Turn phase timings and optional `traceId` from
    * `diagnostics.listTurnTimings`. Defaults to true when exposed (unless
@@ -640,6 +653,11 @@ async function readManagedTrajectoryPage(
   const modelStats =
     options.modelStats ??
     (typeof provider.diagnostics?.getStatistics === 'function' ||
+      (options.modelAttempts !== false &&
+        typeof provider.diagnostics?.listModelAttempts === 'function'));
+  const modelAttemptsEnabled =
+    options.modelAttempts ??
+    (modelStats &&
       typeof provider.diagnostics?.listModelAttempts === 'function');
   const turnTimingsEnabled =
     options.turnTimings ??
@@ -676,21 +694,25 @@ async function readManagedTrajectoryPage(
   // statistics revision is unchanged.
   let attempts: readonly ManagedDiagnosticModelAttempt[] | undefined;
   if (modelStats) {
-    const revision =
-      typeof stats?.readRevision === 'string' ? stats.readRevision : null;
-    const cached =
-      revision !== null ? pageBounds?.attemptsCache?.get(sessionId) : undefined;
-    if (cached !== undefined && cached.revision === revision) {
-      attempts = cached.attempts;
-    } else {
-      const read = await readManagedTrajectoryAttemptsResult(
-        provider,
-        sessionId,
-        request,
-      );
-      attempts = read.attempts;
-      if (revision !== null && read.complete && attempts !== undefined) {
-        pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
+    if (modelAttemptsEnabled) {
+      const revision =
+        typeof stats?.readRevision === 'string' ? stats.readRevision : null;
+      const cached =
+        revision !== null
+          ? pageBounds?.attemptsCache?.get(sessionId)
+          : undefined;
+      if (cached !== undefined && cached.revision === revision) {
+        attempts = cached.attempts;
+      } else {
+        const read = await readManagedTrajectoryAttemptsResult(
+          provider,
+          sessionId,
+          request,
+        );
+        attempts = read.attempts;
+        if (revision !== null && read.complete && attempts !== undefined) {
+          pageBounds?.attemptsCache?.set(sessionId, { revision, attempts });
+        }
       }
     }
     options.onStatsRead?.(stats, {

@@ -548,13 +548,16 @@ export class JavaManagedAgentClient {
   getDiagnosticStatistics(
     sessionId: string,
     signal?: AbortSignal,
-    options?: { includeChildren?: boolean },
+    options?: { includeChildren?: boolean; includeHistory?: boolean },
   ) {
+    const body: Schemas['WebShellModelStatsRequest'] = {
+      sessionId,
+      ...(options?.includeChildren === true ? { includeChildren: true } : {}),
+      ...(options?.includeHistory === true ? { includeHistory: true } : {}),
+    };
     return this.post<Schemas['ManagedDiagnosticStats']>(
       '/session-stats/query',
-      options?.includeChildren === true
-        ? { sessionId, includeChildren: true }
-        : { sessionId },
+      body,
       signal,
     );
   }
