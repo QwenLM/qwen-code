@@ -2321,7 +2321,12 @@ export function extractShellOperations(
   const fdRedirects = new Set<number>();
   const fdCloses = new Set<number>();
   const bares: string[] = [];
-  const tokens = tokenize(simpleCommand, fdRedirects, fdCloses, bares);
+  // Preserve drive-path separators before shell escape decoding consumes them.
+  const command = simpleCommand.replace(
+    /^\s*[a-z]:\\[^\s"'<>|&;]+\.exe(?=\s|$)/i,
+    (executable) => executable.replaceAll('\\', '/'),
+  );
+  const tokens = tokenize(command, fdRedirects, fdCloses, bares);
   if (tokens.length === 0) return [];
 
   // Extract I/O redirections before dispatching to the command handler.
