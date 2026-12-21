@@ -37,7 +37,7 @@ on:
       - '!.github/dependabot.yml'
       - '!.github/pull_request_template.md'
   schedule:
-    - cron: '0 4 * * *' # nightly full regression (~04:00 UTC), guaranteed signal
+    - cron: '23 18 * * *' # nightly full regression (02:23 Asia/Shanghai)
   workflow_dispatch:
 
 concurrency:

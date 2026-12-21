@@ -27,6 +27,7 @@ export class SessionStorageEntryError extends Error {
 
 export type SessionMoveRefusal =
   | 'not_found'
+  | 'unreadable_session'
   | 'archived'
   | 'worktree'
   | 'managed'

@@ -15,6 +15,10 @@ on:
         required: false
         type: 'string'
         default: 'full'
+      linux_only:
+        description: 'Exclude macOS and Windows without reducing Linux test depth.'
+        type: 'boolean'
+        default: false
 
 permissions:
   contents: 'read'
@@ -60,7 +64,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.tier == 'fast' && '[{"os":"ubuntu-latest","java":"21"}]' ||
+          ${{ fromJSON((inputs.tier == 'fast' || inputs.linux_only) && '[{"os":"ubuntu-latest","java":"21"}]' ||
           '[{"os":"ubuntu-latest","java":"21"},{"os":"macos-latest","java":"21"},{"os":"windows-latest","java":"21"}]') }}
     env:
       # The shared 2 GiB default is a build-sized floor for a light lane,

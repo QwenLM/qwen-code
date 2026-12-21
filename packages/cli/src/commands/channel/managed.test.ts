@@ -40,9 +40,13 @@ const mocks = vi.hoisted(() => ({
     pollInterval: 2000,
   })),
   managedQqAdapterCtor: vi.fn(),
+  dwsConnect: vi.fn(async () => undefined),
+  dwsDisconnect: vi.fn(async () => undefined),
+  createManagedDwsDeps: vi.fn(() => ({})),
   telegramConnect: vi.fn(async () => undefined),
   telegramDisconnect: vi.fn(async () => undefined),
   createManagedTelegramDeps: vi.fn(() => ({})),
+  managedTelegramAdapterCtor: vi.fn(),
 }));
 
 vi.mock('./runtime.js', () => ({
@@ -105,12 +109,27 @@ vi.mock('@qwen-code/channel-qqbot', () => ({
   createManagedQqDeps: mocks.createManagedQqDeps,
   qqSettings: mocks.qqSettings,
 }));
-vi.mock('@qwen-code/channel-telegram', () => ({
-  ManagedTelegramAdapter: vi.fn().mockImplementation(() => ({
-    connect: mocks.telegramConnect,
-    disconnect: mocks.telegramDisconnect,
+vi.mock('@qwen-code/channel-dws', () => ({
+  ManagedDwsAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.dwsConnect,
+    disconnect: mocks.dwsDisconnect,
     generation: 1,
   })),
+  createManagedDwsDeps: mocks.createManagedDwsDeps,
+  dwsSettings: vi.fn(() => ({
+    profile: 'corp-a',
+    executable: 'dws',
+    pollInterval: 2000,
+  })),
+}));
+vi.mock('@qwen-code/channel-telegram', () => ({
+  ManagedTelegramAdapter: mocks.managedTelegramAdapterCtor.mockImplementation(
+    () => ({
+      connect: mocks.telegramConnect,
+      disconnect: mocks.telegramDisconnect,
+      generation: 1,
+    }),
+  ),
   createManagedTelegramDeps: mocks.createManagedTelegramDeps,
   telegramSettings: vi.fn(() => ({
     token: '123456:secret_token',
@@ -279,12 +298,35 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.telegramDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches dws channels with resolved executable and profile through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'workspace-dws',
+        config: {
+          type: 'dws',
+          profile: 'corp-a',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('workspace-dws'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.createManagedDwsDeps).toHaveBeenCalledWith({
+      executable: 'dws',
+      profile: 'corp-a',
+    });
+    expect(mocks.dwsConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.dwsDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
-      { name: 'dws-main', config: { type: 'dws', cwd: '/workspace' } },
+      { name: 'gitlab-main', config: { type: 'gitlab', cwd: '/workspace' } },
     ]);
-    await expect(handler(argv('dws-main'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, telegram/,
+    await expect(handler(argv('gitlab-main'))).rejects.toThrow(
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, dws, telegram/,
     );
   });
 

@@ -2235,6 +2235,7 @@ describe('e2e workflow', () => {
         "${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}",
       );
       expect(macosJob().strategy.matrix.shard).toEqual(['1/2', '2/2']);
+      expect(yml.on.schedule).toEqual([{ cron: '23 18 * * *' }]);
     });
 
     it('keeps the macOS variant on macos-latest with the same shard plumbing', () => {

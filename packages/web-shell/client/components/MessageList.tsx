@@ -2979,9 +2979,7 @@ const TurnCollapseRow = memo(function TurnCollapseRow({
   onToggleCollapse,
   layout,
 }: TurnCollapseRowProps) {
-  const narrow =
-    layout === 'phone' ||
-    (layout === 'compact' && turnCollapse.liveStartedAt !== undefined);
+  const narrow = layout === 'phone';
   const { t, language } = useI18n();
   const hasToggle = turnCollapse.hiddenCount > 0;
   const liveStartedAt = turnCollapse.liveStartedAt;
