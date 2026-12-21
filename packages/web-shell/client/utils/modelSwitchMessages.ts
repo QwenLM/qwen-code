@@ -1,4 +1,4 @@
-import type { Message } from '../adapters/types';
+import type { Message } from '../adapters/types.js';
 
 export type MessageProjectionDelta =
   | {
@@ -77,6 +77,10 @@ export function isModelSwitchMessage(message: Message): boolean {
   );
 }
 
+/**
+ * Returns `messages` with model-switch notices omitted. May return the input
+ * array directly when nothing is filtered; callers must treat it as read-only.
+ */
 export function filterModelSwitchMessages(
   messages: readonly Message[],
 ): Message[] {
