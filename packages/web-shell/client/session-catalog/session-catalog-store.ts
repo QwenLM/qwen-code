@@ -26,6 +26,16 @@ import { sessionFamilyEntries } from '../components/sidebar/session-family-time.
 
 export type SessionCatalogRouteKind = 'legacy' | 'qualified';
 
+export function resolveSessionCatalogRouteKind(
+  client: Pick<DaemonClient, 'workspaceByCwd'> | undefined,
+  capabilities?: { features?: readonly string[] },
+): SessionCatalogRouteKind {
+  return capabilities?.features?.includes('workspace_qualified_rest_core') &&
+    typeof client?.workspaceByCwd === 'function'
+    ? 'qualified'
+    : 'legacy';
+}
+
 export interface SessionCatalogQuery {
   routeKind: SessionCatalogRouteKind;
   workspaceCwd: string;
@@ -104,6 +114,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  liveStateCatalogVerifiedAt?: number;
   lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
@@ -1053,6 +1064,7 @@ export class SessionCatalogStore {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
       entry.desiredRevision += 1;
       entry.invalidated = true;
+      entry.liveStateCatalogVerifiedAt = undefined;
       entry.retryAt = undefined;
       this.setSnapshot(entry, { ...entry.snapshot, stale: true });
       if (background && hidden) entry.nextPollAt = Date.now();
@@ -1348,10 +1360,40 @@ export class SessionCatalogStore {
    * the turn is still running for the life of the tab (#9487).
    */
   markWorkspaceLiveStateUnavailable(workspaceCwd: string): void {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     this.clearLiveSessions(workspaceCwd);
   }
 
+  markLiveStateCatalogVerified(
+    workspaceCwd: string,
+    verifiedAt = Date.now(),
+  ): void {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      if (entry.query.options.archiveState === 'archived') continue;
+      if (
+        entry.invalidated ||
+        entry.snapshot.stale ||
+        entry.snapshot.error !== undefined ||
+        entry.snapshot.page === undefined ||
+        entry.snapshot.page.liveMergeFailed ||
+        entry.acceptedRevision < entry.desiredRevision
+      ) {
+        continue;
+      }
+      entry.liveStateCatalogVerifiedAt = verifiedAt;
+    }
+  }
+
+  clearLiveStateCatalogVerified(workspaceCwd: string): void {
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      entry.liveStateCatalogVerifiedAt = undefined;
+    }
+  }
+
   recordLiveStateFailure(workspaceCwd: string): number {
+    this.clearLiveStateCatalogVerified(workspaceCwd);
     const streak = (this.liveStateFailureStreaks.get(workspaceCwd) ?? 0) + 1;
     this.liveStateFailureStreaks.set(workspaceCwd, streak);
     return streak;
@@ -2550,10 +2592,18 @@ export class SessionCatalogStore {
       ) {
         continue;
       }
-      const ageMs = now - snapshot.updatedAt;
+      const freshnessAt =
+        entry.liveStateCatalogVerifiedAt !== undefined &&
+        entry.liveStateCatalogVerifiedAt > snapshot.updatedAt &&
+        entry.query.options.archiveState !== 'archived' &&
+        this.isWorkspaceLiveStateEnabled(workspaceCwd) &&
+        this.liveSessionsByWorkspace.has(workspaceCwd)
+          ? entry.liveStateCatalogVerifiedAt
+          : snapshot.updatedAt;
+      const ageMs = now - freshnessAt;
       if (ageMs < 0 || ageMs > maxAgeMs) continue;
-      if (snapshot.updatedAt > bestUpdatedAt) {
-        bestUpdatedAt = snapshot.updatedAt;
+      if (freshnessAt > bestUpdatedAt) {
+        bestUpdatedAt = freshnessAt;
         bestPage = snapshot.page;
       }
     }

@@ -582,6 +582,7 @@ export function useWorkspaceSessionLiveState(
         !state.invalidationRequested &&
         versionsEqual(state.acceptedVersion, live.catalogVersion)
       ) {
+        catalogStore.markLiveStateCatalogVerified(state.workspaceCwd);
         state.lastLiveSessionsDigest = nextLiveDigest;
         if (liveDigestChanged) {
           onCatalogVersionChangeRef.current?.(state.workspaceCwd);
@@ -590,6 +591,7 @@ export function useWorkspaceSessionLiveState(
         finishPoll(state);
         return;
       }
+      catalogStore.clearLiveStateCatalogVerified(state.workspaceCwd);
       // Interactive requests bypass the reconcile cooldown. Lifecycle
       // invalidations get one prompt reconcile per cooldown window — tracked
       // on a separate timestamp so a single local create stays immediate

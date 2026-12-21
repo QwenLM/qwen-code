@@ -3995,10 +3995,19 @@ export class DaemonClient {
       options,
       DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
+    const useQualifiedRoute =
+      this.transport.type === 'rest' &&
+      this.capabilitiesCache.capabilityFeatures?.features.has(
+        'workspace_qualified_rest_core',
+      ) === true;
     // ACP session/list cannot express live-only or custom ordering.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
-      'GET /workspace/sessions',
+      useQualifiedRoute
+        ? `/workspaces/${urlEncode(workspaceCwd)}/sessions${suffix}`
+        : `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
+      useQualifiedRoute
+        ? 'GET /workspaces/:workspace/sessions'
+        : 'GET /workspace/sessions',
       {
         ...(options?.liveOnly ||
         options?.groupByParent ||

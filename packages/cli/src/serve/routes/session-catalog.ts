@@ -31,6 +31,8 @@ import {
   listWorkspaceSessionsForResponse,
   reconcileWorkspaceSessionListCache,
   type ListWorkspaceSessionsResult,
+  type PersistedRowSidecarSnapshot,
+  type VerifiedPendingTaskState,
 } from '../server/session-list.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -50,6 +52,7 @@ import {
   captureSessionListEtagBefore,
   checkFastSessionListNotModified,
   computeSessionListBodyEtag,
+  getReusablePersistedListOptions,
   matchesIfNoneMatch,
   recordSessionListResponseEtag,
   type SessionListEtagContext,
@@ -564,6 +567,14 @@ export function registerSessionCatalogRoutes(
                 let observedCatalogVersions:
                   | { contentVersion: number; sidecarVersion: number }
                   | undefined;
+                let observedPersistedSidecars:
+                  | ReadonlyMap<string, PersistedRowSidecarSnapshot>
+                  | undefined;
+                let observedPendingTaskState:
+                  | VerifiedPendingTaskState
+                  | undefined;
+                const reusableListOptions =
+                  getReusablePersistedListOptions(capture);
                 const page = await listWorkspaceSessionsForResponse(
                   runtime.bridge,
                   runtime.workspaceCwd,
@@ -581,6 +592,13 @@ export function registerSessionCatalogRoutes(
                     },
                     onCatalogVersionsObserved: (versions) => {
                       observedCatalogVersions = versions;
+                    },
+                    ...reusableListOptions,
+                    onPersistedSidecarsObserved: (rows) => {
+                      observedPersistedSidecars = rows;
+                    },
+                    onPendingTaskSessionsObserved: (state) => {
+                      observedPendingTaskState = state;
                     },
                   },
                 );
@@ -631,6 +649,14 @@ export function registerSessionCatalogRoutes(
                   etag,
                   observedLiveSessions,
                   observedCatalogVersions,
+                  {
+                    ...(observedPersistedSidecars !== undefined
+                      ? { persistedRowSidecars: observedPersistedSidecars }
+                      : {}),
+                    ...(observedPendingTaskState !== undefined
+                      ? { pendingTaskState: observedPendingTaskState }
+                      : {}),
+                  },
                 );
                 if (
                   conditionalEtag &&
