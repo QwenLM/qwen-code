@@ -74,6 +74,7 @@ import {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 } from './session-errors.js';
+import { publishSessionMoves, type SessionMove } from './session-move.js';
 
 export {
   SessionArtifactLibraryError,
@@ -558,6 +559,11 @@ export interface ArchiveSessionsOptions {
   assertCanMutate?: () => void;
   assertCleanupOwned?: () => void;
 }
+
+type SessionMoveOptions = Omit<
+  ArchiveSessionsOptions,
+  'knownLocation' | 'resolveConflicts'
+>;
 
 export interface UnarchiveSessionsResult {
   unarchived: string[];
@@ -2553,7 +2559,7 @@ export class SessionService {
   }
 
   private sessionFileMoveError(
-    action: 'archive' | 'unarchive' | 'move',
+    action: 'archive' | 'unarchive',
     error: unknown,
   ): Error {
     const code = (error as NodeJS.ErrnoException).code ?? 'unknown error';
@@ -5771,156 +5777,160 @@ export class SessionService {
     }
   }
 
-  /**
-   * Moves an active session into `target`'s project storage. Project
-   * membership is decided by the transcript's first record `cwd`, so the
-   * moved copy gets the target root there; the rest of the transcript is
-   * copied byte for byte. The target copy is in place before the source is
-   * removed, so a crash can leave a duplicate but never lose the session.
-   */
-  async moveSessionToProject(
+  moveSessionToProject(
     sessionId: string,
     target: SessionService,
-    options: Omit<
-      ArchiveSessionsOptions,
-      'knownLocation' | 'resolveConflicts'
-    > = {},
+    options?: SessionMoveOptions,
   ): Promise<void> {
-    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
-      throw new SessionMoveError(sessionId, 'not_found');
-    }
-    const sourcePath = this.getSessionFilePath(sessionId, 'active');
-    const targetPath = target.getSessionFilePath(sessionId, 'active');
-    const targetDirectory = path.dirname(targetPath);
-    const lock = await this.acquireArchiveWriteLock(sourcePath);
-    if (!lock) throw new SessionMoveError(sessionId, 'not_found');
-    let targetLock:
-      | Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
-      | undefined;
-    let targetWriter: SessionWriterLease | undefined;
+    return this.moveSessionsToProject([sessionId], target, options);
+  }
+
+  /** The caller holds the whole group's source writer leases until return. */
+  async moveSessionsToProject(
+    sessionIds: readonly string[],
+    target: SessionService,
+    options: SessionMoveOptions = {},
+  ): Promise<void> {
+    if (!sessionIds.length) return;
+    const moves: Array<
+      SessionMove & { snapshot: MaintainableSessionSnapshot }
+    > = [];
+    const locks: Array<
+      Awaited<ReturnType<typeof acquireSessionArchiveWriteLock>>
+    > = [];
+    const writers: SessionWriterLease[] = [];
+    const targetDirectory = target.getChatsDir();
+    let createdDirectory: string | undefined;
+    let releaseError: unknown;
     const assertCleanupOwned = () => {
       options.assertCleanupOwned?.();
-      targetWriter?.assertCleanupOwned();
+      for (const lock of locks) lock.assertHeld();
+      for (const writer of writers) writer.assertCleanupOwned();
+    };
+    const assertReady = () => {
+      options.assertCanMutate?.();
+      assertCleanupOwned();
+      for (const { sessionId, snapshot } of moves) {
+        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
+      }
     };
     try {
-      const snapshot = await this.resolveMaintainableSessionSnapshot(sessionId);
-      if (snapshot.location === undefined) {
-        throw new SessionMoveError(sessionId, 'not_found');
-      }
-      await this.assertStoredSessionMoveSupported(
-        sessionId,
-        target,
-        snapshot.location,
-      );
-      const createdDirectory = fs.mkdirSync(targetDirectory, {
-        recursive: true,
-      });
-      targetLock = await acquireSessionArchiveWriteLock(targetPath);
-      this.assertSessionMoveStorageCompatible(sessionId, target);
-      if (
-        !shareSessionWriterDirectory(
-          this.storage.getRuntimeBaseDir(),
-          target.storage.getRuntimeBaseDir(),
+      for (const sessionId of [...new Set(sessionIds)].sort()) {
+        if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+          throw new SessionMoveError(sessionId, 'not_found');
+        }
+        const sourcePath = this.getSessionFilePath(sessionId, 'active');
+        const targetPath = target.getSessionFilePath(sessionId, 'active');
+        const lock = await this.acquireArchiveWriteLock(sourcePath);
+        if (!lock) throw new SessionMoveError(sessionId, 'not_found');
+        locks.push(lock);
+        const snapshot =
+          await this.resolveMaintainableSessionSnapshot(sessionId);
+        if (snapshot.location === undefined) {
+          throw new SessionMoveError(sessionId, 'not_found');
+        }
+        await this.assertStoredSessionMoveSupported(
           sessionId,
-        )
-      ) {
-        // Reserve the target writer lock without binding its transcript: this
-        // operation creates or rolls back that path while holding the lock.
-        targetWriter = await target.acquireSessionMaintenanceLease(sessionId, {
-          processKind: 'daemon',
-          reclaimPolicy: 'never',
-        });
-      }
-
-      const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
-      let targetPublished = false;
-      try {
-        await copyTranscriptWithCwd(sourcePath, tempPath, target.projectRoot);
-        await options.assertStorageUnchanged?.();
-        options.assertCanMutate?.();
-        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        lock.assertHeld();
-        targetLock.assertHeld();
-        targetWriter?.assertCleanupOwned();
+          target,
+          snapshot.location,
+        );
+        if (!moves.length) {
+          createdDirectory = fs.mkdirSync(targetDirectory, { recursive: true });
+        }
+        locks.push(await acquireSessionArchiveWriteLock(targetPath));
         this.assertSessionMoveStorageCompatible(sessionId, target);
-        try {
-          fs.linkSync(tempPath, targetPath);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-            throw new SessionMoveError(sessionId, 'target_exists');
-          }
-          throw error;
-        }
-        targetPublished = true;
-        this.removeFileIfExists(tempPath);
-        // Sync both the transcript's new directory entry and any directories
-        // created to reach it before deleting the only durable copy.
-        const existingParent = createdDirectory
-          ? path.dirname(createdDirectory)
-          : targetDirectory;
-        for (
-          let directory = targetDirectory;
-          ;
-          directory = path.dirname(directory)
+        if (
+          !shareSessionWriterDirectory(
+            this.storage.getRuntimeBaseDir(),
+            target.storage.getRuntimeBaseDir(),
+            sessionId,
+          )
         ) {
-          await fsyncDirectoryBestEffort(directory);
-          if (directory === existingParent) break;
+          // Reserve the target without binding its not-yet-published transcript.
+          writers.push(
+            await target.acquireSessionMaintenanceLease(sessionId, {
+              processKind: 'daemon',
+              reclaimPolicy: 'never',
+            }),
+          );
         }
-        await options.assertStorageUnchanged?.();
-        options.assertCanMutate?.();
-        this.assertMaintainableSessionUnchanged(sessionId, snapshot);
-        lock.assertHeld();
-        targetLock.assertHeld();
-        targetWriter?.assertCleanupOwned();
-        advanceSessionArchiveGeneration(sourcePath);
-        try {
-          fs.unlinkSync(sourcePath);
-        } catch (error) {
-          throw this.sessionFileMoveError('move', error);
-        }
-      } catch (error) {
-        if (targetPublished) {
-          assertCleanupOwned();
-          targetLock.assertHeld();
-          // A legacy recorder can have observed the temporary published copy
-          // while waiting for the archive lock. Fence it before removing it.
-          advanceSessionArchiveGeneration(targetPath);
-          this.removeFileIfExists(targetPath);
-        }
-        this.removeFileIfExists(tempPath);
-        throw error;
+        const tempPath = `${targetPath}.move-${randomUUID()}.tmp`;
+        moves.push({ sessionId, sourcePath, targetPath, tempPath, snapshot });
       }
-      this.transcriptReader.invalidateLastUserPromptAt(sessionId);
-
-      await this.moveSessionSidecars(
-        sessionId,
-        'move',
-        { service: this, state: 'active' },
-        { service: target, state: 'active' },
+      for (const { sourcePath, tempPath } of moves) {
+        await copyTranscriptWithCwd(sourcePath, tempPath, target.projectRoot);
+      }
+      await options.assertStorageUnchanged?.();
+      assertReady();
+      for (const { sessionId } of moves) {
+        this.assertSessionMoveStorageCompatible(sessionId, target);
+      }
+      await publishSessionMoves(
+        moves,
+        async () => {
+          // Sync every new directory entry before removing any durable source.
+          const existingParent = createdDirectory
+            ? path.dirname(createdDirectory)
+            : targetDirectory;
+          for (
+            let directory = targetDirectory;
+            ;
+            directory = path.dirname(directory)
+          ) {
+            await fsyncDirectoryBestEffort(directory);
+            if (directory === existingParent) break;
+          }
+          await options.assertStorageUnchanged?.();
+          assertReady();
+        },
         assertCleanupOwned,
+        (message) => this.warn(message),
       );
-      // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
-      // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
-      try {
-        assertCleanupOwned();
-        this.moveOptionalFile(
-          path.join(this.storage.getProjectDir(), 'subagents', sessionId),
-          path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+
+      for (const { sessionId } of moves) {
+        this.transcriptReader.invalidateLastUserPromptAt(sessionId);
+
+        await this.moveSessionSidecars(
+          sessionId,
+          'move',
+          { service: this, state: 'active' },
+          { service: target, state: 'active' },
+          assertCleanupOwned,
         );
-      } catch (error) {
+        // Subagent transcripts live in `<projectDir>/subagents/<sessionId>/`
+        // (see getSubagentSessionDir); session ids are hex, so no sanitizing.
+        try {
+          assertCleanupOwned();
+          this.moveOptionalFile(
+            path.join(this.storage.getProjectDir(), 'subagents', sessionId),
+            path.join(target.storage.getProjectDir(), 'subagents', sessionId),
+          );
+        } catch (error) {
+          assertCleanupOwned();
+          this.warn(
+            `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
+          );
+        }
         assertCleanupOwned();
-        this.warn(
-          `moveSessions: failed to move subagent transcripts for ${sessionId}: ${error}`,
-        );
+        await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
+        await this.removeSessionOrganization(sessionId, assertCleanupOwned);
       }
-      assertCleanupOwned();
-      await clearRuntimeStatus(this.storage.getRuntimeStatusPath(sessionId));
-      await this.removeSessionOrganization(sessionId, assertCleanupOwned);
     } finally {
-      await targetLock?.release();
-      await lock.release();
-      await targetWriter?.release();
+      try {
+        for (const { tempPath } of moves) this.removeFileIfExists(tempPath);
+      } finally {
+        // Releasing a writer opens its directory. Bound descriptor use even
+        // for large trees and attempt every release if one fails.
+        for (const lock of [...locks, ...writers]) {
+          try {
+            await lock.release();
+          } catch (error) {
+            releaseError ??= error;
+          }
+        }
+      }
     }
+    if (releaseError !== undefined) throw releaseError;
   }
 
   /**
