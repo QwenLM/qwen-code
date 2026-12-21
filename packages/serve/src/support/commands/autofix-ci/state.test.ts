@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import {
   lstatSync,
   mkdirSync,
@@ -20,6 +21,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AutofixCiRefusal } from './refusal.js';
 import {
   autofixCiPaths,
+  listGitRemotes,
   loadCiGuardConfig,
   parseGitHubRemoteUrl,
   withCiGuardLock,
@@ -186,6 +188,14 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       async () => void writeFileSync(lp2.lockPath, replacement),
     );
     expect(readFileSync(lp2.lockPath, 'utf8')).toBe(replacement);
+
+    const remoteDir = makeDir('autofix-ci-remote-');
+    execFileSync('git', ['init', remoteDir]);
+    writeFileSync(
+      join(remoteDir, '.git', 'config'),
+      '[remote "--x=1"]\n\turl = https://github.com/acme/demo.git\n[remote "origin"]\n\turl = https://github.com/acme/demo.git\n',
+    );
+    expect(listGitRemotes(remoteDir)).toEqual(['origin']);
 
     for (const [url, host] of [
       ['https://github.com:443/acme/demo.git', 'github.com'],

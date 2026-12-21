@@ -212,6 +212,7 @@ const BUILTIN_COMMAND_ARGUMENT_HINT_KEYS: Record<string, string> = {
  */
 const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   // Bundled with Qwen Code (packages/core/src/skills/bundled).
+  'autofix-ci': 'skilldesc.autofixCi',
   'autofix-pr': 'skilldesc.autofixPr',
   batch: 'skilldesc.batch',
   dataviz: 'skilldesc.dataviz',

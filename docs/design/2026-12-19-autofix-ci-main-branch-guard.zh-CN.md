@@ -56,14 +56,16 @@ Core & Skill     工具 `autofix_ci`（仅在激活内置 `/autofix-ci` 技能�
                      │
 CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | reconcile | status | cleanup`
 (S1 & S2)        确定性文件锁、worktree 完整性校验、diff/路径护栏、远端 PR 去重
+                 支持模块位于 `packages/serve/src/support/commands/autofix-ci/`
+                 （CLI 入口在 `packages/cli/src/commands/autofix-ci.ts`），无需边界白名单条目
 ```
 
 ### 4.2 五级守护漏斗
 
 1. **零 LLM 门禁与分诊（`qwen autofix-ci probe [--gate]`）**
    - 解析目标仓库（`--repo`、`--host` 或本地 git remote）与目标分支（`--branch`、`ciGuard.branch` 或通过 GitHub API / `origin/HEAD` 自动探测默认分支）。
-   - 查询目标分支近期已落定的 push workflow runs（应用 `workflows` 白名单与 `ignoreWorkflows` 黑名单）。
-   - **主干已绿**：若最新提交 `tipSha` 的已落定 run 全绿（且无未落定失败），返回 `action: "healthy"`；若同时存在本守护开出且未合入的陈旧 Draft PR 且开启 `closeStaleDraftOnGreen`，则返回 `action: "reconcile"`。
+   - 查询目标分支近期 push workflow runs（应用 `workflows` 显示名白名单与 `ignoreWorkflows` 黑名单），并通过分页 `head_sha` 查询拉取 `tipSha` 的全部 run，按 `workflowId`/`workflowPath` 对尖端检查分组，确保同名 workflow 不会互相折叠；若 tip 列表不完整（`tipComplete === false`），延迟绿态/恢复判定（`waiting`）。
+   - **主干已绿**：若最新提交 `tipSha` 的全部受监控 workflow 已落定全绿（且无未落定失败且 tip 列表完整），返回 `action: "healthy"`；若同时存在本守护开出且未合入的陈旧 Draft PR 且开启 `closeStaleDraftOnGreen`，则返回 `action: "reconcile"`。
    - **过时抑制（Superseded）**：若旧提交上的红灯已被更新提交上的同 workflow 绿灯或更新 run 覆盖，直接忽略。
    - **并发取消过滤**：跳过非超时/非失败的 `cancelled` run。
    - **基建故障分类**：使用内置通用基建正则（runner 断连、磁盘耗尽、checkout RPC/TLS 传输错误、容器初始化失败、GitHub Actions runner 内部错误）叠加 `ciGuard.infraFailurePatterns` 检查失败 job 日志/步骤/annotations。当该 run 全部失败 job 均命中基建模式且 `runAttempt === 1` 且开启 `autoRerunInfra` 时，返回 `action: "rerun_infra"`；传入 `--apply-rerun`（或工具参数 `apply_rerun: true`）时直接执行单次 rerun 且不唤醒 LLM、不开 PR，而仅 `--gate` 会把它标记为可操作并唤醒任务。
@@ -76,7 +78,8 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 2. **隔离工作树准备（`qwen autofix-ci prepare`）**
    - 在 `.qwen/tmp/autofix-ci-<branchSlug>-<sig8>` 基于失败提交创建 detached linked worktree；若 fetch 远端分支后仍无法解析该提交，`prepare` 以 `no_failed_job` 拒绝，绝不替换成分支尖端。复用 `autofix-pr` 同源的 `.git` gitfile 完整性校验（`untrustedGitfile`）与文件锁。
    - 绝不修改用户当前工作区。
-   - 收集截断后的失败 job 日志尾部（复用 `autofix-pr/ci-log.ts` 的 `tailJob`）以及嫌疑提交清单（`git log --format=%H%x09%s <lastGreenSha>..<baseSha>`，上限 20 笔），写入受控 `.qwen/tmp/autofix-ci-<branchSlug>-brief.md`。
+   - 收集截断后的失败 job 日志尾部（由 `provider.ts` 内置的 `tailJob` 处理）以及嫌疑提交清单（`git log --format=%H%x09%s <lastGreenSha>..<baseSha>`，上限 20 笔），写入受控 `.qwen/tmp/autofix-ci-<branchSlug>-brief.md`。
+   - **清理与状态保留**：常规 `cleanup`（不带 `--all`）仅在当前活跃 worktree 干净时移除；若其脏、不可读或无法非强制移除，则以 `worktree_dirty`（`next: "report"`）拒绝并同时保留文件与 `state.activeWorktree`；仅 `--all` 显式丢弃。
 
 3. **Agent 调查、本地复现与修复/回滚**
    - 所有 CI 日志、workflow 输出与提交信息均视为不可信数据（防 Prompt Injection）。
@@ -90,14 +93,15 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
      2. Diff 预算：变更文件数 `<= maxChangedFiles`（默认 `10`）、净增减行数 `<= maxNetLines`（默认 `300`）。
      3. 受保护路径护栏：拒绝触碰 `protectedPaths`（默认 `['.github/workflows/**']`）中任意 glob 的改动，除非操作者显式清空配置。
      4. 反投机静态 diff 护栏：拒绝新增跳过测试标记（`it.skip`、`it.skipIf`、`describe.skip`、`test.skip`、`xit`、`xdescribe`、`@pytest.mark.skip`、`@Disabled`、`#[ignore]`、`t.Skip`），除非经 `validateRevertCandidate` 证明为基准祖先单提交的干净树/权限逆向回滚。
-     5. 独立 fail-before / pass-after 实跑校验：在一次性 detached 基准 worktree（`baseSha`）运行 `reproCommand`（必须非零且非 126/127），再在候选 worktree 复跑 `reproCommand`（若与 `verifyCommand` 不同）和 `verifyCommand`（均须退出 0），且每次命令后校验 gitfile、`HEAD` 未变与工作树干净。
-     6. 验证前与推送前两次竞态复查：确认受守护分支尖端未移动、未转绿、无在途 run，且远端未出现同 `sig12` 的 open PR。
-   - 推送分支 `autofix-ci/<branchSlug>-<sig8>-<shortBaseSha>` 至 `pushRemote`（`auto` 自动选择有写权限的 `origin` 或配置的 fork）。
-   - 默认创建 **Draft PR**（`draft: true`）指向受守护分支，正文包含标准结构：失败 run 链接、失败签名、嫌疑 commit、修复或回滚依据、准确的 `fail-before` 与 `pass-after` 验证命令，以及隐藏去重标记 `<!-- qwen-autofix-ci:v1 branch=<branch> sig=<sig12> run=<runId> wf=<workflowName> -->`。
+     5. 独立 fail-before / pass-after 实跑校验：在一次性 detached 基准 worktree（`baseSha`）运行 `reproCommand`（必须非零且非 126/127），再在签出候选提交的第二套全新一次性 detached worktree 中复跑 `reproCommand`（若与 `verifyCommand` 不同）和 `verifyCommand`（均须退出 0），且每次命令后校验准备的候选 worktree 仍保持同一 `HEAD` 与干净状态。
+     6. 验证前与推送前两次竞态复查：要求 tip run 列表完整，确认受守护分支尖端未移动、未转绿、无在途 run，且远端未出现同 `sig12` 的 open PR；远端解析后再复查候选 `HEAD` 与干净状态。
+   - 推送分支 `autofix-ci/<branchSlug>-<sig8>-<shortBaseSha>` 到唯一已确认的推送目标。`pushRemote: auto` 仅选择已认证用户的 fork 或精确匹配目标 `host/owner/repo` 的 canonical remote（忽略带 `-` 前缀的非法 remote 名，并拒绝存在多个有效 push URL 的 remote），无确认目标时拒绝而非猜测；显式 remote 名同样校验，多 pushurl 直接拒绝。
+   - 默认创建 **Draft PR**（`draft: true`）指向受守护分支，正文包含标准结构：失败 run 链接、失败签名、嫌疑 commit、修复或回滚依据、准确的 `fail-before` 与 `pass-after` 验证命令，以及隐藏去重标记 `<!-- qwen-autofix-ci:v1 branch=<branch> sig=<sig12> run=<runId> wf=<workflowName> wfid=<workflowId> -->`。
    - 当 `mode === 'draft_pr_and_watch'` 时，返回 `handoffCommand: "/autofix-pr <prNumber>"`，由技能无缝交接给 `/autofix-pr` 跟进后续 CI 与评审。
 
 5. **主干自愈自动收口（`qwen autofix-ci reconcile`）**
    - 当受守护分支在更新提交上恢复绿灯、而之前由 `autofix-ci` 创建的 Draft 修复 PR（按隐藏标记识别且仍处于 draft 状态）尚未合入时，`reconcile` 发表简明说明引用转绿提交/run 并自动关闭该陈旧 Draft PR（当 `closeStaleDraftOnGreen: true`）。
+   - 要求 tip 列表完整（`tipComplete`）且 `tipSha` 上全部受监控 workflow 均已落定绿灯；每次关闭草稿前即时刷新分支尖端与目标 PR 状态（`getPullRequest`），并在 tip 移动或存在受阻草稿时绝不把持久化状态标记为 `healthy`。
 
 ### 4.3 配置 Schema（`@qwen-code/settings`）
 
@@ -155,7 +159,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 
 ## 5. 设计决策与依据
 
-1. **设计对称的 `/autofix-ci` 兄弟原语而非塞进 `/autofix-pr`**：PR 监视假设存在可推送的 PR 分支、评审线程和 PR 编号；主干 CI 守护在验证通过前还没有 PR，需要按失败签名跨远端 PR 去重，并处理回滚和自愈收口。共享底层工具（`worktree`、`ci-log`、`refusal`）而分离状态机，可让两边都保持简洁可审计。
+1. **设计对称的 `/autofix-ci` 兄弟原语而非塞进 `/autofix-pr`**：PR 监视假设存在可推送的 PR 分支、评审线程和 PR 编号；主干 CI 守护在验证通过前还没有 PR，需要按失败签名跨远端 PR 去重，并处理回滚和自愈收口。共享底层 git/worktree 工具而将状态机、拒绝码与签名逻辑各自独立，可让两边都保持简洁可审计。
 2. **默认强制 Draft PR + 本地复现**：真实 CI 运维经验表明，无法复现的抖动和基建故障占红灯大头。强制 `fail-before` 复现并默认开 Draft PR 能挡掉绝大多数低价值 PR 噪音。
 3. **`/autofix-ci` 技能按会话激活列出**：技能保持模型可调用以便定时 tick 加载正文，而 `SkillManager` 在 `/autofix-ci` prompt 激活会话前不列出它，避免模型在无关任务中自发启动主干监控。
 4. **使用隐藏 HTML 注释签名标记（`<!-- qwen-autofix-ci:v1 ... -->`）**：不依赖自定义 GitHub 标签（无 triage 权限的贡献者无法建标签），在任意仓库开箱即用。
@@ -185,8 +189,8 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
 
 1. `qwen autofix-ci probe --gate` 在健康/过时/已去重场景静默退出 `0`；在 attempt 1 基建失败时，仅 `--gate` 以可操作 JSON 报告 `rerun_infra`，`--gate --apply-rerun` 执行单次重跑并静默退出 `0`；真实可操作失败时输出 `0` 与结构化 JSON。
 2. `qwen autofix-ci prepare` 在经过安全核验的 detached worktree 中准备工作区，绝不改动用户当前检出。
-3. `qwen autofix-ci publish` 拒绝超预算 diff、受保护路径改动、新增跳过测试以及竞态已转绿场景，并创建带确定性签名标记的 Draft PR。
-4. `qwen autofix-ci reconcile` 在受守护分支恢复绿灯后自动收口未合入的陈旧 Draft 修复 PR。
+3. `qwen autofix-ci publish` 拒绝超预算 diff、受保护路径改动、新增跳过测试、脏/不完整 run 列表、未确认或多 pushurl 的 remote 以及竞态已转绿场景，并创建带确定性签名标记的 Draft PR。
+4. `qwen autofix-ci reconcile` 仅在 tip 列表完整且全部受监控 workflow 均已落定绿灯后，于关闭前复查分支尖端与 PR 状态并收口陈旧 Draft 修复 PR。
 5. `autofix_ci` 工具与 `/autofix-ci` 内置技能通过全部 core 测试且不突破 `BUNDLED_LISTING_BUDGET`。
 6. Daemon 在 `autofix_ci_guard` 能力下提供 legacy 与工作区限定 `/autofix-ci/*` 路由，绝不跨工作区边界回退。
 7. Web Shell 在 `AutofixPrWatchesDialog` 内渲染紧凑的「主干 CI 守护」区段，在 `EventInbox` 呈现主干告警，且零 daemon 代码泄漏到 `managed-host`。

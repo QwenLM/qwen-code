@@ -3601,6 +3601,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'local.remember': '將持久記憶儲存到記憶系統',
   'local.summary': '生成專案摘要檔案',
   'local.workflows': '列出工作流執行，或協作式暫停/恢復執行中的任務',
+  'skilldesc.autofixCi':
+    '守護分支 CI、過濾噪音，在隔離工作樹驗證並提交 Draft 修復或回溯 PR',
   'skilldesc.autofixPr': '盯住一個 PR，修復其 CI、評審意見和衝突',
   'skilldesc.batch': '並行批次處理多個檔案',
   'skilldesc.dataviz': '圖表與資料視覺化設計指南',

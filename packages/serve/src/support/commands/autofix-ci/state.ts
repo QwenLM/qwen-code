@@ -1141,5 +1141,5 @@ export function listGitRemotes(root: string): string[] {
   return raw
     .split('\n')
     .map((line) => line.trim())
-    .filter(Boolean);
+    .filter((line) => isValidRemoteName(line));
 }

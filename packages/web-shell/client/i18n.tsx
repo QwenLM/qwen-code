@@ -3694,6 +3694,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'local.summary': 'Generate a project summary file',
   'local.workflows':
     'List workflow runs or cooperatively pause/resume a live run',
+  'skilldesc.autofixCi':
+    'Guard branch CI, filter noise, verify in an isolated worktree, and open a Draft fix or revert PR',
   'skilldesc.autofixPr':
     'Watch a pull request and fix its CI, review feedback and conflicts',
   'skilldesc.batch': 'Run batch operations across many files in parallel',

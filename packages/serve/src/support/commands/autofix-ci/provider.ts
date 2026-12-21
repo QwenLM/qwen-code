@@ -396,13 +396,11 @@ export class GitHubActionsCiProvider implements CiGuardProvider {
         }
       }
       if (rawRuns.length === 0) {
-        complete = totalCount === null || seenRaw >= totalCount;
+        complete = totalCount === null || byId.size >= totalCount;
         break;
       }
       if (totalCount !== null && seenRaw >= totalCount) {
-        complete = byId.size >= totalCount || seenRaw >= totalCount;
-        // Guard against servers returning the same page repeatedly with total_count > unique ids.
-        if (added === 0 && byId.size < totalCount) complete = false;
+        complete = byId.size >= totalCount;
         break;
       }
       if (totalCount === null && rawRuns.length < 100) {

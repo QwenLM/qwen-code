@@ -1228,7 +1228,7 @@ export async function runPublish(options: {
         repo: repoInfo.repo,
         branch,
       });
-      const [{ runs: recentRuns }, openPrs] = await Promise.all([
+      const [{ runs: recentRuns, tipComplete }, openPrs] = await Promise.all([
         fetchTipAndBranchRuns({
           provider,
           host: repoInfo.host,
@@ -1245,6 +1245,13 @@ export async function runPublish(options: {
           baseBranch: branch,
         }),
       ]);
+      if (!tipComplete) {
+        throw new AutofixCiRefusal(
+          'superseded',
+          `Workflow run listing for ${branch} tip ${tipSha.slice(0, 12)} is incomplete; refusing to publish.`,
+          'retry',
+        );
+      }
 
       const tipWorkflowRuns = findMatchingTipRunsForWorkflow(
         recentRuns,

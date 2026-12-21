@@ -149,5 +149,21 @@ describe('GitHubActionsCiProvider', () => {
       ],
       { host: 'github.com', input: '', retry: false },
     );
+
+    execGh.mockResolvedValueOnce(
+      JSON.stringify({
+        total_count: 2,
+        workflow_runs: [
+          mkRun(1, 10, 'success'),
+          { ...mkRun(9, 90, 'failure'), head_sha: 'bad' },
+        ],
+      }),
+    );
+    const incomplete = await provider.listTipRuns({
+      ...BASE,
+      branch: 'main',
+      headSha: 'abcd1234',
+    });
+    expect(incomplete.complete).toBe(false);
   });
 });

@@ -3142,6 +3142,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'local.summary': 'توليد ملف ملخص للمشروع',
   'local.workflows':
     'سرد عمليات تشغيل سير العمل أو إيقاف/استئناف تشغيل حي بشكل تعاوني',
+  'skilldesc.autofixCi':
+    'مراقبة CI الفرع وتصفية الضجيج وفتح Draft PR للإصلاح أو التراجع',
   'skilldesc.autofixPr':
     'مراقبة طلب سحب وإصلاح CI وملاحظات المراجعة والتعارضات الخاصة به',
   'skilldesc.batch': 'تشغيل عمليات دفعية عبر العديد من الملفات بالتوازي',
