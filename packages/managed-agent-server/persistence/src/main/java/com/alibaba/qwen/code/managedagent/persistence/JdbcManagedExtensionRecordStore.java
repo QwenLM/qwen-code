@@ -69,7 +69,7 @@ import java.util.regex.Pattern;
  */
 @Repository
 public class JdbcManagedExtensionRecordStore
-        implements ManagedExtensionRecordStore {
+        implements ManagedExtensionRecordStore, ManagedExtensionRecordReader {
     private static final ObjectMapper JSON = JsonMapper.builder(JsonFactory
                     .builder().streamReadConstraints(StreamReadConstraints
                             .builder().maxNestingDepth(ManagedSessionStoreModels
