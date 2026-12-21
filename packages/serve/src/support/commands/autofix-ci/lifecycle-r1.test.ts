@@ -473,7 +473,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     ).rejects.toMatchObject({ code: 'test_skip_detected' });
     expectNoAutofixBranches(repo);
   });
-
   it('rejects a non-revert forward commit under strategy revert', async () => {
     const provider = makeProvider(repo.brokenSha);
     await prepareFix(repo, provider);
@@ -485,7 +484,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
-
   it('accepts a genuine single-commit git revert under strategy revert', async () => {
     const tail = '\n// line 2\n// line 3\n// line 4\n';
     writeCalc(repo.cloneDir, `${ADD}${tail}`, 'multiline base');
@@ -512,7 +510,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(published.strategy).toBe('revert');
     expect(createDraftPr).toHaveBeenCalledTimes(1);
   });
-
   it('refuses publish when the moved tip is unrecovered, pending, or already green, or same tip is pending', async () => {
     const newTip = 'abcdef1234567890abcdef1234567890abcdef12';
     await prepareFix(repo, makeProvider(repo.brokenSha));
@@ -576,7 +573,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     }
     expectNoAutofixBranches(repo);
   });
-
   it('accepts a genuine revert of a commit that added a file', async () => {
     writeFileSync(join(repo.cloneDir, 'extra.js'), 'export const x = 1;\n');
     gitIn(repo.cloneDir, 'add', 'extra.js');
@@ -599,7 +595,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(attempts).toHaveLength(1);
     expect(attempts[0]?.status).toBe('published');
   });
-
   it('rejects decoupled repro, stale ignored artifacts, amended history, and empty commits before pushing', async () => {
     writeFileSync(join(repo.cloneDir, '.gitignore'), 'dist/\n');
     gitIn(repo.cloneDir, 'add', '.gitignore');
@@ -627,13 +622,11 @@ describe('autofix-ci R1 lifecycle regressions', () => {
         verifyCommand: PASS_CMD,
       }),
     ).rejects.toMatchObject({ code: 'verification_failed' });
-
     gitIn(prepared.worktreePath, 'reset', '--hard', baseSha);
     gitIn(prepared.worktreePath, 'commit', '--allow-empty', '-m', 'empty');
     await expect(publishFix(repo, provider)).rejects.toMatchObject({
       code: 'no_commits',
     });
-
     gitIn(prepared.worktreePath, 'reset', '--hard', baseSha);
     writeFileSync(
       join(prepared.worktreePath, 'calc.js'),
@@ -645,7 +638,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'no_commits',
     });
   });
-
   it('rechecks the branch tip and candidate HEAD after verification before pushing', async () => {
     const prepared = await prepareFix(repo, makeProvider(repo.brokenSha));
     const marker = join(repo.root, 'verified-flag');
@@ -659,7 +651,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'superseded',
       next: 'retry',
     });
-
     const incomplete = draftSetup(1032, {
       listTipRuns: async () => ({ runs: [], complete: false }),
     });
@@ -667,7 +658,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       code: 'superseded',
       next: 'retry',
     });
-
     let prLookups = 0;
     const race = draftSetup(1031, {
       listOpenPrs: async () => {
@@ -684,7 +674,6 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(race.createDraftPr).not.toHaveBeenCalled();
     expectNoAutofixBranches(repo);
   });
-
   it('rejects a revert candidate that leaves a file mode change in place', async () => {
     const prepared = await prepare(repo, makeProvider(repo.brokenSha));
     gitIn(prepared.worktreePath, 'revert', '--no-edit', repo.brokenSha);

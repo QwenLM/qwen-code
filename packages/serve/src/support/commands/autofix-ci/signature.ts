@@ -1397,6 +1397,11 @@ function stripCommentsAndMaskStrings(
       if (afterBracket && i < src.length) {
         const lit = src.slice(startBody, i);
         if (BRACKET_SKIP_KEYS.has(lit)) out += lit;
+      } else if (i < src.length) {
+        const lit = src.slice(startBody, i);
+        if (BRACKET_SKIP_KEYS.has(lit) && /^\s*:/.test(src.slice(i + 1))) {
+          out += lit;
+        }
       }
       if (i < src.length) {
         out += quote;
@@ -1469,6 +1474,9 @@ interface TestCallOptionTracker {
   isEachDataTable: boolean;
   optionText: string;
 }
+
+const JS_SKIP_OPTION_RE =
+  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*true\b/;
 
 /**
  * Stack-based scanner for `it/test/describe(...)` argument lists across nested
@@ -1622,7 +1630,7 @@ function scanJsTestCallsOnLine(
     }
     if (ch === '}') {
       if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
-        if (/\b(?:skip|todo)\s*:\s*true\b/.test(top.optionText)) {
+        if (JS_SKIP_OPTION_RE.test(top.optionText)) {
           foundSkip = true;
         }
         top.inOptionsObject = false;
@@ -1634,7 +1642,7 @@ function scanJsTestCallsOnLine(
     }
     if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
       top.optionText += ch;
-      if (/\b(?:skip|todo)\s*:\s*true\b/.test(top.optionText)) {
+      if (JS_SKIP_OPTION_RE.test(top.optionText)) {
         foundSkip = true;
       }
     }
@@ -1717,10 +1725,19 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
       resetLineState();
       continue;
     }
-    if (!line.startsWith('+') || (!inHunk && line.startsWith('+++'))) {
+    if (!inHunk && line.startsWith('--- ')) {
       resetLineState();
       continue;
     }
+    const prefix = line[0];
+    if (prefix !== '+' && prefix !== ' ' && prefix !== '-') {
+      resetLineState();
+      continue;
+    }
+    // Removed lines are absent from the new file; context lines are kept to
+    // preserve multiline call/template state across hunks without scoring them.
+    if (prefix === '-') continue;
+    const isAdded = prefix === '+';
     if (currentFile === null) continue;
     const isPython = currentFile !== undefined && /\.py$/i.test(currentFile);
     const isRust = currentFile !== undefined && currentFile.endsWith('.rs');
@@ -1746,6 +1763,7 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
     if (!sanitized.trim()) continue;
     if (isJsTs) {
       if (
+        isAdded &&
         pendingTestRoot &&
         /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/.test(
           sanitized,
@@ -1757,14 +1775,19 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
         /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
           sanitized,
         );
-      if (scanJsTestCallsOnLine(jsCallState, sanitized)) {
+      if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
         hits.add('js_ts_test_skip');
       }
+      if (!isAdded) {
+        for (const call of jsCallState.callStack) call.optionText = '';
+      }
     }
-    for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
-      if (currentFile !== undefined && !matchesFile(currentFile)) continue;
-      if (re.test(sanitized)) {
-        hits.add(label);
+    if (isAdded) {
+      for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
+        if (currentFile !== undefined && !matchesFile(currentFile)) continue;
+        if (re.test(sanitized)) {
+          hits.add(label);
+        }
       }
     }
   }

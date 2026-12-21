@@ -340,12 +340,23 @@ describe('autofix-ci signature & guardrails', () => {
       ['--- a/src/lib.rs\n+++ b/src/lib.rs\n+#[ignore]', ['rust_ignore']],
       ['--- a/src/lib.go\n+++ b/src/lib.go\n+t.Skip("x")', []],
       [
+        'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it("works", {\n   skip: true,\n+  retry: 1,\n }, () => {})',
+        [],
+      ],
+      [
         '--- a/src/lib_test.go\n+++ b/src/lib_test.go\n+t.Skip("x")',
         ['go_t_skip'],
       ],
     ];
     for (const [diff, expected] of cases) {
       expect(detectAddedTestSkips(diff)).toEqual(expected);
+    }
+    for (const diff of [
+      'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it(\n   "works",\n+  { skip: true },\n   () => {',
+      '--- a/foo.test.ts\n+++ b/foo.test.ts\n+it("w", { \'skip\': true }, () => {})',
+      '--- a/foo.test.ts\n+++ b/foo.test.ts\n+it("w", { [\'skip\']: true }, () => {})',
+    ]) {
+      expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }
   });
 });
