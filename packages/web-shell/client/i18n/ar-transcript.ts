@@ -457,6 +457,7 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'background.details': 'عرض التفاصيل',
   'background.source': 'المصدر',
   'background.pending': 'في انتظار المعالجة',
+  'background.pendingCompact': 'قيد الانتظار',
   'background.rounds.shell': (v) =>
     `${v?.count ?? 0} جولات أمر صدفة في الخلفية`,
   'background.rounds.monitor': (v) => `${v?.count ?? 0} جولات مراقبة`,

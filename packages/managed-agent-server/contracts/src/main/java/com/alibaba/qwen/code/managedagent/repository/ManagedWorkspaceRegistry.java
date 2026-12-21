@@ -9,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceActor;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -52,6 +53,24 @@ public interface ManagedWorkspaceRegistry {
     public boolean externalFilesAvailable();
 
     public boolean externalFilesAllowed(ContextBinding binding);
+
+    /** Whether this binding still identifies a registered, shared external package Workspace. */
+    default boolean isExternalPackageWorkspace(ContextBinding binding) { return false; }
+
+    /** Includes the operator opt-in and the negotiated Harness contract for a new launch. */
+    default boolean externalPackageChildrenAllowed(ContextBinding binding) { return false; }
+
+    /** Batch form of {@link #externalPackageChildrenAllowed(ContextBinding)} for one page. */
+    default Map<ContextBinding, Boolean> externalPackageChildrenAllowed(
+            Collection<ContextBinding> bindings) {
+        Map<ContextBinding, Boolean> allowed = new HashMap<>(bindings.size() * 2);
+        for (ContextBinding binding : bindings) {
+            if (binding != null) {
+                allowed.put(binding, externalPackageChildrenAllowed(binding));
+            }
+        }
+        return allowed;
+    }
 
     /** Whether the external foreground-Shell profile is negotiated and current. */
     public boolean externalShellAllowed(ContextBinding binding);

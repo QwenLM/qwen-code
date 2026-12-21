@@ -20,6 +20,88 @@ export interface ManagedLocalRuntime {
   java: string;
   serverJar: string;
   cliEntry: string;
+  serverSha256?: string;
+}
+
+const JAVA_21_RELEASE_PATTERN =
+  /^JAVA_VERSION="21(?:[.\-+][^"\r\n]*)?"[ \t]*\r?$/mu;
+
+async function tryVerifyJava21FromReleaseFile(
+  javaPath: string,
+): Promise<boolean> {
+  const binDir = path.dirname(javaPath);
+  if (path.basename(binDir) !== 'bin') return false;
+  try {
+    const release = await readFile(
+      path.join(path.dirname(binDir), 'release'),
+      'utf8',
+    );
+    return JAVA_21_RELEASE_PATTERN.test(release);
+  } catch {
+    return false;
+  }
+}
+
+export interface ManagedLocalRuntimeMetadata {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+}
+
+export async function readManagedLocalRuntimeMetadata(
+  runtime: Pick<ManagedLocalRuntime, 'serverJar'>,
+): Promise<ManagedLocalRuntimeMetadata> {
+  const directory = path.dirname(runtime.serverJar);
+  const metadata: ManagedLocalRuntimeMetadata = {};
+  try {
+    const raw = await readFile(path.join(directory, 'manifest.json'), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return metadata;
+    }
+    const manifest = parsed as Record<string, unknown>;
+    if (
+      typeof manifest['cliVersion'] === 'string' &&
+      manifest['cliVersion'].trim().length > 0
+    ) {
+      metadata.cliVersion = manifest['cliVersion'].trim();
+    }
+    const javaSource: 'bundled' | 'system' =
+      manifest['javaSource'] === 'system' ? 'system' : 'bundled';
+    metadata.javaSource = javaSource;
+    if (
+      typeof manifest['serverSha256'] === 'string' &&
+      /^[a-f0-9]{64}$/u.test(manifest['serverSha256'])
+    ) {
+      metadata.serverSha256Prefix = manifest['serverSha256'].slice(0, 12);
+    }
+    if (javaSource === 'bundled') {
+      try {
+        const release = await readFile(
+          path.join(directory, 'jre', 'release'),
+          'utf8',
+        );
+        const match = /^JAVA_VERSION="([^"]+)"/m.exec(release);
+        if (match?.[1]) {
+          metadata.javaVersion = match[1].trim();
+        }
+      } catch {
+        // Fall back to manifest.javaMajor below when jre/release is absent.
+      }
+    }
+    if (
+      !metadata.javaVersion &&
+      typeof manifest['javaMajor'] === 'number' &&
+      Number.isInteger(manifest['javaMajor']) &&
+      manifest['javaMajor'] > 0
+    ) {
+      metadata.javaVersion = String(manifest['javaMajor']);
+    }
+  } catch {
+    // Runtime metadata is best-effort for diagnostics display.
+  }
+  return metadata;
 }
 
 const execFileAsync = promisify(execFile);
@@ -92,6 +174,9 @@ async function resolveSystemJava(): Promise<string> {
     throw new Error(
       `${JAVA_REQUIREMENT} No executable java found ${location}. ${JAVA_SETUP_GUIDANCE}`,
     );
+  }
+  if (await tryVerifyJava21FromReleaseFile(java)) {
+    return java;
   }
   let output: string;
   try {
@@ -220,7 +305,7 @@ export async function resolveManagedLocalRuntime(
         path.join(directory, 'jre', 'release'),
         'utf8',
       );
-      if (!/^JAVA_VERSION="21(?:[.\-+"])/mu.test(release)) {
+      if (!JAVA_21_RELEASE_PATTERN.test(release)) {
         throw new Error('Java runtime is not Java 21');
       }
     }
@@ -229,5 +314,10 @@ export async function resolveManagedLocalRuntime(
       `Managed runtime verification failed: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  return { java, serverJar, cliEntry: entry };
+  return {
+    java,
+    serverJar,
+    cliEntry: entry,
+    serverSha256: manifest.serverSha256,
+  };
 }

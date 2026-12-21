@@ -138,7 +138,6 @@ export function resolveMobileComposerRows({
   hasSessionControls: boolean;
   modelLabelReady: boolean;
   visibility: Readonly<{
-    mode: boolean;
     plan: boolean;
     workflow: boolean;
     model: boolean;
@@ -147,7 +146,6 @@ export function resolveMobileComposerRows({
   mobileContextRowVisible: boolean;
   mobileBelowContextRowVisible: boolean;
   showMobileControlsRow: boolean;
-  showModeLabel: boolean;
   showPlanLabel: boolean;
   showWorkflowLabel: boolean;
   showModelLabel: boolean;
@@ -178,7 +176,6 @@ export function resolveMobileComposerRows({
       (!mobileFocused || contextMenuOpen) &&
       hasBelowContext,
     showMobileControlsRow,
-    showModeLabel: showMobileControlsRow ? true : visibility.mode,
     showPlanLabel: showMobileControlsRow ? true : visibility.plan,
     showWorkflowLabel: showMobileControlsRow ? true : visibility.workflow,
     showModelLabel: showMobileControlsRow ? modelLabelReady : visibility.model,

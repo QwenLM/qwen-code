@@ -12,8 +12,13 @@ import type {
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
+  DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
 } from '@qwen-code/sdk/daemon/types';
 
 /** Upper bound for a bound PR URL; generous for enterprise hosts + long paths. */
@@ -28,14 +33,70 @@ export const MAX_SESSION_PR_FAILING_CHECKS = 5;
 /** Approving reviewer logins kept per PR activity snapshot. */
 export const MAX_SESSION_PR_APPROVED_BY = 5;
 
+/** Bounded length for a sanitized single-line comment excerpt. */
+export const MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH = 160;
+
+/** Upper bound for sandboxed verification assertion counts. */
+export const MAX_SESSION_PR_VERIFICATION_ASSERTIONS = 100_000;
+
+const VERIFICATION_STATUS_LIST = [
+  'running',
+  'passed',
+  'passed_with_findings',
+  'failed',
+  'inconclusive',
+  'incomplete',
+] as const satisfies readonly DaemonSessionPrVerificationStatus[];
+
+const VERIFICATION_REASON_LIST = [
+  'merge_ready',
+  'findings',
+  'blocked',
+  'flaky',
+  'build_failed',
+  'cancelled',
+  'timeout',
+  'infra_error',
+  'skipped',
+  'unavailable',
+  'inconclusive',
+] as const satisfies readonly DaemonSessionPrVerificationReason[];
+
+type MissingVerificationMember =
+  | Exclude<
+      DaemonSessionPrVerificationStatus,
+      (typeof VERIFICATION_STATUS_LIST)[number]
+    >
+  | Exclude<
+      DaemonSessionPrVerificationReason,
+      (typeof VERIFICATION_REASON_LIST)[number]
+    >;
+
+const VERIFICATION_STATUSES: ReadonlySet<string> = new Set(
+  VERIFICATION_STATUS_LIST satisfies MissingVerificationMember extends never
+    ? readonly string[]
+    : never,
+);
+
+const VERIFICATION_REASONS: ReadonlySet<string> = new Set(
+  VERIFICATION_REASON_LIST,
+);
+
 /** Upper bound for a bound PR's head/base branch name. */
 export const MAX_SESSION_PR_REF_NAME_LENGTH = 255;
+
+export interface SessionPrUnbindInput {
+  number: number;
+  url?: string;
+}
 
 export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
   pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindInput;
 }
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char
@@ -100,10 +161,25 @@ function isTimestamp(value: unknown): value is string {
   );
 }
 
+function hasControlOrBidiCharacter(value: string): boolean {
+  for (const ch of value) {
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 31 || (code >= 127 && code <= 159)) return true;
+    if (code >= 0x200b && code <= 0x200f) return true;
+    if (code >= 0x202a && code <= 0x202e) return true;
+    if (code >= 0x2066 && code <= 0x2069) return true;
+    if (code === 0xfeff) return true;
+    if (code >= 0xd800 && code <= 0xdfff) return true;
+  }
+  return false;
+}
+
 function isDaemonSessionPrCommentActivity(
   value: unknown,
 ): value is DaemonSessionPrCommentActivity {
-  if (typeof value !== 'object' || value === null) return false;
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
   const v = value as Record<string, unknown>;
   return (
     typeof v['id'] === 'string' &&
@@ -115,8 +191,75 @@ function isDaemonSessionPrCommentActivity(
       (typeof v['author'] === 'string' &&
         v['author'].length > 0 &&
         v['author'].length <= 100 &&
-        !hasControlCharacter(v['author'])))
+        !hasControlCharacter(v['author']))) &&
+    (v['excerpt'] === undefined ||
+      (typeof v['excerpt'] === 'string' &&
+        v['excerpt'].length > 0 &&
+        v['excerpt'].length <= MAX_SESSION_PR_COMMENT_EXCERPT_LENGTH &&
+        v['excerpt'].trim().length > 0 &&
+        !hasControlOrBidiCharacter(v['excerpt'])))
   );
+}
+
+function isValidVerificationAssertionCount(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value <= MAX_SESSION_PR_VERIFICATION_ASSERTIONS
+  );
+}
+
+function isDaemonSessionPrVerification(
+  value: unknown,
+): value is DaemonSessionPrVerification {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  if (
+    typeof v['status'] !== 'string' ||
+    !VERIFICATION_STATUSES.has(v['status'])
+  ) {
+    return false;
+  }
+  if (
+    v['reason'] !== undefined &&
+    (typeof v['reason'] !== 'string' || !VERIFICATION_REASONS.has(v['reason']))
+  ) {
+    return false;
+  }
+  if (
+    v['headSha'] !== undefined &&
+    (typeof v['headSha'] !== 'string' ||
+      !/^[0-9a-f]{7,64}$/i.test(v['headSha']))
+  ) {
+    return false;
+  }
+  const passed = v['assertionsPassed'];
+  const failed = v['assertionsFailed'];
+  const total = v['assertionsTotal'];
+  if (passed !== undefined || failed !== undefined || total !== undefined) {
+    if (
+      !isValidVerificationAssertionCount(passed) ||
+      !isValidVerificationAssertionCount(failed) ||
+      !isValidVerificationAssertionCount(total) ||
+      passed + failed !== total
+    ) {
+      return false;
+    }
+  }
+  if (!isTimestamp(v['updatedAt'])) return false;
+  if (
+    v['commentId'] !== undefined &&
+    (typeof v['commentId'] !== 'string' ||
+      v['commentId'].length === 0 ||
+      v['commentId'].length > 256 ||
+      hasControlCharacter(v['commentId']))
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function isDaemonSessionPrMergeStateStatus(value: unknown): boolean {
@@ -207,6 +350,8 @@ function isDaemonSessionPrActivity(
         v['pendingChecksTotal'] <= 10_000)) &&
     (v['latestComment'] === undefined ||
       isDaemonSessionPrCommentActivity(v['latestComment'])) &&
+    (v['verification'] === undefined ||
+      isDaemonSessionPrVerification(v['verification'])) &&
     (v['unresolvedReviewThreads'] === undefined ||
       (typeof v['unresolvedReviewThreads'] === 'number' &&
         Number.isInteger(v['unresolvedReviewThreads']) &&
@@ -324,6 +469,77 @@ function isDaemonSessionPrAutoMergeRequest(
   );
 }
 
+const MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH = 256;
+const MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH = 4000;
+
+function isDisallowedDefaultTextCodePoint(
+  code: number,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  if (allowMultilineWhitespace && (code === 9 || code === 10 || code === 13)) {
+    return false;
+  }
+  if (code <= 31 || (code >= 127 && code <= 159)) return true;
+  if (code >= 0x200b && code <= 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code === 0xfeff) return true;
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+function hasDisallowedDefaultTextCharacter(
+  value: string,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  for (const ch of value) {
+    if (
+      isDisallowedDefaultTextCodePoint(
+        ch.codePointAt(0) ?? 0,
+        allowMultilineWhitespace,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDaemonSessionPrMergeCommitDefault(
+  value: unknown,
+): value is DaemonSessionPrMergeCommitDefault {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['title'], false))) &&
+    (v['message'] === undefined ||
+      (typeof v['message'] === 'string' &&
+        v['message'].length <= MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['message'], true))) &&
+    (v['messageTruncated'] === undefined ||
+      typeof v['messageTruncated'] === 'boolean')
+  );
+}
+
+function isDaemonSessionPrMergeDefaultCommitMessages(
+  value: unknown,
+): value is DaemonSessionPrMergeDefaultCommitMessages {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['squash'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['squash'])) &&
+    (v['merge'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['merge']))
+  );
+}
+
 /** Runtime guard for the live merge-info response body from the daemon. */
 export function isDaemonSessionPrMergeInfo(
   value: unknown,
@@ -363,6 +579,8 @@ export function isDaemonSessionPrMergeInfo(
       (typeof v['viewerLogin'] === 'string' &&
         v['viewerLogin'].length > 0 &&
         v['viewerLogin'].length <= 100 &&
-        !hasControlCharacter(v['viewerLogin'])))
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['defaultCommitMessages'] === undefined ||
+      isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
   );
 }

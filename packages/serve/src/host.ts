@@ -32,6 +32,26 @@ export interface ServeStagedUpdate {
   cleanup(): void | Promise<void>;
 }
 
+export interface ServeManagedNpmVersionLease {
+  release(): Promise<void>;
+}
+
+export interface ServeManagedNpmPruneOptions {
+  keepVersions?: number;
+  dryRun?: boolean;
+  now?: () => number;
+  onWarning?: (message: string) => void;
+}
+
+export interface ServeManagedNpmPruneResult {
+  removed: number;
+  orphanedStagingRemoved: number;
+  reclaimedBytes: number;
+  errors: number;
+  incomplete?: boolean;
+  incompleteReason?: string;
+}
+
 export interface ServeSelfUpdateHost {
   checkForUpdatesDetailed(): Promise<ServeUpdateCheckResult>;
   describeUpdateCheckFailure(error: unknown): string | Promise<string>;
@@ -51,15 +71,25 @@ export interface ServeSelfUpdateHost {
     latestVersion: string,
     launcher: string,
   ): Promise<ServeStagedUpdate>;
+  /**
+   * Holds the running managed npm version against pruning by another process.
+   * Resolves to null when this process does not run a managed version.
+   */
+  ensureManagedNpmVersionLease(): Promise<ServeManagedNpmVersionLease | null>;
+  pruneManagedNpmVersions(
+    options: ServeManagedNpmPruneOptions,
+  ): Promise<ServeManagedNpmPruneResult>;
 }
 
 export interface ServeHost {
   getVersion(): Promise<string>;
+  getDefaultSandboxImage?(): Promise<string | undefined>;
   readonly selfUpdate?: ServeSelfUpdateHost;
 }
 
 const defaultServeHost: ServeHost = {
   getVersion: async () => process.env['CLI_VERSION'] || 'unknown',
+  getDefaultSandboxImage: async () => process.env['CLI_SANDBOX_IMAGE_URI'],
 };
 
 let activeServeHost: ServeHost = defaultServeHost;

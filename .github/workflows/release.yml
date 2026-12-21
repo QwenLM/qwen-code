@@ -389,7 +389,7 @@ jobs:
         run: 'npm run typecheck'
 
   workspace_tests:
-    name: 'Workspace Tests (${{ matrix.shard }}/3)'
+    name: "Workspace Tests (${{ matrix.group }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # Retunable for contention on the dedicated runner.
     timeout-minutes: "${{ fromJSON(vars.QWEN_RELEASE_WORKSPACE_TIMEOUT_MINUTES || '45') }}"
@@ -401,7 +401,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        include:
+          - group: 'cli'
+            shard: '1/4'
+          - group: 'cli'
+            shard: '2/4'
+          - group: 'cli'
+            shard: '3/4'
+          - group: 'cli'
+            shard: '4/4'
+          - group: 'core'
+            shard: '1/2'
+          - group: 'core'
+            shard: '2/2'
+          - group: 'web-shell'
+            shard: '1/2'
+          - group: 'web-shell'
+            shard: '2/2'
+          - group: 'other'
+            shard: ''
     permissions:
       contents: 'read'
 
@@ -429,7 +447,7 @@ jobs:
           # Same fleet predicate as ci.yml's unit lane (#10870): millisecond
           # budgets measure the neighbours on this pool, not the code.
           QWEN_SKIP_LATENCY_BUDGETS: "${{ startsWith(runner.name, 'ecs-qwen-') && '1' || '' }}"
-        run: '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.shard }}"'
+        run: '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.group }}" "${{ matrix.shard }}"'
 
   quality_scripts:
     name: 'Quality Checks (Scripts)'

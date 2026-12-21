@@ -70,7 +70,7 @@ export function SidebarPrimaryNav({
           </span>
           {!collapsed && (
             <>
-              <span>{entry.label}</span>
+              <span>{entry.displayLabel ?? entry.label}</span>
               {entry.trailingBadge}
             </>
           )}
@@ -103,9 +103,11 @@ export interface SidebarRailProps {
   healthStrips?: ReactNode;
   overloadInRail: boolean;
   diskInRail: boolean;
-  /** Exact health-strip count rendered above Home (0–3); falls back to the two legacy booleans. */
+  /** Exact health-strip count rendered above Home (0–4); falls back to the two legacy booleans. */
   healthStripCount?: number;
   hasBaseMoreContent: boolean;
+  /** Whether the active page belongs to a footer view inside the More menu. */
+  moreActive?: boolean;
   moreOpen: boolean;
   onMoreOpenChange: (open: boolean) => void;
   settingsVisible: boolean;
@@ -213,12 +215,11 @@ export function SidebarNavigationSheet({
     ? [
         take('home', 'sessions'),
         take('live', 'event-inbox'),
-        take('monitor', 'goals'),
-        take('artifacts'),
+        take('goals', 'artifacts'),
       ]
     : [
         take('home', 'sessions'),
-        take('event-inbox', 'monitor'),
+        take('event-inbox'),
         take('goals', 'artifacts'),
       ];
   const automation = [take('scheduledTasks', 'prWatches'), take('workflows')];
@@ -344,6 +345,7 @@ export function SidebarRail({
   diskInRail,
   healthStripCount,
   hasBaseMoreContent,
+  moreActive = false,
   moreOpen,
   onMoreOpenChange,
   settingsVisible,
@@ -582,7 +584,9 @@ export function SidebarRail({
                     type="button"
                     className={styles.collapseButton}
                     aria-label={t('sidebar.more')}
-                    aria-current={hasActiveOverflowNav ? 'page' : undefined}
+                    aria-current={
+                      hasActiveOverflowNav || moreActive ? 'page' : undefined
+                    }
                     data-web-shell-rail-more-trigger
                     data-has-overflow={
                       overflowRailNavEntries.length > 0 ? 'true' : undefined

@@ -15,8 +15,8 @@ import { expect, vi } from 'vitest';
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk';
 import type { InitializeResponse } from '@agentclientprotocol/sdk';
 import type { BridgeTelemetry } from '../bridgeOptions.js';
-import type { ChannelFactory } from '../channel.js';
-import type { JournalGrowthSessionLimit } from '../replayWindowLimits.js';
+import type { ChannelFactory } from '../channel/channel.js';
+import type { JournalGrowthSessionLimit } from '../replay/replayWindowLimits.js';
 import {
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,

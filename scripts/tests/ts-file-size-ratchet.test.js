@@ -36,6 +36,7 @@ import {
   renderAnnotations,
   renderSummary,
   suggestedSplitName,
+  withMergeBaseDiff,
 } from '../ts-file-size-ratchet.mjs';
 
 const REPO_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
@@ -338,6 +339,31 @@ describe('ts-file-size-ratchet helpers', () => {
     ).toEqual([]);
   });
 
+  it('keeps +30 net growth on an oversized file advisory and +31 blocking', () => {
+    const res = evaluateProductionFileSizes([
+      {
+        path: 'packages/core/src/plus-thirty.ts',
+        status: 'M',
+        added: 30,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES + 1,
+      },
+      {
+        path: 'packages/core/src/plus-thirty-one.ts',
+        status: 'M',
+        added: 31,
+        deleted: 0,
+        headLines: HARD_LIMIT_LINES + 2,
+      },
+    ]);
+    expect(res.red.map((r) => r.path)).toEqual([
+      'packages/core/src/plus-thirty-one.ts',
+    ]);
+    expect(res.yellow.map((r) => r.path)).toEqual([
+      'packages/core/src/plus-thirty.ts',
+    ]);
+  });
+
   it('renders annotations and summaries for blocked, advisory, and bypassed states', () => {
     const result = evaluateProductionFileSizes([
       {
@@ -415,6 +441,80 @@ describe('ts-file-size-ratchet helpers', () => {
       'GET /repos/o/r/pulls/7 failed (curl exit 22): curl: (22) The requested URL returned error: 404',
     );
     expect(message).not.toContain(token);
+  });
+
+  it('rejects flag-shaped revisions before any git call', async () => {
+    const gitCalls = [];
+    const runGit = async (...args) => {
+      gitCalls.push(args);
+      return '';
+    };
+    await expect(
+      withMergeBaseDiff(
+        { runGit, baseSha: '-bad', headSha: 'HEAD' },
+        async () => 'unreachable',
+      ),
+    ).rejects.toThrow('invalid git revision');
+    await expect(
+      withMergeBaseDiff(
+        { runGit, baseSha: 'abc', headSha: '--upload-pack=x' },
+        async () => 'unreachable',
+      ),
+    ).rejects.toThrow('invalid git revision');
+    expect(gitCalls).toEqual([]);
+
+    const res = spawnSync(
+      process.execPath,
+      [
+        resolve(REPO_ROOT, 'scripts/ts-file-size-ratchet.mjs'),
+        '--base',
+        '-bad',
+      ],
+      { cwd: REPO_ROOT, encoding: 'utf8' },
+    );
+    expect(res.status).toBe(1);
+    expect(res.stdout).toContain('invalid git revision');
+  });
+
+  it('rejects flag-shaped Compare API merge bases before any git call', async () => {
+    const gitCalls = [];
+    await expect(
+      withMergeBaseDiff(
+        {
+          runGit: async (...args) => {
+            gitCalls.push(args);
+            return '';
+          },
+          fetchJson: async () => ({ merge_base_commit: { sha: '-bad' } }),
+          repo: 'o/r',
+          baseSha: 'abc',
+          headSha: 'def',
+        },
+        async () => 'unreachable',
+      ),
+    ).rejects.toThrow('invalid merge base revision (-bad)');
+    expect(gitCalls).toEqual([]);
+  });
+
+  it('percent-encodes Compare API revisions', async () => {
+    const paths = [];
+    const result = await withMergeBaseDiff(
+      {
+        runGit: async () => '',
+        fetchJson: async (apiPath) => {
+          paths.push(apiPath);
+          return { merge_base_commit: { sha: 'abc123' } };
+        },
+        repo: 'o/r',
+        baseSha: 'feature/foo',
+        headSha: 'release/bar',
+      },
+      async ({ mergeBase }) => mergeBase,
+    );
+    expect(paths).toEqual([
+      '/repos/o/r/compare/feature%2Ffoo...release%2Fbar?per_page=1',
+    ]);
+    expect(result).toBe('abc123');
   });
 
   it('checks live PR labels for large-file-approved bypass', async () => {

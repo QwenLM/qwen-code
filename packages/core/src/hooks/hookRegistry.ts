@@ -123,6 +123,7 @@ export interface HookRegistryEntry {
   eventName: HookEventName;
   matcher?: string;
   sequential?: boolean;
+  sequentialGroupId?: string;
   enabled: boolean;
   /** Persistently disabled by settings, distinct from an in-memory toggle. */
   settingsDisabled?: boolean;
@@ -149,6 +150,7 @@ export class HookRegistry {
   private readonly config: HookRegistryConfig;
   private readonly feedbackEmitter?: FeedbackEmitter;
   private entries: HookRegistryEntry[] = [];
+  private nextSequentialGroupId = 0;
   /**
    * UNION of the `hooks.disabled` string lists across trusted settings scopes
    * (system, user, trusted project). Entries match a stable hook key or a
@@ -543,6 +545,11 @@ export class HookRegistry {
       return;
     }
 
+    const sequentialGroupId =
+      definition.sequential === true
+        ? `seq-${++this.nextSequentialGroupId}`
+        : undefined;
+
     for (const [index, hookConfig] of definition.hooks.entries()) {
       const where = `Hook #${index + 1} in ${location}`;
       if (!hookConfig || typeof hookConfig !== 'object') {
@@ -601,6 +608,7 @@ export class HookRegistry {
         eventName,
         matcher: definition.matcher,
         sequential: definition.sequential,
+        ...(sequentialGroupId !== undefined ? { sequentialGroupId } : {}),
         enabled: !persistentlyDisabled,
         ...(agentScope === undefined && persistentlyDisabled
           ? { settingsDisabled: true }

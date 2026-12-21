@@ -10,7 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { discoverUserMcpServers } from './managed-local-assets-discovery.js';
+import {
+  discoverUserHooks,
+  discoverUserMcpServers,
+} from './managed-local-assets-discovery.js';
 import {
   inspectManagedLocalAssets,
   syncManagedLocalAssets,
@@ -324,5 +327,54 @@ describe('managed local assets discovery host env expansion', () => {
     expect(byName('bothUrls').definitionInput?.url).toBe(
       'https://http.example.test/mcp',
     );
+  });
+
+  it('emits sequentialGroup only for sequential: true bridged user hook groups', () => {
+    const candidates = discoverUserHooks(
+      {
+        hooks: {
+          PostToolUse: [
+            {
+              matcher: 'Bash',
+              sequential: true,
+              hooks: [
+                { type: 'command', command: 'echo first' },
+                { type: 'command', command: 'echo second' },
+              ],
+            },
+            {
+              matcher: 'Bash',
+              hooks: [{ type: 'command', command: 'echo parallel' }],
+            },
+          ],
+        },
+      },
+      'local-tenant',
+      'ws-seq-hooks',
+      { version: 1, catalogs: [] },
+    );
+    expect(
+      candidates.map((c) => ({
+        hookId: c.hookDefinition?.hookId,
+        sequential: c.hookDefinition?.sequential,
+        sequentialGroup: c.hookDefinition?.sequentialGroup,
+      })),
+    ).toEqual([
+      {
+        hookId: 'PostToolUse:0:0',
+        sequential: true,
+        sequentialGroup: 'PostToolUse:0',
+      },
+      {
+        hookId: 'PostToolUse:0:1',
+        sequential: true,
+        sequentialGroup: 'PostToolUse:0',
+      },
+      {
+        hookId: 'PostToolUse:1:0',
+        sequential: false,
+        sequentialGroup: undefined,
+      },
+    ]);
   });
 });

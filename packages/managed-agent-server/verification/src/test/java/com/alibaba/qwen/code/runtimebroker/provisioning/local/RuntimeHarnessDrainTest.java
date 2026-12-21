@@ -969,7 +969,7 @@ public class RuntimeHarnessDrainTest {
                 RuntimeBindingRecord ready = null;
                 try {
                     try (var blocked = new LocalProcessExecutorTest.Saturation(
-                            LocalProcessExecutorTest.pool(local, pool), "readers".equals(pool) ? 64 : 16)) {
+                            LocalProcessExecutorTest.pool(local, pool), "readers".equals(pool) ? 256 : 16)) {
                         var error = assertThrows(ExecutionException.class,
                                 () -> service.warm("harness").toCompletableFuture().get(5, TimeUnit.SECONDS));
                         var refusal = assertInstanceOf(RuntimeBrokerException.class, error.getCause());

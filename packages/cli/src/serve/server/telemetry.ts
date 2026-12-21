@@ -182,6 +182,18 @@ export const legacySessionTelemetryRoutes = [
     route: 'GET /session/:id/turn-index',
   },
   {
+    method: 'PUT',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'PUT /session/:id/bookmarks/:turnId',
+  },
+  {
+    method: 'DELETE',
+    path: '/session/:id/bookmarks/:turnId',
+    attribution: 'handler_resolved',
+    route: 'DELETE /session/:id/bookmarks/:turnId',
+  },
+  {
     method: 'POST',
     path: '/session/:id/compact',
     attribution: 'handler_resolved',
@@ -474,6 +486,12 @@ export const legacySessionTelemetryRoutes = [
     path: '/session/:id/cancel',
     attribution: 'handler_resolved',
     route: 'POST /session/:id/cancel',
+  },
+  {
+    method: 'POST',
+    path: '/session/:id/retry-now',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/retry-now',
   },
   {
     method: 'DELETE',
@@ -1113,8 +1131,17 @@ function computeDaemonTelemetryRoute(
   if (method === 'GET' && path === '/daemon/status') {
     return { route: 'GET /daemon/status' };
   }
+  if (method === 'GET' && path === '/daemon/model-health') {
+    return { route: 'GET /daemon/model-health' };
+  }
+  if (method === 'POST' && path === '/daemon/model-health/provider') {
+    return { route: 'POST /daemon/model-health/provider' };
+  }
   if ((method === 'GET' || method === 'POST') && path === '/daemon/cleanup') {
     return { route: `${method} /daemon/cleanup` };
+  }
+  if (method === 'GET' && path === '/daemon/storage/inventory') {
+    return { route: 'GET /daemon/storage/inventory' };
   }
   if (method === 'GET' && path === '/events/multiplex') {
     // The physical stream is process-global and may carry subscriptions for
@@ -1216,6 +1243,18 @@ function computeDaemonTelemetryRoute(
       sessionId: decodePathSegment(workspaceTurnIndex[1]),
     };
   }
+  const workspaceTurnBookmarks = path.match(
+    /^\/workspaces\/[^/]+\/session\/([^/]+)\/bookmarks\/[^/]+$/,
+  );
+  if (
+    workspaceTurnBookmarks?.[1] &&
+    (method === 'PUT' || method === 'DELETE')
+  ) {
+    return {
+      route: `${method} /workspaces/:workspace/session/:id/bookmarks/:turnId`,
+      sessionId: decodePathSegment(workspaceTurnBookmarks[1]),
+    };
+  }
   const workspaceTurnHooks = path.match(
     /^\/workspaces\/[^/]+\/session\/([^/]+)\/turns\/[^/]+\/hooks$/,
   );
@@ -1264,6 +1303,9 @@ function computeDaemonTelemetryRoute(
   }
   if (method === 'GET' && /^\/autofix-pr\/fleet$/i.test(path)) {
     return { route: 'GET /autofix-pr/fleet' };
+  }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics$/i.test(path)) {
+    return { route: 'GET /autofix-pr/watch-diagnostics' };
   }
   if (method === 'POST' && /^\/autofix-pr\/fleet\/pause$/i.test(path)) {
     return { route: 'POST /autofix-pr/fleet/pause' };

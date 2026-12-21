@@ -15,9 +15,12 @@ import {
   useState,
   type ReactNode,
 } from 'react';
+import { CARE_MODE_MIN_FONT_SCALE } from '../care-mode/care-mode';
+import { useCareMode } from '../care-mode/useCareMode';
 import { StandaloneContext } from '../config/standalone';
 import {
   DEFAULT_FONT_SCALE_PREFERENCE,
+  FONT_SCALE_MIN,
   FONT_SCALE_STORAGE_KEY,
   canStepFontScale,
   cycleFontScalePreference,
@@ -34,6 +37,7 @@ export interface FontScaleContextValue {
   preference: FontScalePreference;
   scale: number;
   standalone: boolean;
+  careModeActive: boolean;
   setPreference: (next: FontScalePreference) => void;
   step: (direction: -1 | 1) => void;
   cycle: () => void;
@@ -45,6 +49,7 @@ const DEFAULT_CONTEXT_VALUE: FontScaleContextValue = {
   preference: DEFAULT_FONT_SCALE_PREFERENCE,
   scale: 1,
   standalone: false,
+  careModeActive: false,
   setPreference: (next) => {
     writeStoredFontScalePreference(next);
     notifyFontScaleStore(next);
@@ -70,30 +75,38 @@ export const FontScaleContext = createContext<FontScaleContextValue>(
 );
 
 const FontScaleProviderParentContext = createContext<
-  { standalone: boolean } | undefined
+  { standalone: boolean; careModeEnabled: boolean | undefined } | undefined
 >(undefined);
 
 export interface FontScaleProviderProps {
   /** Override standalone detection (defaults to `StandaloneContext`). */
   standalone?: boolean;
+  /** Optional host Care Mode override; omitted follows stored Care Mode state. */
+  careModeEnabled?: boolean;
   children?: ReactNode;
 }
 
 export function FontScaleProvider({
   standalone,
+  careModeEnabled,
   children,
 }: FontScaleProviderProps) {
   const standaloneFromContext = useContext(StandaloneContext);
   const effectiveStandalone = standalone ?? standaloneFromContext;
   const parent = useContext(FontScaleProviderParentContext);
 
-  if (parent && parent.standalone === effectiveStandalone) {
+  if (
+    parent &&
+    parent.standalone === effectiveStandalone &&
+    (careModeEnabled === undefined ||
+      parent.careModeEnabled === careModeEnabled)
+  ) {
     return createElement(FontScaleProviderInnerPassThrough, null, children);
   }
 
   return createElement(
     FontScaleProviderState,
-    { standalone: effectiveStandalone },
+    { standalone: effectiveStandalone, careModeEnabled },
     children,
   );
 }
@@ -108,9 +121,11 @@ function FontScaleProviderInnerPassThrough({
 
 function FontScaleProviderState({
   standalone,
+  careModeEnabled,
   children,
 }: {
   standalone: boolean;
+  careModeEnabled?: boolean;
   children?: ReactNode;
 }) {
   const [preference, setPreferenceState] = useState<FontScalePreference>(() =>
@@ -119,11 +134,18 @@ function FontScaleProviderState({
   const preferenceRef = useRef<FontScalePreference>(preference);
   preferenceRef.current = preference;
   const [systemTick, setSystemTick] = useState(0);
+  const { enabled: careModeActive } = useCareMode({
+    override: careModeEnabled,
+  });
+  const minScale = careModeActive ? CARE_MODE_MIN_FONT_SCALE : FONT_SCALE_MIN;
 
   const scale = useMemo(() => {
     void systemTick;
-    return resolveFontScale(preference, { standalone });
-  }, [preference, standalone, systemTick]);
+    return resolveFontScale(preference, {
+      standalone,
+      careMode: careModeActive,
+    });
+  }, [careModeActive, preference, standalone, systemTick]);
 
   const setPreference = useCallback((next: FontScalePreference) => {
     preferenceRef.current = next;
@@ -135,19 +157,33 @@ function FontScaleProviderState({
   const step = useCallback(
     (direction: -1 | 1) => {
       const current = preferenceRef.current;
-      const currentScale = resolveFontScale(current, { standalone });
-      const next = stepFontScalePreference(current, direction, currentScale);
+      const currentScale = resolveFontScale(current, {
+        standalone,
+        careMode: careModeActive,
+      });
+      if (!canStepFontScale(current, direction, currentScale, minScale)) {
+        return;
+      }
+      const next = stepFontScalePreference(
+        current,
+        direction,
+        currentScale,
+        minScale,
+      );
       setPreference(next);
     },
-    [setPreference, standalone],
+    [careModeActive, minScale, setPreference, standalone],
   );
 
   const cycle = useCallback(() => {
     const current = preferenceRef.current;
-    const currentScale = resolveFontScale(current, { standalone });
-    const next = cycleFontScalePreference(current, currentScale);
+    const currentScale = resolveFontScale(current, {
+      standalone,
+      careMode: careModeActive,
+    });
+    const next = cycleFontScalePreference(current, currentScale, minScale);
     setPreference(next);
-  }, [setPreference, standalone]);
+  }, [careModeActive, minScale, setPreference, standalone]);
 
   useEffect(() => {
     const applyPreference = (next: FontScalePreference) => {
@@ -215,16 +251,29 @@ function FontScaleProviderState({
       preference,
       scale,
       standalone,
+      careModeActive,
       setPreference,
       step,
       cycle,
-      canDecrease: canStepFontScale(preference, -1, scale),
-      canIncrease: canStepFontScale(preference, 1, scale),
+      canDecrease: canStepFontScale(preference, -1, scale, minScale),
+      canIncrease: canStepFontScale(preference, 1, scale, minScale),
     }),
-    [cycle, preference, scale, setPreference, standalone, step],
+    [
+      careModeActive,
+      cycle,
+      minScale,
+      preference,
+      scale,
+      setPreference,
+      standalone,
+      step,
+    ],
   );
 
-  const parentMarker = useMemo(() => ({ standalone }), [standalone]);
+  const parentMarker = useMemo(
+    () => ({ standalone, careModeEnabled }),
+    [careModeEnabled, standalone],
+  );
 
   return createElement(
     FontScaleProviderParentContext.Provider,

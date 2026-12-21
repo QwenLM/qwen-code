@@ -14,6 +14,12 @@ import type {
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedExtensionProcessOwners } from './managed-extension-process.js';
 
+export type ManagedExtensionCommandStage =
+  | 'spawned'
+  | 'started'
+  | 'ended'
+  | 'stopped';
+
 export async function executeManagedExtensionCommandHook(
   runner: HookRunner,
   owners: ManagedExtensionProcessOwners,
@@ -23,6 +29,7 @@ export async function executeManagedExtensionCommandHook(
   input: HookInput,
   signal: AbortSignal,
   environment: NodeJS.ProcessEnv,
+  onStage?: (stage: ManagedExtensionCommandStage) => void,
 ): Promise<HookExecutionResult> {
   const startedAt = Date.now();
   signal.throwIfAborted();
@@ -38,7 +45,9 @@ export async function executeManagedExtensionCommandHook(
     args,
     env,
     cwd: input.cwd,
+    onSpawned: () => onStage?.('spawned'),
   });
+  onStage?.('started');
   let stdout = '';
   let stderr = '';
   let overflow = false;
@@ -82,7 +91,9 @@ export async function executeManagedExtensionCommandHook(
       );
     });
     const outcome = await Promise.race([exit, cancelled, timeout]);
+    onStage?.('ended');
     const receipt = await owners.stop(ownerId);
+    onStage?.('stopped');
     const result: HookExecutionResult =
       outcome === 'exited'
         ? runner.commandResult(

@@ -1326,16 +1326,20 @@ async function scanTranscriptLinesWithRust(
       signal: abortController.signal,
       onChunk: (text) => parser.pushText(text),
     });
-    parser.finish();
-    if (
-      workerResult.kind === 'ok' &&
-      !parser.invalid &&
-      parser.sawHeader &&
-      parser.sawDone &&
-      parser.consumed !== undefined
-    ) {
+    if (workerResult.kind === 'ok') {
+      parser.finish();
+      if (
+        !protocolViolation &&
+        !parser.invalid &&
+        parser.sawHeader &&
+        parser.sawDone &&
+        parser.consumed !== undefined
+      ) {
+        recordSessionScannerOutcome(binary, 'healthy');
+        return parser.consumed;
+      }
       recordSessionScannerOutcome(binary, 'healthy');
-      return parser.consumed;
+      return undefined;
     }
     if (workerResult.kind === 'error') {
       if (workerResult.exitCode === 2) {
@@ -1350,13 +1354,10 @@ async function scanTranscriptLinesWithRust(
     if (
       protocolViolation ||
       parser.invalid ||
+      workerEmittedAny ||
       workerResult.kind === 'aborted' ||
       (workerResult.kind === 'fallback' && workerResult.reason === 'timeout')
     ) {
-      recordSessionScannerOutcome(binary, 'healthy');
-      return undefined;
-    }
-    if (workerEmittedAny) {
       recordSessionScannerOutcome(binary, 'healthy');
       return undefined;
     }

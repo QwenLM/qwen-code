@@ -122,17 +122,27 @@ export interface IndexTrimResult {
   dropped: readonly string[];
 }
 
-export function trimIndexToBudgetDetailed(
+export interface IndexTrimIndexedResult extends IndexTrimResult {
+  /** Original 0-based indices of dropped entries, in index order. */
+  droppedIndices: readonly number[];
+}
+
+export function trimIndexToBudgetWithIndices(
   lines: readonly string[],
   priorityPrefixLength = 0,
   maxLines = MAX_INDEX_LINES,
   maxChars = MAX_INDEX_CHARS,
-): IndexTrimResult {
+): IndexTrimIndexedResult {
   const entries = lines.slice(0, maxLines);
   const overLineCap = lines.slice(maxLines);
+  const overLineCapIndices = overLineCap.map((_, idx) => maxLines + idx);
   const raw = entries.join('\n');
   if (raw.length <= maxChars) {
-    return { content: raw, dropped: overLineCap };
+    return {
+      content: raw,
+      dropped: overLineCap,
+      droppedIndices: overLineCapIndices,
+    };
   }
 
   // Reserve space for ordinary entries before long links, then restore order.
@@ -162,13 +172,35 @@ export function trimIndexToBudgetDetailed(
   }
   const surviving: string[] = [];
   const dropped: string[] = [];
+  const droppedIndices: number[] = [];
   for (const [index, line] of entries.entries()) {
-    (kept.has(index) ? surviving : dropped).push(line);
+    if (kept.has(index)) {
+      surviving.push(line);
+    } else {
+      dropped.push(line);
+      droppedIndices.push(index);
+    }
   }
   return {
     content: surviving.join('\n'),
     dropped: [...dropped, ...overLineCap],
+    droppedIndices: [...droppedIndices, ...overLineCapIndices],
   };
+}
+
+export function trimIndexToBudgetDetailed(
+  lines: readonly string[],
+  priorityPrefixLength = 0,
+  maxLines = MAX_INDEX_LINES,
+  maxChars = MAX_INDEX_CHARS,
+): IndexTrimResult {
+  const { content, dropped } = trimIndexToBudgetWithIndices(
+    lines,
+    priorityPrefixLength,
+    maxLines,
+    maxChars,
+  );
+  return { content, dropped };
 }
 
 export function trimIndexToBudget(

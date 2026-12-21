@@ -18,9 +18,15 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Tenant-scoped AgentDefinition revisions (D8a). Revisions are append-only: an update adds the next
@@ -33,6 +39,7 @@ import java.util.Optional;
 public class JdbcManagedAgentDefinitionStore
         implements ManagedAgentDefinitionStore {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int DEFINITION_BATCH = 250;
     private final JdbcTemplate jdbc;
     private final RequestDigests digests;
 
@@ -58,7 +65,12 @@ public class JdbcManagedAgentDefinitionStore
         }
         DefinitionRevision created = new DefinitionRevision(agentId, 1,
                 digest, definitionJson, now);
-        insertRevision(tenantId, created);
+        try {
+            insertRevision(tenantId, created);
+        } catch (DuplicateKeyException error) {
+            throw new ConcurrentWriteException("agent_definition_conflict",
+                    "The agent definition was created concurrently.");
+        }
         return record(tenantId, idempotencyKey, requestDigest, created, now);
     }
 
@@ -98,21 +110,87 @@ public class JdbcManagedAgentDefinitionStore
         DefinitionRevision revision = find(session.tenantId(),
                 session.agentId(), Long.parseLong(session.agentRevision()))
                 .orElseThrow(ManagedAgentDefinitionStore::notFound);
-        Map<String, Object> content;
-        try {
-            content = JSON.readValue(revision.definitionJson(),
-                    new TypeReference<Map<String, Object>>() { });
-        } catch (Exception error) {
-            throw new IllegalStateException("Invalid pinned definition", error);
+        return parseAndVerify(revision, session.agentDefinitionDigest());
+    }
+
+    Map<String, Map<String, Object>> pinnedContents(String tenantId,
+            Collection<SessionRecord> sessions) {
+        if (sessions.isEmpty()) {
+            return Map.of();
         }
-        if (!revision.digest().equals(session.agentDefinitionDigest())
-                || !digests.digest(content)
-                        .equals("sha256:" + session.agentDefinitionDigest())) {
+        record DefinitionKey(String agentId, long revision) {}
+        record VerifiedContent(String revisionDigest, Map<String, Object> content, String contentDigest) {}
+        Set<DefinitionKey> keys = new LinkedHashSet<>();
+        Map<String, DefinitionKey> sessionKeys = new HashMap<>(sessions.size() * 2);
+        for (SessionRecord session : sessions) {
+            DefinitionKey key = new DefinitionKey(session.agentId(), Long.parseLong(session.agentRevision()));
+            keys.add(key);
+            sessionKeys.put(session.sessionId(), key);
+        }
+        Map<DefinitionKey, DefinitionRevision> loaded = new HashMap<>(keys.size() * 2);
+        List<DefinitionKey> uniqueKeys = List.copyOf(keys);
+        for (int from = 0; from < uniqueKeys.size(); from += DEFINITION_BATCH) {
+            List<DefinitionKey> batch = uniqueKeys.subList(from, Math.min(uniqueKeys.size(), from + DEFINITION_BATCH));
+            List<Object> arguments = new ArrayList<>(batch.size() * 2 + 1);
+            arguments.add(tenantId);
+            for (DefinitionKey key : batch) {
+                arguments.add(key.agentId());
+                arguments.add(key.revision());
+            }
+            // OR equality groups keep the optimizer on uk_ma_agent_definition_business_key.
+            List<DefinitionRevision> rows = jdbc.query(
+                    "SELECT agent_id, revision, digest, definition_json, gmt_create"
+                            + " FROM ma_agent_definition WHERE tenant_id = ? AND ("
+                            + String.join(" OR ", Collections.nCopies(batch.size(),
+                                    "(agent_id = ? AND revision = ?)")) + ")",
+                    JdbcManagedAgentDefinitionStore::row, arguments.toArray());
+            for (DefinitionRevision revision : rows) {
+                loaded.put(new DefinitionKey(revision.agentId(), revision.revision()), revision);
+            }
+        }
+        Map<DefinitionKey, VerifiedContent> parsed = new HashMap<>(loaded.size() * 2);
+        Map<String, Map<String, Object>> result = new HashMap<>(sessions.size() * 2);
+        for (SessionRecord session : sessions) {
+            DefinitionKey key = sessionKeys.get(session.sessionId());
+            VerifiedContent verified = parsed.get(key);
+            if (verified == null) {
+                DefinitionRevision revision = loaded.get(key);
+                if (revision == null) {
+                    throw ManagedAgentDefinitionStore.notFound();
+                }
+                Map<String, Object> content = parseDefinition(revision);
+                verified = new VerifiedContent(revision.digest(), content, digests.digest(content));
+                parsed.put(key, verified);
+            }
+            if (!verified.revisionDigest().equals(session.agentDefinitionDigest())
+                    || !verified.contentDigest().equals("sha256:" + session.agentDefinitionDigest())) {
+                throw new ManagedAgentException(409,
+                        "hosted_agent_definition_conflict",
+                        "The pinned agent definition digest does not match.");
+            }
+            result.put(session.sessionId(), verified.content());
+        }
+        return result;
+    }
+
+    private Map<String, Object> parseAndVerify(DefinitionRevision revision, String expectedDigest) {
+        Map<String, Object> content = parseDefinition(revision);
+        if (!revision.digest().equals(expectedDigest)
+                || !digests.digest(content).equals("sha256:" + expectedDigest)) {
             throw new ManagedAgentException(409,
                     "hosted_agent_definition_conflict",
                     "The pinned agent definition digest does not match.");
         }
         return content;
+    }
+
+    private static Map<String, Object> parseDefinition(DefinitionRevision revision) {
+        try {
+            return JSON.readValue(revision.definitionJson(),
+                    new TypeReference<Map<String, Object>>() { });
+        } catch (Exception error) {
+            throw new IllegalStateException("Invalid pinned definition", error);
+        }
     }
 
     public Optional<DefinitionRevision> latest(String tenantId,

@@ -430,6 +430,7 @@ final class ManagedSchemaDdlAlterFolder {
                                     col.autoIncrement(),
                                     col.notNull(),
                                     col.inlinePrimaryKey(),
+                                    col.collation(),
                                     rewritten));
                 }
             }

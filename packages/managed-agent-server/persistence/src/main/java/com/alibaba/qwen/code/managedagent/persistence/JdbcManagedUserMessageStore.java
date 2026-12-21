@@ -6,6 +6,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.repository.ManagedUserMessageStore;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -16,8 +17,11 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowCallbackHandler;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Isolation;
 import org.springframework.transaction.annotation.Propagation;
@@ -27,9 +31,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
 
@@ -52,12 +59,21 @@ public class JdbcManagedUserMessageStore
     private long retirementCursor;
     private long retirementRoundEnd;
 
-    public JdbcManagedUserMessageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc, @Qualifier("managedAgentObjectMapper") ObjectMapper json, RequestDigests digests, @Qualifier("managedUserMessagePolicy") UserMessagePolicy agents) {
+    public JdbcManagedUserMessageStore(JdbcTemplate jdbc, ObjectMapper json, RequestDigests digests, UserMessagePolicy agents) {
+        this(jdbc, json, digests, agents, new DataSourceTransactionManager(jdbc.getDataSource()));
+    }
+
+    @Autowired
+    public JdbcManagedUserMessageStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json, RequestDigests digests,
+            @Qualifier("managedUserMessagePolicy") UserMessagePolicy agents,
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager manager) {
         this.jdbc = jdbc;
         this.json = json;
         this.digests = digests;
         this.agents = agents;
-        this.lockedQuery = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        this.lockedQuery = new TransactionTemplate(manager != null
+                ? manager : new DataSourceTransactionManager(jdbc.getDataSource()));
         this.lockedQuery.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
     }
 
@@ -323,23 +339,50 @@ public class JdbcManagedUserMessageStore
         if (retirementCursor == 0) {
             Long roundEnd = jdbc.queryForObject("SELECT MAX(id) FROM ma_user_message_queue", Long.class);
             retirementRoundEnd = roundEnd == null ? 0 : roundEnd;
+            if (retirementRoundEnd == 0) {
+                return;
+            }
         }
         record Queue(long id, String tenant, String session) { }
         var queues = jdbc.query("SELECT id, tenant_id, session_id FROM ma_user_message_queue"
                         + " WHERE id > ? AND id <= ? ORDER BY id LIMIT 32",
                 (row, index) -> new Queue(row.getLong(1), row.getString(2), row.getString(3)),
                 retirementCursor, retirementRoundEnd);
-        for (Queue queue : queues) {
-            // Current reads, without waiting on a parent/child lifecycle's differently ordered locks.
-            var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE SKIP LOCKED",
-                    (row, index) -> row.getString(1), queue.tenant(), queue.session());
-            if (!status.isEmpty() && !"ACTIVE".equals(status.getFirst())) {
-                retireQueued(jdbc, queue.tenant(), queue.session());
+        if (!queues.isEmpty()) {
+            // Pre-filter on idx_ma_user_message_pending so idle/empty queues never lock active Session rows.
+            Set<SessionKey> queuedSessions = findSessionsWithQueuedMessages(queues.stream()
+                    .map(queue -> new SessionKey(queue.tenant(), queue.session())).toList());
+            for (Queue queue : queues) {
+                if (!queuedSessions.contains(new SessionKey(queue.tenant(), queue.session()))) {
+                    continue;
+                }
+                // Current reads, without waiting on a parent/child lifecycle's differently ordered locks.
+                var status = jdbc.query("SELECT status FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE SKIP LOCKED",
+                        (row, index) -> row.getString(1), queue.tenant(), queue.session());
+                if (!status.isEmpty() && !"ACTIVE".equals(status.getFirst())) {
+                    retireQueued(jdbc, queue.tenant(), queue.session());
+                }
             }
         }
         // Advance over source rows even when none needs repair; revisit skipped rows after wrapping.
         long lastId = queues.isEmpty() ? 0 : queues.getLast().id();
         retirementCursor = queues.size() < 32 || lastId >= retirementRoundEnd ? 0 : lastId;
+    }
+
+    private Set<SessionKey> findSessionsWithQueuedMessages(List<SessionKey> sessions) {
+        List<Object> arguments = new ArrayList<>(sessions.size() * 2);
+        for (SessionKey session : sessions) {
+            arguments.add(session.tenantId());
+            arguments.add(session.sessionId());
+        }
+        Set<SessionKey> queued = new HashSet<>();
+        jdbc.query("SELECT DISTINCT tenant_id, session_id FROM ma_user_message"
+                        + " WHERE state = 'queued' AND ("
+                        + String.join(" OR ", Collections.nCopies(sessions.size(),
+                                "(tenant_id = ? AND session_id = ?)")) + ")",
+                (RowCallbackHandler) row -> queued.add(new SessionKey(row.getString(1), row.getString(2))),
+                arguments.toArray());
+        return queued;
     }
 
     // The caller holds the non-ACTIVE Session row; do not reacquire earlier lifecycle locks here.

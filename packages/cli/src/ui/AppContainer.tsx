@@ -34,7 +34,7 @@ import {
   type HistoryItemWithoutId,
 } from './types.js';
 import type { RestoreOption } from './components/RewindSelector.js';
-import { MessageType, StreamingState } from './types.js';
+import { AuthState, MessageType, StreamingState } from './types.js';
 import {
   type EditorType,
   type Config,
@@ -1995,8 +1995,12 @@ export const AppContainer = (props: AppContainerProps) => {
     // Chain with existing callback (e.g., Session's ACP notification)
     const existingCallback = chatRecordingService.getTitleRecordedCallback();
     chatRecordingService.setTitleRecordedCallback(
-      (customTitle, source, sessionId) => {
-        existingCallback?.(customTitle, source, sessionId);
+      (customTitle, source, sessionId, explicitRename) => {
+        if (explicitRename === undefined) {
+          existingCallback?.(customTitle, source, sessionId);
+        } else {
+          existingCallback?.(customTitle, source, sessionId, explicitRename);
+        }
         if (sessionId === config.getSessionId()) {
           setSessionName(customTitle);
         }
@@ -2362,6 +2366,15 @@ export const AppContainer = (props: AppContainerProps) => {
       config,
     ],
   );
+
+  useEffect(() => {
+    if (
+      process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' &&
+      auth.authState === AuthState.Authenticated
+    ) {
+      slashCommandActions.quit([]);
+    }
+  }, [auth.authState, slashCommandActions]);
 
   const {
     handleSlashCommand,

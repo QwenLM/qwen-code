@@ -183,6 +183,7 @@ describe('SkillTool', () => {
       }),
       getParseErrors: vi.fn().mockReturnValue(new Map()),
       hasDiscoveryErrors: vi.fn().mockReturnValue(false),
+      hasDiscoveryReadErrors: vi.fn().mockReturnValue(false),
       getCachedSkills: vi.fn().mockReturnValue(mockSkills),
       // "All skills active" by default so unconditional-skill tests are
       // unaffected by the `paths:` conditional-skill gating.

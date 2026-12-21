@@ -112,6 +112,43 @@ export class InboxEvents {
     if (this.rows.delete(id)) this.revision++;
   }
 
+  removeSession(workspaceId: string, sessionId: string): void {
+    let removed = false;
+    for (const [id, row] of this.rows) {
+      if (row.workspaceId === workspaceId && row.sessionId === sessionId) {
+        this.rows.delete(id);
+        removed = true;
+      }
+    }
+    this.running.delete(hash([workspaceId, sessionId, 'turn']));
+    if (removed) this.revision++;
+  }
+
+  pruneCompleted(nowMs: number = Date.now(), ttlMs: number = 86_400_000): void {
+    let removed = false;
+    for (const [id, row] of this.rows) {
+      if (
+        (row.kind === 'turn_completed' ||
+          row.kind === 'sub_session_completed') &&
+        nowMs - row.occurredAt >= ttlMs
+      ) {
+        this.rows.delete(id);
+        removed = true;
+      }
+    }
+    if (removed) this.revision++;
+  }
+
+  sessionIdsForWorkspace(workspaceId: string): string[] {
+    const ids = new Set<string>();
+    for (const row of this.rows.values()) {
+      if (row.workspaceId === workspaceId && row.sessionId) {
+        ids.add(row.sessionId);
+      }
+    }
+    return [...ids];
+  }
+
   private put(
     id: string,
     kind: Kind,

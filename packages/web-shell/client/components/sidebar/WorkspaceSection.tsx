@@ -52,8 +52,11 @@ import {
 } from './workspaceExpansion';
 import { sshWorkspaceLabel, workspaceLabel } from '../../utils/workspace';
 import { WorkspaceGroup } from '../../sidebar-core/WorkspaceGroup';
+import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
+import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
+import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
@@ -304,6 +307,8 @@ interface WorkspaceSectionProps {
   onOpenCommit?: (workspaceCwd: string) => void;
   /** Pull requests entry for the same picker; omitted when unsupported. */
   onOpenGitPrs?: (workspaceCwd: string) => void;
+  /** Worktrees entry for the same picker; omitted when unsupported. */
+  onOpenGitWorktrees?: (workspaceCwd: string) => void;
   /** Opens the management view for a clicked overview facet in this workspace. */
   onOpenOverviewItem?: (
     item: WorkspaceOverviewItem,
@@ -396,6 +401,7 @@ export function WorkspaceSection({
   onOpenGitDiff,
   onOpenCommit,
   onOpenGitPrs,
+  onOpenGitWorktrees,
   onOpenOverviewItem,
   manageableOverviewItems,
   isTouchActions = false,
@@ -447,6 +453,7 @@ export function WorkspaceSection({
   const headerExpanded = expanded && !temporarilyCollapsed;
   const readOnly = !workspace.primary && !workspace.trusted;
   const disabled = workspace.primary && !workspace.trusted;
+  const headerSticky = headerExpanded && !hideHeader && !disabled;
   const searchActive = searchQuery.trim().length > 0;
 
   // Uncontrolled workspace rows restore the user's last choice.
@@ -966,7 +973,7 @@ export function WorkspaceSection({
         .map((session) => mapSession?.(session) ?? session),
     [mapSession, sessions],
   );
-  const searchedSessions = useMemo(() => {
+  const rawSearchedSessions = useMemo(() => {
     const query = searchQuery.trim().toLowerCase();
     if (!query) return orderSessionFamilies(scopedSessions, sortBy);
     const localMatches = scopedSessions.filter((session) => {
@@ -998,6 +1005,11 @@ export function WorkspaceSection({
     sourceType,
     sortBy,
   ]);
+  const { orderedSessions: searchedSessions, anchorRef: sessionListRef } =
+    useSidebarOrderFreeze(rawSearchedSessions, {
+      resetKey: `${workspace.cwd}\0${sourceType ?? ''}\0${sortBy ?? ''}\0${reloadToken}`,
+      disabled: searchActive || sortBy === 'createdAt' || !renderSessions,
+    });
   const stackPageSessions = useMemo(() => {
     const ids = new Set(scopedSessions.map((session) => session.sessionId));
     const extras = searchedSessions.filter(
@@ -1465,6 +1477,9 @@ export function WorkspaceSection({
                     onOpenPrs: onOpenGitPrs
                       ? () => onOpenGitPrs(workspace.cwd)
                       : undefined,
+                    onOpenWorktrees: onOpenGitWorktrees
+                      ? () => onOpenGitWorktrees(workspace.cwd)
+                      : undefined,
                     onStatusRefreshed: (status) =>
                       setGitStatus((current) =>
                         retainComputedTreeSummary(current, status),
@@ -1521,8 +1536,26 @@ export function WorkspaceSection({
           (section) => section.sessions.length > 0,
         ))
     );
+  // A source switch or initial live-state catalog sync leaves sessionsPage
+  // undefined until the first page settles; render an accessible skeleton
+  // instead of a blank void or a flashed empty notice.
+  const showsSkeleton =
+    !loadError &&
+    emptyCondition &&
+    !pendingSession &&
+    shouldShowWorkspaceSessionsSkeleton({
+      hasPage: sessionsPage !== undefined,
+      error: Boolean(loadError),
+      loading: sessionsLoading,
+      liveStateEnabled: sessionLiveStateEnabled,
+      liveStateAvailable: available,
+      catalogRequestsEnabled: sessionCatalogRequestsEnabled,
+    });
   const canShowLoadMoreServerPage =
-    !searchActive && !loadError && pagedWorkspaceSessions.hasMore;
+    !searchActive &&
+    !loadError &&
+    !showsSkeleton &&
+    pagedWorkspaceSessions.hasMore;
   // A source switch swaps the query key; until the new source's page
   // settles there is no data yet, so the "no sessions" notice would flash
   // for a whole fetch round-trip.
@@ -1532,6 +1565,7 @@ export function WorkspaceSection({
     !canShowLoadMoreServerPage &&
     !pending &&
     !pendingSession &&
+    !showsSkeleton &&
     !(sessionsLoading && sessionsPage === undefined);
   const showsDirectList =
     !loadError &&
@@ -1570,6 +1604,14 @@ export function WorkspaceSection({
       renderHeader={renderHeader ?? renderDefaultHeader}
       headerActions={headerActionsNode}
       headerRowProps={{
+        className: [
+          isTouchActions && styles.headerRowTouch,
+          renderSessions && headerSticky && styles.stickyHeader,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          renderSessions && headerSticky ? '' : undefined,
         onClick: (event) => {
           if (event.target === event.currentTarget) toggleExpanded();
         },
@@ -1582,10 +1624,18 @@ export function WorkspaceSection({
           }
         },
       }}
+      sectionProps={{
+        className: [!renderSessions && headerSticky && styles.stickyHeader]
+          .filter(Boolean)
+          .join(' '),
+        'data-web-shell-workspace-header-sticky':
+          !renderSessions && headerSticky ? '' : undefined,
+      }}
       dragHandleProps={dragHandleProps}
       wrapHeader={wrapHeader}
       renderBody={renderSessions}
       bodyHidden={temporarilyCollapsed}
+      listRef={sessionListRef}
       listScope={
         searchActive || temporarilyCollapsed ? null : `${sourceType}:${sortBy}`
       }
@@ -1649,7 +1699,11 @@ export function WorkspaceSection({
             {loadErrorLabel}
           </div>
         </>
-      ) : emptyCondition ? null : channelGroupEntries ? (
+      ) : emptyCondition ? (
+        showsSkeleton ? (
+          <WorkspaceSessionsSkeleton />
+        ) : null
+      ) : channelGroupEntries ? (
         <>
           {channelGroupEntries.map(({ group, tree, preview, groupLimited }) => (
             <SessionGroupSection

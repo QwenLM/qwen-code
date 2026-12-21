@@ -52,6 +52,7 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 
@@ -226,6 +227,10 @@ export const MessageItem = memo(function MessageItem({
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
@@ -258,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
             messageId={message.id}
             sessionKey={sessionKey}
             sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -500,6 +506,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>

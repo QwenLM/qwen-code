@@ -4,15 +4,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { X } from 'lucide-react';
+import {
+  GitBranchIcon,
+  GitPullRequestIcon,
+  ListChecksIcon,
+  ListXIcon,
+  X,
+  type LucideIcon,
+} from 'lucide-react';
 import { useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
+import { FollowupButton } from '../FollowupSuggestions';
 import { SessionActionSheet } from '../sidebar/SessionActionSheet';
 import { Button } from '../ui/button';
-import { statusActions, type StatusInput } from './actions';
-import { statusMessages } from './messages';
+import {
+  isStatusDraftAction,
+  isStatusDraftKind,
+  statusActions,
+  type StatusActionKind,
+  type StatusInput,
+} from './actions';
+import { statusMessages, statusPrompt } from './messages';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
+
+const statusIcons: Record<StatusActionKind, LucideIcon> = {
+  review: GitPullRequestIcon,
+  checks: GitPullRequestIcon,
+  conflict: GitPullRequestIcon,
+  git: GitBranchIcon,
+  failed: ListXIcon,
+  draft: ListChecksIcon,
+  integration: ListChecksIcon,
+  analyze: ListXIcon,
+  retry: ListXIcon,
+};
 
 interface Settings {
   settings: readonly { key: string; values: { effective?: unknown } }[];
@@ -84,6 +110,7 @@ export function useStatusTail(options: Options) {
       : undefined,
     options.language,
     options.prOptions,
+    (button) => setTrigger(button),
   );
   const items =
     visible && !blocked
@@ -92,13 +119,16 @@ export function useStatusTail(options: Options) {
           Date.now(),
         ).filter(({ kind, number }) => {
           if (quick && number !== undefined) return false;
-          if (kind === 'failed' && (!options.showTasks || !onTasks))
+          if (
+            (kind === 'failed' || kind === 'analyze' || kind === 'retry') &&
+            (!options.showTasks || !onTasks)
+          )
             return false;
-          return kind !== 'draft' || options.empty;
+          return !isStatusDraftKind(kind) || options.empty;
         })
       : [];
   const deadline = Math.min(
-    quick?.expires ?? Infinity,
+    quick?.staleAt ?? Infinity,
     ...items.map((item) => item.expires),
   );
   useEffect(() => {
@@ -110,75 +140,98 @@ export function useStatusTail(options: Options) {
     return () => clearTimeout(timer);
   }, [deadline]);
   const pr = items.find((item) => item.number !== undefined);
-  useEffect(() => setTrigger(null), [sessionKey, pr?.number, pr?.kind]);
-  if (!items.length && !quick)
-    return {
-      leadingTail: leading,
-      prDetails: undefined,
-      hasStatusActions: false,
-    };
-  const leadingTail = (
-    <>
-      {leading}
-      {quick?.tail}
-      {items.length > 0 && (
-        <div
-          role="group"
-          aria-label={text.title}
-          className="mt-3 flex min-w-0 flex-wrap items-center gap-1 text-sm"
-        >
-          <span className="text-muted-foreground">{text.title}</span>
-          {items.map(({ kind, number, expires }) => (
-            <Button
-              key={kind}
-              variant="outline"
-              type="button"
-              className="h-auto min-h-9 max-w-full whitespace-normal break-words pointer-coarse:min-h-[44px]"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (Date.now() >= expires) return;
-                if (kind === 'git') options.onGit();
-                else if (kind === 'failed') onTasks?.();
-                else if (kind === 'draft') {
-                  const editor = editorRef.current;
-                  if (!editor || editor.getText() !== '') return;
-                  options.expand();
-                  editor.insertText(text.prompt);
-                } else setTrigger(event.currentTarget);
-              }}
-            >
-              {text[kind]}
-              {number !== undefined && ` · #${number}`}
-            </Button>
-          ))}
-          <Button
-            variant="ghost"
-            type="button"
-            className="size-9 pointer-coarse:size-[44px]"
-            aria-label={text.dismiss}
-            onClick={() => setDismissed(sessionKey)}
-          >
-            <X aria-hidden="true" />
-          </Button>
-        </div>
-      )}
-      {pr && summary && trigger && (
-        <SessionActionSheet
-          open
-          onOpenChange={(open) => {
-            if (!open) setTrigger(null);
-          }}
-          session={summary}
-          label={summary.displayName || summary.sessionId}
-          time=""
-          completedUnread={false}
-          showDetails
-          readOnly
-          actions={[]}
-          returnFocusEl={trigger}
-        />
-      )}
-    </>
+  useEffect(
+    () => setTrigger(null),
+    [sessionKey, pr?.number, pr?.kind, quick?.prNumber],
   );
-  return { leadingTail, prDetails: quick?.details, hasStatusActions: true };
+  const drafts = items.filter(isStatusDraftAction);
+  const views = items.filter(({ kind }) => !isStatusDraftKind(kind));
+  const dismiss = (
+    <Button
+      variant="ghost"
+      type="button"
+      className="absolute end-0 top-0 size-6 text-muted-foreground opacity-0 group-hover/status:opacity-100 group-focus-within/status:opacity-100 pointer-coarse:size-[44px] pointer-coarse:opacity-100"
+      aria-label={text.dismiss}
+      onClick={() => setDismissed(sessionKey)}
+    >
+      <X aria-hidden="true" />
+    </Button>
+  );
+  const prompts = drafts.length ? (
+    <div
+      role="group"
+      aria-label={text.title}
+      className="group/status relative mt-3 flex min-w-0 flex-col items-start gap-1.5 pe-8 *:mt-0 pointer-coarse:pe-[44px]"
+    >
+      {drafts.map((action) => {
+        const { kind, expires } = action;
+        return (
+          <FollowupButton
+            key={kind}
+            icon={statusIcons[kind]}
+            label={text[kind]}
+            onClick={(event) => {
+              event.stopPropagation();
+              const editor = editorRef.current;
+              if (Date.now() >= expires || !editor || editor.getText() !== '')
+                return;
+              options.expand();
+              editor.insertText(statusPrompt(text, action));
+            }}
+          />
+        );
+      })}
+      {!views.length && dismiss}
+    </div>
+  ) : undefined;
+  const intents = views.length
+    ? {
+        title: text.title,
+        dismiss,
+        items: views.map(({ kind, number, expires }) => ({
+          kind,
+          icon: statusIcons[kind],
+          label:
+            number === undefined ? text[kind] : `${text[kind]} · #${number}`,
+          onSelect(button: HTMLButtonElement) {
+            if (Date.now() >= expires) return;
+            if (kind === 'git') options.onGit();
+            else if (kind === 'failed') onTasks?.();
+            else setTrigger(button);
+          },
+        })),
+      }
+    : undefined;
+  const sheet = (pr || quick) && summary && trigger && (
+    <SessionActionSheet
+      open
+      onOpenChange={(open) => {
+        if (!open) setTrigger(null);
+      }}
+      session={summary}
+      label={summary.displayName || summary.sessionId}
+      time=""
+      completedUnread={false}
+      showDetails
+      readOnly
+      actions={[]}
+      returnFocusEl={trigger}
+    />
+  );
+  return {
+    leadingTail:
+      prompts || sheet ? (
+        <>
+          {leading}
+          {prompts}
+          {sheet}
+        </>
+      ) : (
+        leading
+      ),
+    intents,
+    prBar: quick?.bar,
+    prDetails: quick?.details,
+    hasStatusActions: items.length > 0,
+  };
 }

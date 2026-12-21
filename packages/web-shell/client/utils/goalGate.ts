@@ -9,7 +9,7 @@ import type { GoalSnapshotV2, GoalStatus } from '@qwen-code/sdk/daemon';
 /** The slice of the daemon connection the Goal gate reads. */
 export interface GoalGateConnection {
   sessionId?: string | undefined;
-  goalState?: GoalSnapshotV2 | undefined;
+  goalState?: GoalSnapshotV2 | null | undefined;
 }
 
 /**
@@ -27,7 +27,7 @@ export interface GoalGateConnection {
 export function isGoalGateBlocked(connection: GoalGateConnection): boolean {
   return (
     connection.sessionId !== undefined &&
-    (connection.goalState === undefined ||
+    (connection.goalState == null ||
       connection.goalState.goal?.status === 'active')
   );
 }
