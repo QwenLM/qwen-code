@@ -151,6 +151,144 @@ describe('RestSseTransport multi-bucket mux lifecycle', () => {
     transport.dispose();
   });
 
+  it('evicts idle-closed timeout buckets synchronously when document.visibilityState is hidden without double-firing', async () => {
+    const originalDocument = (globalThis as { document?: unknown }).document;
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      writable: true,
+      value: { visibilityState: 'hidden' },
+    });
+    try {
+      const h = createMultiBucketHarness();
+      let idleCloses = 0;
+      const transport = new RestSseTransport(
+        'http://daemon.local',
+        'secret',
+        h.fetchFn,
+        {
+          idleCloseMs: 60_000,
+          onIdleClose: () => {
+            idleCloses += 1;
+          },
+        },
+      );
+      transport.setMultiplexEnabled(true);
+
+      const buckets = (
+        transport as unknown as { multiplexers: Map<number, unknown> }
+      ).multiplexers;
+
+      // Active co-subscriber must prevent premature eviction while hidden.
+      const c1 = new AbortController();
+      const c2 = new AbortController();
+      const s1 = await openUntilFirstEvent(
+        transport,
+        'hidden-a',
+        15_000,
+        c1.signal,
+      );
+      const s2 = await openUntilFirstEvent(
+        transport,
+        'hidden-b',
+        15_000,
+        c2.signal,
+      );
+      c1.abort();
+      await s1.done;
+      expect(buckets.size).toBe(1);
+      expect(idleCloses).toBe(0);
+      c2.abort();
+      await s2.done;
+      expect(buckets.size).toBe(0);
+      expect(idleCloses).toBe(1);
+      await new Promise((r) => setTimeout(r, 15));
+      expect(idleCloses).toBe(1);
+
+      // Distinct timeout buckets all evict on hidden-page cancel,
+      // and pump() teardown does not double-fire onIdleClose.
+      for (const [idx, timeoutMs] of [10_000, 20_000, 30_000].entries()) {
+        const ctrl = new AbortController();
+        const { first, done } = await openUntilFirstEvent(
+          transport,
+          `hidden-${timeoutMs}`,
+          timeoutMs,
+          ctrl.signal,
+        );
+        expect(first.id).toBe(7);
+        ctrl.abort();
+        await done;
+        expect(buckets.size).toBe(0);
+        expect(idleCloses).toBe(idx + 2);
+        await new Promise((r) => setTimeout(r, 15));
+        expect(idleCloses).toBe(idx + 2);
+      }
+
+      transport.dispose();
+    } finally {
+      if (originalDocument === undefined) {
+        delete (globalThis as { document?: unknown }).document;
+      } else {
+        Object.defineProperty(globalThis, 'document', {
+          configurable: true,
+          writable: true,
+          value: originalDocument,
+        });
+      }
+    }
+  });
+
+  it('evicts timeout buckets when the server ends the stream normally without double-firing', async () => {
+    const h = createMultiBucketHarness();
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      h.fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    for (const [idx, timeoutMs] of [12_000, 24_000].entries()) {
+      const ctrl = new AbortController();
+      const { first, done } = await openUntilFirstEvent(
+        transport,
+        `eof-${timeoutMs}`,
+        timeoutMs,
+        ctrl.signal,
+      );
+      expect(first.id).toBe(7);
+      // Server ends the SSE stream cleanly (EOF).
+      h.streams[idx]!.controller.close();
+      await done;
+      await new Promise((r) => setTimeout(r, 15));
+      expect(buckets.size).toBe(0);
+      expect(idleCloses).toBe(idx + 1);
+    }
+
+    // Re-subscribing after server EOF cleanly allocates a fresh bucket.
+    const reuseCtrl = new AbortController();
+    const reuse = await openUntilFirstEvent(
+      transport,
+      'eof-reuse',
+      12_000,
+      reuseCtrl.signal,
+    );
+    expect(reuse.first.id).toBe(7);
+    expect(buckets.size).toBe(1);
+    reuseCtrl.abort();
+    await reuse.done;
+    transport.dispose();
+  });
+
   it('closes every timeout bucket on setMultiplexEnabled(false) and dispose()', async () => {
     const h = createMultiBucketHarness();
     const transport = new RestSseTransport(

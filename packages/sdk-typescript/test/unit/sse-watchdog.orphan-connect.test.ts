@@ -419,4 +419,211 @@ describe('P1: orphaned mux connect failure after sole waiter cancels', () => {
     expect(muxGets).toBe(3);
     transport.dispose();
   });
+
+  it('retries POST when a stale-stream replacement interrupts res.json() body reading', async () => {
+    const streams = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    let muxGets = 0;
+    let paneBPosts = 0;
+    const jsonReadStarted = defer<void>();
+
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxGets += 1;
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            ctrl = c;
+          },
+        });
+        const id = `00000000-0000-4000-8000-00000000040${muxGets}`;
+        streams.set(id, ctrl);
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'Content-Type': 'text/event-stream',
+              'X-Qwen-Sse-Stream-Id': id,
+              'X-Qwen-Mux-Stream-Token': `tok-${muxGets}`,
+            },
+          }),
+        );
+      }
+      const post = url.match(/\/events\/multiplex\/([^/]+)\/subscriptions$/);
+      if (post && init?.method === 'POST') {
+        const p = JSON.parse(String(init.body)) as {
+          sessionId: string;
+          subscriptionId: string;
+        };
+        if (p.sessionId === 'pane-b') {
+          paneBPosts += 1;
+          if (paneBPosts === 1) {
+            const partialBody = new ReadableStream<Uint8Array>({
+              start(c) {
+                c.enqueue(new TextEncoder().encode('{"ok":'));
+                init.signal?.addEventListener('abort', () =>
+                  c.error(
+                    init.signal?.reason ??
+                      new DOMException('Aborted', 'AbortError'),
+                  ),
+                );
+                jsonReadStarted.resolve();
+              },
+            });
+            return Promise.resolve(
+              new Response(partialBody, {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+              }),
+            );
+          }
+        }
+        const ctrl = streams.get(decodeURIComponent(post[1]!));
+        queueMicrotask(() =>
+          ctrl?.enqueue(
+            new TextEncoder().encode(
+              `event: mux_event\ndata: {"v":1,"type":"mux_event","subscriptionId":${JSON.stringify(p.subscriptionId)},"event":{"v":1,"id":42,"type":"session_ready"}}\n\n`,
+            ),
+          ),
+        );
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      if (init?.method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+    );
+    transport.setMultiplexEnabled(true);
+    const base = {
+      workspaceCwd: '/work/secondary',
+      sseReadIdleTimeoutMs: 60_000,
+    };
+
+    const paneB = collectFirstEvent(transport, 'pane-b', base);
+    await jsonReadStarted.promise;
+
+    const paneA = collectFirstEvent(transport, 'pane-a', {
+      ...base,
+      minStreamActivityAt: Date.now() + 10,
+    });
+
+    const [resA, resB] = await Promise.all([paneA, paneB]);
+    expect(resA.error).toBeUndefined();
+    expect(resA.events.map((ev) => ev.id)).toEqual([42]);
+    expect(resB.error).toBeUndefined();
+    expect(resB.events.map((ev) => ev.id)).toEqual([42]);
+    expect(paneBPosts).toBe(2);
+    expect(muxGets).toBe(2);
+    transport.dispose();
+  });
+
+  it('bounds stale-stream POST replacement retries to at most 2', async () => {
+    const streams = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    let muxGets = 0;
+    let paneBPosts = 0;
+    const postStarted: Array<ReturnType<typeof defer<void>>> = [
+      defer<void>(),
+      defer<void>(),
+      defer<void>(),
+    ];
+
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxGets += 1;
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            ctrl = c;
+          },
+        });
+        const id = `00000000-0000-4000-8000-00000000050${muxGets}`;
+        streams.set(id, ctrl);
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'Content-Type': 'text/event-stream',
+              'X-Qwen-Sse-Stream-Id': id,
+              'X-Qwen-Mux-Stream-Token': `tok-${muxGets}`,
+            },
+          }),
+        );
+      }
+      const post = url.match(/\/events\/multiplex\/([^/]+)\/subscriptions$/);
+      if (post && init?.method === 'POST') {
+        const p = JSON.parse(String(init.body)) as {
+          sessionId: string;
+          subscriptionId: string;
+        };
+        if (p.sessionId === 'pane-b') {
+          const idx = paneBPosts;
+          paneBPosts += 1;
+          if (idx < 3) {
+            const held = defer<Response>();
+            init.signal?.addEventListener('abort', () =>
+              held.reject(
+                init.signal?.reason ??
+                  new DOMException('Aborted', 'AbortError'),
+              ),
+            );
+            postStarted[idx]!.resolve();
+            return held.promise;
+          }
+        }
+        const ctrl = streams.get(decodeURIComponent(post[1]!));
+        queueMicrotask(() =>
+          ctrl?.enqueue(
+            new TextEncoder().encode(
+              `event: mux_event\ndata: {"v":1,"type":"mux_event","subscriptionId":${JSON.stringify(p.subscriptionId)},"event":{"v":1,"id":42,"type":"session_ready"}}\n\n`,
+            ),
+          ),
+        );
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      if (init?.method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+    );
+    transport.setMultiplexEnabled(true);
+    const base = {
+      workspaceCwd: '/work/secondary',
+      sseReadIdleTimeoutMs: 60_000,
+    };
+
+    const paneB = collectFirstEvent(transport, 'pane-b', base);
+    for (let i = 0; i < 3; i += 1) {
+      await postStarted[i]!.promise;
+      const kicker = await collectFirstEvent(transport, `kicker-${i}`, {
+        ...base,
+        minStreamActivityAt: Date.now() + 10 * (i + 1),
+      });
+      expect(kicker.error).toBeUndefined();
+    }
+
+    const resB = await paneB;
+    expect((resB.error as { name?: string } | undefined)?.name).toBe(
+      'AbortError',
+    );
+    expect(paneBPosts).toBe(3);
+    expect(muxGets).toBe(4);
+    transport.dispose();
+  });
 });

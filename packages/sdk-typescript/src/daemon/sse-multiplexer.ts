@@ -81,6 +81,7 @@ interface MuxStream {
   lastActivityAt: number;
   cancelled?: boolean;
   replaced?: boolean;
+  idleCloseNotified?: boolean;
 }
 
 let fallbackSubSeq = 0;
@@ -361,12 +362,28 @@ export function createRestSseMultiplexer(
     s.pendingPosts === 0 &&
     openWaiters === 0;
 
+  const notifyIdleCloseIfDone = (s: MuxStream) => {
+    if (
+      s.idleCloseNotified ||
+      s.cancelled ||
+      s.replaced ||
+      disposed ||
+      unavailable ||
+      stream ||
+      opening ||
+      openWaiters > 0 ||
+      s.pendingPosts > 0
+    ) {
+      return;
+    }
+    s.idleCloseNotified = true;
+    options?.onIdleClose?.();
+  };
+
   const closeIdleStream = (s: MuxStream) => {
     if (!isIdle(s)) return;
     closeStream();
-    if (!disposed && !stream && !opening && openWaiters === 0) {
-      options?.onIdleClose?.();
-    }
+    notifyIdleCloseIfDone(s);
   };
 
   const scheduleIdle = (s: MuxStream) => {
@@ -430,6 +447,7 @@ export function createRestSseMultiplexer(
       }
       for (const sub of s.subs.values()) finishSub(sub, err);
       s.subs.clear();
+      notifyIdleCloseIfDone(s);
     }
   };
 
@@ -855,7 +873,7 @@ export function createRestSseMultiplexer(
       opts.signal?.removeEventListener('abort', onAbort);
       const stillOpen = s.subs.delete(sub.id);
       if (isIdle(s) && isPageHidden()) {
-        closeStream();
+        closeIdleStream(s);
       } else {
         if (stillOpen) void unsub(s, sub.id);
         scheduleIdle(s);
