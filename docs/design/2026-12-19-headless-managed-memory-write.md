@@ -45,11 +45,13 @@ write inside the memory roots is allowed outright and never raises a prompt.
 
 - A one-shot run in `default`, `plan` or `auto` saves managed memory the same
   way the `auto-edit` run does.
-- Nothing the user configured loses force: a deny rule, `--exclude-tools`,
-  `tools.exclude`, a rule that asks, a session rule a hook added and the core
-  tool allowlist all keep their effect on the memory agents in a one-shot run,
-  including a deny persisted while the session runs. In the other modes nothing
-  changes: the scope offers its tools as before, allowlist included.
+- Nothing the user configured loses force. A deny rule, `--exclude-tools`,
+  `tools.exclude` and a session rule a hook added keep their effect on the
+  memory agents, including a deny persisted while the session runs. For a write
+  that this change enables — one the one-shot deny used to refuse — a rule that
+  asks and the core tool allowlist keep their effect too. In the other modes
+  nothing changes: a rule that asks is answered as before, and the scope offers
+  its tools as before, allowlist included.
 - The exemption changes only who may be denied. Where a memory agent may write
   is decided exactly as before.
 
@@ -123,6 +125,10 @@ saves with an allowlist that omits the writers, as it does on `main`. The
 scope's readers are not touched.
 
 ### What stays in force
+
+`Same run` below is a one-shot `default`, `plan` or `auto` run. The rows for a
+rule that asks and for the core tool allowlist apply to the write this change
+enables in that run; in every other mode both are applied as before.
 
 | Case                                                                                                                       | Decision for a memory agent              |
 | -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
@@ -207,10 +213,12 @@ scope's readers are not touched.
   `WriteFile`; nor when a rule asks for `write_file` (the writer is offered and
   called, and the call is refused); nor when the core tool allowlist leaves the
   writer out (the writer is not offered). In `auto-edit` the same allowlist does
-  not stop the run from saving. Each control counts the extractor's requests
-  first, by a fixed line of its instructions and not by its tools, before it
-  reads the tools in them. The test is part of the no-key integration lane, so
-  it runs on every pull request.
+  not stop the run from saving. The ask control, the allowlist control and the
+  `auto-edit` allowlist control count the extractor's requests first — by a
+  fixed line of its instructions, not by its tools — before reading the tools
+  in them; the two deny controls assert only that the file is absent. The
+  test is part of the no-key integration lane, so it runs on every pull
+  request.
 - Before this revision, on the head the review examined, the two new integration
   cases failed: the file was saved although a rule asked, and the writer was
   offered although the allowlist left it out.
