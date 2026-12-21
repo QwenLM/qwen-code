@@ -573,6 +573,8 @@ export function isDaemonSessionPrMergeInfo(
       v['mergeable'] === 'unknown') &&
     (v['mergeStateStatus'] === undefined ||
       isDaemonSessionPrMergeStateStatus(v['mergeStateStatus'])) &&
+    (v['isMergeQueueEnabled'] === undefined ||
+      typeof v['isMergeQueueEnabled'] === 'boolean') &&
     (v['viewerCanMergeAsAdmin'] === undefined ||
       typeof v['viewerCanMergeAsAdmin'] === 'boolean') &&
     (v['viewerLogin'] === undefined ||
