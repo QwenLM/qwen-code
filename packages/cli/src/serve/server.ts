@@ -2301,7 +2301,14 @@ export function createServeApp(
     standaloneSessionService = new StandaloneSessionService({
       daemonLog,
       exportChannel,
-      ensureRuntime: ensureConversationRuntimeWithLifecycle,
+      ensureRuntime: async (resident) => {
+        if (!resident) return ensureConversationRuntimeWithLifecycle();
+        await serveAppLifecycle.awaitBootAdmission();
+        if (liveCoordinatorSealed || resident !== liveRuntimeBootResult) {
+          throw conversationRuntimeUnavailableError();
+        }
+        return conversationRuntimeManager.assertCurrent(resident);
+      },
       assertRuntimeCurrent: (runtime) => {
         conversationRuntimeManager.assertCurrent(runtime);
       },
@@ -2352,6 +2359,10 @@ export function createServeApp(
         standaloneSessionService?: StandaloneSessionService;
       }
     ).standaloneSessionService = standaloneSessionService;
+    serveAppLifecycle.addAppDrain(async () => {
+      await conversationRuntimeActivity.sealAndWait();
+      standaloneSessionService?.disposeDirectoryPins();
+    });
   }
   const verifyLiveAppshotChannel = (): Promise<void> => {
     if (liveAppshotChannelPromise) return liveAppshotChannelPromise;
