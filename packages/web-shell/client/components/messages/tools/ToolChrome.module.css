@@ -381,7 +381,10 @@
 
 .chatSummaryIcon:has([data-slot='spinner']) {
   align-self: flex-start;
-  margin-top: calc(var(--web-shell-text-sm, 13px) * 0.75 - 7px);
+  margin-top: calc(
+    var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
+      0.75 - 7px
+  );
 }
 
 .chatSummaryInline {
@@ -452,6 +455,10 @@
 
 .chatChevronRight {
   transform: none;
+}
+
+.chatChevronRightLive {
+  opacity: 0.45;
 }
 
 .chatChevronRight::before {
@@ -902,9 +909,17 @@
   gap: 16px;
 }
 
+.shellBodyWaiting {
+  gap: 8px;
+}
+
 .shellOutput {
   color: var(--foreground);
   max-height: 200px;
+}
+
+.shellWaiting {
+  padding: 4px 0;
 }
 
 .shellOutput,
