@@ -31,7 +31,11 @@ import {
 } from '../server/session-export.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import { matchesIfNoneMatch } from '../server/if-none-match.js';
-import { parseClientIdHeader, safeBody } from '../server/request-helpers.js';
+import {
+  parseClientIdHeader,
+  parseClientProofDigest,
+  safeBody,
+} from '../server/request-helpers.js';
 import { acceptsGzip } from '../gzip-response.js';
 
 const MAX_PAGE_SIZE = 100;
@@ -171,6 +175,7 @@ function parseRestoreOptions(
   }
   return {
     ...(clientId !== undefined ? { clientId } : {}),
+    clientProofDigest: parseClientProofDigest(req),
     ...(historyPageSize !== undefined
       ? { historyPageSize: historyPageSize as number }
       : {}),
@@ -371,6 +376,7 @@ export function registerStandaloneSessionRoutes(
           ? { modelServiceId: body['modelServiceId'] as string }
           : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
+        clientProofDigest: parseClientProofDigest(req),
       };
       let disconnected = req.aborted;
       let responseSession: CreatedStandaloneSession | undefined;

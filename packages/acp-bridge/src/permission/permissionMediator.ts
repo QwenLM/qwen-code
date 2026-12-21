@@ -19,6 +19,7 @@
  *
  */
 
+import { timingSafeEqual } from 'node:crypto';
 import {
   type PermissionMediator,
   type PermissionPolicy,
@@ -292,6 +293,8 @@ export interface MediatorDeps {
  */
 interface MediatorPending {
   readonly requestId: string;
+  readonly desktopProject?: true;
+  readonly desktopProjectOriginatorDigest?: Uint8Array;
   readonly sessionId: string;
   readonly promptId: string | undefined;
   readonly workflowApprovalToolCallId: string | undefined;
@@ -427,13 +430,15 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     }
     return new Promise<PermissionResolution>((resolve) => {
       // === BEGIN SYNCHRONOUS REGISTER (no awaits permitted) ===
-      const policy = this.policy;
+      const policy = record.desktopProject ? 'designated' : this.policy;
       const votersAtIssue = this.deps.votersForSession(record.sessionId);
       const pending: MediatorPending = {
         requestId: record.requestId,
         sessionId: record.sessionId,
         promptId: record.promptId,
         workflowApprovalToolCallId: record.workflowApprovalToolCallId,
+        desktopProject: record.desktopProject,
+        desktopProjectOriginatorDigest: record.desktopProjectOriginatorDigest,
         policy,
         originatorClientId: record.originatorClientId,
         allowedOptionIds: record.allowedOptionIds,
@@ -593,6 +598,40 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       return { kind: 'unknown_request' };
     }
 
+    if (pending.desktopProject) {
+      if (!vote.localDesktopRequest) {
+        return this.rejectForbidden(
+          pending,
+          vote,
+          'remote_not_allowed',
+          'Desktop project approval requires the local Desktop listener',
+        );
+      }
+      if (!vote.clientId || vote.clientId !== pending.originatorClientId) {
+        return this.rejectForbidden(
+          pending,
+          vote,
+          'designated_mismatch',
+          'Desktop project approval requires the prompt originator',
+        );
+      }
+      const expectedDigest = pending.desktopProjectOriginatorDigest;
+      const presentedDigest = vote.clientProofDigest;
+      if (
+        !expectedDigest ||
+        !presentedDigest ||
+        expectedDigest.length !== presentedDigest.length ||
+        !timingSafeEqual(expectedDigest, presentedDigest)
+      ) {
+        return this.rejectForbidden(
+          pending,
+          vote,
+          'designated_mismatch',
+          'Desktop project approval requires originator authentication',
+        );
+      }
+    }
+
     // Voter cancel — bypasses policy dispatch; resolves cancelled
     // regardless of who voted (the bridge already validated `clientId`).
     if (vote.optionId === CANCEL_VOTE_SENTINEL) {
@@ -685,6 +724,27 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       (pending) =>
         pending.workflowApprovalToolCallId !== undefined &&
         pending.originatorClientId === clientId,
+      'agent_cancelled',
+    );
+  }
+
+  cancelDesktopProjectApprovalsForClient(
+    sessionId: string,
+    clientId: string,
+  ): void {
+    this.cancelPending(
+      sessionId,
+      (pending) =>
+        pending.desktopProject === true &&
+        pending.originatorClientId === clientId,
+      'agent_cancelled',
+    );
+  }
+
+  cancelDesktopProjectApprovalsForSession(sessionId: string): void {
+    this.cancelPending(
+      sessionId,
+      (pending) => pending.desktopProject === true,
       'agent_cancelled',
     );
   }
@@ -1249,6 +1309,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       ...(pending.workflowApprovalToolCallId
         ? { workflowApprovalToolCallId: pending.workflowApprovalToolCallId }
         : {}),
+      ...(pending.desktopProject ? { desktopProject: true } : {}),
       originatorClientId: pending.originatorClientId,
       allowedOptionIds: pending.allowedOptionIds,
       issuedAtMs: pending.issuedAtMs,

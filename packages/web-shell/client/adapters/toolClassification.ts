@@ -1,4 +1,14 @@
+import { DESKTOP_PROJECT_TOOL } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ACPToolCall, PermissionRequest } from './types.js';
+
+export function requiresExplicitToolApproval(
+  request: PermissionRequest,
+): boolean {
+  return (
+    request.toolName === DESKTOP_PROJECT_TOOL ||
+    isNamedSubSessionApproval(request)
+  );
+}
 
 function getRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {

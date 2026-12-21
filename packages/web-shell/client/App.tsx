@@ -919,7 +919,7 @@ import type {
 } from './adapters/types';
 import {
   isBackgroundSubAgentToolCall,
-  isNamedSubSessionApproval,
+  requiresExplicitToolApproval,
 } from './adapters/toolClassification';
 import {
   getAgentToolsForPlan,
@@ -10849,6 +10849,19 @@ export function App({
   ]);
   const connected = connection.status === 'connected' && daemonAvailable;
   const workspaceEventSignals = useWorkspaceEventSignals();
+  const desktopProjectsVersion = workspaceEventSignals?.desktopProjectsVersion;
+  const refreshedDesktopProjectsVersion = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (
+      desktopProjectsVersion &&
+      desktopProjectsVersion !== refreshedDesktopProjectsVersion.current &&
+      isDesktopShell()
+    ) {
+      refreshedDesktopProjectsVersion.current = desktopProjectsVersion;
+      refreshAllHosts();
+      void refreshWorkspaceCapabilities?.().catch(() => undefined);
+    }
+  }, [desktopProjectsVersion, refreshAllHosts, refreshWorkspaceCapabilities]);
   const [showHelpDialog, setShowHelpDialog] = useState(false);
   const [composerSkillsOpen, setComposerSkillsOpen] = useState(false);
   const skillsCatalogActive =
@@ -17627,7 +17640,7 @@ export function App({
           !planMode &&
           approval &&
           !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
+          !requiresExplicitToolApproval(approval) &&
           (modeId === 'yolo' ||
             (modeId === 'auto-edit' && isEditToolPermission(approval)))
         ) {

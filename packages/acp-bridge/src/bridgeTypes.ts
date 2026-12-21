@@ -388,6 +388,8 @@ export interface BridgeSpawnRequest {
    * with a freshly stamped id.
    */
   clientId?: string;
+  /** Server-derived SHA-256 digest of `X-Qwen-Client-Proof`. Never read from JSON body. */
+  clientProofDigest?: Uint8Array;
   /**
    * Per-request override for `sessionScope`. When set, takes precedence
    * over the bridge-wide default (`BridgeOptions.sessionScope`). When
@@ -473,6 +475,8 @@ export interface BridgeStandaloneSpawnRequest {
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
   automaticMemory?: SessionAutomaticMemoryPolicy;
+  /** Server-derived SHA-256 digest of `X-Qwen-Client-Proof`. */
+  clientProofDigest?: Uint8Array;
 }
 
 export type { BackgroundNotificationTurn };
@@ -610,6 +614,8 @@ export interface BridgeRestoreSessionRequest {
   workspaceCwd: string;
   /** Optional echo of a daemon-issued client id for this session. */
   clientId?: string;
+  /** Server-derived SHA-256 digest of `X-Qwen-Client-Proof`. */
+  clientProofDigest?: Uint8Array;
   /** Internal replay transport for `session/load`; defaults to stream. */
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
@@ -1707,6 +1713,10 @@ export interface BridgeClientRequestContext {
   shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
+  /** Set only by the authenticated local Desktop HTTP admission path. */
+  localDesktopRequest?: true;
+  /** Server-derived SHA-256 digest of `X-Qwen-Client-Proof`. Never read from wire JSON. */
+  clientProofDigest?: Uint8Array;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1865,6 +1875,17 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
  */
 export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
   'qwen.daemon.permissionCancelReason';
+
+export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
+export const DESKTOP_PROJECT_TOOL = 'register_desktop_project';
+export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
+
+export interface DesktopProjectRequest {
+  operation: 'create' | 'add';
+  path: string;
+}
+
+export type DesktopProjectResult = { cwd: string } | { error: string };
 /**
  * Request `_meta` key on the child-bound `session/load` / `session/resume`
  * telling the child NOT to emit the restore hint and NOT to skip finalizing

@@ -385,6 +385,8 @@ import {
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  DESKTOP_PROJECT_TOOL,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -17138,6 +17140,12 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers: output.answers,
+                ...(toolName === DESKTOP_PROJECT_TOOL
+                  ? {
+                      hostResult:
+                        output._meta?.[DESKTOP_PROJECT_RESULT_META_KEY],
+                    }
+                  : {}),
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:

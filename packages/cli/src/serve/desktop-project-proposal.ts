@@ -1,0 +1,124 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DesktopProjectRequest } from '@qwen-code/acp-bridge/bridgeTypes';
+import { MAX_WORKSPACE_PATH_LENGTH } from '@qwen-code/acp-bridge/workspacePaths';
+import {
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  rmdirSync,
+  statSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { basename, dirname, isAbsolute, join, parse } from 'node:path';
+
+export function previewDesktopProject(input: unknown): {
+  readonly request: Readonly<DesktopProjectRequest>;
+  prepare(): void;
+  assertUnchanged(): void;
+  cleanupCreatedDirectory(): 'not_created' | 'removed' | 'remains';
+} {
+  if (!input || typeof input !== 'object') {
+    throw new Error('Expected a project operation and path.');
+  }
+  const { operation, path } = input as Record<string, unknown>;
+  if (
+    (operation !== 'create' && operation !== 'add') ||
+    typeof path !== 'string' ||
+    !path ||
+    path.length > MAX_WORKSPACE_PATH_LENGTH ||
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path)
+  ) {
+    throw new Error('Expected a project operation and a local path.');
+  }
+  const bareName = !path.includes('/') && !path.includes('\\');
+  const target =
+    operation === 'create' && bareName ? join(homedir(), path) : path;
+  if (
+    !isAbsolute(target) ||
+    target.startsWith('\\\\') ||
+    (process.platform === 'win32' && /^[/\\]/u.test(target)) ||
+    parse(target).root === target ||
+    /(^|[/\\])\.{1,2}([/\\]|$)/u.test(path) ||
+    /[/\\]$/u.test(path)
+  ) {
+    throw new Error('Use an absolute local folder path or a new project name.');
+  }
+  const existing = operation === 'add' ? target : dirname(target);
+  let canonical: string;
+  let identity: ReturnType<typeof statSync>;
+  try {
+    canonical = realpathSync.native(existing);
+    identity = statSync(canonical);
+    if (!identity.isDirectory()) throw new Error();
+  } catch {
+    throw new Error('The folder or its parent must be an existing directory.');
+  }
+  const leaf = basename(target);
+  if (
+    operation === 'create' &&
+    (/[<>:"|?*\\]/u.test(leaf) ||
+      /[. ]$/u.test(leaf) ||
+      /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/iu.test(leaf))
+  ) {
+    throw new Error('Choose a valid new project folder name.');
+  }
+  const cwd = operation === 'add' ? canonical : join(canonical, leaf);
+  if (
+    cwd.length > MAX_WORKSPACE_PATH_LENGTH ||
+    /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(cwd)
+  ) {
+    throw new Error('The resolved folder path cannot be displayed safely.');
+  }
+  if (operation === 'create' && lstatSync(cwd, { throwIfNoEntry: false })) {
+    throw new Error('The new project folder already exists.');
+  }
+  let projectIdentity = operation === 'add' ? identity : undefined;
+  let createdDirectory = false;
+  const assertIdentity = (folder: string, expected: typeof identity) => {
+    const current = lstatSync(folder, { throwIfNoEntry: false });
+    if (
+      !current?.isDirectory() ||
+      current.dev !== expected.dev ||
+      current.ino !== expected.ino ||
+      realpathSync.native(folder) !== folder
+    ) {
+      throw new Error('The folder changed after the preview. Try again.');
+    }
+  };
+  return {
+    request: Object.freeze({ operation, path: cwd }),
+    prepare() {
+      assertIdentity(canonical, identity);
+      if (operation === 'create') {
+        mkdirSync(cwd);
+        createdDirectory = true;
+        projectIdentity = lstatSync(cwd);
+      }
+    },
+    assertUnchanged() {
+      assertIdentity(canonical, identity);
+      if (!projectIdentity) throw new Error('The project folder is not ready.');
+      assertIdentity(cwd, projectIdentity);
+    },
+    cleanupCreatedDirectory() {
+      if (operation !== 'create' || !createdDirectory || !projectIdentity) {
+        return 'not_created';
+      }
+      try {
+        assertIdentity(canonical, identity);
+        assertIdentity(cwd, projectIdentity);
+        rmdirSync(cwd);
+        createdDirectory = false;
+        projectIdentity = undefined;
+        return 'removed';
+      } catch {
+        return 'remains';
+      }
+    },
+  };
+}

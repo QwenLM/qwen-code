@@ -1,0 +1,112 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
+import {
+  createApp,
+  createMockRegistry,
+  makeRuntime,
+  REAL_DIR,
+} from './workspace-management-test-fixtures.js';
+
+let root: string;
+beforeEach(async () => {
+  root = await mkdtemp(join(REAL_DIR, 'qwen-desktop-project-'));
+});
+afterEach(async () => {
+  await rm(root, { recursive: true, force: true });
+});
+
+async function setup() {
+  const primary = join(root, 'primary');
+  const path = join(root, 'New Project');
+  await mkdir(primary);
+  const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
+  const registry = createMockRegistry([
+    makeRuntime(primary, { primary: true }),
+  ]);
+  const { handle } = createApp({
+    workspaceRegistry: registry,
+    workspaceRegistrationStore: store,
+  });
+  const proposal = handle.previewDesktopProject({ operation: 'create', path });
+  return { path, store, registry, handle, proposal };
+}
+
+describe('Desktop project registration', () => {
+  it('creates and persists the exact previewed project only after commit', async () => {
+    const { path, store, registry, proposal } = await setup();
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await store.read()).workspaces).toEqual([]);
+    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
+
+    await expect(proposal.commit(() => undefined)).resolves.toEqual({
+      cwd: path,
+    });
+    expect(await readdir(path)).toEqual([]);
+    expect((await store.read()).workspaces).toEqual([path]);
+    expect(registry.getByWorkspaceCwd(path)?.workspaceCwd).toBe(path);
+  });
+
+  it('does not create or publish a project if its prompt is gone', async () => {
+    const { path, store, registry, proposal } = await setup();
+    await expect(
+      proposal.commit(() => {
+        throw new Error('Prompt cancelled');
+      }),
+    ).resolves.toHaveProperty('error');
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await store.read()).workspaces).toEqual([]);
+    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
+  });
+
+  it('rolls back an empty created folder when registration fails mid-commit so retry succeeds', async () => {
+    const { path, store, registry, handle, proposal } = await setup();
+    let calls = 0;
+    const failed = await proposal.commit(() => {
+      calls += 1;
+      if (calls >= 2) throw new Error('Prompt cancelled mid-registration');
+    });
+    expect(failed).toHaveProperty('error');
+    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await store.read()).workspaces).toEqual([]);
+    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
+
+    // Same-path create retry succeeds cleanly.
+    const retry = handle.previewDesktopProject({ operation: 'create', path });
+    await expect(retry.commit(() => undefined)).resolves.toEqual({ cwd: path });
+    expect((await store.read()).workspaces).toEqual([path]);
+  });
+
+  it('preserves user data and reports the residual directory if rollback cannot remove it', async () => {
+    const primary = join(root, 'primary');
+    const path = join(root, 'Residual Project');
+    await mkdir(primary);
+    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
+    const registry = createMockRegistry([
+      makeRuntime(primary, { primary: true }),
+    ]);
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: store,
+      createWorkspaceRuntime: async (cwd) => {
+        await writeFile(join(cwd, 'user.txt'), 'keep');
+        throw new Error('runtime boot failed');
+      },
+    });
+    const proposal = handle.previewDesktopProject({
+      operation: 'create',
+      path,
+    });
+    const result = await proposal.commit(() => undefined);
+    expect('error' in result && result.error).toContain(path);
+    expect('error' in result && result.error).toContain('use add');
+    expect(await readdir(path)).toEqual(['user.txt']);
+  });
+});

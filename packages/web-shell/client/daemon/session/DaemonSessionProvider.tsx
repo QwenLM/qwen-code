@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { DESKTOP_PROJECT_TOOL } from '@qwen-code/acp-bridge/bridgeTypes';
 import { createDaemonClient } from '../availability.js';
 import {
   useDaemonAvailability,
@@ -7619,6 +7620,7 @@ function bumpSessionEventSignals(
   let extensions = 0;
   let artifacts = 0;
   let sources = 0;
+  let desktopProjects = 0;
   let lastExtensionChange:
     | DaemonWorkspaceEventSignals['lastExtensionChange']
     | undefined;
@@ -7627,6 +7629,14 @@ function bumpSessionEventSignals(
   const subSessionTasks = new Map<string, number>();
 
   for (const event of events) {
+    if (
+      event.type === 'tool.update' &&
+      event.toolName === DESKTOP_PROJECT_TOOL &&
+      event.status === 'completed'
+    ) {
+      desktopProjects += 1;
+      continue;
+    }
     if (event.type === 'session.sub_session_task.changed') {
       subSessionTasks.set(
         event.sessionId,
@@ -7706,6 +7716,7 @@ function bumpSessionEventSignals(
       extensions +
       artifacts +
       sources +
+      desktopProjects +
       init +
       auth ===
       0 &&
@@ -7731,6 +7742,7 @@ function bumpSessionEventSignals(
         extensions +
         artifacts +
         sources +
+        desktopProjects +
         init +
         auth ===
         0 &&
@@ -7754,6 +7766,8 @@ function bumpSessionEventSignals(
       extensionsVersion: current.extensionsVersion + extensions,
       artifactsVersion: current.artifactsVersion + artifacts,
       sourcesVersion: (current.sourcesVersion ?? 0) + sources,
+      desktopProjectsVersion:
+        (current.desktopProjectsVersion ?? 0) + desktopProjects,
       ...(newSkillMutations.length > 0
         ? { lastSkillMutation: newSkillMutations.at(-1) }
         : current.lastSkillMutation

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   CANCEL_VOTE_SENTINEL,
@@ -121,6 +122,125 @@ function makeMediator(
   const mediator = new MultiClientPermissionMediator(policy, deps);
   return { mediator, deps, audit, calls, emit, events };
 }
+
+it('accepts a Desktop project vote only from the authenticated local prompt originator', async () => {
+  const originatorDigest = createHash('sha256')
+    .update('originator-secret-proof-0123456789abcdef')
+    .digest();
+  const wrongDigest = createHash('sha256')
+    .update('attacker-secret-proof-0123456789abcdef00')
+    .digest();
+  const { mediator, events } = makeMediator('first-responder');
+  const resolution = mediator.request(
+    {
+      ...makeRecord(),
+      desktopProject: true,
+      desktopProjectOriginatorDigest: originatorDigest,
+    },
+    0,
+  );
+  expect(
+    mediator.vote({
+      ...makeVote({ fromLoopback: true }),
+      clientProofDigest: originatorDigest,
+    }),
+  ).toMatchObject({
+    kind: 'forbidden',
+    reason: 'remote_not_allowed',
+  });
+  expect(
+    mediator.vote({
+      ...makeVote({ clientId: 'client_B' }),
+      localDesktopRequest: true,
+      clientProofDigest: originatorDigest,
+    }),
+  ).toMatchObject({
+    kind: 'forbidden',
+    reason: 'designated_mismatch',
+  });
+  // Matching clientId copied from SSE without a valid originator proof must be rejected.
+  expect(
+    mediator.vote({ ...makeVote(), localDesktopRequest: true }),
+  ).toMatchObject({
+    kind: 'forbidden',
+    reason: 'designated_mismatch',
+  });
+  expect(
+    mediator.vote({
+      ...makeVote(),
+      localDesktopRequest: true,
+      clientProofDigest: wrongDigest,
+    }),
+  ).toMatchObject({
+    kind: 'forbidden',
+    reason: 'designated_mismatch',
+  });
+  expect(events.map(({ event }) => event.type)).toEqual([
+    'permission_forbidden',
+    'permission_forbidden',
+    'permission_forbidden',
+    'permission_forbidden',
+  ]);
+  expect(
+    mediator.vote({
+      ...makeVote(),
+      localDesktopRequest: true,
+      clientProofDigest: originatorDigest,
+    }),
+  ).toMatchObject({
+    kind: 'resolved',
+    resolvedOptionId: 'proceed_once',
+  });
+  await expect(resolution).resolves.toEqual({
+    kind: 'option',
+    optionId: 'proceed_once',
+  });
+});
+
+it('cancels pending Desktop project approvals when the originating client detaches even under first-responder policy', async () => {
+  const originatorDigest = createHash('sha256')
+    .update('originator-secret-proof-0123456789abcdef')
+    .digest();
+  const { mediator, events } = makeMediator('first-responder');
+  const desktopPending = mediator.request(
+    {
+      ...makeRecord({
+        requestId: 'req-desktop',
+        originatorClientId: 'client_A',
+      }),
+      desktopProject: true,
+      desktopProjectOriginatorDigest: originatorDigest,
+    },
+    0,
+  );
+  const regularPending = mediator.request(
+    makeRecord({ requestId: 'req-regular', originatorClientId: 'client_A' }),
+    0,
+  );
+
+  // Detaching another client does not cancel client_A's Desktop project approval.
+  mediator.cancelDesktopProjectApprovalsForClient('sess-1', 'client_B');
+  expect(events).toHaveLength(0);
+
+  // Detaching client_A cancels its Desktop project approval without disturbing regular approvals.
+  mediator.cancelDesktopProjectApprovalsForClient('sess-1', 'client_A');
+  await expect(desktopPending).resolves.toEqual({
+    kind: 'cancelled',
+    reason: 'agent_cancelled',
+  });
+  expect(events.map(({ event }) => event.type)).toEqual([
+    'permission_resolved',
+  ]);
+
+  // Regular pending request is still open and can still resolve normally.
+  expect(
+    mediator.vote(makeVote({ requestId: 'req-regular', clientId: 'client_B' })),
+  ).toMatchObject({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
+  await expect(regularPending).resolves.toEqual({
+    kind: 'option',
+    optionId: 'proceed_once',
+  });
+});
 
 describe('MultiClientPermissionMediator — first-responder', () => {
   beforeEach(() => {

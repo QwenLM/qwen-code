@@ -55,7 +55,7 @@ import {
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_TOOL,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_RECONCILIATION_RING_SIZE,
   MID_TURN_QUEUE_DRAIN_METHOD,
@@ -94,6 +94,10 @@ import {
   type WorkflowAncestorTrustHandler,
 } from './session/workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
+import {
+  isActiveDesktopProjectPrompt,
+  prepareDesktopProjectPermission,
+} from './desktop-project-permission.js';
 import type {
   BridgeOptions,
   ChannelDeliveryErrorCode,
@@ -133,10 +137,10 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session/session-source.js';
-import type { PermissionMediator } from './permission/permission.js';
-import type {
-  PermissionRequestRecord,
-  PermissionResolution,
+import {
+  resolutionToAcpResponse,
+  type PermissionMediator,
+  type PermissionRequestRecord,
 } from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
@@ -677,33 +681,6 @@ function preserveScheduledTaskCreateErrorOverAcp(err: unknown): never {
 }
 
 /**
- * Translate the mediator's internal `PermissionResolution` to the
- * ACP-shaped `RequestPermissionResponse` the agent expects.
- * Voter-cancel, timeout, and session-closed all project to the same
- * `{outcome: 'cancelled'}` shape — the ACP wire frame doesn't
- * distinguish them. The audit log carries `decisionReason.type`
- * for forensic discrimination. The cancel reason also rides in
- * response `_meta` so the child can tell an unattended timeout
- * apart from a deliberate user cancel.
- */
-function resolutionToAcpResponse(
-  resolution: PermissionResolution,
-): RequestPermissionResponse & Record<string, unknown> {
-  if (resolution.kind === 'option') {
-    return {
-      outcome: { outcome: 'selected', optionId: resolution.optionId },
-      ...(resolution.metadata ?? {}),
-    };
-  }
-  return {
-    outcome: { outcome: 'cancelled' },
-    _meta: {
-      [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
-    },
-  };
-}
-
-/**
  * Bounded buffering for ACP `extNotification` frames that arrive on
  * `BridgeClient` before the matching session has been registered in
  * `byId`. The bridge populates `byId` only AFTER `connection.newSession`
@@ -867,6 +844,7 @@ export interface BridgeClientSessionEntry {
   /** Admitted id for the prompt currently executing on this session. */
   activePromptId?: string;
   activePromptOriginatorClientId?: string;
+  activeDesktopProjectOriginatorDigest?: Uint8Array;
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   /**
    * True while the bridge drives a model roundtrip; the
@@ -877,6 +855,7 @@ export interface BridgeClientSessionEntry {
   modelRoundtripInFlight?: boolean;
   /** A2: mirrors `modelRoundtripInFlight` for approval-mode roundtrips. */
   approvalModeRoundtripInFlight?: boolean;
+  currentApprovalMode?: string;
   /**
    * Set while the session's channel is quarantined for a missing workspace
    * change that tightened permissions: permission requests are refused.
@@ -1193,6 +1172,7 @@ export class BridgeClient implements Client {
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
+    private readonly previewDesktopProject?: BridgeOptions['previewDesktopProject'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1302,6 +1282,29 @@ export class BridgeClient implements Client {
     // this prompt. The mediator validates the voter's `optionId`
     // against this set so a malicious client can't forge an option
     // (e.g. `ProceedAlways*`) the agent intentionally hid.
+    let desktopProject:
+      | ReturnType<typeof prepareDesktopProjectPermission>
+      | undefined;
+    if (params.toolCall?._meta?.['toolName'] === DESKTOP_PROJECT_TOOL) {
+      const isActive = () =>
+        this.resolveEntry(params.sessionId) === entry &&
+        !appClientId &&
+        !goalTurnId &&
+        isActiveDesktopProjectPrompt(
+          entry,
+          permissionPromptId,
+          permissionOriginator,
+        );
+      if (!this.previewDesktopProject || !isActive()) {
+        return { outcome: { outcome: 'cancelled' } };
+      }
+      desktopProject = prepareDesktopProjectPermission(
+        this.previewDesktopProject,
+        params,
+        isActive,
+      );
+      params = desktopProject.params;
+    }
     const options = Array.isArray(params.options) ? params.options : [];
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
@@ -1368,6 +1371,13 @@ export class BridgeClient implements Client {
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
         originatorClientId: permissionOriginator,
+        ...(desktopProject
+          ? {
+              desktopProject: true as const,
+              desktopProjectOriginatorDigest:
+                entry.activeDesktopProjectOriginatorDigest,
+            }
+          : {}),
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
@@ -1375,6 +1385,13 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
+      if (
+        desktopProject &&
+        resolution.kind === 'option' &&
+        resolution.optionId === 'proceed_once'
+      ) {
+        return await desktopProject.approve();
+      }
       return resolutionToAcpResponse(resolution);
     } finally {
       entry.pendingPermissionIds.delete(requestId);

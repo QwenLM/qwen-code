@@ -211,6 +211,8 @@ import {
 } from './restore-request-fields.js';
 import {
   parseClientIdHeader,
+  parseClientProofDigest,
+  isLocalDesktopRequest,
   parseOptionalWorkspaceCwd,
   requireSessionId,
   safeBody,
@@ -3110,6 +3112,7 @@ export function registerSessionRoutes(
         modelServiceId,
         ...(startupConfig ? { startupConfig } : {}),
         ...(clientId !== undefined ? { clientId } : {}),
+        clientProofDigest: parseClientProofDigest(req),
         ...(sessionScope !== undefined ? { sessionScope } : {}),
         ...(approvalMode !== undefined ? { approvalMode } : {}),
         ...(planMode !== undefined ? { planMode } : {}),
@@ -3771,6 +3774,7 @@ export function registerSessionRoutes(
                 sessionId,
                 {
                   ...(clientId !== undefined ? { clientId } : {}),
+                  clientProofDigest: parseClientProofDigest(req),
                   ...(historyPageSize !== undefined ? { historyPageSize } : {}),
                   ...(liveReplayMode !== undefined ? { liveReplayMode } : {}),
                   ...(compactedReplayMode !== undefined
@@ -3861,6 +3865,7 @@ export function registerSessionRoutes(
           liveReplayMode,
           compactedReplayMode,
           clientId,
+          clientProofDigest: parseClientProofDigest(req),
           approvalMode,
           restoreSource,
           isCancelled: () => isClientDisconnected(res),
@@ -4591,7 +4596,7 @@ export function registerSessionRoutes(
                     targetSessionId,
                     persistOnly: true,
                   },
-                  { clientId },
+                  { clientId, clientProofDigest: parseClientProofDigest(req) },
                 )) as BridgePersistedBranchedSession;
                 await clearBranchWorktreeJournalDurable(journalPath);
 
@@ -4601,6 +4606,7 @@ export function registerSessionRoutes(
                   workspaceCwd: runtime.workspaceCwd,
                   historyReplay: 'response',
                   ...(clientId !== undefined ? { clientId } : {}),
+                  clientProofDigest: parseClientProofDigest(req),
                 });
                 restored = {
                   ...loaded,
@@ -4772,7 +4778,7 @@ export function registerSessionRoutes(
             name,
             ...(atRecordId !== undefined ? { atRecordId } : {}),
           },
-          { clientId },
+          { clientId, clientProofDigest: parseClientProofDigest(req) },
         );
         // Persist the branch point next to the new transcript. A checkpoint
         // branch (atRecordId) is persist-only — no live entry exists at branch
@@ -7313,6 +7319,8 @@ export function registerSessionRoutes(
                   idempotencyKey,
                   requestDeadlineMs,
                   clientId,
+                  localDesktopRequest: isLocalDesktopRequest(req),
+                  clientProofDigest: parseClientProofDigest(req),
                   delivery,
                   signal: abort.signal,
                   onPromptId: (promptId) =>

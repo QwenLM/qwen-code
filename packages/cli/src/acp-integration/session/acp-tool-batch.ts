@@ -33,6 +33,8 @@ import {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  DESKTOP_PROJECT_TOOL,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
@@ -501,6 +503,9 @@ export async function runAcpToolBatch(
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
       answers: resolvedAnswers,
+      ...(request.name === DESKTOP_PROJECT_TOOL
+        ? { hostResult: responseMeta?.[DESKTOP_PROJECT_RESULT_META_KEY] }
+        : {}),
       ...(expectedPlanExecutionMode !== undefined
         ? { expectedPlanExecutionMode }
         : {}),

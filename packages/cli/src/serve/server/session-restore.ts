@@ -756,6 +756,7 @@ export async function restoreSessionCore(options: {
   liveReplayMode: 'full' | 'summary' | undefined;
   compactedReplayMode: 'full' | 'summary' | undefined;
   clientId: string | undefined;
+  clientProofDigest?: Uint8Array;
   approvalMode: ApprovalMode | undefined;
   restoreSource: { sourceType?: string; sourceId?: string };
   /**
@@ -793,6 +794,7 @@ export async function restoreSessionCore(options: {
     liveReplayMode,
     compactedReplayMode,
     clientId,
+    clientProofDigest,
     approvalMode,
     restoreSource,
     isCancelled,
@@ -1136,6 +1138,7 @@ export async function restoreSessionCore(options: {
                   ? { compactedReplayMode }
                   : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
+                ...(clientProofDigest ? { clientProofDigest } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
                 ...(promptReconciliationTarget !== undefined
                   ? { promptReconciliationTarget }
@@ -1156,6 +1159,7 @@ export async function restoreSessionCore(options: {
                   : {}),
                 ...(initialCwd !== undefined ? { initialCwd } : {}),
                 ...(clientId !== undefined ? { clientId } : {}),
+                ...(clientProofDigest ? { clientProofDigest } : {}),
                 ...(approvalMode !== undefined ? { approvalMode } : {}),
                 ...restoreRequestMetadata,
               });
