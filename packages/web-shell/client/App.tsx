@@ -327,6 +327,10 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
@@ -4304,6 +4308,11 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const imageProxyConfig = useMergedImageProxyConfig(
+    workspace.baseUrl,
+    workspace.token,
+    workspace.restFetch,
+  );
   const modelPreferencesSupported =
     standalone &&
     workspace.capabilities?.features?.includes(
@@ -28274,6 +28283,7 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ImageProxyContext.Provider value={imageProxyConfig}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
@@ -31964,6 +31974,7 @@ export function App({
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
+        </ImageProxyContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

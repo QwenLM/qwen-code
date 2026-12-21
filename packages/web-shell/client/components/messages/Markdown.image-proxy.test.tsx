@@ -15,31 +15,81 @@ import {
   TranscriptRenderModeProvider,
   type TranscriptRenderMode,
 } from '../../transcriptRenderMode';
+import { ImageProxyContext, type ImageProxyConfig } from './image-proxy-auth';
 import { Markdown } from './Markdown';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-afterEach(() => vi.restoreAllMocks());
+const originalCreateObjectURL = Object.getOwnPropertyDescriptor(
+  URL,
+  'createObjectURL',
+);
+const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
+  URL,
+  'revokeObjectURL',
+);
 
-function renderMd(content: string, mode: TranscriptRenderMode = 'interactive') {
+afterEach(() => {
+  vi.restoreAllMocks();
+  if (originalCreateObjectURL) {
+    Object.defineProperty(URL, 'createObjectURL', originalCreateObjectURL);
+  } else {
+    Reflect.deleteProperty(URL, 'createObjectURL');
+  }
+  if (originalRevokeObjectURL) {
+    Object.defineProperty(URL, 'revokeObjectURL', originalRevokeObjectURL);
+  } else {
+    Reflect.deleteProperty(URL, 'revokeObjectURL');
+  }
+});
+
+function stubObjectUrls() {
+  let seq = 0;
+  const createObjectURL = vi.fn(() => `blob:test-image-${++seq}`);
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    writable: true,
+    value: createObjectURL,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURL,
+  });
+  return { createObjectURL, revokeObjectURL };
+}
+
+function renderMd(
+  content: string,
+  mode: TranscriptRenderMode = 'interactive',
+  proxyConfig?: ImageProxyConfig,
+) {
   const container = document.createElement('div');
   document.body.appendChild(container);
   const root = createRoot(container);
-  act(() => {
-    root.render(
-      createElement(
-        I18nProvider,
-        { language: 'en' },
-        createElement(
-          TranscriptRenderModeProvider,
-          { value: mode },
-          createElement(Markdown, { content }),
-        ),
-      ),
+  const render = (nextContent: string, nextConfig?: ImageProxyConfig) => {
+    const inner = createElement(
+      TranscriptRenderModeProvider,
+      { value: mode },
+      createElement(Markdown, { content: nextContent }),
     );
-  });
+    const wrapped =
+      nextConfig !== undefined
+        ? createElement(
+            ImageProxyContext.Provider,
+            { value: nextConfig },
+            inner,
+          )
+        : inner;
+    act(() => {
+      root.render(createElement(I18nProvider, { language: 'en' }, wrapped));
+    });
+  };
+  render(content, proxyConfig);
   return {
     container,
+    rerender: render,
     unmount: () => {
       act(() => root.unmount());
       container.remove();
@@ -60,10 +110,231 @@ it('relays remote images through the same-origin proxy in interactive chat', () 
   unmount();
 });
 
+it('keeps direct same-origin proxy img when ImageProxyContext has no bearer token', () => {
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  const { container, unmount } = renderMd(
+    '![shot](https://example.com/a.png)',
+    'interactive',
+    { baseUrl: window.location.origin },
+  );
+  const img = container.querySelector('img');
+  expect(img).not.toBeNull();
+  expect(img?.getAttribute('src')).toBe(
+    `/image-proxy?url=${encodeURIComponent('https://example.com/a.png')}`,
+  );
+  expect(fetchSpy).not.toHaveBeenCalled();
+  unmount();
+});
+
+it('fetches /image-proxy with Authorization Bearer and renders a blob URL when a token is configured', async () => {
+  const { createObjectURL, revokeObjectURL } = stubObjectUrls();
+  let resolveFetch!: (response: Response) => void;
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+    () =>
+      new Promise<Response>((resolve) => {
+        resolveFetch = resolve;
+      }),
+  );
+
+  const { container, unmount } = renderMd(
+    '![shot](https://raw.githubusercontent.com/org/repo/main/shot.png)',
+    'interactive',
+    { baseUrl: window.location.origin, token: 'secret-token' },
+  );
+
+  // While the authenticated fetch is in flight, no unauthenticated <img> is
+  // emitted and no error chip flashes.
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('[class*="imageFallback"]')).toBeNull();
+  expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
+  expect(fetchSpy).toHaveBeenCalledTimes(1);
+  const [url, init] = fetchSpy.mock.calls[0]!;
+  expect(url).toBe(
+    `/image-proxy?url=${encodeURIComponent('https://raw.githubusercontent.com/org/repo/main/shot.png')}`,
+  );
+  expect(new Headers(init?.headers).get('Authorization')).toBe(
+    'Bearer secret-token',
+  );
+  expect(init?.credentials).toBe('same-origin');
+
+  await act(async () => {
+    resolveFetch(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+  });
+
+  const img = container.querySelector('img');
+  expect(img).not.toBeNull();
+  expect(img?.getAttribute('src')).toBe('blob:test-image-1');
+  expect(img?.getAttribute('data-markdown-image-src')).toBe(
+    'https://raw.githubusercontent.com/org/repo/main/shot.png',
+  );
+  expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+  unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+});
+
+it('fetches from a cross-origin focused daemon baseUrl as a blob URL', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  const customFetch = vi.fn(
+    async () =>
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+  );
+
+  const { container, unmount } = renderMd(
+    '![remote](https://example.com/pic.png)',
+    'interactive',
+    {
+      baseUrl: 'https://daemon-b.example:4170/',
+      token: 'remote-token',
+      fetch: customFetch,
+    },
+  );
+
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(customFetch).toHaveBeenCalledTimes(1);
+  const [url, init] = customFetch.mock.calls[0]! as unknown as [
+    string,
+    RequestInit,
+  ];
+  expect(url).toBe(
+    `https://daemon-b.example:4170/image-proxy?url=${encodeURIComponent('https://example.com/pic.png')}`,
+  );
+  expect(new Headers(init?.headers).get('Authorization')).toBe(
+    'Bearer remote-token',
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-1',
+  );
+
+  unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+});
+
+it('falls back to the image chip on non-OK status or non-image content type', async () => {
+  stubObjectUrls();
+  const fetchSpy = vi
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      new Response('{"error":"image fetch failed"}', {
+        status: 502,
+        headers: { 'content-type': 'application/json' },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response('<html>not an image</html>', {
+        status: 200,
+        headers: { 'content-type': 'text/html; charset=utf-8' },
+      }),
+    );
+
+  const { container, rerender, unmount } = renderMd(
+    '![broken](https://example.com/502.png)',
+    'interactive',
+    { baseUrl: window.location.origin, token: 'secret-token' },
+  );
+
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(container.querySelector('img')).toBeNull();
+  const chip = container.querySelector('[class*="imageFallback"]');
+  expect(chip?.textContent).toBe('broken');
+  expect(chip?.getAttribute('data-markdown-image-src')).toBe(
+    'https://example.com/502.png',
+  );
+
+  rerender('![html](https://example.com/spa.png)', {
+    baseUrl: window.location.origin,
+    token: 'secret-token',
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+
+  expect(fetchSpy).toHaveBeenCalledTimes(2);
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('[class*="imageFallback"]')?.textContent).toBe(
+    'html',
+  );
+
+  unmount();
+});
+
+it('retries and revokes the prior blob URL when token or src changes', async () => {
+  const { revokeObjectURL } = stubObjectUrls();
+  vi.spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+    .mockResolvedValueOnce(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    )
+    .mockResolvedValueOnce(
+      new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+        status: 200,
+        headers: { 'content-type': 'image/png' },
+      }),
+    );
+
+  const { container, rerender, unmount } = renderMd(
+    '![shot](https://example.com/a.png)',
+    'interactive',
+    { baseUrl: window.location.origin, token: 'stale-token' },
+  );
+
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('[class*="imageFallback"]')).not.toBeNull();
+
+  // Updating the token retries the same image src.
+  rerender('![shot](https://example.com/a.png)', {
+    baseUrl: window.location.origin,
+    token: 'fresh-token',
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-1',
+  );
+
+  // Switching to a new src revokes the old object URL and renders the new one.
+  rerender('![shot](https://example.com/b.png)', {
+    baseUrl: window.location.origin,
+    token: 'fresh-token',
+  });
+  await act(async () => {
+    await Promise.resolve();
+  });
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-1');
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(
+    'blob:test-image-2',
+  );
+
+  unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:test-image-2');
+});
+
 it('leaves remote image URLs untouched in readonly transcript mode', () => {
   const { container, unmount } = renderMd(
     '![shot](https://cdn.example.com/a.png)',
     'readonly',
+    { baseUrl: window.location.origin, token: 'secret-token' },
   );
   const img = container.querySelector('img');
   expect(img).not.toBeNull();
