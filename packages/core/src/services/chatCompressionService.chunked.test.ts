@@ -92,7 +92,7 @@ const run = (o: Partial<CompressOptions> = {}) =>
     ...o,
   });
 
-describe('chunked compaction (chatCompression.chunkTokens)', () => {
+describe('staged compaction (#21805)', () => {
   // 12 turns of ~3K estimated tokens = ~36K. With a 50K compaction window
   // the single-call guard (36K + 20K reserve) would fall back to the main
   // model. 15.5K chunks keep a ~3.9K verbatim tail (the last turn) and
@@ -254,8 +254,8 @@ describe('chunked compaction (chatCompression.chunkTokens)', () => {
     expect(spy).toHaveBeenCalledTimes(CHUNK_NOTES_MAX_ATTEMPTS);
   });
 
-  it('keeps the single-call fallback when chunking is off', async () => {
-    arrangeChunked(0);
+  it('falls back to the main model when staged compaction is off', async () => {
+    arrangeChunked(-1);
     const spy = spyChunkedSideQuery();
 
     const result = await run({ force: true, originalTokenCount: 40_000 });
@@ -267,8 +267,46 @@ describe('chunked compaction (chatCompression.chunkTokens)', () => {
     expect(result.info.warning).toContain('too small');
   });
 
-  it('does not chunk when compaction runs on the main model', async () => {
-    arrangeChunked(15_500, 'test-model');
+  /** The main model is the compaction model and its window is `window`. */
+  function arrangeMainRoute(window: number, chunkTokens = 0) {
+    const history = arrangeChunked(chunkTokens, 'test-model');
+    vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+      model: 'test-model',
+      contextWindowSize: window,
+    } as unknown as ReturnType<typeof mockConfig.getContentGeneratorConfig>);
+    return history;
+  }
+
+  const sentTexts = (spy: ReturnType<typeof spyChunkedSideQuery>) =>
+    spy.mock.calls.flatMap(([, options]) =>
+      (options as { contents: Content[] }).contents.flatMap((c) =>
+        (c.parts ?? []).map((p) => p.text ?? ''),
+      ),
+    );
+
+  it('stages on the main model when the history outgrows its window, e.g. after switching to a smaller model', async () => {
+    // ~36K of history on a 31K window: a one-pass request cannot leave the
+    // summary room, so it would otherwise truncate every text part.
+    // Auto-sized 15.5K chunks: [5, 5, 1] turns + the last turn verbatim.
+    const history = arrangeMainRoute(31_000);
+    const spy = spyChunkedSideQuery();
+
+    const result = await run({ force: true, originalTokenCount: 40_000 });
+
+    expectCompressed(result);
+    expect(spy).toHaveBeenCalledTimes(4);
+    const calls = spy.mock.calls.map(
+      ([, options]) => options as { model: string; contents: Content[] },
+    );
+    expect(calls.every((c) => c.model === 'test-model')).toBe(true);
+    // Nothing is cut: every notes pass sees its turns whole.
+    expect(calls[0].contents.slice(0, -1)).toEqual(history.slice(0, 5));
+    expect(calls[2].contents.slice(0, -1)).toEqual(history.slice(10, 11));
+    expect(calls[3].contents.slice(-2, -1)).toEqual(history.slice(11));
+  });
+
+  it('keeps the one-pass reduction on the main model when staged compaction is off', async () => {
+    arrangeMainRoute(30_000, -1);
     const spy = spyChunkedSideQuery();
 
     await run({ force: true, originalTokenCount: 40_000 });
@@ -277,5 +315,55 @@ describe('chunked compaction (chatCompression.chunkTokens)', () => {
     expect(String(spy.mock.calls[0][1].systemInstruction)).not.toContain(
       CHUNK_NOTES_SYSTEM_PROMPT,
     );
+    // The reduced request cuts the 12K-character turns.
+    expect(sentTexts(spy).some((t) => t.length > 12_000)).toBe(false);
+    expect(sentTexts(spy).some((t) => t.startsWith('turn-0 xxxx'))).toBe(true);
+    expect(
+      sentTexts(spy).find((t) => t.startsWith('turn-0 '))!.length,
+    ).toBeLessThan(12_000);
+  });
+
+  it('does not stage a history that fits the window', async () => {
+    arrangeMainRoute(200_000, 15_500);
+    const spy = spyChunkedSideQuery();
+
+    const result = await run({ force: true, originalTokenCount: 40_000 });
+
+    expectCompressed(result);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(String(spy.mock.calls[0][1].systemInstruction)).not.toContain(
+      CHUNK_NOTES_SYSTEM_PROMPT,
+    );
+  });
+
+  it('continues on the one-pass path when the notes are too large for the snapshot', async () => {
+    arrangeMainRoute(30_000);
+    // Each pass reports 300 output tokens but returns ~10K tokens of text, so
+    // three notes blocks (~30K) cannot fit the 30K window with summary room.
+    const spy = vi
+      .spyOn(sideQueryModule, 'runSideQuery')
+      .mockImplementation((async (
+        _config: Config,
+        options: { systemInstruction?: unknown },
+      ) =>
+        String(options.systemInstruction).startsWith(CHUNK_NOTES_SYSTEM_PROMPT)
+          ? { text: 'n'.repeat(40_000), usage: usage(15_000, 300) }
+          : {
+              text: '<state_snapshot>final</state_snapshot>',
+              usage: usage(16_000, 400),
+            }) as never);
+
+    await run({ force: true, originalTokenCount: 40_000 });
+
+    // Three notes passes, then the one-pass request (no snapshot of notes).
+    expect(spy).toHaveBeenCalledTimes(4);
+    const last = spy.mock.calls[3][1] as {
+      systemInstruction: unknown;
+      contents: Content[];
+    };
+    expect(String(last.systemInstruction)).not.toContain(
+      CHUNK_NOTES_SYSTEM_PROMPT,
+    );
+    expect(JSON.stringify(last.contents)).not.toContain('<segment_notes');
   });
 });

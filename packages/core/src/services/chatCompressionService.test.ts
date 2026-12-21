@@ -4480,7 +4480,13 @@ describe('issue #9455: compression requests fit the receiving window', () => {
     sent = [];
     mockConfig = fakeConfig({
       contextWindowSize: WINDOW,
-      extra: { getCompactionModel: vi.fn(), getFastModel: vi.fn() },
+      extra: {
+        getCompactionModel: vi.fn(),
+        getFastModel: vi.fn(),
+        // These cover the one-pass reduction; staged compaction, which runs
+        // before it, is covered in chatCompressionService.chunked.test.ts.
+        getChatCompression: vi.fn().mockReturnValue({ chunkTokens: -1 }),
+      },
     });
   });
 

@@ -48,14 +48,13 @@ export interface ChatCompressionSettings {
    */
   imagePayloadThreshold?: number;
   /**
-   * Chunked compaction. When a distinct `compactionModel` is configured and
-   * the history to summarize is larger than this many (estimated) tokens, the
-   * compaction model condenses it chunk by chunk — notes for each older chunk,
-   * then one state snapshot from those notes plus a small verbatim tail of the
-   * most recent turns — instead of one call over the whole history (or a
-   * fallback to the main model when the history exceeds the compaction
-   * model's window).
-   * 0 disables it (default); values below 4000 are ignored.
+   * Staged (chunked) compaction. When a one-pass compression request would
+   * not fit the receiving model's window (the main model, or a distinct
+   * `compactionModel` too small for the history), the history is condensed
+   * in stages instead of being truncated: notes for each chunk of whole
+   * turns, then one state snapshot from those notes plus a small verbatim
+   * tail of the most recent turns. This sets the chunk size in estimated
+   * tokens: 0 (default) = half the window, at most 100K; -1 = off.
    * Env override: `QWEN_COMPACT_CHUNK_TOKENS`.
    */
   chunkTokens?: number;
