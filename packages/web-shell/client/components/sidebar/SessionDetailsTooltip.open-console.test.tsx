@@ -15,6 +15,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { PrConsoleOpenerContext } from '../SessionPrBadge';
+import { PrLinkOpenerContext } from '../pr-panel/pr-link';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
 
 const openerState = vi.hoisted(() => ({
@@ -163,5 +164,48 @@ describe('SessionDetailsContent PR row console entry', () => {
       url: pr.url,
       workspaceCwd: '/repo/demo',
     });
+  });
+
+  it('omits gitSessionId when handing a PR to the right-hand panel from an offline worktree session', () => {
+    const openPrLink = vi.fn(() => true);
+    const worktreeSession = {
+      ...session,
+      sessionId: '0c31e4e8-cace-49f5-824c-bc7c902597fd',
+      clientCount: 0,
+      worktree: { path: '/repo/demo/.qwen/worktrees/bold-pine-e7c34d' },
+    } as DaemonSessionSummary;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <PrLinkOpenerContext.Provider value={openPrLink}>
+            <SessionDetailsContent
+              session={worktreeSession}
+              label="Offline worktree row"
+              time=""
+              completedUnread={false}
+              variant="sheet"
+            />
+          </PrLinkOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const openPanel = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-open-panel="42"]',
+    );
+    expect(openPanel).not.toBeNull();
+    act(() => openPanel!.click());
+    expect(openPrLink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prNumber: 42,
+        prUrl: pr.url,
+        workspaceCwd: '/repo/demo',
+      }),
+    );
+    expect(openPrLink.mock.calls[0]?.[0]).not.toHaveProperty('gitCwd');
+    expect(openPrLink.mock.calls[0]?.[0]).not.toHaveProperty('gitSessionId');
   });
 });

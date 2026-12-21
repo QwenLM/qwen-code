@@ -370,7 +370,6 @@ function SessionPrDetailGroup({
                 ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
                 prState: attention.isDraft ? 'draft' : pr.state,
                 workspaceCwd: session.workspaceCwd,
-                gitSessionId: session.sessionId,
               });
               if (opened) {
                 acknowledgePrAttention(session.sessionId, pr);
