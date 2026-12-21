@@ -37,16 +37,20 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
-it('keeps caching ignore verdicts for paths deeper than 128 ancestor directories', async () => {
-  const deep = Array.from({ length: 160 }, (_, i) => `d${i}`).join('/');
-  await fs.mkdir(path.join(repo, deep), { recursive: true });
-  await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+// 160 nested segments exceed the Windows MAX_PATH budget for a temp checkout.
+it.skipIf(process.platform === 'win32')(
+  'keeps caching ignore verdicts for paths deeper than 128 ancestor directories',
+  async () => {
+    const deep = Array.from({ length: 160 }, (_, i) => `d${i}`).join('/');
+    await fs.mkdir(path.join(repo, deep), { recursive: true });
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
 
-  const exec = vi.mocked(execFile);
-  exec.mockClear();
-  const paths = [`${deep}/a.log`, `${deep}/a.ts`];
-  const ignored = [`${deep}/a.log`];
-  expect(await getGitIgnoredPaths(repo, paths, process.env)).toEqual(ignored);
-  expect(await getGitIgnoredPaths(repo, paths, process.env)).toEqual(ignored);
-  expect(exec).toHaveBeenCalledTimes(1);
-});
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+    const paths = [`${deep}/a.log`, `${deep}/a.ts`];
+    const ignored = [`${deep}/a.log`];
+    expect(await getGitIgnoredPaths(repo, paths, process.env)).toEqual(ignored);
+    expect(await getGitIgnoredPaths(repo, paths, process.env)).toEqual(ignored);
+    expect(exec).toHaveBeenCalledTimes(1);
+  },
+);
