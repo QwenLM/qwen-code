@@ -461,7 +461,7 @@ import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-autho
 import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
-} from '../commands/channel/config-utils.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
 import {
   writeStderrLine,
