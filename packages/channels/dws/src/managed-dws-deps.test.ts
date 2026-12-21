@@ -67,6 +67,38 @@ describe('dws-protocol helpers', () => {
     expect(splitDwsImText('hello', Number.NaN)).toEqual(['hello']);
   });
 
+  it('prefers newline boundaries only in the second half of a chunk window', () => {
+    const limit = 10;
+    const minPreferred = Math.floor(limit / 2);
+    const cases = [
+      {
+        name: '0.75·limit newline is preferred',
+        newlineAt: 7,
+        expectedFirstLen: 8,
+        endsWithNewline: true,
+      },
+      {
+        name: 'newline exactly at minPreferred is preferred',
+        newlineAt: minPreferred,
+        expectedFirstLen: minPreferred + 1,
+        endsWithNewline: true,
+      },
+      {
+        name: '0.25·limit newline is not preferred',
+        newlineAt: 2,
+        expectedFirstLen: limit,
+        endsWithNewline: false,
+      },
+    ];
+    for (const c of cases) {
+      const text = `${'a'.repeat(c.newlineAt)}\n${'b'.repeat(20)}`;
+      const chunks = splitDwsImText(text, limit);
+      expect(chunks[0]!.length, c.name).toBe(c.expectedFirstLen);
+      expect(chunks[0]!.endsWith('\n'), c.name).toBe(c.endsWithNewline);
+      expect(chunks.join(''), c.name).toBe(text);
+    }
+  });
+
   it('never classifies DwsCommandError as definitive', () => {
     expect(
       isDefinitiveDwsSendFailure(new DwsCommandError('ENOENT', 'not_sent')),

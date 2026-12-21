@@ -21,7 +21,10 @@ import {
   type DwsImMessage,
 } from './dws-client.js';
 import { DwsEventProcessError } from './dws-event-stream.js';
-import { createDwsSendFailure } from './dws-protocol.js';
+import {
+  DWS_EVENT_STABLE_RESET_MS,
+  createDwsSendFailure,
+} from './dws-protocol.js';
 import {
   ManagedDwsAdapter,
   dwsSettings,
@@ -945,6 +948,56 @@ describe('ManagedDwsAdapter', () => {
 
       // Receive one message -> backoff resets to 8 ms on next disconnect
       ctx.push(makeDwsMessage({ eventId: 'e-healthy', content: 'ok' }));
+      ctx.closeStream();
+      await Promise.resolve();
+      expect(extractLastDelay()).toBe(8);
+
+      await ctx.adapter.disconnect();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('honors the server retryAfterMs floor and resets backoff after a stable stream close', async () => {
+    vi.useFakeTimers();
+    try {
+      let clock = 1_700_000_000_000;
+      const ctx = setup(
+        {},
+        {
+          reconnectBaseDelayMs: 8,
+          reconnectMaxDelayMs: 64,
+          now: () => clock,
+        },
+      );
+      await ctx.adapter.connect();
+      const extractLastDelay = () => {
+        const line = [...ctx.logs]
+          .reverse()
+          .find((l) => l.includes('reconnecting in '));
+        const match = line?.match(/reconnecting in (\d+)ms/);
+        return match ? Number(match[1]) : -1;
+      };
+
+      // Server-supplied retry hint raises the floor above the 8 ms base.
+      ctx.pushError(new DwsEventProcessError('rate limited', true, 40));
+      ctx.closeStream();
+      await Promise.resolve();
+      expect(extractLastDelay()).toBe(40);
+      clock += 40;
+      await vi.advanceTimersByTimeAsync(40);
+      expect(ctx.getSubscribeCount()).toBe(2);
+
+      // Immediate close again doubles from the base (attempt 1): 8 * 2 = 16 ms.
+      ctx.closeStream();
+      await Promise.resolve();
+      expect(extractLastDelay()).toBe(16);
+      clock += 16;
+      await vi.advanceTimersByTimeAsync(16);
+      expect(ctx.getSubscribeCount()).toBe(3);
+
+      // A stream that stayed up for DWS_EVENT_STABLE_RESET_MS resets backoff to 8 ms.
+      clock += DWS_EVENT_STABLE_RESET_MS;
       ctx.closeStream();
       await Promise.resolve();
       expect(extractLastDelay()).toBe(8);
