@@ -245,7 +245,13 @@ function isLegacyEscapedSiblingClose(
   open: EscapedQuoteToken,
   token: EscapedQuoteToken,
 ): boolean {
-  return !open.unicode && !token.unicode && open.run === 1 && token.run === 3;
+  return (
+    !open.unicode &&
+    !token.unicode &&
+    open.run === 1 &&
+    token.run === 3 &&
+    open.char === token.char
+  );
 }
 
 // Log writers that escape quotes without doubling backslashes spell a

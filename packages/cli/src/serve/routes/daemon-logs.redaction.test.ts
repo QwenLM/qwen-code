@@ -121,10 +121,12 @@ describe('daemon log redaction escape boundaries', () => {
     ];
     const spaceCookieHeader =
       'Cookie: api key=spaceCookieApiKey; session=spaceCookieSessionSecret';
+    const mixedQuoteRun3 = String.raw`{\"password\":\"prefix${rq(3, "'")},\"host\":\"mixedQuoteRun3Secret\",\"user\":\"BENIGN\"}`;
     const reviewShapesOut = [
       ...truncFieldShapes,
       ...unknownSchemeShapes,
       spaceCookieHeader,
+      mixedQuoteRun3,
     ]
       .map((line) => redactDaemonLogText(line))
       .join('\n');
@@ -142,6 +144,7 @@ describe('daemon log redaction escape boundaries', () => {
       'scramSecretValue',
       'spaceCookieApiKey',
       'spaceCookieSessionSecret',
+      'mixedQuoteRun3Secret',
     ]) {
       expect(reviewShapesOut).not.toContain(secret);
     }
