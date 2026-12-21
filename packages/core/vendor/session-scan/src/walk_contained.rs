@@ -1667,29 +1667,6 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn zz_temp_diag_junction_metadata() {
-        let outside = TestDir::new("diag-outside");
-        let ws = TestDir::new("diag-ws");
-        let link = ws.join("peek");
-        let st = std::process::Command::new("cmd")
-            .args(["/C", "mklink", "/J"])
-            .arg(&link)
-            .arg(&outside.0)
-            .status()
-            .unwrap();
-        assert!(st.success());
-        let meta = fs::symlink_metadata(&link).unwrap();
-        use std::os::windows::fs::MetadataExt;
-        panic!(
-            "DIAG is_dir={} is_symlink={} attrs={:#x}",
-            meta.is_dir(),
-            meta.file_type().is_symlink(),
-            meta.file_attributes()
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn ntfs_junction_is_not_traversed_as_a_canonical_directory() {
         let outside = TestDir::new("junction-outside");
         write_file(&outside.join("secret.txt"), "secret");
