@@ -9,6 +9,26 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { streamJsonSse, streamSse } from './sseUtils.js';
 
 describe('streamSse', () => {
+  it('treats a split CRLF as one line ending alongside bare CR and LF', async () => {
+    const response = new Response(
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          const encoder = new TextEncoder();
+          for (const chunk of ['data: one\r', '', '\ndata: two\r\rdata: three\n\n']) {
+            controller.enqueue(encoder.encode(chunk));
+          }
+          controller.close();
+        },
+      }),
+    );
+
+    const frames = [];
+    for await (const frame of streamSse(response, 'stream')) {
+      frames.push(frame);
+    }
+    expect(frames).toEqual([{ data: 'one\ntwo' }, { data: 'three' }]);
+  });
+
   it('preserves data, event, and id from each complete frame', async () => {
     const response = new Response(
       'id: event-1\nevent: update\ndata: {"ok":true}\n\ndata: [DONE]\n\n',
