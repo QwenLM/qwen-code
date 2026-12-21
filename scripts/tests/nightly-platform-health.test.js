@@ -13,6 +13,16 @@ const workflow = (file) =>
   parse(readFileSync(`.github/workflows/${file}.yml`, 'utf8'));
 const health = workflow('nightly-platform-health');
 
+// The replayed step opens with `set -euo pipefail` and derives `since` via GNU
+// `date -u -d '12 hours ago'`: BSD date rejects the relative string, so the
+// script dies before the mocked `gh` runs. The workflow only ever runs on
+// ubuntu-latest, so probe the host rather than the platform — a Mac with GNU
+// coreutils fronting PATH keeps the coverage.
+const hasGnuDate =
+  spawnSync('bash', ['-c', 'date -u -d "1 minute ago" +%s > /dev/null 2>&1'], {
+    stdio: 'ignore',
+  }).status === 0;
+
 describe('overnight platform CI', () => {
   it('preserves native Live Host packaging without PR or merge-group allocation', () => {
     const live = workflow('live-host');
@@ -32,7 +42,7 @@ describe('overnight platform CI', () => {
     ]);
   });
 
-  it.skipIf(process.platform === 'win32').each([
+  it.skipIf(process.platform === 'win32' || !hasGnuDate).each([
     ['', '', 0],
     ['live-host.yml', '', 1],
     ['', 'e2e.yml', 1],
