@@ -16,6 +16,7 @@ import {
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
@@ -478,6 +479,7 @@ const SETTINGS_SCHEMA = {
       cleanup: SERVE_CLEANUP_SETTINGS,
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
+      inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
     },
   },
 
@@ -798,6 +800,7 @@ const SETTINGS_SCHEMA = {
           { value: 'off', label: 'Off' },
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
+          { value: 'ru', label: 'Russian' },
         ],
       },
       terminalBell: {

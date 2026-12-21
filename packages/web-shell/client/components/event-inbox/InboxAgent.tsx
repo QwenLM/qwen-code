@@ -15,6 +15,7 @@ import {
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
+  type DaemonInboxAutopilotStatus,
   type DaemonInboxEvent,
   type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
@@ -27,6 +28,7 @@ import { Button } from '../ui/button';
 import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
+import { InboxAutopilotControl } from './InboxAutopilotControl';
 
 function isExecutableAction(action: DaemonInboxProposedAction): boolean {
   return (
@@ -96,12 +98,19 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     client: DaemonClient;
     data: DaemonInboxAgentState;
   }>();
+  const latestRef = useRef({ client, scope });
+  latestRef.current = { client, scope };
+  const refreshGenRef = useRef(0);
+  const invalidateRefresh = () => {
+    refreshGenRef.current += 1;
+  };
   useEffect(() => {
+    invalidateRefresh();
     const controller = new AbortController();
     void client
       .getInboxAgent?.(controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted && data.models.length)
+        if (!controller.signal.aborted && data)
           setState({ scope, client, data });
       })
       .catch(() => {
@@ -114,6 +123,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   return {
     ...state.data,
     append(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -127,6 +137,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     replace(messages: DaemonInboxAgentState['messages']) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -137,6 +148,7 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
       );
     },
     mergeAudit(entries: readonly DaemonInboxAuditEntry[]) {
+      invalidateRefresh();
       setState((prev) =>
         prev && prev.client === client && prev.scope === scope
           ? {
@@ -149,14 +161,87 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
           : prev,
       );
     },
+    applyUndo(entry: DaemonInboxAuditEntry) {
+      invalidateRefresh();
+      setState((prev) => {
+        if (!prev || prev.client !== client || prev.scope !== scope) {
+          return prev;
+        }
+        const previous = prev.data.audit?.find(
+          (item) => item.executionId === entry.executionId,
+        );
+        const audit = mergeAuditEntries(prev.data.audit ?? [], [entry]);
+        const autopilot = prev.data.autopilot;
+        const shouldDecrement =
+          entry.kind === 'archive_session' &&
+          entry.source === 'autopilot' &&
+          entry.status === 'undone' &&
+          previous?.status !== 'undone';
+        return {
+          ...prev,
+          data: {
+            ...prev.data,
+            audit,
+            ...(autopilot && shouldDecrement
+              ? {
+                  autopilot: {
+                    ...autopilot,
+                    autoArchivedCount: Math.max(
+                      0,
+                      autopilot.autoArchivedCount - 1,
+                    ),
+                  },
+                }
+              : {}),
+          },
+        };
+      });
+    },
+    async refresh(): Promise<void> {
+      const gen = ++refreshGenRef.current;
+      const requestClient = client;
+      const requestScope = scope;
+      try {
+        const data = await client.getInboxAgent?.();
+        if (!data) return;
+        if (
+          gen !== refreshGenRef.current ||
+          latestRef.current.client !== requestClient ||
+          latestRef.current.scope !== requestScope
+        ) {
+          return;
+        }
+        setState((prev) =>
+          prev && prev.client === requestClient && prev.scope === requestScope
+            ? {
+                ...prev,
+                data: { ...data, messages: prev.data.messages },
+              }
+            : prev,
+        );
+      } catch {
+        // Keep last known state when refresh fails.
+      }
+    },
+    setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? { ...prev, data: { ...prev.data, autopilot } }
+          : prev,
+      );
+    },
   };
 }
 
 type InboxAgentInitial = Omit<
   NonNullable<ReturnType<typeof useInboxAgent>>,
-  'mergeAudit'
+  'mergeAudit' | 'applyUndo' | 'refresh' | 'setAutopilot'
 > & {
   mergeAudit?: (entries: readonly DaemonInboxAuditEntry[]) => void;
+  applyUndo?: (entry: DaemonInboxAuditEntry) => void;
+  refresh?: () => Promise<void>;
+  setAutopilot?: (autopilot: DaemonInboxAutopilotStatus) => void;
 };
 
 const DEFAULT_VISIBLE_ACTIONS = 20;
@@ -440,7 +525,8 @@ export function InboxAgent({
       if (controller.signal.aborted) return;
       const updated = response.entry;
       setLocalAudit((prev) => mergeAuditEntries(prev, [updated]));
-      initial.mergeAudit?.([updated]);
+      if (initial.applyUndo) initial.applyUndo(updated);
+      else initial.mergeAudit?.([updated]);
       setActionOutcomes((prev) => {
         const current = prev[updated.actionId];
         if (!current || current.executionId !== updated.executionId) {
@@ -508,7 +594,7 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex items-center gap-2">
+        <header className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -519,6 +605,12 @@ export function InboxAgent({
             <ArrowLeftIcon size={16} />
           </Button>
           <strong>{t('eventInbox.agent.title')}</strong>
+          <InboxAutopilotControl
+            client={client}
+            initialStatus={initial.autopilot}
+            audit={audit}
+            onUpdated={initial.setAutopilot}
+          />
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
           <div
@@ -974,6 +1066,14 @@ export function InboxAgent({
                       >
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-medium">{entry.title}</span>
+                          {entry.source === 'autopilot' && (
+                            <Badge
+                              variant="outline"
+                              data-testid={`inbox-audit-source-${entry.executionId}`}
+                            >
+                              {t('eventInbox.agent.autopilotBadge')}
+                            </Badge>
+                          )}
                           <Badge
                             variant={auditStatusBadgeVariant(entry.status)}
                             data-testid={`inbox-audit-status-${entry.executionId}`}
@@ -999,6 +1099,14 @@ export function InboxAgent({
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           {t(`eventInbox.agent.kind.${entry.kind}`)} ·{' '}
                           {new Date(entry.executedAt).toLocaleString()}
+                          {entry.source === 'autopilot' && (
+                            <span
+                              data-testid={`inbox-audit-target-${entry.executionId}`}
+                            >
+                              {' · '}
+                              {entry.workspaceId}/{entry.sessionId}
+                            </span>
+                          )}
                         </p>
                         {entry.detail && (
                           <p
@@ -1151,55 +1259,59 @@ export function InboxAgent({
             {t('eventInbox.agent.failed')}
           </p>
         )}
-        <select
-          className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
-          aria-label={t('eventInbox.agent.model')}
-          value={model}
-          disabled={busy || executing}
-          onChange={(event) => {
-            userSelectedModel.current = true;
-            planGenRef.current += 1;
-            setResult(undefined);
-            setSource(undefined);
-            setFailed(false);
-            setSelectedActionIds(new Set());
-            setActionOutcomes({});
-            setExecuteError(false);
-            setModel(event.target.value);
-          }}
-        >
-          <option value="" disabled>
-            {t('eventInbox.agent.model')}
-          </option>
-          {initial.models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <Input
-            className="min-w-0"
-            placeholder={t('eventInbox.agent.question')}
-            aria-label={t('eventInbox.agent.question')}
-            disabled={busy || executing}
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-          />
-          <Button type="submit" disabled={!model || busy || executing}>
-            {busy
-              ? t('common.loading')
-              : question.trim()
-                ? t('eventInbox.agent.ask')
-                : t('eventInbox.agent.analyze')}
-          </Button>
-        </form>
+        {initial.models.length > 0 && (
+          <>
+            <select
+              className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
+              aria-label={t('eventInbox.agent.model')}
+              value={model}
+              disabled={busy || executing}
+              onChange={(event) => {
+                userSelectedModel.current = true;
+                planGenRef.current += 1;
+                setResult(undefined);
+                setSource(undefined);
+                setFailed(false);
+                setSelectedActionIds(new Set());
+                setActionOutcomes({});
+                setExecuteError(false);
+                setModel(event.target.value);
+              }}
+            >
+              <option value="" disabled>
+                {t('eventInbox.agent.model')}
+              </option>
+              {initial.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submit();
+              }}
+            >
+              <Input
+                className="min-w-0"
+                placeholder={t('eventInbox.agent.question')}
+                aria-label={t('eventInbox.agent.question')}
+                disabled={busy || executing}
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+              />
+              <Button type="submit" disabled={!model || busy || executing}>
+                {busy
+                  ? t('common.loading')
+                  : question.trim()
+                    ? t('eventInbox.agent.ask')
+                    : t('eventInbox.agent.analyze')}
+              </Button>
+            </form>
+          </>
+        )}
       </div>
       {inspecting && (
         <SourcePreview

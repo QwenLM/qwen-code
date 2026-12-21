@@ -100,6 +100,7 @@ export interface UnreadEvents {
 export class McpEventSubscriptions {
   private readonly subscriptions = new Map<string, Subscription>();
   private pending = new AbortController();
+  private readStart = 0;
   // A stopped task owns its last batch until it is read or the registry
   // drops the task (including on a session reset).
   private readonly completed = new WeakMap<
@@ -225,7 +226,7 @@ export class McpEventSubscriptions {
     } catch (error) {
       if (signal.aborted) {
         void opening.then(
-          (late) => late.cancel(),
+          (late) => late.cancel().catch(() => {}),
           () => {},
         );
       }
@@ -379,10 +380,12 @@ export class McpEventSubscriptions {
         subscription.id,
         `MCP events "${truncateNotificationLabel(subscription.request.description)}": ${subscription.unread.length} unread${subscription.gap ? ', and some may have been missed' : ''}. Get them with mcp_events, action "read".`,
       );
-    notify();
+    // The timer goes first: a notice at the limit ends the subscription, and
+    // its release must clear this timer.
     clearInterval(subscription.noticeTimer);
     subscription.noticeTimer = setInterval(notify, UNREAD_NOTICE_INTERVAL_MS);
     subscription.noticeTimer.unref?.();
+    notify();
   }
 
   /** Offer each event (or a gap alone) before removing it from the buffer. */
@@ -396,7 +399,12 @@ export class McpEventSubscriptions {
     const groups: UnreadEvents[] = [];
     let count = 0;
     let bytes = 0;
-    const entries = this.host.monitors.getAll().map((task) => {
+    // Each read starts at the next task, so a busy subscription cannot keep
+    // the budget from the others.
+    const tasks = this.host.monitors.getAll();
+    const start = this.readStart++ % Math.max(tasks.length, 1);
+    const rotated = [...tasks.slice(start), ...tasks.slice(0, start)];
+    const entries = rotated.map((task) => {
       const active = this.subscriptions.get(task.monitorId);
       return { task, active, subscription: active ?? this.completed.get(task) };
     });
