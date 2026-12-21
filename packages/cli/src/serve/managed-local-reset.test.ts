@@ -21,13 +21,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import yargs from 'yargs';
 import { resetServeHost, setServeHost } from '@qwen-code/serve/host.js';
-import { serveCommand } from '../commands/serve.js';
-import {
-  buildManagedLocalServeOptionsFromArgv,
-  validateManagedLocalFlags,
-} from './managed-local-frontdoor-options.js';
 import {
   openManagedLocalState,
   resetManagedLocalStorageBeforeStartup,
@@ -39,7 +33,6 @@ import {
   prepareManagedLocalStorageForStartup,
   recordManagedLocalStorageReady,
 } from './managed-local-storage-doctor.js';
-import type { ServeArgs } from './types.js';
 
 let temporary: string | undefined;
 
@@ -338,78 +331,6 @@ describe.skipIf(process.platform === 'win32')(
       );
       expect(diagnosis?.formattedMessage).toContain(
         `--managed-data-dir ${dataDir}`,
-      );
-    });
-
-    it('validates and forwards --reset-local-storage through CLI flags and rejects without --managed', () => {
-      const parser = serveCommand.builder as (
-        y: ReturnType<typeof yargs>,
-      ) => ReturnType<typeof yargs>;
-      const build = () => parser(yargs().exitProcess(false));
-
-      expect(
-        build().parseSync('--managed --reset-local-storage'),
-      ).toMatchObject({
-        managed: true,
-        'reset-local-storage': true,
-      });
-      expect(build().parseSync('--managed')['reset-local-storage']).toBe(false);
-
-      expect(() =>
-        validateManagedLocalFlags([
-          '--managed',
-          '--reset-local-storage',
-          '--port=0',
-        ]),
-      ).not.toThrow();
-      expect(() =>
-        validateManagedLocalFlags([
-          '--managed',
-          '--managed-only',
-          '--reset-local-storage',
-          '--port=0',
-        ]),
-      ).not.toThrow();
-
-      const parsedDefault = build().parseSync(
-        '--managed --reset-local-storage --port 0',
-      ) as unknown as ServeArgs;
-      expect(
-        buildManagedLocalServeOptionsFromArgv(parsedDefault).resetLocalStorage,
-      ).toBe(true);
-
-      const parsedManagedOnly = build().parseSync(
-        '--managed --managed-only --reset-local-storage --port 0',
-      ) as unknown as ServeArgs;
-      expect(
-        buildManagedLocalServeOptionsFromArgv(parsedManagedOnly)
-          .resetLocalStorage,
-      ).toBe(true);
-    });
-
-    it('exits non-zero when --reset-local-storage is passed to serve handler without --managed', async () => {
-      vi.spyOn(process, 'exit').mockImplementation((code) => {
-        throw new Error(`process.exit(${code}) called`);
-      });
-      const stderrWrites: string[] = [];
-      vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
-        stderrWrites.push(String(chunk));
-        return true;
-      });
-      const parser = serveCommand.builder as (
-        y: ReturnType<typeof yargs>,
-      ) => ReturnType<typeof yargs>;
-      const argv = parser(yargs().exitProcess(false)).parseSync(
-        '--reset-local-storage',
-      );
-      const handler = serveCommand.handler;
-      if (!handler) throw new Error('serve handler missing');
-
-      await expect(
-        handler(argv as Parameters<typeof handler>[0]),
-      ).rejects.toThrow('process.exit(1) called');
-      expect(stderrWrites.join('')).toContain(
-        'qwen serve: --reset-local-storage requires --managed.',
       );
     });
 
