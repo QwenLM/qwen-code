@@ -497,6 +497,23 @@ fn is_within_canonical_root(candidate: &Path, canonical_root: &Path) -> bool {
     candidate.starts_with(canonical_root)
 }
 
+// NTFS junctions (`mklink /J`) and mount points report is_dir() == true and
+// is_symlink() == false, so the "canonical parent + genuine child directory"
+// induction behind the lexical prefix check does not hold for them: an outward
+// junction would be traversed outside containment_root. Treat every reparse
+// point like a directory symlink instead.
+#[cfg(windows)]
+fn is_reparse_point(meta: &fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+#[cfg(not(windows))]
+fn is_reparse_point(_meta: &fs::Metadata) -> bool {
+    false
+}
+
 fn rel_posix_under(child: &Path, base: &Path) -> Option<String> {
     let rel = child.strip_prefix(base).ok()?;
     let mut out = String::new();
@@ -857,7 +874,7 @@ fn process_dir_item<W: Write>(
         };
         let ft = meta.file_type();
 
-        if ft.is_dir() && !ft.is_symlink() {
+        if ft.is_dir() && !ft.is_symlink() && !is_reparse_point(&meta) {
             if !can_descend {
                 continue;
             }
@@ -906,7 +923,7 @@ fn process_dir_item<W: Write>(
             });
         } else {
             if shared.fallback_on_dir_symlink
-                && ft.is_symlink()
+                && (ft.is_symlink() || is_reparse_point(&meta))
                 && fs::metadata(&entry_path).map(|m| m.is_dir()).unwrap_or(false)
             {
                 let needs_fallback = match shared.canonical_root.as_ref() {
@@ -1645,6 +1662,46 @@ mod tests {
             tail_inward.contains("\"kind\":\"unsupported\"")
                 && tail_inward.contains("dir_symlink"),
             "expected dir_symlink unsupported for inward dir symlink, got {tail_inward}"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ntfs_junction_is_not_traversed_as_a_canonical_directory() {
+        let outside = TestDir::new("junction-outside");
+        write_file(&outside.join("secret.txt"), "secret");
+
+        let workspace = TestDir::new("junction-workspace");
+        write_file(&workspace.join("a.ts"), "a");
+        let link = workspace.join("peek");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside.0)
+            .status()
+            .expect("mklink /J must be runnable");
+        assert!(status.success(), "mklink /J failed");
+
+        // Contained: the junction reports is_dir() && !is_symlink(), so it must
+        // not be descended — otherwise the lexical prefix check lets it escape.
+        let mut args_contained = base_args(&workspace.0, Some(&workspace.0));
+        args_contained.fallback_on_dir_symlink = true;
+        let (entries, tail) = run_walk(&args_contained, 2);
+        assert!(tail.contains("\"kind\":\"done\""), "expected done, got {tail}");
+        assert!(entries.contains(&"a.ts".to_string()), "{entries:?}");
+        assert!(
+            !entries.iter().any(|e| e.contains("secret.txt")),
+            "junction escaped containment: {entries:?}"
+        );
+
+        // Uncontained: JS glob can enter it, so the helper must hand back.
+        let mut args_uncontained = base_args(&workspace.0, None);
+        args_uncontained.fallback_on_dir_symlink = true;
+        let (_, tail_uncontained) = run_walk(&args_uncontained, 2);
+        assert!(
+            tail_uncontained.contains("\"kind\":\"unsupported\"")
+                && tail_uncontained.contains("dir_symlink"),
+            "expected dir_symlink unsupported for junction, got {tail_uncontained}"
         );
     }
 

@@ -155,12 +155,11 @@ jobs:
             --release --frozen --target x86_64-pc-windows-msvc \
             --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
 
-      # x64-win32 skips native cargo test: the crate's cfg(unix) test helpers in
-      # search_text/dir_fingerprint/usage are dead code under not(unix) and trip
-      # -D warnings (pre-existing, outside this slice). The Windows binary is
-      # still gated by the digest + parity battery below, like riscv64-linux.
+      # Native cargo test runs on every natively-built target, x64-win32
+      # included: the Unix-only test helpers are cfg-gated, so the Windows build
+      # is warning-clean and exercises the NTFS junction containment case.
       - name: 'Run Rust unit tests'
-        if: "${{ matrix.rust_target == '' && matrix.target != 'x64-win32' }}"
+        if: "${{ matrix.rust_target == '' }}"
         run: |-
           QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
             CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \

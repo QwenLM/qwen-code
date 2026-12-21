@@ -2011,6 +2011,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_projection_replaces_a_planted_symlink_without_touching_its_target() {
         let dir = temp_dir("symlink");
@@ -2018,10 +2019,7 @@ mod tests {
         fs::write(&target, b"original transcript").unwrap();
         let name = "11111111-1111-4111-8111-111111111111.jsonl";
         let entry = cache_path(&dir, name);
-        #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &entry).unwrap();
-        #[cfg(not(unix))]
-        return;
         assert!(write_projection(&dir, name, &sample_projection()));
         assert_eq!(fs::read(&target).unwrap(), b"original transcript");
         assert!(fs::symlink_metadata(&entry).unwrap().file_type().is_file());

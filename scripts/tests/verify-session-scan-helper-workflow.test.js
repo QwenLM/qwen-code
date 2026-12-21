@@ -113,6 +113,20 @@ describe('verify-session-scan-helper matrix covers every shipped prebuilt target
     expect(win.binary_suffix).toBe('.exe');
   });
 
+  it('runs native cargo test on every natively built target, x64-win32 included', () => {
+    const testStep = parsed.jobs.verify.steps.find(
+      (step) => step.name === 'Run Rust unit tests',
+    );
+    expect(testStep).toBeDefined();
+    // Only cross-compiled legs (riscv64) skip; the Windows leg builds natively
+    // and must exercise the NTFS junction containment case.
+    expect(testStep.if).toBe("${{ matrix.rust_target == '' }}");
+    const nativeTargets = include
+      .filter((entry) => (entry.rust_target ?? '') === '')
+      .map((entry) => entry.target);
+    expect(nativeTargets).toContain('x64-win32');
+  });
+
   it('asserts presence rather than a POSIX exec bit for the Windows committed binary', () => {
     const verifyStep = parsed.jobs.verify.steps.find((step) =>
       String(step.name ?? '').startsWith('Verify committed binary'),

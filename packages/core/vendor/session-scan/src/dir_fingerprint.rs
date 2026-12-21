@@ -270,13 +270,16 @@ pub(crate) fn cmd_dir_fingerprint(dir: &str, threads: usize, max_files: usize) -
     cmd_dir_fingerprint_with_io(dir, threads, max_files, stdout.lock(), &cancel)
 }
 
-#[cfg(test)]
+// Every case here needs Unix stat semantics (inode/ctime, non-UTF-8 names) or
+// symlinks; the Windows helper only emits the `unsupported` frame.
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    #[cfg(unix)]
     fn fingerprint_dir_to_writer<W: Write>(
         dir_path: &Path,
         threads: usize,
@@ -287,8 +290,10 @@ mod tests {
         fingerprint_dir_to_writer_with_cancel(dir_path, threads, max_files, out, &cancel)
     }
 
+    #[cfg(unix)]
     struct TestDir(PathBuf);
 
+    #[cfg(unix)]
     impl TestDir {
         fn new(label: &str) -> Self {
             static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -306,12 +311,14 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     impl Drop for TestDir {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
     }
 
+    #[cfg(unix)]
     fn run_fp(dir: &Path, threads: usize, max_files: usize) -> String {
         let mut buf = Vec::new();
         fingerprint_dir_to_writer(dir, threads, max_files, &mut buf).unwrap();
