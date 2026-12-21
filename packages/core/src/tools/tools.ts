@@ -1293,6 +1293,8 @@ export interface ToolMcpConfirmationDetails {
 export interface ToolInfoConfirmationDetails {
   type: 'info';
   title: string;
+  /** Keep the ordinary permission decision in Auto Edit mode. */
+  skipAutoEditApproval?: boolean;
   onConfirm: (
     outcome: ToolConfirmationOutcome,
     payload?: ToolConfirmationPayload,

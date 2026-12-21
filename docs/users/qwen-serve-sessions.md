@@ -8,7 +8,7 @@ How a [daemon](./qwen-serve.md) hosts several sessions and workspaces, how clien
 
 In Qwen Code Desktop or Web Shell connected to a local loopback daemon, ask a project or **No workspace** chat to list the sidebar projects, register an existing folder, create an empty project, clone a Git repository into a new project, or rename a project. Provide the absolute local folder path for creation and the repository URL for cloning. The sidebar updates while the current chat stays open. A newly registered folder follows the normal trust flow before it can run work.
 
-To remove a project, ask the chat and approve that specific removal. The sidebar entry is removed and its files stay on disk. Busy and pinned projects must be handled separately. Plan mode allows listing only. If creation was interrupted, check the sidebar and destination path before asking to create again.
+Creation and rename follow the active [approval mode](./features/approval-mode.md). Auto Edit asks before either change unless a permission rule allows it. To remove a project, ask the chat and approve that specific removal in any mode. The sidebar entry is removed and its files stay on disk. Busy and pinned projects must be handled separately. Plan mode allows listing only. If creation was interrupted, check the sidebar and destination path before asking to create again.
 
 ## Sub-session depth
 

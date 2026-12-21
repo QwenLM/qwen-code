@@ -105,6 +105,19 @@ const PLAN_DENIAL = 'Project changes are unavailable in Plan mode.';
 const CALL_DENIAL =
   'Project management requires an active, eligible chat prompt.';
 
+function gitSourceForClassifier(raw: string): string | undefined {
+  const url = raw.trim();
+  try {
+    const { protocol, host } = new URL(url);
+    if (protocol === 'file:') return 'local file';
+    if (host) return `${protocol}//${host}`;
+  } catch {
+    const host = /^[A-Za-z0-9._-]+@([A-Za-z0-9._-]+):[^\s]+$/.exec(url)?.[1];
+    if (host) return `ssh://${host}`;
+  }
+  return undefined;
+}
+
 interface ProjectToolHost {
   isEligible(): boolean;
   getApprovalMode(): ApprovalMode;
@@ -209,6 +222,7 @@ class ProjectToolInvocation extends BaseToolInvocation<
     return {
       type: 'info',
       title: toolDefinitions[operation.action].title,
+      skipAutoEditApproval: operation.action !== 'list',
       prompt: this.getDescription(),
       renderPromptAsPlainText: true,
       hideAlwaysAllow: operation.action === 'remove',
@@ -309,6 +323,29 @@ class ProjectTool extends BaseDeclarativeTool<ProjectParams, ToolResult> {
   }
 
   override readonly codeModeResultSignature = 'data: unknown';
+
+  override toAutoClassifierInput(
+    params: ProjectParams,
+  ): Record<string, unknown> {
+    if (this.action === 'create' && 'kind' in params) {
+      return {
+        kind: params.kind,
+        path: params.path,
+        ...(params.name && { name: params.name }),
+        ...(params.kind === 'git' &&
+          typeof params.url === 'string' && {
+            source: gitSourceForClassifier(params.url),
+          }),
+      };
+    }
+    if (this.action === 'rename' && 'id' in params && 'name' in params) {
+      return { id: params.id, name: params.name };
+    }
+    if (this.action === 'remove' && 'id' in params) {
+      return { id: params.id };
+    }
+    return {};
+  }
 
   protected override validateToolParamValues(
     params: ProjectParams,

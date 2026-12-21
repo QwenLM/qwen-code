@@ -21,7 +21,7 @@ The local daemon offers the tools for foreground user prompts on its loopback pr
 
 The prompt route rejects OAuth sessions, proxy headers and external browser origins even when the underlying socket is loopback. A transparent tunnel that preserves the local authority and strips all remote provenance is indistinguishable from a direct connection.
 
-The ACP bridge binds each operation to the current prompt and rechecks the caller before applying changes. Plan mode permits listing and blocks mutations. Creation and rename follow ordinary tool permissions. Removal requires one-time human approval in every mode, including Auto and YOLO. The bridge binds approval to the prompt, tool call and current project record, then consumes it on use. The calling project, primary or pinned projects and busy runtimes cannot be removed through this tool.
+The ACP bridge binds each operation to the current prompt and rechecks the caller before applying changes. Plan mode permits listing and blocks mutations. Creation and rename follow ordinary tool permissions. Auto Edit asks by default. Auto receives the operation targets and the Git transport and host, with credentials and the rest of the URL omitted. Removal requires one-time human approval in every mode, including Auto and YOLO. The bridge binds approval to the prompt, tool call and current project record, then consumes it on use. The calling project, primary or pinned projects and busy runtimes cannot be removed through this tool.
 
 ## Lifecycle and recovery
 

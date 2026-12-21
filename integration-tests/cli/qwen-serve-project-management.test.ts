@@ -26,15 +26,22 @@ import {
 import { fakeToolCall, startFakeOpenAIServer } from '../fake-openai-server.js';
 
 describe('project tools through local serve', () => {
-  it('creates projects from both first prompts, removes with approval in YOLO, and restores the retained registration', async () => {
+  it('creates projects from both first prompts, applies mode permissions, and restores the retained registration', async () => {
     const root = await mkdtemp(
       join(await realpath(tmpdir()), 'qwen-project-tools-'),
     );
     const workspace = join(root, 'primary');
     const project = join(root, 'project');
     const standaloneProject = join(root, 'standalone-project');
+    const existingProject = join(root, 'existing-project');
+    const emptyProject = join(root, 'empty-project');
+    const gitProject = join(root, 'git-project');
     const configuration = join(root, 'qwen');
-    await Promise.all([mkdir(workspace), mkdir(configuration)]);
+    await Promise.all([
+      mkdir(workspace),
+      mkdir(configuration),
+      mkdir(existingProject),
+    ]);
     await writeFile(
       join(configuration, 'settings.json'),
       JSON.stringify({
@@ -48,6 +55,7 @@ describe('project tools through local serve', () => {
     let firstProjectTool = false;
     const toolResults: string[] = [];
     const declarations: string[][] = [];
+    const classifiedActions: string[] = [];
     const model = await startFakeOpenAIServer(({ body }) => {
       const messages = body['messages'] as { role: string; content: unknown }[];
       const last = messages.at(-1);
@@ -56,11 +64,60 @@ describe('project tools through local serve', () => {
         return { content: 'Done.' };
       }
       const text = JSON.stringify(last?.content);
-      if (!text?.includes('PROJECT_TOOL_TEST')) return { content: 'Ready.' };
       const tools = (body['tools'] ?? []) as { function?: { name?: string } }[];
+      if (
+        text?.includes('Pending tool call to classify') &&
+        tools.some(({ function: tool }) => tool?.name === 'respond_in_schema')
+      ) {
+        classifiedActions.push(String(last?.content));
+        return {
+          toolCalls: [
+            fakeToolCall('respond_in_schema', { shouldBlock: false }),
+          ],
+        };
+      }
+      if (!text?.includes('PROJECT_TOOL_TEST')) return { content: 'Ready.' };
       declarations.push(
         tools.flatMap(({ function: tool }) => (tool?.name ? [tool.name] : [])),
       );
+      if (text.includes('EXISTING')) {
+        return {
+          toolCalls: [
+            fakeToolCall('create_project', {
+              kind: 'existing',
+              path: existingProject,
+            }),
+          ],
+        };
+      }
+      if (text.includes('EMPTY')) {
+        return {
+          toolCalls: [
+            fakeToolCall('create_project', {
+              kind: 'empty',
+              path: emptyProject,
+            }),
+          ],
+        };
+      }
+      if (text.includes('CLONE')) {
+        return {
+          toolCalls: [
+            fakeToolCall('create_project', {
+              kind: 'git',
+              path: gitProject,
+              url: 'file:///nonexistent-test-repository',
+            }),
+          ],
+        };
+      }
+      if (text.includes('RENAME')) {
+        return {
+          toolCalls: [
+            fakeToolCall('rename_project', { id: projectId, name: 'Renamed' }),
+          ],
+        };
+      }
       if (text.includes('CREATE')) {
         firstProjectTool = true;
         return {
@@ -103,6 +160,8 @@ describe('project tools through local serve', () => {
           cwd: workspace,
           env: {
             PATH: process.env.PATH,
+            HOME: configuration,
+            ...(process.platform === 'win32' && { USERPROFILE: configuration }),
             QWEN_HOME: configuration,
             QWEN_RUNTIME_DIR: join(root, 'runtime'),
             OPENAI_API_KEY: 'test-only',
@@ -172,6 +231,7 @@ describe('project tools through local serve', () => {
       const events = session.events({ signal: eventsController.signal });
       let approvalCount = 0;
       let refreshCount = 0;
+      let decline = true;
       const sessionId = session.sessionId;
       const stream = (async () => {
         for await (const event of events) {
@@ -184,7 +244,7 @@ describe('project tools through local serve', () => {
             await session.respondToPermission(event.data.requestId, {
               outcome: {
                 outcome: 'selected',
-                optionId: approvalCount === 1 ? 'cancel' : 'proceed_once',
+                optionId: decline ? 'cancel' : 'proceed_once',
               },
             });
           }
@@ -204,28 +264,65 @@ describe('project tools through local serve', () => {
         );
         expect(registered?.displayName).toBe('Project');
         projectId = registered!.id;
+        await client.setSessionApprovalMode(sessionId, 'auto-edit');
+        for (const action of ['EXISTING', 'EMPTY', 'CLONE', 'RENAME']) {
+          const previousApprovals = approvalCount;
+          await session.prompt({
+            prompt: [{ type: 'text', text: `PROJECT_TOOL_TEST ${action}` }],
+          });
+          expect(approvalCount, action).toBe(previousApprovals + 1);
+          expect(refreshCount, action).toBe(1);
+        }
+        expect(
+          (await client.capabilities()).workspaces?.find(
+            ({ id }) => id === projectId,
+          )?.displayName,
+        ).toBe('Project');
+        await client.setSessionApprovalMode(sessionId, 'auto');
+        await session.prompt({
+          prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST RENAME' }],
+        });
+        expect(approvalCount).toBe(4);
+        expect(refreshCount).toBe(2);
+        expect(classifiedActions).toHaveLength(1);
+        expect(classifiedActions[0]).toContain('Tool: rename_project');
+        expect(classifiedActions[0]).toContain(`"id": "${projectId}"`);
+        expect(classifiedActions[0]).toContain('"name": "Renamed"');
+        expect(
+          (await client.capabilities()).workspaces?.find(
+            ({ id }) => id === projectId,
+          )?.displayName,
+        ).toBe('Renamed');
         await session.prompt({
           prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
         });
-        expect(approvalCount).toBe(1);
-        expect(refreshCount).toBe(1);
+        expect(approvalCount).toBe(5);
+        expect(refreshCount).toBe(2);
+        expect(classifiedActions).toHaveLength(1);
+        await client.setSessionApprovalMode(sessionId, 'yolo');
+        await session.prompt({
+          prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
+        });
+        expect(approvalCount).toBe(6);
+        expect(refreshCount).toBe(2);
         expect(
           (await client.capabilities()).workspaces?.some(
             ({ id }) => id === projectId,
           ),
         ).toBe(true);
+        decline = false;
         await session.prompt({
           prompt: [{ type: 'text', text: 'PROJECT_TOOL_TEST REMOVE' }],
         });
-        expect(approvalCount).toBe(2);
-        expect(refreshCount).toBe(2);
+        expect(approvalCount).toBe(7);
+        expect(refreshCount).toBe(3);
         expect(
           (await client.capabilities()).workspaces?.some(
             ({ id }) => id === projectId,
           ),
         ).toBe(false);
         expect((await stat(project)).isDirectory()).toBe(true);
-        expect(declarations).toHaveLength(5);
+        expect(declarations).toHaveLength(11);
         for (const names of declarations) {
           expect(names).toEqual(
             expect.arrayContaining([

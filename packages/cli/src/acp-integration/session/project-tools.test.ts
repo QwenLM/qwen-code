@@ -13,6 +13,7 @@ import type {
   ToolResult,
 } from '@qwen-code/qwen-code-core';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { isAutoEditApproved } from '@qwen-code/qwen-code-core/core/permissionFlow.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { runInToolCallContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { describe, expect, it, vi } from 'vitest';
@@ -164,6 +165,68 @@ describe('project tools', () => {
           'error',
         );
       });
+    });
+  });
+
+  it('does not qualify project changes for implicit Auto Edit approval', async () => {
+    const { config, tools, host, signal } = fixture();
+    host.getApprovalMode.mockReturnValue(ApprovalMode.AUTO_EDIT);
+    await withProjectTools(config, host, async () => {
+      const create = tools.get('create_project')!;
+      const invocations = [
+        create.build({ kind: 'existing', path: tmpdir() }),
+        create.build({ kind: 'empty', path: join(tmpdir(), 'missing') }),
+        create.build({
+          kind: 'git',
+          path: join(tmpdir(), 'missing'),
+          url: 'https://example.org/repo',
+        }),
+        tools.get('rename_project')!.build({ id: 'id', name: 'New name' }),
+      ];
+      for (const invocation of invocations) {
+        expect(await invocation.getDefaultPermission(signal)).toBe('ask');
+        expect(invocation.requiresUserInteraction?.()).toBe(false);
+        expect(
+          isAutoEditApproved(
+            ApprovalMode.AUTO_EDIT,
+            await invocation.getConfirmationDetails(signal),
+          ),
+        ).toBe(false);
+      }
+    });
+  });
+
+  it('projects project targets for Auto without sending Git URL secrets', async () => {
+    const { config, tools, host } = fixture();
+    await withProjectTools(config, host, async () => {
+      const create = tools.get('create_project')!;
+      const path = join(tmpdir(), 'repo');
+      for (const [url, source] of [
+        [
+          'https://user:password@example.org:8443/path-secret?auth=token#fragment',
+          'https://example.org:8443',
+        ],
+        ['git@example.org:path-secret', 'ssh://example.org'],
+        ['file:///private/repository', 'local file'],
+      ]) {
+        expect(
+          create.toAutoClassifierInput({ kind: 'git', path, url }),
+        ).toEqual({
+          kind: 'git',
+          path,
+          source,
+        });
+      }
+      expect(create.toAutoClassifierInput({ kind: 'existing', path })).toEqual({
+        kind: 'existing',
+        path,
+      });
+      expect(
+        tools.get('rename_project')!.toAutoClassifierInput({
+          id: 'id',
+          name: 'New name',
+        }),
+      ).toEqual({ id: 'id', name: 'New name' });
     });
   });
 

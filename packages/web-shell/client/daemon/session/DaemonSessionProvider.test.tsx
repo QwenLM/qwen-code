@@ -4958,7 +4958,13 @@ describe('DaemonSessionProvider', () => {
       await act(async () => {
         root?.render(
           <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4170">
-            <DaemonSessionProvider suppressOwnUserEcho>
+            <DaemonSessionProvider
+              sessionId={session.sessionId}
+              sessionContext={
+                kind === 'standalone' ? { kind: 'standalone' } : undefined
+              }
+              suppressOwnUserEcho
+            >
               <Harness />
             </DaemonSessionProvider>
           </DaemonWorkspaceProvider>,
