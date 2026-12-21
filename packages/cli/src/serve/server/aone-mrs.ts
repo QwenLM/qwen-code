@@ -23,19 +23,19 @@ import { promisify } from 'node:util';
 import {
   SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
-  findGitRoot,
-  gitEnv,
-  type SessionPrState,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import type { SessionPrState } from '@qwen-code/qwen-code-core';
 import {
   isAoneCanonicalHost,
   parseRemoteUrl,
-} from '../../commands/review/lib/remote-match.js';
+} from '@qwen-code/serve/support/commands/review/lib/remote-match.js';
 import {
   A1_MIN_VERSION,
   a1VersionAtLeast,
   parseA1Version,
-} from '../../commands/review/lib/platform/aone-client.js';
+} from '@qwen-code/serve/support/commands/review/lib/platform/aone-client.js';
 
 const execFileAsync = promisify(execFile);
 

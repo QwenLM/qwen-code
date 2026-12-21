@@ -16,6 +16,10 @@ import {
   type HostedHarnessHealthRecord,
 } from './hosted-harness-health.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+// The daemon loads the hosted-harness mount lazily, so its module graph is no
+// longer transformed during collection. Preload it here to keep that transform
+// out of the per-test budget.
+import * as hostedMountModule from './hosted-harness-mount.js';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 const TOKEN = 'listenerless-harness-token';
@@ -118,6 +122,10 @@ describe('Listener-less Hosted Harness pull mode', () => {
     vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
     vi.stubEnv('QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', '2000');
 
+    const mountedSpy = vi.spyOn(
+      hostedMountModule,
+      'mountHostedHarnessSubsystem',
+    );
     const handle = await runQwenServe(
       {
         hostname: '127.0.0.1',
@@ -133,6 +141,8 @@ describe('Listener-less Hosted Harness pull mode', () => {
       { installSignalHandlers: false },
     );
     handles.add(handle);
+    expect(mountedSpy).toHaveBeenCalledTimes(1);
+    mountedSpy.mockRestore();
 
     expect(handle.server.listening).toBe(false);
     expect(handle.server.address()).toBeNull();
@@ -335,4 +345,137 @@ describe('Listener-less Hosted Harness pull mode', () => {
       releaseSource();
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores SIGQUIT with a warning in hosted-harness profile and detaches the listener on close',
+    async () => {
+      const dir = mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-listenerless-quit-'),
+      );
+      tempDirs.push(dir);
+      const healthFile = path.join(
+        dir,
+        'runtime',
+        'hosted-harness-health.json',
+      );
+
+      const controlApp = express();
+      controlApp.use(express.json());
+      controlApp.post('/internal/managed-harness-work/v1/poll', (_req, res) => {
+        res.status(200).json({ claims: [], requests: [] });
+      });
+      const controlServer = createServer(controlApp);
+      servers.add(controlServer);
+      await new Promise<void>((resolve) =>
+        controlServer.listen(0, '127.0.0.1', resolve),
+      );
+      const controlPort = (controlServer.address() as AddressInfo).port;
+
+      vi.stubEnv(
+        'QWEN_MANAGED_HARNESS_WORK_URL',
+        `http://127.0.0.1:${controlPort}`,
+      );
+      vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', 'harness-sigquit-0');
+      vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
+      const runtimeDir = path.join(dir, 'runtime');
+      vi.stubEnv('QWEN_RUNTIME_DIR', runtimeDir);
+
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
+      const sigQuitListenersBefore = process.listeners('SIGQUIT').length;
+
+      try {
+        const handle = await runQwenServe({
+          hostname: '127.0.0.1',
+          port: 4170,
+          mode: 'http-bridge',
+          profile: 'hosted-harness',
+          token: TOKEN,
+          requireAuth: true,
+          serveWebShell: false,
+          hostedHarnessCapabilityDigest: DIGEST,
+          workspace: dir,
+        });
+        handles.add(handle);
+
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore + 1,
+        );
+
+        process.kill(process.pid, 'SIGQUIT');
+
+        await vi.waitFor(
+          () => {
+            const stderrText = stderrSpy.mock.calls
+              .map(([chunk]) => String(chunk))
+              .join('');
+            expect(stderrText).toContain('ignoring SIGQUIT in hosted-harness');
+            expect(stderrText).toContain('supervised workers restart on exit');
+            expect(stderrText).toContain('qwen serve --managed');
+            expect(stderrText).not.toContain(
+              'send SIGTERM to stop this worker',
+            );
+          },
+          { timeout: 5_000 },
+        );
+
+        const health = JSON.parse(
+          readFileSync(healthFile, 'utf8'),
+        ) as HostedHarnessHealthRecord;
+        expect(health.state).toBe('ACCEPTING');
+
+        await handle.close();
+        handles.delete(handle);
+
+        const daemonLogPath = path.join(
+          runtimeDir,
+          'debug',
+          'daemon',
+          'daemon.log',
+        );
+        expect(existsSync(daemonLogPath)).toBe(true);
+        const daemonLogContent = readFileSync(daemonLogPath, 'utf8');
+        expect(daemonLogContent).toContain(
+          'ignoring SIGQUIT in hosted-harness',
+        );
+
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore,
+        );
+      } finally {
+        stderrSpy.mockRestore();
+      }
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not install a SIGQUIT listener for the default serve profile',
+    async () => {
+      const dir = mkdtempSync(path.join(os.tmpdir(), 'qwen-default-sigquit-'));
+      tempDirs.push(dir);
+      const sigQuitListenersBefore = process.listeners('SIGQUIT').length;
+
+      const handle = await runQwenServe({
+        hostname: '127.0.0.1',
+        port: 0,
+        mode: 'http-bridge',
+        profile: 'default',
+        token: TOKEN,
+        requireAuth: true,
+        serveWebShell: false,
+        workspace: dir,
+      });
+      handles.add(handle);
+
+      try {
+        expect(process.listeners('SIGQUIT').length).toBe(
+          sigQuitListenersBefore,
+        );
+      } finally {
+        await handle.close();
+        handles.delete(handle);
+      }
+    },
+  );
 });

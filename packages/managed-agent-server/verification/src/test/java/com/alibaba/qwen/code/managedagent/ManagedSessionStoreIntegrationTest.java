@@ -643,7 +643,7 @@ class ManagedSessionStoreIntegrationTest {
                 .andExpect(jsonPath("$[0].bytes").value(Base64.getEncoder().encodeToString(body)))
                 .andExpect(jsonPath("$[1].resourceId").value("message-a"));
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = ?"
-                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NOT NULL",
+                + " AND resource_id IN ('message-a', 'message-b') AND last_verified_at IS NULL",
                 Long.class, session)).isEqualTo(2);
 
         mvc.perform(post(base + "/resources:read-batch").header(TenantContextFilter.HEADER, TENANT)
@@ -1294,7 +1294,7 @@ class ManagedSessionStoreIntegrationTest {
                         .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
                                 token)
                         .param("workspaceId", WORKSPACE)
-                        .param("limit", "10"))
+                        .param("limit", "1000"))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.transactions.length()").value(9))
                 .andExpect(jsonPath("$.transactions[0].journalRevision")
@@ -1316,6 +1316,13 @@ class ManagedSessionStoreIntegrationTest {
                 .andExpect(jsonPath("$.transactions[2].journalRevision")
                         .value(12))
                 .andExpect(jsonPath("$.hasMore").value(false));
+        mvc.perform(get(base + "/transactions")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                token)
+                        .param("workspaceId", WORKSPACE)
+                        .param("limit", "1001"))
+                .andExpect(status().isBadRequest());
     }
 
     private ObjectNode writerRequest(String writerId) {

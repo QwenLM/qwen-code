@@ -608,7 +608,7 @@ describe('managed GitHub deps against a fake GitHub endpoint', () => {
     ).toMatchObject({ aggregate: 'failing', namesIncomplete: false });
   });
 
-  it('counts cancelled and stale runs as failing (the daemon CI definition)', async () => {
+  it('counts cancelled and stale runs as failing under the conservative REST predicate', async () => {
     for (const conclusion of ['cancelled', 'stale', 'startup_failure']) {
       const { client } = await clientFor((_method, url) => {
         if (url.includes('/check-runs')) {

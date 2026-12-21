@@ -12,9 +12,11 @@ import {
   type DeviceFlowProviderId,
 } from '../auth/device-flow.js';
 import type { WorkspaceEventPublisher } from '../acp-session-bridge.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({ writeStderrLine: vi.fn() }));
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+  writeStderrLine: vi.fn(),
+}));
 
 const PROVIDER_ID = 'qwen-oauth' as DeviceFlowProviderId;
 

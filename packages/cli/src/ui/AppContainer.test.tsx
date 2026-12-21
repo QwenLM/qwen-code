@@ -343,13 +343,16 @@ vi.mock('./hooks/useLogger.js');
 vi.mock('../services/prompt-stash.js');
 
 // Mock external utilities
-vi.mock('../utils/events.js');
+vi.mock('@qwen-code/serve/support/utils/events.js');
 vi.mock('./handleAutoUpdate.js');
 vi.mock('../utils/cleanup.js');
 
 const mockLoadHierarchicalMemory = vi.hoisted(() => vi.fn());
-vi.mock('../config/config.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../config/config.js')>();
+vi.mock('@qwen-code/serve/support/config/config.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/serve/support/config/config.js')
+    >();
   return {
     ...actual,
     loadHierarchicalMemory: mockLoadHierarchicalMemory,
@@ -1383,9 +1386,11 @@ describe('AppContainer State Management', () => {
       { promptId: 'prompt-3' },
     ];
     const getSnapshots = vi.fn(() => snapshots);
+    const retainSnapshots = vi.fn();
     vi.spyOn(mockConfig, 'getFileHistoryService').mockReturnValue({
       rewind,
       getSnapshots,
+      retainSnapshots,
     } as unknown as ReturnType<Config['getFileHistoryService']>);
 
     const rewindRecording = vi.fn();
@@ -1433,6 +1438,7 @@ describe('AppContainer State Management', () => {
       truncateHistory,
       rewindRecording,
       getRewindTurnIndex,
+      retainSnapshots,
       snapshots,
     };
   };
@@ -3852,6 +3858,35 @@ describe('AppContainer State Management', () => {
         false,
         'one more check',
         false,
+      );
+    });
+
+    it('uses displayText for one-shot reminders when provenance is unavailable', () => {
+      const queue = vi.fn();
+      vi.spyOn(
+        mockConfig,
+        'consumePendingRecoveredAgentsNotice',
+      ).mockReturnValueOnce('Notice.');
+      mockedUseMessageQueue.mockReturnValue({
+        ...mockedUseMessageQueue(),
+        addMessage: queue,
+      });
+      render(
+        <AppContainer
+          config={mockConfig}
+          settings={mockSettings}
+          version="1.0.0"
+          initializationResult={mockInitResult}
+        />,
+      );
+      capturedUIActions.invalidateSubmittedPromptProvenance();
+      capturedUIActions.handleFinalSubmit('go', { submittedPrompt: 'go' });
+      expect(queue).toHaveBeenCalledWith(
+        '<system-reminder>\nNotice.\n</system-reminder>\n\ngo',
+        false,
+        undefined,
+        false,
+        { displayText: 'go', humanInput: undefined },
       );
     });
 
@@ -7555,6 +7590,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       let registeredTitleRecordedCallback: TitleRecordedCallback | undefined;
@@ -7658,6 +7694,7 @@ describe('AppContainer State Management', () => {
         customTitle: string,
         source: string,
         sessionId: string,
+        explicitRename?: boolean,
       ) => void;
       let titleRecordedCallback: TitleRecordedCallback | undefined;
       const setTitleRecordedCallback = vi.fn(
@@ -7722,6 +7759,20 @@ describe('AppContainer State Management', () => {
         'Stale title',
         'auto',
         'old-session-id',
+      );
+      await act(async () => {
+        titleRecordedCallback!(
+          'Explicit auto title',
+          'auto',
+          currentSessionId,
+          true,
+        );
+      });
+      expect(existingCallback).toHaveBeenLastCalledWith(
+        'Explicit auto title',
+        'auto',
+        currentSessionId,
+        true,
       );
 
       unmount();
@@ -9927,6 +9978,9 @@ describe('AppContainer State Management', () => {
       await runRewind(harness.target, 'conversation');
 
       expect(harness.rewind).not.toHaveBeenCalled();
+      expect(harness.retainSnapshots).toHaveBeenCalledExactlyOnceWith(
+        harness.snapshots.slice(0, 2),
+      );
       expect(harness.truncateHistory).toHaveBeenCalledWith(2);
       expect(harness.loadHistory).toHaveBeenCalledWith([
         rewindUserItem(1, 'first prompt', 'prompt-1'),

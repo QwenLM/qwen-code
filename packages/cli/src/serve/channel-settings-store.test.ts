@@ -26,7 +26,7 @@ import {
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceChannelSettingsStore } from './channel-settings-store.js';
 
 let mockHomeDir = '';

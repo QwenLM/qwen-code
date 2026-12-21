@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ChannelInstanceStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
@@ -48,7 +49,8 @@ public class JdbcChannelInstanceStore
     private static final RowMapper<ChannelClaim> CLAIM = (row, index) ->
             new ChannelClaim(row.getString("tenant_id"),
                     row.getString("channel_id"), row.getString("delivery_id"),
-                    row.getString("session_id"), row.getLong("claimed_at"), row.getLong("claim_generation"));
+                    row.getString("session_id"), row.getLong("claimed_at"), row.getLong("claim_generation"),
+                    TraceContext.parse(row.getString("traceparent"), row.getString("tracestate")));
 
     private final JdbcTemplate jdbc;
 
@@ -335,8 +337,8 @@ public class JdbcChannelInstanceStore
 
     public Optional<ChannelClaim> findClaim(String tenantId, String channelId,
             String deliveryId) {
-        return jdbc.query("SELECT tenant_id, channel_id, delivery_id, source_session_id AS session_id, claimed_at, claim_generation"
-                        + " FROM ma_delivery WHERE source_scope_id = ? AND delivery_kind = 'CHANNEL'"
+        return jdbc.query("SELECT tenant_id, channel_id, delivery_id, source_session_id AS session_id, claimed_at, claim_generation,"
+                        + " traceparent, tracestate FROM ma_delivery WHERE source_scope_id = ? AND delivery_kind = 'CHANNEL'"
                         + " AND tenant_id = ? AND channel_id = ? AND delivery_id = ? AND claimed_at IS NOT NULL",
                 CLAIM, ManagedSchemaKeys.identity(channelId),
                 tenantId, channelId, deliveryId).stream().findFirst();
@@ -354,7 +356,7 @@ public class JdbcChannelInstanceStore
             return;
         }
         List<ChannelClaim> claims = jdbc.query("SELECT tenant_id,channel_id,delivery_id,source_session_id AS session_id,"
-                        + " claimed_at,claim_generation FROM ma_delivery WHERE reconcile_operation_id = ?"
+                        + " claimed_at,claim_generation,traceparent,tracestate FROM ma_delivery WHERE reconcile_operation_id = ?"
                         + " AND delivery_kind = 'CHANNEL' FOR UPDATE", CLAIM, operationId);
         if (claims.size() != 1 || !tenantId.equals(claims.getFirst().tenantId())
                 || !sessionId.equals(claims.getFirst().sessionId()) || !deliveryId.equals(claims.getFirst().deliveryId())
@@ -366,8 +368,8 @@ public class JdbcChannelInstanceStore
 
     /** Expired open CHANNEL rows, with the claim and transport authority in one row. */
     public List<ChannelClaim> findExpiredClaims(long before, int limit) {
-        return jdbc.query("SELECT tenant_id, channel_id, delivery_id, source_session_id AS session_id, claimed_at, claim_generation"
-                        + " FROM ma_delivery WHERE delivery_kind = 'CHANNEL' AND claimed_at < ?"
+        return jdbc.query("SELECT tenant_id, channel_id, delivery_id, source_session_id AS session_id, claimed_at, claim_generation,"
+                        + " traceparent, tracestate FROM ma_delivery WHERE delivery_kind = 'CHANNEL' AND claimed_at < ?"
                         + " AND transport_state IN ('planned', 'sending', 'partial')"
                         + " ORDER BY claimed_at, delivery_id LIMIT ?",
                 CLAIM, before, limit);

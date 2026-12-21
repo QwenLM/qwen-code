@@ -358,6 +358,9 @@ export function unescapePath(filePath: string): string {
   return unescapeShellSpecials(filePath);
 }
 
+const PROJECT_HASH_CACHE_MAX_ENTRIES = 512;
+const projectHashCache = new Map<string, string>();
+
 /**
  * Generates a unique hash for a project based on its root path.
  * On Windows, paths are case-insensitive, so we normalize to lowercase
@@ -369,7 +372,17 @@ export function getProjectHash(projectRoot: string): string {
   // On Windows, normalize path to lowercase for case-insensitive matching
   const normalizedPath =
     os.platform() === 'win32' ? projectRoot.toLowerCase() : projectRoot;
-  return crypto.createHash('sha256').update(normalizedPath).digest('hex');
+  const cached = projectHashCache.get(normalizedPath);
+  if (cached !== undefined) {
+    return cached;
+  }
+  const hash = crypto.createHash('sha256').update(normalizedPath).digest('hex');
+  if (projectHashCache.size >= PROJECT_HASH_CACHE_MAX_ENTRIES) {
+    const oldest = projectHashCache.keys().next().value;
+    if (oldest !== undefined) projectHashCache.delete(oldest);
+  }
+  projectHashCache.set(normalizedPath, hash);
+  return hash;
 }
 
 /**
@@ -421,6 +434,10 @@ export function sanitizeCwd(cwd: string): string {
   return normalizedCwd.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
+export function sanitizeFilenameComponent(value: string): string {
+  return value.replace(/[^a-zA-Z0-9_-]/g, '_');
+}
+
 /**
  * The longest a single path component may be, in bytes. `sanitizeCwd` maps
  * every non-alphanumeric to '-', so a project identifier can easily outgrow
@@ -437,13 +454,6 @@ const PROJECT_DIR_READABLE_BUDGET =
 
 /**
  * Bound a project identifier to one filesystem path component.
- *
- * Every directory named after a project root goes through this: the chats
- * directory (`Storage.getProjectDir`) and the managed-memory root
- * (`getAutoMemoryRoot`) each join the sanitized root as a single component,
- * and both fail the same way when it is too long. Bounding one and not the
- * other leaves whichever was missed permanently unusable for exactly the
- * projects this exists to repair.
  *
  * Only an identifier the filesystem would refuse is renamed, so existing
  * sessions keep their directory. Past the limit a readable prefix is kept and

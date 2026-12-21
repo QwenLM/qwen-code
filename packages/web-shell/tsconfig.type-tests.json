@@ -1,0 +1,21 @@
+{
+  "extends": "./tsconfig.json",
+  // Test files are excluded from tsconfig.json and vitest strips types, so an
+  // `expectTypeOf` drift guard only ever fails in a project that compiles it.
+  "include": [
+    "client/**/*.d.ts",
+    "client/utils/inputHistoryTypes.test.ts",
+    "client/components/dialogs/daemon-status-export.freshness.test.ts",
+    "client/components/sidebar/SessionTreeControls.header-scope.test.tsx",
+    "client/components/sidebar/useSessionTree.search-dismissal.test.tsx",
+    // Explicit fixtures only, not a claim that every changed test type-checks.
+    // AppSessionPrHeader.test.tsx imports the legacy app-fixture.tsx, whose
+    // unrelated transcript/model/pane/dialog mocks predate this type gate and
+    // have unchecked historical diagnostics. Keep that legacy App fixture
+    // outside this focused project instead of hiding its errors with casts.
+    "client/components/sidebar/SessionTreeControls.caller-wiring.test.tsx",
+    "client/components/sidebar/SessionTreeControls.connection-cwd-fallback.test.tsx",
+    "client/components/sidebar/SessionTreeControls.parent-catalog.test.tsx"
+  ],
+  "exclude": ["node_modules", "dist"]
+}

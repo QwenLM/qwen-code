@@ -50,6 +50,8 @@ export const SUBAGENT_PLAN_LIFECYCLE_TOOLS: ReadonlySet<string> = new Set([
  */
 export const EXCLUDED_TOOLS_FOR_SUBAGENTS: ReadonlySet<string> = new Set([
   ToolNames.AGENT,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.CRON_CREATE,
   ToolNames.CRON_LIST,
   ToolNames.CRON_DELETE,
@@ -164,6 +166,8 @@ export function toolConfigAllowsSkill(
  */
 export const EXCLUDED_TOOLS_FOR_TEAMMATES: ReadonlySet<string> = new Set([
   ToolNames.AGENT,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.CRON_CREATE,
   ToolNames.CRON_LIST,
   ToolNames.CRON_DELETE,

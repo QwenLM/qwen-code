@@ -1,5 +1,7 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.config.SpanRecorder;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
@@ -36,6 +38,8 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -271,6 +275,14 @@ class ExternalWorkspaceProvisionerTest {
                 registration("provider-other", 1, MOUNT)).ensureResource(request(), seed("provider"), null));
         assertEquals("external_storage_registration_mismatch", refused.getCode());
         assertFalse(refused.isRetryable());
+        assertTrue(client.provisions.isEmpty());
+    }
+
+    @Test
+    void aSharedRegistrationCannotProvisionASeparateSessionWorker() {
+        var registered = new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL, 1, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+        var refused = failure(provisioner(registered).ensureResource(request(), seed("wrong-isolation"), null));
+        assertEquals("external_storage_registration_mismatch", refused.getCode());
         assertTrue(client.provisions.isEmpty());
     }
 
@@ -689,15 +701,23 @@ class ExternalWorkspaceProvisionerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(booleans = {false, true})
+    @ValueSource(strings = {"session files", "shared files", "ephemeral extension"})
     void savedOriginalDrainsAfterAdapterRestartWithoutObservingOrAllocating(
-            boolean ephemeralExtension, @TempDir Path extensionCache) throws Exception {
-        var registered = ephemeralExtension ? ephemeralRegistration(3) : registration(PROVIDER, 3, MOUNT);
+            String placement, @TempDir Path extensionCache) throws Exception {
+        boolean sharedFiles = "shared files".equals(placement);
+        boolean ephemeralExtension = "ephemeral extension".equals(placement);
+        var registered = switch (placement) {
+            case "shared files" -> new ExternalStorageRegistry.RegisteredExternalStorage(PROVIDER, PHYSICAL,
+                    3, ALIAS, ALIAS_PATH, MOUNT, null, "workspace");
+            case "ephemeral extension" -> ephemeralRegistration(3);
+            default -> registration(PROVIDER, 3, MOUNT);
+        };
         ExternalStorageRegistry registry = (tenant, alias) -> Optional.of(registered);
         String cache = ephemeralExtension ? extensionCache.toString() : null;
         provisioner = new ExternalWorkspaceProvisioner(client, registry, PROVIDER, Duration.ofSeconds(5), cache);
         var request = ephemeralExtension ? provisioner.createRequest(new RuntimeScope(TENANT, ALIAS, "1", MOUNT,
-                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null) : request();
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace"), null)
+                : sharedFiles ? residentRequest() : request();
         Map<String, Object> extensionConfiguration = ephemeralExtension ? Map.of("enabled", true, "mode",
                 "developer-process-group", "cacheDirectory", cache) : null;
         var seed = seed("stop");
@@ -1129,6 +1149,93 @@ class ExternalWorkspaceProvisionerTest {
             failure(subject.verifyAcquisition(ready));
             assertEquals(2, attestations.get(), "Missing continuity refuses before worker acquisition attestation");
         } finally {
+            worker.stop(0);
+        }
+    }
+
+    @Test
+    void verifyAcquisitionPropagatesCallerTraceContextAcrossObserveThread() throws Exception {
+        SpanRecorder spans = new SpanRecorder();
+        var registration = registration(PROVIDER, 1, MOUNT);
+        var request = request();
+        var seed = seed("acquisition-trace");
+        var initial = provisioner(registration);
+        var handle = join(initial.ensureResource(request, seed, null));
+        initial.close();
+
+        CompletableFuture<Map<String, Object>> deferredObserve = new CompletableFuture<>();
+        ExternalRuntimeClient asyncObserveClient = new ExternalRuntimeClient() {
+            @Override
+            public CompletionStage<Map<String, Object>> provision(Map<String, Object> body) {
+                return client.provision(body);
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> observe(Map<String, Object> body) {
+                return deferredObserve;
+            }
+
+            @Override
+            public CompletionStage<Map<String, Object>> reattach(Map<String, Object> body) {
+                return client.reattach(body);
+            }
+        };
+        provisioner = new ExternalWorkspaceProvisioner(asyncObserveClient,
+                (tenant, alias) -> Optional.of(registration), PROVIDER, Duration.ofSeconds(5));
+        provisioner.configureTracer(spans.tracer);
+
+        AtomicReference<String> receivedTraceparent = new AtomicReference<>();
+        AtomicReference<String> receivedTracestate = new AtomicReference<>();
+        Map<String, Object> attestation = ManagedContextProtocol.attestationResponse(
+                ManagedContextProtocol.boot(request, seed).toWire());
+        HttpServer worker = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        worker.createContext(ManagedContextProtocol.ATTEST_PATH, exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            receivedTraceparent.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACEPARENT));
+            receivedTracestate.set(exchange.getRequestHeaders().getFirst(TraceContext.TRACESTATE));
+            byte[] bytes = JsonCodec.encode(attestation);
+            exchange.getResponseHeaders().set("Cache-Control", "no-store");
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, bytes.length);
+            exchange.getResponseBody().write(bytes);
+            exchange.close();
+        });
+        worker.start();
+        ExecutorService observeCallbackPool = Executors.newSingleThreadExecutor();
+        try {
+            String endpoint = "http://127.0.0.1:" + worker.getAddress().getPort();
+            var lease = new RuntimeLease(seed.getProvisionalRuntimeId(), URI.create(endpoint),
+                    seed.getToken(), seed.getLeaseId(), seed.getEpoch());
+            var ready = draining(request, seed, handle, lease, false)
+                    .withState(RuntimeBindingRecord.State.READY, lease, Instant.now());
+
+            String traceId = "9f1e2d3c4b5a69788796a5b4c3d2e1f0";
+            TraceContext inbound = TraceContext.parse("00-" + traceId + "-1122334455667788-01", "vendor=acq");
+            AtomicReference<CompletionStage<Void>> verificationRef = new AtomicReference<>();
+            String callerSpanId = spans.tracer.spanBuilder("acquisition-caller")
+                    .parent(inbound)
+                    .call(span -> {
+                        verificationRef.set(provisioner.verifyAcquisition(ready));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
+
+            // Complete observe on a separate untraced thread after the caller scope has exited.
+            observeCallbackPool.execute(() -> deferredObserve.complete(Map.of(
+                    "protocolVersion", 1,
+                    "state", "RUNNING",
+                    "endpoint", endpoint,
+                    "storage", evidence("confirms", 1))));
+            join(verificationRef.get());
+
+            var workerCalls = spans.spans("managed_agent.runtime.worker_call");
+            assertEquals(1, workerCalls.size());
+            var workerCall = workerCalls.getFirst();
+            assertEquals(traceId, workerCall.getTraceId());
+            assertEquals(callerSpanId, workerCall.getParentSpanId());
+            assertEquals("00-" + traceId + "-" + workerCall.getSpanId() + "-01", receivedTraceparent.get());
+            assertEquals("vendor=acq", receivedTracestate.get());
+        } finally {
+            observeCallbackPool.shutdownNow();
             worker.stop(0);
         }
     }

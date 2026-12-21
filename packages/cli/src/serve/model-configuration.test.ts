@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { ModelsConfig } from '@qwen-code/qwen-code-core';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import {
   getQwenOAuthConfig,
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelConfigurationKey,
   isImageModelConfiguration,

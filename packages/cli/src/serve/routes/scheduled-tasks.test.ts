@@ -11,17 +11,17 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
-  SessionService,
-  SessionOrganizationService,
-  Storage,
   getCronFilePath,
   readCronTasks,
   cronTaskLegacyDeletionId,
   removeCronTasks,
   updateCronTasks,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   SessionNotFoundError,
   SystemOverloadedError,
@@ -46,10 +46,15 @@ import { ConversationRuntimeActivityGate } from '../conversations/conversation-r
 
 const stderrLines = vi.hoisted(() => [] as string[]);
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/stdioHelpers.js')>()),
-  writeStderrLine: (line: string) => stderrLines.push(line),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLine: (line: string) => stderrLines.push(line),
+  }),
+);
 
 function safeBody(req: Request): Record<string, unknown> {
   return req.body && typeof req.body === 'object'
@@ -690,6 +695,7 @@ describe('scheduled-tasks routes', () => {
   });
 
   it('dispatches each manual per-run fire into a fresh child session', async () => {
+    const send = vi.spyOn(h.bridge, 'sendPrompt');
     const created = await create({
       name: 'Review PRs',
       cron: '0 * * * *',
@@ -722,6 +728,9 @@ describe('scheduled-tasks routes', () => {
     });
     expect(h.bridge.prompts).toHaveLength(1);
     expect(h.bridge.prompts[0]).toMatchObject({ sessionId: childSessionId });
+    expect(send.mock.calls[0][1]).toMatchObject({
+      _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+    });
     expect(h.bridge.prompts[0]?.text).toContain('Scheduled task: Review PRs');
     expect(h.bridge.prompts[0]?.text).toContain(`Task ID: ${created.body.id}`);
     expect(h.bridge.prompts[0]?.text).toContain('Schedule: 0 * * * *');

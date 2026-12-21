@@ -1,4 +1,4 @@
-import { expect, test, type Page, type TestInfo } from '@playwright/test';
+import { expect, test, type Page, type TestInfo } from './utils/test';
 import {
   createWebShellDaemonScenario,
   assistantTextEvent,
@@ -137,6 +137,49 @@ test('runs the canonical Goal and active-turn queue interaction chain @smoke', a
     action: 'clear',
   });
   await capture(page, testInfo, '03-goal-cleared.png');
+});
+
+test('keeps local queue actions inline on a narrow screen @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      features: ['session_events', 'session_mid_turn_message_mutation'],
+    },
+  });
+  const daemon = await installScenario(page, scenario, testInfo);
+  await gotoSession(page, scenario, daemon);
+  // Start a browser-owned active turn so DaemonSessionProvider does not arm
+  // its 3 s passive-observer idle timer and flush the local queue mid-test.
+  await submitComposer(page, 'Start turn');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await daemon.sendEvent(
+    assistantTextEvent('Running', { id: 2, sessionId: scenario.sessionId }),
+  );
+  await expect(page.getByText('Running', { exact: true })).toBeVisible();
+  await submitComposer(page, 'A long queued follow-up '.repeat(8));
+
+  const buttons = page.locator('[data-web-shell-queued-prompts] button');
+  await expect(buttons).toHaveCount(3);
+  const frame = (await page
+    .getByTestId('composer-status-stack')
+    .boundingBox())!;
+  const composer = (await page
+    .locator('[data-web-shell-composer-content]')
+    .boundingBox())!;
+  expect(frame.x - composer.x).toBeCloseTo(12, 0);
+  expect(composer.width - frame.width).toBeCloseTo(24, 0);
+  expect(composer.y - frame.y).toBeCloseTo(46, 0);
+
+  const first = (await buttons.first().boundingBox())!;
+  for (const button of await buttons.all()) {
+    const box = (await button.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(24);
+    expect(box.height).toBeGreaterThanOrEqual(24);
+    expect(box.y).toBeCloseTo(first.y, 0);
+    expect(box.x + box.width).toBeLessThanOrEqual(frame.x + frame.width);
+  }
 });
 
 async function installScenario(

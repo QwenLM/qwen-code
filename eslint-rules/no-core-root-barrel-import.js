@@ -134,3 +134,61 @@ export default {
     };
   },
 };
+
+export const noCoreRootBarrelTypeSideEffect = {
+  meta: {
+    type: 'problem',
+    docs: {
+      description:
+        'Disallow inline-type-only core root imports/exports that emit runtime side-effect imports under verbatimModuleSyntax.',
+    },
+    schema: [],
+    messages: {
+      noCoreRootBarrelTypeSideEffect:
+        "Use declaration-level `import type` / `export type` for '@qwen-code/qwen-code-core'. With verbatimModuleSyntax, inline `import { type X }` leaves a runtime side-effect import that evaluates the full core barrel (#10908).",
+    },
+  },
+
+  create(context) {
+    return {
+      ImportDeclaration(node) {
+        if (
+          node.importKind !== 'type' &&
+          node.source &&
+          typeof node.source.value === 'string' &&
+          CORE_BARREL_SPECIFIERS.has(node.source.value) &&
+          node.specifiers.length > 0 &&
+          node.specifiers.every(
+            (specifier) =>
+              specifier.type === 'ImportSpecifier' &&
+              specifier.importKind === 'type',
+          )
+        ) {
+          context.report({
+            node,
+            messageId: 'noCoreRootBarrelTypeSideEffect',
+          });
+        }
+      },
+      ExportNamedDeclaration(node) {
+        if (
+          node.exportKind !== 'type' &&
+          node.source &&
+          typeof node.source.value === 'string' &&
+          CORE_BARREL_SPECIFIERS.has(node.source.value) &&
+          node.specifiers.length > 0 &&
+          node.specifiers.every(
+            (specifier) =>
+              specifier.type === 'ExportSpecifier' &&
+              specifier.exportKind === 'type',
+          )
+        ) {
+          context.report({
+            node,
+            messageId: 'noCoreRootBarrelTypeSideEffect',
+          });
+        }
+      },
+    };
+  },
+};

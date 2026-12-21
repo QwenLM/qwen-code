@@ -49,6 +49,7 @@
  * for retry like a restart failure.
  */
 
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
@@ -125,9 +126,9 @@ import {
   MAX_EXTERNAL_RECORD_MENTION_IDS,
   MAX_EXTERNAL_RECORD_STEP_TITLE_LENGTH,
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
-} from '../../acp-integration/session-external-record-params.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
-import { sessionAgentNativeSessionId } from '../../runtime/agent-session-source.js';
+} from '@qwen-code/serve/support/acp-integration/session-external-record-params.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { sessionAgentNativeSessionId } from '@qwen-code/serve/support/runtime/agent-session-source.js';
 import {
   getAdapter as defaultGetAdapter,
   type AgentAdapterContext,
@@ -631,7 +632,13 @@ export function buildSessionSendServer(
   // not need it.
   return {
     command: process.execPath,
-    args: [...execArgv, cliEntry, 'agents', 'session-send-mcp', '--url', url],
+    args: [
+      ...(aotBundleDir() ? [] : [...execArgv, cliEntry]),
+      'agents',
+      'session-send-mcp',
+      '--url',
+      url,
+    ],
     env: { QWEN_SESSION_SEND_TOKEN: token },
   };
 }

@@ -515,7 +515,6 @@ export interface SlashCommand {
     // because the extension-skill store and the manifest both key on it.
     authoredName?: string;
     description?: string;
-    body?: string;
     filePath?: string;
     level?: string;
     extensionName?: string;

@@ -9,7 +9,8 @@ import { promises as fsp, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
-import { Ignore, StandardFileSystemService } from '@qwen-code/qwen-code-core';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { Ignore } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import { encodeTextCursor } from './text-cursor.js';
 import {
   FS_ACCESS_EVENT_TYPE,
@@ -25,7 +26,7 @@ import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import { canonicalizeWorkspace } from './paths.js';
 import { isFsError } from './errors.js';
 import { PathMutexRegistry } from './path-mutex-registry.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 interface Harness {
   factory: WorkspaceFileSystemFactory;

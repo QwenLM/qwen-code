@@ -139,6 +139,9 @@ class ManagedSessionStoreContractFixtureTest {
         expected.put("writerConflict", new ExpectedError(
                 HttpStatus.CONFLICT.value(),
                 ManagedSessionStoreModels.ERROR_WRITER_CONFLICT));
+        expected.put("writerBootLapsed", new ExpectedError(
+                HttpStatus.CONFLICT.value(),
+                ManagedSessionStoreModels.ERROR_WRITER_BOOT_LAPSED));
         expected.put("idempotencyConflict", new ExpectedError(
                 HttpStatus.CONFLICT.value(),
                 ManagedSessionStoreModels.ERROR_IDEMPOTENCY_CONFLICT));
