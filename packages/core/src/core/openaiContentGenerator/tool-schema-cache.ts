@@ -80,9 +80,10 @@ function compileSnapshot(
 
 /**
  * Verifies that `input` is an exact, plain-JSON match (same prototypes,
- * key order, enumerable-only own string keys, and values) of the cycle-free
- * `node` snapshot. Because `node` is strictly finite and acyclic, this always
- * terminates even if `input` was mutated into a cycle after caching.
+ * key order, enumerable-only own string keys with no Symbol keys, and values)
+ * of the cycle-free `node` snapshot. Because `node` is strictly finite and
+ * acyclic, this always terminates even if `input` was mutated into a cycle
+ * after caching.
  */
 function matchesSnapshot(node: CompiledSnapshot, input: unknown): boolean {
   if (typeof node !== 'object' || node === null) {
@@ -102,7 +103,8 @@ function matchesSnapshot(node: CompiledSnapshot, input: unknown): boolean {
     if (
       input.length !== len ||
       Object.keys(input).length !== len ||
-      Object.getOwnPropertyNames(input).length !== len + 1
+      Object.getOwnPropertyNames(input).length !== len + 1 ||
+      Object.getOwnPropertySymbols(input).length !== 0
     ) {
       return false;
     }
@@ -124,7 +126,8 @@ function matchesSnapshot(node: CompiledSnapshot, input: unknown): boolean {
   const inKeys = Object.keys(input);
   if (
     inKeys.length !== len ||
-    Object.getOwnPropertyNames(input).length !== len
+    Object.getOwnPropertyNames(input).length !== len ||
+    Object.getOwnPropertySymbols(input).length !== 0
   ) {
     return false;
   }
@@ -178,7 +181,7 @@ export class ToolSchemaCache<T> {
   private readonly maxEntries: number;
   private readonly maxSchemaChars: number;
   private readonly byJson = new Map<string, SchemaCacheEntry<T>>();
-  private byObject = new WeakMap<object, SchemaCacheEntry<T>>();
+  private byObject = new WeakMap<object, WeakRef<SchemaCacheEntry<T>>>();
 
   constructor(options: ToolSchemaCacheOptions = {}) {
     this.maxEntries = options.maxEntries ?? DEFAULT_MAX_ENTRIES;
@@ -208,9 +211,14 @@ export class ToolSchemaCache<T> {
 
     const byRef = this.byObject.get(schema);
     if (byRef !== undefined) {
-      if (!byRef.evicted && safeMatchesSnapshot(byRef.snapshot, schema)) {
-        this.touch(byRef);
-        return this.getOrComputeMode(byRef, modeKey, compute);
+      const entry = byRef.deref();
+      if (
+        entry !== undefined &&
+        !entry.evicted &&
+        safeMatchesSnapshot(entry.snapshot, schema)
+      ) {
+        this.touch(entry);
+        return this.getOrComputeMode(entry, modeKey, compute);
       }
       this.byObject.delete(schema);
     }
@@ -231,7 +239,7 @@ export class ToolSchemaCache<T> {
         return compute({});
       }
       this.touch(existing);
-      this.byObject.set(schema, existing);
+      this.byObject.set(schema, new WeakRef(existing));
       return this.getOrComputeMode(existing, modeKey, compute);
     }
 
@@ -272,7 +280,7 @@ export class ToolSchemaCache<T> {
     }
 
     this.byJson.set(json, entry);
-    this.byObject.set(schema, entry);
+    this.byObject.set(schema, new WeakRef(entry));
     return value;
   }
 

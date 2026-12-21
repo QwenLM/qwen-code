@@ -695,6 +695,46 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
     ).toBe(true);
   });
 
+  it('does not reuse cached OpenAPI enum output when enum items carry Symbol.toPrimitive', async () => {
+    const makeSchema = (label: string) => ({
+      type: 'object',
+      properties: {
+        v: {
+          enum: [{ id: 1, [Symbol.toPrimitive]: () => label }],
+        },
+      },
+    });
+    const schemaA = makeSchema('A');
+    const schemaB = makeSchema('B');
+    expect(JSON.stringify(schemaA)).toBe(JSON.stringify(schemaB));
+
+    const first = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'openapi_enum', parametersJsonSchema: schemaA }),
+      'openapi_30',
+      false,
+    );
+    const second = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'openapi_enum', parametersJsonSchema: schemaB }),
+      'openapi_30',
+      false,
+    );
+
+    expect(
+      (
+        first[0]?.function.parameters as {
+          properties: { v: { enum: unknown[] } };
+        }
+      ).properties.v.enum,
+    ).toEqual(['A']);
+    expect(
+      (
+        second[0]?.function.parameters as {
+          properties: { v: { enum: unknown[] } };
+        }
+      ).properties.v.enum,
+    ).toEqual(['B']);
+  });
+
   it('produces byte-for-byte identical wire payloads to uncached conversion across all modes', async () => {
     const tools = buildDiverseTools();
     const modes: Array<[SchemaComplianceMode, boolean]> = [

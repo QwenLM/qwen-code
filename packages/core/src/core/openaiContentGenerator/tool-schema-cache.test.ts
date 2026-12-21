@@ -5,7 +5,18 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import v8 from 'node:v8';
+import vm from 'node:vm';
 import { ToolSchemaCache } from './tool-schema-cache.js';
+
+async function collectGarbage(): Promise<void> {
+  v8.setFlagsFromString('--expose_gc');
+  const gc = vm.runInNewContext('gc') as () => void;
+  for (let i = 0; i < 8; i++) {
+    gc();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+}
 
 describe('ToolSchemaCache', () => {
   it('reuses results for identical reference and structurally cloned schemas', () => {
@@ -277,6 +288,48 @@ describe('ToolSchemaCache', () => {
     expect(cache.size).toBe(2);
   });
 
+  it('allows evicted entries and outputs to be garbage-collected while input schemas stay alive', async () => {
+    const cache = new ToolSchemaCache<Record<string, unknown>>({
+      maxEntries: 2,
+    });
+    const s1 = { type: 'object', properties: { a: { type: 'string' } } };
+    const s2 = { type: 'object', properties: { b: { type: 'string' } } };
+    const s3 = { type: 'object', properties: { c: { type: 'string' } } };
+
+    const createEntries = () => ({
+      first: new WeakRef(
+        cache.getOrCompute(s1, 'm', () => ({
+          payload: structuredClone(s1),
+        })),
+      ),
+      second: new WeakRef(
+        cache.getOrCompute(s2, 'm', () => ({
+          payload: structuredClone(s2),
+        })),
+      ),
+      third: new WeakRef(
+        cache.getOrCompute(s3, 'm', () => ({
+          payload: structuredClone(s3),
+        })),
+      ),
+    });
+    const refs = createEntries();
+
+    expect(refs.first.deref()).toBeDefined();
+    await collectGarbage();
+
+    // s1 stayed strongly referenced, but its evicted entry must be collectible
+    expect(refs.first.deref()).toBeUndefined();
+    expect(refs.second.deref()).toBeDefined();
+    expect(refs.third.deref()).toBeDefined();
+    expect(s1.properties).toBeDefined();
+
+    // s1 still recomputes cleanly after eviction
+    expect(cache.getOrCompute(s1, 'm', () => ({ recomputed: true }))).toEqual({
+      recomputed: true,
+    });
+  });
+
   it('safely bypasses caching for oversized, cyclic, and non-exact-JSON schemas', () => {
     const cache = new ToolSchemaCache<Record<string, unknown>>({
       maxSchemaChars: 64,
@@ -347,6 +400,22 @@ describe('ToolSchemaCache', () => {
     const extraPropArr = ['x'] as unknown[] & { extra?: number };
     extraPropArr.extra = 1;
     const withExtraArrProp = { type: 'object', enum: extraPropArr };
+    const withSymbolKey = {
+      type: 'object',
+      properties: { type: { type: 'string' } },
+      [Symbol('meta')]: 'hidden',
+    };
+    const symbolArray: unknown[] = ['x'];
+    (symbolArray as unknown as Record<symbol, string>)[Symbol('meta')] = 'x';
+    const withSymbolArrayKey = { type: 'object', enum: symbolArray };
+    const withSymbolEnumItem = {
+      type: 'object',
+      properties: {
+        v: {
+          enum: [{ id: 1, [Symbol.toPrimitive]: () => 'A' }],
+        },
+      },
+    };
     const throwingGetter: Record<string, unknown> = { type: 'object' };
     Object.defineProperty(throwingGetter, 'boom', {
       enumerable: true,
@@ -363,6 +432,9 @@ describe('ToolSchemaCache', () => {
       nullProto,
       withToJson,
       withNonEnumerable,
+      withSymbolKey,
+      withSymbolArrayKey,
+      withSymbolEnumItem,
       withSparse,
       withExtraArrProp,
       throwingGetter,
