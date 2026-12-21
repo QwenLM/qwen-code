@@ -5,11 +5,7 @@
  */
 
 import type { SessionListItem } from '@qwen-code/qwen-code-core';
-import { getCachedStringWidth } from './textUtils.js';
-
-const graphemeSegmenter = new Intl.Segmenter(undefined, {
-  granularity: 'grapheme',
-});
+import { clipToWidth, getCachedStringWidth } from './textUtils.js';
 
 /**
  * State for managing loaded sessions in the session picker.
@@ -41,26 +37,10 @@ export function truncateText(text: string, maxWidth: number): string {
   }
 
   if (widthLimit <= 3) {
-    return truncateToDisplayWidth(firstLine, widthLimit);
+    return clipToWidth(firstLine, widthLimit);
   }
 
-  return `${truncateToDisplayWidth(firstLine, widthLimit - 3)}...`;
-}
-
-function truncateToDisplayWidth(text: string, maxWidth: number): string {
-  let width = 0;
-  let result = '';
-
-  for (const { segment } of graphemeSegmenter.segment(text)) {
-    const segmentWidth = getCachedStringWidth(segment);
-    if (width + segmentWidth > maxWidth) {
-      break;
-    }
-    result += segment;
-    width += segmentWidth;
-  }
-
-  return result;
+  return `${clipToWidth(firstLine, widthLimit - 3)}...`;
 }
 
 /**
