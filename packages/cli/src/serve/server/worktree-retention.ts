@@ -528,6 +528,12 @@ async function loadScopes(
   return scopes;
 }
 
+class InvalidPersistedSessionTimestampError extends Error {
+  constructor() {
+    super('invalid persisted session timestamp');
+  }
+}
+
 async function candidateActivityNs(
   service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
   plan: WorktreeCleanupPlan,
@@ -543,7 +549,7 @@ async function candidateActivityNs(
   if (promptTime !== undefined) {
     const milliseconds = Date.parse(promptTime);
     if (!Number.isFinite(milliseconds)) {
-      throw new Error('invalid persisted session timestamp');
+      throw new InvalidPersistedSessionTimestampError();
     }
     return BigInt(milliseconds) * 1_000_000n;
   }
@@ -769,7 +775,6 @@ async function collectEligible(
       if (hasRegisteredWorkspaceInsideCheckout(registry, plan.lockKey)) {
         continue;
       }
-      if (await isSessionPinned(sessionId)) continue;
       if (
         await ownerProcessActive(
           sessionId,
@@ -779,6 +784,7 @@ async function collectEligible(
       ) {
         continue;
       }
+      if (await isSessionPinned(sessionId)) continue;
       const release = await acquireWorktreeCleanupLock(plan);
       try {
         const eligibility = await coordinator.runExclusiveMany(
@@ -839,8 +845,7 @@ async function collectEligible(
       } catch (error) {
         if (
           isSingleEntrySessionError(error) ||
-          (error instanceof Error &&
-            error.message === 'invalid persisted session timestamp')
+          error instanceof InvalidPersistedSessionTimestampError
         ) {
           report.skipped.push(
             `session activity timestamp unavailable for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`,

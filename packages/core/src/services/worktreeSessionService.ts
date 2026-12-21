@@ -38,6 +38,7 @@ const debugLogger = createDebugLogger('WORKTREE_SESSION_SERVICE');
 const RUNTIME_STATUS_SCAN_MAX_DIRS = 5000;
 const WORKTREE_SESSION_SIDECAR_MAX_BYTES = 64 * 1024;
 const RUNTIME_BASE_CACHE_MAX_BASES = 32;
+const RUNTIME_BASE_DIR_MAX_ENTRIES = 50_000;
 const RUNTIME_DIR_SETTLE_NS = 2_000_000_000n;
 const RUNTIME_BASE_SCAN_CONCURRENCY = 32;
 const RUNTIME_STATUS_SUFFIX = '.runtime.json';
@@ -737,7 +738,6 @@ export async function inspectSessionRuntimeLiveness(
   const runtimeBases = getRuntimeBaseCandidates(roots);
   let sawDeadRuntimeStatus = false;
   let sawUnknownRuntimeStatus = false;
-  const checkedPaths = new Set<string>();
 
   for (const runtimeBase of runtimeBases) {
     for (const projectRoot of roots) {
@@ -746,8 +746,6 @@ export async function inspectSessionRuntimeLiveness(
       const statusPath = path.resolve(
         new Storage(projectRoot, runtimeBase).getRuntimeStatusPath(sessionId),
       );
-      if (checkedPaths.has(statusPath)) continue;
-      checkedPaths.add(statusPath);
       const statusState = await getRuntimeStatusPathState(
         statusPath,
         sessionId,
@@ -763,7 +761,6 @@ export async function inspectSessionRuntimeLiveness(
       runtimeBase,
       sessionId,
       options?.runtimeBaseIndex,
-      checkedPaths,
     );
     if (baseState === 'active') {
       return 'active';
@@ -777,7 +774,6 @@ export async function inspectSessionRuntimeLiveness(
       roots,
       sessionId,
       options?.runtimeBaseIndex,
-      checkedPaths,
     );
     if (scanResult === 'active') {
       return 'active';
@@ -888,6 +884,20 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true;
 }
 
+function setCachedProjectEntry(
+  baseCache: CachedRuntimeBase,
+  projectName: string,
+  entry: CachedProjectDirEntry,
+): void {
+  baseCache.entries.set(projectName, entry);
+  if (baseCache.entries.size > RUNTIME_BASE_DIR_MAX_ENTRIES) {
+    const oldestKey = baseCache.entries.keys().next().value;
+    if (oldestKey !== undefined) {
+      baseCache.entries.delete(oldestKey);
+    }
+  }
+}
+
 function getOrCreateRuntimeBaseCache(resolvedBase: string): CachedRuntimeBase {
   let cache = runtimeBaseDirCache.get(resolvedBase);
   if (cache) {
@@ -954,7 +964,7 @@ async function refreshProjectRuntimeEntry(
         const settled =
           same &&
           checkMonoNs - cached.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
-        baseCache.entries.set(projectName, {
+        setCachedProjectEntry(baseCache, projectName, {
           kind: 'project-no-chats',
           dev: projStat.dev,
           ino: projStat.ino,
@@ -981,7 +991,7 @@ async function refreshProjectRuntimeEntry(
       try {
         const projStat = await fs.lstat(projDir, { bigint: true });
         if (projStat.isDirectory()) {
-          baseCache.entries.set(projectName, {
+          setCachedProjectEntry(baseCache, projectName, {
             kind: 'project-no-chats',
             dev: projStat.dev,
             ino: projStat.ino,
@@ -1059,7 +1069,7 @@ async function readAndCacheChatsDir(
   const settled =
     same &&
     checkMonoNs - previousChatsEntry.verifiedAtMonoNs >= RUNTIME_DIR_SETTLE_NS;
-  baseCache.entries.set(projectName, {
+  setCachedProjectEntry(baseCache, projectName, {
     kind: 'chats',
     dev: chatsStat.dev,
     ino: chatsStat.ino,
@@ -1172,7 +1182,6 @@ async function getRuntimeStatusStateInBase(
   runtimeBase: string,
   sessionId: string,
   runtimeBaseIndex?: SessionRuntimeBaseIndex,
-  checkedPaths?: Set<string>,
 ): Promise<RuntimeStatusState> {
   const resolvedBase = path.resolve(runtimeBase);
   const snapshot = runtimeBaseIndex
@@ -1184,13 +1193,7 @@ async function getRuntimeStatusStateInBase(
   const matchedPaths =
     snapshot.pathsBySessionKey.get(runtimeSessionLookupKey(sessionId)) ?? [];
   for (const statusPath of matchedPaths) {
-    const resolvedPath = path.resolve(statusPath);
-    if (checkedPaths?.has(resolvedPath)) continue;
-    checkedPaths?.add(resolvedPath);
-    const statusState = await getRuntimeStatusPathState(
-      resolvedPath,
-      sessionId,
-    );
+    const statusState = await getRuntimeStatusPathState(statusPath, sessionId);
     if (statusState === 'active') {
       return 'active';
     }
@@ -1207,7 +1210,6 @@ async function scanRuntimeStatusUnderRoots(
   roots: readonly string[],
   sessionId: string,
   runtimeBaseIndex?: SessionRuntimeBaseIndex,
-  checkedPaths?: Set<string>,
 ): Promise<RuntimeStatusScanResult> {
   const seen = new Set<string>();
   const state = { dirs: 0 };
@@ -1220,7 +1222,6 @@ async function scanRuntimeStatusUnderRoots(
       seen,
       state,
       runtimeBaseIndex,
-      checkedPaths,
     );
     if (result === 'active') {
       return result;
@@ -1238,7 +1239,6 @@ async function scanRuntimeStatusDir(
   seen: Set<string>,
   state: { dirs: number },
   runtimeBaseIndex?: SessionRuntimeBaseIndex,
-  checkedPaths?: Set<string>,
 ): Promise<RuntimeStatusScanResult> {
   if (state.dirs >= RUNTIME_STATUS_SCAN_MAX_DIRS) {
     return 'unknown';
@@ -1273,7 +1273,6 @@ async function scanRuntimeStatusDir(
         dir,
         sessionId,
         runtimeBaseIndex,
-        checkedPaths,
       );
       if (baseState === 'active') {
         return 'active';
@@ -1291,7 +1290,6 @@ async function scanRuntimeStatusDir(
       seen,
       state,
       runtimeBaseIndex,
-      checkedPaths,
     );
     if (result === 'active') return 'active';
     sawDeadRuntimeStatus ||= result === 'dead';
