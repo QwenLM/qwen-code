@@ -14,7 +14,9 @@
  * scan `$PATH` for git/npm/rg and read `process.env`.
  */
 
-import { describe, it, expect } from 'vitest';
+import { join } from 'node:path';
+import { describe, it, expect, vi } from 'vitest';
+import * as runtimeInfo from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createDaemonWorkspaceService } from './workspace-service/index.js';
 import type {
@@ -65,6 +67,50 @@ function makeWorkspaceServiceWithProvider(
     publishWorkspaceEvent: () => {},
   });
 }
+
+describe('ACP CLI entry preflight', () => {
+  async function checkEntry(entry: string) {
+    const provider = createDaemonStatusProvider({
+      env: { QWEN_CLI_ENTRY: entry },
+    });
+    const cells = await provider.getDaemonPreflightCells(import.meta.dirname);
+    return cells.find((cell) => cell.kind === 'cli_entry');
+  }
+
+  it('flags missing scripts and directories without hiding the selected override', async () => {
+    for (const path of [
+      join(import.meta.dirname, 'missing-cli.js'),
+      import.meta.dirname,
+    ]) {
+      expect(await checkEntry(path)).toMatchObject({
+        status: 'error',
+        errorKind: 'missing_binary',
+        detail: { path, source: 'QWEN_CLI_ENTRY' },
+      });
+    }
+  });
+
+  it('resolves a relative override from the ACP workspace', async () => {
+    expect(await checkEntry('daemon-status-provider.test.ts')).toMatchObject({
+      status: 'ok',
+      detail: { path: import.meta.filename, source: 'QWEN_CLI_ENTRY' },
+    });
+  });
+
+  it('checks the executable instead of the script in a compiled build', async () => {
+    const compiled = vi
+      .spyOn(runtimeInfo, 'isCompiledBun')
+      .mockReturnValue(true);
+    try {
+      expect(await checkEntry('missing-cli.js')).toMatchObject({
+        status: 'ok',
+        detail: { path: process.execPath, source: 'process.execPath' },
+      });
+    } finally {
+      compiled.mockRestore();
+    }
+  });
+});
 
 describe('DaemonWorkspaceService — daemon-host status provider integration', () => {
   it('answers /workspace/env from process state without consulting ACP, idle or live', async () => {
