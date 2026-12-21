@@ -277,7 +277,12 @@ export function gitlabSettings(
     );
   }
 
-  const projectFilter = rawGroupPolicy === 'disabled' ? [] : allowlistProjects;
+  const projectFilter =
+    rawGroupPolicy === 'disabled'
+      ? []
+      : rawGroupPolicy === 'open'
+        ? undefined
+        : allowlistProjects;
 
   const actionPromptTemplates = parseActionPromptTemplates(
     config['action_prompt_template'],

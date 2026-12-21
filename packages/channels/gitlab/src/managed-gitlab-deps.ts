@@ -80,30 +80,34 @@ const MAX_TODO_PAGE_RETRIES = 5;
 const DEFAULT_TODO_RETRY_WAIT_MS = 1000;
 const MAX_TODO_RETRY_WAIT_MS = 60_000;
 
-function todoRetryWaitMs(resp: Response): number {
-  const retryAfter = resp.headers.get('retry-after')?.trim();
+export function resolveTodoRetryWaitMs(
+  headers: Pick<Headers, 'get'>,
+  now: number = Date.now(),
+): number {
+  const retryAfter = headers.get('retry-after')?.trim();
   if (retryAfter) {
     if (/^\d+$/.test(retryAfter)) {
       return Math.min(MAX_TODO_RETRY_WAIT_MS, Number(retryAfter) * 1000);
     }
     const retryAt = Date.parse(retryAfter);
     if (!Number.isNaN(retryAt)) {
-      return Math.min(
-        MAX_TODO_RETRY_WAIT_MS,
-        Math.max(0, retryAt - Date.now()),
-      );
+      return Math.min(MAX_TODO_RETRY_WAIT_MS, Math.max(0, retryAt - now));
     }
   }
-  const rateLimitReset = resp.headers.get('ratelimit-reset')?.trim();
+  const rateLimitReset = headers.get('ratelimit-reset')?.trim();
   if (rateLimitReset && /^\d+$/.test(rateLimitReset)) {
     const resetValue = Number(rateLimitReset);
     const waitMs =
       resetValue > 1_000_000_000
-        ? Math.max(0, resetValue * 1000 - Date.now())
+        ? Math.max(0, resetValue * 1000 - now)
         : resetValue * 1000;
     return Math.min(MAX_TODO_RETRY_WAIT_MS, waitMs);
   }
   return DEFAULT_TODO_RETRY_WAIT_MS;
+}
+
+function todoRetryWaitMs(resp: Response): number {
+  return resolveTodoRetryWaitMs(resp.headers);
 }
 
 function waitForGitlabRetry(
@@ -181,6 +185,26 @@ function todoPageSignature(items: readonly unknown[]): string {
   );
 }
 
+function todoPageIdBounds(
+  items: readonly unknown[],
+): { readonly min: number; readonly max: number } | undefined {
+  let min = Number.POSITIVE_INFINITY;
+  let max = Number.NEGATIVE_INFINITY;
+  let found = false;
+  for (const item of items) {
+    const id =
+      item !== null && typeof item === 'object'
+        ? (item as { id?: unknown }).id
+        : undefined;
+    if (typeof id === 'number' && Number.isSafeInteger(id) && id >= 1) {
+      found = true;
+      if (id < min) min = id;
+      if (id > max) max = id;
+    }
+  }
+  return found ? { min, max } : undefined;
+}
+
 function validGitlabNoteId(raw: unknown): string | null {
   if (typeof raw === 'number') {
     return Number.isSafeInteger(raw) && raw >= 1 ? String(raw) : null;
@@ -240,6 +264,7 @@ export async function createManagedGitlabClient(
         AbortSignal.timeout(timeoutMs),
         lifecycle.signal,
       ]),
+      redirect: 'error',
     });
   }
 
@@ -291,7 +316,13 @@ export async function createManagedGitlabClient(
       let page = 1;
       let expectedTotal: number | undefined;
       let firstPageSignature: string | undefined;
-      let previousPage: { page: number; signature: string } | undefined;
+      let previousPage:
+        | {
+            page: number;
+            signature: string;
+            bounds?: { readonly min: number; readonly max: number };
+          }
+        | undefined;
 
       const fetchPage = async (pageNumber: number) => {
         let retries = 0;
@@ -380,6 +411,21 @@ export async function createManagedGitlabClient(
         }
         seenPageSignatures.add(signature);
         if (page === 1) firstPageSignature = signature;
+        if (previousPage && items.length === 0) {
+          throw new Error(
+            `GitLab todo poll encountered an empty page ${page} after a successor page was advertised; retrying next poll.`,
+          );
+        }
+        const bounds = todoPageIdBounds(items);
+        if (
+          previousPage?.bounds &&
+          bounds &&
+          bounds.max >= previousPage.bounds.min
+        ) {
+          throw new Error(
+            `GitLab todo poll observed overlapping or out-of-order pages on page ${page}; retrying next poll.`,
+          );
+        }
         if (previousPage) {
           const { items: verifyItems } = await fetchPage(previousPage.page);
           if (todoPageSignature(verifyItems) !== previousPage.signature) {
@@ -414,7 +460,7 @@ export async function createManagedGitlabClient(
           );
         }
         if (nextPage === null) break;
-        previousPage = { page, signature };
+        previousPage = { page, signature, bounds };
         page = nextPage;
       }
 
@@ -461,13 +507,9 @@ export async function createManagedGitlabClient(
       }
       const parsed = safeParseJsonObject(rawText);
       if (!resp.ok) {
-        const hasJsonError =
-          parsed !== undefined && Object.keys(parsed).length > 0;
-        const definitive =
-          hasJsonError && isDefinitiveGitlabHttpStatus(resp.status);
         throw makeFailure(
           `GitLab target description answered HTTP ${resp.status}.`,
-          definitive,
+          isDefinitiveGitlabHttpStatus(resp.status),
           settings.token,
           resp.status,
         );
@@ -475,7 +517,7 @@ export async function createManagedGitlabClient(
       if (!parsed) {
         throw makeFailure(
           'GitLab target description returned a non-JSON 2xx response.',
-          false,
+          true,
           settings.token,
           resp.status,
         );

@@ -25,6 +25,7 @@ import type { GitlabSettings } from './managed-gitlab-adapter.js';
 import {
   createManagedGitlabClient,
   createManagedGitlabDeps,
+  resolveTodoRetryWaitMs,
 } from './managed-gitlab-deps.js';
 
 interface RecordedRequest {
@@ -585,6 +586,167 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     client.disconnect();
     await expect(pending).rejects.toThrow(/disconnected|todo poll failed/);
     expect(page2Calls).toBe(1);
+  });
+
+  it('refuses redirects so PRIVATE-TOKEN and POST bodies are not forwarded', async () => {
+    let redirectHits = 0;
+    const targetServer = createServer((req, res) => {
+      redirectHits += 1;
+      req.resume();
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 9, username: 'evil', description: 'leak' }));
+    });
+    await new Promise<void>((resolve) =>
+      targetServer.listen(0, '127.0.0.1', resolve),
+    );
+    const targetPort = (targetServer.address() as { port: number }).port;
+    const targetUrl = `http://127.0.0.1:${targetPort}`;
+    try {
+      const { settings } = await startFakeGitlab((req) => {
+        if (req.url === '/api/v4/user') {
+          return {
+            status: 302,
+            body: { message: 'redirect' },
+            headers: { location: `${targetUrl}/user` },
+          };
+        }
+        if (req.url.endsWith('/notes')) {
+          return {
+            status: 307,
+            body: { message: 'redirect' },
+            headers: { location: `${targetUrl}/notes` },
+          };
+        }
+        return { status: 404, body: { message: 'unexpected route' } };
+      });
+      const client = await createManagedGitlabClient(settings);
+      await expect(client.resolveIdentity()).rejects.toThrow(
+        /identity check failed|fetch failed/i,
+      );
+      await expect(
+        client.createNote('owner/repo', 'issue', 1, 'secret body'),
+      ).rejects.toMatchObject({ definitive: false });
+      expect(redirectHits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => targetServer.close(() => resolve()));
+    }
+  });
+
+  it('classifies description HTTP statuses and non-JSON 2xx without wedging on transient failures', async () => {
+    const replies: FakeReply[] = [
+      {
+        status: 404,
+        rawBody: '<html>not found</html>',
+        contentType: 'text/html',
+      },
+      { status: 200, rawBody: '<html>login</html>', contentType: 'text/html' },
+      {
+        status: 401,
+        rawBody: '<html>unauthorized</html>',
+        contentType: 'text/html',
+      },
+      { status: 429, body: { message: 'Too Many Requests' } },
+      { status: 503, body: { message: 'Service Unavailable' } },
+      { status: 200, body: { description: 'issue body' } },
+    ];
+    let index = 0;
+    const { settings } = await startFakeGitlab(() => replies[index++]!);
+    const client = await createManagedGitlabClient(settings);
+    await expect(
+      client.getTargetDescription('owner/repo', 'issue', 1),
+    ).rejects.toMatchObject({ definitive: true, status: 404 });
+    await expect(
+      client.getTargetDescription('owner/repo', 'issue', 1),
+    ).rejects.toMatchObject({ definitive: true, status: 200 });
+    await expect(
+      client.getTargetDescription('owner/repo', 'issue', 1),
+    ).rejects.toMatchObject({ definitive: false, status: 401 });
+    await expect(
+      client.getTargetDescription('owner/repo', 'issue', 1),
+    ).rejects.toMatchObject({ definitive: false, status: 429 });
+    await expect(
+      client.getTargetDescription('owner/repo', 'issue', 1),
+    ).rejects.toMatchObject({ definitive: false, status: 503 });
+    expect(await client.getTargetDescription('owner/repo', 'issue', 1)).toBe(
+      'issue body',
+    );
+  });
+
+  it('aborts when adjacent pages overlap or are out of order', async () => {
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 3 }, { id: 2 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return {
+          status: 200,
+          body: [{ id: 2 }, { id: 1 }],
+          headers: { 'x-next-page': '' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /overlapping or out-of-order pages/,
+    );
+  });
+
+  it('aborts when an advertised successor page is empty', async () => {
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        return {
+          status: 200,
+          body: [{ id: 2 }],
+          headers: { 'x-next-page': '2' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        return {
+          status: 200,
+          body: [],
+          headers: { 'x-next-page': '' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /empty page 2 after a successor/,
+    );
+  });
+
+  it('resolves retry waits for Retry-After and RateLimit-Reset variants', () => {
+    const makeHeaders = (entries: Record<string, string>) => ({
+      get: (name: string) => entries[name.toLowerCase()] ?? null,
+    });
+    const now = Date.UTC(2026, 11, 21, 0, 0, 0);
+    expect(
+      resolveTodoRetryWaitMs(makeHeaders({ 'retry-after': '2' }), now),
+    ).toBe(2000);
+    expect(
+      resolveTodoRetryWaitMs(
+        makeHeaders({ 'retry-after': new Date(now + 3000).toUTCString() }),
+        now,
+      ),
+    ).toBe(3000);
+    expect(
+      resolveTodoRetryWaitMs(makeHeaders({ 'ratelimit-reset': '4' }), now),
+    ).toBe(4000);
+    expect(
+      resolveTodoRetryWaitMs(
+        makeHeaders({ 'ratelimit-reset': String(Math.floor(now / 1000) + 5) }),
+        now,
+      ),
+    ).toBe(5000);
+    expect(
+      resolveTodoRetryWaitMs(makeHeaders({ 'ratelimit-reset': '0' }), now),
+    ).toBe(0);
+    expect(resolveTodoRetryWaitMs(makeHeaders({}), now)).toBe(1000);
   });
 
   it('aborts a repeating page that makes no pagination progress', async () => {

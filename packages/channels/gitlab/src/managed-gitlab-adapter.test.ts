@@ -78,6 +78,7 @@ class FakeControlPlane implements ManagedChannelControlPlane {
   disconnected = 0;
   refuseSubmit?: { status: number; code?: string };
   refuseReceipt?: { status: number; code?: string };
+  onSubmitInbound?: () => Promise<void>;
   private identity?: { platform: string; accountId: string };
 
   async register(req: {
@@ -121,6 +122,7 @@ class FakeControlPlane implements ManagedChannelControlPlane {
         code: this.refuseSubmit.code,
       });
     }
+    if (this.onSubmitInbound) await this.onSubmitInbound();
     this.admitted.push(event);
     return {
       inputId: `in-${event.platformEventId}`,
@@ -349,6 +351,20 @@ describe('ManagedGitlabAdapter', () => {
         token: 'glpat-1',
         groupPolicy: 'open',
         groups: { '*': {} },
+      }).projectFilter,
+    ).toBeUndefined();
+    expect(
+      gitlabSettings({
+        token: 'glpat-1',
+        groupPolicy: 'open',
+        groups: { '*': { requireMention: true }, 'Org/One': {} },
+      }).projectFilter,
+    ).toBeUndefined();
+    expect(
+      gitlabSettings({
+        token: 'glpat-1',
+        groupPolicy: 'open',
+        allowedProjects: ['org/one'],
       }).projectFilter,
     ).toBeUndefined();
 
@@ -894,5 +910,39 @@ describe('ManagedGitlabAdapter', () => {
     await expect(restart.adapter.connect()).rejects.toThrow(
       /is not valid JSON/,
     );
+  });
+
+  it('does not rewrite the ledger when lock ownership is lost during submit', async () => {
+    const { adapter, plane, todosQueue, compromise } = setup();
+    await adapter.connect();
+    todosQueue.push([]);
+    await adapter.tick(); // initialize cursor
+
+    let enteredSubmit!: () => void;
+    let releaseSubmit!: () => void;
+    const submitEntered = new Promise<void>((resolve) => {
+      enteredSubmit = resolve;
+    });
+    const submitGate = new Promise<void>((resolve) => {
+      releaseSubmit = resolve;
+    });
+    plane.onSubmitInbound = async () => {
+      enteredSubmit();
+      await submitGate;
+    };
+
+    todosQueue.push([makeTodo(1)]);
+    const tickPromise = adapter.tick();
+    await submitEntered;
+    const before = readFileSync(adapter.stateFile, 'utf8');
+    const parsed = JSON.parse(before);
+    expect(
+      parsed.pending.map((entry: { eventId: string }) => entry.eventId),
+    ).toEqual(['gitlab:todo:1']);
+    compromise();
+    releaseSubmit();
+    await tickPromise;
+    expect(readFileSync(adapter.stateFile, 'utf8')).toBe(before);
+    await adapter.disconnect();
   });
 });
