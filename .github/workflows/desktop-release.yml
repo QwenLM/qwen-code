@@ -119,8 +119,7 @@ jobs:
             exit 1
           fi
 
-      - &restore_release_workspace
-        name: 'Prepare isolated release runner'
+      - name: 'Prepare isolated release runner'
         if: "${{ runner.environment == 'self-hosted' }}"
         working-directory: '${{ runner.temp }}'
         env:
@@ -1171,7 +1170,7 @@ jobs:
       - 'desktop_shell'
       - 'build'
       - 'verify_rpm_install'
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.ECS_RELEASE_HOST_RUNNER_ENABLED == ''true'') && fromJSON(''["self-hosted", "linux", "ecs-qwen-release-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    runs-on: 'ubuntu-latest'
     timeout-minutes: 20
     # The feed move below overwrites desktop-latest.json with --clobber, so it
     # sits behind the same deployment gate as the OSS mirror job.
@@ -1180,8 +1179,6 @@ jobs:
     permissions:
       contents: 'write'
     steps:
-      - *restore_release_workspace
-
       - uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:
           ref: '${{ needs.prepare.outputs.qwen_code_sha }}'
