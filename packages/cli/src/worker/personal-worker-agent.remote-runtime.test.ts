@@ -303,7 +303,9 @@ describe('Personal NAT Worker remote runtime handling', () => {
     });
     runtimeServer.listen(0, '127.0.0.1');
     const runtimePort = await listenTcpServer(runtimeServer);
-    cleanups.push(() => runtimeServer.close());
+    cleanups.push(() => {
+      runtimeServer.close();
+    });
     let decoyHits = 0;
     let decoyAuthorization = '';
     const decoyServer = http.createServer((request, response) => {
@@ -315,7 +317,9 @@ describe('Personal NAT Worker remote runtime handling', () => {
     });
     decoyServer.listen(0, '127.0.0.1');
     const decoyPort = await listenTcpServer(decoyServer);
-    cleanups.push(() => decoyServer.close());
+    cleanups.push(() => {
+      decoyServer.close();
+    });
 
     const runtimeInstanceId = `rt-origin-${randomUUID()}`;
     const endpoint = runtimePresenceEndpoint(runtimeInstanceId);
