@@ -38,7 +38,7 @@ import {
 import {
   CI_GUARD_LIMITS,
   DEFAULT_CI_GUARD_CONFIG,
-} from '../commands/autofix-ci/types.js';
+} from '@qwen-code/serve/support/commands/autofix-ci/types.js';
 
 describe('SettingsSchema', () => {
   it('bounds dialog numeric settings that previously lacked schema limits', () => {

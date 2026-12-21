@@ -8,11 +8,23 @@ import { spawn } from 'node:child_process';
 import { stripVTControlCharacters } from 'node:util';
 import {
   GH_NOT_AUTHENTICATED_MESSAGE,
-  HOSTNAME_RE,
   isGhAuthError,
-} from '../review/lib/gh.js';
-import { tailJob } from '../autofix-pr/ci-log.js';
+} from '../review/lib/gh-auth-error.js';
+import { HOSTNAME_RE } from '../review/lib/gh-hostname.js';
 import type { CiOpenPr, CiRunJob, CiWorkflowRun } from './types.js';
+
+function tailJob(name: string, log: string, limit: number): string[] {
+  const parts: string[] = [];
+  let lines = log.split('\n').filter((line) => line !== '');
+  const lastError = lines.findLastIndex((line) => line.includes('##[error]'));
+  const later = lastError === -1 ? 0 : lines.length - lastError - 1;
+  if (later > 0) lines = lines.slice(0, lastError + 1);
+  const dropped = lines.length - limit;
+  if (dropped > 0) parts.push(`${name}\t… ${dropped} earlier lines omitted`);
+  for (const line of lines.slice(-limit)) parts.push(`${name}\t${line}`);
+  if (later > 0) parts.push(`${name}\t… ${later} later lines omitted`);
+  return parts;
+}
 
 export interface CiGuardProvider {
   getAuthenticatedUser?(repo: { host: string }): Promise<string | null>;

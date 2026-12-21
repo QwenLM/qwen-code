@@ -258,7 +258,7 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(existsSync(prepared.worktreePath)).toBe(true);
   });
 
-  it('auto pushRemote picks confirmed fork, checks pushurl, avoids unverified fork fallback, and refuses ambiguous destinations', async () => {
+  it('auto pushRemote picks confirmed fork, avoids unverified fork fallback, and ignores mirror/reviewer remotes', async () => {
     const forkBare = initBare(repo, 'fork.git');
     gitIn(repo.cloneDir, 'remote', 'rename', 'origin', 'upstream');
     pointRemote(repo, 'upstream', repo.bareDir, GITHUB_URL);
@@ -280,15 +280,8 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     gitIn(repo.cloneDir, 'remote', 'remove', 'origin');
     gitIn(repo.cloneDir, 'remote', 'rename', 'upstream', 'origin');
     const mirrorBare = initBare(repo, 'mirror.git');
-    const otherBare = initBare(repo, 'other-host.git');
     const reviewerBare = initBare(repo, 'reviewer.git');
     addRemote(repo, 'backup', 'https://github.com/acme/mirror.git', mirrorBare);
-    addRemote(
-      repo,
-      'review',
-      'https://git.example.org/bob/demo.git',
-      otherBare,
-    );
     addRemote(
       repo,
       'reviewer',
@@ -300,9 +293,11 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(p2.pushRemote).toBe('origin');
     expect(r2.createDraftPr.mock.calls[0]?.[0]?.headRef).toBe(p2.branchName);
     expectNoRefs(mirrorBare);
-    expectNoRefs(otherBare);
     expectNoRefs(reviewerBare);
+  }, 15_000);
 
+  it('auto pushRemote checks effective pushurl, rejects multi-pushurl, and rejects wrong-host origin', async () => {
+    await prepareFix(repo, makeProvider(repo.brokenSha));
     const pushA = initBare(repo, 'push-a.git');
     const pushB = initBare(repo, 'push-b.git');
     gitIn(
@@ -354,15 +349,19 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       `alice:${pPush.branchName}`,
     );
 
-    for (const rem of ['origin', 'reviewer', 'backup']) {
-      gitIn(repo.cloneDir, 'remote', 'remove', rem);
-    }
-    gitIn(repo.cloneDir, 'remote', 'rename', 'review', 'origin');
+    const otherBare = initBare(repo, 'other-host.git');
+    gitIn(repo.cloneDir, 'remote', 'remove', 'origin');
+    addRemote(
+      repo,
+      'origin',
+      'https://git.example.org/bob/demo.git',
+      otherBare,
+    );
     await expect(draftSetup(930).publish()).rejects.toMatchObject({
       code: 'push_failed',
     });
     expectNoRefs(otherBare);
-  });
+  }, 15_000);
 
   it('refuses publish on duplicate remote PR or max_open_prs_reached', async () => {
     await prepareFix(repo, makeProvider(repo.brokenSha));

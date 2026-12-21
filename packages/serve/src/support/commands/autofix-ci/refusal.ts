@@ -10,7 +10,7 @@ import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   GH_NOT_AUTHENTICATED_MESSAGE,
   isGhAuthError,
-} from '../review/lib/gh.js';
+} from '../review/lib/gh-auth-error.js';
 
 export const CI_REFUSAL_CODES = [
   'busy',

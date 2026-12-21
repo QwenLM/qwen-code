@@ -14,14 +14,14 @@ import {
   ciLogCommand,
   probeCommand,
   rerunCiCommand,
-} from './autofix-ci/probe.js';
+} from '@qwen-code/serve/support/commands/autofix-ci/probe.js';
 import {
   cleanupCommand,
   prepareCommand,
   publishCommand,
   reconcileCommand,
   statusCommand,
-} from './autofix-ci/lifecycle.js';
+} from '@qwen-code/serve/support/commands/autofix-ci/lifecycle.js';
 
 export const autofixCiCommand: CommandModule = {
   command: 'autofix-ci <command>',

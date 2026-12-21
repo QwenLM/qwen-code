@@ -25,14 +25,14 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import {
   HOSTNAME_RE,
-  isOwnerRepo,
   normalizeGhHostForUrl,
-} from '../review/lib/gh.js';
+} from '../review/lib/gh-hostname.js';
+import { isOwnerRepo } from '../review/lib/gh-owner-repo.js';
 import { gitOpt } from '../review/lib/git.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
-} from '../../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import {
   getTrustedFoldersPath,
   loadTrustedFoldersFresh,

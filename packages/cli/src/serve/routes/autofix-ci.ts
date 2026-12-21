@@ -26,10 +26,10 @@ import type {
 import {
   runProbe,
   type ProbeOptions,
-} from '../../commands/autofix-ci/probe.js';
-import { runStatus } from '../../commands/autofix-ci/lifecycle.js';
-import { AutofixCiRefusal } from '../../commands/autofix-ci/refusal.js';
-import { isSafeCustomRegex } from '../../commands/autofix-ci/signature.js';
+} from '@qwen-code/serve/support/commands/autofix-ci/probe.js';
+import { runStatus } from '@qwen-code/serve/support/commands/autofix-ci/lifecycle.js';
+import { AutofixCiRefusal } from '@qwen-code/serve/support/commands/autofix-ci/refusal.js';
+import { isSafeCustomRegex } from '@qwen-code/serve/support/commands/autofix-ci/signature.js';
 import { updateJsoncContent } from '@qwen-code/settings/utils/jsonc-editor.js';
 import {
   isOperatorCiGuardEnabledLockedOff,
@@ -38,8 +38,8 @@ import {
   loadCiGuardConfig,
   parseSettingsJsonObject,
   resolveWorkspaceRoot,
-} from '../../commands/autofix-ci/state.js';
-import { CI_GUARD_LIMITS } from '../../commands/autofix-ci/types.js';
+} from '@qwen-code/serve/support/commands/autofix-ci/state.js';
+import { CI_GUARD_LIMITS } from '@qwen-code/serve/support/commands/autofix-ci/types.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveWorkspaceRuntimeFromParam,

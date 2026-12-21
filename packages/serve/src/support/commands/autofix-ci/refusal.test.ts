@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GH_NOT_AUTHENTICATED_MESSAGE,
   isGhAuthError,
-} from '../review/lib/gh.js';
+} from '../review/lib/gh-auth-error.js';
 import {
   AutofixCiRefusal,
   CI_REFUSAL_CODES,

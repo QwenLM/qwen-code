@@ -27,7 +27,7 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import type { ProbeResult } from '../../commands/autofix-ci/types.js';
+import type { ProbeResult } from '@qwen-code/serve/support/commands/autofix-ci/types.js';
 
 function createGitDir(remoteUrl?: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-route-'));
