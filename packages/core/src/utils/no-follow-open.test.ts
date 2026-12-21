@@ -14,6 +14,7 @@ import {
   rmSync,
   symlinkSync,
   writeFileSync,
+  writeSync,
 } from 'node:fs';
 import type { BigIntStats, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
@@ -23,6 +24,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  isSameFileIdentity,
   isUnverifiableIdentityError,
   openNoFollow,
   openNoFollowWithParentIdentity,
@@ -234,6 +236,51 @@ describe('openNoFollow without O_NOFOLLOW (Windows flag set)', () => {
 
     expectThrowsCode(() => openSyncFallback(filePath), 'ELOOP');
     expect(closeSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('treats dev 0 as unavailable, not as a device mismatch', async () => {
+    // Windows path-based lstat reports dev 0 while fstat on the opened
+    // handle reports the volume serial (#21828). The verifiable inode is
+    // still the identity proof; conflicting non-zero devices and inode
+    // mismatches remain refusals, and inode 0 never verifies.
+    expect(isSameFileIdentity({ dev: 0n, ino: 7n }, { dev: 9n, ino: 7n })).toBe(
+      true,
+    );
+    expect(isSameFileIdentity({ dev: 9n, ino: 7n }, { dev: 0n, ino: 7n })).toBe(
+      true,
+    );
+    expect(isSameFileIdentity({ dev: 8n, ino: 7n }, { dev: 9n, ino: 7n })).toBe(
+      false,
+    );
+    expect(isSameFileIdentity({ dev: 0n, ino: 7n }, { dev: 9n, ino: 8n })).toBe(
+      false,
+    );
+    expect(isSameFileIdentity({ dev: 0n, ino: 0n }, { dev: 9n, ino: 0n })).toBe(
+      false,
+    );
+
+    const filePath = writeTempFile('windows-dev-zero');
+    const { openFallback, openSyncFallback } = await importWithoutNoFollow(
+      (actual) => ({
+        lstatSync: ((p: string) =>
+          perturbedStats(actual.lstatSync(p, { bigint: true }), {
+            dev: 0n,
+          })) as typeof actual.lstatSync,
+        promises: {
+          ...actual.promises,
+          lstat: (async (p: string) =>
+            perturbedStats(await actual.promises.lstat(p, { bigint: true }), {
+              dev: 0n,
+            })) as typeof actual.promises.lstat,
+        },
+      }),
+    );
+    expect(readSyncAndClose(openSyncFallback(filePath))).toBe(
+      'windows-dev-zero',
+    );
+    expect(await readAndClose(await openFallback(filePath))).toBe(
+      'windows-dev-zero',
+    );
   });
 
   it('refuses when the device identity changes between lstat and open', async () => {
@@ -601,6 +648,37 @@ describe('openSyncNoFollowWrite', () => {
           }),
         'ELOOP',
       );
+    } finally {
+      vi.doUnmock('node:fs');
+      vi.resetModules();
+    }
+  });
+
+  it('creates and appends when path lstat reports dev 0', async () => {
+    const filePath = join(makeTempDir(), 'created.jsonl');
+    mockNoFollowFs((actual) => ({
+      lstatSync: ((p: string) =>
+        perturbedStats(actual.lstatSync(p, { bigint: true }), {
+          dev: 0n,
+        })) as typeof actual.lstatSync,
+    }));
+    try {
+      const { openSyncNoFollowWrite: writeFallback } = await import(
+        './no-follow-open.js'
+      );
+      const created = writeFallback(filePath, {
+        access: 'append',
+        createExclusive: true,
+      });
+      writeSync(created, 'one\n');
+      closeSync(created);
+      const appended = writeFallback(filePath, {
+        access: 'append',
+        createExclusive: false,
+      });
+      writeSync(appended, 'two\n');
+      closeSync(appended);
+      expect(readFileSync(filePath, 'utf8')).toBe('one\ntwo\n');
     } finally {
       vi.doUnmock('node:fs');
       vi.resetModules();

@@ -29,6 +29,13 @@
  * there rather than degrade to a plain open — the same fail-closed posture
  * used for unverifiable inode identities elsewhere (#8290, #9857).
  *
+ * `dev === 0` is different: on Windows, libuv reports it for path-based
+ * `lstat` while `fstat` on the opened handle reports the volume serial
+ * number. Zero therefore means the device half is unavailable on that side,
+ * not that the file moved to another device. When both inode numbers are
+ * verifiable and equal, that missing device value does not veto the proof;
+ * two different non-zero device values still do (#21828).
+ *
  * Symlink refusals and identity races are reported as errors with
  * `code: 'ELOOP'` — the same code POSIX `O_NOFOLLOW` produces — so
  * existing `ELOOP` handling in callers applies to the fallback path
@@ -118,15 +125,23 @@ function assertSameIdentity(
   }
 }
 
-/** Identity retained across pathname operations; inode zero never verifies. */
+/**
+ * Identity retained across pathname operations; inode zero never verifies.
+ *
+ * A zero `dev` is an unavailable device value (notably Windows path-based
+ * stats), so it cannot contradict the other side. The verifiable inode must
+ * still match exactly, and conflicting non-zero device values never verify.
+ */
 export function isSameFileIdentity(
   before: { dev: number | bigint; ino: number | bigint },
   after: { dev: number | bigint; ino: number | bigint },
 ): boolean {
+  const beforeDev = BigInt(before.dev);
+  const afterDev = BigInt(after.dev);
   return (
     hasVerifiableInode(before.ino) &&
     hasVerifiableInode(after.ino) &&
-    BigInt(before.dev) === BigInt(after.dev) &&
+    (beforeDev === 0n || afterDev === 0n || beforeDev === afterDev) &&
     BigInt(before.ino) === BigInt(after.ino)
   );
 }
@@ -138,11 +153,11 @@ export function isSameFileIdentity(
  * here rather than with callers that never see the fd.
  *
  * The unlink proceeds only while the path still PROVABLY names the created
- * handle: a regular, single-link entry whose dev/ino identity is verifiable
- * (non-zero) and matches `created`. A path swapped in the create→verify
- * window, a symlink, or an entry on an inode-0 volume fails that proof and is
- * left alone — a zero-byte leftover is recoverable, deleting an entry whose
- * identity could not be verified is not.
+ * handle: a regular, single-link entry whose verifiable inode matches
+ * `created`, with no conflicting non-zero device value. A path swapped in
+ * the create→verify window, a symlink, or an entry on an inode-0 volume
+ * fails that proof and is left alone — a zero-byte leftover is recoverable,
+ * deleting an entry whose identity could not be verified is not.
  */
 function unlinkVerifiedCreatedEntry(
   filePath: string,
@@ -152,8 +167,7 @@ function unlinkVerifiedCreatedEntry(
     if (!hasVerifiableInode(created.ino)) return;
     const atPath = fs.lstatSync(filePath, { bigint: true });
     if (!atPath.isFile() || atPath.nlink !== 1n) return;
-    if (!hasVerifiableInode(atPath.ino)) return;
-    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    if (!isSameFileIdentity(atPath, created)) return;
     fs.unlinkSync(filePath);
   } catch {
     // Best-effort cleanup; the refusal the caller is about to rethrow is the
@@ -169,8 +183,7 @@ async function unlinkVerifiedCreatedEntryAsync(
     if (!hasVerifiableInode(created.ino)) return;
     const atPath = await fs.promises.lstat(filePath, { bigint: true });
     if (!atPath.isFile() || atPath.nlink !== 1n) return;
-    if (!hasVerifiableInode(atPath.ino)) return;
-    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    if (!isSameFileIdentity(atPath, created)) return;
     await fs.promises.unlink(filePath);
   } catch {
     // Best-effort cleanup; the refusal the caller is about to rethrow is the
