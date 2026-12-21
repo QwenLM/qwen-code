@@ -349,11 +349,13 @@ describe.skipIf(process.platform === 'win32')(
       },
     );
 
-    it.runIf(process.platform === 'linux')(
-      'waits for directory initialization before returning a drain proof',
-      async () => {
-        const { postRaw, installRequest } = await startExternalWorker();
-        const retire = vi.spyOn(ManagedToolExecutor.prototype, 'retireSsh');
+    it
+      .runIf(process.platform === 'linux')
+      .each(['close', 'retireSsh'] as const)(
+      'waits for directory initialization before %s completes',
+      async (method) => {
+        const { worker, postRaw, installRequest } = await startExternalWorker();
+        const shutdown = vi.spyOn(ManagedToolExecutor.prototype, method);
         const ensure = ManagedContextMount.prototype.ensureDirectory;
         let finished = false;
         vi.spyOn(
@@ -363,7 +365,7 @@ describe.skipIf(process.platform === 'win32')(
           this: ManagedContextMount,
           cwd,
         ) {
-          await vi.waitFor(() => expect(retire).toHaveBeenCalled());
+          await vi.waitFor(() => expect(shutdown).toHaveBeenCalled());
           const result = await ensure.call(this, cwd);
           finished = result !== undefined;
           return result;
@@ -377,6 +379,13 @@ describe.skipIf(process.platform === 'win32')(
             ManagedContextMount.prototype.ensureDirectory,
           ).toHaveBeenCalled(),
         );
+        if (method === 'close') {
+          const request = Promise.allSettled([installing]);
+          await worker.close();
+          expect(finished).toBe(true);
+          await request;
+          return;
+        }
         const stop = await postRaw(
           '/internal/managed-runtime/v2/publication:stop-drained',
           { protocolVersion: 2, channel: 'all' },

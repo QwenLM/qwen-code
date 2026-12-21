@@ -2516,6 +2516,7 @@ export class ManagedToolExecutor {
 
   async close(): Promise<void> {
     this.closing = true;
+    await this.contextInstalls;
     await Promise.all([this.mcp?.close(), this.hooks?.close()]);
     const inFlightPromises: Array<Promise<unknown>> = [];
     for (const entry of this.entryIndex.activeEntries) {
