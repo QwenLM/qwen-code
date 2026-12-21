@@ -19,7 +19,7 @@ import {
   it,
   vi,
 } from 'vitest';
-import { gitEnv } from '@qwen-code/qwen-code-core';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {

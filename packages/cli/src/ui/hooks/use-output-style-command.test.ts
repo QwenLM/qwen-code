@@ -8,18 +8,20 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { Config, OutputStyleDefinition } from '@qwen-code/qwen-code-core';
-import {
-  BUILT_IN_OUTPUT_STYLES,
-  loadOutputStyleCatalog,
-} from '@qwen-code/qwen-code-core';
+import { BUILT_IN_OUTPUT_STYLES } from '@qwen-code/qwen-code-core/core/output-styles.js';
+import { loadOutputStyleCatalog } from '@qwen-code/qwen-code-core/core/output-style-files.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { useOutputStyleCommand } from './use-output-style-command.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return { ...actual, loadOutputStyleCatalog: vi.fn() };
-});
+vi.mock(
+  '@qwen-code/qwen-code-core/core/output-style-files.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/core/output-style-files.js')
+    >()),
+    loadOutputStyleCatalog: vi.fn(),
+  }),
+);
 const mockedLoadCatalog = vi.mocked(loadOutputStyleCatalog);
 
 const CUSTOM_STYLE: OutputStyleDefinition = {

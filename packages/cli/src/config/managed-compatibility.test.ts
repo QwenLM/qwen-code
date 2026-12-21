@@ -13,6 +13,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { describeTree as describeTreeUnder } from '../test-utils/describe-tree.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { ExtensionStore } from '@qwen-code/qwen-code-core/extension/extension-store.js';
+import yargs from 'yargs';
+import { acpChildExtraArgs } from '../serve/acp-child-extra-args.js';
+import {
+  DEFAULT_COMMAND_OPTIONS,
+  TOP_LEVEL_GLOBAL_OPTIONS,
+} from './top-level-options.js';
 import {
   evaluateManagedCompatibility,
   type ManagedCompatibilityRuntime,
@@ -310,6 +316,57 @@ describe('evaluateManagedCompatibility', () => {
     };
 
     await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+  });
+
+  it('classifies an OpenAI logging directory option without admitting injected or unknown arguments', async () => {
+    const unknownArg = {
+      status: 'unknown',
+      reason: 'the daemon forwards an argument the evaluation does not know',
+    };
+    runtime.forwardedArgs = [
+      `--openai-logging-dir=${path.join(root, 'session-openai-logs')}`,
+    ];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    runtime.forwardedArgs = ['--openai-logging-dir=--yolo'];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    runtime.forwardedArgs = [
+      '--openai-logging-dir',
+      path.join(root, 'session-openai-logs'),
+    ];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    for (const rejected of [
+      ['--openai-logging-dir'],
+      ['--openai-logging-dir='],
+      ['--openai-logging-dir', ''],
+      ['--openai-logging-dir', '--yolo'],
+      ['--openai-logging-dir', '-logs'],
+      [
+        `--openai-logging-dir=${path.join(root, 'session-openai-logs')}`,
+        '--managed-extensions',
+      ],
+    ]) {
+      runtime.forwardedArgs = rejected;
+      await expect(evaluate()).resolves.toEqual(unknownArg);
+    }
+
+    for (const dirValue of ['--yolo', '-logs']) {
+      const forwarded = acpChildExtraArgs({ openaiLoggingDir: dirValue });
+      expect(forwarded).toEqual([`--openai-logging-dir=${dirValue}`]);
+      const parsed = yargs(['--acp', ...(forwarded ?? [])])
+        .options(TOP_LEVEL_GLOBAL_OPTIONS)
+        .options(DEFAULT_COMMAND_OPTIONS)
+        .strict()
+        .exitProcess(false)
+        .fail((msg) => {
+          throw new Error(msg);
+        })
+        .parseSync() as Record<string, unknown>;
+      expect(parsed['openaiLoggingDir']).toBe(dirValue);
+      expect(parsed['yolo']).not.toBe(true);
+    }
   });
 
   it('defers when a user-scoped setting enables LSP', async () => {

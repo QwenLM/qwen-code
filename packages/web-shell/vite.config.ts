@@ -1,4 +1,5 @@
 import { pierreResources } from './pierre-build';
+import { webShellThemes } from './theme-build';
 import { exceljsBrowser } from './exceljs-build';
 import { createConnection } from 'node:net';
 import { resolve } from 'node:path';
@@ -241,6 +242,7 @@ export default defineConfig(({ command }) => ({
     ],
   },
   plugins: [
+    webShellThemes(),
     pierreResources(),
     exceljsBrowser(),
     react(),
@@ -281,6 +283,7 @@ export default defineConfig(({ command }) => ({
     dedupe: ['react', 'react-dom', '@qwen-code/sdk'],
   },
   build: {
+    reportCompressedSize: process.env['QWEN_CI_TEST_TREE'] !== '1',
     // Avoid esbuild lowering xterm's logical assignments into invalid code.
     target: WEB_SHELL_BUILD_TARGET,
     outDir: '../dist',
@@ -329,6 +332,7 @@ export default defineConfig(({ command }) => ({
       [MANAGED_AGENT_PUBLIC_ROUTE_PROXY]: managedAgentJavaProxy,
       '/health': daemonProxy,
       '/capabilities': daemonProxy,
+      '/api/preview-bridge/sessions': daemonProxy,
       // Web Shell brand (`GET /brand`). Without it the SPA fallback answers with
       // index.html in dev; the client swallows the parse failure and silently
       // keeps the built-in name and logo, so a locally configured `ui.brand`
@@ -340,9 +344,13 @@ export default defineConfig(({ command }) => ({
       // it the SPA fallback answers with index.html and the dialog fails JSON
       // parsing in dev.
       '/daemon/status': daemonProxy,
+      '/daemon/cleanup': daemonProxy,
+      '/daemon/inbox/agent': daemonProxy,
       '/remote-access': daemonProxy,
       '/standalone/sessions': daemonProxy,
       '/session': daemonProxy,
+      // Multiplexed SSE used by session-scoped management views.
+      '/events': daemonProxy,
       '/permission': daemonProxy,
       '^/workspaces/[^/]+/agent(?:/|$)': daemonProxy,
       '/agent-hosts': daemonProxy,

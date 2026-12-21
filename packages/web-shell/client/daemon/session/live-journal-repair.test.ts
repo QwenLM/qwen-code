@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonEvent } from '@qwen-code/sdk/daemon';
 import {
+  findLiveJournalCheckpointIndex,
   findLiveJournalRepairSuffix,
   findLiveJournalRepairTarget,
 } from './live-journal-repair.js';
@@ -137,5 +138,76 @@ describe('live journal repair validation', () => {
       findLiveJournalRepairSuffix(replay.slice(0, 2), 'prompt-1'),
     ).toBeUndefined();
     expect(findLiveJournalRepairSuffix(replay, 'prompt-2')).toBeUndefined();
+  });
+
+  it('anchors the repair checkpoint before a preserved opening user message in liveJournal', () => {
+    const compactedUser = update(1, 'prompt-compress', 'user_message_chunk');
+    const compactedDone: DaemonEvent = {
+      id: 2,
+      v: 1,
+      type: 'turn_complete',
+      promptId: 'prompt-compress',
+      data: { promptId: 'prompt-compress', stopReason: 'end_turn' },
+    };
+    const openingUser = update(3, 'prompt-live', 'user_message_chunk');
+    const openingUserExtra = update(4, 'prompt-live', 'user_message_chunk');
+    const liveMarker = marker('prompt-live');
+    const tail = update(10, 'prompt-live', 'agent_message_chunk');
+
+    // Legacy shape: marker sits at the start of liveJournal -> checkpoint stays at marker
+    // and never walks back into compactedReplay.
+    const legacyLive = [liveMarker, tail];
+    const legacySource = [compactedUser, compactedDone, ...legacyLive];
+    const legacyTarget = findLiveJournalRepairTarget(
+      'session-1',
+      legacyLive,
+      10,
+      false,
+    );
+    expect(
+      findLiveJournalCheckpointIndex(legacySource, legacyLive, legacyTarget),
+    ).toBe(2);
+
+    // Preserved opening user prefix before marker -> checkpoint moves to the
+    // first preserved user chunk so repair replaces it without duplication.
+    const preservedLive = [openingUser, openingUserExtra, liveMarker, tail];
+    const preservedSource = [compactedUser, compactedDone, ...preservedLive];
+    const preservedTarget = findLiveJournalRepairTarget(
+      'session-1',
+      preservedLive,
+      10,
+      false,
+    );
+    expect(
+      findLiveJournalCheckpointIndex(
+        preservedSource,
+        preservedLive,
+        preservedTarget,
+      ),
+    ).toBe(2);
+
+    // Chained repair where sourceEvents is a repair suffix ending with the new liveJournal.
+    const chainedSource = [compactedDone, ...preservedLive];
+    expect(
+      findLiveJournalCheckpointIndex(
+        chainedSource,
+        preservedLive,
+        preservedTarget,
+      ),
+    ).toBe(1);
+
+    // Unrelated user prompt before the marker is not rolled into the checkpoint.
+    const foreignUser = update(3, 'prompt-other', 'user_message_chunk');
+    const foreignLive = [foreignUser, liveMarker, tail];
+    const foreignSource = [compactedUser, compactedDone, ...foreignLive];
+    const foreignTarget = findLiveJournalRepairTarget(
+      'session-1',
+      foreignLive,
+      10,
+      false,
+    );
+    expect(
+      findLiveJournalCheckpointIndex(foreignSource, foreignLive, foreignTarget),
+    ).toBe(3);
   });
 });

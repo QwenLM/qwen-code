@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { getTranslator } from '../i18n';
 import {
+  LIVE_MESSAGES_AR,
   LIVE_MESSAGES_EN,
   LIVE_MESSAGES_RU,
   LIVE_MESSAGES_ZH,
@@ -53,14 +54,17 @@ describe('Live Voice messages', () => {
     }
     expect(Object.keys(LIVE_MESSAGES_ZH).sort()).toEqual([...en].sort());
     expect(Object.keys(LIVE_MESSAGES_RU).sort()).toEqual([...en].sort());
+    expect(Object.keys(LIVE_MESSAGES_AR).sort()).toEqual([...en].sort());
   });
 
   it('are replaced by a stub of the same shape in the transcript build', () => {
     expect(Object.keys(transcriptStub).sort()).toEqual([
+      'LIVE_MESSAGES_AR',
       'LIVE_MESSAGES_EN',
       'LIVE_MESSAGES_RU',
       'LIVE_MESSAGES_ZH',
     ]);
+    expect(transcriptStub.LIVE_MESSAGES_AR).toEqual({});
     expect(transcriptStub.LIVE_MESSAGES_EN).toEqual({});
     expect(transcriptStub.LIVE_MESSAGES_ZH).toEqual({});
     expect(transcriptStub.LIVE_MESSAGES_RU).toEqual({});
@@ -72,9 +76,12 @@ describe('Live Voice messages', () => {
   // static import graph reaches the composer from the transcript entry even
   // though tree shaking removes it — so that half of the guard lives in
   // build-artifact.test.ts. This half keeps the strings from drifting back
-  // into the dictionary the transcript does embed.
-  it('are defined only here, not back in the main dictionary', () => {
-    const dictionary = readFileSync(join(CLIENT_DIR, 'i18n.tsx'), 'utf8');
-    expect(LIVE_KEY.test(dictionary)).toBe(false);
-  });
+  // into the catalogs the transcript embeds.
+  it.each(['i18n.tsx', 'i18n-zh-cn.ts'])(
+    'are defined outside the embedded catalog in %s',
+    (filename) => {
+      const dictionary = readFileSync(join(CLIENT_DIR, filename), 'utf8');
+      expect(dictionary).not.toMatch(LIVE_KEY);
+    },
+  );
 });

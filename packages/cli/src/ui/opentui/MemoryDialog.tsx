@@ -32,13 +32,12 @@ import {
   type EditorType,
 } from '@qwen-code/qwen-code-core/utils/editor.js';
 import {
-  getAutoMemoryRoot,
-  getAutoMemoryProjectStateDir,
   getUserAutoMemoryRoot,
   AUTO_MEMORY_INDEX_FILENAME,
 } from '@qwen-code/qwen-code-core/memory/paths.js';
 import { SettingScope, type LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
+import { getMemoryAdvisoryNotice } from '../utils/memory-advisory.js';
 import { formatRelativeTime } from '../utils/formatters.js';
 import { sanitizeTerminalText, truncateToWidth } from '../utils/textUtils.js';
 import {
@@ -98,7 +97,6 @@ function readOwner({ config, settings, host }: Props) {
     host,
     session: config.getSessionId(),
     cwd: config.getWorkingDir(),
-    project: config.getProjectRoot(),
     target: settings.workspace.path,
     trusted: settings.isTrusted,
     bare: config.getBareMode(),
@@ -107,7 +105,7 @@ function readOwner({ config, settings, host }: Props) {
     names: getAllMemoryFilenames().join('\0'),
     user: Storage.getGlobalQwenDir(),
     managedUser: getUserAutoMemoryRoot(),
-    managedProject: getAutoMemoryRoot(config.getProjectRoot()),
+    managedProject: config.getProjectAutoMemoryRoot(),
   };
 }
 type Owner = NonNullable<ReturnType<typeof readOwner>>;
@@ -265,7 +263,7 @@ function MemoryView({
     let cancelled = false;
     void fs
       .readFile(
-        path.join(getAutoMemoryProjectStateDir(owner.project), 'meta.json'),
+        path.join(path.dirname(owner.managedProject), 'meta.json'),
         'utf8',
       )
       .then((content) => {
@@ -280,7 +278,7 @@ function MemoryView({
     return () => {
       cancelled = true;
     };
-  }, [owner.project, active]);
+  }, [owner.managedProject, active]);
   const assertOwner = () => {
     if (!active())
       throw new Error('Memory owner changed. Close and reopen this dialog.');
@@ -305,10 +303,11 @@ function MemoryView({
           : path.relative(owner.cwd, project) || path.basename(project),
       }),
   ];
+  const advisoryNotice = getMemoryAdvisoryNotice();
   const regionHeight = availableTerminalHeight ?? height;
   const contentWidth =
     regionHeight >= 3 ? dialogContentWidth(width) : Math.max(0, width - 4);
-  const bodyCap = [...(error ? [error] : []), ...rows].reduce(
+  const bodyCap = [...(error ? [error] : []), ...rows, advisoryNotice].reduce(
     (total, row) =>
       total +
       wrappedRows(sanitizeTerminalText(row), Math.max(1, contentWidth - 1)),
@@ -527,6 +526,9 @@ function MemoryView({
             {sanitizeTerminalText(row)}
           </text>
         ))}
+        <text fg={C.dim} width="100%" wrapMode="word">
+          {sanitizeTerminalText(advisoryNotice)}
+        </text>
       </scrollbox>
       {!layout.compact && (
         <text fg={C.dim}>{t('Enter to confirm · Esc to cancel')}</text>

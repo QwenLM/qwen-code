@@ -7,17 +7,21 @@
 import {
   ManagedDingtalkAdapter,
   createManagedDingtalkDeps,
+  dingtalkSettings,
 } from '@qwen-code/channel-dingtalk';
 import { loadSettings } from '../../config/settings.js';
 import { resolveProxyUrl } from './proxy.js';
-import { createManagedChannelCommand } from './managed-channel-command.js';
+import {
+  createManagedChannelCommand,
+  type ManagedChannelCommandSpec,
+} from './managed-channel-command.js';
 
 // H5d of #12827: the DingTalk reference adapter on the managed path. An
 // experimental, explicitly selected entry: `qwen channel start` never picks
 // it, and it drives no model — it routes inbound robot messages into bound
 // Sessions through the control plane and sends the receipted replies back.
 
-export const managedDingtalkCommand = createManagedChannelCommand({
+export const managedDingtalkSpec: ManagedChannelCommandSpec = {
   command: 'managed-dingtalk <name>',
   adapterType: 'dingtalk',
   label: 'DingTalk',
@@ -35,12 +39,22 @@ export const managedDingtalkCommand = createManagedChannelCommand({
       undefined,
       settings.merged.proxy as string | undefined,
     );
+    // The card API exchanges its access token from the robot app credential;
+    // pass the parsed credential so the deps supply the card send (H5e). The
+    // adapter still gates card rendering on its capability and cardTemplateId.
+    const credentials = dingtalkSettings(channel.config);
     return new ManagedDingtalkAdapter({
       name: channel.name,
       cwd: channel.config.cwd,
       config: channel.config,
       controlPlane,
-      deps: createManagedDingtalkDeps(proxy),
+      deps: createManagedDingtalkDeps(proxy, {
+        clientId: credentials.clientId,
+        clientSecret: credentials.clientSecret,
+      }),
     });
   },
-});
+};
+
+export const managedDingtalkCommand =
+  createManagedChannelCommand(managedDingtalkSpec);

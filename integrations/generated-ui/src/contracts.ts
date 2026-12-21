@@ -15,6 +15,8 @@ export const BUNDLED_APP_URI = 'ui://qwen-code-generated-ui/view-v1.html';
 export const META_KEY = 'qwen/generated-ui';
 export const MAX_RESULT_CHARS = 24_000;
 export const MAX_RESULT_BYTES = 24_000;
+/** Names one card for its saved view state; not part of the document hash. */
+export const CARD_ID = /^gc_[A-Za-z0-9_-]{16,64}$/;
 const NON_BLANK_TEXT = /[^\s\u200c\u200d]/u;
 const textSchema = z.string({
   error: (issue) =>
@@ -28,6 +30,10 @@ export const showInputSchema = z
     html: textSchema.min(1).max(12_000),
     css: textSchema.max(6000),
     javascript: textSchema.max(12_000),
+    revises: z
+      .string({ error: 'Expected the cardId of an earlier card.' })
+      .regex(CARD_ID, 'Expected the cardId of an earlier card.')
+      .optional(),
   })
   .strict();
 
@@ -36,6 +42,8 @@ export type ShowInput = z.infer<typeof showInputSchema>;
 export const documentSchema = showInputSchema.extend({
   schemaVersion: z.literal(1),
   documentId: z.string().regex(/^g1_[0-9a-f]{64}$/),
+  // Results recorded before card ids existed have none and do not persist.
+  cardId: z.string().regex(CARD_ID).optional(),
 });
 
 export type GeneratedDocument = z.infer<typeof documentSchema>;
@@ -45,6 +53,7 @@ const publicResultSchema = documentSchema.pick({
   documentId: true,
   title: true,
   summary: true,
+  cardId: true,
 });
 
 const resultSchema = z
@@ -71,6 +80,12 @@ export function serializeDocument(input: ShowInput): string {
 
 export function hashDocument(input: ShowInput): string {
   return `g1_${bytesToHex(sha256(utf8ToBytes(serializeDocument(input))))}`;
+}
+
+function mintCardId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  const base64 = btoa(String.fromCharCode(...bytes));
+  return `gc_${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`;
 }
 
 function checkResultBudget(value: unknown): void {
@@ -117,6 +132,7 @@ export function createShowResult(input: unknown): CallToolResult {
   const document: GeneratedDocument = {
     schemaVersion: 1,
     documentId: hashDocument(data),
+    cardId: mintCardId(),
     ...data,
   };
   const result: CallToolResult = {
@@ -126,6 +142,7 @@ export function createShowResult(input: unknown): CallToolResult {
       documentId: document.documentId,
       title: document.title,
       summary: document.summary,
+      cardId: document.cardId,
     },
     _meta: { [META_KEY]: document },
   };
@@ -147,6 +164,8 @@ export function parseToolResult(value: unknown): GeneratedDocument {
     summary.documentId !== document.documentId ||
     summary.title !== document.title ||
     summary.summary !== document.summary ||
+    // Results recorded before revisions name no card in structured content.
+    (summary.cardId !== undefined && summary.cardId !== document.cardId) ||
     !NON_BLANK_TEXT.test(document.title) ||
     !NON_BLANK_TEXT.test(document.summary) ||
     sweep(document.title) !== document.title ||

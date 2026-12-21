@@ -117,7 +117,7 @@ Then the gate matching what you touched:
 
 | Touched                                            | Also run                                                                                                                                       |
 | -------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `packages/cli/src/config/settingsSchema.ts`        | `npm run generate:settings-schema`, and commit the regenerated `packages/vscode-ide-companion/schemas/settings.schema.json` in the same commit |
+| `packages/settings/src/config/settingsSchema.ts`   | `npm run generate:settings-schema`, and commit the regenerated `packages/vscode-ide-companion/schemas/settings.schema.json` in the same commit |
 | user-facing strings, `i18n/locales/*`              | `npm run check-i18n`                                                                                                                           |
 | `package.json` or dependencies                     | `npm run check:lockfile`                                                                                                                       |
 | `scripts/`                                         | `npm run test:scripts` — plain `npm test` does not cover it                                                                                    |

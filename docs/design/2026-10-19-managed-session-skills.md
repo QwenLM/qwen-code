@@ -37,6 +37,18 @@ inconsistent pins fail visibly.
 Keep OpenAPI, generated Web Shell types, the surface registry, and admission
 contract tests synchronized. There is no schema migration or new durable state.
 
+### Public Session catalog
+
+Public integrations need the same `/` Skill candidates as Web Shell, including
+standalone Skills from the initial selection while the first installation is
+pending. `GET /v1/agents/sessions/{sessionId}/skills` uses the same catalog
+service and `READER_ACTOR` authorization as the Web Shell query. On success,
+both return `Cache-Control: no-store` and the same ordered `skills` array of
+names and descriptions. After installation, the query uses the active
+configuration. Both routes require a trusted actor and check current Session
+access before reading Skill metadata. The query reads persisted state without
+starting a Runtime or Harness.
+
 ### Composer
 
 The Java provider exposes an optional catalog reader. A Session-scoped hook loads
@@ -89,6 +101,9 @@ catalog, model loop, Plan policy, and focused tests. This extends the existing
    and Shell. Restore/recovery does not replay a completed activation.
 6. Session switching, provider changes, request errors, and late replies cannot
    expose a previous Session's Skills.
+7. For the same authorized reader and Session, both routes return identical
+   catalogs and success cache headers, including before the first installation.
+   Missing actors and insufficient access fail on both surfaces.
 
 The executable plan and results live in
 `.qwen/e2e-tests/managed-session-skills.md`. Run focused Java and TypeScript

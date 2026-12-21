@@ -1,5 +1,6 @@
 import { configDefaults, defineConfig } from 'vitest/config';
 import { resolve } from 'node:path';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 import { pierreResources } from './pierre-build';
 
 export default defineConfig({
@@ -19,6 +20,7 @@ export default defineConfig({
     },
   },
   test: {
+    sequence: linuxUnitSequence,
     server: { deps: { inline: ['@pierre/diffs'] } },
     setupFiles: ['./test/setup.ts'],
     // Same shared-ECS ceilings as packages/cli: the jsdom component tests

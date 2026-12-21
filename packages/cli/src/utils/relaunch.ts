@@ -7,7 +7,10 @@
 import { spawn } from 'node:child_process';
 import { isatty } from 'node:tty';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import type { JsInterpreterCommand } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
+import {
+  cliInvocationArgs,
+  type JsInterpreterCommand,
+} from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import {
   RELAUNCH_EXIT_CODE,
   UPDATE_ON_EXIT_MESSAGE,
@@ -129,14 +132,14 @@ export async function relaunchAppInChildProcess(
   const script = process.argv[1];
   const scriptArgs = process.argv.slice(2);
   const command = options?.interpreter?.command ?? process.execPath;
-  const nodeArgs = [
-    ...(options?.interpreter?.runtime === 'bun'
+  const args = [...additionalScriptArgs, ...scriptArgs];
+  const execArgs =
+    options?.interpreter?.runtime === 'bun'
       ? ['--expose-gc']
-      : [...getRelaunchExecArgv(), ...additionalNodeArgs]),
-    script,
-    ...additionalScriptArgs,
-    ...scriptArgs,
-  ];
+      : [...getRelaunchExecArgv(), ...additionalNodeArgs];
+  const nodeArgs = options?.interpreter
+    ? [...execArgs, script, ...args]
+    : cliInvocationArgs(execArgs, script, args);
   const createChildEnv = (): NodeJS.ProcessEnv => {
     const env: NodeJS.ProcessEnv = {
       ...process.env,

@@ -22,7 +22,10 @@ import {
 import { ManagedSessionWorktrees } from './ManagedSessionWorktrees';
 import { ManagedWorktreePopover } from './ManagedWorktreePopover';
 import { ChatEditor } from '../ChatEditor';
-import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
+import type {
+  WorkspaceSelectorMenuItem,
+  WorkspaceSelectorOption,
+} from '../WorkspaceSelector';
 import { HostLabel } from '../workspaces/HostLabel';
 import { WelcomeHeader, type WelcomeHeaderProps } from '../WelcomeHeader';
 import {
@@ -59,7 +62,6 @@ import {
   DialogTitle,
 } from '../ui/dialog';
 import { Input } from '../ui/input';
-import { DropdownMenuItem, DropdownMenuSeparator } from '../ui/dropdown-menu';
 import {
   Select,
   SelectContent,
@@ -239,6 +241,9 @@ export function WorkspaceBindingCreator({
   creationSkills,
   handoff,
   onOpenHandoffSource,
+  unconfirmed,
+  onUnconfirmedRetry,
+  onUnconfirmedDiscard,
   renderWelcomeHeader,
   renderWelcomeFooter,
   renderComposerFooter,
@@ -261,6 +266,15 @@ export function WorkspaceBindingCreator({
   creationSkills?: ManagedCreationSkillsSource;
   handoff?: import('./managed-recovery-handoff').ManagedRecoveryHandoff;
   onOpenHandoffSource?: () => void;
+  /**
+   * The page's unconfirmed new-task prompt. This surface replaces the
+   * transcript, so the notice and both actions have to live here — and its
+   * editor is the only place the draft can be handed back to.
+   */
+  unconfirmed?: { text: string; input?: readonly ManagedInputBlock[] };
+  onUnconfirmedRetry?: () => void;
+  /** Resolves false when the durable record could not be cleared. */
+  onUnconfirmedDiscard?: () => Promise<boolean>;
   /**
    * Host welcome renderer for the creation surface, passed through from the
    * managed page so the first screen a user reaches does not keep the built-in
@@ -1374,6 +1388,35 @@ export function WorkspaceBindingCreator({
     <div
       className={`${directInput ? shellStyles.appChatEmpty : ''} flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-2`}
     >
+      {unconfirmed && (
+        <div className="space-y-2 text-sm" data-managed-unconfirmed>
+          <p role="alert" className="text-destructive">
+            {t('managed.uncertain')}
+          </p>
+          <div className="flex flex-wrap gap-2">
+            {onUnconfirmedRetry && (
+              <Button disabled={busy} onClick={onUnconfirmedRetry}>
+                {t('managed.retry')}
+              </Button>
+            )}
+            {onUnconfirmedDiscard && (
+              <Button
+                variant="ghost"
+                disabled={busy}
+                onClick={async () => {
+                  if (!(await onUnconfirmedDiscard())) return;
+                  // This surface owns the only editor that can take the draft
+                  // back; the page's composer is not mounted here.
+                  editor.current?.setText(unconfirmed.text);
+                  restoreManagedAttachments(editor.current, unconfirmed.input);
+                }}
+              >
+                {t('managed.discard')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       {handoff && (
         <div className="space-y-2 rounded-md border p-3 text-sm" role="status">
           <p>{recoveryText('managed.recovery.handoffNotice')}</p>
@@ -1863,6 +1906,7 @@ export function WorkspaceBindingCreator({
               }
               showChatWidthToggle={false}
               contextChipPlacement="below"
+              mobileControlsRow
               gitContextControl={worktreeControl}
               currentModel={composerFooterModel}
               modelControlsDisabled={
@@ -1934,15 +1978,15 @@ export function WorkspaceBindingCreator({
               }))}
               selectedWorkspaceCwd={pending?.workspaceId ?? selected}
               workspaceSelectorAlwaysVisible
-              workspaceMenuItems={
-                <>
-                  {onSelectDaemonWorkspace &&
-                    daemonWorkspaces?.map((item) => (
-                      <DropdownMenuItem
-                        key={item.id}
-                        disabled={!item.trusted || Boolean(pendingWorkspace)}
-                        title={item.cwd}
-                        onSelect={() => {
+              workspaceMenuItems={[
+                ...(onSelectDaemonWorkspace
+                  ? (daemonWorkspaces ?? []).map<WorkspaceSelectorMenuItem>(
+                      (item) => ({
+                        key: item.id,
+                        disabled: !item.trusted || Boolean(pendingWorkspace),
+                        title: item.cwd,
+                        searchText: `${item.label}\n${item.cwd}`,
+                        onSelect: () => {
                           if (
                             interactive &&
                             !creationOnly &&
@@ -1956,54 +2000,60 @@ export function WorkspaceBindingCreator({
                             item.trusted
                           )
                             onSelectDaemonWorkspace(item);
-                        }}
-                      >
-                        {item.label}
-                        {item.hostOrigin &&
-                          item.hostOrigin !== window.location.origin && (
-                            <span className="ml-auto flex items-center gap-1.5 text-muted-foreground">
-                              <HostLabel origin={item.hostOrigin} />
-                            </span>
-                          )}
-                      </DropdownMenuItem>
-                    ))}
-                  {onSelectDaemonWorkspace &&
-                    Boolean(daemonWorkspaces?.length) && (
-                      <DropdownMenuSeparator />
-                    )}
-                  <DropdownMenuItem
-                    disabled={
-                      !supported ||
-                      !items.some(
-                        (item) =>
-                          item.workspaceId === selected &&
-                          item.canCreateSession,
-                      )
-                    }
-                    onSelect={() => setCwdDraft(cwdRelative)}
-                  >
-                    {t('managed.workspaceWorkingDirectory')}
-                  </DropdownMenuItem>
-                  {canImportLocalDirectory && binding.directories && (
-                    <DropdownMenuItem
-                      disabled={Boolean(pendingWorkspace)}
-                      onSelect={() => void browseDirectories()}
-                    >
-                      {t('managed.workspaceChooseDirectory')}
-                    </DropdownMenuItem>
-                  )}
-                  <DropdownMenuItem
-                    onSelect={() => setRevision((value) => value + 1)}
-                  >
-                    {t('managed.refresh')}
-                  </DropdownMenuItem>
-                  {nextCursor && (
-                    <DropdownMenuItem onSelect={() => void loadMore()}>
-                      {t('managed.more')}
-                    </DropdownMenuItem>
-                  )}
-                </>
-              }
+                        },
+                        label: (
+                          <>
+                            {item.label}
+                            {item.hostOrigin &&
+                              item.hostOrigin !== window.location.origin && (
+                                <span className="ms-auto flex items-center gap-1.5 text-muted-foreground">
+                                  <HostLabel origin={item.hostOrigin} />
+                                </span>
+                              )}
+                          </>
+                        ),
+                      }),
+                    )
+                  : []),
+                ...(onSelectDaemonWorkspace && Boolean(daemonWorkspaces?.length)
+                  ? [{ kind: 'separator' as const, key: 'daemon-separator' }]
+                  : []),
+                {
+                  key: 'working-directory',
+                  disabled:
+                    !supported ||
+                    !items.some(
+                      (item) =>
+                        item.workspaceId === selected && item.canCreateSession,
+                    ),
+                  onSelect: () => setCwdDraft(cwdRelative),
+                  label: t('managed.workspaceWorkingDirectory'),
+                },
+                ...(canImportLocalDirectory && binding.directories
+                  ? [
+                      {
+                        key: 'choose-directory',
+                        disabled: Boolean(pendingWorkspace),
+                        onSelect: () => void browseDirectories(),
+                        label: t('managed.workspaceChooseDirectory'),
+                      },
+                    ]
+                  : []),
+                {
+                  key: 'refresh',
+                  onSelect: () => setRevision((value) => value + 1),
+                  label: t('managed.refresh'),
+                },
+                ...(nextCursor
+                  ? [
+                      {
+                        key: 'more',
+                        onSelect: () => void loadMore(),
+                        label: t('managed.more'),
+                      },
+                    ]
+                  : []),
+              ]}
               scratchWorkspaceSupported={
                 interactive && workspaceCreationSupported
               }

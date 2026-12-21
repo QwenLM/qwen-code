@@ -5,10 +5,9 @@
  */
 
 /**
- * Headless runs each scripted scenario twice, with
- * `experimental.unifiedAgentLoop` off and on, and the two runs must send the
- * model the same requests and print the same stream-json frames. Differences
- * the shared loop makes on purpose are asserted separately below.
+ * Headless runs each scripted scenario on the event-bus kernel: each model
+ * round runs in its own `runAgentLoop` call, and the run ends as the
+ * scenario expects.
  */
 
 import { spawn } from 'node:child_process';
@@ -44,8 +43,15 @@ interface Scenario {
    * every stream-json `can_use_tool` request.
    */
   approve?: boolean;
-  /** The exit code both runs must end with; defaults to 0. */
+  /** The exit code the run must end with; defaults to 0. */
   exitCode?: number;
+  /** The model requests the run sends, its subagents' included. */
+  requests: number;
+  /**
+   * The text of the run's last result frame; unset for a run that stops at
+   * a limit without one.
+   */
+  answer?: string;
   /**
    * The main session's model rounds; defaults to one per main-session
    * request. A round that resends its request counts once.
@@ -62,11 +68,11 @@ interface Scenario {
     subagentRequest: number | undefined,
   ) => FakeOpenAIResponse;
   /**
-   * The model rounds the scenario's subagents send; with the setting on each
-   * goes out on the shared loop's round, which the debug log records.
+   * The model rounds the scenario's subagents send; each goes out on the
+   * shared loop's round, which the debug log records.
    */
   subagentRounds?: number;
-  /** The tool batches the subagents run on the shared loop with it on. */
+  /** The tool batches the subagents run on the shared loop. */
   subagentBatches?: number;
   subagentRecovery?: { requests: number; answer: string };
 }
@@ -79,30 +85,22 @@ interface Run {
   /** The `tool_use_id` of each `can_use_tool` request, in order. */
   approvals: string[];
   /** Subagent model rounds sent on the shared agent loop. */
-  sharedSubagentRounds: number;
+  subagentRounds: number;
   /** Subagent tool batches run on the shared agent loop. */
-  sharedSubagentBatches: number;
-  /** Subagent rounds run on the shared loop's event-bus kernel. */
-  kernelSubagentRounds: number;
-  /** Main-session rounds run on the shared loop's event-bus kernel. */
-  kernelMainRounds: number;
+  subagentBatches: number;
+  /** Main-session rounds, each its own `runAgentLoop` call. */
+  mainRounds: number;
   subagentRequests: number;
 }
 
 /** The debug-log line of a subagent round on the shared agent loop. */
-const SHARED_SUBAGENT_ROUND =
-  /subagent \S+ round \d+ on the shared agent loop/g;
-
-/** The debug-log line of a subagent round on the event-bus kernel. */
-const KERNEL_SUBAGENT_ROUND =
-  /subagent \S+ round \d+ on the shared agent loop on the event bus/g;
+const SUBAGENT_ROUND = /subagent \S+ round \d+ on the shared agent loop/g;
 
 /** The debug-log line of each `runAgentLoop` call on the event-bus kernel. */
 const KERNEL_RUN = /runAgentLoopOnBus started/g;
 
 /** The debug-log line of a subagent tool batch on the shared agent loop. */
-const SHARED_SUBAGENT_BATCH =
-  /subagent \S+ round \d+ tool batch on the shared loop/g;
+const SUBAGENT_BATCH = /subagent \S+ round \d+ tool batch on the shared loop/g;
 
 /** The system prompt of the scenarios' subagent. */
 const SUBAGENT_MARKER = 'PARITY_SUBAGENT_PROMPT';
@@ -150,6 +148,9 @@ function debugLog(runtimeDir: string): string {
 
 const toolResults = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'tool').length;
+
+/** Whether a stream-json frame is a run's result. */
+const isResult = (frame: unknown) => (frame as JsonObject)['type'] === 'result';
 
 const userTurns = (messages: JsonObject[]) =>
   messages.filter((message) => message['role'] === 'user').length;
@@ -245,7 +246,7 @@ function streamFrames(stdout: string, dir: string): unknown[] {
     });
 }
 
-describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
+describe('headless agent loop', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer | undefined;
 
@@ -255,11 +256,6 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
       : '127.0.0.1,localhost';
     vi.stubEnv('NO_PROXY', noProxy);
     vi.stubEnv('no_proxy', noProxy);
-    vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
-    // The kernel leg of the nightly matrix sets this in the ambient env;
-    // without the stub it would override the per-arm kernel setting and the
-    // suite would compare a different pair than on the other legs.
-    vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
   });
 
   afterEach(async () => {
@@ -269,18 +265,11 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     await rig?.cleanup();
   });
 
-  async function run(
-    scenario: Scenario,
-    shared: boolean,
-    kernel = false,
-  ): Promise<Run> {
+  async function run(scenario: Scenario): Promise<Run> {
     await server?.close();
     rig = new TestRig();
     await rig.setup(`agent-loop-parity ${scenario.name}`, {
-      settings: {
-        ...scenario.settings,
-        experimental: { unifiedAgentLoop: shared, eventBusAgentLoop: kernel },
-      },
+      settings: scenario.settings,
     });
     const dir = rig.testDir!;
     scenario.prepare?.(rig);
@@ -384,34 +373,25 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     expect(readdirSync(join(dir, '.qwen-home')).sort()).toEqual(homeBefore);
     const log = debugLog(runtimeDir);
     const count = (line: RegExp) => log.match(line)?.length ?? 0;
-    // AgentCore's rounds on the kernel are `runAgentLoop` calls too.
-    const kernelSubagentRounds = count(KERNEL_SUBAGENT_ROUND);
-    return {
+    // AgentCore's rounds are `runAgentLoop` calls too.
+    const subagentRounds = count(SUBAGENT_ROUND);
+    const result = {
       exitCode,
       requests: modelRequests(server, dir),
       frames: streamFrames(stdout, dir),
       stderr,
       approvals,
       subagentRequests,
-      sharedSubagentRounds: count(SHARED_SUBAGENT_ROUND),
-      sharedSubagentBatches: count(SHARED_SUBAGENT_BATCH),
-      kernelSubagentRounds,
-      kernelMainRounds: count(KERNEL_RUN) - kernelSubagentRounds,
+      subagentRounds,
+      subagentBatches: count(SUBAGENT_BATCH),
+      mainRounds: count(KERNEL_RUN) - subagentRounds,
     };
-  }
-
-  /** The current loop, the shared loop, and the shared loop on the kernel. */
-  async function arms(scenario: Scenario) {
-    const current = await run(scenario, false);
-    const shared = await run(scenario, true);
-    const kernel = await run(scenario, true, true);
-    expect(current.kernelMainRounds + current.kernelSubagentRounds).toBe(0);
-    expect(shared.kernelMainRounds + shared.kernelSubagentRounds).toBe(0);
+    expect(result.requests).toHaveLength(scenario.requests);
     // The main session runs each round in its own `runAgentLoop` call.
-    expect(kernel.kernelMainRounds).toBe(
-      scenario.mainRounds ?? kernel.requests.length - kernel.subagentRequests,
+    expect(result.mainRounds).toBe(
+      scenario.mainRounds ?? result.requests.length - subagentRequests,
     );
-    return { current, shared, kernel };
+    return result;
   }
 
   const read = (file: string, id: string) =>
@@ -429,11 +409,15 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'plain text',
       prompt: 'Say hello.',
+      requests: 1,
+      answer: 'Hello there.',
       reply: () => ({ content: 'Hello there.' }),
     },
     {
       name: 'one tool',
       prompt: 'Read the readme.',
+      requests: 2,
+      answer: 'It says readme body.',
       prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
       reply: (messages, dir) =>
         toolResults(messages) === 0
@@ -443,6 +427,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'parallel read-only batch',
       prompt: 'Read both files.',
+      requests: 2,
+      answer: 'Both read.',
       prepare: (r) => {
         r.createFile('a.txt', 'alpha\n');
         r.createFile('b.txt', 'beta\n');
@@ -460,6 +446,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'mixed safe and unsafe calls',
       prompt: 'Read, write, read.',
+      requests: 2,
+      answer: 'Done.',
       prepare: (r) => r.createFile('in.txt', 'input\n'),
       reply: (messages, dir) =>
         toolResults(messages) === 0
@@ -479,6 +467,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'Code Mode exec with a nested call',
       prompt: 'Read the readme through exec.',
+      requests: 2,
+      answer: 'It says readme body.',
       settings: { tools: { codeModeOnly: true } },
       prepare: (r) => r.createFile('readme.txt', 'readme body\n'),
       reply: (messages, dir) =>
@@ -499,6 +489,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'cut-off edit',
       prompt: 'Write the notes.',
+      requests: 3,
+      answer: 'Understood.',
       // The cut-off reply is resent with a higher output limit.
       mainRounds: 2,
       reply: (messages, dir) =>
@@ -521,6 +513,7 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'tool budget edge',
       prompt: 'Read both files.',
+      requests: 1,
       args: ['--max-tool-calls', '1'],
       exitCode: 55,
       prepare: (r) => {
@@ -540,6 +533,7 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'tool budget edge in a sequential batch',
       prompt: 'Write both files.',
+      requests: 1,
       args: ['--max-tool-calls', '1'],
       exitCode: 55,
       reply: (messages, dir) =>
@@ -563,6 +557,7 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'tool budget counts a rejected call',
       prompt: 'Read, then write.',
+      requests: 1,
       args: ['--max-tool-calls', '1'],
       exitCode: 55,
       reply: (messages, dir) =>
@@ -582,6 +577,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'structured output with a sibling call',
       prompt: 'Answer in the schema.',
+      requests: 1,
+      answer: '{"answer":"42"}',
       args: [
         '--json-schema',
         JSON.stringify({
@@ -608,6 +605,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'a subagent that reads a file',
       prompt: 'Have the reader read the notes.',
+      requests: 4,
+      answer: 'Done.',
       prepare: (r) => {
         createSubagent(r);
         r.createFile('notes.txt', 'the notes\n');
@@ -626,6 +625,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: "a subagent's stream that drops and is retried",
       prompt: 'Have the reader answer.',
+      requests: 4,
+      answer: 'Done.',
       prepare: (r) => createSubagent(r),
       subagentRounds: 1,
       subagentRecovery: { requests: 2, answer: 'A reader answers.' },
@@ -644,6 +645,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'a subagent stopped at its turn limit',
       prompt: 'Have the reader read the notes.',
+      requests: 3,
+      answer: 'Done.',
       prepare: (r) => {
         createSubagent(r, 1);
         r.createFile('notes.txt', 'the notes\n');
@@ -660,6 +663,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'a subagent call of a tool it may not use, beside one it may',
       prompt: 'Have the reader read the notes.',
+      requests: 4,
+      answer: 'Done.',
       prepare: (r) => {
         createSubagent(r);
         r.createFile('notes.txt', 'the notes\n');
@@ -687,6 +692,8 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
     {
       name: 'a subagent whose model fails',
       prompt: 'Have the reader answer.',
+      requests: 3,
+      answer: 'Done.',
       prepare: (r) => createSubagent(r),
       subagentRounds: 1,
       reply: (messages) =>
@@ -699,42 +706,34 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
   ];
 
   it.each(scenarios.map((scenario) => [scenario.name, scenario] as const))(
-    '%s: same requests and output',
+    '%s',
     async (_name, scenario) => {
-      const { current, shared, kernel } = await arms(scenario);
+      const result = await run(scenario);
 
-      expect(current.exitCode).toBe(scenario.exitCode ?? 0);
-      expect(shared.exitCode).toBe(current.exitCode);
-      expect(shared.requests).toEqual(current.requests);
-      expect(shared.frames).toEqual(current.frames);
-      // The kernel must send and print what the shared loop does.
-      expect(kernel.exitCode).toBe(shared.exitCode);
-      expect(kernel.requests).toEqual(shared.requests);
-      expect(kernel.frames).toEqual(shared.frames);
-      // Only the run with the setting on sends its subagent rounds on the
-      // shared loop.
-      expect(current.sharedSubagentRounds).toBe(0);
-      expect(shared.sharedSubagentRounds).toBe(scenario.subagentRounds ?? 0);
-      expect(current.sharedSubagentBatches).toBe(0);
-      expect(shared.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
-      expect(kernel.kernelSubagentRounds).toBe(scenario.subagentRounds ?? 0);
-      expect(kernel.sharedSubagentBatches).toBe(scenario.subagentBatches ?? 0);
+      expect(result.exitCode).toBe(scenario.exitCode ?? 0);
+      const last = result.frames.filter(isResult).at(-1);
+      if (scenario.answer === undefined) expect(last).toBeUndefined();
+      else
+        expect(last).toMatchObject({
+          is_error: false,
+          result: scenario.answer,
+        });
+      expect(result.subagentRounds).toBe(scenario.subagentRounds ?? 0);
+      expect(result.subagentBatches).toBe(scenario.subagentBatches ?? 0);
       const recovery = scenario.subagentRecovery;
       if (recovery) {
-        for (const run of [current, shared, kernel]) {
-          expect(run.subagentRequests).toBe(recovery.requests);
-          expect(run.frames).toContainEqual({
-            type: 'user',
-            content: expect.arrayContaining([
-              expect.objectContaining({
-                type: 'tool_result',
-                tool_use_id: 'call_agent',
-                is_error: false,
-                content: expect.stringContaining(recovery.answer),
-              }),
-            ]),
-          });
-        }
+        expect(result.subagentRequests).toBe(recovery.requests);
+        expect(result.frames).toContainEqual({
+          type: 'user',
+          content: expect.arrayContaining([
+            expect.objectContaining({
+              type: 'tool_result',
+              tool_use_id: 'call_agent',
+              is_error: false,
+              content: expect.stringContaining(recovery.answer),
+            }),
+          ]),
+        });
       }
     },
     240_000,
@@ -743,40 +742,27 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
   it('ends a stream-json message past --max-session-turns at the limit (#15325)', async () => {
     const scenario: Scenario = {
       name: 'session turn cap',
+      requests: 1,
       messages: [message('first question'), message('second question')],
       args: ['--input-format', 'stream-json', '--max-session-turns', '1'],
       reply: (messages) => ({ content: `answer ${userTurns(messages)}` }),
     };
 
-    const { current, shared, kernel } = await arms(scenario);
-    const results = (frames: unknown[]) =>
-      frames.filter((frame) => (frame as JsonObject)['type'] === 'result');
+    const result = await run(scenario);
 
-    // The current loop reports the second message as a success that repeats
-    // the first answer, without asking the model.
-    expect(current.exitCode).toBe(0);
-    expect(current.requests).toHaveLength(1);
-    expect(results(current.frames)).toMatchObject([
-      { is_error: false, result: 'answer 1' },
+    // The run ends at the limit the way headless reports its own limit: the
+    // error on stderr and exit code 53.
+    expect(result.exitCode).toBe(53);
+    expect(result.frames.filter(isResult)).toMatchObject([
       { is_error: false, result: 'answer 1' },
     ]);
-    // The shared loop ends the run at the limit the way headless reports its
-    // own limit: the error on stderr and exit code 53.
-    expect(shared.exitCode).toBe(53);
-    expect(shared.requests).toHaveLength(1);
-    expect(results(shared.frames)).toMatchObject([
-      { is_error: false, result: 'answer 1' },
-    ]);
-    expect(shared.stderr).toContain('Reached max session turns');
-    expect(kernel.exitCode).toBe(shared.exitCode);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(kernel.frames).toEqual(shared.frames);
-    expect(kernel.stderr).toContain('Reached max session turns');
+    expect(result.stderr).toContain('Reached max session turns');
   }, 240_000);
 
   it('asks for approval of a whole batch before the tool budget stops it', async () => {
     const scenario: Scenario = {
       name: 'approvals at the tool budget edge',
+      requests: 1,
       messages: [message('Write both files.')],
       args: ['--input-format', 'stream-json', '--max-tool-calls', '1'],
       approve: true,
@@ -799,24 +785,11 @@ describe('agent loop parity (experimental.unifiedAgentLoop)', () => {
           : { content: 'Both written.' },
     };
 
-    const { current, shared, kernel } = await arms(scenario);
-    const output = (frames: unknown[]) =>
-      frames.filter(
-        (frame) => (frame as JsonObject)['type'] !== 'control_request',
-      );
+    const result = await run(scenario);
 
-    expect(current.exitCode).toBe(55);
-    expect(shared.exitCode).toBe(55);
-    expect(shared.requests).toEqual(current.requests);
-    expect(output(shared.frames)).toEqual(output(current.frames));
-    // The current loop asks for each call right before it runs, so the call
-    // past the budget is never asked. The shared loop asks for the whole batch
-    // first, and the budget then stops the second call before it runs.
-    expect(current.approvals).toEqual(['call_one']);
-    expect(shared.approvals).toEqual(['call_one', 'call_two']);
-    expect(kernel.exitCode).toBe(shared.exitCode);
-    expect(kernel.requests).toEqual(shared.requests);
-    expect(output(kernel.frames)).toEqual(output(shared.frames));
-    expect(kernel.approvals).toEqual(shared.approvals);
+    expect(result.exitCode).toBe(55);
+    // The whole batch is asked first, and the budget then stops the second
+    // call before it runs.
+    expect(result.approvals).toEqual(['call_one', 'call_two']);
   }, 240_000);
 });

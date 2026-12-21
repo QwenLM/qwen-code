@@ -1,0 +1,302 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import { expect, test } from './utils/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+  turnCompleteEvent,
+} from './utils/mockDaemon';
+
+function stampedUpdate(
+  id: number,
+  timestamp: number,
+  update: Record<string, unknown>,
+): DaemonEvent {
+  return {
+    id,
+    v: 1,
+    type: 'session_update',
+    data: {
+      update: {
+        ...update,
+        _meta: {
+          ...((update['_meta'] as Record<string, unknown> | undefined) ?? {}),
+          timestamp,
+        },
+      },
+    },
+  };
+}
+
+function makeHeavyDesktopTurnEvents(baseTs: number): DaemonEvent[] {
+  const events: DaemonEvent[] = [];
+  let id = 1;
+  events.push(
+    stampedUpdate(id++, baseTs, {
+      sessionUpdate: 'user_message_chunk',
+      content: {
+        type: 'text',
+        text: '处理评论和CI报错和冲突，然后对当前PR做多轮审计和本地真实环境验证',
+      },
+    }),
+  );
+  events.push(
+    stampedUpdate(id++, baseTs + 1000, {
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 'Checking review feedback and CI logs.' },
+    }),
+  );
+
+  const calls: Array<{
+    name: string;
+    count: number;
+    status: 'completed' | 'failed';
+  }> = [
+    { name: 'run_shell_command', count: 3, status: 'failed' },
+    { name: 'edit', count: 4, status: 'completed' },
+    { name: 'run_shell_command', count: 5, status: 'completed' },
+    { name: 'read_file', count: 6, status: 'completed' },
+    { name: 'grep_search', count: 4, status: 'completed' },
+    { name: 'agent', count: 2, status: 'completed' },
+    { name: 'monitor', count: 3, status: 'completed' },
+  ];
+
+  let seq = 0;
+  for (const spec of calls) {
+    for (let i = 0; i < spec.count; i++) {
+      seq++;
+      events.push(
+        stampedUpdate(id++, baseTs + 2000 + seq * 100, {
+          sessionUpdate: 'tool_call',
+          toolCallId: `call-${seq}`,
+          toolName: spec.name,
+          title: spec.name,
+          kind: 'other',
+          status: spec.status,
+          rawInput: {},
+        }),
+      );
+    }
+  }
+
+  const endTs = baseTs + (6 * 3600 + 11 * 60 + 22) * 1000;
+  events.push(
+    stampedUpdate(id++, endTs, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '所有评论、CI 和本地验证都已处理完成。' },
+      _meta: {
+        usage: {
+          inputTokens: 337_400_000,
+          cachedReadTokens: 331_000_000,
+          outputTokens: 921_500,
+        },
+      },
+    }),
+  );
+  events.push(turnCompleteEvent('heavy-turn', { id: id++ }));
+
+  const editTs = endTs + 10_000;
+  events.push(
+    stampedUpdate(id++, editTs, {
+      sessionUpdate: 'user_message_chunk',
+      content: { type: 'text', text: '更新报告文档' },
+    }),
+  );
+  events.push(
+    stampedUpdate(id++, editTs + 1000, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-single-edit',
+      toolName: 'edit',
+      title: 'edit',
+      kind: 'edit',
+      status: 'completed',
+      rawInput: {
+        file_path: '/work/very-long-architecture-report-summary-2026.md',
+      },
+    }),
+  );
+  events.push(
+    stampedUpdate(id++, editTs + 3000, {
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: '已更新报告文档。' },
+    }),
+  );
+  events.push(turnCompleteEvent('single-edit-turn', { id: id++ }));
+  return events;
+}
+
+test('desktop turn header uses single-row action summaries and reveals full text metrics on hover @smoke', async ({
+  page,
+}, testInfo) => {
+  const baseTs = Date.UTC(2026, 11, 14, 1, 0, 0);
+  const scenario = createWebShellDaemonScenario({
+    events: makeHeavyDesktopTurnEvents(baseTs),
+  });
+  const daemon = await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  await page.goto(`/session/${scenario.sessionId}?lang=zh-CN&theme=light`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: scenario.events.length,
+    }),
+  );
+
+  const toggles = page.getByRole('button', { name: '展开步骤', exact: true });
+  await expect(toggles).toHaveCount(2);
+
+  const heavyToggle = toggles.nth(0);
+  const trigger = heavyToggle.locator('[data-turn-summary-trigger]');
+  const execution = heavyToggle.locator('[data-turn-execution-mode="prose"]');
+  const duration = heavyToggle.locator('[data-turn-duration]');
+
+  await expect(execution).toBeVisible();
+  await expect(execution.locator('[data-turn-stat="failed"]')).toHaveCount(0);
+  await expect(execution.locator('[data-turn-stat]')).toHaveCount(2);
+  await expect(execution).toHaveText('编辑文件 4 次，执行命令 8 次 +4');
+  await expect(
+    execution.locator('[data-turn-stat="ranCommands"]'),
+  ).toHaveAttribute('aria-label', '执行命令 8 次');
+  await expect(execution.locator('svg')).toHaveCount(0);
+  await expect(duration).toHaveText('6小时11分');
+  await expect(heavyToggle.locator('[class*="summaryMetrics"]')).toHaveCount(0);
+  await expect(heavyToggle).not.toContainText('↑337.4M');
+  await expect(heavyToggle).not.toContainText('思考');
+
+  // Native title attributes must not duplicate or obscure the rich desktop tooltip.
+  await expect(heavyToggle).not.toHaveAttribute('title', /.+/);
+  await expect(
+    heavyToggle.locator('[class*="processedLabel"]'),
+  ).not.toHaveAttribute('title', /.+/);
+  await expect(
+    execution.locator('[data-turn-stat="ranCommands"]'),
+  ).not.toHaveAttribute('title', /.+/);
+
+  const geometry = await heavyToggle.evaluate((row) => {
+    const rowRect = row.getBoundingClientRect();
+    const triggerEl = row.querySelector<HTMLElement>(
+      '[data-turn-summary-trigger]',
+    )!;
+    const execEl = row.querySelector<HTMLElement>(
+      '[data-turn-execution-mode="prose"]',
+    )!;
+    const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const execRect = execEl.getBoundingClientRect();
+    const durationRect = durationEl.getBoundingClientRect();
+    return {
+      rowHeight: Math.round(rowRect.height * 10) / 10,
+      rowWidth: Math.round(rowRect.width * 10) / 10,
+      triggerWidth: Math.round(triggerRect.width * 10) / 10,
+      triggerLeft: Math.round(triggerRect.left * 10) / 10,
+      execTop: execRect.top,
+      durationTop: durationRect.top,
+      durationRight: durationRect.right,
+      rowRight: rowRect.right,
+    };
+  });
+  expect(geometry.rowHeight).toBeLessThanOrEqual(44);
+  expect(Math.abs(geometry.durationTop - geometry.execTop)).toBeLessThanOrEqual(
+    4,
+  );
+  expect(geometry.durationRight).toBeLessThanOrEqual(geometry.rowRight + 1);
+  // Trigger shrinks to its summary and duration instead of spanning the whole row.
+  expect(geometry.triggerWidth).toBeLessThan(geometry.rowWidth * 0.65);
+
+  await trigger.hover();
+  const tooltip = page.locator('[data-turn-summary-tooltip]');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(
+    '编辑文件 4 次 · 执行命令 8 次 · 读取文件 6 次 · 搜索 4 次 · 智能体 2 个 · 其他工具 3 次',
+  );
+  await expect(tooltip).toContainText('6小时11分22秒');
+  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
+  await expect(tooltip).toContainText('思考 1 次');
+
+  // Tooltip anchors near the left edge of the compact summary, not the row midpoint.
+  const tooltipBox = await tooltip.boundingBox();
+  expect(tooltipBox).not.toBeNull();
+  expect(Math.abs(tooltipBox!.x - geometry.triggerLeft)).toBeLessThanOrEqual(
+    24,
+  );
+
+  // Clicking still expands and collapses steps cleanly.
+  await trigger.click();
+  await expect(
+    page.getByRole('button', { name: '折叠步骤', exact: true }),
+  ).toHaveCount(1);
+  await page.getByRole('button', { name: '折叠步骤', exact: true }).click();
+  await expect(toggles).toHaveCount(2);
+
+  // Pointer click leaves focus on the toggle without sticking the tooltip open;
+  // genuine forward Tab traversal activates :focus-visible and opens it.
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await expect(heavyToggle).toHaveAttribute(
+    'aria-description',
+    /6小时11分22秒.*↑337\.4M.*思考 1 次/,
+  );
+  await heavyToggle.evaluate((el) => {
+    const focusables = [
+      ...document.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ].filter((node) => {
+      const style = window.getComputedStyle(node);
+      return (
+        style.display !== 'none' &&
+        style.visibility !== 'hidden' &&
+        node.getBoundingClientRect().width > 0
+      );
+    });
+    const idx = focusables.indexOf(el as HTMLElement);
+    if (idx > 0) focusables[idx - 1]!.focus();
+  });
+  await page.keyboard.press('Tab');
+  await expect(heavyToggle).toBeFocused();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('6小时11分22秒');
+  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
+  await page.keyboard.press('Escape');
+  await expect(tooltip).toHaveCount(0);
+
+  // Second turn: single-file edit keeps filename + duration on one line and reveals full label on hover.
+  const editToggle = toggles.nth(1);
+  const editTrigger = editToggle.locator('[data-turn-summary-trigger]');
+  const editStat = editToggle.locator('[data-turn-stat="editedFiles"]');
+  await expect(editStat).toHaveText(
+    '编辑文件 very-long-architecture-report-summary-2026.md',
+  );
+  await expect(editStat).toHaveAttribute(
+    'aria-label',
+    '编辑文件 very-long-architecture-report-summary-2026.md',
+  );
+  await expect(editToggle.locator('[data-turn-duration]')).toHaveText('3秒');
+  await editTrigger.hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(
+    '编辑文件 very-long-architecture-report-summary-2026.md',
+  );
+  await expect(tooltip).toContainText('3秒');
+  await page.mouse.move(0, 0);
+  const list = page.locator('[data-web-shell-message-list]');
+  await list.evaluate((el) => (el.style.width = '520px'));
+  const compact = heavyToggle.locator('[data-turn-execution-mode="compact"]');
+  await expect(compact).toHaveText('编辑 4 · 命令 8 +4');
+  await expect(duration).toBeVisible();
+  await expect(compact).toBeVisible();
+  await expect
+    .poll(async () => (await heavyToggle.boundingBox())?.height)
+    .toBeLessThanOrEqual(44);
+  await list.evaluate((el) => el.style.removeProperty('width'));
+  await expect(execution).toBeVisible();
+});
