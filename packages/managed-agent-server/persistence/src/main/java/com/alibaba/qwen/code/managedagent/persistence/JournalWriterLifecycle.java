@@ -185,7 +185,7 @@ final class JournalWriterLifecycle {
         // established head is ordered by the Session root, the storage rows and
         // the head instead (#20962), except on external storage, whose execution
         // membership locks the owner row before the Session row.
-        if (authority != null || !reacquiresWithoutGuards(tenantId, sessionId, request.workspaceId())) {
+        if (authority != null || !WriterReacquisitionGuards.canSkip(jdbc, tenantId, sessionId, request.workspaceId())) {
             JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenantId,
                     JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
             JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
@@ -310,18 +310,6 @@ final class JournalWriterLifecycle {
         return advertise(new WriterGrant(generation, JournalStoreRows.epochMillis(leaseUntil),
                 head.journalRevision(), head.committedSequence(),
                 head.lastCommitDigest(), head.activationEpoch(), false), bootEpoch != null);
-    }
-
-    // Head rows are never deleted and only turn from HARNESS into
-    // MANAGED_SESSION, so a MANAGED_SESSION head read before any lock stays.
-    private boolean reacquiresWithoutGuards(String tenantId, String sessionId, String workspaceId) {
-        if (jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
-                + " AND head_kind = 'MANAGED_SESSION'", tenantId, sessionId).isEmpty()) {
-            return false;
-        }
-        String storage = WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId);
-        return storage == null || jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
-                + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')", tenantId, storage).isEmpty();
     }
 
     WriterGrant renewWriter(String tenantId, String sessionId, String writerToken,
