@@ -920,6 +920,24 @@ describe('languageCommand', () => {
       });
     });
 
+    const koKRSubcommand = uiSubcommand?.subCommands?.find(
+      (c) => c.name === 'ko-KR',
+    );
+    it('ko-KR action should set Korean', async () => {
+      if (!koKRSubcommand?.action) {
+        throw new Error('ko-KR subcommand must have an action.');
+      }
+
+      const result = await koKRSubcommand.action(mockContext, '');
+
+      expect(i18n.setLanguageAsync).toHaveBeenCalledWith('ko');
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: expect.stringContaining('UI language changed'),
+      });
+    });
+
     const arSASubcommand = uiSubcommand?.subCommands?.find(
       (c) => c.name === 'ar-SA',
     );

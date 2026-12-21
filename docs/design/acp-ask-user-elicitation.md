@@ -7,16 +7,15 @@
 Add standard ACP form elicitation (`elicitation/create` with `mode: 'form'`)
 for `ask_user_question` in `packages/cli/src/acp-integration/`, covering the
 primary `Session` tool path, shared-loop `acp-tool-batch`, and nested
-`SubAgentTracker` approvals. Leave the degraded `session/request_permission`
-fallback (#11361) and Qwen rich clients unchanged.
+`SubAgentTracker` approvals. The [permission choices design](2026-12-17-acp-question-choices.md)
+defines rich-client detection and the `session/request_permission` fallback (#11361).
 
 ## Capability Hierarchy & Fallback
 
-1. **Qwen rich clients** advertising
-   `clientCapabilities._meta['qwen.structuredQuestions'] === true` (and
-   existing Qwen clients that do not advertise `clientCapabilities.elicitation`)
-   stay on the existing `session/request_permission` (`_meta.qwenQuestions` +
-   `answers`) flow.
+1. **Qwen rich clients** must advertise
+   `clientCapabilities._meta['qwen.structuredQuestions'] === true` to use
+   `session/request_permission` with `_meta.qwenQuestions` and `answers`.
+   This takes precedence over native forms.
 2. **Standard ACP clients** advertising form elicitation
    (`clientCapabilities.elicitation.form`, or `clientCapabilities.elicitation`
    with neither `form: null` nor `url`) receive a single `elicitation/create`
@@ -31,8 +30,10 @@ fallback (#11361) and Qwen rich clients unchanged.
      falling back. Aborts propagate without falling back.
    - Non-abort runtime failures (or missing `unstable_createElicitation` on a
      client) fall back cleanly to `session/request_permission`.
-3. **Clients without either capability** continue directly to
-   `session/request_permission`.
+3. **Clients without either capability** go directly to the same permission
+   fallback as a failed form request. It omits `rawInput` and `_meta.qwenQuestions`.
+   One single-select question offers a button per option plus **Cancel (reply in chat)**.
+   Multiple questions or a multi-select question offer only the cancel button.
 
 ## Answer Mapping & Trusted Answers
 

@@ -86,10 +86,11 @@ jobs:
     # listed: the API sends LF, the web UI sends CRLF, and startsWith with an
     # LF pattern does not match a CRLF body. Measured on a live runner, not
     # assumed — see the PR that introduced this.
-    needs: ['authorize']
+    needs: ['authorize', 'review-trust']
     if: |-
       !cancelled() &&
       needs.authorize.outputs.should_review == 'true' &&
+      needs.review-trust.result == 'success' &&
       ((github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         github.event.issue.state == 'open' &&
@@ -126,6 +127,7 @@ jobs:
           # Empty for a pull_request_review trigger: review bodies have no
           # reactions endpoint, so only the two comment shapes get the 👀.
           COMMENT_ID: '${{ github.event.comment.id }}'
+          FORK_REVIEW_DISABLED: "${{ needs.review-trust.outputs.untrusted == 'true' && !(github.repository == 'QwenLM/qwen-code' && vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') }}"
         run: |-
           set -euo pipefail
           PR_STATE="$(gh pr view "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --json state --jq '.state')"
@@ -144,7 +146,7 @@ jobs:
             *)
               REACTION_PATH="" ;;
           esac
-          if [ -n "$REACTION_PATH" ] && [ -n "$COMMENT_ID" ]; then
+          if [ "${FORK_REVIEW_DISABLED:-false}" != "true" ] && [ -n "$REACTION_PATH" ] && [ -n "$COMMENT_ID" ]; then
             gh api --method POST "$REACTION_PATH" -f content=eyes > /dev/null \
               || echo "Could not react to comment ${COMMENT_ID}." >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -158,6 +160,9 @@ jobs:
           # `review-pr` check attaches to main's commit and never shows under
           # this PR's checks — the link here is the only way to watch it.
           ACK_BODY="$(printf '<!-- qwen-review-ack -->\n\n_Qwen Code review request accepted. Review is queued for an available runner; follow the [workflow run](%s) for progress. A command-triggered review is not listed under the checks of this PR; the result is posted here as a review when it finishes._' "$RUN_URL")"
+          if [ "${FORK_REVIEW_DISABLED:-false}" = "true" ]; then
+            ACK_BODY="$(printf '<!-- qwen-review-ack -->\n\n_Qwen Code review skipped: external fork reviews are currently disabled while the ephemeral review pool is off (`QWEN_REVIEW_EPHEMERAL_POOL_ENABLED` / `MAINTAINER_ECS_RUNNER_DISABLED`). See the [workflow run](%s)._' "$RUN_URL")"
+          fi
           # One ack per PR, and it must sit right under the command that asked
           # for it. Editing the previous ack in place kept the count at one but
           # left the notice wherever the FIRST request landed — on a 15-comment
@@ -274,7 +279,10 @@ jobs:
       github.event.pull_request.state == 'open' &&
       !github.event.pull_request.draft &&
       needs.authorize.outputs.should_review == 'true' &&
-      needs.review-trust.outputs.untrusted == 'false'
+      (needs.review-trust.outputs.untrusted == 'false' ||
+       (github.repository == 'QwenLM/qwen-code' &&
+        vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' &&
+        vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'))
     # Checks out nothing, runs no repository code and holds only a read-only
     # token, so the persistent ECS pool is safe and skips the saturated hosted
     # queue. The environment wait timer below does not hold a runner: GitHub
@@ -363,7 +371,9 @@ jobs:
        github.event.requested_reviewer.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')) &&
       (github.event_name == 'pull_request_target' ||
        (github.event_name == 'workflow_dispatch' &&
-        github.event.inputs.command == 'resolve') ||
+        (github.event.inputs.command == 'resolve' ||
+         github.event.inputs.command == 'review' ||
+         github.event.inputs.command == '')) ||
        (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         (startsWith(github.event.comment.body, '@qwen-code /review') ||
@@ -415,6 +425,7 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
           PRECHECK_VERIFIED_WRITE: '${{ needs.precheck-pr.outputs.verified_write_permission }}'
           PR_AUTHOR: '${{ github.event.pull_request.user.login || github.event.issue.user.login }}'
+          DISPATCH_PR_NUMBER: '${{ github.event.inputs.pr_number }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config. This
@@ -532,16 +543,33 @@ jobs:
               ;;
           esac
           # Resolve PR author's API-verified write permission separately from
-          # should_review so review_requested / comment triggers by a maintainer
-          # on an external fork never promote the fork author's trust level.
+          # should_review so review_requested / comment / dispatch triggers by
+          # a maintainer on an external fork never promote the fork author's
+          # trust level.
           verified_write_permission=false
+          # A dispatch event carries no PR payload, so the author whose trust
+          # level picks the review lane has to be read from the pr_number
+          # input. Without it a verified writer's own fork is classified
+          # untrusted here and review-pr's pool gate skips the dispatched
+          # review instead of routing it to the static pool.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -z "${PR_AUTHOR:-}" ]; then
+            case "${DISPATCH_PR_NUMBER:-}" in
+              ''|*[!0-9]*) ;;
+              *)
+                PR_AUTHOR="$(
+                  gh api "repos/${GITHUB_REPOSITORY}/pulls/${DISPATCH_PR_NUMBER}" \
+                    --jq '.user.login' 2>/dev/null || true
+                )"
+                ;;
+            esac
+          fi
           if [ "$EVENT_NAME" = "pull_request_target" ]; then
             if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
               verified_write_permission=true
             fi
           elif [ "$principal_can_write" = "true" ] && [ -n "${PR_AUTHOR:-}" ]; then
             case "$EVENT_NAME" in
-              issue_comment|pull_request_review|pull_request_review_comment)
+              issue_comment|pull_request_review|pull_request_review_comment|workflow_dispatch)
                 if [ "$PR_AUTHOR" = "$principal" ]; then
                   verified_write_permission=true
                 else
@@ -573,6 +601,10 @@ jobs:
       needs.review-trust.result == 'success' &&
       (needs.review-trust.outputs.untrusted == 'false' || needs.review-trust.outputs.untrusted == 'true') &&
       needs.review-trust.outputs.head_sha != '' &&
+      (needs.review-trust.outputs.untrusted == 'false' ||
+       (github.repository == 'QwenLM/qwen-code' &&
+        vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' &&
+        vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true')) &&
       ((github.event_name == 'workflow_dispatch' &&
        (github.event.inputs.command == 'review' || github.event.inputs.command == '')) ||
       (github.event_name == 'pull_request_target' &&
@@ -582,7 +614,6 @@ jobs:
        ((github.event.action == 'review_requested' &&
          github.event.requested_reviewer.login == needs.review-config.outputs.bot_login) ||
         (github.event.action != 'review_requested' &&
-         needs.review-trust.outputs.untrusted == 'false' &&
          ((github.event.action != 'opened' &&
            github.event.action != 'synchronize') ||
           needs.delay-automatic-review.outputs.should_review == 'true')))) ||
@@ -609,21 +640,15 @@ jobs:
          startsWith(github.event.review.body, format('@qwen-code /review{0}', fromJSON('"\r"')))) &&
         needs.authorize.outputs.should_review == 'true'))
     # The per-review budget auto-scales to QWEN_REVIEW_MAX_TIMEOUT_MINUTES on
-    # self-hosted runners (see "Run review"), while hosted runs stay capped to
-    # avoid saturating the shared GitHub-hosted concurrency pool.
-    timeout-minutes: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && needs.review-trust.outputs.untrusted != 'true') && fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) || 90 }}"
+    # the trusted self-hosted review pool; untrusted fork reviews run on the
+    # disposable ephemeral ECS pool under a 120-minute cap, and hosted fallback
+    # runs stay capped at 90 minutes.
+    timeout-minutes: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && (needs.review-trust.outputs.untrusted == 'true' && 120 || fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES)) || 90 }}"
     # Trusted reviews run on the static `ecs-review` self-hosted pool; untrusted
-    # fork reviews triggered on demand stay isolated on a disposable hosted VM.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && needs.review-trust.outputs.untrusted != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'') || fromJSON(''["ubuntu-latest"]'') }}'
-    # Pin the image by digest like every `uses:` above: the fork lane runs the
-    # PR's install scripts and a yolo agent inside it, so whoever can retag
-    # `22-bookworm` would choose the bytes handling the lane's credentials, and
-    # a substitution leaves no trace in the run. Digest read from the tag's
-    # manifest index (linux/amd64).
-    container: >-
-      ${{ needs.review-trust.outputs.untrusted == 'true' &&
-          fromJSON('{"image":"ghcr.io/qwenlm/qwen-code-mirror/node@sha256:7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e","options":"--init --user root --security-opt=no-new-privileges"}') ||
-          null }}
+    # fork reviews run exclusively inside disposable `ecs-qwen-ephemeral`
+    # containers (gated by QWEN_REVIEW_EPHEMERAL_POOL_ENABLED) and never fall
+    # back to GitHub-hosted runners.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && (needs.review-trust.outputs.untrusted == ''true'' && fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'') || fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
     defaults:
       run:
         shell: '/bin/bash --noprofile --norc -e -o pipefail {0}'
@@ -713,10 +738,49 @@ jobs:
 
       - name: 'Install isolated review tools'
         if: "needs.review-trust.outputs.untrusted == 'true'"
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
         run: |-
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git gh jq util-linux
-          useradd --system --create-home --user-group review-agent
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            echo "::error::Untrusted fork reviews must run on the self-hosted ephemeral pool."
+            exit 1
+          fi
+          if [ -e /var/run/docker.sock ]; then
+            echo "::error::Refusing untrusted fork review: Docker socket is present."
+            exit 1
+          fi
+          AS_ROOT=()
+          if [ "$(id -u)" -ne 0 ]; then
+            sudo -n true || { echo "::error::Passwordless sudo is required to isolate the fork review agent."; exit 1; }
+            AS_ROOT=(sudo -n)
+          fi
+          missing=()
+          for cmd in curl git gh jq runuser setpriv; do
+            command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} apt-get update
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} apt-get install -y --no-install-recommends ca-certificates curl git gh jq util-linux
+          fi
+          id -u review-agent >/dev/null 2>&1 || ${AS_ROOT[@]+"${AS_ROOT[@]}"} useradd --system --create-home --user-group review-agent
+          if ${AS_ROOT[@]+"${AS_ROOT[@]}"} /usr/sbin/runuser -u review-agent -- sudo -n true 2>/dev/null; then
+            echo "::error::review-agent must not have sudo privileges."
+            exit 1
+          fi
+          RUNNER_ROOT="$(cd "$GITHUB_WORKSPACE/../../.." && pwd)"
+          for secret_file in "$RUNNER_ROOT"/.credentials "$RUNNER_ROOT"/.credentials_rsaparams "$RUNNER_ROOT"/.runner; do
+            if [ -e "$secret_file" ]; then
+              ${AS_ROOT[@]+"${AS_ROOT[@]}"} chmod 600 "$secret_file"
+              if ${AS_ROOT[@]+"${AS_ROOT[@]}"} /usr/sbin/runuser -u review-agent -- test -r "$secret_file"; then
+                echo "::error::review-agent can read runner credential file: $secret_file"
+                exit 1
+              fi
+            fi
+          done
+          if [ -d "$RUNNER_ROOT/_diag" ]; then
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} chmod 700 "$RUNNER_ROOT/_diag"
+          fi
 
       # Self-hosted runners reuse $HOME, /tmp and the workspace, so a prior run
       # can bleed into this one: its agent session/memory (under QWEN_HOME),
@@ -1060,13 +1124,21 @@ jobs:
 
       - name: 'Install Qwen CLI if missing'
         if: "steps.context.outputs.should_run == 'true'"
+        env:
+          UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
         run: |-
           set -euo pipefail
           if command -v qwen >/dev/null 2>&1; then
             qwen --version
             exit 0
           fi
-          npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          # Root install only in the disposable fork container, whose runner UID
+          # cannot write the global prefix; trusted pool members stay unprivileged.
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ ! -w "$(npm prefix -g)/lib/node_modules" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          else
+            npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          fi
           qwen --version
 
       # Evidence tooling for rendering claims: the UPCOMING `qwen review
@@ -1287,6 +1359,7 @@ jobs:
         # (#9527). The same pin the other sandboxed jobs use.
         env:
           SANDBOX_COMMAND: '/usr/bin/docker'
+          UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
           HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
           VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
           PR_NUMBER: '${{ steps.context.outputs.pr_number }}'
@@ -1344,7 +1417,7 @@ jobs:
           # repo write authority as in-repo branch authors and are admitted
           # symmetrically; routing and permission-mapping tests pin this
           # single-source trust signal so neither expression nor lookup drifts.
-          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then
+          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ] && [ "${UNTRUSTED_PR:-false}" != 'true' ]; then
             echo "::error::fork PR review refused: container sandbox unavailable (container_ready='$container_ready', policy='$policy') on this shared pool. tiered refuses PR install/build/test (and the prebuild) without hardware isolation; the residual is the agent's own shell probes running host-side here. Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true for the hosted lane."
             {
               echo "### Review sandbox"
@@ -1531,6 +1604,16 @@ jobs:
           DOCKER_CONTEXT: 'default'
           TMPDIR: '${{ steps.review_scratch.outputs.dir }}'
         run: |-
+          # On disposable container runners (uid=1000 with passwordless sudo),
+          # elevate this trusted step shell to root so the loopback model proxy
+          # stays root-owned and runuser drops to unprivileged review-agent.
+          # Linux sudo strips TMPDIR even under --preserve-env, so pass it
+          # explicitly alongside PATH.
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ "$(id -u)" -ne 0 ] && [ -f "$0" ]; then
+            reexec_env=("PATH=$PATH")
+            [ -n "${TMPDIR:-}" ] && reexec_env+=("TMPDIR=$TMPDIR")
+            exec /usr/bin/sudo -n --preserve-env env "${reexec_env[@]}" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
+          fi
           set -euo pipefail
           fail() {
             local message="$1"
@@ -2079,7 +2162,11 @@ jobs:
             halve_budget_floor
             echo "PR #${PR_NUMBER} is a micro diff (${PR_SIZE_LINES} changed lines); the automatic review keeps --effort high and inline posting, with a tightened ${EFFECTIVE_TIMEOUT_MINUTES}-minute budget."
           fi
-          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ] \
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] \
+            && [ "$EFFECTIVE_TIMEOUT_MINUTES" -gt 105 ]; then
+            EFFECTIVE_TIMEOUT_MINUTES=105
+            echo "Capping ephemeral fork review budget to ${EFFECTIVE_TIMEOUT_MINUTES} minutes."
+          elif [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ] \
             && [ "$EFFECTIVE_TIMEOUT_MINUTES" -gt 75 ]; then
             EFFECTIVE_TIMEOUT_MINUTES=75
             echo "Capping hosted review budget to ${EFFECTIVE_TIMEOUT_MINUTES} minutes."
@@ -2305,12 +2392,17 @@ jobs:
             unset OPENAI_API_KEY
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
+            # The proxy keeps the literal loopback NO_PROXY: the ambient one
+            # already carries the model host (configure_qwen_network appends
+            # it), so inheriting it here would send the upstream fetch direct
+            # instead of through the runner's egress proxy.
             PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
               UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
               NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
+              NODE_USE_ENV_PROXY=1 \
               node .github/scripts/ci/review-openai-proxy.cjs &
             OPENAI_PROXY_PID="$!"
             for _ in {1..20}; do [ -s "$proxy_port_file" ] && break; sleep 0.5; done
@@ -2492,6 +2584,8 @@ jobs:
                 "OPENAI_API_KEY=$OPENAI_API_KEY" "OPENAI_BASE_URL=$OPENAI_BASE_URL"
                 "OPENAI_MODEL=${OPENAI_MODEL:-}" "QWEN_HOME=$QWEN_HOME"
                 "NO_PROXY=${NO_PROXY:-}" "no_proxy=${no_proxy:-}"
+                "QWEN_CI_HTTPS_PROXY=${QWEN_CI_HTTPS_PROXY:-}" "QWEN_CI_https_proxy=${QWEN_CI_https_proxy:-}"
+                "QWEN_CI_HTTP_PROXY=${QWEN_CI_HTTP_PROXY:-}" "QWEN_CI_http_proxy=${QWEN_CI_http_proxy:-}"
                 "QWEN_CI_REAL_DATE=$QWEN_CI_REAL_DATE" "QWEN_CI_REAL_GH=${QWEN_CI_REAL_GH:-}"
                 "QWEN_CI_REAL_GIT=${QWEN_CI_REAL_GIT:-}" "QWEN_CI_REAL_RM=$QWEN_CI_REAL_RM"
                 "QWEN_CI_REAL_TEE=$QWEN_CI_REAL_TEE" "QWEN_CI_REAL_SLEEP=$QWEN_CI_REAL_SLEEP"
@@ -2513,6 +2607,7 @@ jobs:
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
               )
               AGENT_LAUNCH=(runuser -u review-agent -- env -i "${AGENT_ENV[@]}"
+                /usr/bin/setpriv --no-new-privs
                 /bin/bash --noprofile --norc -c 'cd -- "$GITHUB_WORKSPACE" && exec "$@"' agent-launch)
             fi
             set +e
@@ -3770,7 +3865,11 @@ jobs:
           echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"
           if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
             draft="$STAGE/qwen-review-pr-${PR_NUMBER}-review.json"
-            if ! timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
+            stage_root=()
+            if [ "$(id -u)" -ne 0 ]; then
+              stage_root=(/usr/bin/sudo -n)
+            fi
+            if ! ${stage_root[@]+"${stage_root[@]}"} timeout 5s /usr/sbin/runuser -u review-agent -- /bin/bash --noprofile --norc -c 'test ! -L "$1" && test -f "$1" && exec /usr/bin/head -c 8388609 -- "$1"' _ "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0
@@ -4370,11 +4469,10 @@ jobs:
             && [ "$never_started" != "true" ] \
             && [ "$REVIEW_PR_RESULT" != "cancelled" ] \
             && [ "${PUBLISHER_PUBLISHED:-}" = "false" ]; then
-            # Reachable only in the on-demand untrusted lane (publish-review
-            # runs solely when review-trust reports untrusted, and a plain
-            # `synchronize` no longer queues review-pr there), so a new push
-            # queues nothing and the body must not promise an automatic retry.
-            PUBLISH_SKIPPED="The run ended without publishing a review for \`${REVIEWED_HEAD}\`: the PR had moved past it (or closed) when the publisher looked, or the publication itself was cancelled. A new push will not queue another review for this PR automatically, so request one for the current head with \`@qwen-code /review\`."
+            # Reachable only in the untrusted ephemeral lane (when
+            # QWEN_REVIEW_EPHEMERAL_POOL_ENABLED is true), where a new push
+            # queues a fresh review automatically.
+            PUBLISH_SKIPPED="The run ended without publishing a review for \`${REVIEWED_HEAD}\`: the PR had moved past it (or closed) when the publisher looked, or the publication itself was cancelled. A review of the current head is retried automatically after a new push, and you can request one with \`@qwen-code /review\`."
           fi
           if [ "$never_started" = "true" ]; then
             body="**Qwen Code review never started.** The job ended before a runner picked it up, so no review ran for this head. This can happen when a queued run is cancelled or expires; this step cannot determine the cause. See [workflow logs](${RUN_URL}). If you still want a review, re-request with \`@qwen-code /review\` when the \`ecs-review\` pool is available."

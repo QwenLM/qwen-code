@@ -72,6 +72,7 @@ import {
 } from './permissionUtils.js';
 import {
   createElicitationWithAbort,
+  hasStructuredQuestionsCapability,
   type ElicitationRequester,
   shouldUseFormElicitationForAskUser,
   tryAskUserQuestionViaElicitation,
@@ -370,10 +371,14 @@ export async function runAcpToolBatch(
     const todoPlanApproval = isExitPlanMode
       ? host.todoPlanApproval()
       : undefined;
+    const structuredQuestions = hasStructuredQuestionsCapability(
+      host.ctx.clientCapabilities,
+    );
     const permissionOptions = toPermissionOptions(
       details,
       false,
       host.permissionPersistencePolicy,
+      structuredQuestions,
     );
     const offeredOptions = permissionOptions.map((option) => ({ ...option }));
     const params: RequestPermissionRequest = {
@@ -383,7 +388,7 @@ export async function runAcpToolBatch(
         toolCallId: request.callId,
         status: 'pending',
         title: invocation.getDescription(),
-        content: buildPermissionRequestContent(details),
+        content: buildPermissionRequestContent(details, structuredQuestions),
         locations: invocation.toolLocations(),
         kind: host.toolCallEmitter.mapToolKind(tool.kind, request.name),
         rawInput: request.args,
@@ -436,8 +441,11 @@ export async function runAcpToolBatch(
           answers?: Record<string, string>;
           expectedPlanExecutionMode?: string;
         };
-        outcome = resolvePermissionOutcome(output, offeredOptions);
-        resolvedAnswers = output.answers;
+        ({ outcome, answers: resolvedAnswers } = resolvePermissionOutcome(
+          output,
+          offeredOptions,
+          details,
+        ));
         expectedPlanExecutionMode = output.expectedPlanExecutionMode;
         responseMeta = output._meta;
       }
