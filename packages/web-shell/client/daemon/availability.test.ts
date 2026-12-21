@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   DaemonTransportClosedError,
+  type DaemonCapabilities,
   type DaemonTransport,
 } from '@qwen-code/sdk/daemon';
 import {
@@ -807,6 +808,92 @@ it('clears cached /capabilities ETag when a 200 response body is null or unparse
   expect(connection.recoveredCapabilities?.features).toEqual(['c']);
 });
 
+const multiplexCapabilities: DaemonCapabilities = {
+  v: 1,
+  mode: 'http-bridge',
+  features: ['session_events', 'session_events_multiplex'],
+  modelServices: [],
+};
+
+it.each(['GET', 'POST'])(
+  'keeps the daemon available while the SDK falls back after a multiplex %s network failure',
+  async (blocked) => {
+    const baseUrl = 'https://daemon/proxy/daemon';
+    const probe = vi.fn<typeof fetch>();
+    const connection = connectionWith(probe, baseUrl);
+    const network = vi.fn<typeof fetch>(async (input) => {
+      if (String(input) === `${baseUrl}/session/s1/events`) {
+        return new Response('data: {"v":1,"type":"message_chunk","id":1}\n\n', {
+          headers: { 'Content-Type': 'text/event-stream' },
+        });
+      }
+      if (
+        blocked === 'POST' &&
+        String(input) === `${baseUrl}/events/multiplex`
+      ) {
+        return new Response(new ReadableStream(), {
+          headers: {
+            'Content-Type': 'text/event-stream',
+            'X-Qwen-SSE-Stream-Id': 'stream',
+            'X-Qwen-Mux-Stream-Token': 'token',
+          },
+        });
+      }
+      throw new TypeError('Failed to fetch');
+    });
+    const client = createDaemonClient(
+      { baseUrl, fetch: network, initialCapabilities: multiplexCapabilities },
+      connection,
+    );
+    try {
+      const events = [];
+      for await (const event of client.subscribeEvents('s1')) {
+        events.push(event);
+      }
+      expect(events).toMatchObject([{ type: 'message_chunk', id: 1 }]);
+      const methods = network.mock.calls.map(
+        ([, init]) => init?.method ?? 'GET',
+      );
+      expect(methods).toEqual(
+        blocked === 'GET' ? ['GET', 'GET'] : ['GET', 'POST', 'DELETE', 'GET'],
+      );
+      expect(connection.getGeneration()).toBe(0);
+      expect(probe).not.toHaveBeenCalled();
+    } finally {
+      client.dispose();
+    }
+  },
+);
+
+it('reports an outage when both multiplex and session SSE fail', async () => {
+  const probe = vi.fn().mockRejectedValue(new TypeError('offline'));
+  const connection = connectionWith(probe);
+  const network = vi
+    .fn<typeof fetch>()
+    .mockRejectedValue(new TypeError('offline'));
+  const client = createDaemonClient(
+    {
+      baseUrl: 'https://daemon',
+      fetch: network,
+      initialCapabilities: multiplexCapabilities,
+    },
+    connection,
+  );
+  try {
+    await expect(client.subscribeEvents('s1').next()).rejects.toThrow(
+      'offline',
+    );
+    expect(network.mock.calls.map(([url]) => url)).toEqual([
+      'https://daemon/events/multiplex',
+      'https://daemon/session/s1/events',
+    ]);
+    expect(connection.getSnapshot()).toBe('unavailable');
+    expect(probe).toHaveBeenCalledOnce();
+  } finally {
+    client.dispose();
+  }
+});
+
 it('forwards setMultiplexEnabled through wrapTransport when capabilities advertise session_events_multiplex (R1-15)', () => {
   const native = vi.fn<typeof fetch>().mockImplementation(async () => health());
   const connection = connectionWith(native);
@@ -821,10 +908,7 @@ it('forwards setMultiplexEnabled through wrapTransport when capabilities adverti
     {
       baseUrl: 'https://daemon',
       transport: wrapped,
-      initialCapabilities: {
-        v: 1,
-        features: ['session_events', 'session_events_multiplex'],
-      },
+      initialCapabilities: multiplexCapabilities,
     },
     connection,
   );

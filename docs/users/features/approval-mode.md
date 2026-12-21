@@ -40,6 +40,10 @@ Plan Mode instructs Qwen Code to create a plan by analyzing the codebase with **
 - **Code exploration**: When you want to research the codebase thoroughly before changing anything
 - **Interactive development**: When you want to iterate on the direction with Qwen Code
 
+In `default`, `auto-edit`, and `auto`, Qwen Code can enter Plan Mode on its own when choosing the wrong approach could cause substantial rework. For example, a migration may have several viable cutover strategies. Qwen Code can pause to plan the remaining work if that choice emerges during implementation. A single missing detail usually calls for a question. In `yolo`, switching to Plan Mode requires your explicit request or confirmation.
+
+Approving a plan restores your previous approval mode by default. If you choose another execution permission while planning, Qwen Code uses your selection.
+
 ### How to use Plan Mode
 
 **Turn on Plan Mode during a session**

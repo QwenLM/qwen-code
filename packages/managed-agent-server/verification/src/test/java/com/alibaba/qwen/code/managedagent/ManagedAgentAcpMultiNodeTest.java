@@ -135,7 +135,7 @@ class ManagedAgentAcpMultiNodeTest {
             return new CommandAdmission(SESSION, TURN_1, "running", false);
         });
         when(sharedActions.respond(eq(TENANT), eq(ACTOR), eq(SESSION), eq(ACTION_1), anyString(), eq("permission"),
-                any(), eq("policy-1"), eq("allow"))).thenAnswer(ignored -> {
+                any(), eq("policy-1"), eq("allow"), isNull(), eq(false))).thenAnswer(ignored -> {
                     sharedEvents.add(event(3, TURN_1, "item.output_text.delta", "m-1",
                             Map.of("text", "Resumed on Node B"), false));
                     sharedEvents.add(event(4, TURN_1, "turn.completed", null, Map.of("stopReason", "end_turn"), true));
@@ -223,7 +223,7 @@ class ManagedAgentAcpMultiNodeTest {
     void crossNodeSessionLoadAdoptsActiveTurnAndCancelsFromAnotherReplica() throws Exception {
         PublicSession session = mock(PublicSession.class);
         when(session.workspace()).thenReturn(new PublicWorkspace("ws", ".", 1, "active"));
-        when(sharedSessions.getPublicSession(TENANT, ACTOR, SESSION)).thenReturn(session);
+        when(sharedSessions.getPublicSessionMetadata(TENANT, ACTOR, SESSION)).thenReturn(session);
         PublicItem history = new PublicItem("item-1", "item", SESSION, TURN_1, "message", "user", 1, "completed",
                 List.of(new PublicContentPart("part", "input_text", "Cross-node history", 1, 1)),
                 Map.of(), 1, 1, 1, 1);

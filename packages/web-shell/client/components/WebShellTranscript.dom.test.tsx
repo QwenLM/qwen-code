@@ -276,7 +276,7 @@ describe('WebShellTranscript DOM integration', () => {
     expect(container.textContent).toContain('Verify the design');
     expect(container.textContent).toContain('Historical status');
     expect(container.textContent).toContain('Historical error');
-    expect(container.textContent).toContain('You cancelled this request');
+    expect(container.textContent).toContain('Request stopped');
   });
 
   it('derives task detail from todo_write transcript snapshots', () => {

@@ -19,7 +19,7 @@ import {
   McpAppVisibilityContext,
 } from '../../mcpAppHostContext';
 import { useI18n } from '../../i18n';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId, useThemePresets } from '../../themeContext';
 import styles from './McpApp.module.css';
 import {
   GeneratedUiSlot,
@@ -417,6 +417,8 @@ export function McpAppRuntime({
   const reportEffectRef = useRef(reportEffect);
   reportEffectRef.current = reportEffect;
   const theme = useTheme();
+  const presetId = usePresetId();
+  const { edits, careMode } = useThemePresets();
   const languageRef = useRef(language);
   languageRef.current = language;
   const iframeRef = useRef<HTMLIFrameElement>(null);
@@ -831,7 +833,7 @@ export function McpAppRuntime({
         hostStyleVariables(cardRef.current, theme),
       ),
     );
-  }, [theme, language, maxHeight]);
+  }, [theme, language, maxHeight, presetId, edits, careMode]);
 
   if (!display.html || !sandboxUrl) {
     return <div className={styles.fallback}>{display.fallbackText}</div>;

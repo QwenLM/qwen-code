@@ -9,6 +9,11 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
 import {
   useHistory,
+  boundHistoryWindow,
+  prepareHistoryForCheckpoint,
+  MAX_HISTORY_TURNS,
+  MAX_HISTORY_ITEMS,
+  MAX_SESSION_USER_MESSAGES,
   UI_COMPACT_CLEARED_MESSAGE,
   UI_COMPACT_CLEARED_IMAGE_MESSAGE,
 } from './useHistoryManager.js';
@@ -31,7 +36,7 @@ const { debugLoggerMock } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/utils/debugLogger.js', () => ({
   createDebugLogger: () => debugLoggerMock,
 }));
 
@@ -1341,6 +1346,266 @@ describe('useHistoryManager', () => {
       // current timestamp, so no restored item shares its React key.
       expect(bannerId).toBeGreaterThan(restoreBase + restoredCount);
       expect(restoredItems.some((item) => item.id === bannerId)).toBe(false);
+    });
+  });
+
+  describe('bounded history window (issue #2128)', () => {
+    it('preserves reference identity when history is within turn and item bounds', () => {
+      const items: HistoryItem[] = [
+        { id: 1, type: 'info', text: 'startup banner' },
+        { id: 2, type: 'user', text: 'turn 1' },
+        { id: 3, type: 'gemini', text: 'reply 1' },
+        { id: 4, type: 'user', text: 'turn 2' },
+        { id: 5, type: 'gemini', text: 'reply 2' },
+      ];
+      expect(boundHistoryWindow(items, 2, 10)).toBe(items);
+    });
+
+    it('evicts oldest complete turns on turn boundaries while ignoring steer items', () => {
+      const items: HistoryItem[] = [
+        { id: 1, type: 'info', text: 'startup' },
+        { id: 2, type: 'user', text: 'turn 1' },
+        { id: 3, type: 'gemini', text: 'reply 1' },
+        { id: 4, type: 'user', text: 'turn 2' },
+        { id: 5, type: 'user', text: 'mid-turn steer', sentToModel: false },
+        { id: 6, type: 'gemini', text: 'reply 2' },
+        { id: 7, type: 'user', text: 'turn 3' },
+        { id: 8, type: 'gemini', text: 'reply 3' },
+      ];
+
+      const bounded = boundHistoryWindow(items, 2, 100);
+      expect(bounded.map((item) => item.id)).toEqual([4, 5, 6, 7, 8]);
+    });
+
+    it('enforces the hard item cap even inside a single long turn', () => {
+      const items: HistoryItem[] = [
+        { id: 1, type: 'user', text: 'only turn' },
+        ...Array.from({ length: 10 }, (_, i) => ({
+          id: i + 2,
+          type: 'gemini_content' as const,
+          text: `chunk ${i}`,
+        })),
+      ];
+
+      const bounded = boundHistoryWindow(items, 200, 5);
+      expect(bounded).toHaveLength(5);
+      expect(bounded.map((item) => item.id)).toEqual([7, 8, 9, 10, 11]);
+    });
+
+    it('bounds history during addItem and loadHistory in useHistory', () => {
+      const { result } = renderHook(() => useHistory());
+      const baseTs = 1_700_000_000_000;
+
+      act(() => {
+        for (let turn = 0; turn < MAX_HISTORY_TURNS + 15; turn++) {
+          result.current.addItem(
+            { type: 'user', text: `prompt-${turn}` },
+            baseTs + turn * 10,
+          );
+          result.current.addItem(
+            { type: 'gemini', text: `reply-${turn}` },
+            baseTs + turn * 10 + 1,
+          );
+        }
+      });
+
+      const retainedUserTurns = result.current.history.filter(
+        (item) => item.type === 'user' && item.sentToModel !== false,
+      );
+      expect(retainedUserTurns).toHaveLength(MAX_HISTORY_TURNS);
+      expect(retainedUserTurns[0]?.text).toBe('prompt-15');
+      expect(retainedUserTurns.at(-1)?.text).toBe(
+        `prompt-${MAX_HISTORY_TURNS + 14}`,
+      );
+
+      // Single giant turn exceeding MAX_HISTORY_ITEMS
+      act(() => {
+        result.current.clearItems();
+        result.current.addItem({ type: 'user', text: 'giant turn' }, baseTs);
+        for (let i = 0; i < MAX_HISTORY_ITEMS + 50; i++) {
+          result.current.addItem(
+            { type: 'gemini_content', text: `c-${i}` },
+            baseTs + i + 1,
+          );
+        }
+      });
+
+      expect(result.current.history).toHaveLength(MAX_HISTORY_ITEMS);
+      expect(result.current.history.at(-1)?.text).toBe(
+        `c-${MAX_HISTORY_ITEMS + 49}`,
+      );
+
+      // loadHistory also bounds large resumed histories and preserves ID monotonicity
+      const oversized: HistoryItem[] = Array.from(
+        { length: MAX_HISTORY_ITEMS + 25 },
+        (_, i) => ({
+          id: 90_000 + i,
+          type: 'info' as const,
+          text: `loaded-${i}`,
+        }),
+      );
+      act(() => {
+        result.current.loadHistory(oversized);
+      });
+      expect(result.current.history).toHaveLength(MAX_HISTORY_ITEMS);
+      expect(result.current.history[0]?.id).toBe(90_025);
+
+      let nextId = -1;
+      act(() => {
+        nextId = result.current.addItem({ type: 'info', text: 'after' }, 1);
+      });
+      expect(nextId).toBeGreaterThan(90_000 + MAX_HISTORY_ITEMS + 24);
+    });
+
+    it('maintains sessionUserMessages incrementally without changing reference on non-user updates', () => {
+      const { result } = renderHook(() => useHistory());
+      const ts = 1_700_000_000_000;
+
+      act(() => {
+        result.current.addItem({ type: 'user', text: 'first prompt' }, ts);
+      });
+      expect(result.current.sessionUserMessages).toEqual(['first prompt']);
+      const refAfterFirstUser = result.current.sessionUserMessages;
+
+      act(() => {
+        result.current.addItem({ type: 'gemini', text: 'assistant reply' }, ts);
+        result.current.addItem(
+          { type: 'user', text: 'steer', sentToModel: false },
+          ts,
+        );
+        result.current.addItem({ type: 'info', text: 'status' }, ts);
+      });
+
+      // Exact same reference: no O(n) re-derivation on non-user history mutations.
+      expect(result.current.sessionUserMessages).toBe(refAfterFirstUser);
+
+      // updateItem on non-user item preserves reference; on user item updates it.
+      const geminiId = result.current.history.find(
+        (item) => item.type === 'gemini',
+      )!.id;
+      act(() => {
+        result.current.updateItem(geminiId, { text: 'updated reply' });
+      });
+      expect(result.current.sessionUserMessages).toBe(refAfterFirstUser);
+
+      let secondUserId = -1;
+      act(() => {
+        secondUserId = result.current.addItem(
+          { type: 'user', text: 'displayed', recallText: 'raw recall' },
+          ts,
+        );
+      });
+      expect(result.current.sessionUserMessages).toEqual([
+        'first prompt',
+        'raw recall',
+      ]);
+
+      // truncateToItem removes truncated user prompts.
+      act(() => {
+        result.current.truncateToItem(secondUserId);
+      });
+      expect(result.current.sessionUserMessages).toEqual(['first prompt']);
+
+      // Caps at MAX_SESSION_USER_MESSAGES.
+      act(() => {
+        result.current.clearItems();
+        for (let i = 0; i < MAX_SESSION_USER_MESSAGES + 10; i++) {
+          result.current.addItem({ type: 'user', text: `msg-${i}` }, ts + i);
+        }
+      });
+      expect(result.current.sessionUserMessages).toHaveLength(
+        MAX_SESSION_USER_MESSAGES,
+      );
+      expect(result.current.sessionUserMessages?.[0]).toBe('msg-10');
+    });
+
+    it('keeps evicted prompts recallable across truncation and prompt edits', () => {
+      const { result } = renderHook(() => useHistory());
+      const ts = 1_700_000_000_000;
+      const totalTurns = MAX_HISTORY_TURNS + 5;
+
+      act(() => {
+        for (let turn = 0; turn < totalTurns; turn++) {
+          result.current.addItem(
+            { type: 'user', text: `prompt-${turn}` },
+            ts + turn * 10,
+          );
+        }
+      });
+
+      // The 5 oldest turns left the resident window but stay recallable.
+      expect(result.current.history).toHaveLength(MAX_HISTORY_TURNS);
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+
+      // Cancelling the newest prompt must drop only that prompt, not the
+      // evicted prefix that has nothing to do with the truncation.
+      act(() => {
+        result.current.truncateToItem(result.current.history.at(-1)!.id);
+      });
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns - 1);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+      expect(result.current.sessionUserMessages?.at(-1)).toBe(
+        `prompt-${totalTurns - 2}`,
+      );
+
+      // Editing a resident prompt rebuilds recall without losing the prefix.
+      act(() => {
+        result.current.updateItem(result.current.history.at(-1)!.id, {
+          text: 'edited prompt',
+        });
+      });
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns - 1);
+      expect(result.current.sessionUserMessages?.[0]).toBe('prompt-0');
+      expect(result.current.sessionUserMessages?.at(-1)).toBe('edited prompt');
+    });
+
+    it('keeps prompts beyond the resident window recallable when resuming', () => {
+      const { result } = renderHook(() => useHistory());
+      const totalTurns = MAX_HISTORY_TURNS + 30;
+      const resumed: HistoryItem[] = Array.from(
+        { length: totalTurns },
+        (_, i) => ({
+          id: i + 1,
+          type: 'user' as const,
+          text: `resumed-${i}`,
+        }),
+      );
+
+      act(() => {
+        result.current.loadHistory(resumed);
+      });
+
+      expect(result.current.history).toHaveLength(MAX_HISTORY_TURNS);
+      expect(result.current.sessionUserMessages).toHaveLength(totalTurns);
+      expect(result.current.sessionUserMessages?.[0]).toBe('resumed-0');
+    });
+
+    it('prepareHistoryForCheckpoint bounds and compacts older heavy tool payloads', () => {
+      const history: HistoryItem[] = Array.from({ length: 25 }, (_, i) => ({
+        id: i + 1,
+        type: 'tool_group' as const,
+        tools: [
+          {
+            callId: `call-${i}`,
+            name: 'read_file',
+            description: '',
+            resultDisplay: `big-payload-${i}`,
+            detailedDisplay: `detailed-${i}`,
+            status: ToolCallStatus.Success,
+            confirmationDetails: undefined,
+          },
+        ],
+      })) as unknown as HistoryItem[];
+
+      const snapshot = prepareHistoryForCheckpoint(history);
+      expect(snapshot).toHaveLength(25);
+      const oldestTool = (snapshot[0] as HistoryItemToolGroup).tools[0]!;
+      const newestTool = (snapshot[24] as HistoryItemToolGroup).tools[0]!;
+      expect(oldestTool.resultDisplay).toBe(UI_COMPACT_CLEARED_MESSAGE);
+      expect(oldestTool.detailedDisplay).toBeUndefined();
+      expect(newestTool.resultDisplay).toBe('big-payload-24');
+      expect(newestTool.detailedDisplay).toBe('detailed-24');
     });
   });
 });

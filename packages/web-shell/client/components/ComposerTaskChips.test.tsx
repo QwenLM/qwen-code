@@ -136,6 +136,137 @@ describe('ComposerTaskChips', () => {
     expect(ref.current?.focus()).toBe(false);
   });
 
+  it('keeps the shell name and live time in one button across cached polls', () => {
+    vi.useFakeTimers();
+    try {
+      const task = {
+        ...shell('s'),
+        label: '  Build\u0007packages  ',
+        description: '  Build\u0007packages  ',
+      };
+      const refresh = () => render([task], { taskSnapshotAt: Date.now() });
+      refresh();
+      const button = chips()[0];
+      expect(button.textContent).toBe('BG 1 shell: Build\\u0007packages · 1s');
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      refresh();
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('BG 1 shell: Build\\u0007packages · 4s');
+      act(() => {
+        vi.advanceTimersByTime(10000);
+      });
+      expect(button.textContent).toBe('BG 1 shell');
+      refresh();
+      expect(button.textContent).toBe('BG 1 shell: Build\\u0007packages · 14s');
+      render([task, shell('other')], { taskSnapshotAt: Date.now() });
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('2 shells');
+      render([{ ...shell('other'), description: ' ' }], {
+        taskSnapshotAt: Date.now(),
+      });
+      expect(button.textContent).toBe('BG 1 shell: npm run dev · 1s');
+    } finally {
+      render([]);
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the elapsed anchor across a disconnect fallback and cached resume', () => {
+    vi.useFakeTimers();
+    try {
+      const task = shell('s');
+      render([task], { taskSnapshotAt: Date.now() });
+      const button = chips()[0];
+      act(() => {
+        vi.advanceTimersByTime(3000);
+      });
+      render([task], { taskSnapshotAt: Date.now() });
+      expect(button.textContent).toBe('BG 1 shell: npm run dev · 4s');
+      act(() => {
+        vi.advanceTimersByTime(2000);
+      });
+      render([task], { taskSnapshotAt: 0 });
+      expect(chips()[0]).toBe(button);
+      expect(button.textContent).toBe('BG 1 shell');
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      render([task], { taskSnapshotAt: Date.now() });
+      expect(button.textContent).toBe('BG 1 shell: npm run dev · 7s');
+    } finally {
+      render([]);
+      vi.useRealTimers();
+    }
+  });
+
+  it('caps a long single shell title at 120 characters with an ellipsis', () => {
+    const long = 'x'.repeat(140);
+    render([{ ...shell('s'), label: long, description: long, command: long }], {
+      taskSnapshotAt: Date.now(),
+    });
+    expect(chips()[0].textContent).toBe(`BG 1 shell: ${'x'.repeat(120)}… · 1s`);
+  });
+
+  it('falls back to the shell id when description and command are blank', () => {
+    render(
+      [
+        {
+          ...shell('bg_fallback'),
+          label: '',
+          description: '',
+          command: '',
+        },
+      ],
+      { taskSnapshotAt: Date.now() },
+    );
+    expect(chips()[0].textContent).toBe('BG 1 shell: bg_fallback · 1s');
+  });
+
+  it('uses one shell label for the chip body, title, list row and explain label', () => {
+    const task = {
+      ...shell('s'),
+      label: 'Run unit tests',
+      description: 'Run unit tests',
+      command: 'pnpm test:unit',
+    };
+    const onExplainTask = vi.fn();
+    render([task], { taskSnapshotAt: Date.now(), onExplainTask });
+    const button = chips()[0];
+    expect(button.textContent).toBe('BG 1 shell: Run unit tests · 1s');
+    expect(button.title).toBe('Run unit tests');
+    const explain = container.querySelector<HTMLButtonElement>(
+      '[data-testid="composer-task-explain"]',
+    );
+    expect(explain?.getAttribute('aria-label')).toBe(
+      'Explain task: Run unit tests',
+    );
+
+    render([task, shell('other')], {
+      taskSnapshotAt: Date.now(),
+      onExplainTask,
+    });
+    act(() => chips()[0].click());
+    const row = container.querySelector<HTMLElement>(
+      '[data-testid="composer-task-row"]',
+    );
+    expect(row?.textContent).toContain('Run unit tests');
+    expect(row?.querySelector('[title="Run unit tests"]')).not.toBeNull();
+    expect(
+      row
+        ?.querySelector('[data-testid="composer-task-explain"]')
+        ?.getAttribute('aria-label'),
+    ).toBe('Explain task: Run unit tests');
+  });
+
+  it('keeps the count for a pausing shell', () => {
+    render([{ ...shell('s'), status: 'pausing' }], {
+      taskSnapshotAt: Date.now(),
+    });
+    expect(chips()[0].textContent).toBe('BG 1 shell');
+  });
+
   it('shows one chip per kind of unfinished work', () => {
     render([
       shell('shell-1'),
@@ -144,10 +275,12 @@ describe('ComposerTaskChips', () => {
       workflow('wf-3', 'completed'),
     ]);
 
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      '2 workflows',
-      '1 shell',
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+      'shell',
     ]);
+    expect(chips()[0]!.textContent).toBe('2 workflows');
+    expect(chips()[1]!.textContent).toBe('BG 1 shell');
   });
 
   it('shows a message sent to another session while it runs there', () => {
@@ -156,10 +289,12 @@ describe('ComposerTaskChips', () => {
       sent('kid-1'),
       sent('kid-2', 'completed'),
     ]);
-    expect(chips().map((chip) => chip.textContent)).toEqual([
-      '1 other session',
-      '1 shell',
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'session',
+      'shell',
     ]);
+    expect(chips()[0]!.textContent).toBe('1 other session');
+    expect(chips()[1]!.textContent).toBe('BG 1 shell');
     act(() => chips()[0]!.click());
     expect(onSelectTask).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'session', sessionId: 'kid-1' }),
@@ -319,10 +454,17 @@ describe('ComposerTaskChips', () => {
 
   it('keeps a pausing or paused workflow as unfinished work', () => {
     render([workflow('wf-1', 'pausing')]);
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+    ]);
+    expect(chips()[0]!.textContent).toContain('run wf-1');
 
     render([workflow('wf-1', 'paused')]);
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 workflow']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'workflow',
+    ]);
+    expect(chips()[0]!.textContent).toContain('run wf-1');
+    expect(chips()[0]!.textContent).toContain('1m 5s');
   });
 
   it('opens the task directly when its chip stands for one task', () => {
@@ -528,7 +670,10 @@ describe('ComposerTaskChips', () => {
 
     render([workflow('wf-1', 'completed'), shell('shell-1')]);
 
-    expect(chips().map((chip) => chip.textContent)).toEqual(['1 shell']);
+    expect(chips().map((chip) => chip.getAttribute('data-kind'))).toEqual([
+      'shell',
+    ]);
+    expect(chips()[0]!.textContent).toBe('BG 1 shell');
   });
 
   it('closes only when focus leaves the list and chips', () => {
@@ -812,9 +957,12 @@ describe('ComposerTaskChips', () => {
     it('keeps the aria label short for a multi-KB command label', () => {
       const onExplainTask = vi.fn();
       const command = 'echo ' + 'x'.repeat(4_000);
-      render([{ ...shell('shell-1'), label: command, command }], {
-        onExplainTask,
-      });
+      render(
+        [{ ...shell('shell-1'), label: command, description: '', command }],
+        {
+          onExplainTask,
+        },
+      );
       const aria = explainButtons()[0].getAttribute('aria-label') ?? '';
       expect(aria.length).toBeLessThanOrEqual(150);
       expect(aria).toContain('…');

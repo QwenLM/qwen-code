@@ -101,35 +101,62 @@ function inventory(
 function memoryPanel(viewport: string): string {
   const lines = viewport.split('\n');
   const boxes: string[] = [];
-  let start = -1;
-  for (let index = 0; index < lines.length; index++) {
-    if (/^\s*[╭┌]─{4,}.*[╮┐]\s*$/.test(lines[index])) start = index;
-    if (start >= 0 && /^\s*[╰└]─{4,}.*[╯┘]\s*$/.test(lines[index])) {
-      const body = lines.slice(start, index + 1).join('\n');
-      const numberedLabel = (number: number, label: string) => {
-        const rowPattern = new RegExp(
-          `^\\s*│\\s*(?:›\\s*)?${number}\\.\\s+${label}\\b(.*)$`,
-        );
-        const rows = lines.slice(start, index + 1).flatMap((line, row) => {
-          const match = rowPattern.exec(line);
-          return match ? [{ row: start + row, suffix: match[1] }] : [];
-        });
-        if (rows.length !== 1) return false;
-        const row = rows[0];
-        return (
-          /^\s+memory(?:\s|│)/.test(row.suffix) ||
-          /^\s*│\s*memory(?:\s|│)/.test(lines[row.row + 1] ?? '')
-        );
-      };
-      if (
-        body.includes('Memory') &&
-        toggleLabels.every((label) => body.includes(label)) &&
-        numberedLabel(1, 'User') &&
-        numberedLabel(2, 'Project')
-      )
-        boxes.push(body);
-      start = -1;
+  for (let start = 0; start < lines.length; start++) {
+    const topMatch = /([╭┌]─{4,}[^╮┐]*[╮┐])/.exec(lines[start]);
+    if (!topMatch) continue;
+    const width = topMatch[1].length;
+    const closePattern =
+      topMatch[1][0] === '╭' ? /╰─{4,}[^╯]*╯/ : /└─{4,}[^┘]*┘/;
+    let end = -1;
+    let bottomLine = '';
+    for (let index = start + 1; index < lines.length; index++) {
+      const bottomMatch = closePattern.exec(lines[index]);
+      if (bottomMatch && bottomMatch[0].length === width) {
+        end = index;
+        bottomLine = bottomMatch[0];
+        break;
+      }
     }
+    if (end < 0) continue;
+    const boxLines = [topMatch[1]];
+    let intact = true;
+    for (let index = start + 1; index < end; index++) {
+      const rightBar = lines[index].lastIndexOf('│');
+      const slice =
+        rightBar + 1 >= width
+          ? lines[index].slice(rightBar + 1 - width, rightBar + 1)
+          : '';
+      if (!slice.startsWith('│') || !slice.endsWith('│')) {
+        intact = false;
+        break;
+      }
+      boxLines.push(slice);
+    }
+    if (!intact) continue;
+    boxLines.push(bottomLine);
+    const body = boxLines.join('\n');
+    const numberedLabel = (number: number, label: string) => {
+      const rowPattern = new RegExp(
+        `^│\\s*(?:›\\s*)?${number}\\.\\s+${label}\\b(.*)$`,
+      );
+      const rows = boxLines.flatMap((line, row) => {
+        const match = rowPattern.exec(line);
+        return match ? [{ row, suffix: match[1] }] : [];
+      });
+      if (rows.length !== 1) return false;
+      const row = rows[0];
+      return (
+        /^\s+memory(?:\s|│)/.test(row.suffix) ||
+        /^│\s*memory(?:\s|│)/.test(boxLines[row.row + 1] ?? '')
+      );
+    };
+    if (
+      body.includes('Memory') &&
+      toggleLabels.every((label) => body.includes(label)) &&
+      numberedLabel(1, 'User') &&
+      numberedLabel(2, 'Project')
+    )
+      boxes.push(body);
   }
   return boxes.length === 1 ? boxes[0] : '';
 }

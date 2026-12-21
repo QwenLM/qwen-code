@@ -87,6 +87,29 @@ function goalCardRecord(
 }
 
 describe('createTranscriptReplayMachine', () => {
+  it.each(['user', undefined, 'unknown'])(
+    'replays only explicit user cancellation from turn_result (%s)',
+    (cancelReason) => {
+      const item = record('cancelled', 'system', {
+        subtype: 'turn_result',
+        systemPayload: {
+          state: 'cancelled',
+          promptId: 'p1',
+          startedAt: 100,
+          cancelledAt: 125,
+          cancelReason,
+        },
+      });
+      const [update] = updates(createTranscriptReplayMachine(), item);
+      expect(update?._meta?.['promptCancelled']).toEqual({
+        promptId: 'p1',
+        cancelledAt: 125,
+        elapsedMs: 25,
+        ...(cancelReason === 'user' ? { reason: 'user' } : {}),
+      });
+    },
+  );
+
   it('replays exported artifact descriptors with the slash command result', () => {
     const sessionArtifacts = [
       {

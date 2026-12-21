@@ -17,17 +17,22 @@ import {
   type WorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
-import { canonicalizeWorkspaceAsync } from './acp-session-bridge.js';
+import {
+  canonicalizeWorkspace,
+  canonicalizeWorkspaceAsync,
+} from './acp-session-bridge.js';
 
 vi.mock('./acp-session-bridge.js', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('./acp-session-bridge.js')>();
   return {
     ...actual,
+    canonicalizeWorkspace: vi.fn(actual.canonicalizeWorkspace),
     canonicalizeWorkspaceAsync: vi.fn(actual.canonicalizeWorkspaceAsync),
   };
 });
 import {
+  captureWorkspaceEntryCurrency,
   resolveContainedCwd,
   resolveContainedCwdOrFail,
   resolveSessionManagedGitCwd,
@@ -36,6 +41,7 @@ import {
   resolveTrustedRuntime,
   resolveWorkspaceEntryBySelector,
   resolveWorkspaceEntryBySelectorAsync,
+  resolveWorkspaceEntryForDiagnostics,
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
@@ -1004,6 +1010,22 @@ describe('resolveWorkspaceEntryBySelector', () => {
     },
   );
 
+  it('does not canonicalize UNC selectors during diagnostics resolution', () => {
+    const registry = createSingleWorkspaceRegistry({
+      ...makeRuntime(),
+      workspaceCwd: 'C:\\Work\\Repo',
+    });
+    vi.mocked(canonicalizeWorkspace).mockClear();
+
+    expect(
+      resolveWorkspaceEntryForDiagnostics(
+        registry,
+        '\\\\attacker.example\\share',
+      ),
+    ).toEqual({ ok: false, reason: 'not_found' });
+    expect(canonicalizeWorkspace).not.toHaveBeenCalled();
+  });
+
   it('retains registered unavailable entries and excludes removed entries', () => {
     const secondary = {
       ...makeRuntime(),
@@ -1487,5 +1509,41 @@ describe('resolveWorkspaceRuntimeWithLiveCompatibilityFromParam', () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('captureWorkspaceEntryCurrency', () => {
+  it('treats an active internal managed entry as current and a replaced generation as stale', () => {
+    const internal = {
+      ...makeRuntime(),
+      workspaceId: 'ws-live',
+      workspaceCwd: '/work/conversations',
+      primary: false,
+      provenance: 'live-conversation' as const,
+      removable: false,
+    };
+    const registry = createWorkspaceRegistry([makeRuntime(), internal]);
+    const entry = registry.getManagedEntryByWorkspaceId('ws-live');
+    expect(entry).toBeDefined();
+    expect(captureWorkspaceEntryCurrency(registry, entry!).isCurrent()).toBe(
+      true,
+    );
+    registry.beginReplacement(entry!, 'policy-2');
+    expect(captureWorkspaceEntryCurrency(registry, entry!).isCurrent()).toBe(
+      false,
+    );
+  });
+
+  it('tolerates minimal registry doubles without managed-entry lookups', () => {
+    const registry = createWorkspaceRegistry([makeRuntime()]);
+    const entry = registry.getEntryByWorkspaceId('ws-primary');
+    expect(entry).toBeDefined();
+    const minimal = {
+      getEntryByWorkspaceId: (id: string) =>
+        id === entry!.workspaceId ? entry : undefined,
+    } as unknown as WorkspaceRegistry;
+    expect(captureWorkspaceEntryCurrency(minimal, entry!).isCurrent()).toBe(
+      true,
+    );
   });
 });

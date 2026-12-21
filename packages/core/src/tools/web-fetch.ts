@@ -743,6 +743,10 @@ ${entry.content}
           // deadline and is then re-fired by SDK-internal retries (which
           // maxAttempts does not govern).
           stream: true,
+          // The question comes before the page, so no later request resends
+          // this prompt and a cache marker on it would only pay to write the
+          // whole page.
+          promptCacheSystemOnly: true,
           abortSignal: AbortSignal.any([
             signal,
             AbortSignal.timeout(sideQueryTimeoutMs()),

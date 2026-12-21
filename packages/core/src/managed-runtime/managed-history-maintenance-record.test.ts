@@ -133,4 +133,39 @@ describe('Managed history maintenance record', () => {
     expect(isHistoryMaintenanceSuccessor(generating, noop)).toBe(true);
     expect(isHistoryMaintenanceSuccessor(generating, failure)).toBe(true);
   });
+
+  it('carries an API error detail only on a failed v3 settlement', () => {
+    const v3Generating: HistoryMaintenance = {
+      ...generating,
+      schemaVersion: 3,
+      modelStatsRef: null,
+      apiErrorDetail: null,
+    };
+    const v3Failed: HistoryMaintenance = {
+      ...v3Generating,
+      phase: 'settled',
+      outcome: 'failed',
+      failureCode: 'provider_unavailable',
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+      run: { ...v3Generating.run, state: 'failed' },
+    };
+    expect(parseHistoryMaintenance(v3Failed)).toMatchObject({
+      schemaVersion: 3,
+      apiErrorDetail: 'HTTP 429 (rate-limit)',
+    });
+    expect(isHistoryMaintenanceSuccessor(v3Generating, v3Failed)).toBe(true);
+    expect(() =>
+      parseHistoryMaintenance({
+        ...v3Generating,
+        apiErrorDetail: 'unexpected',
+      }),
+    ).toThrow();
+    expect(() =>
+      parseHistoryMaintenance({
+        ...v3Failed,
+        outcome: 'noop',
+        apiErrorDetail: 'unexpected',
+      }),
+    ).toThrow();
+  });
 });

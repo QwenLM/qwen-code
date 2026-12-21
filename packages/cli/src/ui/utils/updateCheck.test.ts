@@ -121,6 +121,24 @@ describe('checkForUpdates', () => {
     expect(result).toBeNull();
   });
 
+  it('does not use npm release tags for a private AOT preview', async () => {
+    vi.spyOn(runtimeInfo, 'isBunRuntime').mockReturnValue(true);
+    vi.stubGlobal('process', {
+      ...process,
+      execPath: '/moved preview/lib/qwen-aot',
+    });
+    try {
+      const fetch = vi.fn();
+      expect(await checkForUpdatesDetailed(fetch)).toMatchObject({
+        status: 'skipped',
+        reason: expect.stringContaining('--target-version'),
+      });
+      expect(fetch).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('should return a detailed skipped result in DEV mode', async () => {
     process.env['DEV'] = 'true';
 

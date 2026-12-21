@@ -228,10 +228,15 @@ describe('runQwenServe retention close wiring', () => {
         runtimeStartupTimeoutMs: 0,
       },
     );
-    await expect(handle.close()).rejects.toBeInstanceOf(
-      WorktreeRetentionFlushError,
-    );
+    // Identity, not the production predicate: exactly one drain rejects here
+    // and the rethrow is as-is, so an independent oracle keeps the precondition
+    // from moving in lockstep with the code it polices.
+    await expect(handle.close()).rejects.toBe(error);
     expect(drainRuns).toBe(1);
+    // First signal = graceful drain: the abort must leave the process alive.
+    // Without this, a handler that force-exits immediately stays invisible —
+    // the later signal force-exits anyway, so every case here would pass.
+    expect(exitSpy).not.toHaveBeenCalled();
     expect(sigterm).toBeDefined();
     return {
       exitSpy,
@@ -263,12 +268,36 @@ describe('runQwenServe retention close wiring', () => {
     // the cached-teardown case: the next signal must not SIGKILL the children.
     // The graceful drain re-entry itself is not observable here — the lifecycle
     // controller short-circuits a repeat close — and is pinned by the real
-    // `--retry-signal` daemon chain instead.
-    const { sigterm, forcedExitLogged } = await startWithDrainError(
+    // `--retry-signal` daemon chain instead. The exitSpy oracle pins that the
+    // handler returns without exiting at all: a catch that falls through to
+    // process.exit(1) never logs "forcing exit", so the warning check alone
+    // would stay green through that regression.
+    const { exitSpy, sigterm, forcedExitLogged } = await startWithDrainError(
       new WorktreeRetentionFlushError([new Error('claim capture refused')]),
     );
     await sigterm('SIGTERM');
     expect(forcedExitLogged()).toBe(false);
+    expect(exitSpy).not.toHaveBeenCalled();
+    handle = undefined;
+  }, 60_000);
+
+  it('escalates when the teardown error arrives wrapped (R13-4)', async () => {
+    // A wrapped teardown error must still escalate. Subclass off index 0 also
+    // reds a subclass-only `errors[0]` traversal: the flush gate still passes,
+    // so the abort stays retryable and no force exit happens. A mutant that
+    // degrades the shared traversal fails the flush gate too and force-exits
+    // via finish(), so depth/index coverage there is the predicate unit test.
+    const { exitSpy, sigterm, forcedExitLogged } = await startWithDrainError(
+      new AggregateError([
+        new Error('bridge shutdown failed'),
+        new workspaceShutdown.WorktreeRetentionUncertainTeardownError([
+          new Error('child refuses to exit'),
+        ]),
+      ]),
+    );
+    await sigterm('SIGTERM');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+    expect(forcedExitLogged()).toBe(true);
     handle = undefined;
   }, 60_000);
 });

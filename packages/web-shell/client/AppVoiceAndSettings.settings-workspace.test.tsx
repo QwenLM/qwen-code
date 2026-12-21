@@ -807,8 +807,12 @@ describe('App Settings workspace routing', () => {
     expect(fallbackIds).toContain('secondary-only');
     expect(fallbackIds).not.toContain('primary-only');
 
-    // advisorModel is user-only, so its picker opens at user scope and must read
-    // the session catalog — a workspace-only model could never resolve globally.
+    // Model Management reads secondary workspace configurations on switch, while
+    // advisorModel is user-only so its picker must NOT query secondary again and
+    // must keep offering only the session/primary catalog.
+    expect(secondaryModelConfigs).toHaveBeenCalledTimes(1);
+    secondaryModelConfigs.mockClear();
+
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(

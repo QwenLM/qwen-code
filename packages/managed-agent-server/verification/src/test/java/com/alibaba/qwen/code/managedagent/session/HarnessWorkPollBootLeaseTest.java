@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcHarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessBootLeaseStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessPlacementStore;
 import com.alibaba.qwen.code.managedagent.repository.HarnessRequestStore;
@@ -68,6 +69,16 @@ class HarnessWorkPollBootLeaseTest {
         assertThat(reply.bootLeaseEpoch()).isNull();
         assertThat(JSON.readTree(JSON.writeValueAsString(reply)).has("bootLeaseEpoch")).isFalse();
         verifyNoInteractions(boots);
+    }
+
+    // A write skipped inside the window hides no lapse, and a boot that keeps polling never lets its own
+    // lease lapse: per design §4.2, the 60 s boot lease covers the skip window plus two idle polls and
+    // retry backoff, so the skip window plus two longest polls must stay strictly below the boot lease.
+    @Test
+    void theRenewalWindowAndTheLongestPollFitInsideTheBootLease() {
+        assertThat(TimeUnit.NANOSECONDS.toMillis(HarnessWorkPoll.BOOT_RENEW_NANOS)
+                + 2 * HarnessWorkPoll.MAX_WAIT_MILLIS)
+                .isLessThan(JdbcHarnessBootLeaseStore.BOOT_LEASE_MILLIS);
     }
 
     private static HarnessWorkPoll.Poll poll(List<String> features) {

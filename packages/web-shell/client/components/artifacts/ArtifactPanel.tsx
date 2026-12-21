@@ -80,6 +80,8 @@ import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
+import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import { BtwMessage } from '../messages/BtwMessage';
 import { explainDisplayLabel } from '../../utils/composerTasks';
@@ -104,6 +106,7 @@ import taskStyles from '../dialogs/ScheduledTasksDialog.module.css';
 import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
+  delimitedPreviewKind,
   downloadWorkspaceFile,
   fileExtensionLabel,
   formatArtifactSize,
@@ -115,8 +118,11 @@ import {
   isAutomationSnapshotArtifact,
   isCodeReviewArtifact,
   isDownloadOnlyWorkspaceArtifact,
+  isDelimitedTableFile,
   isDocxFile,
   isExcelFile,
+  isHtmlArtifact,
+  isMarkdownArtifact,
   isPdfArtifact,
   isWebPreviewSnapshotArtifact,
   MAX_WORKSPACE_FILE_BLOB_BYTES,
@@ -149,6 +155,7 @@ import {
   WorkspaceFileDownloadFrame,
 } from './WorkspaceFileDownloadBar';
 import DocxPreview from './DocxPreview';
+import DelimitedTablePreview from './DelimitedTablePreview';
 import { SubagentDetail } from './SubagentDetail';
 import { AgentWorkflow } from './AgentWorkflow';
 import type { EnvironmentAgentTask } from '../panels/EnvironmentPanel';
@@ -384,6 +391,11 @@ export type ArtifactPanelTab =
       sessionId: string;
       workspaceCwd: string;
       remote?: RemoteSessionTarget;
+      /**
+       * Sent a reply to this view's session, as the daemon recorded, so a
+       * view locked to one workspace still shows it when it runs in another.
+       */
+      repliedHere?: boolean;
     }
   | {
       id: string;
@@ -435,6 +447,7 @@ export type ArtifactPanelTab =
       workspaceId?: string;
       sessionId?: string;
     }
+  | PrPanelTabData
   | {
       id: string;
       kind: 'workflow';
@@ -456,7 +469,13 @@ export type ArtifactPanelTab =
 type WorkspaceScopedArtifactPanelTab = Extract<
   ArtifactPanelTab,
   {
-    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'change_overview';
+    kind:
+      | 'review'
+      | 'file'
+      | 'artifact'
+      | 'scheduled_task'
+      | 'change_overview'
+      | 'pr';
   }
 >;
 
@@ -468,7 +487,8 @@ function isWorkspaceScopedTab(
     tab.kind === 'file' ||
     tab.kind === 'artifact' ||
     tab.kind === 'scheduled_task' ||
-    tab.kind === 'change_overview'
+    tab.kind === 'change_overview' ||
+    tab.kind === 'pr'
   );
 }
 
@@ -509,6 +529,8 @@ interface ArtifactPanelProps {
   selectedReviewPath: string | null;
   panelWidth?: number;
   workspaceCwd?: string;
+  currentSessionId?: string;
+  currentModel?: string;
   loading?: boolean;
   restoring?: boolean;
   error?: string | null;
@@ -555,6 +577,7 @@ interface ArtifactPanelProps {
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
@@ -785,6 +808,8 @@ export function ArtifactPanel({
   selectedReviewPath,
   panelWidth,
   workspaceCwd,
+  currentSessionId,
+  currentModel,
   loading,
   restoring = false,
   error,
@@ -805,6 +830,7 @@ export function ArtifactPanel({
   onReferenceFile,
   onOpenWebPreview,
   onWebPreviewChange,
+  onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
   sideTasks = [],
@@ -1021,6 +1047,8 @@ export function ArtifactPanel({
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'change_overview' ? (
       <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'pr' ? (
+      <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
@@ -1457,6 +1485,7 @@ export function ArtifactPanel({
             <WebPreviewPanel
               state={tab}
               onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+              onInsertContext={onInsertPreviewContext}
             />
           </div>
         ))}
@@ -1651,7 +1680,12 @@ export function ArtifactPanel({
               }
               previewKind={
                 sourceHtmlPreview ||
-                (activeTab.previewOnly && !attachmentPreview)
+                (activeTab.previewOnly &&
+                  !attachmentPreview &&
+                  !isDelimitedTableFile(
+                    activeTab.workspacePath,
+                    activeTab.previewMimeType || activeTab.previewData?.type,
+                  ))
                   ? 'source'
                   : undefined
               }
@@ -1771,6 +1805,11 @@ export function ArtifactPanel({
             }
             onOpenMemoryFile={onOpenMemoryFile}
             navigation={trajectoryNavigation}
+            currentModel={
+              activeTab.sessionId && activeTab.sessionId === currentSessionId
+                ? currentModel
+                : undefined
+            }
           />
         ) : activeTab.kind === 'artifacts' ? (
           <ArtifactsListPanel
@@ -1786,6 +1825,8 @@ export function ArtifactPanel({
             workspaceCwd={activeTab.workspaceCwd}
             sessionId={activeTab.sessionId}
           />
+        ) : activeTab.kind === 'pr' ? (
+          <PrPanelTabHost key={activeTab.id} tab={activeTab} />
         ) : activeTab.kind === 'turn_calls' ? (
           <TurnCallsPanel
             key={`${activeTab.sessionId}:${workspaceCwd}`}
@@ -3914,6 +3955,7 @@ export function ArtifactDetail({
       isDownloadOnlyWorkspaceArtifact(artifact) ||
       ((isDocxFile(artifact.workspacePath, artifact.mimeType) ||
         isExcelFile(artifact.workspacePath, artifact.mimeType) ||
+        isDelimitedTableFile(artifact.workspacePath, artifact.mimeType) ||
         isPdfArtifact(artifact)) &&
         artifact.status !== 'available' &&
         artifact.status !== 'changed')
@@ -3947,7 +3989,10 @@ export function ArtifactDetail({
               ? 'markdown'
               : imageMimeType
                 ? 'image'
-                : 'source'
+                : delimitedPreviewKind(
+                    artifact.workspacePath,
+                    artifact.mimeType,
+                  )
         }
       />
     );
@@ -4117,27 +4162,6 @@ function CodeReviewWorkspaceRequired() {
     <div className={styles.previewError} role="alert">
       {t('codeReview.workspaceRequired')}
     </div>
-  );
-}
-
-function isHtmlArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    artifact.kind === 'html' ||
-    path.endsWith('.html') ||
-    path.endsWith('.htm') ||
-    mimeType === 'text/html'
-  );
-}
-
-function isMarkdownArtifact(artifact: DaemonSessionArtifact) {
-  const path = artifact.workspacePath?.toLowerCase() ?? '';
-  const mimeType = normalizeArtifactMimeType(artifact.mimeType);
-  return (
-    path.endsWith('.md') ||
-    path.endsWith('.markdown') ||
-    mimeType === 'text/markdown'
   );
 }
 
@@ -4467,7 +4491,7 @@ function SourceBlobPreview({
 function WorkspaceFilePreview({
   workspacePath,
   artifactVersion,
-  workspaceActions,
+  workspaceActions: actions,
   previewContent,
   previewSizeBytes,
   previewData,
@@ -4490,12 +4514,35 @@ function WorkspaceFilePreview({
   previewData?: Blob;
   previewMimeType?: string;
   imageMimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   previewOnly?: boolean;
   showDownloadBar?: boolean;
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const workspaceActions = useMemo<ArtifactWorkspaceActions>(
+    () => ({
+      ...actions,
+      async stat(path) {
+        try {
+          return await actions.stat(path);
+        } catch (error) {
+          if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+      },
+    }),
+    [actions],
+  );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
       <DocxPreview
@@ -4592,7 +4639,7 @@ function WorkspaceFilePreview({
         ? 'markdown'
         : resolvedImageMimeType
           ? 'image'
-          : 'source');
+          : delimitedPreviewKind(workspacePath, previewMimeType));
   if (resolvedPreviewKind === 'image' && resolvedImageMimeType) {
     return (
       <ImageArtifactPreview
@@ -4623,6 +4670,20 @@ function WorkspaceFilePreview({
         {...commonProps}
         previewSizeBytes={previewSizeBytes}
       />
+    ) : resolvedPreviewKind === 'delimited' ? (
+      <DelimitedTablePreview
+        {...commonProps}
+        previewSizeBytes={previewSizeBytes}
+        mimeType={previewMimeType}
+        renderSource={(rawContent) => (
+          <FileArtifactPreview
+            {...commonProps}
+            previewContent={rawContent}
+            previewOnly
+            sourceRenderer={sourceRenderer}
+          />
+        )}
+      />
     ) : (
       <FileArtifactPreview {...commonProps} sourceRenderer={sourceRenderer} />
     );
@@ -4652,7 +4713,7 @@ function AttachmentBlobPreview({
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
   mimeType?: string;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const resolvedMimeType = (mimeType || data.type || 'application/octet-stream')
@@ -4682,6 +4743,7 @@ function AttachmentBlobPreview({
       workspacePath={workspacePath}
       workspaceActions={workspaceActions}
       data={data}
+      mimeType={resolvedMimeType}
       previewKind={previewKind}
       onLoadError={onLoadError}
     />
@@ -4692,13 +4754,15 @@ function TextAttachmentPreview({
   workspacePath,
   workspaceActions,
   data,
+  mimeType,
   previewKind,
   onLoadError,
 }: {
   workspacePath: string;
   workspaceActions: ArtifactWorkspaceActions;
   data: Blob;
-  previewKind?: 'html' | 'markdown' | 'image' | 'source';
+  mimeType?: string;
+  previewKind?: 'html' | 'markdown' | 'image' | 'delimited' | 'source';
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
@@ -4729,6 +4793,7 @@ function TextAttachmentPreview({
       workspaceActions={workspaceActions}
       previewContent={content}
       previewSizeBytes={data.size}
+      previewMimeType={mimeType}
       previewOnly
       previewKind={previewKind}
     />

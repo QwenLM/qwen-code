@@ -25,7 +25,7 @@ import {
   loadSettings,
   saveSettings,
   type SettingsFile,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 
 export type ChannelSecretUpdate =
   | { operation: 'preserve' }

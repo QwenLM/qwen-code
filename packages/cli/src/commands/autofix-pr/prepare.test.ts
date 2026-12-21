@@ -75,22 +75,28 @@ vi.mock(
   },
 );
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLineSafe: () => {},
 }));
 
-vi.mock('./worktree.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./worktree.js')>();
-  return {
-    ...actual,
-    networkGit: (args: string[]) => {
-      const out = actual.networkGit(args);
-      mocks.afterFetch?.();
-      return out;
-    },
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/worktree.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/worktree.js')
+      >();
+    return {
+      ...actual,
+      networkGit: (args: string[]) => {
+        const out = actual.networkGit(args);
+        mocks.afterFetch?.();
+        return out;
+      },
+    };
+  },
+);
 
 import { eligibilityError, pushUrl, runPrepare } from './prepare.js';
 import { runCleanup } from './cleanup.js';
@@ -361,6 +367,7 @@ describe('runPrepare (real git)', () => {
       ...readState(mainPaths.statePath)!,
       handledCommentIds: ['IC_already_handled'],
       postedCommentIds: ['IC_posted'],
+      commentRevisions: { IC_verify: '2026-12-15T01:05:00Z:4e5378b2e53f1fad' },
     });
     runCleanup(7, false);
     expect(existsSync(mainPaths.worktreePath)).toBe(false);
@@ -378,6 +385,14 @@ describe('runPrepare (real git)', () => {
       const moved = readState(autofixPrPaths(linked, 7).statePath)!;
       expect(moved.handledCommentIds).toEqual(['IC_already_handled']);
       expect(moved.postedCommentIds).toEqual(['IC_posted']);
+      expect(moved.commentRevisions).toEqual({
+        IC_verify: '2026-12-15T01:05:00Z:4e5378b2e53f1fad',
+      });
+      // Re-preparing an existing watch keeps its revision watermarks too.
+      runPrepare({ pr: 7, repo: 'o/r' });
+      expect(
+        readState(autofixPrPaths(linked, 7).statePath)!.commentRevisions,
+      ).toEqual({ IC_verify: '2026-12-15T01:05:00Z:4e5378b2e53f1fad' });
     } finally {
       process.chdir(clone);
       delete process.env['QWEN_CODE_SERVE'];

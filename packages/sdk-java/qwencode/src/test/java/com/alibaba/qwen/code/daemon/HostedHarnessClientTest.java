@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.daemon;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -151,6 +152,18 @@ class HostedHarnessClientTest {
         assertThrows(IllegalArgumentException.class, () -> CreateHarnessSession.builder()
                 .harnessSessionId(SESSION_ID).memoryStoreId("memstore_personal").build());
         assertThrows(IllegalArgumentException.class, () -> load.withMemoryStoreId("../foreign"));
+    }
+
+    @Test
+    void externalPackageChildrenCannotBeSentToAnOlderHarness() {
+        var create = CreateHarnessSession.builder().harnessSessionId(SESSION_ID)
+                .toolProfile("hosted-workspace-shell/1").publicChildAgentsVersion(1).externalPackageChildren(true).build();
+        var load = new LoadHarnessSession(SESSION_ID, null, false, "hosted-workspace-shell/1", true)
+                .withPublicChildAgentsVersion(1).withExternalPackageChildren(true);
+        try (HostedHarnessClient client = newClient()) {
+            assertThrows(DaemonProtocolException.class, () -> client.createSession(create));
+            assertThrows(DaemonProtocolException.class, () -> client.loadSessionBody(load));
+        }
     }
 
     @Test
@@ -3284,7 +3297,7 @@ class HostedHarnessClientTest {
                     // proves which field is read.
                     sendJson(exchange, 503, "{\"error\":\"session open"
                             + " failed\",\"code\":\"managed_session_open_"
-                            + "failed\"}", true);
+                            + "failed\",\"reason\":\"tenant_guard_contended\"}", true);
                 });
 
         try (HostedHarnessClient client = newClient()) {
@@ -3296,11 +3309,39 @@ class HostedHarnessClientTest {
                     + " retried by the SDK");
             assertEquals(503, failure.getStatusCode());
             assertEquals("managed_session_open_failed", failure.getCode());
+            assertEquals("tenant_guard_contended", failure.getReason());
             assertTrue(failure.getMessage()
                     .contains("managed_session_open_failed"));
             assertTrue(failure.getCause()
                     instanceof MutationOutcomeUnknownException);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {408, 503, 400})
+    void classifiesSessionCreationErrorsWithMatchingBootId(int status) {
+        String body = "{\"code\":\"create_failed\"}";
+        List<String> requests = new CopyOnWriteArrayList<>();
+        server.createContext("/session", exchange -> {
+            requests.add(exchange.getRequestMethod() + " " + exchange.getRequestURI());
+            sendSessionJson(exchange, status, body);
+        });
+
+        try (HostedHarnessClient client = newClient()) {
+            DaemonHttpException error;
+            if (status == 400) {
+                error = assertThrows(DaemonHttpException.class,
+                        () -> createSession(client));
+            } else {
+                SessionCreationOutcomeUnknownException unknown = assertThrows(
+                        SessionCreationOutcomeUnknownException.class,
+                        () -> createSession(client));
+                error = assertInstanceOf(DaemonHttpException.class, unknown.getCause());
+            }
+            assertEquals(status, error.getStatusCode());
+            assertEquals(body, error.getResponseBody());
+        }
+        assertEquals(List.of("POST /session"), requests);
     }
 
     @Test

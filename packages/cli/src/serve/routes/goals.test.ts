@@ -8,7 +8,7 @@ import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: vi.fn(),
 }));
 
@@ -16,7 +16,7 @@ import type {
   BridgeSessionGoal,
   BridgeSessionSummary,
 } from '@qwen-code/acp-bridge';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   createWorkspaceGenerationGuard,
   type WorkspaceRegistry,

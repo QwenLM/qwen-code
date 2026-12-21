@@ -14,16 +14,16 @@ import type {
   SessionMetrics,
   McpToolProgressData,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  ApprovalMode,
-  OutputFormat,
-  ToolErrorType,
-  createDebugLogger,
   getArenaSystemReminder,
-  getMCPServerStatus,
   getPlanModeSystemReminder,
-  isShellProgressData,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/prompts.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import { getMCPServerStatus } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import { isShellProgressData } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import {
   getStructuredErrorCause,
   type StructuredError,

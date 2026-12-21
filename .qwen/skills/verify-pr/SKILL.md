@@ -1,6 +1,6 @@
 ---
 name: verify-pr
-description: This skill should be used to run a sandboxed deep verification of a qwen-code PR — "/verify-pr <n>", "/verify-pr <n> --publish" (local round that also posts the report comment), "深度验证这个 PR", "验证这个 PR 并把报告发到评论", "有更新了，重新验证", "重新验证 PR <n>", "re-verify after update", A/B load-bearing proof against the base build, mock-free harnesses with wire oracles, and targeted gates — producing tmp/pr<n>-verify-<ts>/report.md plus a machine-readable verdict. Designed for the token-free CI verify job; also usable locally.
+description: Verify or re-verify PR behavior with sandboxed A/B tests. 深度验证这个 PR、重新验证 PR；按要求发布报告。
 argument-hint: '<pr-number> [--publish] [--no-publish] [--watch] [--repo <owner>/<repo>] [--assets-repo <owner>/<repo>] [--assets-branch <branch>] [--execution <container|vm|host>] [--trust-pr-head]'
 ---
 

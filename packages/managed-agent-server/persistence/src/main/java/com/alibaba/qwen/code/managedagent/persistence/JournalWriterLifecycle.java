@@ -23,7 +23,6 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
-import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
@@ -92,6 +91,24 @@ final class JournalWriterLifecycle {
         RestoreHead head = storeRows.restoreHead(locked);
         if (!"READY".equals(head.recoveryStatus())) {
             throw JournalStoreRows.conflict("managed_session_recovery_blocked", "The Session is blocked from snapshot publication.");
+        }
+        return head;
+    }
+
+    RestoreHead lockRecoveryImageWriter(String tenant, String workspace, String session, String writer,
+            long generation, String token) {
+        JournalStoreRows.validateScope(tenant, workspace, session);
+        fencing.requireCredential(tenant, workspace, session, token);
+        JournalStoreRows.validateStableId(writer, "writerId", 128);
+        JournalStoreRows.validateCounter(generation, "writerGeneration", 1);
+        // No tenant guard: publication holds no row before the Session root
+        // and copies no resource, so retention has nothing to protect here.
+        lockPublicationWriter(tenant, workspace, session, writer, generation, token, false, false);
+        fencing.requireOrdinaryAdmission(tenant, session);
+        RestoreHead head = storeRows.restoreHead(storeRows.requireHeadForUpdate(tenant, session));
+        if (!"READY".equals(head.recoveryStatus())) {
+            throw JournalStoreRows.conflict("managed_session_recovery_blocked",
+                    "The Session is blocked from recovery image publication.");
         }
         return head;
     }
@@ -179,13 +196,25 @@ final class JournalWriterLifecycle {
                 tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
         fencing.lockSessionFirst(tenantId, sessionId);
         WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, sessionId, request.workspaceId());
-        storeRows.ensureSessionRoot(tenantId, sessionId);
+        // The read above pinned the snapshot, and stream and head rows are never
+        // deleted, so a key the snapshot shows is not inserted again: a duplicate
+        // insert keeps its AUTO_INCREMENT PRIMARY tail locked until commit, which
+        // queues other tenants' inserts there and deadlocks a second one (#20962).
+        if (jdbc.queryForList("SELECT 1 FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", tenantId, sessionId).isEmpty()) {
+            storeRows.ensureSessionRoot(tenantId, sessionId);
+        } else {
+            ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
+        }
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), true);
         bindControlSessionStorage(tenantId, request.workspaceId(), sessionId);
         // Materialize the key before any locking read: missing-key RR locks can
         // deadlock independent tenants when both first writers insert a head.
-        jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
-                tenantId, sessionId, sessionId);
+        if (jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?",
+                tenantId, sessionId).isEmpty()) {
+            jdbc.update("INSERT IGNORE INTO ma_session_head (tenant_id, harness_session_id, session_id, head_kind, phase, gmt_create, gmt_modified) VALUES (?, ?, ?, 'HARNESS', 'OPEN', " + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                    tenantId, sessionId, sessionId);
+        }
         if (authority != null) {
             JdbcWorkspaceLifecycleStore.requireClaim(jdbc, tenantId, sessionId, authority,
                     JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority));
@@ -225,24 +254,6 @@ final class JournalWriterLifecycle {
                     sessionId);
             return advertise(new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0, null, 0, false),
                     bootEpoch != null);
-        }
-        try {
-            jdbc.update(
-                    "INSERT INTO ma_session_head (harness_session_id, head_kind, tenant_id, workspace_id, session_id, has_activity_diagnostics, state, writer_generation, writer_id, writer_lease_until, writer_boot_epoch, lease_token_hash, journal_revision, wake_head_revision, cleanup_head_revision, committed_sequence, activation_epoch, compacted_through_revision, recovery_status, gmt_create, gmt_modified) VALUES (?, 'MANAGED_SESSION', ?, ?, ?, 0, 'ACTIVE', 1, ?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 'READY', ?, ?)",
-                    sessionId,
-                    tenantId,
-                    request.workspaceId(),
-                    sessionId,
-                    request.writerId(),
-                    initialLeaseUntil.getTime(),
-                    bootEpoch,
-                    tokenHash,
-                    createdAt.getTime(),
-                    createdAt.getTime());
-            return advertise(new WriterGrant(1, JournalStoreRows.epochMillis(initialLeaseUntil), 0, 0,
-                    null, 0, false), bootEpoch != null);
-        } catch (DuplicateKeyException ignored) {
-            // A prior acquire created the row; lock and inspect it below.
         }
         JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);

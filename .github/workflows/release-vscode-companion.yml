@@ -241,10 +241,6 @@ jobs:
         working-directory: 'packages/vscode-ide-companion'
         run: |
           npm run test:ci
-        env:
-          OPENAI_API_KEY: '${{ secrets.OPENAI_API_KEY }}'
-          OPENAI_BASE_URL: '${{ secrets.OPENAI_BASE_URL }}'
-          OPENAI_MODEL: '${{ secrets.OPENAI_MODEL }}'
 
   # Second job: Build platform-specific VSIXes in parallel
   build:

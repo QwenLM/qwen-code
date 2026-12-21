@@ -1,0 +1,688 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useMemo, type ReactNode } from 'react';
+import type {
+  DaemonGitHubPrCheckItem,
+  DaemonGitHubPrDecision,
+  DaemonGitHubPullRequestFile,
+  DaemonGitHubPullRequestFiles,
+  DaemonPrAutomationFindingSeverity,
+  DaemonPrAutomationReport,
+} from '@qwen-code/sdk/daemon';
+import {
+  AlertCircleIcon,
+  CheckCircle2Icon,
+  ClockIcon,
+  ExternalLinkIcon,
+  MessageSquarePlusIcon,
+  RefreshCwIcon,
+  RotateCwIcon,
+  SearchIcon,
+  XCircleIcon,
+  XIcon,
+} from 'lucide-react';
+import { useI18n } from '../../i18n';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { Markdown } from '../messages/Markdown';
+import styles from './PrPanelView.module.css';
+
+export type FilesLoadState =
+  | { kind: 'idle' }
+  | { kind: 'loading' }
+  | { kind: 'unavailable' }
+  | {
+      kind: 'error';
+      cliUnavailable: boolean;
+      detail: string | null;
+      headMismatch?: boolean;
+    }
+  | { kind: 'ready'; data: DaemonGitHubPullRequestFiles };
+
+type FileStatusKind = 'added' | 'deleted' | 'modified' | 'neutral';
+
+const FINDING_ORDER: readonly DaemonPrAutomationFindingSeverity[] = [
+  'critical',
+  'high',
+  'medium',
+  'low',
+  'suggestion',
+];
+
+const FILE_STATUS_META: Record<
+  FileStatusKind,
+  { symbol: string; labelKey: string; cls: string }
+> = {
+  added: {
+    symbol: '+',
+    labelKey: 'githubPrDetail.files.statusAdded',
+    cls: styles.fileStatusAdded,
+  },
+  deleted: {
+    symbol: '−',
+    labelKey: 'githubPrDetail.files.statusDeleted',
+    cls: styles.fileStatusDeleted,
+  },
+  modified: {
+    symbol: '±',
+    labelKey: 'githubPrDetail.files.statusModified',
+    cls: styles.fileStatusModified,
+  },
+  neutral: {
+    symbol: '•',
+    labelKey: 'githubPrDetail.files.statusNeutral',
+    cls: styles.fileStatusNeutral,
+  },
+};
+
+const REPORT_TONES: Record<DaemonPrAutomationReport['status'], string> = {
+  passed: styles.pillSuccess,
+  blocked: styles.pillDanger,
+  warning: styles.pillWarning,
+  stale: styles.pillWarning,
+  pending: styles.pillWarning,
+  inconclusive: styles.pillNeutral,
+};
+
+export function isSafeHttpUrl(url: string | undefined): url is string {
+  if (!url) return false;
+  try {
+    const p = new URL(url).protocol;
+    return p === 'https:' || p === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function classifyFileDelta(file: DaemonGitHubPullRequestFile): FileStatusKind {
+  if (file.additions > 0 && file.deletions === 0) return 'added';
+  if (file.additions === 0 && file.deletions > 0) return 'deleted';
+  return file.additions > 0 && file.deletions > 0 ? 'modified' : 'neutral';
+}
+
+function quoteExcerpt(text: string, maxChars = 1200): string {
+  const s = text.trim();
+  const clipped = s.length > maxChars ? `${s.slice(0, maxChars)}…` : s;
+  return clipped
+    .split('\n')
+    .map((line) => `> ${line}`)
+    .join('\n');
+}
+
+function defaultFormatReportAddToChat(
+  prNumber: number,
+  r: DaemonPrAutomationReport,
+): string {
+  const excerpt = r.summary?.trim()
+    ? quoteExcerpt(r.summary, 600)
+    : r.body?.trim()
+      ? quoteExcerpt(r.body, 800)
+      : '';
+  return [
+    `PR #${prNumber} automation report "${r.name}" — ${r.status}${r.verdict ? ` (${r.verdict})` : ''}`,
+    ...(isSafeHttpUrl(r.url) ? [r.url] : []),
+    ...(excerpt ? [excerpt] : []),
+  ].join('\n');
+}
+
+function defaultFormatFileAddToChat(
+  prNumber: number,
+  file: DaemonGitHubPullRequestFile,
+): string {
+  return `PR #${prNumber} changed file: \`${file.path}\` (+${file.additions} / -${file.deletions})`;
+}
+
+function renderCheckIcon(status: DaemonGitHubPrCheckItem['status']) {
+  if (status === 'failing') {
+    return (
+      <XCircleIcon
+        size={14}
+        className={styles.checkIconDanger}
+        aria-hidden="true"
+      />
+    );
+  }
+  if (status === 'pending') {
+    return (
+      <ClockIcon
+        size={14}
+        className={styles.checkIconWarning}
+        aria-hidden="true"
+      />
+    );
+  }
+  return (
+    <CheckCircle2Icon
+      size={14}
+      className={styles.checkIconSuccess}
+      aria-hidden="true"
+    />
+  );
+}
+
+export function SafeExternalLink({
+  href,
+  className,
+  ariaLabel,
+  title,
+  testId,
+  children,
+}: {
+  href: string | undefined;
+  className: string;
+  ariaLabel?: string;
+  title?: string;
+  testId?: string;
+  children: ReactNode;
+}) {
+  const openExternalLink = useExternalLinkOpener();
+  if (!isSafeHttpUrl(href)) return null;
+  return (
+    <a
+      href={href}
+      target="_blank"
+      rel="noopener noreferrer"
+      className={className}
+      aria-label={ariaLabel}
+      title={title}
+      data-testid={testId}
+      onClick={(e) => openExternalLink(e, href)}
+    >
+      {children}
+    </a>
+  );
+}
+
+export function PrPanelChecksDetails({
+  decision,
+  sortedChecks,
+  canRerunCi,
+  busyAction,
+  onRerunFailedCi,
+}: {
+  decision: DaemonGitHubPrDecision;
+  sortedChecks: readonly DaemonGitHubPrCheckItem[];
+  canRerunCi: boolean;
+  busyAction: string | null;
+  onRerunFailedCi: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <div className={styles.sectionBox} data-testid="pr-panel-checks-list">
+      <div className={styles.sectionBoxHeader}>
+        <h4 className={styles.sectionTitle}>
+          {t('prDecision.checks.heading')}
+        </h4>
+        <div className={styles.pillRow}>
+          <span className={styles.sectionMeta}>
+            {t('prDecision.checks.summary', {
+              failing: decision.checks.failingCount,
+              pending: decision.checks.pendingCount,
+              passing: decision.checks.passingCount,
+            })}
+          </span>
+          {canRerunCi && (
+            <button
+              type="button"
+              className={styles.compactBtn}
+              disabled={busyAction !== null}
+              data-testid="pr-panel-checks-rerun-ci"
+              onClick={onRerunFailedCi}
+            >
+              <RotateCwIcon size={12} aria-hidden="true" />
+              {t(
+                busyAction === 'rerun-ci'
+                  ? 'prDecision.actions.rerunningCi'
+                  : 'prDecision.actions.rerunCi',
+              )}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {decision.checks.truncated && (
+        <span className={styles.sectionMeta}>
+          {t('prDecision.checks.truncated')}
+        </span>
+      )}
+
+      {sortedChecks.length === 0 ? (
+        <span className={styles.sectionMeta}>
+          {t('prDecision.checks.empty')}
+        </span>
+      ) : (
+        sortedChecks.map((check) => (
+          <div
+            key={`${check.workflowName ?? ''}:${check.name}:${check.jobId ?? ''}`}
+            className={styles.checkRow}
+            data-testid="pr-panel-check-row"
+          >
+            <div className={styles.checkNameWrap}>
+              {renderCheckIcon(check.status)}
+              <div>
+                <div className={styles.checkName}>{check.name}</div>
+                {check.workflowName && (
+                  <div className={styles.checkWorkflow}>
+                    {check.workflowName}
+                  </div>
+                )}
+              </div>
+            </div>
+            <SafeExternalLink
+              href={check.detailsUrl}
+              className={styles.inlineLink}
+            >
+              {t('prDecision.checks.viewLogs')}
+              <ExternalLinkIcon size={12} aria-hidden="true" />
+            </SafeExternalLink>
+          </div>
+        ))
+      )}
+    </div>
+  );
+}
+
+export function PrPanelReportsSection({
+  prNumber,
+  reports,
+  warnings,
+  reportsError,
+  expandedReportIds,
+  onToggleReport,
+  onAddToChatText,
+  formatReportAddToChat,
+}: {
+  prNumber: number;
+  reports: readonly DaemonPrAutomationReport[];
+  warnings: readonly string[];
+  reportsError?: string;
+  expandedReportIds: ReadonlySet<string>;
+  onToggleReport: (id: string) => void;
+  onAddToChatText?: (text: string) => void;
+  formatReportAddToChat?: (
+    prNumber: number,
+    report: DaemonPrAutomationReport,
+  ) => string;
+}) {
+  const { t } = useI18n();
+  return (
+    <section
+      className={styles.sectionBox}
+      data-testid="pr-panel-automation-reports"
+    >
+      <h4 className={styles.sectionTitle}>{t('prDecision.reports.heading')}</h4>
+      {warnings.length > 0 && (
+        <div className={styles.sectionMeta}>
+          {warnings.map((w, i) => (
+            <div key={`${i}:${w}`}>{w}</div>
+          ))}
+        </div>
+      )}
+      {reportsError && reports.length === 0 && (
+        <span className={styles.sectionMeta}>
+          {t('prDecision.reports.error')}
+        </span>
+      )}
+      <div className={styles.reportsList}>
+        {reports.map((report) => {
+          const expanded = expandedReportIds.has(report.id);
+          const findings = FINDING_ORDER.filter(
+            (sev) =>
+              typeof report.findings?.[sev] === 'number' &&
+              (report.findings[sev] ?? 0) > 0,
+          );
+          const fmt = formatReportAddToChat ?? defaultFormatReportAddToChat;
+          return (
+            <div
+              key={report.id}
+              className={styles.reportCard}
+              data-testid={`pr-panel-report-${report.id}`}
+            >
+              <div className={styles.reportHeader}>
+                <div className={styles.pillRow}>
+                  <span
+                    className={`${styles.pill} ${REPORT_TONES[report.status]}`}
+                  >
+                    {report.isStale && report.headSha
+                      ? t('prDecision.reports.staleCommit', {
+                          sha: report.headSha.slice(0, 7),
+                        })
+                      : t(`prDecision.reports.status.${report.status}`)}
+                  </span>
+                  <strong>{report.name}</strong>
+                  {report.verdict && (
+                    <code className={styles.monoCode}>{report.verdict}</code>
+                  )}
+                </div>
+                <div className={styles.pillRow}>
+                  {onAddToChatText && (
+                    <button
+                      type="button"
+                      className={styles.compactBtn}
+                      aria-label={t('prPanel.actions.addReportToChatAria', {
+                        name: report.name,
+                      })}
+                      data-testid={`pr-panel-report-add-to-chat-${report.id}`}
+                      onClick={() => onAddToChatText(fmt(prNumber, report))}
+                    >
+                      <MessageSquarePlusIcon size={12} aria-hidden="true" />
+                      {t('prPanel.actions.addToChat')}
+                    </button>
+                  )}
+                  {report.body && (
+                    <button
+                      type="button"
+                      className={styles.compactBtn}
+                      aria-expanded={expanded}
+                      data-testid={`pr-panel-report-toggle-${report.id}`}
+                      onClick={() => onToggleReport(report.id)}
+                    >
+                      {t(
+                        expanded
+                          ? 'prDecision.reports.hideBody'
+                          : 'prDecision.reports.showBody',
+                      )}
+                    </button>
+                  )}
+                  <SafeExternalLink
+                    href={report.url}
+                    className={styles.inlineLink}
+                    ariaLabel={t('prDecision.reports.openReportAria', {
+                      name: report.name,
+                    })}
+                  >
+                    <ExternalLinkIcon size={13} aria-hidden="true" />
+                  </SafeExternalLink>
+                </div>
+              </div>
+              {findings.length > 0 && (
+                <div className={styles.pillRow}>
+                  {findings.map((sev) => (
+                    <span
+                      key={sev}
+                      className={`${styles.pill} ${sev === 'critical' || sev === 'high' ? styles.pillDanger : styles.pillWarning}`}
+                    >
+                      {t(`prDecision.reports.finding.${sev}`, {
+                        count: report.findings?.[sev] ?? 0,
+                      })}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {report.summary && (
+                <p className={styles.reportSummary}>{report.summary}</p>
+              )}
+              {expanded && report.body && (
+                <div
+                  className={styles.reportBody}
+                  data-testid={`pr-panel-report-body-${report.id}`}
+                >
+                  <Markdown content={report.body} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
+export function PrPanelChangesSection({
+  prNumber,
+  filesState,
+  fileFilterQuery,
+  onFileFilterChange,
+  onRetry,
+  onAddToChatText,
+  formatFileAddToChat,
+}: {
+  prNumber: number;
+  filesState: FilesLoadState;
+  fileFilterQuery: string;
+  onFileFilterChange: (value: string) => void;
+  onRetry: () => void;
+  onAddToChatText?: (text: string) => void;
+  formatFileAddToChat?: (
+    prNumber: number,
+    file: DaemonGitHubPullRequestFile,
+  ) => string;
+}) {
+  const { t } = useI18n();
+  const hasHidden =
+    filesState.kind === 'ready' && filesState.data.hiddenCount > 0;
+  const query = fileFilterQuery.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      filesState.kind !== 'ready'
+        ? []
+        : !query
+          ? filesState.data.files
+          : filesState.data.files.filter((f) =>
+              f.path.toLowerCase().includes(query),
+            ),
+    [filesState, query],
+  );
+  const fmtFile = formatFileAddToChat ?? defaultFormatFileAddToChat;
+
+  return (
+    <section className={styles.sectionBox} data-testid="pr-panel-changes-view">
+      <div className={styles.sectionBoxHeader}>
+        <h4 className={styles.sectionTitle}>
+          {t('githubPrDetail.files.heading')}
+        </h4>
+        {filesState.kind === 'ready' && (
+          <div
+            className={styles.filesSummary}
+            data-testid="pr-panel-files-summary"
+          >
+            <span>
+              {t('githubPrDetail.files.count', {
+                count:
+                  filesState.data.files.length + filesState.data.hiddenCount,
+              })}
+            </span>
+            <span className={styles.statAdded}>
+              +{filesState.data.additions}
+            </span>
+            <span className={styles.statDeleted}>
+              −{filesState.data.deletions}
+            </span>
+            {filesState.data.headSha && (
+              <code
+                className={styles.monoCode}
+                title={t('githubPrDetail.headSha', {
+                  sha: filesState.data.headSha,
+                })}
+                data-testid="pr-panel-files-head-sha"
+              >
+                {filesState.data.headSha.slice(0, 7)}
+              </code>
+            )}
+          </div>
+        )}
+      </div>
+
+      {(filesState.kind === 'idle' || filesState.kind === 'loading') && (
+        <div
+          className={styles.statusBox}
+          role="status"
+          data-testid="pr-panel-files-loading"
+        >
+          <span className={styles.spinner} aria-hidden="true" />
+          {t('githubPrDetail.files.loading')}
+        </div>
+      )}
+
+      {filesState.kind === 'unavailable' && (
+        <div
+          className={styles.statusBox}
+          data-testid="pr-panel-files-unavailable"
+        >
+          {t('githubPrDetail.files.unavailable')}
+        </div>
+      )}
+
+      {filesState.kind === 'error' && (
+        <div
+          className={styles.statusBox}
+          role="alert"
+          data-testid="pr-panel-files-error"
+        >
+          <AlertCircleIcon size={16} aria-hidden="true" />
+          <span>
+            {t(
+              filesState.cliUnavailable
+                ? 'githubPrs.cliUnavailable'
+                : 'githubPrDetail.files.error',
+            )}
+          </span>
+          {filesState.detail && (
+            <p className={styles.statusErrorDetail}>{filesState.detail}</p>
+          )}
+          <button
+            type="button"
+            className={styles.compactBtn}
+            data-testid="pr-panel-files-retry"
+            onClick={onRetry}
+          >
+            <RefreshCwIcon size={13} aria-hidden="true" />
+            {t('githubPrDetail.files.retry')}
+          </button>
+        </div>
+      )}
+
+      {filesState.kind === 'ready' && (
+        <>
+          {filesState.data.files.length === 0 ? (
+            <div className={styles.statusBox}>
+              {t('githubPrDetail.files.empty')}
+            </div>
+          ) : (
+            <>
+              <div className={styles.filterRow}>
+                <div className={styles.filterInputWrap}>
+                  <SearchIcon
+                    size={14}
+                    className={styles.filterIcon}
+                    aria-hidden="true"
+                  />
+                  <input
+                    type="text"
+                    className={styles.filterInput}
+                    value={fileFilterQuery}
+                    onChange={(e) => onFileFilterChange(e.target.value)}
+                    placeholder={t('githubPrDetail.files.filterPlaceholder')}
+                    aria-label={t('githubPrDetail.files.filterAria')}
+                    data-testid="pr-panel-file-filter"
+                  />
+                  {fileFilterQuery && (
+                    <button
+                      type="button"
+                      className={styles.filterClearBtn}
+                      aria-label={t('githubPrDetail.files.filterClear')}
+                      onClick={() => onFileFilterChange('')}
+                    >
+                      <XIcon size={13} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+                {query && (
+                  <span className={styles.sectionMeta}>
+                    {t(
+                      hasHidden
+                        ? 'githubPrDetail.files.filterMatchesLoaded'
+                        : 'githubPrDetail.files.filterMatches',
+                      {
+                        shown: filtered.length,
+                        total: filesState.data.files.length,
+                      },
+                    )}
+                  </span>
+                )}
+              </div>
+
+              {filtered.length === 0 ? (
+                <div className={styles.statusBox}>
+                  {t(
+                    hasHidden
+                      ? 'githubPrDetail.files.filterNoMatchesLoaded'
+                      : 'githubPrDetail.files.filterNoMatches',
+                  )}
+                </div>
+              ) : (
+                <div
+                  className={styles.filesList}
+                  data-testid="pr-panel-files-list"
+                >
+                  {filtered.map((file) => {
+                    const meta = FILE_STATUS_META[classifyFileDelta(file)];
+                    const label = t(meta.labelKey);
+                    return (
+                      <div
+                        key={file.path}
+                        className={styles.fileRow}
+                        data-testid="pr-panel-file-row"
+                      >
+                        <span
+                          className={`${styles.fileStatusBadge} ${meta.cls}`}
+                          role="img"
+                          aria-label={label}
+                          title={label}
+                        >
+                          {meta.symbol}
+                        </span>
+                        <span className={styles.filePath}>{file.path}</span>
+                        <span className={styles.fileDelta}>
+                          <span className={styles.statAdded}>
+                            +{file.additions}
+                          </span>
+                          <span className={styles.statDeleted}>
+                            −{file.deletions}
+                          </span>
+                        </span>
+                        {onAddToChatText && (
+                          <button
+                            type="button"
+                            className={styles.iconBtn}
+                            aria-label={t('prPanel.actions.addFileToChatAria', {
+                              path: file.path,
+                            })}
+                            title={t('prPanel.actions.addToChat')}
+                            data-testid="pr-panel-file-add-to-chat"
+                            onClick={() =>
+                              onAddToChatText(fmtFile(prNumber, file))
+                            }
+                          >
+                            <MessageSquarePlusIcon
+                              size={14}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </>
+          )}
+
+          {filesState.data.hiddenCount > 0 && (
+            <div
+              className={styles.truncationNote}
+              data-testid="pr-panel-files-truncated"
+            >
+              {t('githubPrDetail.files.truncated', {
+                count: filesState.data.hiddenCount,
+              })}
+            </div>
+          )}
+        </>
+      )}
+    </section>
+  );
+}

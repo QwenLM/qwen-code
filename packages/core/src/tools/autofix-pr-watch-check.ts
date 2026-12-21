@@ -596,11 +596,12 @@ interface ParsedWatchState {
   preparedAt: string | null;
   ended: unknown;
   inPlace: boolean;
+  autonomous: boolean;
   watchTask: string | null;
 }
 
 /** A task id as `schedule` mints it, and as the CLI's state reader requires
- * it (`packages/cli/src/commands/autofix-pr/state.ts`). */
+ * it (`packages/serve/src/support/commands/autofix-pr/state.ts`). */
 const WATCH_TASK_RE = /^[0-9a-f]{12}$/;
 
 const STATE_SHA_RE = /^[0-9a-f]{40,64}$/;
@@ -659,12 +660,12 @@ function stateWatchOptions(v: unknown, saved: boolean): boolean {
 
 /**
  * Whether the CLI's own reader would refuse this state: the rules of
- * `stateDefect` (`packages/cli/src/commands/autofix-pr/state.ts`), mirrored
- * because core cannot import the CLI package. Both readers of a state file
- * decide on it — the preflight picks a skip reason that has the round delete
- * a task, and `inspectConfirmedWatch` lets helpers run without a prompt — so
- * a state the CLI refuses must be refused here too, in every field, not only
- * the ones these decisions read.
+ * `stateDefect` (`packages/serve/src/support/commands/autofix-pr/state.ts`),
+ * mirrored because core imports neither the CLI nor the serve package. Both
+ * readers of a state file decide on it — the preflight picks a skip reason
+ * that has the round delete a task, and `inspectConfirmedWatch` lets helpers
+ * run without a prompt — so a state the CLI refuses must be refused here too,
+ * in every field, not only the ones these decisions read.
  */
 function cliRefusesState(r: Record<string, unknown>): boolean {
   const commandSafe = (v: unknown) =>
@@ -840,6 +841,7 @@ function cliRefusesState(r: Record<string, unknown>): boolean {
   if (r['inPlace'] !== undefined && r['inPlace'] !== true) return true;
   if (r['inPlaceWatch'] !== undefined && r['inPlaceWatch'] !== true)
     return true;
+  if (r['autonomous'] !== undefined && r['autonomous'] !== true) return true;
   return false;
 }
 
@@ -890,6 +892,7 @@ function parseWatchState(raw: string): ParsedWatchState | null {
     preparedAt: typeof preparedAt === 'string' ? preparedAt : null,
     ended: r['ended'] ?? null,
     inPlace: r['inPlace'] === true,
+    autonomous: r['autonomous'] === true,
     watchTask,
   };
 }
@@ -1160,7 +1163,20 @@ export async function inspectConfirmedWatch(
       reason: `the watch of PR #${pr} was ended`,
     };
   }
-  if (options?.forUnattended && state.inPlace) {
+  if (
+    options?.forUnattended &&
+    state.autonomous !== Boolean(prepared.autonomous)
+  ) {
+    return {
+      ok: false,
+      reason: `the watch of PR #${pr} does not match the prepared autonomous mode`,
+    };
+  }
+  if (
+    options?.forUnattended &&
+    state.inPlace &&
+    !(state.autonomous && prepared.autonomous && prepared.authorCanPush)
+  ) {
     return {
       ok: false,
       reason: `PR #${pr} is an in-place watch: its fixes run in the user's own checkout, always attended`,

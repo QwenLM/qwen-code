@@ -21,7 +21,7 @@ import {
   autofixPrWatchGate,
   watchStateConfirmsTask,
 } from '@qwen-code/qwen-code-core/tools/autofix-pr-grants.js';
-import { runSchedule, scheduledTask } from './schedule.js';
+import { runSchedule, runScheduleRollback, scheduledTask } from './schedule.js';
 import { expectedAutofixTask } from '../../serve/routes/pr-link-lifecycle.js';
 import {
   autofixPrPaths,
@@ -399,6 +399,56 @@ describe('runSchedule', () => {
     expect(state().activity?.events).toMatchObject([{ kind: 'resumed' }]);
   });
 
+  it('losslessly rolls back an unconfirmed schedule generation via snapshot and refuses mismatched CAS', () => {
+    const priorWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep strict',
+      task: '111111111111',
+    };
+    write({ watch: priorWatch, maxPushes: 5 });
+    const next = runSchedule({
+      pr: 7,
+      every: 2,
+      noReply: false,
+      noResolve: false,
+      emitRollback: true,
+    });
+    expect(next.rollbackSnapshot).toBeTruthy();
+    expect(
+      runScheduleRollback(7, '999999999999', undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: false });
+    expect(
+      runScheduleRollback(7, next.task!, undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: true });
+    expect(state().watch).toEqual(priorWatch);
+    expect(state().maxPushes).toBe(5);
+  });
+
+  it('rolls back a snapshot whose prior watch predates task ids', () => {
+    const priorWatch = {
+      every: 10,
+      reply: false,
+      resolve: false,
+      instructions: 'keep legacy',
+    };
+    write({ watch: priorWatch, maxPushes: 5 });
+    const next = runSchedule({
+      pr: 7,
+      every: 2,
+      noReply: false,
+      noResolve: false,
+      emitRollback: true,
+    });
+    expect(next.rollbackSnapshot).toBeTruthy();
+    expect(
+      runScheduleRollback(7, next.task!, undefined, next.rollbackSnapshot),
+    ).toEqual({ rolledBack: true });
+    expect(state().watch).toEqual(priorWatch);
+    expect(state().maxPushes).toBe(5);
+  });
+
   it("refuses another session's watch", () => {
     process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
     expect(() => runSchedule({ pr: 7 })).toThrow(/watched by another session/);
@@ -467,6 +517,7 @@ describe('runSchedule', () => {
     const cases = [
       [base, watch],
       [{ ...base, host: 'ghe.example.com:8443', inPlace: true }, watch],
+      [{ ...base, inPlace: true, autonomous: true }, watch],
       [
         base,
         {
@@ -488,5 +539,76 @@ describe('runSchedule', () => {
     expect(expectedAutofixTask({ ...base, sessionId: '--bad' }, watch)).toBe(
       undefined,
     );
+  });
+
+  it('rejects malformed rollback snapshots and task ids without mutating the watch', () => {
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    };
+    write({ watch });
+    const encode = (value: unknown) =>
+      Buffer.from(JSON.stringify(value), 'utf8').toString('base64');
+    expect(() => runScheduleRollback(7, 'not-a-task')).toThrow(TypeError);
+    expect(() => runScheduleRollback(7, 'abcdef123456', 'not-a-task')).toThrow(
+      TypeError,
+    );
+    for (const invalid of [
+      Buffer.from('{', 'utf8').toString('base64'),
+      'A'.repeat(65_537),
+      encode({ watch: { every: 7, reply: true, instructions: '' } }),
+      encode({
+        watch: { every: 2, reply: true, instructions: '', task: 'zz' },
+      }),
+      encode({ lastWatch: null }),
+      encode({ auditOnStart: 'yes' }),
+      encode({ maxPushes: 0 }),
+      encode({ maxPushes: 'five' }),
+      encode({ activity: 'bad' }),
+    ]) {
+      expect(() =>
+        runScheduleRollback(7, 'abcdef123456', undefined, invalid),
+      ).toThrow('--restore-snapshot is invalid');
+    }
+    expect(state().watch).toEqual(watch);
+  });
+
+  it('rolls back a bare task and guards session ownership and in-flight fixes', () => {
+    const watch = {
+      every: 2,
+      reply: true,
+      instructions: '',
+      task: 'abcdef123456',
+    };
+    write({ watch });
+    expect(runScheduleRollback(7, 'abcdef123456')).toEqual({
+      rolledBack: true,
+    });
+    expect(state().watch).toBeUndefined();
+
+    write({ watch });
+    process.env['QWEN_CODE_SESSION_ID'] = 'session-b';
+    expect(() => runScheduleRollback(7, 'abcdef123456')).toThrow(
+      /watched by another session/,
+    );
+    expect(state().watch).toEqual(watch);
+
+    process.env['QWEN_CODE_SESSION_ID'] = 'session-a';
+    writeFileSync(
+      paths.fixPath,
+      JSON.stringify({
+        version: 1,
+        attempt: 'aaaabbbbcccc',
+        task: 'abcdef123456',
+        head: HEAD,
+        startedAt: new Date().toISOString(),
+      }),
+    );
+    expect(() => runScheduleRollback(7, 'abcdef123456')).toThrow(
+      /fix agent is working/,
+    );
+    expect(state().watch).toEqual(watch);
   });
 });

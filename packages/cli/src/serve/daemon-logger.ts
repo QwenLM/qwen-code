@@ -14,7 +14,7 @@ import {
   getGlobalQwenDirLite,
   resolveConfigPathLite,
 } from '@qwen-code/settings/config/storage-paths-lite.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export type DaemonLogLevel = 'INFO' | 'WARN' | 'ERROR';
 export type DaemonLogMode = 'stable' | 'fallback' | 'stderr-only';

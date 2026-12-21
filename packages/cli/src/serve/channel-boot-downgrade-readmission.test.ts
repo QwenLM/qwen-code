@@ -44,13 +44,13 @@ import type {
   HttpAcpBridge,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import * as coreTelemetryConfig from '@qwen-code/qwen-code-core/telemetry/config.js';
-import * as settingsRuntime from '../config/settings.js';
-import * as trustedFoldersRuntime from '../config/trustedFolders.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
+import * as trustedFoldersRuntime from '@qwen-code/settings/config/trustedFolders.js';
 import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 
 // Same isolation as run-qwen-serve.test.ts: discovery records must never

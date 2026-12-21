@@ -8,14 +8,16 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import {
   buildWorktreeSnapshotMeta,
   captureWorktreeSnapshot,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import {
   writeWorktreeSession,
   readWorktreeSession,
-  GitWorktreeService,
   WorktreeSessionReadInconclusiveError,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
