@@ -278,6 +278,7 @@ export function useVoiceModelPicker(params: {
           status.availableVoiceModels.map((model) => ({
             id: model.id,
             label: model.name,
+            channelKey: model.channelKey,
             baseUrl: model.baseUrl,
             contextWindow: model.contextWindow,
             authType: model.authType ?? 'openai',

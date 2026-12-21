@@ -100,6 +100,7 @@ import {
 } from '../hooks/useFileUpload';
 import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
+import { ShellModeChip } from './composer/ShellModeChip';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
 import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
@@ -135,6 +136,15 @@ import type {
   WebShellUnavailableModel,
   WebShellUnavailableModelTooltipMount,
 } from '../unavailableModels';
+import { ModelChannel } from './ModelChannel';
+import { useModelChannelsEnabled } from '../ModelChannelsEnabledContext';
+import {
+  aliasItems,
+  isChannelAliasInput,
+  useChannelAliasRevision,
+} from './model-picker-alias';
+import { channelKeyIf } from '../utils/model-channel';
+import { usePreserveImeEscape } from '../hooks/usePreserveImeEscape';
 import { useModelShortcuts } from './model-shortcuts';
 import { ModelShortcutRow, ModelShortcutRows } from './ModelShortcuts';
 import { ModelHistoryPickerSlot } from './SessionModelHistory';
@@ -888,7 +898,9 @@ function ToolbarPopover({
   pickerContext?: ModelPickerContext;
 }) {
   const { t, language, isRtl } = useI18n();
+  const channelsOn = useChannelAliasRevision();
   const [searchQuery, setSearchQuery] = useState('');
+  usePreserveImeEscape(open);
   // Touch and narrow viewports open toolbar pickers (model and approval mode)
   // as bottom sheets instead of anchored popovers.
   const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
@@ -924,8 +936,9 @@ function ToolbarPopover({
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
     !pickerContext && items.some((item) => item.description || item.icon);
+  const searchableItems = searchable ? aliasItems(items, channelsOn) : items;
   const filteredItems = searchable
-    ? filterToolbarDropdownItems(items, searchQuery)
+    ? filterToolbarDropdownItems(searchableItems, searchQuery)
     : items;
   const { sortMode, hasModelHealth, visibleItems, hoverItems, toggleSortMode } =
     useModelHealthPickerState(
@@ -1157,7 +1170,9 @@ function ToolbarPopover({
             triggerRef.current?.focus();
           }}
           onEscapeKeyDown={(event) => {
-            if (isHostOverlayEvent(event)) event.preventDefault();
+            if (isChannelAliasInput(event) || isHostOverlayEvent(event)) {
+              event.preventDefault();
+            }
           }}
           onPointerDownOutside={(event) => {
             if (isHostOverlayEvent(event.detail.originalEvent)) {
@@ -1256,6 +1271,10 @@ function ToolbarPopover({
         onPointerDownCapture={hover?.content.onPointerDownCapture}
         onFocusCapture={hover?.content.onFocusCapture}
         onEscapeKeyDown={(event) => {
+          if (isChannelAliasInput(event)) {
+            event.preventDefault();
+            return;
+          }
           if (isHostOverlayEvent(event) || hoverCard.handleEscapeKeyDown()) {
             event.preventDefault();
           } else {
@@ -2088,6 +2107,7 @@ export const ChatEditor = memo(
     // Resolve the upload target BEFORE useComposerCore so the @ panel's upload
     // item can be capability-gated (hidden on daemons without the feature).
     const uploadWorkspace = useOptionalComposerWorkspace();
+    const showModelChannels = useModelChannelsEnabled();
     const uploadTarget = useMemo(() => {
       // The host switch also applies to an explicitly scoped Managed target;
       // daemon targets require their own capability and trust checks below.
@@ -3034,6 +3054,12 @@ export const ChatEditor = memo(
       planChipHadFocusRef.current = false;
       handOffChipFocus();
     }, [showPlanChip, handOffChipFocus]);
+    const shellChipHadFocusRef = useRef(false);
+    useLayoutEffect(() => {
+      if (core.shellMode || !shellChipHadFocusRef.current) return;
+      shellChipHadFocusRef.current = false;
+      handOffChipFocus();
+    }, [core.shellMode, handOffChipFocus]);
     // Workflow, like Plan, is toggled from the add menu, so the toolbar shows
     // a dismissible chip while the saved preference is on — including while
     // it cannot take effect, since that is when turning it off matters most.
@@ -3121,11 +3147,14 @@ export const ChatEditor = memo(
           (model) => model.id === id && !model.disabled,
         );
         if (!item) return [];
-        const label = modelItems.some(
-          (other) => other.id !== id && other.label === item.label,
-        )
-          ? id
-          : item.label;
+        const channelKey = channelKeyIf(item.channelKey, showModelChannels);
+        const label = channelKey
+          ? item.label
+          : modelItems.some(
+                (other) => other.id !== id && other.label === item.label,
+              )
+            ? id
+            : item.label;
         return [
           <button
             type="button"
@@ -3133,7 +3162,7 @@ export const ChatEditor = memo(
             className={styles.dropdownItem}
             data-web-shell-recent-model={id}
             aria-label={
-              effort === 'none'
+              effort === 'none' && !channelKey
                 ? `${label} · ${t('reasoning.thinkingOff')}`
                 : undefined
             }
@@ -3141,8 +3170,15 @@ export const ChatEditor = memo(
             onClick={() => void choices.selectModel(id, effort)}
           >
             <span className={styles.dropdownItemContent}>
-              <span className={styles.dropdownItemLabel}>{label}</span>
+              {channelKey ? (
+                <ModelChannel channelKey={channelKey} label={label} />
+              ) : (
+                <span className={styles.dropdownItemLabel}>{label}</span>
+              )}
             </span>
+            {effort === 'none' && channelKey && (
+              <span className="sr-only">{t('reasoning.thinkingOff')}</span>
+            )}
             {effort !== 'none' && (
               <span className="text-muted-foreground">
                 {effort === 'default'
@@ -3172,6 +3208,8 @@ export const ChatEditor = memo(
     // (queue) the dictation, not cancel the turn. The separate stop button
     // below stays reachable during dictation, and desktop keeps Escape.
     const stopAffordance = showCancelButton && !voiceActive;
+    const showMobileStopButton =
+      (isMobile || isSimple) && isRunning && (core.hasContent || voiceActive);
     // Stopping a running agent is unrelated to submit finalization: a voice
     // flush may hold submitPreparing for up to a minute, and the stop buttons
     // must stay usable throughout (mobile/simple have no other composer exit).
@@ -3841,7 +3879,9 @@ export const ChatEditor = memo(
       observeCustomToolbarContent();
       const mutationObserver = new MutationObserver(() => {
         observeCustomToolbarContent();
-        update();
+        // Re-measure after layout without forcing sync reflow per mutation.
+        resizeObserver.unobserve(toolbar);
+        resizeObserver.observe(toolbar);
       });
       for (const root of customToolbarRoots) {
         mutationObserver.observe(root, {
@@ -3859,16 +3899,14 @@ export const ChatEditor = memo(
       ToolbarEnd,
       ToolbarRight,
       ToolbarStart,
-      disabled,
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
       gitWorktreeRoot,
       gitStatus,
-      isRunning,
-      core.hasContent,
       voiceActive,
       mobileVoiceActive,
+      showMobileStopButton,
       voiceBridge.liveVoiceSupported,
       voiceBridge.liveVoiceActive,
       modelLabelReady,
@@ -3958,6 +3996,7 @@ export const ChatEditor = memo(
                     core.focus();
                   },
                   shellMode: core.shellMode,
+                  shellEnabled: shellModeEnabled,
                   onLiveVoice: voiceBridge.onMobileLiveVoice,
                   onPrepareLiveVoice: voiceBridge.onPrepareMobileLiveVoice,
                 }
@@ -4021,6 +4060,14 @@ export const ChatEditor = memo(
                   checked: planMode,
                   disabled: planControlsDisabled,
                   onToggle: handlePlanMenuToggle,
+                }
+              : undefined
+          }
+          shell={
+            shellModeEnabled
+              ? {
+                  active: core.shellMode,
+                  onToggle: () => core.toggleShellMode(),
                 }
               : undefined
           }
@@ -4570,9 +4617,16 @@ export const ChatEditor = memo(
           data-web-shell-hold-to-talk={canHold || undefined}
         >
           {core.shellMode && (
-            <span className={styles.shellPrefix} aria-hidden="true">
-              !
-            </span>
+            <ShellModeChip
+              cwd={atWorkspaceCwd}
+              disabled={disabled}
+              mobile={isMobile}
+              showExitHint={!isMobile && !isSimple}
+              onExit={() => core.toggleShellMode()}
+              onFocusChange={(focused) =>
+                (shellChipHadFocusRef.current = focused)
+              }
+            />
           )}
           {core.mobileComposer ? (
             // Touch devices get a plain textarea instead of CodeMirror:
@@ -4653,13 +4707,13 @@ export const ChatEditor = memo(
                   disabled={disabled}
                   aria-label={t(
                     core.shellMode
-                      ? 'quickActions.exitShellMode'
-                      : 'quickActions.shellMode',
+                      ? 'composerAdd.shell.exitLabel'
+                      : 'composerAdd.shell.label',
                   )}
                   title={t(
                     core.shellMode
-                      ? 'quickActions.exitShellMode'
-                      : 'quickActions.shellMode',
+                      ? 'composerAdd.shell.exitLabel'
+                      : 'composerAdd.shell.label',
                   )}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -4718,24 +4772,22 @@ export const ChatEditor = memo(
                   onInsertVoice={voiceBridge.onInsertVoice}
                 />
               )}
-            {(isMobile || isSimple) &&
-              isRunning &&
-              (core.hasContent || voiceActive) && (
-                <button
-                  type="button"
-                  className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
-                  disabled={cancelPreparing || !onCancel}
-                  data-web-shell-composer-stop
-                  {...touchDownGuard}
-                  aria-label={t('composerMobile.stop')}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    onCancel?.();
-                  }}
-                >
-                  <StopIcon />
-                </button>
-              )}
+            {showMobileStopButton && (
+              <button
+                type="button"
+                className={`${styles.sendBtn} ${styles.sendBtnRunning}`}
+                disabled={cancelPreparing || !onCancel}
+                data-web-shell-composer-stop
+                {...touchDownGuard}
+                aria-label={t('composerMobile.stop')}
+                onClick={(event) => {
+                  event.stopPropagation();
+                  onCancel?.();
+                }}
+              >
+                <StopIcon />
+              </button>
+            )}
             <button
               className={
                 submitLoading || stopAffordance
@@ -4817,6 +4869,7 @@ export const ChatEditor = memo(
           isSimple && voiceActive ? '' : undefined
         }
         data-web-shell-mobile-composer={isMobile || undefined}
+        data-web-shell-shell-mode={core.shellMode ? '' : undefined}
         data-web-shell-compact-composer={compactOverlays ? '' : undefined}
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
@@ -5764,6 +5817,7 @@ export const ChatEditor = memo(
               aria-describedby={undefined}
               showCloseButton={false}
               data-web-shell-expanded-editor
+              data-web-shell-shell-mode={core.shellMode ? '' : undefined}
               onOpenAutoFocus={(event) => {
                 event.preventDefault();
                 core.mobileComposer?.expandedTextareaRef.current?.focus();
@@ -5808,6 +5862,9 @@ export const ChatEditor = memo(
                 ref={core.mobileComposer.expandedTextareaRef}
                 value={core.mobileComposer.value}
                 onChange={core.mobileComposer.onChange}
+                onCompositionStart={() => core.setComposing(true)}
+                onCompositionEnd={() => core.setComposing(false)}
+                onKeyDown={core.mobileComposer.onKeyDown}
                 onPasteCapture={core.imageTransferHandlers.onPasteCapture}
                 onFocus={() => core.mobileComposer?.onFocus?.()}
                 onBlur={(event) => {

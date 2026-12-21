@@ -2235,7 +2235,10 @@ function ManagedSessionsContent({
     files?: PromptFile[],
     metadata?: ComposerSubmitMetadata,
   ) {
-    if (submittedText.startsWith('!')) {
+    if (
+      submittedText.startsWith('!') &&
+      (metadata?.shellMode === true || !/[\r\n]/.test(submittedText))
+    ) {
       await runUserShellCommand(
         submittedText.slice(1),
         commit,
