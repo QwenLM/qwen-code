@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import type { Application } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
@@ -37,7 +36,12 @@ import {
   sendActionError,
 } from './session-pr-actions-route.js';
 import { applyReadHeaders } from './workspace-file-read.js';
-import { sanitizeGitHubPrErrorMessage } from './workspace-github-prs.js';
+import {
+  envFingerprintForGh,
+  isRuntimeCommitAllowed,
+  sanitizeGitHubPrErrorMessage,
+  sendJsonWithWeakEtag,
+} from './workspace-github-prs.js';
 
 const debugLogger = createDebugLogger('GITHUB_PR_DECISION');
 
@@ -45,6 +49,7 @@ export const WORKSPACE_GITHUB_PR_DECISION_CAPABILITY =
   'workspace_github_pr_decision' as const;
 
 export const WORKSPACE_PR_DECISION_CACHE_TTL_MS = 30_000;
+export const WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS = 300_000;
 export const WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES = 64;
 
 export interface WorkspacePrDecisionCachedOutcome {
@@ -54,6 +59,7 @@ export interface WorkspacePrDecisionCachedOutcome {
 
 export interface WorkspacePrDecisionCacheOptions {
   ttlMs?: number;
+  staleTtlMs?: number;
   maxEntries?: number;
   now?: () => number;
 }
@@ -72,7 +78,12 @@ export interface WorkspacePrDecisionCache {
     loader: (
       signal: AbortSignal,
     ) => Promise<FetchGitHubPullRequestDecisionResult>,
-    options?: { refresh?: boolean; signal?: AbortSignal; scopeKey?: string },
+    options?: {
+      refresh?: boolean;
+      signal?: AbortSignal;
+      scopeKey?: string;
+      canCommit?: () => boolean;
+    },
   ): Promise<WorkspacePrDecisionCachedOutcome>;
   invalidate(workspaceCwd: string, prNumber?: number): void;
 }
@@ -89,6 +100,7 @@ interface InflightDecisionEntry {
   number: number;
   controller: AbortController;
   subscribers: number;
+  background: boolean;
   promise: Promise<WorkspacePrDecisionCachedOutcome>;
 }
 
@@ -112,6 +124,11 @@ export function createWorkspacePrDecisionCache(
     0,
     options.ttlMs ?? WORKSPACE_PR_DECISION_CACHE_TTL_MS,
   );
+  const staleTtlMs = Math.max(
+    0,
+    options.staleTtlMs ??
+      (ttlMs === 0 ? 0 : WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS),
+  );
   const maxEntries = Math.max(
     1,
     Math.floor(options.maxEntries ?? WORKSPACE_PR_DECISION_CACHE_MAX_ENTRIES),
@@ -131,18 +148,26 @@ export function createWorkspacePrDecisionCache(
   ): string =>
     `${rootKey}\u0000${scopeKey ?? ''}\u0000${repo ?? ''}\u0000${prNumber}`;
 
-  const readCached = (
+  const readCachedState = (
     key: string,
-  ): WorkspacePrDecisionCachedOutcome | undefined => {
+  ):
+    | { state: 'fresh' | 'stale'; outcome: WorkspacePrDecisionCachedOutcome }
+    | undefined => {
     const entry = cache.get(key);
     if (!entry) return undefined;
-    if (now() - entry.storedAt >= ttlMs) {
+    const age = now() - entry.storedAt;
+    if (age < ttlMs) {
       cache.delete(key);
-      return undefined;
+      cache.set(key, entry);
+      return { state: 'fresh', outcome: entry.outcome };
+    }
+    if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+      cache.delete(key);
+      cache.set(key, entry);
+      return { state: 'stale', outcome: entry.outcome };
     }
     cache.delete(key);
-    cache.set(key, entry);
-    return entry.outcome;
+    return undefined;
   };
 
   const storeCached = (
@@ -151,6 +176,7 @@ export function createWorkspacePrDecisionCache(
     prNumber: number,
     outcome: WorkspacePrDecisionCachedOutcome,
   ): void => {
+    if (ttlMs === 0 && staleTtlMs === 0) return;
     if (cache.has(key)) cache.delete(key);
     cache.set(key, {
       rootKey,
@@ -163,6 +189,53 @@ export function createWorkspacePrDecisionCache(
       if (oldestKey === undefined) break;
       cache.delete(oldestKey);
     }
+  };
+
+  const startInflight = (
+    key: string,
+    rootKey: string,
+    prNumber: number,
+    loader: (
+      signal: AbortSignal,
+    ) => Promise<FetchGitHubPullRequestDecisionResult>,
+    background: boolean,
+    canCommit?: () => boolean,
+  ): InflightDecisionEntry => {
+    const controller = new AbortController();
+    const entry: InflightDecisionEntry = {
+      rootKey,
+      number: prNumber,
+      controller,
+      subscribers: 0,
+      background,
+      promise: Promise.resolve(abortedDecisionOutcome(now)),
+    };
+    inflight.set(key, entry);
+    entry.promise = Promise.resolve()
+      .then(() => loader(controller.signal))
+      .then(
+        (result) => result,
+        (error: unknown) => ({
+          kind: 'error' as const,
+          reason: 'failed' as const,
+          message: error instanceof Error ? error.message : String(error),
+        }),
+      )
+      .then((result) => {
+        const fetchedAt = now();
+        if (inflight.get(key) === entry) {
+          inflight.delete(key);
+          if (
+            result.kind === 'ok' &&
+            !controller.signal.aborted &&
+            (canCommit === undefined || canCommit())
+          ) {
+            storeCached(key, rootKey, prNumber, { result, fetchedAt });
+          }
+        }
+        return { result, fetchedAt };
+      });
+    return entry;
   };
 
   const subscribe = (
@@ -189,6 +262,7 @@ export function createWorkspacePrDecisionCache(
         entry.subscribers = Math.max(0, entry.subscribers - 1);
         if (
           disconnected &&
+          !entry.background &&
           entry.subscribers === 0 &&
           inflight.get(key) === entry
         ) {
@@ -229,48 +303,51 @@ export function createWorkspacePrDecisionCache(
   return {
     get(workspaceCwd, repo, prNumber, scopeKey) {
       const rootKey = resolveRootKey(workspaceCwd);
-      return readCached(makeKey(rootKey, repo, prNumber, scopeKey));
+      const cached = readCachedState(
+        makeKey(rootKey, repo, prNumber, scopeKey),
+      );
+      return cached?.state === 'fresh' ? cached.outcome : undefined;
     },
 
     getOrLoad(workspaceCwd, repo, prNumber, loader, getOptions) {
       const rootKey = resolveRootKey(workspaceCwd);
       const key = makeKey(rootKey, repo, prNumber, getOptions?.scopeKey);
+      const refresh = getOptions?.refresh === true;
       const existing = inflight.get(key);
-      if (existing) return subscribe(key, existing, getOptions?.signal);
-      if (!getOptions?.refresh) {
-        const cached = readCached(key);
-        if (cached) return Promise.resolve(cached);
+      if (existing) {
+        if (!existing.background || refresh) {
+          return subscribe(key, existing, getOptions?.signal);
+        }
+        const cached = readCachedState(key);
+        if (cached) return Promise.resolve(cached.outcome);
+        return subscribe(key, existing, getOptions?.signal);
+      }
+      if (!refresh) {
+        const cached = readCachedState(key);
+        if (cached?.state === 'fresh') return Promise.resolve(cached.outcome);
+        if (cached?.state === 'stale') {
+          if (getOptions?.canCommit === undefined || getOptions.canCommit()) {
+            startInflight(
+              key,
+              rootKey,
+              prNumber,
+              loader,
+              true,
+              getOptions?.canCommit,
+            );
+          }
+          return Promise.resolve(cached.outcome);
+        }
       }
 
-      const controller = new AbortController();
-      const entry: InflightDecisionEntry = {
+      const entry = startInflight(
+        key,
         rootKey,
-        number: prNumber,
-        controller,
-        subscribers: 0,
-        promise: Promise.resolve(abortedDecisionOutcome(now)),
-      };
-      inflight.set(key, entry);
-      entry.promise = Promise.resolve()
-        .then(() => loader(controller.signal))
-        .then(
-          (result) => result,
-          (error: unknown) => ({
-            kind: 'error' as const,
-            reason: 'failed' as const,
-            message: error instanceof Error ? error.message : String(error),
-          }),
-        )
-        .then((result) => {
-          const fetchedAt = now();
-          if (inflight.get(key) === entry) {
-            inflight.delete(key);
-            if (result.kind === 'ok' && !controller.signal.aborted) {
-              storeCached(key, rootKey, prNumber, { result, fetchedAt });
-            }
-          }
-          return { result, fetchedAt };
-        });
+        prNumber,
+        loader,
+        false,
+        getOptions?.canCommit,
+      );
       return subscribe(key, entry, getOptions?.signal);
     },
 
@@ -290,6 +367,9 @@ export function createWorkspacePrDecisionCache(
           (prNumber === undefined || entry.number === prNumber)
         ) {
           inflight.delete(key);
+          if (entry.background) {
+            entry.controller.abort();
+          }
         }
       }
     },
@@ -311,6 +391,7 @@ export interface WorkspaceGitHubPrDecisionRouteDeps {
   >;
   cache?: WorkspacePrDecisionCache;
   cacheTtlMs?: number;
+  cacheStaleTtlMs?: number;
   maxCacheEntries?: number;
   now?: () => number;
 }
@@ -323,6 +404,9 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
     deps.cache ??
     createWorkspacePrDecisionCache({
       ...(deps.cacheTtlMs !== undefined ? { ttlMs: deps.cacheTtlMs } : {}),
+      ...(deps.cacheStaleTtlMs !== undefined
+        ? { staleTtlMs: deps.cacheStaleTtlMs }
+        : {}),
       ...(deps.maxCacheEntries !== undefined
         ? { maxEntries: deps.maxCacheEntries }
         : {}),
@@ -416,22 +500,10 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
       const abortScope = createRequestAbortScope(res);
       try {
         const env = runtime.env.effectiveEnv ?? {};
-        const envFingerprint = createHash('sha256')
-          .update(
-            JSON.stringify([
-              env['GH_HOST'] ?? '',
-              env['GH_REPO'] ?? '',
-              env['GH_TOKEN'] ?? '',
-              env['GITHUB_TOKEN'] ?? '',
-              env['GH_ENTERPRISE_TOKEN'] ?? '',
-              env['GH_CONFIG_DIR'] ?? '',
-              env['XDG_CONFIG_HOME'] ?? '',
-              env['HOME'] ?? '',
-              env['PATH'] ?? '',
-            ]),
-          )
-          .digest('hex');
+        const envFingerprint = envFingerprintForGh(env);
         const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}`;
+        const canCommit = (): boolean =>
+          isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
         const outcome = await cache.getOrLoad(
           runtime.workspaceCwd,
           repo,
@@ -439,10 +511,12 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           (signal) =>
             fetchWorkspaceDecision(cwd, prNumber, {
               ...(repo !== undefined ? { repo } : {}),
+              isResolvedHostAllowed: (host) =>
+                isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               env,
               signal,
             }),
-          { refresh, signal: abortScope.signal, scopeKey },
+          { refresh, signal: abortScope.signal, scopeKey, canCommit },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
           return;
@@ -536,7 +610,7 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
           return;
         }
         runtime.generationGuard?.assertOpen();
-        res.status(200).json({
+        sendJsonWithWeakEtag(req, res, {
           v: 1,
           workspaceCwd: runtime.workspaceCwd,
           fetchedAt: outcome.fetchedAt,

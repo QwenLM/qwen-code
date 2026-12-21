@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Application, RequestHandler } from 'express';
+import { createHash } from 'node:crypto';
+import type { Application, Request, RequestHandler, Response } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
@@ -31,9 +32,13 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { findGitRoot } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { matchesIfNoneMatch } from '../server/if-none-match.js';
 import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import {
   requireTrustedWorkspaceRuntime,
   resolveSessionManagedGitCwdForRoute,
@@ -43,6 +48,8 @@ import {
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const DEFAULT_STALE_TTL_MS = 300_000;
+const DEFAULT_FILES_CACHE_TTL_MS = 30_000;
 const MAX_PR_LIST_CACHE_ENTRIES = 64;
 const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
@@ -212,120 +219,269 @@ export function sanitizeGitHubPrErrorMessage(
   return sweepAbsolutePaths(sanitized).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
 }
 
+/**
+ * Fingerprint of `gh`-relevant environment keys so cached GitHub read
+ * snapshots never leak across workspaces with distinct tokens or hosts.
+ */
+export function envFingerprintForGh(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string {
+  const source = env ?? {};
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        source['GH_HOST'] ?? '',
+        source['GH_REPO'] ?? '',
+        source['GH_TOKEN'] ?? '',
+        source['GITHUB_TOKEN'] ?? '',
+        source['GH_ENTERPRISE_TOKEN'] ?? '',
+        source['GITHUB_ENTERPRISE_TOKEN'] ?? '',
+        source['GH_CONFIG_DIR'] ?? '',
+        source['XDG_CONFIG_HOME'] ?? '',
+        source['HOME'] ?? '',
+        source['PATH'] ?? '',
+      ]),
+    )
+    .digest('hex');
+}
+
+/**
+ * Whether a workspace runtime is still the active, open, trusted generation
+ * eligible to commit background SWR refresh results into the read cache.
+ */
+export function isRuntimeCommitAllowed(
+  workspaceRegistry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+): boolean {
+  if (!runtime.trusted || runtime.generationGuard?.closed === true) {
+    return false;
+  }
+  if (typeof workspaceRegistry.getEntryByWorkspaceId === 'function') {
+    const entry = workspaceRegistry.getEntryByWorkspaceId(runtime.workspaceId);
+    if (
+      entry === undefined ||
+      entry.state !== 'active' ||
+      entry.current?.runtime !== runtime ||
+      entry.current.guard.closed
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Weak ETag (`W/"..."`) over the JSON representation so it survives
+ * `gzipJsonResponses` compression (RFC 9110 §8.8.3).
+ */
+export function computeWeakJsonEtag(payload: unknown): string {
+  const digest = createHash('sha256')
+    .update(JSON.stringify(payload))
+    .digest('hex')
+    .slice(0, 24);
+  return `W/"pr-${digest}"`;
+}
+
+export function sendJsonWithWeakEtag(
+  req: Request,
+  res: Response,
+  payload: unknown,
+): void {
+  const etag = computeWeakJsonEtag(payload);
+  res.set('ETag', etag);
+  const rawIfNoneMatch = req.headers['if-none-match'];
+  const ifNoneMatch =
+    typeof rawIfNoneMatch === 'string' ? rawIfNoneMatch : undefined;
+  if (matchesIfNoneMatch(ifNoneMatch, etag)) {
+    res.status(304).end();
+    return;
+  }
+  res.status(200).json(payload);
+}
+
 export function registerWorkspaceQualifiedGitHubPrsRoutes(
   app: Application,
   deps: {
     workspaceRegistry: WorkspaceRegistry;
     sendBridgeError: SendBridgeError;
     mutate: (opts?: { strict?: boolean }) => RequestHandler;
-    /** Coalescing/refresh window for the cached PR list. Defaults to 60s. */
+    /** Fresh TTL for the cached PR list. Defaults to 60s. */
     cacheTtlMs?: number;
-    /** Maximum cached `(workspace, query)` entries before oldest-entry eviction. */
+    /** Stale-while-revalidate window after fresh TTL expiry. Defaults to 5min (0 when cacheTtlMs is 0). */
+    staleTtlMs?: number;
+    /** Fresh TTL for the cached PR files route. Defaults to 30s. */
+    filesCacheTtlMs?: number;
+    /** Stale-while-revalidate window for the PR files route. Defaults to 5min (0 when filesCacheTtlMs is 0). */
+    filesStaleTtlMs?: number;
+    /** Maximum cached entries per route before LRU eviction. */
     maxCacheEntries?: number;
+    /** Clock override for deterministic cache tests. */
+    now?: () => number;
   },
 ): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
-  const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+  const ttlMs = Math.max(0, deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS);
+  const staleTtlMs = Math.max(
+    0,
+    deps.staleTtlMs ?? (ttlMs === 0 ? 0 : DEFAULT_STALE_TTL_MS),
+  );
+  const filesTtlMs = Math.max(
+    0,
+    deps.filesCacheTtlMs ?? DEFAULT_FILES_CACHE_TTL_MS,
+  );
+  const filesStaleTtlMs = Math.max(
+    0,
+    deps.filesStaleTtlMs ?? (filesTtlMs === 0 ? 0 : DEFAULT_STALE_TTL_MS),
+  );
   const maxCacheEntries = Math.max(
     1,
     deps.maxCacheEntries ?? MAX_PR_LIST_CACHE_ENTRIES,
   );
+  const now = deps.now ?? (() => Date.now());
 
-  // Closure-scoped, git-root-normalized, per-query PR cache (one daemon per
-  // process). `gh pr list` with CI rollup is the slow part (multi-second
-  // GitHub round-trips); normalizing the workspace key via `findGitRoot` lets
-  // checkouts and subdirectories of the same repository share one warm
-  // snapshot per query variant and save gh quota. A pending load is reused
-  // regardless of age or `?refresh=1`, so concurrent opens or refreshes
-  // coalesce onto one `gh` spawn. Only `ok` results are cached — failures,
-  // `not_a_repo`, and aborted loads clear the entry immediately. Bounded to
-  // `maxCacheEntries` so distinct search queries cannot grow memory without
-  // bound.
+  // Closure-scoped, git-root-normalized, per-query PR cache with fresh TTL +
+  // stale-while-revalidate (SWR). Normalizing the workspace key via
+  // `findGitRoot` lets checkouts and subdirectories of the same repository
+  // (with matching gh env fingerprint) share one warm snapshot per query
+  // variant. Foreground in-flight loads coalesce across concurrent callers and
+  // abort when the last foreground subscriber disconnects; background SWR
+  // refreshes run single-flight without blocking callers and only commit if
+  // the workspace generation is still open and not invalidated.
   interface CachedPrsOutcome {
     result: FetchGitHubPullRequestsResult;
     fetchedAt: number;
   }
-  interface PrsCacheEntry {
+  interface CachedPrsEntry {
+    rootKey: string;
+    outcome: CachedPrsOutcome;
+    storedAt: number;
+  }
+  interface PrsInflightEntry {
+    rootKey: string;
     promise: Promise<CachedPrsOutcome>;
-    settled: boolean;
-    settledAt: number | null;
     abortController: AbortController;
     activeSubscribers: number;
+    background: boolean;
   }
-  const cache = new Map<string, PrsCacheEntry>();
+  const prsCached = new Map<string, CachedPrsEntry>();
+  const prsInflight = new Map<string, PrsInflightEntry>();
 
   const resolvePrCacheKey = (cwd: string): string => findGitRoot(cwd) ?? cwd;
 
   const resolvePrCacheEntryKey = (
     workspaceCwd: string,
     query: ParsedPrListQuery,
+    env: Readonly<Record<string, string | undefined>> | undefined,
   ): string =>
-    `${resolvePrCacheKey(workspaceCwd)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
+    `${resolvePrCacheKey(workspaceCwd)}\u0000${envFingerprintForGh(env)}\u0000${query.state}\u0000${query.author ?? ''}\u0000${query.search ?? ''}\u0000${query.limit}`;
 
-  interface PrFilesInFlightEntry {
+  interface CachedPrFilesEntry {
     rootKey: string;
     workspaceCwd: string;
     number: number;
+    result: FetchGitHubPullRequestFilesResult;
+    storedAt: number;
+  }
+  interface PrFilesInflightEntry {
+    rootKey: string;
+    workspaceCwd: string;
+    number: number;
+    background: boolean;
     promise: Promise<FetchGitHubPullRequestFilesResult>;
   }
-  const prFilesInFlight = new Map<string, PrFilesInFlightEntry>();
+  const prFilesCached = new Map<string, CachedPrFilesEntry>();
+  const prFilesInflight = new Map<string, PrFilesInflightEntry>();
 
   const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
     const rootKey = resolvePrCacheKey(cwd);
-    const prefix = `${rootKey}\u0000`;
-    for (const key of Array.from(cache.keys())) {
-      if (key === rootKey || key.startsWith(prefix)) {
-        cache.delete(key);
+    for (const [key, entry] of Array.from(prsCached.entries())) {
+      if (entry.rootKey === rootKey) {
+        prsCached.delete(key);
       }
     }
-    for (const [key, entry] of Array.from(prFilesInFlight.entries())) {
+    for (const [key, entry] of Array.from(prsInflight.entries())) {
+      if (entry.rootKey === rootKey) {
+        prsInflight.delete(key);
+        if (entry.background) {
+          entry.abortController.abort();
+        }
+      }
+    }
+    for (const [key, entry] of Array.from(prFilesCached.entries())) {
       if (
         (entry.rootKey === rootKey || entry.workspaceCwd === cwd) &&
         (prNumber === undefined || entry.number === prNumber)
       ) {
-        prFilesInFlight.delete(key);
+        prFilesCached.delete(key);
+      }
+    }
+    for (const [key, entry] of Array.from(prFilesInflight.entries())) {
+      if (
+        (entry.rootKey === rootKey || entry.workspaceCwd === cwd) &&
+        (prNumber === undefined || entry.number === prNumber)
+      ) {
+        prFilesInflight.delete(key);
       }
     }
   };
 
-  const evictIfFull = (now: number): void => {
-    if (cache.size < maxCacheEntries) return;
-    for (const [key, value] of cache) {
-      if (value.settledAt !== null && now - value.settledAt >= ttlMs) {
-        cache.delete(key);
-        if (cache.size < maxCacheEntries) return;
+  const storePrsCached = (
+    cacheKey: string,
+    rootKey: string,
+    outcome: CachedPrsOutcome,
+  ): void => {
+    if (ttlMs === 0 && staleTtlMs === 0) return;
+    if (prsCached.has(cacheKey)) prsCached.delete(cacheKey);
+    prsCached.set(cacheKey, {
+      rootKey,
+      outcome,
+      storedAt: outcome.fetchedAt,
+    });
+    const maxAgeMs = ttlMs + staleTtlMs;
+    if (prsCached.size > maxCacheEntries) {
+      const current = now();
+      for (const [key, entry] of prsCached) {
+        if (current - entry.storedAt >= maxAgeMs) {
+          prsCached.delete(key);
+          if (prsCached.size <= maxCacheEntries) break;
+        }
       }
     }
-    for (const [key, value] of cache) {
-      if (value.settledAt !== null) {
-        cache.delete(key);
-        if (cache.size < maxCacheEntries) return;
-      }
+    while (prsCached.size > maxCacheEntries) {
+      const oldestKey = prsCached.keys().next().value;
+      if (oldestKey === undefined) break;
+      prsCached.delete(oldestKey);
     }
-    const oldestKey = cache.keys().next().value;
-    if (oldestKey !== undefined) cache.delete(oldestKey);
   };
 
-  const acquirePullRequestsEntry = (
+  const readPrsCached = (
+    cacheKey: string,
+  ): { state: 'fresh' | 'stale'; outcome: CachedPrsOutcome } | undefined => {
+    const entry = prsCached.get(cacheKey);
+    if (!entry) return undefined;
+    const age = now() - entry.storedAt;
+    if (age < ttlMs) {
+      prsCached.delete(cacheKey);
+      prsCached.set(cacheKey, entry);
+      return { state: 'fresh', outcome: entry.outcome };
+    }
+    if (staleTtlMs > 0 && age < ttlMs + staleTtlMs) {
+      prsCached.delete(cacheKey);
+      prsCached.set(cacheKey, entry);
+      return { state: 'stale', outcome: entry.outcome };
+    }
+    prsCached.delete(cacheKey);
+    return undefined;
+  };
+
+  const startPrsInflight = (
+    cacheKey: string,
+    rootKey: string,
     workspaceCwd: string,
     query: ParsedPrListQuery,
     env: Readonly<Record<string, string | undefined>> | undefined,
-    refresh: boolean,
-  ): { cacheKey: string; entry: PrsCacheEntry } => {
-    const cacheKey = resolvePrCacheEntryKey(workspaceCwd, query);
-    const now = Date.now();
-    const existing = cache.get(cacheKey);
-    const reusable =
-      existing !== undefined &&
-      (!existing.settled ||
-        (!refresh &&
-          existing.settledAt !== null &&
-          now - existing.settledAt < ttlMs));
-    if (reusable) {
-      return { cacheKey, entry: existing };
-    }
-
-    if (existing !== undefined) cache.delete(cacheKey);
-    evictIfFull(now);
+    background: boolean,
+    canCommit: () => boolean,
+  ): PrsInflightEntry => {
     const abortController = new AbortController();
     const fetchOptions: FetchGitHubPullRequestsOptions = {
       state: query.state,
@@ -334,67 +490,267 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       ...(query.search !== undefined ? { search: query.search } : {}),
       signal: abortController.signal,
     };
-    const entry: PrsCacheEntry = {
+    const entry: PrsInflightEntry = {
+      rootKey,
       promise: Promise.resolve({
         result: { kind: 'not_a_repo' },
         fetchedAt: 0,
       }),
-      settled: false,
-      settledAt: null,
       abortController,
       activeSubscribers: 0,
+      background,
     };
-    entry.promise = fetchGitHubPullRequests(
-      workspaceCwd,
-      env,
-      fetchOptions,
-    ).then(
+    prsInflight.set(cacheKey, entry);
+    let rawPromise: Promise<FetchGitHubPullRequestsResult>;
+    try {
+      rawPromise = fetchGitHubPullRequests(workspaceCwd, env, fetchOptions);
+    } catch (err) {
+      rawPromise = Promise.reject(err);
+    }
+    entry.promise = rawPromise.then(
       (result) => {
-        const fetchedAt = Date.now();
-        entry.settled = true;
-        if (cache.get(cacheKey) === entry) {
-          if (result.kind === 'ok') entry.settledAt = fetchedAt;
-          else cache.delete(cacheKey);
+        const fetchedAt = now();
+        if (prsInflight.get(cacheKey) === entry) {
+          prsInflight.delete(cacheKey);
+          if (
+            result.kind === 'ok' &&
+            !abortController.signal.aborted &&
+            canCommit()
+          ) {
+            storePrsCached(cacheKey, rootKey, { result, fetchedAt });
+          }
         }
         return { result, fetchedAt };
       },
       (err) => {
-        entry.settled = true;
-        if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
+        if (prsInflight.get(cacheKey) === entry) {
+          prsInflight.delete(cacheKey);
+        }
         throw err;
       },
     );
-    cache.set(cacheKey, entry);
-    return { cacheKey, entry };
+    if (background) {
+      entry.promise.catch(() => {});
+    }
+    return entry;
   };
 
-  // In-flight coalescing for the files route: concurrent requests for the same
-  // cwd+number+repo share one `gh` spawn, mirroring the PR-list cache's
-  // pending-load reuse. Entries clear once settled or invalidated by a PR
-  // mutation so a later open re-reads fresh data rather than a stale snapshot.
-  const getPrFiles = (
+  type AcquiredPrsLoad =
+    | { kind: 'cached'; outcome: CachedPrsOutcome }
+    | { kind: 'inflight'; cacheKey: string; entry: PrsInflightEntry };
+
+  const acquirePullRequestsLoad = (
+    runtime: WorkspaceRuntime,
+    query: ParsedPrListQuery,
+    refresh: boolean,
+  ): AcquiredPrsLoad => {
+    const rootKey = resolvePrCacheKey(runtime.workspaceCwd);
+    const cacheKey = resolvePrCacheEntryKey(
+      runtime.workspaceCwd,
+      query,
+      runtime.env.effectiveEnv,
+    );
+    const canCommit = (): boolean =>
+      isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+    const existing = prsInflight.get(cacheKey);
+    if (existing) {
+      if (!existing.background || refresh) {
+        return { kind: 'inflight', cacheKey, entry: existing };
+      }
+      const cached = readPrsCached(cacheKey);
+      if (cached) {
+        return { kind: 'cached', outcome: cached.outcome };
+      }
+      return { kind: 'inflight', cacheKey, entry: existing };
+    }
+    if (!refresh) {
+      const cached = readPrsCached(cacheKey);
+      if (cached?.state === 'fresh') {
+        return { kind: 'cached', outcome: cached.outcome };
+      }
+      if (cached?.state === 'stale') {
+        if (canCommit()) {
+          startPrsInflight(
+            cacheKey,
+            rootKey,
+            runtime.workspaceCwd,
+            query,
+            runtime.env.effectiveEnv,
+            true,
+            canCommit,
+          );
+        }
+        return { kind: 'cached', outcome: cached.outcome };
+      }
+    }
+    const entry = startPrsInflight(
+      cacheKey,
+      rootKey,
+      runtime.workspaceCwd,
+      query,
+      runtime.env.effectiveEnv,
+      false,
+      canCommit,
+    );
+    return { kind: 'inflight', cacheKey, entry };
+  };
+
+  const storePrFilesCached = (
+    key: string,
+    rootKey: string,
+    workspaceCwd: string,
+    number: number,
+    result: FetchGitHubPullRequestFilesResult,
+  ): void => {
+    if (filesTtlMs === 0 && filesStaleTtlMs === 0) return;
+    if (prFilesCached.has(key)) prFilesCached.delete(key);
+    prFilesCached.set(key, {
+      rootKey,
+      workspaceCwd,
+      number,
+      result,
+      storedAt: now(),
+    });
+    const maxAgeMs = filesTtlMs + filesStaleTtlMs;
+    if (prFilesCached.size > maxCacheEntries) {
+      const current = now();
+      for (const [k, entry] of prFilesCached) {
+        if (current - entry.storedAt >= maxAgeMs) {
+          prFilesCached.delete(k);
+          if (prFilesCached.size <= maxCacheEntries) break;
+        }
+      }
+    }
+    while (prFilesCached.size > maxCacheEntries) {
+      const oldestKey = prFilesCached.keys().next().value;
+      if (oldestKey === undefined) break;
+      prFilesCached.delete(oldestKey);
+    }
+  };
+
+  const readPrFilesCached = (
+    key: string,
+  ):
+    | { state: 'fresh' | 'stale'; result: FetchGitHubPullRequestFilesResult }
+    | undefined => {
+    const entry = prFilesCached.get(key);
+    if (!entry) return undefined;
+    const age = now() - entry.storedAt;
+    if (age < filesTtlMs) {
+      prFilesCached.delete(key);
+      prFilesCached.set(key, entry);
+      return { state: 'fresh', result: entry.result };
+    }
+    if (filesStaleTtlMs > 0 && age < filesTtlMs + filesStaleTtlMs) {
+      prFilesCached.delete(key);
+      prFilesCached.set(key, entry);
+      return { state: 'stale', result: entry.result };
+    }
+    prFilesCached.delete(key);
+    return undefined;
+  };
+
+  const startPrFilesInflight = (
+    key: string,
+    rootKey: string,
     workspaceCwd: string,
     cwd: string,
     number: number,
-    env?: Readonly<Record<string, string | undefined>>,
-    repo?: string,
-  ): Promise<FetchGitHubPullRequestFilesResult> => {
-    const key = `${cwd}\u0000${number}\u0000${repo ?? ''}`;
-    const existing = prFilesInFlight.get(key);
-    if (existing) return existing.promise;
-    const promise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
-    const entry: PrFilesInFlightEntry = {
-      rootKey: resolvePrCacheKey(cwd),
+    env: Readonly<Record<string, string | undefined>> | undefined,
+    repo: string | undefined,
+    background: boolean,
+    canCommit: () => boolean,
+  ): PrFilesInflightEntry => {
+    const entry: PrFilesInflightEntry = {
+      rootKey,
       workspaceCwd,
       number,
-      promise,
+      background,
+      promise: Promise.resolve({ kind: 'not_a_repo' }),
     };
-    prFilesInFlight.set(key, entry);
-    const settle = () => {
-      if (prFilesInFlight.get(key) === entry) prFilesInFlight.delete(key);
-    };
-    promise.then(settle, settle);
-    return promise;
+    prFilesInflight.set(key, entry);
+    let rawPromise: Promise<FetchGitHubPullRequestFilesResult>;
+    try {
+      rawPromise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
+    } catch (err) {
+      rawPromise = Promise.reject(err);
+    }
+    entry.promise = rawPromise.then(
+      (result) => {
+        if (prFilesInflight.get(key) === entry) {
+          prFilesInflight.delete(key);
+          if (result.kind === 'ok' && canCommit()) {
+            storePrFilesCached(key, rootKey, workspaceCwd, number, result);
+          }
+        }
+        return result;
+      },
+      (err) => {
+        if (prFilesInflight.get(key) === entry) {
+          prFilesInflight.delete(key);
+        }
+        throw err;
+      },
+    );
+    if (background) {
+      entry.promise.catch(() => {});
+    }
+    return entry;
+  };
+
+  const getPrFiles = (
+    runtime: WorkspaceRuntime,
+    cwd: string,
+    number: number,
+    repo: string | undefined,
+    refresh: boolean,
+  ): Promise<FetchGitHubPullRequestFilesResult> => {
+    const rootKey = resolvePrCacheKey(cwd);
+    const key = `${cwd}\u0000${envFingerprintForGh(runtime.env.effectiveEnv)}\u0000${number}\u0000${repo ?? ''}`;
+    const canCommit = (): boolean =>
+      isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+    const existing = prFilesInflight.get(key);
+    if (existing) {
+      if (!existing.background || refresh) {
+        return existing.promise;
+      }
+      const cached = readPrFilesCached(key);
+      if (cached) return Promise.resolve(cached.result);
+      return existing.promise;
+    }
+    if (!refresh) {
+      const cached = readPrFilesCached(key);
+      if (cached?.state === 'fresh') {
+        return Promise.resolve(cached.result);
+      }
+      if (cached?.state === 'stale') {
+        if (canCommit()) {
+          startPrFilesInflight(
+            key,
+            rootKey,
+            runtime.workspaceCwd,
+            cwd,
+            number,
+            runtime.env.effectiveEnv,
+            repo,
+            true,
+            canCommit,
+          );
+        }
+        return Promise.resolve(cached.result);
+      }
+    }
+    return startPrFilesInflight(
+      key,
+      rootKey,
+      runtime.workspaceCwd,
+      cwd,
+      number,
+      runtime.env.effectiveEnv,
+      repo,
+      false,
+      canCommit,
+    ).promise;
   };
 
   app.get('/workspaces/:workspace/github/prs', async (req, res) => {
@@ -432,41 +788,53 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     applyReadHeaders(res);
     let releaseSubscriber: ((disconnected: boolean) => void) | undefined;
     try {
-      const { cacheKey, entry } = acquirePullRequestsEntry(
-        runtime.workspaceCwd,
+      const acquired = acquirePullRequestsLoad(
+        runtime,
         parsedQuery.value,
-        runtime.env.effectiveEnv,
         refresh,
       );
 
-      const subscribed = !entry.settled;
-      let released = false;
-      const onClose = (): void => {
-        if (!res.writableEnded) {
-          releaseSubscriber?.(true);
+      let outcome: CachedPrsOutcome;
+      if (acquired.kind === 'cached') {
+        outcome = acquired.outcome;
+      } else {
+        const { cacheKey, entry } = acquired;
+        const trackForegroundDisconnect = !entry.background;
+        let released = false;
+        const onClose = (): void => {
+          if (!res.writableEnded) {
+            releaseSubscriber?.(true);
+          }
+        };
+        releaseSubscriber = (disconnected: boolean): void => {
+          if (!trackForegroundDisconnect || released) return;
+          released = true;
+          res.off('close', onClose);
+          entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
+          if (
+            disconnected &&
+            !entry.background &&
+            entry.activeSubscribers === 0
+          ) {
+            if (prsInflight.get(cacheKey) === entry) {
+              prsInflight.delete(cacheKey);
+            }
+            entry.abortController.abort();
+          }
+        };
+        if (trackForegroundDisconnect) {
+          entry.activeSubscribers += 1;
+          res.on('close', onClose);
         }
-      };
-      releaseSubscriber = (disconnected: boolean): void => {
-        if (!subscribed || released) return;
-        released = true;
-        res.off('close', onClose);
-        entry.activeSubscribers = Math.max(0, entry.activeSubscribers - 1);
-        if (disconnected && !entry.settled && entry.activeSubscribers === 0) {
-          if (cache.get(cacheKey) === entry) cache.delete(cacheKey);
-          entry.abortController.abort();
-        }
-      };
-      if (subscribed) {
-        entry.activeSubscribers += 1;
-        res.on('close', onClose);
+        outcome = await entry.promise;
       }
 
-      const { result, fetchedAt } = await entry.promise;
+      const { result, fetchedAt } = outcome;
       runtime.generationGuard?.assertOpen();
       if (res.writableEnded || res.destroyed) return;
       switch (result.kind) {
         case 'ok':
-          res.status(200).json({
+          sendJsonWithWeakEtag(req, res, {
             v: 1,
             workspaceCwd: runtime.workspaceCwd,
             available: true,
@@ -645,6 +1013,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       );
       if (!runtime) return;
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
+      if (res.writableEnded || res.destroyed) return;
+
+      const refresh =
+        req.query['refresh'] === '1' || req.query['refresh'] === 'true';
 
       const number = Number(req.params['number']);
       if (!Number.isInteger(number) || number <= 0) {
@@ -721,20 +1100,22 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       applyReadHeaders(res);
       try {
         const result = await getPrFiles(
-          runtime.workspaceCwd,
+          runtime,
           cwd,
           number,
-          runtime.env.effectiveEnv,
           // gh builds its API base from the selector's host verbatim, so an
           // explicit default port would reach `https://host:443/api/graphql`
           // and answer 422. Hostless and malformed slugs pass through.
           // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
           // gate above checked so gate and spawn cannot diverge.
           repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
+          refresh,
         );
+        runtime.generationGuard?.assertOpen();
+        if (res.writableEnded || res.destroyed) return;
         switch (result.kind) {
           case 'ok':
-            res.status(200).json({
+            sendJsonWithWeakEtag(req, res, {
               v: 1,
               workspaceCwd: runtime.workspaceCwd,
               available: true,
@@ -798,6 +1179,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             );
         }
       } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        if (res.writableEnded || res.destroyed) return;
         deps.sendBridgeError(res, err, { route });
       }
     },

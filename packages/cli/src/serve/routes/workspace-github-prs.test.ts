@@ -94,7 +94,7 @@ function registry(runtimes: WorkspaceRuntime[]): WorkspaceRegistry {
   return createWorkspaceRegistry(runtimes);
 }
 
-function mount(deps: { cacheTtlMs?: number } = {}) {
+function mount(deps: { cacheTtlMs?: number; filesCacheTtlMs?: number } = {}) {
   const app = express();
   registerWorkspaceQualifiedGitHubPrsRoutes(app, {
     workspaceRegistry: registry([runtime('primary', '/work/main', true)]),
@@ -1407,7 +1407,7 @@ describe('workspace GitHub PR routes', () => {
         headSha: '',
       },
     });
-    const app = mount();
+    const app = mount({ filesCacheTtlMs: 0 });
     const first = await request(app).get(
       '/workspaces/primary/github/prs/42/files',
     );

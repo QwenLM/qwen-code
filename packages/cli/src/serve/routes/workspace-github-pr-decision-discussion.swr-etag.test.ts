@@ -1,0 +1,371 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type {
+  FetchGitHubPullRequestDecisionResult,
+  GitHubPullRequestDecision,
+} from '@qwen-code/qwen-code-core/utils/github-pr-decision.js';
+import type { FetchGitHubPullRequestDiscussionResult } from '@qwen-code/qwen-code-core/utils/github-pr-discussion.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { sendBridgeError } from '../server/error-response.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import {
+  createWorkspacePrDecisionCache,
+  registerWorkspaceGitHubPrDecisionRoutes,
+  WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS,
+} from './workspace-github-pr-decision.js';
+import {
+  createWorkspacePrDiscussionCache,
+  registerWorkspaceGitHubPrDiscussionRoutes,
+  WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS,
+} from './workspace-github-pr-discussion.js';
+
+const passthroughMutate = () =>
+  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
+
+function sampleDecision(
+  overrides: Partial<GitHubPullRequestDecision> = {},
+): GitHubPullRequestDecision {
+  return {
+    number: 42,
+    url: 'https://github.com/QwenLM/qwen-code/pull/42',
+    title: 'Initial title',
+    bodyExcerpt: 'Body',
+    bodyTruncated: false,
+    state: 'open',
+    isDraft: false,
+    isCrossRepository: false,
+    author: 'octocat',
+    headRefName: 'feat/swr',
+    headSha: 'a'.repeat(40),
+    baseRefName: 'main',
+    createdAt: '2026-12-20T00:00:00Z',
+    updatedAt: '2026-12-21T00:00:00Z',
+    additions: 10,
+    deletions: 2,
+    changedFiles: 1,
+    labels: [],
+    mergeable: 'mergeable',
+    mergeStateStatus: 'clean',
+    reviewDecision: 'approved',
+    viewerPermission: 'write',
+    allowedMergeMethods: ['merge', 'squash', 'rebase'],
+    autoMergeAllowed: false,
+    autoMergeRequest: null,
+    checks: {
+      overall: 'passing',
+      totalCount: 1,
+      passingCount: 1,
+      failingCount: 0,
+      pendingCount: 0,
+      skippedCount: 0,
+      truncated: false,
+      items: [],
+    },
+    approvedBy: ['reviewer'],
+    approvedByTotal: 1,
+    blockingReviews: [],
+    unresolvedReviewThreads: 0,
+    recentComments: [],
+    ...overrides,
+  };
+}
+
+function sampleDiscussion(
+  commentBody = 'First comment',
+): FetchGitHubPullRequestDiscussionResult {
+  return {
+    kind: 'ok',
+    discussion: {
+      number: 42,
+      url: 'https://github.com/QwenLM/qwen-code/pull/42',
+      title: 'Initial title',
+      author: 'octocat',
+      body: 'Body',
+      commentsHasMore: false,
+      commentsTotalCount: 1,
+      reviewThreads: [],
+      comments: [
+        {
+          id: 'IC_1',
+          kind: 'issue_comment',
+          author: 'octocat',
+          authorAssociation: 'MEMBER',
+          body: commentBody,
+          bodyTruncated: false,
+          createdAt: '2026-12-20T00:00:00Z',
+          updatedAt: '2026-12-20T00:00:00Z',
+          url: 'https://github.com/QwenLM/qwen-code/pull/42#issuecomment-1',
+        },
+      ],
+    },
+  };
+}
+
+function makeRuntime(
+  workspaceCwd: string,
+  options: {
+    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
+  } = {},
+): WorkspaceRuntime {
+  return {
+    workspaceId: 'primary',
+    workspaceCwd,
+    primary: true,
+    trusted: true,
+    generationGuard: options.generationGuard,
+    env: { mode: 'parent-process', overlayKeys: [], effectiveEnv: {} },
+    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+}
+
+describe('decision & discussion SWR caches + weak ETag / 304 routes', () => {
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-pr-swr-'));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('decision cache serves stale immediately with single-flight background refresh, lets refresh=1 join, honors canCommit, and hard-expires after ttl+stale', async () => {
+    expect(WORKSPACE_PR_DECISION_CACHE_STALE_TTL_MS).toBe(300_000);
+    let now = 1_000;
+    const cache = createWorkspacePrDecisionCache({
+      now: () => now,
+      ttlMs: 30_000,
+      staleTtlMs: 300_000,
+    });
+
+    const v1: FetchGitHubPullRequestDecisionResult = {
+      kind: 'ok',
+      decision: sampleDecision({ title: 'v1' }),
+    };
+    const v2: FetchGitHubPullRequestDecisionResult = {
+      kind: 'ok',
+      decision: sampleDecision({ title: 'v2' }),
+    };
+    const v3: FetchGitHubPullRequestDecisionResult = {
+      kind: 'ok',
+      decision: sampleDecision({ title: 'v3' }),
+    };
+
+    let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    const loader = vi
+      .fn<() => Promise<FetchGitHubPullRequestDecisionResult>>()
+      .mockResolvedValueOnce(v1)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBg = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(v3);
+
+    const first = await cache.getOrLoad('/w', 'o/r', 42, loader);
+    expect(first.fetchedAt).toBe(1_000);
+
+    // Move into stale window (30s..330s): two normal callers immediately get v1
+    // while sharing one background refresh.
+    now = 40_000;
+    const staleA = await cache.getOrLoad('/w', 'o/r', 42, loader);
+    const staleB = await cache.getOrLoad('/w', 'o/r', 42, loader);
+    expect(staleA.result).toEqual(v1);
+    expect(staleB.result).toEqual(v1);
+    await Promise.resolve();
+    expect(loader).toHaveBeenCalledTimes(2);
+
+    // A concurrent refresh=1 joins the already running background refresh.
+    const refreshJoin = cache.getOrLoad('/w', 'o/r', 42, loader, {
+      refresh: true,
+    });
+    expect(loader).toHaveBeenCalledTimes(2);
+    now = 41_000;
+    resolveBg(v2);
+    const joined = await refreshJoin;
+    expect(joined.result).toEqual(v2);
+    expect(joined.fetchedAt).toBe(41_000);
+
+    // After ttlMs + staleTtlMs, entry hard-expires and loads synchronously.
+    now = 41_000 + 30_000 + 300_000;
+    const hardExpired = await cache.getOrLoad('/w', 'o/r', 42, loader);
+    expect(hardExpired.result).toEqual(v3);
+    expect(hardExpired.fetchedAt).toBe(now);
+    expect(loader).toHaveBeenCalledTimes(3);
+
+    // canCommit returning false prevents background refresh from overwriting cache.
+    let allowCommit = true;
+    const blockedLoader = vi.fn(async () => ({
+      kind: 'ok' as const,
+      decision: sampleDecision({ title: 'should-not-commit' }),
+    }));
+    now += 40_000;
+    allowCommit = false;
+    const staleBlocked = await cache.getOrLoad('/w', 'o/r', 42, blockedLoader, {
+      canCommit: () => allowCommit,
+    });
+    expect(staleBlocked.result).toEqual(v3);
+    expect(blockedLoader).not.toHaveBeenCalled();
+  });
+
+  it('decision route outputs weak ETag, returns 304 on If-None-Match, performs SWR refresh, and forwards isResolvedHostAllowed', async () => {
+    let now = 2_000;
+    let resolveBg!: (v: FetchGitHubPullRequestDecisionResult) => void;
+    const fetchWorkspaceDecision = vi
+      .fn()
+      .mockResolvedValueOnce({
+        kind: 'ok' as const,
+        decision: sampleDecision({ title: 'v1' }),
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<FetchGitHubPullRequestDecisionResult>((resolve) => {
+            resolveBg = resolve;
+          }),
+      );
+
+    const guard = createWorkspaceGenerationGuard();
+    const app = express();
+    registerWorkspaceGitHubPrDecisionRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime(tmpDir, { generationGuard: guard }),
+      ]),
+      sendBridgeError,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDecision: fetchWorkspaceDecision as never,
+      cacheTtlMs: 30_000,
+      cacheStaleTtlMs: 300_000,
+      now: () => now,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/decision',
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(fetchWorkspaceDecision).toHaveBeenCalledWith(
+      tmpDir,
+      42,
+      expect.objectContaining({
+        isResolvedHostAllowed: expect.any(Function),
+      }),
+    );
+
+    const notMod = await request(app)
+      .get('/workspaces/primary/github/prs/42/decision')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(notMod.status).toBe(304);
+    expect(notMod.headers['etag']).toBe(first.headers['etag']);
+
+    // Stale hit returns 304 immediately when ETag matches and kicks off bg refresh.
+    now = 35_000;
+    const stale304 = await request(app)
+      .get('/workspaces/primary/github/prs/42/decision')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(stale304.status).toBe(304);
+    await vi.waitFor(() =>
+      expect(fetchWorkspaceDecision).toHaveBeenCalledTimes(2),
+    );
+
+    now = 36_000;
+    resolveBg({
+      kind: 'ok',
+      decision: sampleDecision({ title: 'v2' }),
+    });
+    await new Promise((r) => setTimeout(r, 15));
+
+    const refreshed = await request(app)
+      .get('/workspaces/primary/github/prs/42/decision')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.decision.title).toBe('v2');
+    expect(refreshed.headers['etag']).not.toBe(first.headers['etag']);
+  });
+
+  it('discussion cache & route support SWR, weak ETag / 304, refresh=1, and invalidate aborts background load', async () => {
+    expect(WORKSPACE_PR_DISCUSSION_CACHE_STALE_TTL_MS).toBe(300_000);
+    let now = 5_000;
+    let bgSignal: AbortSignal | undefined;
+    let resolveBg!: (v: FetchGitHubPullRequestDiscussionResult) => void;
+    const fetchWorkspaceDiscussion = vi
+      .fn()
+      .mockResolvedValueOnce(sampleDiscussion('comment v1'))
+      .mockImplementationOnce((_cwd, _n, opts) => {
+        bgSignal = opts?.signal;
+        return new Promise<FetchGitHubPullRequestDiscussionResult>(
+          (resolve) => {
+            resolveBg = resolve;
+          },
+        );
+      })
+      .mockResolvedValueOnce(sampleDiscussion('comment v2'));
+
+    const cache = createWorkspacePrDiscussionCache({
+      now: () => now,
+      ttlMs: 30_000,
+      staleTtlMs: 300_000,
+    });
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceGitHubPrDiscussionRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([makeRuntime(tmpDir)]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      isAllowedHost: async () => true,
+      fetchWorkspaceDiscussion: fetchWorkspaceDiscussion as never,
+      cache,
+      now: () => now,
+    });
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion',
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+
+    const notMod = await request(app)
+      .get('/workspaces/primary/github/prs/42/discussion')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(notMod.status).toBe(304);
+    expect(fetchWorkspaceDiscussion).toHaveBeenCalledTimes(1);
+
+    // Trigger SWR background refresh, then invalidate -> background signal aborts.
+    now = 40_000;
+    const stale = await request(app).get(
+      '/workspaces/primary/github/prs/42/discussion',
+    );
+    expect(stale.status).toBe(200);
+    expect(stale.body.discussion.comments[0].body).toBe('comment v1');
+    await vi.waitFor(() => expect(bgSignal).toBeDefined());
+    expect(bgSignal!.aborted).toBe(false);
+
+    cache.invalidate(tmpDir, 42);
+    expect(bgSignal!.aborted).toBe(true);
+    resolveBg(sampleDiscussion('dropped bg'));
+    await new Promise((r) => setTimeout(r, 15));
+
+    now = 41_000;
+    const afterInvalidate = await request(app)
+      .get('/workspaces/primary/github/prs/42/discussion')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(afterInvalidate.status).toBe(200);
+    expect(afterInvalidate.body.discussion.comments[0].body).toBe('comment v2');
+    expect(afterInvalidate.headers['etag']).not.toBe(first.headers['etag']);
+  });
+});

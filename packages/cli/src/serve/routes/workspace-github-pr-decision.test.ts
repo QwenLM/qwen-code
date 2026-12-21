@@ -162,7 +162,10 @@ describe('workspace-github-pr-decision cache', () => {
 
   it('caches ok outcomes, expires by TTL, and bypasses with refresh', async () => {
     let now = 1000;
-    const cache = createWorkspacePrDecisionCache({ now: () => now });
+    const cache = createWorkspacePrDecisionCache({
+      now: () => now,
+      staleTtlMs: 0,
+    });
     const loader = vi.fn(async () => okResult());
 
     const first = await cache.getOrLoad('/not/a/repo', 'o/r', 42, loader);

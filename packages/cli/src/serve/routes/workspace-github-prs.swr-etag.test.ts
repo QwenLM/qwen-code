@@ -1,0 +1,360 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequests,
+  type FetchGitHubPullRequestFilesResult,
+  type FetchGitHubPullRequestsResult,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { sendBridgeError } from '../server/error-response.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/github-prs.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
+    >()),
+    fetchGitHubPullRequestFiles: vi.fn(),
+    fetchGitHubPullRequests: vi.fn(),
+  }),
+);
+
+const fetchPrsMock = vi.mocked(fetchGitHubPullRequests);
+const fetchFilesMock = vi.mocked(fetchGitHubPullRequestFiles);
+const passthroughMutate = () =>
+  ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
+
+const PR_V1 = {
+  number: 42,
+  title: 'PR v1',
+  url: 'https://github.com/o/r/pull/42',
+  author: 'octocat',
+  headRefName: 'feat/v1',
+  state: 'open' as const,
+  reviewDecision: 'approved' as const,
+  checks: 'passing' as const,
+  updatedAt: 1_800_000_000,
+};
+
+const PR_V2 = { ...PR_V1, title: 'PR v2', updatedAt: 1_800_000_100 };
+
+function makeRuntime(
+  workspaceId: string,
+  workspaceCwd: string,
+  options: {
+    generationGuard?: ReturnType<typeof createWorkspaceGenerationGuard>;
+    effectiveEnv?: Record<string, string | undefined>;
+  } = {},
+): WorkspaceRuntime {
+  return {
+    workspaceId,
+    workspaceCwd,
+    primary: workspaceId === 'primary',
+    trusted: true,
+    generationGuard: options.generationGuard,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      ...(options.effectiveEnv !== undefined
+        ? { effectiveEnv: options.effectiveEnv }
+        : {}),
+    },
+    bridge: { publishWorkspaceEvent: vi.fn() } as unknown as AcpSessionBridge,
+  } as unknown as WorkspaceRuntime;
+}
+
+describe('workspace GitHub PR list and files SWR + ETag/304', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('emits weak ETag on /github/prs, answers 304 on If-None-Match, serves SWR immediately with single-flight background refresh, and honors refresh=1', async () => {
+    let clock = 10_000;
+    let resolveBg!: (r: FetchGitHubPullRequestsResult) => void;
+    fetchPrsMock
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBg = resolve;
+          }),
+      )
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V2] });
+
+    const app = express();
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([
+        makeRuntime('primary', '/work/swr-prs'),
+      ]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+      cacheTtlMs: 30_000,
+      staleTtlMs: 300_000,
+      now: () => clock,
+    });
+
+    const first = await request(app).get('/workspaces/primary/github/prs');
+    expect(first.status).toBe(200);
+    expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+    expect(first.headers['cache-control']).toBe('no-store');
+    expect(first.body.pullRequests).toEqual([PR_V1]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(1);
+
+    // Matching If-None-Match hits 304 without spawning gh.
+    const notMod = await request(app)
+      .get('/workspaces/primary/github/prs')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(notMod.status).toBe(304);
+    expect(notMod.headers['etag']).toBe(first.headers['etag']);
+    expect(notMod.text).toBe('');
+    expect(fetchPrsMock).toHaveBeenCalledTimes(1);
+
+    // Advance past fresh TTL into stale SWR window: two concurrent callers
+    // immediately get cached v1 (or 304) and coalesce onto ONE background load.
+    clock = 45_000;
+    const staleA = await request(app).get('/workspaces/primary/github/prs');
+    const staleB = await request(app)
+      .get('/workspaces/primary/github/prs')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(staleA.status).toBe(200);
+    expect(staleA.body.pullRequests).toEqual([PR_V1]);
+    expect(staleA.body.fetchedAt).toBe(10_000);
+    expect(staleB.status).toBe(304);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+
+    // Complete background refresh -> next call sees v2 and a new ETag.
+    clock = 46_000;
+    resolveBg({ kind: 'ok', pullRequests: [PR_V2] });
+    await new Promise((r) => setTimeout(r, 10));
+
+    const updated = await request(app)
+      .get('/workspaces/primary/github/prs')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(updated.status).toBe(200);
+    expect(updated.body.pullRequests).toEqual([PR_V2]);
+    expect(updated.body.fetchedAt).toBe(46_000);
+    expect(updated.headers['etag']).not.toBe(first.headers['etag']);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+
+    // ?refresh=1 forces a synchronous reload even while fresh.
+    clock = 47_000;
+    const forced = await request(app).get(
+      '/workspaces/primary/github/prs?refresh=1',
+    );
+    expect(forced.status).toBe(200);
+    expect(forced.body.fetchedAt).toBe(47_000);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('aborts background SWR refresh on invalidate and blocks commit when generationGuard closes', async () => {
+    let clock = 1_000;
+    const bgSignals: AbortSignal[] = [];
+    let resolveBg1!: (r: FetchGitHubPullRequestsResult) => void;
+    let resolveBg2!: (r: FetchGitHubPullRequestsResult) => void;
+    fetchPrsMock
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] })
+      .mockImplementationOnce((_cwd, _env, opts) => {
+        if (opts?.signal) bgSignals.push(opts.signal);
+        return new Promise((resolve) => {
+          resolveBg1 = resolve;
+        });
+      })
+      .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] })
+      .mockImplementationOnce((_cwd, _env, opts) => {
+        if (opts?.signal) bgSignals.push(opts.signal);
+        return new Promise((resolve) => {
+          resolveBg2 = resolve;
+        });
+      });
+
+    const guard = createWorkspaceGenerationGuard();
+    const app = express();
+    const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
+      app,
+      {
+        workspaceRegistry: createWorkspaceRegistry([
+          makeRuntime('primary', '/work/swr-guard', { generationGuard: guard }),
+        ]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+        cacheTtlMs: 10_000,
+        staleTtlMs: 60_000,
+        now: () => clock,
+      },
+    );
+
+    await request(app).get('/workspaces/primary/github/prs');
+    clock = 15_000;
+    await request(app).get('/workspaces/primary/github/prs');
+    expect(bgSignals).toHaveLength(1);
+    expect(bgSignals[0]!.aborted).toBe(false);
+
+    invalidatePrsCache('/work/swr-guard');
+    expect(bgSignals[0]!.aborted).toBe(true);
+    resolveBg1({ kind: 'ok', pullRequests: [PR_V2] });
+    await new Promise((r) => setTimeout(r, 10));
+
+    // Cache remains invalidated, so the next GET reloads synchronously.
+    clock = 16_000;
+    const afterInvalidate = await request(app).get(
+      '/workspaces/primary/github/prs',
+    );
+    expect(afterInvalidate.status).toBe(200);
+    expect(afterInvalidate.body.pullRequests).toEqual([PR_V1]);
+    expect(fetchPrsMock).toHaveBeenCalledTimes(3);
+
+    // Close generationGuard while background refresh is in flight -> must not
+    // commit stale generation output.
+    clock = 30_000;
+    await request(app).get('/workspaces/primary/github/prs');
+    expect(bgSignals).toHaveLength(2);
+    guard.close();
+    resolveBg2({ kind: 'ok', pullRequests: [PR_V2] });
+    await new Promise((r) => setTimeout(r, 10));
+    const closedRes = await request(app).get('/workspaces/primary/github/prs');
+    expect(closedRes.status).toBe(503);
+  });
+
+  it('caches /files with SWR + weak ETag 304, honors ?refresh=1, and invalidates per PR', async () => {
+    let clock = 5_000;
+    let resolveBg!: (r: FetchGitHubPullRequestFilesResult) => void;
+    const filesV1: FetchGitHubPullRequestFilesResult = {
+      kind: 'ok',
+      files: {
+        files: [{ path: 'a.ts', additions: 2, deletions: 1 }],
+        hiddenCount: 0,
+        additions: 2,
+        deletions: 1,
+        headSha: '1'.repeat(40),
+      },
+    };
+    const filesV2: FetchGitHubPullRequestFilesResult = {
+      kind: 'ok',
+      files: {
+        files: [{ path: 'b.ts', additions: 5, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 5,
+        deletions: 0,
+        headSha: '2'.repeat(40),
+      },
+    };
+    fetchFilesMock
+      .mockResolvedValueOnce(filesV1)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveBg = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(filesV2);
+
+    const app = express();
+    const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
+      app,
+      {
+        workspaceRegistry: createWorkspaceRegistry([
+          makeRuntime('primary', '/work/swr-files'),
+        ]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+        filesCacheTtlMs: 30_000,
+        filesStaleTtlMs: 300_000,
+        now: () => clock,
+      },
+    );
+
+    const first = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(first.status).toBe(200);
+    expect(first.headers['etag']).toMatch(/^W\/"pr-[0-9a-f]{24}"$/);
+    expect(first.body.headSha).toBe('1'.repeat(40));
+
+    // Fresh hit + 304.
+    const notMod = await request(app)
+      .get('/workspaces/primary/github/prs/42/files')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(notMod.status).toBe(304);
+    expect(fetchFilesMock).toHaveBeenCalledTimes(1);
+
+    // Enter SWR window: returns v1 immediately and refreshes in background once.
+    clock = 40_000;
+    const stale = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(stale.status).toBe(200);
+    expect(stale.body.headSha).toBe('1'.repeat(40));
+    expect(fetchFilesMock).toHaveBeenCalledTimes(2);
+
+    resolveBg(filesV2);
+    await new Promise((r) => setTimeout(r, 10));
+    const afterBg = await request(app)
+      .get('/workspaces/primary/github/prs/42/files')
+      .set('If-None-Match', first.headers['etag']!);
+    expect(afterBg.status).toBe(200);
+    expect(afterBg.body.headSha).toBe('2'.repeat(40));
+    expect(afterBg.headers['etag']).not.toBe(first.headers['etag']);
+
+    // Invalidate PR #42 forces next request to reload.
+    invalidatePrsCache('/work/swr-files', 42);
+    const reloaded = await request(app).get(
+      '/workspaces/primary/github/prs/42/files',
+    );
+    expect(reloaded.status).toBe(200);
+    expect(fetchFilesMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('isolates /github/prs cache across distinct effectiveEnv tokens within the same git root', async () => {
+    const repoRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-gh-prs-env-'));
+    try {
+      fs.mkdirSync(path.join(repoRoot, '.git'));
+      const subA = path.join(repoRoot, 'a');
+      const subB = path.join(repoRoot, 'b');
+      fs.mkdirSync(subA, { recursive: true });
+      fs.mkdirSync(subB, { recursive: true });
+
+      fetchPrsMock
+        .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V1] })
+        .mockResolvedValueOnce({ kind: 'ok', pullRequests: [PR_V2] });
+
+      const app = express();
+      registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          makeRuntime('primary', subA, {
+            effectiveEnv: { GH_TOKEN: 'token-a' },
+          }),
+          makeRuntime('ws-b', subB, {
+            effectiveEnv: { GH_TOKEN: 'token-b' },
+          }),
+        ]),
+        sendBridgeError,
+        mutate: passthroughMutate,
+      });
+
+      const resA = await request(app).get('/workspaces/primary/github/prs');
+      const resB = await request(app).get('/workspaces/ws-b/github/prs');
+      expect(resA.body.pullRequests).toEqual([PR_V1]);
+      expect(resB.body.pullRequests).toEqual([PR_V2]);
+      expect(fetchPrsMock).toHaveBeenCalledTimes(2);
+    } finally {
+      fs.rmSync(repoRoot, { recursive: true, force: true });
+    }
+  });
+});

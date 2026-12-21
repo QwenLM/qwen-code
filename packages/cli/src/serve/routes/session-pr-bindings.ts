@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { lstat, stat } from 'node:fs/promises';
+import { dirname, join, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import {
@@ -95,6 +95,201 @@ const MAX_WARNED_DROPPED_SESSIONS = 4096;
 const warnedDroppedByLogger = new WeakMap<DaemonLogger, Map<string, string>>();
 const MAX_WARNED_WATCH_UNAVAILABLE_WORKSPACES = 4096;
 const warnedWatchUnavailableWorkspaces = new Set<string>();
+const MAX_BINDING_SCAN_CACHE_ENTRIES = 8192;
+const BINDING_SCAN_RACY_WINDOW_MS = 50;
+const MAX_WARNED_SCAN_FAILURE_WORKSPACES = 4096;
+export const SCAN_FAILURE_WARN_COOLDOWN_MS = 15 * 60_000;
+
+type CachedTranscriptSnapshot =
+  | { kind: 'item'; sourceType?: string; mtimeIso: string }
+  | { kind: 'absent' }
+  | { kind: 'empty_file' }
+  | { kind: 'unreadable' }
+  | { kind: 'error'; cause: string };
+
+type CachedSidecarSnapshot =
+  | { status: 'absent' }
+  | { status: 'invalid' }
+  | { status: 'error'; cause: string }
+  | {
+      status: 'ok';
+      prs: readonly SessionPr[];
+      droppedSnapshots?: readonly DroppedSessionPrSnapshot[];
+    };
+
+interface CachedBindingSessionEntry {
+  transcriptStamp?: string;
+  belongsToProject?: boolean;
+  transcript?: CachedTranscriptSnapshot;
+  archivedStamp?: string;
+  archivedExists?: boolean;
+  sidecarStamp?: string;
+  sidecar?: CachedSidecarSnapshot;
+}
+
+interface ScanFailureWarningState {
+  signature: string;
+  lastWarnedAt: number;
+  suppressedCount: number;
+}
+
+const bindingScanCache = new Map<string, CachedBindingSessionEntry>();
+const warnedScanFailuresByWorkspace = new Map<
+  string,
+  ScanFailureWarningState
+>();
+
+interface FileFingerprint {
+  stamp: string;
+  racy: boolean;
+  absent: boolean;
+}
+
+function statKindTag(st: {
+  isFile(): boolean;
+  isDirectory(): boolean;
+}): string {
+  if (st.isFile()) return 'f';
+  if (st.isDirectory()) return 'd';
+  return 'o';
+}
+
+function formatStatStamp(st: {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+  mode: bigint;
+}): string {
+  return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}:${st.mode}`;
+}
+
+function isStatRacy(
+  st: { mtimeNs: bigint; ctimeNs: bigint },
+  nowMs: number,
+): boolean {
+  const mtimeMs = Number(st.mtimeNs / 1_000_000n);
+  const ctimeMs = Number(st.ctimeNs / 1_000_000n);
+  return (
+    Math.abs(nowMs - mtimeMs) < BINDING_SCAN_RACY_WINDOW_MS ||
+    Math.abs(nowMs - ctimeMs) < BINDING_SCAN_RACY_WINDOW_MS
+  );
+}
+
+async function probeFileFingerprint(
+  filePath: string,
+  nowMs: number,
+): Promise<FileFingerprint> {
+  let lst: Awaited<ReturnType<typeof lstat>>;
+  try {
+    lst = await lstat(filePath, { bigint: true });
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { stamp: 'absent', racy: false, absent: true };
+    }
+    throw err;
+  }
+  const linkRacy = isStatRacy(lst, nowMs);
+  if (lst.isSymbolicLink()) {
+    const linkStamp = formatStatStamp(lst);
+    try {
+      const target = await stat(filePath, { bigint: true });
+      return {
+        stamp: `l:${linkStamp}|${statKindTag(target)}:${formatStatStamp(target)}`,
+        racy: linkRacy || isStatRacy(target, nowMs),
+        absent: false,
+      };
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code;
+      if (code === 'ENOENT') {
+        return {
+          stamp: `l:${linkStamp}|dangling`,
+          racy: linkRacy,
+          absent: false,
+        };
+      }
+      return {
+        stamp: `l:${linkStamp}|err:${code ?? 'ERR'}`,
+        racy: linkRacy,
+        absent: false,
+      };
+    }
+  }
+  return {
+    stamp: `${statKindTag(lst)}:${formatStatStamp(lst)}`,
+    racy: linkRacy,
+    absent: false,
+  };
+}
+
+function getOrCreateBindingCacheEntry(key: string): CachedBindingSessionEntry {
+  const existing = bindingScanCache.get(key);
+  if (existing) {
+    bindingScanCache.delete(key);
+    bindingScanCache.set(key, existing);
+    return existing;
+  }
+  const created: CachedBindingSessionEntry = {};
+  bindingScanCache.set(key, created);
+  while (bindingScanCache.size > MAX_BINDING_SCAN_CACHE_ENTRIES) {
+    const oldest = bindingScanCache.keys().next().value;
+    if (oldest === undefined) break;
+    bindingScanCache.delete(oldest);
+  }
+  return created;
+}
+
+function emitScanFailuresWarningIfDue(
+  workspaceCwd: string,
+  examined: number,
+  failures: ReadonlyArray<{ sessionId: string; cause: string }>,
+  nowMs: number,
+): void {
+  if (failures.length === 0) {
+    warnedScanFailuresByWorkspace.delete(workspaceCwd);
+    return;
+  }
+  const signature = [...failures]
+    .sort((a, b) => a.sessionId.localeCompare(b.sessionId))
+    .map((f) => `${f.sessionId}\u0000${f.cause}`)
+    .join('\n');
+  const prev = warnedScanFailuresByWorkspace.get(workspaceCwd);
+  if (
+    prev &&
+    prev.signature === signature &&
+    nowMs - prev.lastWarnedAt < SCAN_FAILURE_WARN_COOLDOWN_MS
+  ) {
+    prev.suppressedCount += 1;
+    return;
+  }
+  const suppressedNote =
+    prev && prev.signature === signature && prev.suppressedCount > 0
+      ? ` (${prev.suppressedCount} suppressed repeats)`
+      : '';
+  warnedScanFailuresByWorkspace.delete(workspaceCwd);
+  warnedScanFailuresByWorkspace.set(workspaceCwd, {
+    signature,
+    lastWarnedAt: nowMs,
+    suppressedCount: 0,
+  });
+  while (
+    warnedScanFailuresByWorkspace.size > MAX_WARNED_SCAN_FAILURE_WORKSPACES
+  ) {
+    const oldest = warnedScanFailuresByWorkspace.keys().next().value;
+    if (oldest === undefined) break;
+    warnedScanFailuresByWorkspace.delete(oldest);
+  }
+  const first = failures[0]!;
+  process.stderr.write(
+    `[serve] PR bindings scan: ${failures.length} of ${examined} sessions could not be read in workspace ${workspaceCwd}, answer partial (first: ${sanitizeLogText(first.sessionId, 64)}: ${sanitizeLogText(first.cause, 200)})${suppressedNote}\n`,
+  );
+}
+
+export function resetBindingsScanCacheForTesting(): void {
+  bindingScanCache.clear();
+  warnedScanFailuresByWorkspace.clear();
+}
 
 function warnWatchDetectionUnavailableOnce(workspaceCwd: string): void {
   if (warnedWatchUnavailableWorkspaces.has(workspaceCwd)) return;
@@ -190,41 +385,130 @@ type Attribution =
  * its first transcript flush (kept, unattributed) unless the transcript is
  * present but unreadable, or lives in the archive.
  */
+async function readTranscriptSnapshot(
+  sessionService: SessionService,
+  sessionId: string,
+  transcriptPath: string,
+  transcriptProbe: FileFingerprint,
+): Promise<CachedTranscriptSnapshot> {
+  if (transcriptProbe.absent) return { kind: 'absent' };
+  let item: Awaited<ReturnType<SessionService['getSessionListItem']>>;
+  try {
+    item = await sessionService.getSessionListItem(sessionId, 'active');
+  } catch (err) {
+    return {
+      kind: 'error',
+      cause: err instanceof Error ? err.message : String(err),
+    };
+  }
+  if (item !== undefined) {
+    return {
+      kind: 'item',
+      ...(item.sourceType !== undefined ? { sourceType: item.sourceType } : {}),
+      mtimeIso: new Date(item.mtime).toISOString(),
+    };
+  }
+  let stats: Awaited<ReturnType<typeof stat>> | undefined;
+  try {
+    stats = await stat(transcriptPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { kind: 'absent' };
+    }
+    return {
+      kind: 'error',
+      cause: err instanceof Error ? err.message : String(err),
+    };
+  }
+  // getSessionListItem swallows read errors into "no records"; a non-empty
+  // (or non-file) transcript that produced none is unreadable, live or not.
+  if (!stats.isFile() || stats.size > 0) {
+    return { kind: 'unreadable' };
+  }
+  return { kind: 'empty_file' };
+}
+
+/**
+ * Attribution comes from the persisted record (cached by transcript
+ * fingerprint), refined by the live session when there is one. A session with
+ * neither has a binding written before its first transcript flush (kept,
+ * unattributed) unless the transcript is present but unreadable, or lives in
+ * the archive.
+ */
 async function resolveAttribution(
   sessionService: SessionService,
   sessionId: string,
   prPath: string,
   liveSummary: BridgeSessionSummary | undefined,
+  cacheEntry: CachedBindingSessionEntry,
+  transcriptProbe: FileFingerprint,
+  nowMs: number,
 ): Promise<Attribution> {
-  const item = await sessionService.getSessionListItem(sessionId, 'active');
-  // Ownership first, from whichever record states it: a machine-owned
-  // session is skipped before any read that could fail and degrade the
-  // answer on its behalf.
-  const sourceType = item?.sourceType ?? liveSummary?.sourceType;
-  if (isHiddenCatalogSource(sourceType)) return { kind: 'hidden' };
-  if (item === undefined) {
-    let stats: Awaited<ReturnType<typeof stat>> | undefined;
-    try {
-      stats = await stat(join(dirname(prPath), `${sessionId}.jsonl`));
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
-    }
-    // getSessionListItem swallows read errors into "no records"; a
-    // non-empty (or non-file) transcript that produced none is unreadable,
-    // live or not. An absent transcript is a binding before the first
-    // flush (kept), unless the session is archived.
-    if (stats !== undefined && (!stats.isFile() || stats.size > 0)) {
-      return { kind: 'unreadable' };
-    }
-    if (
-      stats === undefined &&
-      liveSummary === undefined &&
-      (await sessionService.getSessionListItem(sessionId, 'archived')) !==
-        undefined
-    ) {
-      return { kind: 'archived' };
+  let snapshot: CachedTranscriptSnapshot;
+  if (!transcriptProbe.racy && cacheEntry.transcript !== undefined) {
+    snapshot = cacheEntry.transcript;
+  } else {
+    const transcriptPath = join(dirname(prPath), `${sessionId}.jsonl`);
+    snapshot = await readTranscriptSnapshot(
+      sessionService,
+      sessionId,
+      transcriptPath,
+      transcriptProbe,
+    );
+    if (!transcriptProbe.racy) {
+      cacheEntry.transcript = snapshot;
+    } else {
+      cacheEntry.transcript = undefined;
     }
   }
+
+  // Ownership first, from whichever record states it: a machine-owned
+  // session is skipped before any read failure can degrade the answer.
+  const persistedSourceType =
+    snapshot.kind === 'item' ? snapshot.sourceType : undefined;
+  const sourceType = persistedSourceType ?? liveSummary?.sourceType;
+  if (isHiddenCatalogSource(sourceType)) return { kind: 'hidden' };
+
+  if (snapshot.kind === 'error') {
+    throw new Error(snapshot.cause);
+  }
+  if (snapshot.kind === 'unreadable') {
+    return { kind: 'unreadable' };
+  }
+  if (snapshot.kind === 'absent' && liveSummary === undefined) {
+    const archivedPath = join(
+      dirname(
+        sessionService.getPrSessionPathForArchiveState(sessionId, 'archived'),
+      ),
+      `${sessionId}.jsonl`,
+    );
+    const archivedProbe = await probeFileFingerprint(archivedPath, nowMs);
+    let archivedExists: boolean;
+    if (archivedProbe.absent) {
+      archivedExists = false;
+      cacheEntry.archivedStamp = archivedProbe.stamp;
+      cacheEntry.archivedExists = false;
+    } else if (
+      !archivedProbe.racy &&
+      cacheEntry.archivedStamp === archivedProbe.stamp &&
+      cacheEntry.archivedExists !== undefined
+    ) {
+      archivedExists = cacheEntry.archivedExists;
+    } else {
+      archivedExists =
+        (await sessionService.getSessionListItem(sessionId, 'archived')) !==
+        undefined;
+      if (!archivedProbe.racy) {
+        cacheEntry.archivedStamp = archivedProbe.stamp;
+        cacheEntry.archivedExists = archivedExists;
+      } else {
+        cacheEntry.archivedStamp = undefined;
+        cacheEntry.archivedExists = undefined;
+      }
+    }
+    if (archivedExists) return { kind: 'archived' };
+  }
+
   // The shared recency rule: the later valid value wins, an unparseable live
   // value never displaces the persisted one, and the comparison is
   // chronological, not lexicographic. The live createdAt stands in for
@@ -232,13 +516,14 @@ async function resolveAttribution(
   // first transcript flush): the bridge stamps a fresh createdAt on restore
   // too, so for a persisted session it would turn a mere restore into
   // activity and hand the PR's events to an idle follower.
+  const persistedMtimeIso =
+    snapshot.kind === 'item' ? snapshot.mtimeIso : undefined;
   const liveActivity =
     validTimestamp(liveSummary?.updatedAt) ??
-    (item === undefined ? validTimestamp(liveSummary?.createdAt) : undefined);
-  const updatedAt = laterActivityTimestamp(
-    liveActivity,
-    item ? new Date(item.mtime).toISOString() : undefined,
-  );
+    (persistedMtimeIso === undefined
+      ? validTimestamp(liveSummary?.createdAt)
+      : undefined);
+  const updatedAt = laterActivityTimestamp(liveActivity, persistedMtimeIso);
   return {
     kind: 'ok',
     ...(sourceType !== undefined ? { sourceType } : {}),
@@ -267,6 +552,7 @@ export async function scanWorkspaceBindings(
       ...(pr.role !== undefined ? { role: pr.role } : {}),
       ...(view === 'links' && pr.activity ? { activity: pr.activity } : {}),
     }));
+  const nowMs = Date.now();
   const sessionService = createWorkspaceRuntimeSessionService(runtime);
   const sessionIds = sessionService.listSessionIdsWithPrSidecar('active');
   // The live list is the only source for a binding that has not reached a
@@ -290,28 +576,68 @@ export async function scanWorkspaceBindings(
   }
   const rows = new Map<string, SessionPrBindingSummary>();
   const failures: Array<{ sessionId: string; cause: string }> = [];
+  const seenCacheKeys = new Set<string>();
   let examined = sessionIds.length;
   // Sessions whose persisted bindings are UNKNOWN this scan. The merge below
   // must not re-list them from the bridge's live subset: a listed row makes
   // the session look enumerated, and the adapter would drop the row it was
   // retaining with the persisted PR numbers.
   const unknown = new Set<string>();
+
+  const prepareSessionCacheEntry = async (
+    sessionId: string,
+    prPath: string,
+  ): Promise<{
+    cacheEntry: CachedBindingSessionEntry;
+    transcriptProbe: FileFingerprint;
+  }> => {
+    const cacheKey = `${runtime.workspaceCwd}\u0000${prPath}`;
+    seenCacheKeys.add(cacheKey);
+    const cacheEntry = getOrCreateBindingCacheEntry(cacheKey);
+    const transcriptPath = join(dirname(prPath), `${sessionId}.jsonl`);
+    const transcriptProbe = await probeFileFingerprint(transcriptPath, nowMs);
+    if (
+      transcriptProbe.racy ||
+      cacheEntry.transcriptStamp !== transcriptProbe.stamp
+    ) {
+      cacheEntry.transcriptStamp = transcriptProbe.racy
+        ? undefined
+        : transcriptProbe.stamp;
+      cacheEntry.belongsToProject = undefined;
+      cacheEntry.transcript = undefined;
+    }
+    return { cacheEntry, transcriptProbe };
+  };
+
   for (const sessionId of sessionIds) {
     try {
-      // The sidecar enumeration also sees sessions of other projects whose
-      // sanitized cwds collide onto this chats dir.
-      if (
-        !(await sessionService.sessionPrSidecarBelongsToCurrentProject(
-          sessionId,
-          'active',
-        ))
-      ) {
-        continue;
-      }
       const prPath = sessionService.getPrSessionPathForArchiveState(
         sessionId,
         'active',
       );
+      const { cacheEntry, transcriptProbe } = await prepareSessionCacheEntry(
+        sessionId,
+        prPath,
+      );
+      // The sidecar enumeration also sees sessions of other projects whose
+      // sanitized cwds collide onto this chats dir.
+      let belongs: boolean;
+      if (!transcriptProbe.racy && cacheEntry.belongsToProject !== undefined) {
+        belongs = cacheEntry.belongsToProject;
+      } else if (transcriptProbe.absent) {
+        belongs = true;
+        cacheEntry.belongsToProject = true;
+      } else {
+        belongs = await sessionService.sessionPrSidecarBelongsToCurrentProject(
+          sessionId,
+          'active',
+        );
+        if (!transcriptProbe.racy) {
+          cacheEntry.belongsToProject = belongs;
+        }
+      }
+      if (!belongs) continue;
+
       // Non-targets are decided before the sidecar is read, so a
       // machine-owned session's corrupt or unreadable sidecar cannot make
       // the answer partial — and an empty sidecar of such a session is no
@@ -321,6 +647,9 @@ export async function scanWorkspaceBindings(
         sessionId,
         prPath,
         live.get(sessionId),
+        cacheEntry,
+        transcriptProbe,
+        nowMs,
       );
       if (attribution.kind === 'hidden' || attribution.kind === 'archived') {
         continue;
@@ -330,8 +659,52 @@ export async function scanWorkspaceBindings(
         failures.push({ sessionId, cause: 'transcript could not be read' });
         continue;
       }
-      const sidecar = await readSessionPrsDetailed(prPath);
-      // Absent: unbound or archived between the listing and the read.
+
+      const prProbe = await probeFileFingerprint(prPath, nowMs);
+      if (prProbe.absent) {
+        // Absent: unbound or archived between the listing and the read.
+        cacheEntry.sidecarStamp = prProbe.stamp;
+        cacheEntry.sidecar = { status: 'absent' };
+        continue;
+      }
+      let sidecar: CachedSidecarSnapshot;
+      if (
+        !prProbe.racy &&
+        cacheEntry.sidecarStamp === prProbe.stamp &&
+        cacheEntry.sidecar !== undefined
+      ) {
+        sidecar = cacheEntry.sidecar;
+      } else {
+        try {
+          const detailed = await readSessionPrsDetailed(prPath);
+          if (detailed.status === 'absent') {
+            sidecar = { status: 'absent' };
+          } else if (detailed.status === 'invalid') {
+            sidecar = { status: 'invalid' };
+          } else {
+            sidecar = {
+              status: 'ok',
+              prs: detailed.prs,
+              ...(detailed.droppedSnapshots !== undefined
+                ? { droppedSnapshots: detailed.droppedSnapshots }
+                : {}),
+            };
+          }
+        } catch (err) {
+          sidecar = {
+            status: 'error',
+            cause: err instanceof Error ? err.message : String(err),
+          };
+        }
+        if (!prProbe.racy) {
+          cacheEntry.sidecarStamp = prProbe.stamp;
+          cacheEntry.sidecar = sidecar;
+        } else {
+          cacheEntry.sidecarStamp = undefined;
+          cacheEntry.sidecar = undefined;
+        }
+      }
+
       if (sidecar.status === 'absent') continue;
       if (sidecar.status === 'invalid') {
         unknown.add(sessionId);
@@ -339,6 +712,11 @@ export async function scanWorkspaceBindings(
           sessionId,
           cause: 'sidecar is invalid JSON or failed the shape check',
         });
+        continue;
+      }
+      if (sidecar.status === 'error') {
+        unknown.add(sessionId);
+        failures.push({ sessionId, cause: sidecar.cause });
         continue;
       }
       warnDroppedSessionPrSnapshots(
@@ -406,6 +784,14 @@ export async function scanWorkspaceBindings(
     }
     examined += 1;
     try {
+      const prPath = sessionService.getPrSessionPathForArchiveState(
+        sessionId,
+        'active',
+      );
+      const { cacheEntry, transcriptProbe } = await prepareSessionCacheEntry(
+        sessionId,
+        prPath,
+      );
       // Same attribution as a sidecar row: the persisted record decides
       // ownership first (a restored agent task session carries no
       // sourceType on its bridge entry), and an unreadable transcript makes
@@ -413,8 +799,11 @@ export async function scanWorkspaceBindings(
       const attribution = await resolveAttribution(
         sessionService,
         sessionId,
-        sessionService.getPrSessionPathForArchiveState(sessionId, 'active'),
+        prPath,
         summary,
+        cacheEntry,
+        transcriptProbe,
+        nowMs,
       );
       if (attribution.kind === 'hidden' || attribution.kind === 'archived') {
         continue;
@@ -439,6 +828,18 @@ export async function scanWorkspaceBindings(
         sessionId,
         cause: err instanceof Error ? err.message : String(err),
       });
+    }
+  }
+  if (!liveReadFailed) {
+    const activeChatsDir = sessionService.getChatsDirForArchiveState('active');
+    const dirWithSep = activeChatsDir.endsWith(sep)
+      ? activeChatsDir
+      : `${activeChatsDir}${sep}`;
+    const activeChatsPrefix = `${runtime.workspaceCwd}\u0000${dirWithSep}`;
+    for (const key of Array.from(bindingScanCache.keys())) {
+      if (key.startsWith(activeChatsPrefix) && !seenCacheKeys.has(key)) {
+        bindingScanCache.delete(key);
+      }
     }
   }
   if (view === 'links') {
@@ -469,14 +870,7 @@ export async function scanWorkspaceBindings(
     }
   }
   out.push(...rows.values());
-  if (failures.length > 0) {
-    // One line per workspace scan, not one per failing session per poll:
-    // the route is polled every channel cycle.
-    const first = failures[0]!;
-    process.stderr.write(
-      `[serve] PR bindings scan: ${failures.length} of ${examined} sessions could not be read in workspace ${runtime.workspaceCwd}, answer partial (first: ${sanitizeLogText(first.sessionId, 64)}: ${sanitizeLogText(first.cause, 200)})\n`,
-    );
-  }
+  emitScanFailuresWarningIfDue(runtime.workspaceCwd, examined, failures, nowMs);
   return liveReadFailed || failures.length > 0;
 }
 

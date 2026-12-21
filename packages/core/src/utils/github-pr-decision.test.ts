@@ -1973,30 +1973,21 @@ describe('github-pr-decision', () => {
       expect(vi.mocked(execFile)).not.toHaveBeenCalled();
     });
 
-    it('resolves the PR url and loads the decision in one repo context', async () => {
-      mockExecOnce({ stdout: JSON.stringify({ url: PR_URL }) });
+    it('loads the decision in a single GraphQL call when repo is explicit', async () => {
       mockExecOnce({ stdout: decisionPayload() });
       const result = await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 42, {
         repo: 'www.github.com/QwenLM/qwen-code',
       });
       expect(result.kind).toBe('ok');
       const calls = vi.mocked(execFile).mock.calls;
-      expect(calls).toHaveLength(2);
-      expect(calls[0]![1]).toEqual([
-        'pr',
-        'view',
-        '42',
-        '--json',
-        'url',
-        '--repo',
-        'github.com/QwenLM/qwen-code',
-      ]);
-      expect(calls[1]![1]).toContain('owner=QwenLM');
-      expect(calls[1]![1]).toContain('repo=qwen-code');
-      expect(calls[1]![1]).toContain('number=42');
+      expect(calls).toHaveLength(1);
+      expect(calls[0]![1]).toContain('graphql');
+      expect(calls[0]![1]).toContain('owner=QwenLM');
+      expect(calls[0]![1]).toContain('repo=qwen-code');
+      expect(calls[0]![1]).toContain('number=42');
     });
 
-    it('maps gh pr view failures and mismatched/unreadable references', async () => {
+    it('maps CLI failures and fallback gh pr view mismatched/unreadable references', async () => {
       mockExecOnce({
         error: Object.assign(new Error('spawn gh ENOENT'), { code: 'ENOENT' }),
       });
@@ -2007,6 +1998,13 @@ describe('github-pr-decision', () => {
         }),
       ).toMatchObject({ kind: 'error', reason: 'cli_unavailable' });
 
+      const notFoundGraphQl = JSON.stringify({
+        data: {
+          viewer: { login: 'octocat' },
+          repository: { pullRequest: null },
+        },
+      });
+      mockExecOnce({ stdout: notFoundGraphQl });
       mockExecOnce({ stdout: JSON.stringify({ url: PR_URL }) });
       expect(
         await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 43, {
@@ -2028,6 +2026,7 @@ describe('github-pr-decision', () => {
         'QwenLM/qwen-code',
       ]);
 
+      mockExecOnce({ stdout: notFoundGraphQl });
       mockExecOnce({ stdout: 'not json' });
       expect(
         await fetchWorkspaceGitHubPullRequestDecision(tmpDir, 42, {
@@ -2040,6 +2039,7 @@ describe('github-pr-decision', () => {
         message: 'GitHub returned an unreadable pull request reference.',
       });
 
+      mockExecOnce({ stdout: notFoundGraphQl });
       mockExecOnce({
         stdout: JSON.stringify({ url: 'https://github.com/o/r/pull/999' }),
       });
