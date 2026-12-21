@@ -337,12 +337,14 @@ case "${step}" in
     # Last check before the publish step: the tarball the registry will serve
     # must carry the exec bit on every spawned vendored binary (#12668). The gate
     # rides the workflow-pinned checkout, not the selected release ref, which may
-    # predate it; `dist` still resolves against the release ref's package.
-    node .release-workflow/scripts/check-release-tarball-exec-bits.mjs dist
+    # predate it; `dist` still resolves against the release ref's package, and
+    # QWEN_RELEASE_ROOT takes the required-tool declaration from that selected
+    # ref instead of from the newer workflow scripts.
+    QWEN_RELEASE_ROOT="$PWD" node .release-workflow/scripts/check-release-tarball-exec-bits.mjs dist
     ;;
 
   apply-macos-helpers)
-    node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" apply \
+    QWEN_RELEASE_ROOT="$PWD" node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" apply \
       --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}" \
       --vendor-dir 'packages/core/vendor'
     ;;
@@ -357,7 +359,7 @@ case "${step}" in
 
   publish-packages)
     if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
-      node "$(dirname "$0")/../../scripts/check-release-tarball-exec-bits.mjs" dist
+      QWEN_RELEASE_ROOT="$PWD" node "$(dirname "$0")/../../scripts/check-release-tarball-exec-bits.mjs" dist
     fi
     native_ids="$(node "$(dirname "$0")/../../scripts/release-packages.mjs" --native-ids dist/package.json --verify-dir dist-native)"
     package_names="$(node "$(dirname "$0")/../../scripts/release-packages.mjs")"
@@ -386,7 +388,7 @@ case "${step}" in
     fi
     npm run verify:installation-release -- --dir dist/standalone ${preview_args}
     if [[ "${QWEN_REQUIRE_MACOS_NATIVE_SIGNING:-}" == "1" ]]; then
-      node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" verify-standalone \
+      QWEN_RELEASE_ROOT="$PWD" node "$(dirname "$0")/../../scripts/macos-native-helpers.mjs" verify-standalone \
         --dir 'dist/standalone' \
         --signed-dir "${QWEN_MACOS_HELPERS_DIR:?}"
     fi
