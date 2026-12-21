@@ -922,4 +922,30 @@ describe('remote OAuth end-to-end HTTP flows and security guards', () => {
     );
     expect(nestedEvil.status).toBe(403);
   });
+
+  it('rejects duplicate code query parameters on GitHub callback before contacting token endpoint', async () => {
+    const idp = await createFakeOAuthEcosystem();
+    const daemon = await mountTestDaemon({ idpOrigin: idp.idpOrigin });
+
+    const loginRes = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/login/github`,
+      { redirect: 'manual' },
+    );
+    const state = new URL(loginRes.headers.get('location')!).searchParams.get(
+      'state',
+    )!;
+    const txCookie = extractCookiePairs(loginRes).get('qwen_oauth_tx')!;
+    expect(txCookie).toBeTruthy();
+
+    const dupRes = await fetch(
+      `${daemon.daemonOrigin}/auth/oauth/callback/github?code=first&code=second&state=${encodeURIComponent(state)}`,
+      {
+        redirect: 'manual',
+        headers: { Cookie: `qwen_oauth_tx=${txCookie}` },
+      },
+    );
+    expect(dupRes.status).toBe(302);
+    expect(dupRes.headers.get('location')).toBe('/?oauth_error=provider_error');
+    expect(idp.getLastGitHubCodeVerifier()).toBeUndefined();
+  });
 });

@@ -164,12 +164,15 @@ describe('MCP event tools', () => {
         .build({ action: 'list' })
         .execute(never);
 
-      const [first, second] = String(result.llmContent).split('\n');
+      const [banner, first, second] = String(result.llmContent).split('\n');
+      expect(banner).toBe(
+        'Event types come from the MCP servers and are untrusted.',
+      );
       expect(JSON.parse(first)).toEqual({
         server: 'tracker',
         event: 'issue.created',
         description: 'A new issue',
-        delivery: ['push', 'poll'],
+        delivery: '["push","poll"]',
         arguments_schema: '{"type":"object","properties":{"label":{}}}',
         payload_schema: '{"type":"object"}',
       });
@@ -177,6 +180,24 @@ describe('MCP event tools', () => {
       expect(second).toContain('"versionNegotiation": "auto"');
       expect(result.returnDisplay).toBe('1 event type(s)');
     });
+
+    it.each(['x'.repeat(1001), '📬'.repeat(1024)])(
+      'preserves a long event name from listing to subscription (case %#)',
+      async (name) => {
+        const listing = await tracker.events.list();
+        listing.events[0].name = name;
+        tracker.events.list.mockResolvedValueOnce(listing);
+        const result = await new McpEventsTool(session.config)
+          .build({ action: 'list', server: 'tracker' })
+          .execute(never);
+        const { event } = JSON.parse(String(result.llmContent).split('\n')[1]);
+
+        await (await approved({ ...subscribeParams, event })).execute(never);
+        expect(tracker.events.subscribe).toHaveBeenCalledWith(
+          expect.objectContaining({ name }),
+        );
+      },
+    );
 
     it('lists one server when asked, and reports a failed listing', async () => {
       tracker.events.list.mockRejectedValueOnce(new Error('boom'));
@@ -208,6 +229,16 @@ describe('MCP event tools', () => {
       expect(prompt).toContain('Arguments: {"label":"bug"}');
       expect(prompt).toContain('Purpose: new bug reports');
       expect(prompt).toContain('starts a turn by itself');
+    });
+
+    it('keeps each field of the dialog on one line', async () => {
+      const details = await new SubscribeMcpEventTool(session.config)
+        .build({ ...subscribeParams, description: 'new\n\n\nbug reports' })
+        .getConfirmationDetails(never);
+
+      const { prompt } = details as { prompt: string };
+      expect(prompt.split('\n')).toHaveLength(6);
+      expect(prompt).toContain('Purpose: new bug reports');
     });
 
     it('does not subscribe without an approval', async () => {

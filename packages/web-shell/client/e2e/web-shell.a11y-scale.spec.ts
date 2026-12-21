@@ -171,7 +171,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
     );
     const headerTitle = Array.from(
       document.querySelectorAll<HTMLElement>(
-        'header span, header div, header button',
+        'header button, header span, header div',
       ),
     ).find(
       (el) =>
@@ -229,7 +229,7 @@ test('scales secondary surfaces cleanly to 150% without clipping or overflow and
   const mainSurfaceMetrics = await page.evaluate(() => {
     const headerTitle = Array.from(
       document.querySelectorAll<HTMLElement>(
-        'header span, header div, header button',
+        'header button, header span, header div',
       ),
     ).find(
       (el) =>

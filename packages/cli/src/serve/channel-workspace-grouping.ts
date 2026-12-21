@@ -5,7 +5,7 @@
  */
 
 import { canonicalizeWorkspace } from '@qwen-code/acp-bridge/workspacePaths';
-import { resolveChannelCwd } from '../commands/channel/channel-cwd.js';
+import { resolveChannelCwd } from '@qwen-code/serve/support/commands/channel/channel-cwd.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import type { ServeChannelSelection } from './types.js';
 

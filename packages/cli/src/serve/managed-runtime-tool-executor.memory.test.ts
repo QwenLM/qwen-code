@@ -296,10 +296,27 @@ describe('ManagedToolExecutor O(1) tracking & memory release', () => {
     expect(view.result?.responseParts.length).toBeGreaterThan(0);
     expect(view.result?.capture?.manifest).toBeTruthy();
 
-    // Before ACK, statusV3 still serves the full preview.
+    // Before ACK, statusV3 still serves the full preview, while settling has
+    // already cleared captureSink (dropping raw output buffers) and preserved
+    // captureIdentity for CSI/ACK checks.
     expect(
       executor.statusV3(reference).result?.responseParts.length,
     ).toBeGreaterThan(0);
+    const settledEntry = (
+      executor as unknown as {
+        entries: Map<
+          string,
+          {
+            captureSink?: unknown;
+            captureIdentity?: { readonly executionCallId?: string };
+          }
+        >;
+      }
+    ).entries.get(reference.callId);
+    expect(settledEntry?.captureSink).toBeUndefined();
+    expect(settledEntry?.captureIdentity?.executionCallId).toBe(
+      'exec-v3-mem-1',
+    );
 
     const manifest = view.result!.capture!.manifest!;
     const receipt: ToolResultAcknowledgement = {
