@@ -169,7 +169,7 @@ class ManagedStoreDecompositionTest {
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false
-                blockRecovery/4::REQUIRED:DEFAULT:false commit/4::REQUIRED:READ_COMMITTED:false commit/5::REQUIRED:READ_COMMITTED:false
+                blockRecovery/4::REQUIRED:DEFAULT:false commit/4:- commit/5:-
                 restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:REPEATABLE_READ:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
                 commandTransaction/7::REQUIRED:READ_COMMITTED:true hasPristineInitialJournal/3::NOT_SUPPORTED:DEFAULT:true readResource/5:-
                 readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false publishSessionInstructions/5::REQUIRED:READ_COMMITTED:false

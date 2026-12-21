@@ -412,6 +412,23 @@ describe('HttpManagedSessionResourceStore direct external managed-message publis
         await new Promise<void>((resolve) => setTimeout(resolve, 50));
       }
       expect(stores.resourceStore.supportsExternalObjects).toBe(true);
+
+      // Flip capability back to false and verify the next renewal degrades to chunking.
+      advertiseExternal = false;
+      const downgradeDeadline = Date.now() + 5_000;
+      while (
+        stores.resourceStore.supportsExternalObjects &&
+        Date.now() < downgradeDeadline
+      ) {
+        await new Promise<void>((resolve) => setTimeout(resolve, 50));
+      }
+      expect(stores.resourceStore.supportsExternalObjects).toBe(false);
+      const downgradedRef = await publishManagedMessageBody(
+        stores.resourceStore,
+        payload,
+      );
+      expect(downgradedRef.kind).toBe(MANAGED_MESSAGE_CHUNKS_KIND);
+      expect(allocateCalls).toBe(0);
     } finally {
       await stores.close();
     }

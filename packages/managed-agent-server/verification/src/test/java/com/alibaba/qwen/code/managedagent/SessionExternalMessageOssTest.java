@@ -29,6 +29,7 @@ import javax.sql.DataSource;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
@@ -184,26 +185,63 @@ class SessionExternalMessageOssTest {
         journal.acquire();
         assertThat(records.findActivityStatistics(TENANT, SESSION)).isEqualTo(summary);
 
-        // Deleting the backing OSS object fails closed on subsequent committed reads,
-        // while replaying the already-committed command still succeeds idempotently.
+        // Replaying an already-committed command short-circuits before prefetching OSS bodies.
+        ossReadCount.set(0);
+        assertThat(journal.commit(assistantRequest).replayed()).isTrue();
+        assertThat(ossReadCount.get()).isZero();
+
+        // Corrupting (same-length tampered or truncated) or deleting the backing OSS object
+        // fails closed on subsequent committed reads while replays still succeed idempotently.
         String objectKey = jdbc.queryForObject(
                 "SELECT object_key FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
                 String.class, TENANT, SESSION, assistantContent.resourceId());
+        byte[] tamperedAssistant = assistantBody.clone();
+        tamperedAssistant[0] ^= 0x01;
+        backingObjects.deleteIfPresent(objectKey);
+        backingObjects.putIfAbsent(objectKey, tamperedAssistant);
+        assertThatThrownBy(() -> records.readCommittedResource(TENANT, SESSION,
+                ManagedExtensionRecordStoreTest.hookRef(assistantContent)))
+                .isInstanceOf(ManagedAgentException.class);
+        backingObjects.deleteIfPresent(objectKey);
+        backingObjects.putIfAbsent(objectKey, Arrays.copyOf(assistantBody, assistantBody.length - 1));
+        assertThatThrownBy(() -> records.readCommittedResource(TENANT, SESSION,
+                ManagedExtensionRecordStoreTest.hookRef(assistantContent)))
+                .isInstanceOf(ManagedAgentException.class);
         backingObjects.deleteIfPresent(objectKey);
         assertThat(journal.commit(assistantRequest).replayed()).isTrue();
         assertThatThrownBy(() -> records.readCommittedResource(TENANT, SESSION,
                 ManagedExtensionRecordStoreTest.hookRef(assistantContent)))
                 .isInstanceOf(ManagedAgentException.class);
 
-        // A live commit whose external diagnostic message object is missing fails closed with 409.
+        // A live commit whose external diagnostic message object is corrupt or missing fails closed with 409.
         byte[] missingBody = messageBytes("assistant-missing", "assistant", assistantParts);
         CommitResource missingContent = externalize("msg-assistant-missing", missingBody);
         String missingKey = jdbc.queryForObject(
                 "SELECT object_key FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
                 String.class, TENANT, SESSION, missingContent.resourceId());
-        backingObjects.deleteIfPresent(missingKey);
         CommitTransactionRequest missingRequest = diagnosticCommit(
                 "assistant-missing", "assistant", missingContent, evidence("message:assistant-missing", List.of()));
+        byte[] tamperedLive = missingBody.clone();
+        tamperedLive[0] ^= 0x01;
+        backingObjects.deleteIfPresent(missingKey);
+        backingObjects.putIfAbsent(missingKey, tamperedLive);
+        assertThatThrownBy(() -> journal.commit(missingRequest))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException exception = (ManagedAgentException) error;
+                    assertThat(exception.getStatus()).isEqualTo(409);
+                    assertThat(exception.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING);
+                });
+        backingObjects.deleteIfPresent(missingKey);
+        backingObjects.putIfAbsent(missingKey, Arrays.copyOf(missingBody, missingBody.length - 1));
+        assertThatThrownBy(() -> journal.commit(missingRequest))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException exception = (ManagedAgentException) error;
+                    assertThat(exception.getStatus()).isEqualTo(409);
+                    assertThat(exception.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_RESOURCE_MISSING);
+                });
+        backingObjects.deleteIfPresent(missingKey);
         assertThatThrownBy(() -> journal.commit(missingRequest))
                 .isInstanceOf(ManagedAgentException.class)
                 .satisfies(error -> {

@@ -9,13 +9,14 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedExtensionRecordStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.HashMap;
-import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,7 +56,8 @@ final class SessionResourceObjectReader {
             ToolPublicationObjectStore objects, String tenantId, String workspaceId,
             String sessionId, CommitTransactionRequest request) {
         if (objects == null || !hasExternalManagedMessageCandidate(request)
-                || request.recordBytesBase64() == null) {
+                || request.recordBytesBase64() == null
+                || hasCommittedCommand(jdbc, tenantId, sessionId, request)) {
             return Map.of();
         }
         Map<String, CommitResource> candidates = new HashMap<>();
@@ -76,7 +78,7 @@ final class SessionResourceObjectReader {
             // Let JournalCommit raise the canonical request validation error.
             return Map.of();
         }
-        Set<String> needed = new HashSet<>();
+        Set<String> needed = new LinkedHashSet<>();
         for (JsonNode record : records) {
             if (record == null || !record.has("managedSession")) {
                 continue;
@@ -102,6 +104,7 @@ final class SessionResourceObjectReader {
             return Map.of();
         }
         Map<String, byte[]> resolved = new HashMap<>();
+        long prefetchedBytes = 0;
         for (String resourceId : needed) {
             CommitResource expected = candidates.get(resourceId);
             List<JournalStoreRows.ResourceRow> rows = jdbc.query(
@@ -114,6 +117,7 @@ final class SessionResourceObjectReader {
                 continue;
             }
             JournalStoreRows.ResourceRow row = rows.getFirst();
+            long remainingBudget = ManagedSessionStoreModels.MAX_INLINE_TRANSACTION_BYTES - prefetchedBytes;
             if (!workspaceId.equals(row.workspaceId())
                     || !"OSS_OBJECT".equals(row.storageKind())
                     || !("PUBLISHED".equals(row.state()) || "REFERENCED".equals(row.state()))
@@ -124,17 +128,36 @@ final class SessionResourceObjectReader {
                     || expected.schemaVersion() != row.schemaVersion()
                     || expected.byteLength() != row.byteLength()
                     || row.byteLength() <= ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
-                    || row.byteLength() > ManagedSessionStoreModels.MAX_INLINE_TRANSACTION_BYTES
+                    || row.byteLength() > remainingBudget
                     || !Objects.equals(expected.digest(), row.digest())) {
                 continue;
             }
             byte[] bytes = readExternalBytesOrNull(objects, row.objectKey(),
                     row.byteLength(), row.digest());
             if (bytes != null) {
+                prefetchedBytes += bytes.length;
                 resolved.put(resourceId, bytes);
             }
         }
         return resolved;
+    }
+
+    private static boolean hasCommittedCommand(JdbcTemplate jdbc, String tenantId,
+            String sessionId, CommitTransactionRequest request) {
+        if (request.operation() == null || request.commandId() == null) {
+            return false;
+        }
+        String commandRef;
+        try {
+            commandRef = JournalStoreRows.commandKeyHash(request.operation(), request.commandId());
+        } catch (RuntimeException ignored) {
+            return false;
+        }
+        List<Integer> rows = jdbc.query(
+                "SELECT 1 FROM ma_session_journal_tx WHERE tenant_id = ? AND session_id = ?"
+                        + " AND command_ref = ?",
+                (result, index) -> 1, tenantId, sessionId, ManagedSchemaKeys.identity(commandRef));
+        return !rows.isEmpty();
     }
 
     static StoredResource readExtensionResource(JdbcTemplate jdbc,

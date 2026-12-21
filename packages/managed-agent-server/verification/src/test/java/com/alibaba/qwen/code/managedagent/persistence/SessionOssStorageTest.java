@@ -17,6 +17,7 @@ import javax.sql.DataSource;
 import java.lang.reflect.Proxy;
 import java.sql.Connection;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -308,10 +309,33 @@ class SessionOssStorageTest {
                 jdbc, objects, TENANT, SESSION, "oss-msg-1", true))
                 .isInstanceOf(ManagedAgentException.class);
 
+        byte[] tampered = value.clone();
+        tampered[0] ^= 0x01;
         objects.deleteIfPresent(allocation.objectKey());
-        assertThat(relay.readResourceBytes(TENANT, SESSION, "oss-msg-1")).isNull();
+        objects.putIfAbsent(allocation.objectKey(), tampered);
+        assertCorruptOrMissingRejected(relay, "oss-msg-1");
+
+        objects.deleteIfPresent(allocation.objectKey());
+        objects.putIfAbsent(allocation.objectKey(), Arrays.copyOf(value, value.length - 1));
+        assertCorruptOrMissingRejected(relay, "oss-msg-1");
+
+        objects.deleteIfPresent(allocation.objectKey());
+        assertCorruptOrMissingRejected(relay, "oss-msg-1");
+    }
+
+    private void assertCorruptOrMissingRejected(JdbcChildResultRelayStore relay, String resourceId) {
+        assertThat(relay.readResourceBytes(TENANT, SESSION, resourceId)).isNull();
+        assertThat(relay.readResourceBytes(TENANT, resourceId)).isNull();
         assertThatThrownBy(() -> SessionResourceObjectReader.loadSideQueryResource(
-                jdbc, objects, TENANT, SESSION, "oss-msg-1", false))
+                jdbc, objects, TENANT, SESSION, resourceId, false))
+                .isInstanceOf(ManagedAgentException.class)
+                .satisfies(error -> {
+                    ManagedAgentException exception = (ManagedAgentException) error;
+                    assertThat(exception.getStatus()).isEqualTo(409);
+                    assertThat(exception.getCode()).isEqualTo("side_query_resource_unavailable");
+                });
+        assertThatThrownBy(() -> SessionResourceObjectReader.readExtensionResource(
+                jdbc, objects, TENANT, SESSION, resourceId))
                 .isInstanceOf(ManagedAgentException.class);
     }
 }
