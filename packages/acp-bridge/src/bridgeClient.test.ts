@@ -79,12 +79,12 @@ import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import {
   CANCEL_VOTE_SENTINEL,
   MultiClientPermissionMediator,
-} from './permissionMediator.js';
-import { SessionArtifactStore } from './sessionArtifacts.js';
+} from './permission/permissionMediator.js';
+import { SessionArtifactStore } from './session/sessionArtifacts.js';
 import {
   SESSION_ATTACHMENT_MAX_ITEM_BYTES,
   SessionAttachmentStore,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 import { makeClient } from './internal/bridge-client-test-fixtures.js';
 
 function makeLiveSpeakClient(

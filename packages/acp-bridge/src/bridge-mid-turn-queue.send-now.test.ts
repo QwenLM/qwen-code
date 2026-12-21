@@ -19,7 +19,7 @@ import {
   deferred,
   hangingPromptFactory,
 } from './internal/bridge-test-helpers.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
 
 /**
  * `enqueueMidTurnMessage` backs the web-shell mid-turn drain: the browser

@@ -80,6 +80,8 @@ describe('managed-channel-record/1 shared contract', () => {
       'wecom',
       'feishu',
       'qq',
+      'aone',
+      'msteams',
     ]);
   });
 
