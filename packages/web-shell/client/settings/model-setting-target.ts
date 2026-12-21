@@ -453,16 +453,12 @@ export function matchAuxSlashModelCommand(
   const tokens = modelArg.trim().split(/\s+/).filter(Boolean);
   if (tokens.length === 0) return null;
 
-  let mode: 'fast' | 'compaction' | undefined;
-  if (tokens[0] === '--fast') mode = 'fast';
-  else if (tokens[0] === '--compaction') mode = 'compaction';
-  else if (
-    (tokens[0] === '--global' || tokens[0] === '--project') &&
-    (tokens[1] === '--fast' || tokens[1] === '--compaction')
-  ) {
-    mode = tokens[1] === '--fast' ? 'fast' : 'compaction';
-  }
-  if (!mode) return null;
+  const modeToken = tokens.find(
+    (token) => token === '--fast' || token === '--compaction',
+  );
+  if (!modeToken) return null;
+  const mode: 'fast' | 'compaction' =
+    modeToken === '--fast' ? 'fast' : 'compaction';
 
   const settingKey = mode === 'fast' ? 'fastModel' : 'compactionModel';
   let sawProject = false;

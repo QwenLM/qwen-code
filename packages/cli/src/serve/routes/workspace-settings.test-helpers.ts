@@ -110,8 +110,21 @@ export function makeApp(
   const persistSettings = vi.fn(
     async (
       workspace: string,
-      writes: Array<{ scope: SettingScope; key: string; value: unknown }>,
+      requestedWrites:
+        | Array<{ scope: SettingScope; key: string; value: unknown }>
+        | ((
+            settings: ReturnType<typeof loadSettings>,
+          ) => Array<{ scope: SettingScope; key: string; value: unknown }>),
+      _assertGenerationOpen?: () => void,
     ) => {
+      const writes =
+        typeof requestedWrites === 'function'
+          ? requestedWrites(
+              loadSettings(workspace, {
+                skipLoadEnvironment: true,
+              } as never),
+            )
+          : requestedWrites;
       for (const write of writes) {
         overrides.afterPersist?.(
           workspace,

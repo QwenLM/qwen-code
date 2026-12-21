@@ -58,18 +58,21 @@ function isEligibleAuxCommandModel(
   return true;
 }
 
-function buildSubscriptionCompanionWrites(
-  loaded: LoadedSettings,
+type CompanionSettingsWriteFactory = (
+  settings: LoadedSettings,
+) => WorkspaceSettingsWrite[];
+
+function buildSubscriptionCompanionWriteFactory(
   model: AvailableModel,
   scope: SettingScope,
-): WorkspaceSettingsWrite[] {
+): CompanionSettingsWriteFactory | undefined {
   const selected = getSubscriptionModelConfig(model);
-  if (!selected) return [];
-  return [
+  if (!selected) return undefined;
+  return (settings) => [
     {
       scope,
       key: `modelProviders.${AuthType.QWEN_SUBSCRIPTION}`,
-      value: buildSubscriptionModelProviders(loaded, selected, scope),
+      value: buildSubscriptionModelProviders(settings, selected, scope),
     },
   ];
 }
@@ -80,17 +83,20 @@ export function resolveAuxModelSettingWrites(params: {
   key: string;
   value: unknown;
   workspaceTrusted: boolean;
-}): { persistedValue: unknown; companionWrites: WorkspaceSettingsWrite[] } {
+}): {
+  persistedValue: unknown;
+  companionWriteFactory?: CompanionSettingsWriteFactory;
+} {
   const { workspace, scope, key, value, workspaceTrusted } = params;
   if (
     (key !== 'fastModel' && key !== 'compactionModel') ||
     typeof value !== 'string'
   ) {
-    return { persistedValue: value, companionWrites: [] };
+    return { persistedValue: value };
   }
   const trimmed = value.trim();
   if (!trimmed) {
-    return { persistedValue: value, companionWrites: [] };
+    return { persistedValue: value };
   }
 
   const parsedAcp = parseAcpModelOption(trimmed);
@@ -104,7 +110,7 @@ export function resolveAuxModelSettingWrites(params: {
     parsedSelector?.authType === AuthType.QWEN_SUBSCRIPTION;
 
   if (!isAcpOption && !isSubscriptionSelector) {
-    return { persistedValue: value, companionWrites: [] };
+    return { persistedValue: value };
   }
 
   const loaded = loadSettings(workspace, {
@@ -149,9 +155,13 @@ export function resolveAuxModelSettingWrites(params: {
       matched.authType === AuthType.QWEN_OAUTH
         ? selector
         : `${selector}\0${matched.registryBaseUrl ?? ''}`;
+    const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
+      matched,
+      scope,
+    );
     return {
       persistedValue,
-      companionWrites: buildSubscriptionCompanionWrites(loaded, matched, scope),
+      ...(companionWriteFactory ? { companionWriteFactory } : {}),
     };
   }
 
@@ -171,10 +181,14 @@ export function resolveAuxModelSettingWrites(params: {
           : 'Fast model is not eligible for fast tasks',
       );
     }
+    const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
+      matched,
+      scope,
+    );
     return {
       persistedValue: value,
-      companionWrites: buildSubscriptionCompanionWrites(loaded, matched, scope),
+      ...(companionWriteFactory ? { companionWriteFactory } : {}),
     };
   }
-  return { persistedValue: value, companionWrites: [] };
+  return { persistedValue: value };
 }

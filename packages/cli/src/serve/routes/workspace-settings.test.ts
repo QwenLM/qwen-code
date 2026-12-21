@@ -47,6 +47,23 @@ beforeEach(() => {
   } as never);
 });
 
+function makeLoadedSnapshot(userSettings: Record<string, unknown>) {
+  const workspaceSettings: Record<string, unknown> = {};
+  return {
+    merged: userSettings,
+    isTrusted: true,
+    user: { settings: userSettings, originalSettings: userSettings },
+    workspace: {
+      settings: workspaceSettings,
+      originalSettings: workspaceSettings,
+    },
+    forScope: (scope: SettingScope) =>
+      scope === SettingScope.User
+        ? { settings: userSettings, originalSettings: userSettings }
+        : { settings: workspaceSettings, originalSettings: workspaceSettings },
+  } as never;
+}
+
 describe('fast-model ACP settings writes', () => {
   const privateUrl = 'https://user:secret@second.example/v1?token=value';
   const modelProviders = {
@@ -1698,15 +1715,7 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
       },
     };
     const { app, persistSetting, persistSettings, syncAuxModel } = makeApp();
-    vi.mocked(loadSettings).mockReturnValue({
-      merged: userSettings,
-      user: { settings: userSettings, originalSettings: userSettings },
-      workspace: { settings: {}, originalSettings: {} },
-      forScope: vi.fn((s: SettingScope) => ({
-        settings: s === SettingScope.User ? userSettings : {},
-        originalSettings: s === SettingScope.User ? userSettings : {},
-      })),
-    } as never);
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
     const response = await request(app).post('/workspace/settings').send({
       scope: 'user',
       key: 'fastModel',
@@ -1720,26 +1729,228 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
       requiresRestart: false,
     });
     expect(persistSetting).not.toHaveBeenCalled();
-    expect(persistSettings).toHaveBeenCalledExactlyOnceWith(
-      '/workspace',
-      [
-        expect.objectContaining({
-          scope: SettingScope.User,
-          key: 'modelProviders.qwen-subscription',
-        }),
-        {
-          scope: SettingScope.User,
-          key: 'fastModel',
-          value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
-        },
-      ],
-      undefined,
+    expect(persistSettings).toHaveBeenCalledOnce();
+    const [workspace, requestedWrites, assertGenerationOpen] =
+      persistSettings.mock.calls[0]!;
+    expect(workspace).toBe('/workspace');
+    expect(assertGenerationOpen).toBeUndefined();
+    expect(typeof requestedWrites).toBe('function');
+    const writes =
+      typeof requestedWrites === 'function'
+        ? requestedWrites(makeLoadedSnapshot(userSettings))
+        : requestedWrites;
+    expect(writes).toEqual([
+      expect.objectContaining({
+        scope: SettingScope.User,
+        key: 'modelProviders.qwen-subscription',
+      }),
+      {
+        scope: SettingScope.User,
+        key: 'fastModel',
+        value: expect.stringMatching(/^qwen-subscription:qwen-sub-fast\0/),
+      },
+    ]);
+    expect(writes[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+      ]),
     );
     expect(syncAuxModel).toHaveBeenCalledWith(
       SettingScope.User,
       'fastModel',
       'POST /workspace/settings',
     );
+  });
+
+  it('recomputes subscription companion writes inside the lock so concurrent provider updates survive', async () => {
+    const fastEntry = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const compactEntry = {
+      id: 'qwen-sub-compact',
+      name: 'Sub Compact',
+      subscriptionScenes: ['compaction'],
+    };
+    const concurrentEntry = {
+      id: 'qwen-sub-concurrent',
+      name: 'Sub Concurrent',
+      subscriptionScenes: ['fast', 'compaction'],
+    };
+    const initial = {
+      modelProviders: {
+        'qwen-subscription': [fastEntry, compactEntry],
+      },
+    };
+    const { app, persistSettings } = makeApp();
+    // Pre-lock snapshots from both requests lack the entry a concurrent
+    // writer committed; the lock-side fresh snapshot already has it.
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(initial));
+    const disk = structuredClone(initial) as {
+      modelProviders: Record<string, unknown>;
+    };
+    disk.modelProviders['qwen-subscription'] = [
+      fastEntry,
+      compactEntry,
+      concurrentEntry,
+    ];
+    persistSettings.mockImplementation(async (_workspace, requestedWrites) => {
+      const fresh = makeLoadedSnapshot(disk);
+      const writes =
+        typeof requestedWrites === 'function'
+          ? requestedWrites(fresh)
+          : requestedWrites;
+      for (const write of writes) {
+        if (write.key === 'modelProviders.qwen-subscription') {
+          (disk as { modelProviders: Record<string, unknown> }).modelProviders[
+            'qwen-subscription'
+          ] = write.value;
+        }
+      }
+    });
+
+    const fastResponse = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    const compactionResponse = await request(app)
+      .post('/workspace/settings')
+      .send({
+        scope: 'user',
+        key: 'compactionModel',
+        value: 'qwen-sub-compact(qwen-subscription)',
+      });
+    expect(fastResponse.status).toBe(200);
+    expect(compactionResponse.status).toBe(200);
+
+    const persistedIds = (
+      disk.modelProviders['qwen-subscription'] as Array<{ id: string }>
+    ).map((model) => model.id);
+    expect(persistedIds).toEqual(
+      expect.arrayContaining([
+        'qwen-sub-fast',
+        'qwen-sub-compact',
+        'qwen-sub-concurrent',
+      ]),
+    );
+  });
+
+  it('refuses subscription companion writes when persistSettings is unavailable', async () => {
+    const app = express();
+    app.use(express.json());
+    const persistSetting = vi.fn().mockResolvedValue(undefined);
+    const broadcastSettingsChanged = vi.fn();
+    const syncAuxModel = vi.fn().mockResolvedValue({ status: 'applied' });
+    registerWorkspaceSettingsRoutes(app, {
+      boundWorkspace: '/workspace',
+      env: {},
+      workspaceRegistry: { primary: {}, list: () => [] } as never,
+      mutate: () => (_req, _res, next) => next(),
+      safeBody: (req) =>
+        req.body && typeof req.body === 'object' ? req.body : {},
+      persistSetting,
+      syncAuxModel,
+      updateSessionWorkflow: vi.fn(),
+      broadcastSettingsChanged,
+      parseAndValidateClientId: () => undefined,
+    });
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(500);
+    expect(response.body).toMatchObject({ code: 'persist_error' });
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    expect(syncAuxModel).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 without broadcasting when a companion write hits a generation-closed partial persist', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const { app, persistSettings, broadcastSettingsChanged, syncAuxModel } =
+      makeApp();
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    persistSettings.mockRejectedValueOnce(
+      new WorkspaceSettingsPartialPersistError(
+        'commit refused',
+        [],
+        new WorkspaceGenerationClosedError(),
+      ),
+    );
+    const response = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'fastModel',
+      value: 'qwen-sub-fast(qwen-subscription)',
+    });
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+    expect(syncAuxModel).not.toHaveBeenCalled();
+  });
+
+  it('returns 503 without publishing when a qualified companion write hits a generation-closed partial persist', async () => {
+    const subModel = {
+      id: 'qwen-sub-fast',
+      name: 'Sub Fast',
+      subscriptionScenes: ['fast'],
+    };
+    const userSettings = {
+      modelProviders: {
+        'qwen-subscription': [subModel],
+      },
+    };
+    const {
+      app,
+      persistSettings,
+      publishWorkspaceEvent,
+      reloadModelProviders,
+    } = makeQualifiedApp();
+    vi.mocked(loadSettings).mockReturnValue(makeLoadedSnapshot(userSettings));
+    persistSettings.mockRejectedValueOnce(
+      new WorkspaceSettingsPartialPersistError(
+        'commit refused',
+        [],
+        new WorkspaceGenerationClosedError(),
+      ),
+    );
+    const response = await request(app)
+      .post('/workspaces/primary/settings')
+      .send({
+        scope: 'workspace',
+        key: 'fastModel',
+        value: 'qwen-sub-fast(qwen-subscription)',
+      });
+    expect(response.status).toBe(503);
+    expect(response.body).toMatchObject({
+      code: 'workspace_runtime_unavailable',
+    });
+    expect(publishWorkspaceEvent).not.toHaveBeenCalled();
+    expect(reloadModelProviders).not.toHaveBeenCalled();
   });
 });
 

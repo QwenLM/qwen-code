@@ -60,15 +60,15 @@ PR #21321（`feat(web-shell,serve,sdk): overhaul Model settings ...`）已于 20
 
 - 基于 `ModelsConfig`（构造时自动加载缓存的订阅模型与场景目录）解析 ACP route / picker 格式（`qwen-route:v1:...` 或 `<id>(<authType>)`）。
 - `fastModel` 允许 `fastOnly` 模型，拒绝 `isRuntimeModel`、`visionOnly`、`voiceOnly`、`imageOnly` 模型；`compactionModel` 额外拒绝 `fastOnly` 模型，同时支持仅限 `compaction` 场景的订阅模型（`subscriptionChatModel: false`、`subscriptionScenes: ['compaction']`）。
-- 对 `qwen-subscription` 模型（无论是 ACP picker ID 还是 `qwen-subscription:<id>` 选择器），在存在 `subscriptionScenes` 时校验对应场景（`fast` 或 `compaction`），并通过 `buildSubscriptionModelProviders` 生成伴随写入 `modelProviders['qwen-subscription']`，保证重启后元数据不丢失。
-- 返回 `{ persistedValue, companionWrites }`；调用方继续用 `publicAuxModelSelectorValue` 在响应与 SSE 广播中剔除 URL 凭据信息。
+- 对 `qwen-subscription` 模型（无论是 ACP picker ID 还是 `qwen-subscription:<id>` 选择器），在存在 `subscriptionScenes` 时校验对应场景（`fast` 或 `compaction`），并通过 `buildSubscriptionModelProviders` 准备伴随写入工厂（`modelProviders['qwen-subscription']`，在提交时基于锁内 fresh 设置重算），保证重启后元数据不丢失且并发供应商更新不会被覆盖。
+- 返回 `{ persistedValue, companionWriteFactory? }`；调用方继续用 `publicAuxModelSelectorValue` 在响应与 SSE 广播中剔除 URL 凭据信息。
 
 ### 2. Daemon 设置路由与热同步（`workspace-settings.ts`、`server.ts`）
 
 - 在主路由与工作区限定路由的变更处理器中统一使用共享的 `LIVE_RELOAD_AUX_MODEL_KEYS`（现已包含 `visionModel`）。
-- 为 `WorkspaceSettingsRouteDeps` 增加 `persistSettings`；主路由由 `server.ts` 传入 `deps.persistSettings`，限定路由原本已传入。
-- 新增 `prepareSettingWrites`（返回 `{ persistedValue, publicValue, companionWrites }`），保留 `prepareSettingWrite` 作为兼容包装。
-- 新增 `persistSettingWithCompanions`：当 `companionWrites.length > 0` 时，在单次 `persistSettings` 调用内原子持久化 `modelProviders['qwen-subscription']` 与目标辅助模型键（未注入 `persistSettings` 时退化为顺序 `persistSetting`）。解包 `WorkspaceSettingsPartialPersistError` 以正确识别代际关闭错误。
+- 为 `WorkspaceSettingsRouteDeps` 增加接受 `WorkspaceSettingsWrites`（数组或 `(fresh: LoadedSettings) => WorkspaceSettingsWrite[]`）的 `persistSettings`；主路由由 `server.ts` 传入 `deps.persistSettings`，限定路由原本已传入。
+- 新增 `prepareSettingWrites`（返回 `{ persistedValue, publicValue, companionWriteFactory? }`），保留 `prepareSettingWrite` 作为兼容包装。
+- 新增 `persistSettingWithCompanions`：当 `companionWriteFactory` 存在时，向 `persistSettings` 传入函数形式写入 `(fresh) => [...companionWriteFactory(fresh), { scope, key, value }]`，使订阅供应商数组在设置锁内基于 fresh 设置重算，且两个键原子落盘；当缺少 `persistSettings` 时显式报错拒绝伴随写入，而非退化为非原子顺序写入。解包 `WorkspaceSettingsPartialPersistError` 以正确识别代际关闭错误。
 - 在落盘并广播 `settings_changed` 后，对 `LIVE_RELOAD_AUX_MODEL_KEYS` 中的全部键在以下三类入口触发热重载：
   - `POST` / `DELETE /workspace/settings`（`user` 作用域经 `syncModelProvidersRuntime` 扇出到全部工作区运行时，`workspace` 作用域仅同步主运行时）。
   - `POST` / `DELETE /workspaces/:workspace/settings`（严格隔离到已解析的目标工作区运行时）。
@@ -97,7 +97,7 @@ await config.setImageModel(merged.imageModel);
 
 ## 设计决策与理由
 
-- **在 #21321 之上叠加而非替换**：#21321 已引入 `syncAuxModel(scope, key, routeLabel)` 与设置页 REST 写入。本改动沿用其结构，为 `LIVE_RELOAD_AUX_MODEL_KEYS` 补上 `visionModel`，在不破坏现有 `persistSetting` 调用方的前提下增加 `persistSettings` 伴随写入，并移除剩余的聊天框 `sendPrompt` 分支。
+- **在 #21321 之上叠加而非替换**：#21321 已引入 `syncAuxModel(scope, key, routeLabel)` 与设置页 REST 写入。本改动沿用其结构，为 `LIVE_RELOAD_AUX_MODEL_KEYS` 补上 `visionModel`，在不破坏现有 `persistSetting` 调用方的前提下增加 `persistSettings` 函数形式伴随写入（设置锁内重算），并移除剩余的聊天框 `sendPrompt` 分支。
 - **复用 `reloadModelProviders` 做热同步**：`imageModel` 已在主工作区、兄弟工作区和限定工作区三条路径验证过该 RPC 的生命周期与代际守卫，复用它能把协议变更降到最低并自动覆盖全部存活和初始化中的会话。
 - **同步收口聊天框 `/model --fast` / `/model --compaction`**：Web Shell 里的 `/model --vision` 与 `/model --voice` 早已直接走 REST。将 `--fast` 与 `--compaction` 对齐后，彻底消除了同一弹窗内不同入口行为分裂的问题。
 
@@ -112,8 +112,8 @@ await config.setImageModel(merged.imageModel);
 ## 验证计划
 
 1. 单元测试：
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly` 拒绝、`qwen-subscription` 场景校验与伴随 `modelProviders['qwen-subscription']` 写入。
-   - `packages/cli/src/serve/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、降级 `requiresRestart: true` 以及订阅原子落盘。
+   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly` 拒绝、`qwen-subscription` 场景校验与伴随 `modelProviders['qwen-subscription']` 工厂基于 fresh 设置重算。
+   - `packages/cli/src/serve/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、降级 `requiresRestart: true`、订阅原子落盘、函数形式锁内重算保留并发供应商条目、缺少 `persistSettings` 时拒绝写入，以及 `WorkspaceSettingsPartialPersistError` 解包为 503 且不广播。
    - `packages/cli/src/acp-integration/acp-agent-aux-model-reload.test.ts`、`acp-agent-approval-reload.test.ts`、`session-aux-model-reload.test.ts` 与 `session-lifecycle.test.ts`：验证重载路径真实调用了 `setFastModel`、`setCompactionModel`、`setVisionModel`。
    - `packages/web-shell/client/settings/model-setting-target.test.ts`、`AppCompactionModel.test.tsx`、`AppVoiceAndSettings*.test.tsx`、`AppNavigationAndSkills.test.tsx`：验证零 `sendPrompt`、设置面板不关闭、流式与 Goal 门控下正常生效、不创建废弃会话、次工作区隔离，以及带参数 `/model --fast` / `/model --compaction` 走 REST。
 2. 静态与构建门禁：`npm run build`、`npm run typecheck`、`node scripts/check-serve-boundary.mjs`、`node scripts/ts-file-size-ratchet.mjs`、`eslint`、`oxlint --deny-warnings`、`prettier --check`。

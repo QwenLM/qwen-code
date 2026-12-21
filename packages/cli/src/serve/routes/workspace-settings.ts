@@ -14,6 +14,7 @@ import {
   readSettingsSnapshot,
   SettingScope,
   workspaceTightenOnlyVerdict,
+  type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import {
   redactMcpServersSetting,
@@ -69,6 +70,7 @@ import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrite,
+  type WorkspaceSettingsWrites,
 } from '../workspace-service/types.js';
 import {
   LIVE_RELOAD_AUX_MODEL_KEYS,
@@ -591,16 +593,17 @@ export function prepareSettingWrites(
 ): {
   persistedValue: unknown;
   publicValue: unknown;
-  companionWrites: WorkspaceSettingsWrite[];
+  companionWriteFactory?: (fresh: LoadedSettings) => WorkspaceSettingsWrite[];
 } {
   if (key !== 'mcpServers') {
-    const { persistedValue, companionWrites } = resolveAuxModelSettingWrites({
-      workspace,
-      scope,
-      key,
-      value,
-      workspaceTrusted,
-    });
+    const { persistedValue, companionWriteFactory } =
+      resolveAuxModelSettingWrites({
+        workspace,
+        scope,
+        key,
+        value,
+        workspaceTrusted,
+      });
     return {
       persistedValue,
       // Aux-model selectors persist with their endpoint suffix (runtime
@@ -610,7 +613,7 @@ export function prepareSettingWrites(
         typeof persistedValue === 'string' && isAuxModelSelectorSettingKey(key)
           ? publicAuxModelSelectorValue(persistedValue)
           : persistedValue,
-      companionWrites,
+      ...(companionWriteFactory ? { companionWriteFactory } : {}),
     };
   }
   const existing =
@@ -633,7 +636,6 @@ export function prepareSettingWrites(
   return {
     persistedValue,
     publicValue: redactMcpServersSetting(persistedValue),
-    companionWrites: [],
   };
 }
 
@@ -749,7 +751,7 @@ async function persistSettingWithCompanions(params: {
   scope: SettingScope;
   key: string;
   value: unknown;
-  companionWrites: readonly WorkspaceSettingsWrite[];
+  companionWriteFactory?: (fresh: LoadedSettings) => WorkspaceSettingsWrite[];
   persistSetting: WorkspaceSettingsRouteDeps['persistSetting'];
   persistSettings?: WorkspaceSettingsRouteDeps['persistSettings'];
   assertGenerationOpen?: () => void;
@@ -759,33 +761,22 @@ async function persistSettingWithCompanions(params: {
     scope,
     key,
     value,
-    companionWrites,
+    companionWriteFactory,
     persistSetting,
     persistSettings,
     assertGenerationOpen,
   } = params;
-  if (companionWrites.length > 0) {
-    const writes: WorkspaceSettingsWrite[] = [
-      ...companionWrites,
-      { scope, key, value },
-    ];
-    if (persistSettings) {
-      await persistSettings(workspace, writes, assertGenerationOpen);
-      return;
+  if (companionWriteFactory) {
+    if (!persistSettings) {
+      throw new Error(
+        'persistSettings is required for companion settings writes',
+      );
     }
-    for (const write of writes) {
-      if (assertGenerationOpen) {
-        await persistSetting(
-          workspace,
-          write.scope,
-          write.key,
-          write.value,
-          assertGenerationOpen,
-        );
-      } else {
-        await persistSetting(workspace, write.scope, write.key, write.value);
-      }
-    }
+    await persistSettings(
+      workspace,
+      (fresh) => [...companionWriteFactory(fresh), { scope, key, value }],
+      assertGenerationOpen,
+    );
     return;
   }
   if (assertGenerationOpen) {
@@ -932,7 +923,7 @@ export interface WorkspaceSettingsRouteDeps {
   ) => Promise<void>;
   persistSettings?: (
     workspace: string,
-    writes: WorkspaceSettingsWrite[],
+    writes: WorkspaceSettingsWrites,
     assertGenerationOpen?: () => void,
   ) => Promise<void>;
   syncAuxModel?: (
@@ -1236,7 +1227,9 @@ export function registerWorkspaceSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            let companionWrites: WorkspaceSettingsWrite[] = [];
+            let companionWriteFactory:
+              | ((fresh: LoadedSettings) => WorkspaceSettingsWrite[])
+              | undefined;
             if (effectiveMode === 'set') {
               const prepared = prepareSettingWrites(
                 boundWorkspace,
@@ -1248,7 +1241,7 @@ export function registerWorkspaceSettingsRoutes(
               );
               publicValue = prepared.publicValue;
               persistedValue = prepared.persistedValue;
-              companionWrites = prepared.companionWrites;
+              companionWriteFactory = prepared.companionWriteFactory;
             } else {
               publicValue = undefined;
               persistedValue = undefined;
@@ -1258,7 +1251,7 @@ export function registerWorkspaceSettingsRoutes(
               scope: settingScope,
               key,
               value: persistedValue,
-              companionWrites,
+              companionWriteFactory,
               persistSetting,
               persistSettings: deps.persistSettings,
               ...(deps.captureGenerationAssertion
@@ -1686,7 +1679,9 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         try {
           const persist = async () => {
             let persistedValue: unknown;
-            let companionWrites: WorkspaceSettingsWrite[] = [];
+            let companionWriteFactory:
+              | ((fresh: LoadedSettings) => WorkspaceSettingsWrite[])
+              | undefined;
             if (effectiveMode === 'set') {
               const prepared = prepareSettingWrites(
                 runtime.workspaceCwd,
@@ -1698,7 +1693,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               );
               publicValue = prepared.publicValue;
               persistedValue = prepared.persistedValue;
-              companionWrites = prepared.companionWrites;
+              companionWriteFactory = prepared.companionWriteFactory;
             } else {
               publicValue = undefined;
               persistedValue = undefined;
@@ -1708,7 +1703,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
               scope: settingScope,
               key,
               value: persistedValue,
-              companionWrites,
+              companionWriteFactory,
               persistSetting: deps.persistSetting,
               persistSettings: deps.persistSettings,
               assertGenerationOpen,

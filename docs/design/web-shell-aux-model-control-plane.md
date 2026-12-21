@@ -60,15 +60,15 @@ New focused serve module exporting `LIVE_RELOAD_AUX_MODEL_KEYS` (`imageModel`, `
 
 - Resolve ACP route/picker selectors (`qwen-route:v1:...` or `<id>(<authType>)`) against `ModelsConfig` (which hydrates cached subscription models and scenes on construction).
 - For `fastModel`, accept `fastOnly` models while rejecting `isRuntimeModel`, `visionOnly`, `voiceOnly`, and `imageOnly` models. For `compactionModel`, also reject `fastOnly` while supporting compaction-only subscription scene models (`subscriptionChatModel: false`, `subscriptionScenes: ['compaction']`).
-- For `qwen-subscription` models (whether passed as ACP picker IDs or `qwen-subscription:<id>` selectors), check scene eligibility (`fast` or `compaction`) when `subscriptionScenes` is populated, and prepare a companion write for `modelProviders['qwen-subscription']` via `buildSubscriptionModelProviders` so restarts retain model metadata.
-- Return `{ persistedValue, companionWrites }`; callers keep using `publicAuxModelSelectorValue` for credential scrubbing before responding or broadcasting.
+- For `qwen-subscription` models (whether passed as ACP picker IDs or `qwen-subscription:<id>` selectors), check scene eligibility (`fast` or `compaction`) when `subscriptionScenes` is populated, and prepare a companion write factory for `modelProviders['qwen-subscription']` via `buildSubscriptionModelProviders` (recomputed from the locked fresh settings at commit time) so restarts retain model metadata and concurrent provider updates are not clobbered.
+- Return `{ persistedValue, companionWriteFactory? }`; callers keep using `publicAuxModelSelectorValue` for credential scrubbing before responding or broadcasting.
 
 ### 2. Daemon Settings Routes & Live Sync (`workspace-settings.ts`, `server.ts`)
 
 - Use the shared `LIVE_RELOAD_AUX_MODEL_KEYS` (now including `visionModel`) in both primary and workspace-qualified mutation handlers.
-- Extend `WorkspaceSettingsRouteDeps` with `persistSettings`; primary route receives it from `server.ts` (`deps.persistSettings`), qualified route already receives it.
-- Introduce `prepareSettingWrites` (returns `{ persistedValue, publicValue, companionWrites }`) while keeping `prepareSettingWrite` as a compatibility wrapper.
-- Add `persistSettingWithCompanions`: when `companionWrites.length > 0`, persist `modelProviders['qwen-subscription']` and the target aux-model key atomically in one `persistSettings` call (falling back to sequential `persistSetting` when `persistSettings` is absent). Unwrap `WorkspaceSettingsPartialPersistError` for generation-closed detection.
+- Extend `WorkspaceSettingsRouteDeps` with `persistSettings` accepting `WorkspaceSettingsWrites` (array or `(fresh: LoadedSettings) => WorkspaceSettingsWrite[]`); primary route receives it from `server.ts` (`deps.persistSettings`), qualified route already receives it.
+- Introduce `prepareSettingWrites` (returns `{ persistedValue, publicValue, companionWriteFactory? }`) while keeping `prepareSettingWrite` as a compatibility wrapper.
+- Add `persistSettingWithCompanions`: when `companionWriteFactory` is present, pass a function-form write `(fresh) => [...companionWriteFactory(fresh), { scope, key, value }]` to `persistSettings` so the subscription provider array is recomputed under the settings lock from fresh settings and both keys commit atomically; when `persistSettings` is absent, reject companion writes with an explicit error instead of degrading to non-atomic sequential writes. Unwrap `WorkspaceSettingsPartialPersistError` for generation-closed detection.
 - After persistence and `settings_changed` broadcast, trigger live reload for every key in `LIVE_RELOAD_AUX_MODEL_KEYS` on:
   - `POST` / `DELETE /workspace/settings` (fanning out `user`-scope writes across all workspace runtimes via `syncModelProvidersRuntime`; isolating `workspace`-scope writes to the primary runtime).
   - `POST` / `DELETE /workspaces/:workspace/settings` (isolated to the resolved workspace runtime).
@@ -97,7 +97,7 @@ await config.setImageModel(merged.imageModel);
 
 ## Design Decisions and Rationale
 
-- **Build on #21321 instead of replacing it**: #21321 already introduced `syncAuxModel(scope, key, routeLabel)` and settings-panel REST writes. This change keeps that structure, extends `LIVE_RELOAD_AUX_MODEL_KEYS` with `visionModel`, adds `persistSettings` companion writes without breaking existing `persistSetting` callers, and removes the remaining composer `sendPrompt` branch.
+- **Build on #21321 instead of replacing it**: #21321 already introduced `syncAuxModel(scope, key, routeLabel)` and settings-panel REST writes. This change keeps that structure, extends `LIVE_RELOAD_AUX_MODEL_KEYS` with `visionModel`, adds `persistSettings` function-form companion writes (recomputed inside the settings lock) without breaking existing `persistSetting` callers, and removes the remaining composer `sendPrompt` branch.
 - **Reuse `reloadModelProviders` for live sync**: `imageModel` already uses this RPC end-to-end across primary, sibling, and workspace-qualified runtimes. Extending the same four sync sites avoids introducing a new ACP control method and guarantees consistent lifecycle/generation-guard semantics.
 - **Unify composer `/model --fast` / `/model --compaction`**: `/model --vision` and `/model --voice` in Web Shell already bypass `sendPrompt` and call REST directly. Unifying `--fast` and `--compaction` removes the split where Settings, picker "Use main model", and composer commands behaved differently.
 
@@ -112,8 +112,8 @@ await config.setImageModel(merged.imageModel);
 ## Validation Plan
 
 1. Unit tests:
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`: ACP route resolution, `fastOnly` allowed for `fastModel` and rejected for `compactionModel`, `visionOnly` rejection, `qwen-subscription` scene validation and companion `modelProviders['qwen-subscription']` write.
-   - `packages/cli/src/serve/routes/workspace-settings.test.ts` and `workspace-settings.unset.test.ts`: `fastModel`, `compactionModel`, `visionModel`, and `vision-bridge` live sync on set/unset across primary and qualified routes, degraded `requiresRestart: true`, and atomic subscription persistence.
+   - `packages/cli/src/serve/aux-model-setting-write.test.ts`: ACP route resolution, `fastOnly` allowed for `fastModel` and rejected for `compactionModel`, `visionOnly` rejection, `qwen-subscription` scene validation and companion `modelProviders['qwen-subscription']` factory recomputation from fresh settings.
+   - `packages/cli/src/serve/routes/workspace-settings.test.ts` and `workspace-settings.unset.test.ts`: `fastModel`, `compactionModel`, `visionModel`, and `vision-bridge` live sync on set/unset across primary and qualified routes, degraded `requiresRestart: true`, atomic subscription persistence, concurrent provider entries surviving function-form lock recomputation, refusal when `persistSettings` is unavailable, and `WorkspaceSettingsPartialPersistError` unwrapping to 503 without broadcasts.
    - `packages/cli/src/acp-integration/acp-agent-aux-model-reload.test.ts`, `acp-agent-approval-reload.test.ts`, `session-aux-model-reload.test.ts`, and `session-lifecycle.test.ts`: verify `setFastModel`, `setCompactionModel`, and `setVisionModel` are called on reload.
    - `packages/web-shell/client/settings/model-setting-target.test.ts`, `AppCompactionModel.test.tsx`, `AppVoiceAndSettings*.test.tsx`, `AppNavigationAndSkills.test.tsx`: verify zero `sendPrompt`, panel stays open, works during streaming/Goal gate, no throwaway session creation, secondary workspace isolation, and parameterized `/model --fast` / `/model --compaction` REST execution.
 2. Static & build gates: `npm run build`, `npm run typecheck`, `node scripts/check-serve-boundary.mjs`, `node scripts/ts-file-size-ratchet.mjs`, `eslint`, `oxlint --deny-warnings`, `prettier --check`.

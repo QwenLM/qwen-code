@@ -411,6 +411,18 @@ describe('model-setting-target compactionModel helpers', () => {
       kind: 'invalid-option',
       option: '--bogus',
     });
+    expect(matchAuxSlashModelCommand('--bogus --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
+    expect(matchAuxSlashModelCommand('--bogus --compaction')).toEqual({
+      kind: 'invalid-option',
+      option: '--bogus',
+    });
+    expect(matchAuxSlashModelCommand('--project --global --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--project/--global',
+    });
     for (const arg of [
       '',
       'qwen-plus',

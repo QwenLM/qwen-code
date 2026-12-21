@@ -29,12 +29,12 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   };
 });
 
-function mockLoadedSettings(
+function makeLoadedSettings(
   userSettings: Record<string, unknown>,
   workspaceSettings: Record<string, unknown> = {},
 ) {
   const merged = { ...userSettings, ...workspaceSettings };
-  vi.mocked(loadSettings).mockReturnValue({
+  return {
     merged,
     user: { settings: userSettings, originalSettings: userSettings },
     workspace: {
@@ -53,7 +53,16 @@ function mockLoadedSettings(
       }
       return { settings: {}, originalSettings: {} };
     }),
-  } as never);
+  } as never;
+}
+
+function mockLoadedSettings(
+  userSettings: Record<string, unknown>,
+  workspaceSettings: Record<string, unknown> = {},
+) {
+  vi.mocked(loadSettings).mockReturnValue(
+    makeLoadedSettings(userSettings, workspaceSettings),
+  );
 }
 
 describe('aux-model-setting-write', () => {
@@ -79,7 +88,7 @@ describe('aux-model-setting-write', () => {
         value: '',
         workspaceTrusted: true,
       }),
-    ).toEqual({ persistedValue: '', companionWrites: [] });
+    ).toEqual({ persistedValue: '' });
 
     expect(
       resolveAuxModelSettingWrites({
@@ -89,7 +98,7 @@ describe('aux-model-setting-write', () => {
         value: 'openai:qwen-turbo',
         workspaceTrusted: true,
       }),
-    ).toEqual({ persistedValue: 'openai:qwen-turbo', companionWrites: [] });
+    ).toEqual({ persistedValue: 'openai:qwen-turbo' });
 
     expect(loadSettings).not.toHaveBeenCalled();
   });
@@ -123,7 +132,6 @@ describe('aux-model-setting-write', () => {
       }),
     ).toEqual({
       persistedValue: 'openai:fast-only-model\0https://fast.example/v1',
-      companionWrites: [],
     });
 
     expect(() =>
@@ -176,11 +184,44 @@ describe('aux-model-setting-write', () => {
     expect(fastResult.persistedValue).toBe(
       `qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}`,
     );
-    expect(fastResult.companionWrites).toHaveLength(1);
-    expect(fastResult.companionWrites[0]).toMatchObject({
+    expect(typeof fastResult.companionWriteFactory).toBe('function');
+    const fastWrites = fastResult.companionWriteFactory?.(
+      makeLoadedSettings({ modelProviders }),
+    );
+    expect(fastWrites).toHaveLength(1);
+    expect(fastWrites?.[0]).toMatchObject({
       scope: SettingScope.User,
       key: `modelProviders.${AuthType.QWEN_SUBSCRIPTION}`,
     });
+    expect(fastWrites?.[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+      ]),
+    );
+
+    const freshConcurrentEntry = {
+      id: 'qwen-sub-concurrent',
+      name: 'Qwen Sub Concurrent',
+      baseUrl: 'https://sub.example/v1',
+      subscriptionScenes: ['fast', 'compaction'],
+    };
+    const freshWrites = fastResult.companionWriteFactory?.(
+      makeLoadedSettings({
+        modelProviders: {
+          [AuthType.QWEN_SUBSCRIPTION]: [
+            subFastEntry,
+            subCompactionEntry,
+            freshConcurrentEntry,
+          ],
+        },
+      }),
+    );
+    expect(freshWrites?.[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-concurrent' }),
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+      ]),
+    );
 
     const compactionAcpResult = resolveAuxModelSettingWrites({
       workspace: '/ws',
@@ -192,11 +233,21 @@ describe('aux-model-setting-write', () => {
     expect(compactionAcpResult.persistedValue).toBe(
       `qwen-subscription:qwen-sub-compact\0${QWEN_SUBSCRIPTION_BASE_URL}`,
     );
-    expect(compactionAcpResult.companionWrites).toHaveLength(1);
-    expect(compactionAcpResult.companionWrites[0]).toMatchObject({
+    expect(typeof compactionAcpResult.companionWriteFactory).toBe('function');
+    const compactionWrites = compactionAcpResult.companionWriteFactory?.(
+      makeLoadedSettings({ modelProviders }),
+    );
+    expect(compactionWrites).toHaveLength(1);
+    expect(compactionWrites?.[0]).toMatchObject({
       scope: SettingScope.User,
       key: `modelProviders.${AuthType.QWEN_SUBSCRIPTION}`,
     });
+    expect(compactionWrites?.[0]?.value).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'qwen-sub-compact' }),
+        expect.objectContaining({ id: 'qwen-sub-fast' }),
+      ]),
+    );
 
     const colonResult = resolveAuxModelSettingWrites({
       workspace: '/ws',
@@ -208,8 +259,12 @@ describe('aux-model-setting-write', () => {
     expect(colonResult.persistedValue).toBe(
       'qwen-subscription:qwen-sub-compact',
     );
-    expect(colonResult.companionWrites).toHaveLength(1);
-    expect(colonResult.companionWrites[0]).toMatchObject({
+    expect(typeof colonResult.companionWriteFactory).toBe('function');
+    const colonWrites = colonResult.companionWriteFactory?.(
+      makeLoadedSettings({ modelProviders }),
+    );
+    expect(colonWrites).toHaveLength(1);
+    expect(colonWrites?.[0]).toMatchObject({
       scope: SettingScope.Workspace,
       key: `modelProviders.${AuthType.QWEN_SUBSCRIPTION}`,
     });
@@ -259,7 +314,6 @@ describe('aux-model-setting-write', () => {
       }),
     ).toEqual({
       persistedValue: 'openai:shared\0https://b.example/v1',
-      companionWrites: [],
     });
   });
 });
