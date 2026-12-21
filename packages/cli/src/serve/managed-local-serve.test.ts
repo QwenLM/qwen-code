@@ -25,6 +25,7 @@ import path from 'node:path';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
+  resetStorage: vi.fn(),
   signedManagedHeaders: vi.fn(
     (_input: {
       method: string;
@@ -65,6 +66,7 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
@@ -1344,5 +1346,54 @@ describe('Managed local startup supervision', () => {
       vi.unstubAllGlobals();
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects --reset-local-storage under external MySQL before touching local storage', async () => {
+    mocks.resetStorage.mockClear();
+    mocks.openState.mockClear();
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        resetLocalStorage: true,
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed',
+        databaseUsername: 'qwen',
+        databasePassword: 'secret',
+      }),
+    ).rejects.toThrow(
+      /--reset-local-storage only applies to the embedded local H2 database/u,
+    );
+    expect(mocks.resetStorage).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+  });
+
+  it('runs resetManagedLocalStorageBeforeStartup before openManagedLocalState when resetLocalStorage is set', async () => {
+    const callOrder: string[] = [];
+    mocks.stdout.mockClear();
+    mocks.resetStorage.mockReset().mockImplementation(async (dir?: string) => {
+      callOrder.push(`reset:${dir ?? 'default'}`);
+      return {
+        directory: dir ?? '/tmp/managed-local',
+        archivePath: '/tmp/managed-local/backups/archived-reset-20261221',
+        archivedFiles: ['database/managed.mv.db', 'workspaces/'],
+        databaseReset: true,
+        workspacesReset: true,
+      };
+    });
+    mocks.openState.mockReset().mockImplementation(async () => {
+      callOrder.push('openState');
+      throw new Error('stop after openState');
+    });
+
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: '/tmp/custom-managed-data',
+        resetLocalStorage: true,
+      }),
+    ).rejects.toThrow('stop after openState');
+    expect(callOrder).toEqual(['reset:/tmp/custom-managed-data', 'openState']);
+    expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
+      'Archived local database and workspaces to /tmp/managed-local/backups/archived-reset-20261221 (preserved state.json)',
+    );
   });
 });

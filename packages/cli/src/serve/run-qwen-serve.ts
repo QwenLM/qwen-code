@@ -1752,7 +1752,7 @@ type ChannelWorkerRuntime = {
     opts: CreateChannelWorkerSupervisorOptions,
   ): ChannelWorkerSupervisor;
   channelServicePidfile: ChannelServicePidfile;
-  loadChannelsConfig: (typeof import('../commands/channel/runtime.js'))['loadChannelsConfig'];
+  loadChannelsConfig: (typeof import('@qwen-code/serve/support/commands/channel/runtime.js'))['loadChannelsConfig'];
   createChannelWorkerGroup: (typeof import('./channel-worker-group.js'))['createChannelWorkerGroup'];
   createChannelWorkerManager: (
     opts: CreateChannelWorkerManagerOptions,
@@ -1769,7 +1769,7 @@ async function loadChannelWorkerRuntime(): Promise<ChannelWorkerRuntime> {
   channelWorkerRuntimePromise ??= Promise.all([
     import('./channel-worker-supervisor.js'),
     import('@qwen-code/serve/support/commands/channel/pidfile.js'),
-    import('../commands/channel/runtime.js'),
+    import('@qwen-code/serve/support/commands/channel/runtime.js'),
     import('@qwen-code/serve/support/commands/channel/cli-entry-path.js'),
     import('./channel-worker-group.js'),
     import('./channel-worker-manager.js'),
@@ -6342,10 +6342,12 @@ async function runQwenServeImpl(
       getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
       getArchive: getSubSessionArchiveCoordinator,
     });
+    const crossWorkspaceSessionReferences =
+      opts.profile !== 'hosted-harness' && !pinnedExecutionSandbox;
     const bindSessionReference = (receiver: {
       current?: WorkspaceRuntime;
     }): BridgeOptions['onSessionReference'] => {
-      if (opts.profile === 'hosted-harness' || pinnedExecutionSandbox) return;
+      if (!crossWorkspaceSessionReferences) return;
       return async (request) => {
         const registry = workspaceRegistryForPersistence.current;
         if (!registry || !receiver.current) return;
@@ -6781,6 +6783,8 @@ async function runQwenServeImpl(
           : {}),
         primary: true,
         trusted: trustedWorkspace,
+        crossWorkspaceSessionReferences:
+          !deps.bridge && crossWorkspaceSessionReferences,
         removable: false,
         startup: true,
         registrationIds: workspaceInputs[0]?.registrationIds ?? [],
@@ -7449,6 +7453,7 @@ async function runQwenServeImpl(
           : {}),
         primary: false,
         trusted: secondaryTrusted,
+        crossWorkspaceSessionReferences,
         removable: workspaceInput.removable,
         startup: workspaceInput.startup,
         registrationIds: workspaceInput.registrationIds,
@@ -7962,6 +7967,15 @@ async function runQwenServeImpl(
           freshSessionAdmission: totalSessionAdmission.admit,
           sessionLifecycle: (event) => {
             if (event.type === 'registered' && generationGuard.closed) return;
+            if (
+              event.type === 'removed' &&
+              provenance === 'live-conversation' &&
+              wsBridgeRef
+            ) {
+              (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+                'standaloneSessionService'
+              ]?.releaseDirectoryPin(event.sessionId, wsBridgeRef);
+            }
             sessionOwnerIndex.handleBridgeSessionLifecycle(event);
           },
           ...(opts.maxPendingPromptsPerSession !== undefined
@@ -8279,6 +8293,7 @@ async function runQwenServeImpl(
             : {}),
         primary: buildOptions?.primary ?? false,
         trusted,
+        crossWorkspaceSessionReferences,
         provenance,
         removable:
           buildOptions?.removable ?? provenance !== 'live-conversation',

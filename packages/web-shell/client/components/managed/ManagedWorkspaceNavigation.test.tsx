@@ -132,6 +132,7 @@ describe('Managed workspace navigation', () => {
       5,
     );
     expect(provider.listSessions).not.toHaveBeenCalled();
+    expect(group('b').querySelector('[data-workspace-actions]')).not.toBeNull();
     await act(async () =>
       group('b')
         .querySelector<HTMLButtonElement>('button[title="New session"]')!

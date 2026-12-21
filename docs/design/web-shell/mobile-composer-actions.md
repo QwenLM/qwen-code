@@ -65,7 +65,7 @@ The editing row stays permanently single-row (`flex-wrap: nowrap`) across all
 widths without page overflow or horizontally clipped editing keys. Hide
 keyboard reserves its trailing slot so focus changes never shift the row, and
 blurs without returning focus through the composer surface click handler.
-Hosts without Add keep Shell and history-search entries in the bottom toolbar.
+Hosts without Add keep the history-search entry and, when the daemon advertises `session_shell_command`, the Shell entry in the bottom toolbar.
 A modal expanded
 editor edits the same controlled draft, preserves its selection when returning,
 and does not submit when closed. Its Done and keyboard controls are touch
@@ -76,8 +76,9 @@ Up and down move the caret within the draft and right moves to the next
 grapheme or accepts a completion when offered. They never step through prompt
 history on touch: restoring entries into a plain textarea cannot rebuild the
 rich inline tag chips, so history recall stays in the dedicated search panel.
-Shell entry/exit and history search live in the Add drawer; hosts that omit
-Add keep both entries in the bottom toolbar instead of squeezing extra
+Shell entry/exit (when the daemon advertises `session_shell_command`) and
+history search live in the Add drawer; hosts that omit Add keep history search
+and, with that capability, Shell in the bottom toolbar instead of squeezing extra
 controls into the editing keys' line. The narrow editing row therefore holds
 exactly the six editing controls even during Shell mode. Inline and
 below-composer workspace and Git controls retain 44px targets.
@@ -98,7 +99,7 @@ File references, extensions, MCP server references, and skills have dedicated
 pages with scrolling. Reference search remains workspace-wide. Plan stays a
 checked row. Add input history and a searchable command page: choosing a
 command prefixes its invocation to the existing draft for review, and never
-automatically runs it. This keeps Shell, Goal, and infrequent session commands
+automatically runs it. This keeps Shell (when available), Goal, and infrequent session commands
 available without independent shortcuts or draft replacement. A labelled Live
 voice entry moves into the drawer, with an active-call indicator retained in
 the toolbar.
@@ -111,8 +112,9 @@ Reuse the existing Dialog and Drawer primitives and
 Web Shell portal root. No new dependency or public customization API is needed.
 The add control remains host opt-in. A host that explicitly enables a command
 button retains a reachable command picker on mobile outside Shell mode.
-Hosts without Add retain Shell and history-search buttons in the bottom
-toolbar; this fallback does not enable file ingestion or references.
+Hosts without Add retain the history-search button and, when
+`session_shell_command` is advertised, the Shell button in the bottom toolbar;
+this fallback does not enable file ingestion or references.
 
 The mobile context controls have a single mutually exclusive menu owner, while
 the Git mode's unconfirmed branch draft, the ordinary branch picker's transient
@@ -131,8 +133,8 @@ below-composer row, top padding absorbs the negative margin so each 44px
 control starts outside the composer surface; do not lift the row's opaque
 background with z-index above the surface. The text-only Git tooltip does not
 receive pointer events, so its arrow cannot retarget a touch compatibility
-mouseup and suppress the component's click. The no-Add Shell/history fallback
-buttons must not forward activation to the draft while history search is open.
+mouseup and suppress the component's click. The no-Add fallback buttons (history search and, with the capability, Shell)
+must not forward activation to the draft while history search is open.
 
 The history search must have a visible close action and remain touch usable.
 It opens upward from the composer, so its height is also capped by the room

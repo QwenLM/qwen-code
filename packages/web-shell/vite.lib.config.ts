@@ -366,6 +366,10 @@ export const TRANSCRIPT_STUBS = new Map(
     ],
     ['./client/live/messages.ts', './client/live/messages.transcript-stub.ts'],
     [
+      './client/components/composer/shell-mode-messages.ts',
+      './client/components/composer/shell-mode-messages.transcript-stub.ts',
+    ],
+    [
       './client/browser-notifications/messages.ts',
       './client/browser-notifications/messages.transcript-stub.ts',
     ],
@@ -572,6 +576,10 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/pr-panel/pr-link.ts',
       './client/components/pr-panel/pr-link.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/image-proxy-auth.ts',
+      './client/components/messages/image-proxy-auth.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',

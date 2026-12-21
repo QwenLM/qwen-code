@@ -1141,7 +1141,29 @@ describe('Session', () => {
           }),
           expect.any(String),
           permit,
-          { isSessionTurn: true, retractToolCallsOnRetry: true },
+          {
+            isSessionTurn: true,
+            retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
+          },
+        );
+        const goalOptions = vi.mocked(mockChat.sendMessageStream).mock
+          .lastCall?.[4] as { onChannelSample?: (sample: unknown) => void };
+        const channelSample = {
+          channelKey: 'a'.repeat(64),
+          executionId: '00000000-0000-0000-0000-000000000000',
+          at: 1,
+          success: true,
+        };
+        goalOptions.onChannelSample?.(channelSample);
+        await vi.waitFor(() =>
+          expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
+            sessionId: 'test-session-id',
+            update: {
+              sessionUpdate: 'session_info_update',
+              _meta: { modelChannel: channelSample },
+            },
+          }),
         );
         expect(mockGoalRuntime.markTurnDelivered).toHaveBeenCalledWith(
           'goal-runtime:turn-1',
@@ -3293,6 +3315,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########1',
           },
         );
@@ -3409,6 +3432,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );
@@ -3659,6 +3683,7 @@ describe('Session', () => {
           {
             isSessionTurn: true,
             retractToolCallsOnRetry: true,
+            onChannelSample: expect.any(Function),
             promptId: 'test-session-id########2',
           },
         );

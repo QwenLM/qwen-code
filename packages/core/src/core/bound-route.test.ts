@@ -109,6 +109,42 @@ describe('bound-route', () => {
       retryErrorCodes: [503],
       allowPersistentRetry: true,
     });
+    const channelSnapshot = { routes: [] };
+    expect(
+      buildRequestOverrides(undefined, bound, false, channelSnapshot),
+    ).toEqual({
+      contentGenerator: gen,
+      contentGeneratorConfig: bound?.contentGeneratorConfig,
+      retryAuthType: AuthType.USE_GEMINI,
+      retryErrorCodes: [503],
+      allowPersistentRetry: true,
+      channelSnapshot,
+    });
+    const exactConfig: ContentGeneratorConfig = {
+      model: 'gemini-4-neon-xhigh',
+      authType: AuthType.USE_GEMINI,
+      baseUrl: 'https://exact.example/v1',
+      retryErrorCodes: [502],
+    };
+    expect(
+      buildRequestOverrides(
+        {
+          contentGenerator: gen,
+          contentGeneratorConfig: exactConfig,
+          retryErrorCodes: [502],
+        },
+        undefined,
+        false,
+        channelSnapshot,
+      ),
+    ).toEqual({
+      contentGenerator: gen,
+      contentGeneratorConfig: exactConfig,
+      retryAuthType: undefined,
+      retryErrorCodes: [502],
+      allowPersistentRetry: false,
+      channelSnapshot,
+    });
   });
 
   it('returns undefined when contentGenerator is not initialized yet', () => {
@@ -119,6 +155,10 @@ describe('bound-route', () => {
 
     expect(snapshotBoundRoute(config)).toBeUndefined();
     expect(buildRequestOverrides(undefined, undefined, false)).toBeUndefined();
+    const channelSnapshot = { routes: [] };
+    expect(
+      buildRequestOverrides(undefined, undefined, false, channelSnapshot),
+    ).toEqual({ allowPersistentRetry: true, channelSnapshot });
   });
 
   function makeLiveConfig(initial: {

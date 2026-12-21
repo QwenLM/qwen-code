@@ -329,6 +329,45 @@ describe('WebShellSidebar PR badge touch routing', () => {
     );
   });
 
+  it('omits worktree gitCwd when opening a PR from an offline worktree sidebar session', async () => {
+    active.sessions = [
+      makeSession('0c31e4e8-cace-49f5-824c-bc7c902597fd', {
+        displayName: 'Offline worktree session',
+        clientCount: 0,
+        worktree: {
+          path: '/tmp/project/.qwen/worktrees/bold-pine-e7c34d',
+          branch: 'feat/pr-21553',
+          baseBranch: 'main',
+          createdAt: '2026-12-20T00:00:00.000Z',
+        },
+        prs: [
+          {
+            number: 21553,
+            url: 'https://github.com/QwenLM/qwen-code/pull/21553',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    const onOpenPrConsole = vi.fn(() => true);
+    renderSidebar({ onOpenPrConsole });
+    await flushSidebar();
+
+    const badgeButton = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-pr-open-console]',
+    );
+    expect(badgeButton).not.toBeNull();
+    act(() => {
+      click(badgeButton!);
+    });
+    expect(onOpenPrConsole).toHaveBeenCalledWith({
+      number: 21553,
+      url: 'https://github.com/QwenLM/qwen-code/pull/21553',
+      workspaceCwd: '/tmp/project',
+    });
+  });
+
   it('applies icon-only watch styling to both active and archived sidebar rows', async () => {
     archived.sessions = [
       makeSession('beta-archived', {
