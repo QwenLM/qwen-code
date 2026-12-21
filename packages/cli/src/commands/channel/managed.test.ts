@@ -37,9 +37,12 @@ vi.mock('./runtime.js', () => ({
   loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
 }));
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: mocks.getPlugin,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mocks.getPlugin,
+  }),
+);
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
 }));
