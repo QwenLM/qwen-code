@@ -399,38 +399,27 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
     expectMutated('artifactCount-1');
 
     // 8. hasActivePrompt + pendingPromptCount
+    const sum = () => realBridge.getSessionSummary(s1.sessionId);
     const prompt1 = realBridge.sendPrompt(s1.sessionId, {
       sessionId: s1.sessionId,
       prompt: [{ type: 'text', text: 'run' }],
     });
-    await waitForCondition(
-      () => realBridge.getSessionSummary(s1.sessionId).hasActivePrompt,
-    );
+    await waitForCondition(() => sum().hasActivePrompt);
     expectMutated('hasActivePrompt=true');
 
-    // 9. pendingInteractions (permission + user_question)
+    // 9. pendingInteractions
     const permPromise = getHandle().agentConnection.requestPermission({
       sessionId: s1.sessionId,
       toolCall: { toolCallId: 'tc-1', title: 'Bash', kind: 'execute' },
       options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
     });
-    await waitForCondition(
-      () =>
-        realBridge.getSessionSummary(s1.sessionId).pendingInteractionCount ===
-        1,
-    );
+    await waitForCondition(() => sum().pendingInteractionCount === 1);
     expectMutated('pendingInteractions+1');
-    const reqId = realBridge.getSessionSummary(s1.sessionId)
-      .pendingInteractions![0]!.requestId;
-    realBridge.respondToPermission(reqId, {
+    realBridge.respondToPermission(sum().pendingInteractions![0]!.requestId, {
       outcome: { outcome: 'selected', optionId: 'allow' },
     });
     await permPromise;
-    await waitForCondition(
-      () =>
-        realBridge.getSessionSummary(s1.sessionId).pendingInteractionCount ===
-        0,
-    );
+    await waitForCondition(() => sum().pendingInteractionCount === 0);
     expectMutated('pendingInteractions-1');
 
     // 10. retryStatus set + clear
@@ -447,27 +436,19 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         statusCode: 503,
       },
     );
-    await waitForCondition(
-      () =>
-        realBridge.getSessionSummary(s1.sessionId).retryStatus !== undefined,
-    );
+    await waitForCondition(() => sum().retryStatus !== undefined);
     expectMutated('retryStatus=active');
     await getHandle().agentConnection.extNotification(
       'qwen/notify/session/retry-status',
       { v: 1, sessionId: s1.sessionId, active: false },
     );
-    await waitForCondition(
-      () =>
-        realBridge.getSessionSummary(s1.sessionId).retryStatus === undefined,
-    );
+    await waitForCondition(() => sum().retryStatus === undefined);
     expectMutated('retryStatus=cleared');
 
     // 11. prompt completes -> hasActivePrompt=false + updatedAt
     promptGate.resolve({ stopReason: 'end_turn' });
     await prompt1;
-    await waitForCondition(
-      () => !realBridge.getSessionSummary(s1.sessionId).hasActivePrompt,
-    );
+    await waitForCondition(() => !sum().hasActivePrompt);
     expectMutated('promptComplete+updatedAt');
 
     // 12. turnError set + cleared
@@ -478,9 +459,7 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         prompt: [{ type: 'text', text: 'err' }],
       })
       .catch(() => undefined);
-    await waitForCondition(
-      () => realBridge.getSessionSummary(s1.sessionId).hasTurnError === true,
-    );
+    await waitForCondition(() => sum().hasTurnError === true);
     expectMutated('turnError=set');
 
     failPrompt = false;
@@ -489,15 +468,11 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
       sessionId: s1.sessionId,
       prompt: [{ type: 'text', text: 'ok' }],
     });
-    await waitForCondition(
-      () => realBridge.getSessionSummary(s1.sessionId).hasTurnError === false,
-    );
+    await waitForCondition(() => sum().hasTurnError === false);
     expectMutated('turnError=cleared');
     promptGate.resolve({ stopReason: 'end_turn' });
     await prompt3;
-    await waitForCondition(
-      () => !realBridge.getSessionSummary(s1.sessionId).hasActivePrompt,
-    );
+    await waitForCondition(() => !sum().hasActivePrompt);
     expectMutated('prompt3Complete');
 
     // 13. Hidden source spawn & close stay consistent with hashLiveSessions
@@ -688,100 +663,60 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
           : undefined,
     } as unknown as AcpSessionBridge;
 
-    const fpUnfenced = computeLiveFingerprint(
-      versionedBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-      ['s-1', 's-2'],
-    );
-    expect(listMock).toHaveBeenCalledTimes(1);
-    expect(fpUnfenced).toBe(
-      hashLiveSessions(versionedBridge, sessions, true, false, 'active', [
-        's-1',
-        's-2',
-      ]),
-    );
+    const fpActive = (ids: string[]) =>
+      computeLiveFingerprint(versionedBridge, WS_A, true, false, 'active', ids);
+    const fullActive = (ids: string[]) =>
+      hashLiveSessions(versionedBridge, sessions, true, false, 'active', ids);
+    const fpArch = (ids: string[]) =>
+      computeLiveFingerprint(
+        versionedBridge,
+        WS_A,
+        true,
+        false,
+        'archived',
+        ids,
+      );
 
-    // Fence enters s-1 -> fingerprint MUST change and match hashLiveSessions,
-    // without calling listWorkspaceSessions again.
+    const fpUnfenced = fpActive(['s-1', 's-2']);
+    expect(listMock).toHaveBeenCalledTimes(1);
+    expect(fpUnfenced).toBe(fullActive(['s-1', 's-2']));
+
+    // Fence enters s-1 -> fingerprint MUST change without calling listWorkspaceSessions again.
     fenced.add('s-1');
-    const fpFence1 = computeLiveFingerprint(
-      versionedBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-      ['s-1', 's-2'],
-    );
+    const fpFence1 = fpActive(['s-1', 's-2']);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(fpFence1).not.toBe(fpUnfenced);
-    expect(fpFence1).toBe(
-      hashLiveSessions(versionedBridge, sessions, true, false, 'active', [
-        's-1',
-        's-2',
-      ]),
-    );
+    expect(fpFence1).toBe(fullActive(['s-1', 's-2']));
 
     // Fence enters s-2 too -> order-independent and matches hashLiveSessions.
     fenced.add('s-2');
-    const fpFence12 = computeLiveFingerprint(
-      versionedBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-      ['s-2', 's-1'],
-    );
+    const fpFence12 = fpActive(['s-2', 's-1']);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(fpFence12).not.toBe(fpFence1);
-    expect(fpFence12).toBe(
-      hashLiveSessions(versionedBridge, sessions, true, false, 'active', [
-        's-1',
-        's-2',
-      ]),
-    );
-
-    // Non-live archived mode also detects fence changes independently.
-    expect(
-      computeLiveFingerprint(versionedBridge, WS_A, true, false, 'archived', [
-        's-2',
-        's-1',
-      ]),
-    ).toBe('fenced:s-1,s-2');
+    expect(fpFence12).toBe(fullActive(['s-1', 's-2']));
+    expect(fpArch(['s-2', 's-1'])).toBe('fenced:s-1,s-2');
 
     // Fence clears completely -> returns exact original unfenced digest.
     fenced.clear();
-    const fpCleared = computeLiveFingerprint(
-      versionedBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-      ['s-1', 's-2'],
-    );
+    const fpCleared = fpActive(['s-1', 's-2']);
     expect(listMock).toHaveBeenCalledTimes(1);
     expect(fpCleared).toBe(fpUnfenced);
-    expect(
-      computeLiveFingerprint(versionedBridge, WS_A, true, false, 'archived', [
-        's-1',
-        's-2',
-      ]),
-    ).toBe('no-live');
+    expect(fpArch(['s-1', 's-2'])).toBe('no-live');
   });
 
   it('safely falls back to full recomputation for mock, unversioned, malformed, torn, or throwing bridges', () => {
+    const activeFp = (b: AcpSessionBridge, ws = WS_A) =>
+      computeLiveFingerprint(b, ws, true, false, 'active');
+
     // 1. Mock bridge without getLiveSessionSummaryVersion
     const rows = [summary('m-1', { displayName: 'v1' })];
     const unversionedList = vi.fn(() => rows);
     const mockBridge = {
       listWorkspaceSessions: unversionedList,
     } as unknown as AcpSessionBridge;
-
-    const fp1 = computeLiveFingerprint(mockBridge, WS_A, true, false, 'active');
+    const fp1 = activeFp(mockBridge);
     rows[0] = summary('m-1', { displayName: 'v2' });
-    const fp2 = computeLiveFingerprint(mockBridge, WS_A, true, false, 'active');
+    const fp2 = activeFp(mockBridge);
     expect(unversionedList).toHaveBeenCalledTimes(2);
     expect(fp1).not.toBe(fp2);
 
@@ -801,8 +736,8 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         getLiveSessionSummaryVersion: () =>
           badVersion as BridgeLiveSessionSummaryVersion,
       } as unknown as AcpSessionBridge;
-      computeLiveFingerprint(badBridge, WS_A, true, false, 'active');
-      computeLiveFingerprint(badBridge, WS_A, true, false, 'active');
+      activeFp(badBridge);
+      activeFp(badBridge);
       expect(listFn).toHaveBeenCalledTimes(2);
     }
 
@@ -810,9 +745,7 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
     let tornRev = 1;
     let tornRows = [summary('t-1', { displayName: 'torn' })];
     const tornList = vi.fn(() => {
-      if (tornRev === 1) {
-        tornRev = 2;
-      }
+      if (tornRev === 1) tornRev = 2;
       return tornRows;
     });
     const tornBridge = {
@@ -823,27 +756,12 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         workspaceMatched: true,
       }),
     } as unknown as AcpSessionBridge;
-    const fpTorn = computeLiveFingerprint(
-      tornBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-    );
+    const fpTorn = activeFp(tornBridge);
     tornRows = [summary('t-1', { displayName: 'settled' })];
-    const fpSettled = computeLiveFingerprint(
-      tornBridge,
-      WS_A,
-      true,
-      false,
-      'active',
-    );
+    const fpSettled = activeFp(tornBridge);
     expect(tornList).toHaveBeenCalledTimes(2);
     expect(fpSettled).not.toBe(fpTorn);
-    // Once settled at revision 2, subsequent reads hit cache.
-    expect(
-      computeLiveFingerprint(tornBridge, WS_A, true, false, 'active'),
-    ).toBe(fpSettled);
+    expect(activeFp(tornBridge)).toBe(fpSettled);
     expect(tornList).toHaveBeenCalledTimes(2);
 
     // 4. Throwing version or listWorkspaceSessions fails closed with undefined
@@ -853,15 +771,7 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         throw new Error('EACCES');
       },
     } as unknown as AcpSessionBridge;
-    expect(
-      computeLiveFingerprint(
-        throwingVersionBridge,
-        WS_A,
-        true,
-        false,
-        'active',
-      ),
-    ).toBeUndefined();
+    expect(activeFp(throwingVersionBridge)).toBeUndefined();
 
     const throwingListBridge = {
       listWorkspaceSessions: () => {
@@ -873,9 +783,7 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
         workspaceMatched: true,
       }),
     } as unknown as AcpSessionBridge;
-    expect(
-      computeLiveFingerprint(throwingListBridge, WS_A, true, false, 'active'),
-    ).toBeUndefined();
+    expect(activeFp(throwingListBridge)).toBeUndefined();
 
     // 5. Per-bridge workspace cache stays bounded (evicts oldest beyond cap)
     const boundedList = vi.fn(() => [summary('b-1')]);
@@ -888,19 +796,12 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
       }),
     } as unknown as AcpSessionBridge;
     for (let i = 0; i < 70; i++) {
-      computeLiveFingerprint(
-        boundedBridge,
-        `${WS_B}/${i}`,
-        true,
-        false,
-        'active',
-      );
+      activeFp(boundedBridge, `${WS_B}/${i}`);
     }
     expect(boundedList).toHaveBeenCalledTimes(70);
-    // Latest entry is still cached; earliest entry was evicted.
-    computeLiveFingerprint(boundedBridge, `${WS_B}/69`, true, false, 'active');
+    activeFp(boundedBridge, `${WS_B}/69`);
     expect(boundedList).toHaveBeenCalledTimes(70);
-    computeLiveFingerprint(boundedBridge, `${WS_B}/0`, true, false, 'active');
+    activeFp(boundedBridge, `${WS_B}/0`);
     expect(boundedList).toHaveBeenCalledTimes(71);
   });
 

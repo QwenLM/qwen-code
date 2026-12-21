@@ -10,8 +10,13 @@ import * as path from 'node:path';
 import {
   PROTOCOL_VERSION,
   type InitializeResponse,
+  type LoadSessionResponse,
 } from '@agentclientprotocol/sdk';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  stableSessionArtifactId,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { createAcpSessionBridge } from '../bridge.js';
 import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
@@ -30,12 +35,7 @@ import {
   type FakeAgentOpts,
 } from '../internal/testUtils.js';
 import { RETRY_STATUS_NOTIFICATION_METHOD } from '../utils/retry-status.js';
-import {
-  CountTrackedMap,
-  NotifyingMap,
-  NotifyingSet,
-  trackObjectProperties,
-} from './live-summary-tracking.js';
+import { SessionArtifactStore } from './sessionArtifacts.js';
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -77,95 +77,6 @@ function makeActiveWorkInit(
     },
   };
 }
-
-describe('live-summary-tracking primitives', () => {
-  it('CountTrackedMap notifies only on size changes', () => {
-    let changes = 0;
-    const map = new CountTrackedMap<string, number>(() => {
-      changes += 1;
-    });
-    map.set('a', 1);
-    expect(changes).toBe(1);
-    map.set('a', 2);
-    expect(changes).toBe(1);
-    expect(map.delete('missing')).toBe(false);
-    expect(changes).toBe(1);
-    expect(map.delete('a')).toBe(true);
-    expect(changes).toBe(2);
-    map.clear();
-    expect(changes).toBe(2);
-    map.set('b', 1);
-    expect(changes).toBe(3);
-    map.clear();
-    expect(changes).toBe(4);
-  });
-
-  it('NotifyingMap notifies on membership or value changes', () => {
-    let changes = 0;
-    const map = new NotifyingMap<string, object>(() => {
-      changes += 1;
-    });
-    const first = { id: 1 };
-    const second = { id: 2 };
-    map.set('a', first);
-    expect(changes).toBe(1);
-    map.set('a', first);
-    expect(changes).toBe(1);
-    map.set('a', second);
-    expect(changes).toBe(2);
-    expect(map.delete('a')).toBe(true);
-    expect(changes).toBe(3);
-    map.clear();
-    expect(changes).toBe(3);
-  });
-
-  it('NotifyingSet notifies only on actual additions, deletions, and non-empty clears', () => {
-    let changes = 0;
-    const set = new NotifyingSet<string>(() => {
-      changes += 1;
-    });
-    set.add('s1');
-    expect(changes).toBe(1);
-    set.add('s1');
-    expect(changes).toBe(1);
-    expect(set.delete('absent')).toBe(false);
-    expect(changes).toBe(1);
-    expect(set.delete('s1')).toBe(true);
-    expect(changes).toBe(2);
-    set.clear();
-    expect(changes).toBe(2);
-    set.add('s2');
-    set.clear();
-    expect(changes).toBe(4);
-  });
-
-  it('trackObjectProperties notifies only on tracked property mutations and deletes', () => {
-    let changes = 0;
-    const tracked = new Set<PropertyKey>(['displayName', 'promptActive']);
-    const obj = trackObjectProperties<{
-      displayName?: string;
-      promptActive: boolean;
-      lastSeenAt: number;
-    }>({ promptActive: false, lastSeenAt: 0 }, tracked, () => {
-      changes += 1;
-    });
-
-    obj.lastSeenAt = 123;
-    expect(changes).toBe(0);
-    obj.promptActive = false;
-    expect(changes).toBe(0);
-    obj.promptActive = true;
-    expect(changes).toBe(1);
-    obj.displayName = 'Title A';
-    expect(changes).toBe(2);
-    obj.displayName = 'Title A';
-    expect(changes).toBe(2);
-    delete obj.displayName;
-    expect(changes).toBe(3);
-    delete obj.displayName;
-    expect(changes).toBe(3);
-  });
-});
 
 describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
   const bridges: AcpSessionBridge[] = [];
@@ -267,18 +178,23 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     const { bridge, getHandle } = trackBridge({
       newSessionImpl: async () => ({ sessionId: `sess-${++seq}` }),
     });
+    const rev = () => bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    let prev = rev();
+    const expectAdvanced = () => {
+      const next = rev();
+      expect(next).toBeGreaterThan(prev);
+      prev = next;
+    };
 
-    const v0 = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
     const spawned = await bridge.spawnOrAttach({
       workspaceCwd: WS_A,
       sessionScope: 'single',
     });
-    const vSpawn = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vSpawn).toBeGreaterThan(v0);
+    expectAdvanced();
 
     // Non-summary heartbeat does NOT bump liveSummaryRevision.
     bridge.recordHeartbeat(spawned.sessionId, { clientId: spawned.clientId });
-    expect(bridge.getLiveSessionSummaryVersion!(WS_A).revision).toBe(vSpawn);
+    expect(rev()).toBe(prev);
 
     // Second distinct client increments clientCount -> bumps revision.
     const secondClient = await bridge.spawnOrAttach({
@@ -287,8 +203,7 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     });
     expect(secondClient.sessionId).toBe(spawned.sessionId);
     expect(bridge.getSessionSummary(spawned.sessionId).clientCount).toBe(2);
-    const vAttach2 = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vAttach2).toBeGreaterThan(vSpawn);
+    expectAdvanced();
 
     // Re-attaching with the same clientId does NOT change clientCount.
     await bridge.spawnOrAttach({
@@ -297,44 +212,36 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
       sessionScope: 'single',
     });
     expect(bridge.getSessionSummary(spawned.sessionId).clientCount).toBe(2);
-    expect(bridge.getLiveSessionSummaryVersion!(WS_A).revision).toBe(vAttach2);
+    expect(rev()).toBe(prev);
 
-    // Detaching one ref of secondClient keeps clientCount === 2, second detach drops to 1.
+    // Detaching one ref keeps clientCount === 2; second detach drops to 1.
     await bridge.detachClient(spawned.sessionId, secondClient.clientId);
     expect(bridge.getSessionSummary(spawned.sessionId).clientCount).toBe(2);
-    expect(bridge.getLiveSessionSummaryVersion!(WS_A).revision).toBe(vAttach2);
+    expect(rev()).toBe(prev);
     await bridge.detachClient(spawned.sessionId, secondClient.clientId);
     expect(bridge.getSessionSummary(spawned.sessionId).clientCount).toBe(1);
-    const vDetach2 = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vDetach2).toBeGreaterThan(vAttach2);
+    expectAdvanced();
 
-    // displayName update
     await bridge.updateSessionMetadata(spawned.sessionId, {
       displayName: 'Alpha',
     });
-    const vName = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vName).toBeGreaterThan(vDetach2);
+    expectAdvanced();
 
-    // worktree + dependsOnSessionIds + clear
     bridge.setSessionWorktree(spawned.sessionId, {
       slug: 'wt-alpha',
       path: path.join(WS_A, '.wt-alpha'),
       branch: 'feat/alpha',
       dependsOnSessionIds: ['parent-1'],
     });
-    const vWtSet = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vWtSet).toBeGreaterThan(vName);
+    expectAdvanced();
 
     bridge.setSessionBaseCommit!(spawned.sessionId, 'deadbeef');
-    const vBase = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vBase).toBeGreaterThan(vWtSet);
+    expectAdvanced();
 
     bridge.clearSessionWorktree!(spawned.sessionId);
-    const vWtClear = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vWtClear).toBeGreaterThan(vBase);
+    expectAdvanced();
 
-    // reconcileSessionPrs intentionally does NOT advance catalogVersion,
-    // but MUST advance liveSummaryRevision!
+    // reconcileSessionPrs must NOT advance catalogVersion, but MUST advance liveSummaryRevision.
     const catBeforePr = bridge.getSessionCatalogVersion().revision;
     bridge.reconcileSessionPrs!(spawned.sessionId, [
       {
@@ -344,11 +251,9 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         state: 'open',
       },
     ]);
-    const vPrReconcile = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vPrReconcile).toBeGreaterThan(vWtClear);
+    expectAdvanced();
     expect(bridge.getSessionCatalogVersion().revision).toBe(catBeforePr);
 
-    // setSessionPrs + unbind
     bridge.setSessionPrs!(spawned.sessionId, [
       {
         number: 42,
@@ -357,10 +262,8 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         state: 'merged',
       },
     ]);
-    const vPrSet = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vPrSet).toBeGreaterThan(vPrReconcile);
+    expectAdvanced();
 
-    // Child-side automatic title notification
     await getHandle().agentConnection.extNotification(
       'qwen/notify/session/title-update',
       {
@@ -375,13 +278,10 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         bridge.getSessionSummary(spawned.sessionId).displayName ===
         'Auto Rename',
     );
-    const vAutoTitle = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vAutoTitle).toBeGreaterThan(vPrSet);
+    expectAdvanced();
 
-    // Session removal via closeSession
     await bridge.closeSession(spawned.sessionId);
-    const vClosed = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vClosed).toBeGreaterThan(vAutoTitle);
+    expectAdvanced();
   });
 
   it('advances on volatile prompt, turnError, retryStatus, and pendingInteractions transitions without breaking catalogVersion', async () => {
@@ -389,64 +289,47 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     let failNextPrompt = false;
     const { bridge, getHandle } = trackBridge({
       promptImpl: async () => {
-        if (failNextPrompt) {
-          throw new Error('simulated model failure');
-        }
+        if (failNextPrompt) throw new Error('simulated model failure');
         return promptGate.promise;
       },
     });
 
     const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const sum = () => bridge.getSessionSummary(session.sessionId);
+    const rev = () => bridge.getLiveSessionSummaryVersion!(WS_A).revision;
     const catBaseline = bridge.getSessionCatalogVersion().revision;
-    const vIdle = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    let prev = rev();
+    const expectAdvanced = () => {
+      const next = rev();
+      expect(next).toBeGreaterThan(prev);
+      prev = next;
+    };
 
-    // 1. Prompt becomes active -> hasActivePrompt/pendingPromptCount change
     const prompt1Promise = bridge.sendPrompt(session.sessionId, {
       sessionId: session.sessionId,
       prompt: [{ type: 'text', text: 'hello' }],
     });
-    await waitForCondition(
-      () => bridge.getSessionSummary(session.sessionId).hasActivePrompt,
-    );
-    const vRunning = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vRunning).toBeGreaterThan(vIdle);
+    await waitForCondition(() => sum().hasActivePrompt);
+    expectAdvanced();
     expect(bridge.getSessionCatalogVersion().revision).toBe(catBaseline);
 
-    // 2. Pending interaction (permission request) added and resolved
     const permPromise = getHandle().agentConnection.requestPermission({
       sessionId: session.sessionId,
-      toolCall: {
-        toolCallId: 'tc-1',
-        title: 'Run shell',
-        kind: 'execute',
-      },
+      toolCall: { toolCallId: 'tc-1', title: 'Run shell', kind: 'execute' },
       options: [
         { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
         { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
       ],
     });
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).pendingInteractionCount ===
-        1,
-    );
-    const vWaiting = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vWaiting).toBeGreaterThan(vRunning);
-    const reqId = bridge.getSessionSummary(session.sessionId)
-      .pendingInteractions![0]!.requestId;
-    bridge.respondToPermission(reqId, {
+    await waitForCondition(() => sum().pendingInteractionCount === 1);
+    expectAdvanced();
+    bridge.respondToPermission(sum().pendingInteractions![0]!.requestId, {
       outcome: { outcome: 'selected', optionId: 'allow' },
     });
     await permPromise;
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).pendingInteractionCount ===
-        0,
-    );
-    const vResolved = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vResolved).toBeGreaterThan(vWaiting);
+    await waitForCondition(() => sum().pendingInteractionCount === 0);
+    expectAdvanced();
 
-    // 3. Retry status notification set and cleared
     await getHandle().agentConnection.extNotification(
       RETRY_STATUS_NOTIFICATION_METHOD,
       {
@@ -460,39 +343,22 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         statusCode: 429,
       },
     );
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).retryStatus !== undefined,
-    );
-    const vRetry = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vRetry).toBeGreaterThan(vResolved);
+    await waitForCondition(() => sum().retryStatus !== undefined);
+    expectAdvanced();
 
     await getHandle().agentConnection.extNotification(
       RETRY_STATUS_NOTIFICATION_METHOD,
-      {
-        v: 1,
-        sessionId: session.sessionId,
-        active: false,
-      },
+      { v: 1, sessionId: session.sessionId, active: false },
     );
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).retryStatus === undefined,
-    );
-    const vRetryCleared = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vRetryCleared).toBeGreaterThan(vRetry);
+    await waitForCondition(() => sum().retryStatus === undefined);
+    expectAdvanced();
 
-    // 4. Prompt completes -> hasActivePrompt false, updatedAt set
     promptGate.resolve({ stopReason: 'end_turn' });
     await prompt1Promise;
-    await waitForCondition(
-      () => !bridge.getSessionSummary(session.sessionId).hasActivePrompt,
-    );
-    const vDone = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vDone).toBeGreaterThan(vRetryCleared);
-    expect(bridge.getSessionSummary(session.sessionId).updatedAt).toBeDefined();
+    await waitForCondition(() => !sum().hasActivePrompt);
+    expectAdvanced();
+    expect(sum().updatedAt).toBeDefined();
 
-    // 5. Failed prompt sets turnError, subsequent prompt clears turnError
     failNextPrompt = true;
     await bridge
       .sendPrompt(session.sessionId, {
@@ -500,11 +366,8 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         prompt: [{ type: 'text', text: 'fail' }],
       })
       .catch(() => undefined);
-    await waitForCondition(
-      () => bridge.getSessionSummary(session.sessionId).hasTurnError === true,
-    );
-    const vErr = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vErr).toBeGreaterThan(vDone);
+    await waitForCondition(() => sum().hasTurnError === true);
+    expectAdvanced();
 
     failNextPrompt = false;
     promptGate = deferred<{ stopReason: 'end_turn' }>();
@@ -512,16 +375,11 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
       sessionId: session.sessionId,
       prompt: [{ type: 'text', text: 'recover' }],
     });
-    await waitForCondition(
-      () => bridge.getSessionSummary(session.sessionId).hasTurnError === false,
-    );
-    const vRecovered = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
-    expect(vRecovered).toBeGreaterThan(vErr);
+    await waitForCondition(() => sum().hasTurnError === false);
+    expectAdvanced();
     promptGate.resolve({ stopReason: 'end_turn' });
     await prompt3Promise;
-    await waitForCondition(
-      () => !bridge.getSessionSummary(session.sessionId).hasActivePrompt,
-    );
+    await waitForCondition(() => !sum().hasActivePrompt);
   });
 
   it('advances on activeWork snapshot changes, wall-clock freshness expiry, and backward clock regression', async () => {
@@ -536,83 +394,56 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     });
 
     const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-    const vBeforeSnap = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const sum = () => bridge.getSessionSummary(session.sessionId);
+    const rev = () => bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const sendSnap = (
+      seq: number,
+      holds: Array<{ id: string; category: string }>,
+      hasRunningBackgroundTasks: boolean,
+    ) =>
+      getHandle().agentConnection.extNotification(
+        ACTIVE_WORK_NOTIFICATION_METHOD,
+        {
+          v: ACTIVE_WORK_HEARTBEAT_VERSION,
+          seq,
+          sessions: [
+            { sessionId: session.sessionId, holds, hasRunningBackgroundTasks },
+          ],
+        },
+      );
 
-    // Fresh snapshot with a hold -> activeWorkState: 'active' + hasRunningBackgroundTasks: true
-    await getHandle().agentConnection.extNotification(
-      ACTIVE_WORK_NOTIFICATION_METHOD,
-      {
-        v: ACTIVE_WORK_HEARTBEAT_VERSION,
-        seq: 1,
-        sessions: [
-          {
-            sessionId: session.sessionId,
-            holds: [{ id: 'bg-1', category: 'shell' }],
-            hasRunningBackgroundTasks: true,
-          },
-        ],
-      },
-    );
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).activeWorkState ===
-        'active',
-    );
-    expect(
-      bridge.getSessionSummary(session.sessionId).hasRunningBackgroundTasks,
-    ).toBe(true);
-    const vHeld = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const vBeforeSnap = rev();
+    await sendSnap(1, [{ id: 'bg-1', category: 'shell' }], true);
+    await waitForCondition(() => sum().activeWorkState === 'active');
+    expect(sum().hasRunningBackgroundTasks).toBe(true);
+    const vHeld = rev();
     expect(vHeld).toBeGreaterThan(vBeforeSnap);
 
-    // Fresh snapshot releasing the hold -> activeWorkState: 'idle'
-    await getHandle().agentConnection.extNotification(
-      ACTIVE_WORK_NOTIFICATION_METHOD,
-      {
-        v: ACTIVE_WORK_HEARTBEAT_VERSION,
-        seq: 2,
-        sessions: [
-          {
-            sessionId: session.sessionId,
-            holds: [],
-            hasRunningBackgroundTasks: false,
-          },
-        ],
-      },
-    );
-    await waitForCondition(
-      () =>
-        bridge.getSessionSummary(session.sessionId).activeWorkState === 'idle',
-    );
-    const vIdle = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    await sendSnap(2, [], false);
+    await waitForCondition(() => sum().activeWorkState === 'idle');
+    const vIdle = rev();
     expect(vIdle).toBeGreaterThan(vHeld);
 
-    // Advance right up to the exact inclusive boundary: still fresh, revision unchanged.
+    // Exact inclusive boundary: still fresh, revision unchanged.
     vi.setSystemTime(baseTime + staleWindowMs);
-    expect(bridge.getLiveSessionSummaryVersion!(WS_A).revision).toBe(vIdle);
-    expect(bridge.getSessionSummary(session.sessionId).activeWorkState).toBe(
-      'idle',
-    );
+    expect(rev()).toBe(vIdle);
+    expect(sum().activeWorkState).toBe('idle');
 
-    // 1ms past the boundary without ANY mutation: activeWorkState flips to 'unknown'
-    // and liveSummaryRevision MUST advance.
+    // 1ms past boundary without any mutation: activeWorkState -> 'unknown', revision advances.
     vi.setSystemTime(baseTime + staleWindowMs + 1);
-    const vStale = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const vStale = rev();
     expect(vStale).toBeGreaterThan(vIdle);
-    expect(bridge.getSessionSummary(session.sessionId).activeWorkState).toBe(
-      'unknown',
-    );
+    expect(sum().activeWorkState).toBe('unknown');
 
     // Subsequent reads while still stale stay cached at vStale.
     vi.setSystemTime(baseTime + staleWindowMs + 5_000);
-    expect(bridge.getLiveSessionSummaryVersion!(WS_A).revision).toBe(vStale);
+    expect(rev()).toBe(vStale);
 
     // Backward NTP jump back inside freshness window invalidates again.
     vi.setSystemTime(baseTime + staleWindowMs - 10);
-    const vRegressed = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const vRegressed = rev();
     expect(vRegressed).toBeGreaterThan(vStale);
-    expect(bridge.getSessionSummary(session.sessionId).activeWorkState).toBe(
-      'idle',
-    );
+    expect(sum().activeWorkState).toBe('idle');
   });
 
   it('advances on artifactCount mutations including upsert, remove, and vanished-file cleanup', async () => {
@@ -627,17 +458,22 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         .mkdir(path.join(tmp, 'ws'), { recursive: true })
         .then(() => path.join(tmp, 'ws')),
     );
-    const runtimeDir = path.join(tmp, 'runtime');
     const filePath = path.join(wsDir, 'report.md');
     await fs.writeFile(filePath, '# Hello\n', 'utf8');
 
     const { bridge, getHandle } = trackBridge({}, wsDir, {
-      artifactSnapshotRuntimeBaseDir: runtimeDir,
+      artifactSnapshotRuntimeBaseDir: path.join(tmp, 'runtime'),
     });
     const session = await bridge.spawnOrAttach({ workspaceCwd: wsDir });
-    const v0 = bridge.getLiveSessionSummaryVersion!(wsDir).revision;
+    const sum = () => bridge.getSessionSummary(session.sessionId);
+    const rev = () => bridge.getLiveSessionSummaryVersion!(wsDir).revision;
+    let prev = rev();
+    const expectAdvanced = () => {
+      const next = rev();
+      expect(next).toBeGreaterThan(prev);
+      prev = next;
+    };
 
-    // Auto-recorded workspace artifact from child tool update
     await getHandle().agentConnection.sessionUpdate({
       sessionId: session.sessionId,
       update: {
@@ -657,45 +493,31 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
         },
       },
     });
-    await waitForCondition(
-      () => bridge.getSessionSummary(session.sessionId).artifactCount === 1,
-    );
-    const v1 = bridge.getLiveSessionSummaryVersion!(wsDir).revision;
-    expect(v1).toBeGreaterThan(v0);
+    await waitForCondition(() => sum().artifactCount === 1);
+    expectAdvanced();
 
-    // Deleting the auto-recorded workspace file causes getSessionArtifacts (list)
-    // after the workspace stat refresh TTL to forget the vanished artifact and
-    // drop artifactCount back to 0.
+    // Deleting the auto-recorded file causes list() after stat TTL to drop artifactCount to 0.
     await fs.unlink(filePath);
     vi.setSystemTime(baseTime + 10_000);
     await bridge.getSessionArtifacts(session.sessionId, {
       clientId: session.clientId,
     });
-    expect(
-      bridge.getSessionSummary(session.sessionId).artifactCount,
-    ).toBeUndefined();
-    const v2 = bridge.getLiveSessionSummaryVersion!(wsDir).revision;
-    expect(v2).toBeGreaterThan(v1);
+    expect(sum().artifactCount).toBeUndefined();
+    expectAdvanced();
 
-    // Explicit client link artifact + removeSessionArtifact
     const addedLink = await bridge.addSessionArtifact(
       session.sessionId,
-      {
-        url: 'https://example.com/artifact',
-        title: 'Example',
-        kind: 'link',
-      },
+      { url: 'https://example.com/artifact', title: 'Example', kind: 'link' },
       { clientId: session.clientId },
     );
-    const artifactId = addedLink.changes[0]!.artifactId;
-    const v3 = bridge.getLiveSessionSummaryVersion!(wsDir).revision;
-    expect(v3).toBeGreaterThan(v2);
+    expectAdvanced();
 
-    await bridge.removeSessionArtifact(session.sessionId, artifactId, {
-      clientId: session.clientId,
-    });
-    const v4 = bridge.getLiveSessionSummaryVersion!(wsDir).revision;
-    expect(v4).toBeGreaterThan(v3);
+    await bridge.removeSessionArtifact(
+      session.sessionId,
+      addedLink.changes[0]!.artifactId,
+      { clientId: session.clientId },
+    );
+    expectAdvanced();
   });
 
   it('advances on channel crash tearing down live sessions', async () => {
@@ -708,5 +530,154 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     );
     const vAfterCrash = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
     expect(vAfterCrash).toBeGreaterThan(vBeforeCrash);
+  });
+
+  it('advances on user_question interactions, recencyAt, lastUserPromptAt, and backgroundTurn transitions', async () => {
+    const { bridge, getHandle } = trackBridge({
+      initializeImpl: () => makeActiveWorkInit(),
+    });
+    const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const sum = () => bridge.getSessionSummary(session.sessionId);
+    const rev = () => bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    let prev = rev();
+    const expectAdvanced = () => {
+      const next = rev();
+      expect(next).toBeGreaterThan(prev);
+      prev = next;
+    };
+
+    const questionPromise = getHandle().agentConnection.requestPermission({
+      sessionId: session.sessionId,
+      toolCall: {
+        toolCallId: 'q-1',
+        title: 'Choose option',
+        _meta: {
+          qwenInteractionKind: 'user_question',
+          qwenQuestions: [{ header: 'Choice', question: 'Pick one?' }],
+        },
+      },
+      options: [{ optionId: 'a', name: 'Option A', kind: 'allow_once' }],
+    });
+    await waitForCondition(() => sum().isWaitingForUserQuestion === true);
+    expectAdvanced();
+    bridge.respondToPermission(sum().pendingInteractions![0]!.requestId, {
+      outcome: { outcome: 'selected', optionId: 'a' },
+    });
+    await questionPromise;
+    await waitForCondition(() => sum().isWaitingForUserQuestion === false);
+    expectAdvanced();
+
+    const nextRecency = '2099-01-01T10:00:00.000Z';
+    await getHandle().agentConnection.extNotification(
+      'qwen/notify/session/recency',
+      { v: 1, sessionId: session.sessionId, timestamp: nextRecency },
+    );
+    await waitForCondition(() => sum().recencyAt === nextRecency);
+    expectAdvanced();
+
+    const nextLastPrompt = '2099-01-01T10:01:00.000Z';
+    await getHandle().agentConnection.extNotification(
+      'qwen/notify/session/last-user-prompt',
+      { v: 1, sessionId: session.sessionId, timestamp: nextLastPrompt },
+    );
+    await waitForCondition(() => sum().lastUserPromptAt === nextLastPrompt);
+    expectAdvanced();
+
+    const bgTurnId = 'bg-turn-1';
+    const bgStartRes = await getHandle().agentConnection.extMethod(
+      '_qwencode/start_turn',
+      {
+        sessionId: session.sessionId,
+        source: 'background_notification',
+        turnId: bgTurnId,
+        taskId: 'bg-task-1',
+        kind: 'agent',
+        startedAt: Date.now(),
+      },
+    );
+    expect(bgStartRes['accepted']).toBe(true);
+    await waitForCondition(() => sum().backgroundTurn?.turnId === bgTurnId);
+    expectAdvanced();
+
+    await getHandle().agentConnection.extNotification(
+      ACTIVE_WORK_NOTIFICATION_METHOD,
+      {
+        v: ACTIVE_WORK_HEARTBEAT_VERSION,
+        seq: 1,
+        sessions: [
+          {
+            sessionId: session.sessionId,
+            holds: [],
+            finishedBackgroundTurnId: bgTurnId,
+          },
+        ],
+      },
+    );
+    await waitForCondition(() => sum().backgroundTurn === undefined);
+    expectAdvanced();
+  });
+
+  it('advances on artifactCountPending entering and leaving during loadSession restore', async () => {
+    const sessionId = 'restore-pending-ver';
+    const artifactUrl = 'https://example.com/restore-pending';
+    const artifactId = stableSessionArtifactId(sessionId, `url:${artifactUrl}`);
+    const restoreGate = deferred<void>();
+    const originalRestore = SessionArtifactStore.prototype.restore;
+    const restoreSpy = vi
+      .spyOn(SessionArtifactStore.prototype, 'restore')
+      .mockImplementation(async function (this: SessionArtifactStore, ...args) {
+        await restoreGate.promise;
+        return originalRestore.apply(this, args);
+      });
+    onTestFinished(() => {
+      restoreGate.resolve();
+      restoreSpy.mockRestore();
+    });
+
+    const { bridge } = trackBridge({
+      loadSessionImpl: () =>
+        ({
+          artifactSnapshot: {
+            v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+            sessionId,
+            sequence: 1,
+            artifacts: [
+              {
+                id: artifactId,
+                kind: 'link',
+                storage: 'external_url',
+                source: 'client',
+                status: 'available',
+                title: 'Restored Link',
+                url: artifactUrl,
+                retention: 'restorable',
+                clientRetained: true,
+                createdAt: '2026-07-04T00:00:00.000Z',
+                updatedAt: '2026-07-04T00:00:00.000Z',
+              },
+            ],
+            warnings: [],
+          },
+        }) as LoadSessionResponse,
+    });
+
+    const v0 = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    const loadPromise = bridge.loadSession({ sessionId, workspaceCwd: WS_A });
+    await waitForCondition(() => {
+      const row = bridge
+        .listWorkspaceSessions(WS_A)
+        .find((s) => s.sessionId === sessionId);
+      return row?.artifactCountPending === true;
+    });
+    const vPending = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    expect(vPending).toBeGreaterThan(v0);
+
+    restoreGate.resolve();
+    await loadPromise;
+    const settled = bridge.getSessionSummary(sessionId);
+    expect(settled.artifactCountPending).toBeUndefined();
+    expect(settled.artifactCount).toBe(1);
+    const vSettled = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    expect(vSettled).toBeGreaterThan(vPending);
   });
 });

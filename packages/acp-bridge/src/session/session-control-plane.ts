@@ -1223,7 +1223,7 @@ interface SessionEntry {
 // Keep in lockstep with `toSessionSummary` and its helpers (`hasInFlightPromptActivity`,
 // `entryActiveWorkState`, `channelInfoForEntry`): every `SessionEntry` property whose
 // change can alter `listWorkspaceSessions` output must be listed here.
-const LIVE_SUMMARY_ENTRY_KEYS: ReadonlySet<PropertyKey> = new Set<
+export const LIVE_SUMMARY_ENTRY_KEYS: ReadonlySet<PropertyKey> = new Set<
   keyof SessionEntry
 >([
   'sessionId',
