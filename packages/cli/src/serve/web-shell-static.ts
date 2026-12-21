@@ -29,6 +29,9 @@ const ENCODING_FILE_SUFFIX: Record<StaticContentEncoding, string> = {
   br: '.br',
   gzip: '.gz',
 };
+// Keep in sync with COMPRESSIBLE_EXTENSIONS, MIN_COMPRESS_BYTES and
+// DEFAULT_BROTLI_QUALITY in packages/web-shell/static-compression-build.ts
+// (parity guarded by scripts/tests/web-shell-compression-contract.test.js).
 const NEGOTIABLE_STATIC_EXTENSIONS = new Set([
   '.js',
   '.mjs',
@@ -40,6 +43,7 @@ const NEGOTIABLE_STATIC_EXTENSIONS = new Set([
   '.wasm',
 ]);
 const MANAGED_INDEX_COMPRESS_MIN_BYTES = 1024;
+const MANAGED_INDEX_BROTLI_QUALITY = 6;
 const QVALUE_RE = /^(?:0(?:\.\d*)?|1(?:\.0*)?)$/u;
 
 export interface StaticEncodingNegotiation {
@@ -143,6 +147,11 @@ export function negotiateStaticEncoding(
   };
 }
 
+/**
+ * Convenience wrapper returning only the preferred encoding order for callers
+ * and tests that do not need `identityAllowed`; serving paths call
+ * {@link negotiateStaticEncoding} directly.
+ */
 export function preferredStaticEncodings(
   headerValue: unknown,
 ): StaticContentEncoding[] {
@@ -227,7 +236,11 @@ async function resolveCompanionFile(
   return undefined;
 }
 
-type SendFileError = Error & { status?: number; code?: string };
+type SendFileError = Error & {
+  status?: number;
+  code?: string;
+  headers?: Record<string, string>;
+};
 
 interface NegotiatedStaticFileOptions {
   rootDir: string;
@@ -548,7 +561,7 @@ async function buildManagedIndexCache(
       brotliCompressAsync(identity, {
         params: {
           [zlibConstants.BROTLI_PARAM_MODE]: zlibConstants.BROTLI_MODE_TEXT,
-          [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+          [zlibConstants.BROTLI_PARAM_QUALITY]: MANAGED_INDEX_BROTLI_QUALITY,
           [zlibConstants.BROTLI_PARAM_SIZE_HINT]: identity.byteLength,
         },
       }),
@@ -830,6 +843,16 @@ export function mountWebShellAssets(
       res.removeHeader('Cache-Control');
       if (err.status === 404 || err.code === 'ENOENT') {
         next();
+        return;
+      }
+      // `send` surfaces client protocol conditions (unsatisfiable Range -> 416
+      // with Content-Range, failed If-Match/If-Unmodified-Since -> 412)
+      // through this callback; preserve them instead of masking as 500 while
+      // keeping filesystem errors (e.g. 403 EACCES) on the 500 + log path.
+      if (err.status === 412 || err.status === 416) {
+        res.status(err.status);
+        if (err.headers) res.set(err.headers);
+        res.end();
         return;
       }
       writeStderrLine(

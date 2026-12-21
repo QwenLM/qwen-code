@@ -85,6 +85,10 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       gzipSync(Buffer.from(htmlText)),
     );
     await writeFile(path.join(directory, 'manifest.webmanifest'), manifestText);
+    await writeFile(
+      path.join(directory, 'assets', 'index-abc12345.js'),
+      'export const answer = 42;\n'.repeat(20),
+    );
 
     app = express();
     mountWebShellAssets(app, directory);
@@ -325,5 +329,28 @@ describe('web-shell-static RFC 9110 negotiation, bare /assets redirect, and Rang
       Range: 'bytes=1-5',
     });
     expect(rangeGz406.status).toBe(406);
+  });
+
+  it('preserves 4xx protocol errors from send on /assets (416 Range, 412 If-Match)', async () => {
+    const assetSize = Buffer.byteLength(
+      'export const answer = 42;\n'.repeat(20),
+    );
+
+    const unsatisfiable = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      { Range: 'bytes=99999999-' },
+    );
+    expect(unsatisfiable.status).toBe(416);
+    expect(unsatisfiable.headers['content-range']).toBe(`bytes */${assetSize}`);
+
+    const precondition = await rawHttpRequest(
+      app,
+      'GET',
+      '/assets/index-abc12345.js',
+      { 'If-Match': '"stale"' },
+    );
+    expect(precondition.status).toBe(412);
   });
 });

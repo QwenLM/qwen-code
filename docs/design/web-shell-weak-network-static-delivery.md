@@ -55,7 +55,7 @@ Before this slice (baseline `a4cd82606bdb`):
 ### 2. Server-side precompressed content negotiation
 
 - Update `packages/cli/src/serve/web-shell-static.ts` with:
-  - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`: RFC 9110 §12.5.3 parser handling case-insensitive codings, quality weights (`0`–`1`, including §12.4.2 trailing-dot values like `q=0.` and `q=1.`), explicit rejections (`q=0`, `q=0.0`, `q=0.`, `q="0"`), duplicate `q` rejection, wildcard `*` fallback without overriding explicit `q=0`, explicit `identity` preference and `identityAllowed` tracking, and server preference `br` > `gzip` on ties.
+  - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`: RFC 9110 §12.5.3 parser handling case-insensitive codings, quality weights (`0`–`1`, including §12.4.2 trailing-dot values like `q=0.` and `q=1.`), explicit rejections (`q=0`, `q=0.0`, `q=0.`, `q="0"`), duplicate `q` rejection, wildcard `*` fallback without overriding explicit `q=0`, explicit `identity` preference and `identityAllowed` tracking, and server preference `br` > `gzip` on ties. `preferredStaticEncodings(headerValue)` is a convenience wrapper returning only `.encodings` for callers and tests; serving paths call `negotiateStaticEncoding` directly.
   - Safe static asset resolver (`resolveAssetRelativePath` + `isPathInside` + `lstat`/`realpath`):
     - Preserves `express.static`'s `301` redirect on bare `/assets` -> `/assets/` while `/assets/` falls through to `404`.
     - Blocks direct requests to `.br` or `.gz` (case-insensitive), dotfiles, null bytes, backslashes, `..` traversal, and malformed percent-encoding with `404`.

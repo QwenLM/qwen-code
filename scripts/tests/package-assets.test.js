@@ -661,6 +661,29 @@ describe('package asset scripts', () => {
     ).toBe(true);
   });
 
+  it('retains Web Shell .br companions when preparing the npm package', () => {
+    const rootDir = createFixtureRoot();
+    createBundleArtifacts(rootDir);
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      writeFile(rootDir, file, 'br-companion');
+    }
+    stubConsole();
+
+    preparePackage({ rootDir, requireNativeAudioCapture: false });
+
+    for (const file of [
+      'dist/web-shell/index.html.br',
+      'dist/web-shell/sw.js.br',
+      'dist/web-shell/assets/index-abc12345.js.br',
+    ]) {
+      expect(existsSync(path.join(rootDir, file))).toBe(true);
+    }
+  });
+
   it('does not publish the OSS-hosted HTML export renderer', () => {
     const rootDir = createFixtureRoot();
     createBundleArtifacts(rootDir);

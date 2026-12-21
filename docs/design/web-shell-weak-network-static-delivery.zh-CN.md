@@ -55,7 +55,7 @@
 ### 2. 服务端静态资产预压缩内容协商
 
 - 在 `packages/cli/src/serve/web-shell-static.ts` 中新增并集成：
-  - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`：严格按 RFC 9110 §12.5.3 解析 `Accept-Encoding`，支持大小写不敏感、合法 quality 值（`0`–`1`，含 §12.4.2 尾点写法如 `q=0.` 与 `q=1.`）、显式拒绝（`q=0`、`q=0.0`、`q=0.`、`q="0"`）、同一 token 重复 `q` 参数拒收、`*` 通配符不覆盖显式 `q=0` 拒绝、显式 `identity` 权重与 `identityAllowed` 追踪，以及同权重下 `br` > `gzip` 排序。
+  - `negotiateStaticEncoding(headerValue)` / `preferredStaticEncodings(headerValue)`：严格按 RFC 9110 §12.5.3 解析 `Accept-Encoding`，支持大小写不敏感、合法 quality 值（`0`–`1`，含 §12.4.2 尾点写法如 `q=0.` 与 `q=1.`）、显式拒绝（`q=0`、`q=0.0`、`q=0.`、`q="0"`）、同一 token 重复 `q` 参数拒收、`*` 通配符不覆盖显式 `q=0` 拒绝、显式 `identity` 权重与 `identityAllowed` 追踪，以及同权重下 `br` > `gzip` 排序。`preferredStaticEncodings(headerValue)` 仅为返回 `.encodings` 的便捷包装，供调用方和测试使用；实际服务路径直接调用 `negotiateStaticEncoding`。
   - 安全路径与伴随文件解析（`resolveAssetRelativePath` + `isPathInside` + `lstat`/`realpath`）：
     - 保留 `express.static` 对裸 `/assets` 的 `301` → `/assets/` 重定向，同时 `/assets/` 仍回落至 `404`。
     - 直接请求 `.br` 或 `.gz`（不区分大小写）、dotfile 路径段、空字节、反斜杠、`..` 穿越与非法 percent-encoding 一律返回 `404`。

@@ -14,6 +14,9 @@ import type { Plugin } from 'vite';
 const brotliCompressAsync = promisify(brotliCompress);
 const gzipAsync = promisify(gzip);
 
+// Keep in sync with NEGOTIABLE_STATIC_EXTENSIONS, MANAGED_INDEX_COMPRESS_MIN_BYTES
+// and MANAGED_INDEX_BROTLI_QUALITY in packages/cli/src/serve/web-shell-static.ts
+// (parity guarded by scripts/tests/web-shell-compression-contract.test.js).
 export const COMPRESSIBLE_EXTENSIONS = new Set([
   '.js',
   '.mjs',
