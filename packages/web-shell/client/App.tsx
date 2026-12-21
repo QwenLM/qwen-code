@@ -586,6 +586,7 @@ import {
 import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceArtifactLibraryPage';
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
+import { loopWakeupFanoutIds, useLoopWakeups } from './hooks/useLoopWakeups';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
 import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
@@ -3919,6 +3920,7 @@ export function App({
   const rightPanelHeaderItemVisible = chatHeaderItems.includes('rightPanel');
   const scheduledTasksHeaderItemVisible =
     chatHeaderItems.includes('scheduledTasks');
+  const loopWakeupHeaderItemVisible = chatHeaderItems.includes('loopWakeup');
   const artifactsHeaderItemVisible = chatHeaderItems.includes('artifacts');
   const tokenUsageHeaderItemVisible = chatHeaderItems.includes('tokenUsage');
   const contextUsageHeaderItemVisible =
@@ -16757,6 +16759,25 @@ export function App({
     modelActionTokenRef.current += 1;
     setModelActionBusy(false);
   }, [logicalSessionKey]);
+  const loopLock = lockedWorkspaceCapability;
+  const { wakeups: loopWakeups, skipped: loopWakeupSkipped } = useLoopWakeups(
+    !workspaceSettingsState.error &&
+      workspaceSettingsState.status !== undefined &&
+      workspaceSettings.find((setting) => setting.key === 'experimental.cron')
+        ?.values.effective !== false,
+    loopLock
+      ? [loopLock.primary ? undefined : loopLock.id]
+      : loopWakeupFanoutIds(ordinaryWorkspaces, trustedLiveWorkspaces),
+  );
+  const loopNextTickAt =
+    loopWakeupHeaderItemVisible && connection.sessionId
+      ? loopWakeups.get(connection.sessionId)?.fireAtMs
+      : undefined;
+  const loopWakeupSessionNames = useMemo(() => {
+    const summary = currentSessionSummary;
+    if (!summary?.displayName) return undefined;
+    return new Map([[summary.sessionId, summary.displayName]]);
+  }, [currentSessionSummary]);
   const availableApprovalModes = useApprovalModes(
     activeWorkspaceCwd,
     allowedApprovalModes,
@@ -29004,6 +29025,7 @@ export function App({
                     closeMobileDrawer();
                     openScheduledTasks();
                   }}
+                  loopWakeups={loopWakeups}
                   onOpenWorkflows={() => {
                     closeMobileDrawer();
                     openWorkflows();
@@ -29474,6 +29496,7 @@ export function App({
                           connection.sessionId
                             ? openEnvironmentScheduledTasks
                             : undefined,
+                        loopNextTickAt,
                         onOpenLocalControlSettings:
                           showMobileAccess && workspaceContextActive
                             ? handleOpenLocalControlSettings
@@ -29496,6 +29519,7 @@ export function App({
                           />
                         ) : undefined
                       }
+                      loopNextTickAt={loopNextTickAt}
                       content={
                         mobileEmptyHeaderContextActive ? (
                           <MobileNewSessionHeaderContext
@@ -29829,6 +29853,10 @@ export function App({
                         'workspace_channel_observed_contacts',
                       )}
                       autofixPrWatchesAvailable={prWatchesAvailable}
+                      loopWakeups={loopWakeups}
+                      loopWakeupSkipped={loopWakeupSkipped}
+                      loopWakeupSessionNames={loopWakeupSessionNames}
+                      liveWorkspaces={trustedLiveWorkspaces}
                       shouldRefuseManualRun={shouldRefuseScheduledManualRun}
                       overloadDetail={overloadDetail}
                       onOverloadRefused={() => {

@@ -493,3 +493,33 @@ button.workspaceIcon {
     gap: 1px;
   }
 }
+
+/* Long localized times must yield space to header actions. */
+.loopChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-end: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 40%;
+  overflow: hidden;
+}
+
+.loopChip svg {
+  width: 12px;
+  height: 12px;
+  flex: 0 0 auto;
+}
+
+.loopChipLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

@@ -240,6 +240,7 @@ In addition to the core `spawnOrAttach`, `sendPrompt`, `cancelSession`,
 | `generateSessionBtw(sessionId, question, signal?, context?)` | Answer a side question / btw prompt.          |
 | `executeShellCommand(sessionId, command, signal?, context?)` | Run a shell command on the daemon host.       |
 | `getSessionContextUsageStatus(sessionId, opts?)`             | Return context-window usage.                  |
+| `getSessionWakeupStatus(sessionId)`                          | Return the session's pending loop wakeup.     |
 | `getSessionSupportedCommandsStatus(sessionId)`               | Return available slash commands.              |
 | `getSessionTasksStatus(sessionId)`                           | Return a background-task snapshot.            |
 | `getSessionStatsStatus(sessionId)`                           | Return session usage statistics.              |

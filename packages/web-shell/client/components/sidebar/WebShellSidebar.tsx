@@ -44,6 +44,7 @@ import {
   useConnection,
   useWorkspace,
   useWorkspaceActions,
+  type DaemonLoopWakeup,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
@@ -58,6 +59,7 @@ import {
   type SessionMetadataResult,
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
+import { LoopWakeupMarker } from './LoopWakeupMarker';
 import {
   appendManagedArchivedWorkspaceOptions,
   isManagedWorkspaceFilter,
@@ -756,6 +758,9 @@ interface WebShellSidebarProps {
   onOpenManagedSessions?: () => void;
   onOpenDaemonStatus: () => void;
   onOpenScheduledTasks: () => void;
+  /** Pending loop wakeups by session id (one shared poll owned by the App).
+   * A row whose session has a not-yet-fired wakeup shows a timer marker. */
+  loopWakeups?: Map<string, DaemonLoopWakeup>;
   /** Opens the PR watches page; absent when the daemon does not list
    * `/autofix-pr` watches (`autofix_pr_watches`). */
   onOpenPrWatches?: () => void;
@@ -1327,6 +1332,7 @@ export function WebShellSidebar({
   onOpenManagedSessions,
   onOpenDaemonStatus,
   onOpenScheduledTasks,
+  loopWakeups,
   onOpenPrWatches,
   onOpenWorkflows,
   onOpenGoals,
@@ -7192,6 +7198,10 @@ export function WebShellSidebar({
           <CalendarClockIcon aria-label={t('sidebar.scheduledTasks')} />
         </span>
       ) : null;
+      const loopWakeup = loopWakeups?.get(session.sessionId);
+      const loopWakeupMarker = loopWakeup ? (
+        <LoopWakeupMarker fireAtMs={loopWakeup.fireAtMs} />
+      ) : null;
       const hasPrBadge =
         session.prs?.some((pr) => isExternalOpenUrl(pr.url)) ?? false;
       const worktreeLabel =
@@ -7362,6 +7372,7 @@ export function WebShellSidebar({
               {prBadge}
               {goalMarker}
               {scheduledTaskMarker}
+              {loopWakeupMarker}
               {gitIcon && (
                 <span className={styles.sessionGitIcon} title={gitTitle}>
                   {gitIcon}
@@ -7758,6 +7769,7 @@ export function WebShellSidebar({
                 prBadge={activePrBadge}
                 goalMarker={activeGoalMarker}
                 scheduledTaskMarker={scheduledTaskMarker}
+                loopWakeupMarker={loopWakeupMarker}
                 attention={attention}
                 needsUserInput={Boolean(needsUserInput)}
                 retryingBadge={retryingBadge}
@@ -8021,6 +8033,7 @@ export function WebShellSidebar({
       stacksById,
       language,
       t,
+      loopWakeups,
     ],
   );
 
