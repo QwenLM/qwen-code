@@ -1428,6 +1428,17 @@ button.livePendingSession:hover {
   color: var(--session-running-color, var(--agent-blue-500));
 }
 
+/* Neutral counts only, so status-tinted toggles (approval/error/running/unread)
+   keep their fill and border on phones. */
+.sidebar.mobileOpen .sessionTreeToggle:not([data-child-status]) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sidebar.mobileOpen .sessionTreeToggle:active {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .sessionTreeCountBadgeDot {
   width: 5px;
   height: 5px;
@@ -2486,6 +2497,12 @@ button.livePendingSession:hover {
   align-items: center;
   row-gap: 2px;
   padding-block: 2px 6px;
+}
+
+.sidebar.mobileOpen .sessionRowTwoLine .sessionWorktreeBadge {
+  flex: 1 1 5em;
+  min-width: 0;
+  max-width: max-content;
 }
 
 .sessionRow.detailedRow {

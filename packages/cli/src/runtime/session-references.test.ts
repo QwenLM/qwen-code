@@ -134,6 +134,13 @@ describe('session references', () => {
       .build({ session_id: sessionId, ...(cursor && { cursor }) })
       .execute(new AbortController().signal);
 
+  const localTool = (id: string) =>
+    new ReadSessionTool(
+      config,
+      (target) => (target === id ? { session_id: id } : undefined),
+      false,
+    );
+
   it('deduplicates title and UUID references without loading their transcript', async () => {
     const id = randomUUID();
     await seed(id, { cwd: path.join(workspace, '.branches', 'source') });
@@ -159,7 +166,7 @@ describe('session references', () => {
       SessionReferenceService.prototype,
       'readPage',
     );
-    const tool = new ReadSessionTool(config, (target) => target === id, false);
+    const tool = localTool(id);
 
     expect((await read(tool, unmentioned)).error).toBeDefined();
     expect(loadTranscript).not.toHaveBeenCalled();
@@ -182,7 +189,7 @@ describe('session references', () => {
     const id = randomUUID();
     await seed(id);
     expect(await resolve(`@session:${id}`)).toEqual([{ session_id: id }]);
-    const tool = new ReadSessionTool(config, (target) => target === id, false);
+    const tool = localTool(id);
     const loadTranscript = vi.spyOn(
       SessionReferenceService.prototype,
       'readPage',
@@ -200,7 +207,7 @@ describe('session references', () => {
   it('bounds an excerpt with a single oversized message', async () => {
     const id = randomUUID();
     await seed(id, { text: '<'.repeat(30_000) });
-    const tool = new ReadSessionTool(config, (target) => target === id, false);
+    const tool = localTool(id);
 
     const result = await read(tool, id);
     const content = String(result.llmContent);
@@ -233,7 +240,11 @@ describe('session references', () => {
       previous = uuid;
     }
     await fs.writeFile(file, entries.join('\n') + '\n');
-    const tool = new ReadSessionTool(config, () => true, false);
+    const tool = new ReadSessionTool(
+      config,
+      (session_id) => ({ session_id }),
+      false,
+    );
     const first = await read(tool, id);
     expect(first.error).toBeUndefined();
     const { excerpt, next_cursor: nextCursor } = JSON.parse(
@@ -269,6 +280,63 @@ describe('session references', () => {
     registry.registerTool(new ToolCallTool(registry));
     return { registry, search, setTools };
   }
+
+  it('only looks outside the workspace for missing explicit IDs', async () => {
+    const local = randomUUID();
+    const hidden = randomUUID();
+    const foreign = randomUUID();
+    await seed(local);
+    await seed(hidden, { sourceType: 'agent' });
+    const readPage = vi.fn();
+    const lookup = vi.fn().mockResolvedValue(readPage);
+    const refs = await resolveSessionReferences(
+      [local, currentId, hidden, 'Unknown', foreign.toUpperCase(), foreign].map(
+        (id) => 'session:' + id,
+      ),
+      config,
+      new AbortController().signal,
+      undefined,
+      lookup,
+    );
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(foreign);
+    expect(refs).toEqual([
+      { session_id: local },
+      { session_id: foreign, readPage },
+    ]);
+    expect(readPage).not.toHaveBeenCalled();
+  });
+
+  it('pins foreign pages to the admitted reader until the turn ends', async () => {
+    const { registry } = withBridge();
+    const id = randomUUID();
+    const readPage = vi.fn().mockResolvedValueOnce({
+      text: 'foreign excerpt',
+      truncated: true,
+      nextCursor: 'older',
+    });
+    const scope = new SessionReferenceScope(config, 'turn', () => true);
+    const first = await scope.prepare([
+      createSessionReferencePart(config, [{ session_id: id, readPage }]),
+    ]);
+    const tool = registry.getTool('read_session') as ReadSessionTool;
+    const inTurn = (cursor?: string) =>
+      promptIdContext.run('turn', () => read(tool, id, cursor));
+    expect((await inTurn()).error).toBeDefined();
+    expect(readPage).not.toHaveBeenCalled();
+    first!.accept();
+    expect((await inTurn()).llmContent).toBe('foreign excerpt');
+
+    await seed(id, { text: 'unrelated local session' });
+    const repeated = await scope.prepare([
+      createSessionReferencePart(config, [{ session_id: id }]),
+    ]);
+    repeated!.accept();
+    expect((await inTurn('older')).error).toBeDefined();
+    expect(readPage).toHaveBeenLastCalledWith('older', expect.any(AbortSignal));
+    await scope.close();
+    expect((await inTurn()).error).toBeDefined();
+    expect(readPage).toHaveBeenCalledTimes(2);
+  });
 
   it('reviews and calls read_session without changing declarations, including on retry', async () => {
     const { registry, search, setTools } = withBridge();

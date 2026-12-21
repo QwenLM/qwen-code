@@ -31,17 +31,19 @@ On desktop, press `Tab` or `Right Arrow`, or click the suggested text, to fill t
 
 Keyboard completion requires a visible hint, a caret at the end of the draft and no selection. On touch, once typing hides the suggestion, the editing row’s right arrow moves the caret instead of completing the draft.
 
-Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts and subtask summaries stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden.
+Use the task toolbar above the composer to open PR details, local conflicts or failed subtasks. Use the left and right arrow keys to move between tasks and shortcuts. Dismissing status suggestions leaves your tasks and inline suggestion available. PR prompts appear in the compact bar above the composer, while subtask drafts stay below the reply and fill an editable draft. While status actions are available, the ranked list of model suggestions stays hidden without discarding the cached suggestion group.
+
+Pressing `Escape` closes an open `@` or slash menu first. With no menu open, it dismisses the current model suggestion group (both the inline ghost and the option list) without changing your draft or attachments. An explicitly dismissed group is not restored in the same tab.
 
 ## Clickable follow-up chips
 
-In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show a clickable list of follow-up options directly below the latest assistant response instead of the single inline hint, ordered most likely first:
+In Web Shell, set `ui.followupSuggestionCount` to `2` or `3` to show follow-up options for that turn below the latest assistant response, ordered most likely first. On desktop, the first option is also offered as the inline grey completion while your draft still matches it, and the chip list shows only the remaining alternatives:
 
+- With an empty or matching draft, press `Tab` or `Right Arrow`, or click the grey completion, to fill the first option into the editor. If your draft no longer matches the first option, the first option returns to the list so it stays visible.
 - Select a suggestion to put the full text in the composer. You can also focus it and press `Enter` or `Space`. On touch devices, selecting a suggestion opens the composer if it is collapsed.
 - If you already have a draft, the suggestion starts on a new line after it. Your existing text, tags and attachments stay in place. Review the combined draft before sending it. Suggestions leave shell mode and drafts starting with `!` or `/` unchanged.
-- PR shortcuts below a reply fill the full instructions, including the PR URL. In the separate PR header details, selecting the label still sends the prompt and the pencil opens a preview.
-- Chips replace the inline ghost-text hint (and on touch devices, the single tappable fill chip) for that turn — a turn produces one face or the other, never both.
-- Typing does not hide the list. If you return to the session or reload the page in the same tab within 30 minutes of the list first appearing, Web Shell can restore a cached list without another model call. You must still be using the same server, credentials and workspace, and the list must still match the latest completed foreground reply. Used or dismissed lists do not return. Only prompts you send appear in prompt history.
+- PR shortcuts in the compact composer bar fill the full instructions, including the PR URL. In the separate PR header details, selecting the label still sends the prompt and the pencil opens a preview.
+- Typing does not hide the list. If you return to the session or reload the page in the same tab within 30 minutes of the list first appearing, Web Shell can restore a cached list without another model call. You must still be using the same server, credentials and workspace, and the list must still match the latest completed foreground reply. Used or explicitly dismissed lists do not return. Only prompts you send appear in prompt history.
 - Each chip is 2–80 characters with no word-count cap; slash (`/`) and shell (`!`) commands are never emitted as clickable chips so a single click cannot auto-execute a command.
 - `1` (the default) keeps the single inline suggestion (or single tappable fill chip on touch).
 
@@ -55,6 +57,7 @@ Phones and tablets use the plain-textarea composer with touch-specific suggestio
 - Tap the chip's dismiss button to ignore the suggestion; dismissing never pulls focus into the input or raises the keyboard.
 - Send never fills or sends a prediction, even for slash commands. Tap the single chip or use the editing row’s → key to fill a suggestion, then review the draft before sending. A fully typed command still works as usual.
 - The chip hides as soon as you start typing.
+- On touch, a group of suggestions initially shows the first option below the reply. Use the chevron to see the rest, or the × to dismiss the entire group without sending.
 - The input keeps its ordinary placeholder while the chip is shown, so the suggestion text appears only once; desktop still shows it as placeholder and ghost text. In the full-screen expanded editor the suggestion appears as that textarea's placeholder while your draft is empty.
 - In the advanced touch layout the editing row also offers cursor keys: up/down move between the lines you see on screen (including soft-wrapped lines), keep your column across short lines, and scroll long drafts to keep the cursor visible; right moves one whole character — never splitting an emoji — or accepts the visible suggestion when there is still text to add, exactly like desktop Right Arrow; a slash key inserts `/` without leaving the letter keyboard. They pause while an IME composition is active.
 
