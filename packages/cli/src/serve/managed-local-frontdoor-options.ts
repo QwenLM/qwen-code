@@ -71,6 +71,7 @@ export interface ManagedLocalServeOptions
   port: number;
   hostname?: string;
   managedOnly?: boolean;
+  resetLocalStorage?: boolean;
   dataDirectory?: string;
   approvalMode?: ManagedLocalApprovalMode;
   databaseUrl?: string;
@@ -98,6 +99,8 @@ export const SUPPORTED_MANAGED_ONLY_FLAGS: ReadonlySet<string> = new Set([
   '--managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--reset-local-storage',
+  '--no-reset-local-storage',
   '--managed-db-url',
   '--managed-db-username',
   '--managed-db-password',
@@ -124,6 +127,8 @@ export const SUPPORTED_MANAGED_LOCAL_FLAGS: ReadonlySet<string> = new Set([
   '--no-managed-only',
   '--managed-data-dir',
   '--managed-approval-mode',
+  '--reset-local-storage',
+  '--no-reset-local-storage',
   '--managed-db-url',
   '--managed-db-username',
   '--managed-db-password',
@@ -709,6 +714,9 @@ export function buildManagedLocalServeOptionsFromArgv(
       port: argv.port,
       hostname: argv.hostname,
       managedOnly: true,
+      ...(argv['reset-local-storage'] === true
+        ? { resetLocalStorage: true }
+        : {}),
       approvalMode,
       ...(argv['managed-data-dir'] !== undefined
         ? { dataDirectory: argv['managed-data-dir'] }
@@ -783,6 +791,9 @@ export function buildManagedLocalServeOptionsFromArgv(
   const options: ManagedLocalServeOptions = {
     port: argv.port,
     hostname: argv.hostname,
+    ...(argv['reset-local-storage'] === true
+      ? { resetLocalStorage: true }
+      : {}),
     approvalMode,
     ...(argv['managed-data-dir'] !== undefined
       ? { dataDirectory: argv['managed-data-dir'] }
