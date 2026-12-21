@@ -189,6 +189,49 @@ describe('shell result presentation', () => {
     render(tool('', { content: undefined, status: 'in_progress' }));
     expect(container.textContent).toContain('Waiting for output…');
     expect(container.textContent).not.toContain('Output is unavailable');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellWaiting');
+    expect(pre?.className).not.toContain('shellOutput');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).toContain('shellBodyWaiting');
+  });
+  it.each(['completed', 'cancelled', 'failed'] as const)(
+    'keeps output styling and spacing for %s cards with empty output',
+    (status) => {
+      render(tool('', { content: undefined, status }));
+      const pre = container.querySelector('[class*="shellDetails"] > pre');
+      expect(pre?.className).toContain('shellOutput');
+      expect(pre?.className).not.toContain('shellWaiting');
+      expect(
+        container.querySelector('[class*="shellBody"]')?.className,
+      ).not.toContain('shellBodyWaiting');
+    },
+  );
+  it('keeps output styling and spacing once a running card has output', () => {
+    render(tool('health OK', { status: 'in_progress' }));
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
+  });
+  it('keeps settled spacing when a sticky cancellation outlives the active status', () => {
+    render(
+      tool('', {
+        content: undefined,
+        status: 'in_progress',
+        wasCancelled: true,
+      }),
+    );
+    expect(container.textContent).toContain('Cancelled');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
   });
   it.each([
     ['cancelled', null],

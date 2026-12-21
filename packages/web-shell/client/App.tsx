@@ -207,6 +207,7 @@ import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -328,6 +329,10 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
@@ -741,6 +746,7 @@ import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverl
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
 import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
+import { ModelChannelsEnabledContext } from './ModelChannelsEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -1059,6 +1065,7 @@ interface PaneArtifactSnapshot {
 const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
+const NOOP = () => {};
 
 /** Maps each ModelDialogMode to its i18n title key — single source of truth. */
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
@@ -4305,11 +4312,19 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const imageProxyConfig = useMergedImageProxyConfig(
+    workspace.baseUrl,
+    workspace.token,
+    workspace.restFetch,
+  );
   const modelPreferencesSupported =
     standalone &&
     workspace.capabilities?.features?.includes(
       'workspace_model_preferences',
     ) === true;
+  const shellCommandEnabled = Boolean(
+    workspace.capabilities?.features?.includes(SESSION_SHELL_COMMAND_FEATURE),
+  );
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -4828,6 +4843,10 @@ export function App({
   const showModelHealth =
     !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
+  const showModelChannels =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelChannels')?.values
       .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
@@ -14695,6 +14714,7 @@ export function App({
           text: preparedPrompt,
           images,
           files,
+          shellCommandEnabled,
         })
       ) {
         pendingWelcomeToken = Symbol('pending-welcome-prompt');
@@ -15181,6 +15201,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
+      shellCommandEnabled,
     ],
   );
 
@@ -15257,6 +15278,7 @@ export function App({
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((m) => ({
         id: m.id,
+        channelKey: m.channelKey,
         label: getModelDisplayName(m.label || m.id),
         ...(m.description ? { description: m.description } : {}),
         ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
@@ -15445,15 +15467,23 @@ export function App({
       if (!workspaceCwd || !gitHubPrsSupported) return false;
       setGitDialog({
         workspaceCwd,
-        gitCwd: request.gitCwd,
-        gitSessionId: request.gitSessionId,
+        gitCwd:
+          connection.sessionId && workspaceCwd === connection.workspaceCwd
+            ? sessionWorktree?.path
+            : undefined,
         view: 'prs',
         initialPrNumber: request.number,
         initialPrUrl: request.url,
       });
       return true;
     },
-    [gitDiffWorkspaceCwd, gitHubPrsSupported],
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      gitDiffWorkspaceCwd,
+      gitHubPrsSupported,
+      sessionWorktree?.path,
+    ],
   );
   const sidebarGitCwd = (cwd: string) =>
     cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
@@ -15812,6 +15842,7 @@ export function App({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled,
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
@@ -17191,6 +17222,7 @@ export function App({
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
+            channelKey: model.channelKey,
             baseUrl: model.baseUrl,
             envKey: model.envKey,
             contextWindow: model.contextWindowSize,
@@ -24230,9 +24262,17 @@ export function App({
         // Local slash commands above stay reachable during an outage; only
         // network submissions are gated.
         return false;
-      } else if (text.startsWith('!')) {
+      } else if (
+        shellCommandEnabled &&
+        text.startsWith('!') &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
+      ) {
         const cmd = text.slice(1).trim();
         if (!cmd) return false;
+        if (hasCommandAttachments) {
+          pushToast('error', t('composerShell.attachmentsUnsupported'));
+          return false;
+        }
         const needsSession = !connectionRef.current.sessionId;
         if (
           needsSession &&
@@ -24411,6 +24451,7 @@ export function App({
       workspaceActions,
       workspace.capabilities,
       workspace.client,
+      shellCommandEnabled,
       workspaceContextActive,
       composerAttachmentsEnabled,
       effectiveSessionContext,
@@ -24696,15 +24737,19 @@ export function App({
   const userShellActions = useMemo(
     () => ({
       ...(connection.clientId ? { clientId: connection.clientId } : {}),
-      onRerunCommand: (command: string) => {
-        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
-      },
-      onEditCommand: (command: string) => {
-        expandMobileComposerIfCollapsed();
-        const editor = editorRef.current;
-        editor?.editShellCommand(command);
-        editor?.focus();
-      },
+      onRerunCommand: shellCommandEnabled
+        ? (command: string) =>
+            handleSubmitRef.current(`!${command}`, undefined, undefined, NOOP, {
+              shellMode: true,
+            })
+        : undefined,
+      onEditCommand: shellCommandEnabled
+        ? (command: string) => {
+            expandMobileComposerIfCollapsed();
+            editorRef.current?.editShellCommand(command);
+            editorRef.current?.focus();
+          }
+        : undefined,
       onCancelCommand: (command?: string, executionId?: string) =>
         executionId !== undefined
           ? sessionActions.cancelShellCommand?.(command, executionId)
@@ -24716,6 +24761,7 @@ export function App({
       expandMobileComposerIfCollapsed,
       openTerminalTab,
       sessionActions,
+      shellCommandEnabled,
       webTerminalAvailable,
     ],
   );
@@ -26663,6 +26709,7 @@ export function App({
       const text = command?.text ?? submittedText;
       if (
         !collaborationAvailable ||
+        metadata?.shellMode === true ||
         command?.text.startsWith('!') ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||
@@ -28324,6 +28371,8 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ImageProxyContext.Provider value={imageProxyConfig}>
+          <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
@@ -28500,7 +28549,12 @@ export function App({
               initialView={gitDialog.view}
               initialPrNumber={gitDialog.initialPrNumber}
               initialPrUrl={gitDialog.initialPrUrl}
-              sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              sessionId={
+                gitDialog.gitSessionId ??
+                (connection.workspaceCwd === gitDialog.workspaceCwd
+                  ? connection.sessionId
+                  : undefined)
+              }
               lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
               onOpenSession={(sessionId, targetWorkspaceCwd) => {
@@ -31293,6 +31347,7 @@ export function App({
                               prompts: queuedPrompts,
                               shellCommands: queuedShellCommands,
                               t,
+                              shellCommandEnabled,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||
@@ -31401,6 +31456,8 @@ export function App({
                           btwEnabled:
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
+                          shellModeEnabled: shellCommandEnabled,
+                          oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:
                             canInjectMidTurnMedia && !sessionWriteBlocked
@@ -32017,6 +32074,8 @@ export function App({
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
+        </ModelChannelsEnabledContext.Provider>
+        </ImageProxyContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

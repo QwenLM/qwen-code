@@ -61,7 +61,9 @@ class ManagedLocalH2MigrationTest {
     @Test
     void frozenV1BaselineDigestIsLockedAgainstInPlaceEdits() {
         assertThat(ManagedSchema.baselineDigest())
-                .as("Re-pin ManagedSchema.FROZEN_V1_SHA256 together with any V1__managed_schema.sql change.")
+                .as(
+                        "Do not edit V1__managed_schema.sql in place; add an incremental V<next>__*.sql migration"
+                                + " (or re-pin ManagedSchema.FROZEN_V1_SHA256 during a labeled breaking reset).")
                 .isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
         List<ManagedSchema.MigrationScript> chain = ManagedSchema.migrations();
         assertThat(chain).isNotEmpty();
