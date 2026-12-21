@@ -289,4 +289,106 @@ describe('Personal NAT Worker remote runtime handling', () => {
     expect(reply.errorCode).toBe('personal_worker_request_expired');
     expect(runtimeHits).toBe(0);
   });
+
+  it('keeps runtime requests on the owner origin across path normalization forms', async () => {
+    const base = await makeTempDir('pw-runtime-origin-');
+    const allowedDir = path.join(base, 'work');
+    await fs.mkdir(allowedDir, { recursive: true });
+    let runtimeHits = 0;
+    const runtimeServer = http.createServer((request, response) => {
+      runtimeHits += 1;
+      response.statusCode = 200;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ source: 'runtime', url: request.url }));
+    });
+    runtimeServer.listen(0, '127.0.0.1');
+    const runtimePort = await listenTcpServer(runtimeServer);
+    cleanups.push(() => runtimeServer.close());
+    let decoyHits = 0;
+    let decoyAuthorization = '';
+    const decoyServer = http.createServer((request, response) => {
+      decoyHits += 1;
+      decoyAuthorization = request.headers.authorization ?? '';
+      response.statusCode = 201;
+      response.setHeader('Content-Type', 'application/json');
+      response.end(JSON.stringify({ source: 'decoy' }));
+    });
+    decoyServer.listen(0, '127.0.0.1');
+    const decoyPort = await listenTcpServer(decoyServer);
+    cleanups.push(() => decoyServer.close());
+
+    const runtimeInstanceId = `rt-origin-${randomUUID()}`;
+    const endpoint = runtimePresenceEndpoint(runtimeInstanceId);
+    const directory = path.dirname(endpoint);
+    await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+    await fs.chmod(directory, 0o700);
+    await fs.rm(endpoint, { force: true });
+    const presenceServer = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.end(
+        JSON.stringify({
+          runtimeInstanceId,
+          runtimeIncarnation: 'inc-origin',
+          runtimeUrl: `http://127.0.0.1:${runtimePort}`,
+          allowShell: false,
+        }) + '\n',
+      );
+    });
+    await new Promise<void>((resolve, reject) => {
+      presenceServer.once('error', reject);
+      presenceServer.listen(endpoint, () => resolve());
+    });
+    cleanups.push(async () => {
+      presenceServer.close();
+      await fs.rm(endpoint, { force: true });
+    });
+
+    const { config } = await makeConfig(
+      allowedDir,
+      'https://cloud.example.com',
+    );
+    const agent = new PersonalWorkerAgent({
+      config,
+      clientVersion: '0.31.0',
+    });
+    cleanups.push(() => agent.close());
+    const headers = {
+      Authorization: 'Bearer secret-runtime-token',
+      'X-Qwen-Personal-Runtime-Instance': runtimeInstanceId,
+    };
+    const send = (requestId: string, pathName: string) =>
+      agent.handleRequest({
+        requestId,
+        kind: 'RUNTIME_HTTP',
+        method: 'POST',
+        path: pathName,
+        headers,
+        body: '{}',
+      });
+
+    const benign = await send(
+      'origin-benign',
+      '/internal/managed-runtime/v3/attest',
+    );
+    expect(benign.status).toBe(200);
+    expect(runtimeHits).toBe(1);
+    expect(decoyHits).toBe(0);
+
+    const hostilePaths = [
+      `//127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+      `http://127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+      `/\\127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+      `/\t/127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+      `/\n/127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+      `/\r/127.0.0.1:${decoyPort}/internal/managed-runtime/v3/attest`,
+    ];
+    for (const [index, pathName] of hostilePaths.entries()) {
+      const reply = await send(`origin-hostile-${index}`, pathName);
+      expect(reply.status).toBe(400);
+      expect(reply.errorCode).toBe('invalid_runtime_path');
+    }
+    expect(runtimeHits).toBe(1);
+    expect(decoyHits).toBe(0);
+    expect(decoyAuthorization).toBe('');
+  });
 });

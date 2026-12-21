@@ -678,12 +678,26 @@ export class PersonalWorkerAgent {
         'runtime_not_found',
       );
     }
-    if (!req.path.startsWith('/') || req.path.startsWith('//')) {
+    let runtimeOrigin: string | undefined;
+    let resolvedRuntimeUrl: URL | undefined;
+    try {
+      runtimeOrigin = new URL(runtimeUrl).origin;
+      resolvedRuntimeUrl = req.path.startsWith('/')
+        ? new URL(req.path, runtimeUrl)
+        : undefined;
+    } catch {
+      resolvedRuntimeUrl = undefined;
+    }
+    if (
+      !runtimeOrigin ||
+      !resolvedRuntimeUrl ||
+      resolvedRuntimeUrl.origin !== runtimeOrigin
+    ) {
       return this.#jsonReply(
         400,
         {
           code: 'invalid_runtime_path',
-          error: 'Runtime request path must be an absolute path.',
+          error: 'Runtime request path must stay on the runtime origin.',
         },
         'invalid_runtime_path',
       );

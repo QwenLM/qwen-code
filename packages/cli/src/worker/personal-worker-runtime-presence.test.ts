@@ -204,4 +204,28 @@ describe('personal worker runtime presence', () => {
     );
     expect(JSON.parse(stdout)).toMatchObject({ state: 'absent' });
   });
+
+  it('returns unknown when the shared directory has group or world permissions', async () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const runtimeInstanceId = `rt-presence-mode-${randomUUID()}`;
+    const endpoint = runtimePresenceEndpoint(runtimeInstanceId);
+    const directoryPath = path.dirname(endpoint);
+    const realUid = typeof process.getuid === 'function' ? process.getuid() : 0;
+    const moduleUrl = pathToFileURL(PRESENCE_MODULE_PATH).href;
+    const script = `const fs = (await import('node:fs')).default;\nconst realLstat = fs.promises.lstat.bind(fs.promises);\nfs.promises.lstat = async (target, options) => {\n  if (String(target) === ${JSON.stringify(directoryPath)}) {\n    return { isDirectory: () => true, uid: ${realUid}, mode: 0o755 };\n  }\n  return realLstat(target, options);\n};\nconst presence = await import(${JSON.stringify(moduleUrl)});\nconst result = await presence.probeRuntimePresence(process.env.TEST_RUNTIME_ID);\nprocess.stdout.write(JSON.stringify(result));\n`;
+    const { stdout } = await execFileAsync(
+      process.execPath,
+      ['--experimental-strip-types', '--input-type=module', '-e', script],
+      {
+        env: { ...process.env, TEST_RUNTIME_ID: runtimeInstanceId },
+        timeout: 10_000,
+      },
+    );
+    expect(JSON.parse(stdout)).toMatchObject({
+      state: 'unknown',
+      reason: 'presence_directory_unverified',
+    });
+  });
 });
