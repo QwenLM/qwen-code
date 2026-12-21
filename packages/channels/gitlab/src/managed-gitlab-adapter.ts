@@ -389,6 +389,11 @@ export class ManagedGitlabAdapter {
   private abort?: AbortController;
   private loop?: Promise<void>;
   private loggedNoClaimSlot = false;
+  private skippedRollback: {
+    skippedTodos: number[];
+    lastTodoId: number;
+    lastTodoIdForLog: number;
+  } | null = null;
 
   constructor(options: ManagedGitlabAdapterOptions) {
     this.settings = gitlabSettings(options.config, options.rawConfig);
@@ -480,6 +485,7 @@ export class ManagedGitlabAdapter {
         outbound: [],
       };
       this.driver.rearmStallIfHeld(this.state);
+      this.skippedRollback = null;
       this.persist();
       this.abort = new AbortController();
       this.running = true;
@@ -597,28 +603,41 @@ export class ManagedGitlabAdapter {
     }
   }
 
-  private markTodoSkipped(todoId: number): boolean {
+  private recordSkippedTodo(todoId: number): void {
     const state = this.state!;
-    const previousSkipped = state.cursor.skippedTodos;
-    const previousLastTodoId = state.cursor.lastTodoId;
-    const alreadySkipped = includesSortedTodoId(previousSkipped, todoId);
-    if (!alreadySkipped) {
-      state.cursor.skippedTodos = insertSortedTodoId(previousSkipped, todoId);
+    if (!this.skippedRollback) {
+      this.skippedRollback = {
+        skippedTodos: state.cursor.skippedTodos,
+        lastTodoId: state.cursor.lastTodoId,
+        lastTodoIdForLog: todoId,
+      };
     }
-    if (todoId > previousLastTodoId) {
+    this.skippedRollback.lastTodoIdForLog = todoId;
+    if (!includesSortedTodoId(state.cursor.skippedTodos, todoId)) {
+      state.cursor.skippedTodos = insertSortedTodoId(
+        state.cursor.skippedTodos,
+        todoId,
+      );
+    }
+    if (todoId > state.cursor.lastTodoId) {
       state.cursor.lastTodoId = todoId;
     }
-    if (alreadySkipped && state.cursor.lastTodoId === previousLastTodoId) {
-      return true;
-    }
+  }
+
+  private flushSkippedTodos(): boolean {
+    if (!this.skippedRollback) return true;
+    const rollback = this.skippedRollback;
     try {
       this.persist();
+      this.skippedRollback = null;
       return true;
     } catch (error) {
-      state.cursor.skippedTodos = previousSkipped;
-      state.cursor.lastTodoId = previousLastTodoId;
+      const state = this.state!;
+      state.cursor.skippedTodos = rollback.skippedTodos;
+      state.cursor.lastTodoId = rollback.lastTodoId;
+      this.skippedRollback = null;
       this.log(
-        `Managed GitLab could not persist skipped todo ${todoId}: ${managedPersistErrorText(error)}; retrying on the next tick.`,
+        `Managed GitLab could not persist skipped todo ${rollback.lastTodoIdForLog}: ${managedPersistErrorText(error)}; retrying on the next tick.`,
       );
       return false;
     }
@@ -713,7 +732,7 @@ export class ManagedGitlabAdapter {
       }
 
       if (todo.target_type !== 'Issue' && todo.target_type !== 'MergeRequest') {
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
       const targetType: GitlabTargetType =
@@ -726,7 +745,7 @@ export class ManagedGitlabAdapter {
         !Number.isSafeInteger(iid) ||
         iid < 1
       ) {
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -735,7 +754,7 @@ export class ManagedGitlabAdapter {
         !authorUsername ||
         authorUsername.toLowerCase() === this.botUsername!.toLowerCase()
       ) {
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -744,7 +763,7 @@ export class ManagedGitlabAdapter {
         todo.action_name,
       );
       if (!template) {
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -753,7 +772,7 @@ export class ManagedGitlabAdapter {
         this.log(
           `Managed GitLab project ${normalizedProject} is not allowed; todo ${todo.id} skipped.`,
         );
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -762,7 +781,7 @@ export class ManagedGitlabAdapter {
         this.log(
           `Managed GitLab sender ${senderId} is not allowed; todo ${todo.id} skipped.`,
         );
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -796,7 +815,7 @@ export class ManagedGitlabAdapter {
             this.log(
               `Managed GitLab drops unreadable target ${rawProjectPath} ${targetType}:${iid} for todo ${todo.id}: ${String(error)}`,
             );
-            if (!this.markTodoSkipped(todo.id)) return;
+            this.recordSkippedTodo(todo.id);
             continue;
           }
           this.log(
@@ -812,7 +831,7 @@ export class ManagedGitlabAdapter {
         : description || todo.body || '';
       const cleanedBody = stripBotMention(rawBody, this.botUsername!).trim();
       if (!cleanedBody) {
-        if (!this.markTodoSkipped(todo.id)) return;
+        this.recordSkippedTodo(todo.id);
         continue;
       }
 
@@ -871,6 +890,7 @@ export class ManagedGitlabAdapter {
         );
         return;
       }
+      this.skippedRollback = null;
       stagedAny = true;
 
       if (!this.running || this.ownershipLost) return;
@@ -882,6 +902,8 @@ export class ManagedGitlabAdapter {
         );
       }
     }
+
+    if (!this.flushSkippedTodos()) return;
 
     if (
       stagedAny &&

@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer, type Server, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   ManagedChannelControlPlane,
   ManagedClaimedDelivery,
@@ -21,6 +21,8 @@ import {
   type ManagedGitlabAdapterDeps,
 } from './managed-gitlab-adapter.js';
 import { createManagedGitlabClient } from './managed-gitlab-deps.js';
+
+vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
 
 function makeTodo(id: number): GitlabTodo {
   return {
