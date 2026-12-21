@@ -946,7 +946,8 @@ const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
   'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
 type ManagedConversationBinding = {
   expectation: BridgeConversationDirectoryExpectation;
-  assertIdentity: () => Promise<void>;
+  assertIdentity: (released?: boolean) => Promise<void>;
+  disposePins?: () => void;
   state: 'pending' | 'committed' | 'released';
 };
 
@@ -4583,9 +4584,11 @@ export class Session implements SessionContext {
 
   installPendingManagedConversationBinding(
     expectation: BridgeConversationDirectoryExpectation,
-    assertIdentity: () => Promise<void>,
+    assertIdentity: ManagedConversationBinding['assertIdentity'],
+    disposePins?: () => void,
   ): void {
     if (
+      this.disposed ||
       !this.requiresManagedConversationBinding ||
       expectation.canonicalSessionId !== this.sessionId
     ) {
@@ -4601,9 +4604,11 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
+    this.managedConversationBinding?.disposePins?.();
     this.managedConversationBinding = {
       expectation,
       assertIdentity,
+      disposePins,
       state: 'pending',
     };
   }
@@ -4737,7 +4742,10 @@ export class Session implements SessionContext {
     ) {
       throw managedConversationBindingError();
     }
-    await binding.assertIdentity();
+    await binding.assertIdentity(true);
+    if (this.disposed || this.managedConversationBinding !== binding) {
+      throw managedConversationBindingError();
+    }
   }
 
   #isAutomaticWorkHeld(): boolean {
@@ -5181,6 +5189,7 @@ export class Session implements SessionContext {
   }
 
   dispose(): void {
+    this.managedConversationBinding?.disposePins?.();
     this.retryStatusNotifier.clear();
     disposeSessionRecap(this);
     this.disposed = true;

@@ -100,7 +100,14 @@ function hasDescendantWildcardAfterHas(selector: string): boolean {
       else if (selector[cursor] === ')') depth -= 1;
       cursor += 1;
     }
-    if (depth === 0 && /^\s*\*/.test(selector.slice(cursor))) {
+    // A bare :not(...) filters a universal subject. Both it and > * can
+    // invalidate an entire subtree in hosts with their own :has() rules.
+    const tail = selector.slice(cursor);
+    if (
+      depth === 0 &&
+      (/^\s*\*/.test(tail) ||
+        /^[^,]*>\s*(?:\*|:not\([^()]+\))(?=,|$)/.test(tail))
+    ) {
       return true;
     }
     index = selector.indexOf(':has(', index + 1);

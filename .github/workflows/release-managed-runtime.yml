@@ -85,7 +85,10 @@ jobs:
     needs: ['prepare']
     if: "${{ needs.prepare.outputs.eligible == 'true' }}"
     runs-on: 'ubuntu-latest'
-    timeout-minutes: 90
+    # Full isolated verification (-DforkCount=1 -DreuseForks=false) reached ~87m on
+    # v0.30.9 and timed out at 90m on v0.30.9-nightly; keep 2x headroom without
+    # loosening per-class fork isolation or risking OOM on older release tags.
+    timeout-minutes: 180
     permissions:
       contents: 'read'
     env:
