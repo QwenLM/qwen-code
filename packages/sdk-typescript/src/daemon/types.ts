@@ -101,6 +101,7 @@ export type {
   KnownDaemonSessionArtifactTurnAction,
 } from './session-artifacts.js';
 export type * from './session-pr-types.js';
+export type * from './session-portability/types.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
