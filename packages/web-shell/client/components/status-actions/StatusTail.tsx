@@ -44,7 +44,8 @@ interface Settings {
   settings: readonly { key: string; values: { effective?: unknown } }[];
 }
 
-interface Options extends Omit<StatusInput, 'sessionId' | 'checkout'> {
+interface Options
+  extends Omit<StatusInput, 'sessionId' | 'checkout' | 'skipPrNumbers'> {
   language: WebShellLanguage;
   prOptions?: PrSuggestionOptions;
   idle: boolean;
@@ -115,10 +116,14 @@ export function useStatusTail(options: Options) {
   const items =
     visible && !blocked
       ? statusActions(
-          { ...options, checkout, sessionId: connection.sessionId },
+          {
+            ...options,
+            checkout,
+            sessionId: connection.sessionId,
+            skipPrNumbers: quick?.suppressedPrNumbers,
+          },
           Date.now(),
-        ).filter(({ kind, number }) => {
-          if (quick && number !== undefined) return false;
+        ).filter(({ kind }) => {
           if (
             (kind === 'failed' || kind === 'analyze' || kind === 'retry') &&
             (!options.showTasks || !onTasks)
@@ -142,7 +147,7 @@ export function useStatusTail(options: Options) {
   const pr = items.find((item) => item.number !== undefined);
   useEffect(
     () => setTrigger(null),
-    [sessionKey, pr?.number, pr?.kind, quick?.prNumber],
+    [sessionKey, pr?.number, pr?.kind, quick?.barPrNumber],
   );
   const drafts = items.filter(isStatusDraftAction);
   const views = items.filter(({ kind }) => !isStatusDraftKind(kind));
@@ -202,7 +207,7 @@ export function useStatusTail(options: Options) {
         })),
       }
     : undefined;
-  const sheet = (pr || quick) && summary && trigger && (
+  const sheet = (pr || quick?.bar) && summary && trigger && (
     <SessionActionSheet
       open
       onOpenChange={(open) => {

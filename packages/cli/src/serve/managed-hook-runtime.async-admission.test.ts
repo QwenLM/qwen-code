@@ -231,6 +231,91 @@ describe('ManagedHookRuntime first answer', () => {
     });
   });
 
+  function slowStart(
+    processes: ReturnType<typeof owners>,
+    failure?: Error,
+  ): () => void {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const start = processes.start.getMockImplementation()!;
+    processes.start.mockImplementationOnce(async (input) => {
+      await gate;
+      if (failure) throw failure;
+      return start(input);
+    });
+    return release;
+  }
+
+  function track<T>(promise: Promise<T>) {
+    const tracked = { promise, answered: false };
+    void promise.finally(() => {
+      tracked.answered = true;
+    });
+    return tracked;
+  }
+
+  it('withholds running from every answer until a slow owner has started', async () => {
+    const processes = owners();
+    const release = slowStart(processes);
+    const instance = runtime(definition(true), processes);
+    const call = request();
+
+    const first = track(instance.control('runtime-session', call));
+    await vi.waitFor(() => expect(processes.start).toHaveBeenCalledOnce());
+    const lookup = track(status(instance));
+    const retry = track(instance.control('runtime-session', call));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([first.answered, lookup.answered, retry.answered]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+
+    release();
+    const running = { operationId: 'execution', state: 'running' };
+    expect(await first.promise).toEqual(running);
+    expect(await lookup.promise).toEqual(running);
+    expect(await retry.promise).toEqual(running);
+
+    processes.exit();
+    await vi.waitFor(async () =>
+      expect(await status(instance)).toMatchObject({
+        state: 'settled',
+        result: { success: true, outcome: 'success' },
+      }),
+    );
+    expect(processes.start).toHaveBeenCalledOnce();
+  });
+
+  it('answers a slow failed owner start with that failure, never running', async () => {
+    const processes = owners();
+    const release = slowStart(
+      processes,
+      new Error('Extension process failed to start.'),
+    );
+    const instance = runtime(definition(true), processes);
+    const call = request();
+
+    const first = track(instance.control('runtime-session', call));
+    await vi.waitFor(() => expect(processes.start).toHaveBeenCalledOnce());
+    const lookup = track(status(instance));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect([first.answered, lookup.answered]).toEqual([false, false]);
+
+    release();
+    const failed = {
+      operationId: 'execution',
+      state: 'outcome_unknown',
+      error: { code: 'managed_hook_execution_failed' },
+    };
+    expect(await first.promise).toEqual(failed);
+    expect(await lookup.promise).toEqual(failed);
+    expect(await instance.control('runtime-session', call)).toEqual(failed);
+    expect(processes.start).toHaveBeenCalledOnce();
+  });
+
   it('keeps a sync command answer waiting for its result', async () => {
     const processes = owners();
     const instance = runtime(definition(false), processes);
