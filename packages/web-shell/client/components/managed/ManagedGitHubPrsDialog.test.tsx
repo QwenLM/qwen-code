@@ -13,6 +13,22 @@ import type {
   ManagedAgentSessionSummary,
 } from './managed-agent-provider';
 
+if (!globalThis.PointerEvent) {
+  globalThis.PointerEvent = MouseEvent as typeof PointerEvent;
+}
+if (!Element.prototype.hasPointerCapture) {
+  Element.prototype.hasPointerCapture = () => false;
+}
+if (!Element.prototype.setPointerCapture) {
+  Element.prototype.setPointerCapture = () => {};
+}
+if (!Element.prototype.releasePointerCapture) {
+  Element.prototype.releasePointerCapture = () => {};
+}
+if (!Element.prototype.scrollIntoView) {
+  Element.prototype.scrollIntoView = () => {};
+}
+
 function makeSession(
   overrides: Partial<ManagedAgentSessionSummary> = {},
 ): ManagedAgentSessionSummary {
@@ -387,6 +403,123 @@ describe('Managed shared GitHub PR UI', () => {
       jumpBtn!.click();
     });
     expect(onOpenSession).toHaveBeenCalledWith('session-linked-88', 'ws-1');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists all linked sessions in a read-only dropdown and jumps to the selected session', async () => {
+    const onOpenSession = vi.fn();
+    const onClose = vi.fn();
+    const githubPrs: NonNullable<ManagedAgentProvider['githubPrs']> = {
+      bindSessionPr: vi.fn(),
+      unbindSessionPr: vi.fn(),
+      refreshSessionPrs: vi.fn(),
+      listWorkspacePrs: vi.fn().mockResolvedValue({
+        v: 1,
+        workspaceCwd: 'ws-1',
+        available: true,
+        truncated: false,
+        fetchedAt: Date.parse('2026-12-19T08:00:00Z'),
+        limit: 30,
+        pullRequests: [
+          {
+            number: 88,
+            title: 'Multi-session PR',
+            url: 'https://github.com/org/repo/pull/88',
+            state: 'open',
+            headRefName: 'feat/shared',
+            baseRefName: 'main',
+            author: 'alice',
+            updatedAt: Math.floor(Date.parse('2026-12-19T08:00:00Z') / 1000),
+            reviewDecision: null,
+            checks: 'passing',
+          },
+        ],
+      }),
+      listWorkspacePrFiles: vi.fn(),
+      getCredentialStatus: vi.fn().mockResolvedValue({
+        workspaceId: 'ws-1',
+        configured: true,
+        source: 'workspace',
+        host: 'github.com',
+        localGhFallbackEnabled: false,
+      }),
+      setCredential: vi.fn(),
+    };
+
+    await act(async () => {
+      root.render(
+        <I18nProvider initialLanguage="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <ManagedGitHubPrsDialog
+              githubPrs={githubPrs}
+              workspaceId="ws-1"
+              workspaceLabel="Repo"
+              clientId="client-1"
+              sessions={[
+                makeSession({
+                  sessionId: 'session-alpha',
+                  title: 'Alpha review',
+                  prs: [
+                    {
+                      number: 88,
+                      url: 'https://github.com/org/repo/pull/88',
+                      state: 'open',
+                    },
+                  ],
+                }),
+                makeSession({
+                  sessionId: 'session-beta',
+                  title: 'Beta follow-up',
+                  prs: [
+                    {
+                      number: 88,
+                      url: 'https://github.com/org/repo/pull/88/',
+                      state: 'open',
+                    },
+                  ],
+                }),
+              ]}
+              onOpenSession={onOpenSession}
+              onClose={onClose}
+            />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const trigger = portal.querySelector<HTMLButtonElement>(
+      '[data-testid="github-pr-linked-session-88"]',
+    );
+    expect(trigger).not.toBeNull();
+    expect(trigger!.textContent).toContain('+1');
+    expect(
+      portal.querySelector('[data-testid="github-pr-more-actions-88"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      trigger!.dispatchEvent(
+        new PointerEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+      trigger!.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+      trigger!.click();
+      await Promise.resolve();
+    });
+
+    const items = Array.from(
+      portal.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    );
+    expect(items).toHaveLength(2);
+    expect(items[0]!.textContent).toContain('Alpha review');
+    expect(items[1]!.textContent).toContain('Beta follow-up');
+
+    await act(async () => {
+      items[1]!.click();
+      await Promise.resolve();
+    });
+    expect(onOpenSession).toHaveBeenCalledWith('session-beta', 'ws-1');
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
