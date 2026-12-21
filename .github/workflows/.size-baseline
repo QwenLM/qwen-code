@@ -40,6 +40,8 @@
 2981 macos-native-helpers-sign.yml
 14543 managed-agent-gate.yml
 7194 managed-agent-loop.yml
+2750 managed-schema-reset-recheck.yml
+2166 managed-schema-reset-signal.yml
 65666 main-ci-failure-issue.yml
 18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
@@ -52,7 +54,7 @@
 369 qwen-autofix-pr.yml
 461115 qwen-autofix.yml
 70473 qwen-ci-flaky-rerun.yml
-330901 qwen-code-pr-review.yml
+339076 qwen-code-pr-review.yml
 107075 qwen-fleet-shepherd.yml
 22680 qwen-issue-followup-bot.yml
 11687 qwen-pr-safety-precheck.yml

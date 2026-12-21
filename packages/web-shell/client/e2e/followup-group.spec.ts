@@ -109,6 +109,17 @@ test('desktop multi options complete from the first ghost and keep it on mismatc
   await expect(ghost).toHaveText(suggestions[0]);
   await expect(chips).toHaveText(suggestions.slice(1));
 
+  const firstChip = chips.first();
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 10_000);
+  await firstChip.hover();
+  await page.clock.runFor(16);
+  await expect(firstChip).not.toHaveAttribute('title');
+  await expect(
+    page.locator('[data-web-shell-portal-root]').getByRole('tooltip'),
+  ).toHaveText('Review changes');
+  await page.clock.resume();
+
   const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
   await editor.click();
   await page.keyboard.type('zzz');
