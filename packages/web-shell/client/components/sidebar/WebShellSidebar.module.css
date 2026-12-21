@@ -1428,6 +1428,17 @@ button.livePendingSession:hover {
   color: var(--session-running-color, var(--agent-blue-500));
 }
 
+/* Neutral counts only, so status-tinted toggles (approval/error/running/unread)
+   keep their fill and border on phones. */
+.sidebar.mobileOpen .sessionTreeToggle:not([data-child-status]) {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sidebar.mobileOpen .sessionTreeToggle:active {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+
 .sessionTreeCountBadgeDot {
   width: 5px;
   height: 5px;
@@ -2488,6 +2499,12 @@ button.livePendingSession:hover {
   padding-block: 2px 6px;
 }
 
+.sidebar.mobileOpen .sessionRowTwoLine .sessionWorktreeBadge {
+  flex: 1 1 5em;
+  min-width: 0;
+  max-width: max-content;
+}
+
 .sessionRow.detailedRow {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
@@ -2665,11 +2682,12 @@ button.livePendingSession:hover {
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label. */
+/* Keep the full PR hit area below the title while raising its label.
+   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
 .sidebar[data-action-sheet]
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionSecondaryMeta
-  > * {
+  > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 

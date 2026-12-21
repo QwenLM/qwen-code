@@ -29,6 +29,7 @@ import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-ses
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
 import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
@@ -349,6 +350,8 @@ const EN: Messages = {
   'managed.more': 'Load more',
   'managed.titleSearch': 'Search session titles',
   'managed.titleSearchPlaceholder': 'Filter by title…',
+  'managed.searchTruncated':
+    'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
   'managed.queue.paused': 'Paused',
@@ -3135,6 +3138,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.untitledSession': 'Untitled session',
   'user.sentFrom': (v) => `From ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `To ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Parent session · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Parent session · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Sent by person',
   'sidebar.projectFallback': 'Workspace',
   'sidebar.sessionsOverview': 'Session Overview',
   'sidebar.splitView': 'Split View',
@@ -6127,6 +6134,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...(import.meta.env.MODE === 'transcript'
     ? {}
     : BACKGROUND_STATUS_MESSAGES_EN),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : REMOTE_ACCESS_APPROVAL_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,

@@ -268,6 +268,11 @@ class RemoteShellCapture implements ManagedShellCaptureSink {
   setProcessResult(result: ShellExecutionResult): void {
     this.processResult = result;
   }
+  releasePayloads(): void {
+    this.processResult = null;
+    this.finalizedResult = undefined;
+    this.lostCaptureResult = undefined;
+  }
   setStopRequested(): void {
     this.stopRequested = true;
   }
@@ -432,7 +437,7 @@ export class ManagedShellPublisherRegistry
     {
       descriptor: ShellPublisherDescriptor;
       traceHeaders: Record<string, string>;
-      sink: RemoteShellCapture;
+      sink?: RemoteShellCapture;
     }
   >();
   /** Phase 3b: worker-owned background runs, keyed by executionCallId. */
@@ -893,6 +898,14 @@ export class ManagedShellPublisherRegistry
     void workerRun.sink.close();
   }
 
+  releaseExecution(executionCallId: string): void {
+    const execution = this.executions.get(executionCallId);
+    if (!execution) return;
+    execution.sink?.releasePayloads();
+    execution.sink = undefined;
+    execution.traceHeaders = {};
+  }
+
   async accept(
     identity: ToolResultExpectedIdentity,
     envelope: ToolResultEnvelope,
@@ -915,7 +928,7 @@ export class ManagedShellPublisherRegistry
       deliveryStatus: 'blocked',
       historyRevision: null,
     });
-    if (execution.sink.isLostCaptureResult(envelope)) return blocked();
+    if (execution.sink?.isLostCaptureResult(envelope)) return blocked();
     let response: unknown;
     try {
       response = await rpc(
@@ -930,7 +943,7 @@ export class ManagedShellPublisherRegistry
     } catch (cause) {
       if (
         !publisherUnreachable(cause) ||
-        !execution.sink.recordPublisherLoss(envelope)
+        !execution.sink?.recordPublisherLoss(envelope)
       )
         throw cause;
       debugLogger.debug(
@@ -954,6 +967,7 @@ export class ManagedShellPublisherRegistry
         : receipt.historyRevision !== null)
     )
       throw new Error('Shell publisher receipt changed.');
+    this.releaseExecution(identity.executionCallId);
     return receipt;
   }
 }

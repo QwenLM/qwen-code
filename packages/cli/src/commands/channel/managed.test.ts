@@ -8,16 +8,28 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   loadChannelsConfig: vi.fn(() => ({})),
+  loadChannelsFromExtensions: vi.fn(async () => 0),
   parseConfiguredChannels: vi.fn(),
+  getPlugin: vi.fn(async (): Promise<unknown> => undefined),
   loadSettings: vi.fn(() => ({
     merged: { proxy: 'http://proxy.internal:8080' },
   })),
   resolveProxyUrl: vi.fn(() => 'http://proxy.internal:8080'),
+  createScopedProxyFetch: vi.fn(() => vi.fn()),
   wecomConnect: vi.fn(async () => undefined),
   wecomDisconnect: vi.fn(async () => undefined),
   feishuConnect: vi.fn(async () => undefined),
   feishuDisconnect: vi.fn(async () => undefined),
   createManagedFeishuDeps: vi.fn(() => ({})),
+  weixinConnect: vi.fn(async () => undefined),
+  weixinDisconnect: vi.fn(async () => undefined),
+  createManagedWeixinDeps: vi.fn(() => ({})),
+  weixinSettings: vi.fn(() => ({
+    token: 'wx-token',
+    baseUrl: 'https://ilinkai.weixin.qq.com',
+    accountId: 'wx-user-1',
+    pollInterval: 2000,
+  })),
   qqConnect: vi.fn(async () => undefined),
   qqDisconnect: vi.fn(async () => undefined),
   createManagedQqDeps: vi.fn(() => ({})),
@@ -32,13 +44,21 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('./runtime.js', () => ({
   loadChannelsConfig: mocks.loadChannelsConfig,
+  loadChannelsFromExtensions: mocks.loadChannelsFromExtensions,
   parseConfiguredChannels: mocks.parseConfiguredChannels,
 }));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mocks.getPlugin,
+  }),
+);
 vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: mocks.loadSettings,
 }));
 vi.mock('./proxy.js', () => ({
   resolveProxyUrl: mocks.resolveProxyUrl,
+  createScopedProxyFetch: mocks.createScopedProxyFetch,
 }));
 vi.mock('./managed-channel-client.js', () => ({
   HttpManagedChannelControlPlane: vi.fn(),
@@ -63,6 +83,15 @@ vi.mock('@qwen-code/channel-feishu', () => ({
     clientSecret: 'sec_a',
     pollInterval: 2000,
   })),
+}));
+vi.mock('@qwen-code/channel-weixin', () => ({
+  ManagedWeixinAdapter: vi.fn().mockImplementation(() => ({
+    connect: mocks.weixinConnect,
+    disconnect: mocks.weixinDisconnect,
+    generation: 1,
+  })),
+  createManagedWeixinDeps: mocks.createManagedWeixinDeps,
+  weixinSettings: mocks.weixinSettings,
 }));
 vi.mock('@qwen-code/channel-qqbot', () => ({
   ManagedQqAdapter: mocks.managedQqAdapterCtor.mockImplementation(() => ({
@@ -139,6 +168,38 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
     expect(mocks.feishuDisconnect).toHaveBeenCalledTimes(1);
   });
 
+  it('dispatches weixin channels with resolved credentials and proxy through the unified entry', async () => {
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      {
+        name: 'wx-main',
+        config: {
+          type: 'weixin',
+          cwd: '/workspace',
+        },
+      },
+    ]);
+    const running = handler(argv('wx-main'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(mocks.weixinSettings).toHaveBeenCalledWith({
+      type: 'weixin',
+      cwd: '/workspace',
+    });
+    expect(mocks.createManagedWeixinDeps).toHaveBeenCalledWith({
+      baseUrl: 'https://ilinkai.weixin.qq.com',
+      token: 'wx-token',
+      fetchImpl: expect.any(Function),
+    });
+    expect(mocks.weixinConnect).toHaveBeenCalledTimes(1);
+    expect(mocks.weixinDisconnect).toHaveBeenCalledTimes(1);
+  });
+
   it('dispatches qq channels with pre-resolved settings passed once to deps and adapter', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
       {
@@ -180,7 +241,70 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
       { name: 'tg', config: { type: 'telegram', cwd: '/workspace' } },
     ]);
     await expect(handler(argv('tg'))).rejects.toThrow(
-      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, qq/,
+      /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq/,
+    );
+  });
+
+  it('dispatches extension plugin channels through createManagedAdapter', async () => {
+    const extensionConnect = vi.fn(async () => undefined);
+    const extensionDisconnect = vi.fn(async () => undefined);
+    const createManagedAdapter = vi.fn(async () => ({
+      connect: extensionConnect,
+      disconnect: extensionDisconnect,
+      generation: 1,
+    }));
+    mocks.getPlugin.mockResolvedValueOnce({
+      channelType: 'demo-ext',
+      displayName: 'Demo Extension',
+      createManagedAdapter,
+    });
+    const parsed = {
+      name: 'ext-bot',
+      config: {
+        type: 'demo-ext',
+        cwd: '/workspace',
+        repos: ['team/repo'],
+      },
+      rawConfig: { type: 'demo-ext', repos: ['team/repo'] },
+    };
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([parsed]);
+
+    const running = handler(argv('ext-bot'));
+    await new Promise((resolve) => setImmediate(resolve));
+    process.emit('SIGINT');
+    await running;
+
+    expect(mocks.loadChannelsFromExtensions).toHaveBeenCalledWith('/workspace');
+    expect(mocks.getPlugin).toHaveBeenCalledWith('demo-ext');
+    expect(mocks.loadSettings).toHaveBeenCalledWith('/workspace');
+    expect(mocks.resolveProxyUrl).toHaveBeenCalledWith(
+      undefined,
+      'http://proxy.internal:8080',
+    );
+    expect(createManagedAdapter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'ext-bot',
+        cwd: '/workspace',
+        config: parsed.config,
+        rawConfig: parsed.rawConfig,
+        proxy: 'http://proxy.internal:8080',
+        controlPlane: expect.anything(),
+      }),
+    );
+    expect(extensionConnect).toHaveBeenCalledTimes(1);
+    expect(extensionDisconnect).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects extension plugins that do not provide a managed adapter', async () => {
+    mocks.getPlugin.mockResolvedValueOnce({
+      channelType: 'demo-ext',
+      displayName: 'Demo Extension',
+    });
+    mocks.parseConfiguredChannels.mockResolvedValueOnce([
+      { name: 'ext-bot', config: { type: 'demo-ext', cwd: '/workspace' } },
+    ]);
+    await expect(handler(argv('ext-bot'))).rejects.toThrow(
+      /not enabled on the managed path/,
     );
   });
 });
