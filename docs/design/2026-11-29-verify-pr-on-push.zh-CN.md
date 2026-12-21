@@ -25,7 +25,7 @@ workflow 里写明了它为什么不自动，理由是 **agent 预算，不是�
 - **triage 保持原有触发面。** 只有 `opened` 与 `ready_for_review`。一次 push 不该重跑静态分析。`should_run` 继续承载 triage 的判定；verify 车道读 `verify_lane`，由 `authorize` 单独输出。
 - **手动 `/verify` 路径完全不动**，包括它的赞助模型：有 write 的评论者可以赞助无 write 作者的代码，这会选中 `external` 控制集（钉住 head OID、执行前风险筛、运行前后各一次工作区清理）。
 - **`publish-verify` 仍留在 `ubuntu-latest`。** 它持有 `CI_BOT_PAT` 与 OSS 密钥对，不能与它所报告的代码共用同一机器类。
-- **执行时复权保留。** `verify` job 启动后会重新检查作者的 write 权限，所以排队期间被撤销权限仍会拒绝执行。对于自动触发的 fork 轮次（`AUTOMATIC_FORK_ROUND=true`），还会通过 `pulls/{N}` 复核实时 head 仓库仍为 `QwenLM/qwen-code` 或作者本人拥有的个人 `User` fork（接口读不到或返回异常时失败走基础设施通告；若 fork 已删除或已转移则走真实 skip），并将实时 `headRefOid` 与 `authorize` 产出的 `verify_head_oid` 比对；若 head 发生移动或 `verify_head_oid` 为空，则将 `effective_trust` 降级为 `external`（启用执行前风险筛与运行前后工作区清理）。
+- **执行时复权保留——在可信 pre-flight 里。** `qwen-verify-preflight.yml` 在持有该 PR 并发组期间重新检查作者的 write 权限，所以排队等在飞轮次（预算约 6.8h）期间被撤销权限仍会拒绝执行。这道检查无法跟着执行器进入无 PAT 的 `verify` job（原因见「已知边界」），于是 `verify` 改为给决定的时效设上界：pre-flight 在输出决定时一并输出 `authorized_at`，执行器的 restore 步骤——在分配到 runner 之后、任何 checkout 之前——拒绝超过 1800s 的决定，也拒绝时间戳不可用的决定，并且不写判定直接退出，从而走基础设施通告。对于自动触发的 fork 轮次（`AUTOMATIC_FORK_ROUND=true`），pre-flight 还会通过 `pulls/{N}` 复核实时 head 仓库仍为 `QwenLM/qwen-code` 或作者本人拥有的个人 `User` fork（接口读不到或返回异常时失败走基础设施通告；若 fork 已删除或已转移则走真实 skip），并将实时 `headRefOid` 与 `authorize` 产出的 `verify_head_oid` 比对；若 head 发生移动或 `verify_head_oid` 为空，则将 `effective_trust` 降级为 `external`（启用执行前风险筛与运行前后工作区清理）。
 
 ### 车道条件
 
@@ -73,7 +73,7 @@ fork 预检（`precheck-pr`）在 `opened`/`ready_for_review` 时对所有 fork 
 
 被请求的 `/verify` 绝不会被自动轮次守卫静默。
 
-静默不得吞掉基础设施故障。因此执行期读不到作者权限时**让 verify job 失败**且不写判定，从而走既有的基础设施通告（「无报告，见 run」）。此前的 `exit 0` + `verdict=skipped` 在有了情形 1 之后就变得不可见。与之区分的是 API **给出了答案**、确认作者已失去 write 的情形，那仍是真正的 skip。
+静默不得吞掉基础设施故障。因此执行期读不到作者权限时**让 pre-flight job 失败**且不写判定，从而走既有的基础设施通告（「无报告，见 run」）。此前的 `exit 0` + `verdict=skipped` 在有了情形 1 之后就变得不可见。与之区分的是 API **给出了答案**、确认作者已失去 write 的情形，那仍是真正的 skip。
 
 ### runner 路由
 
@@ -133,6 +133,7 @@ Source 1 刻意不再提供 legacy 兜底：`pull_requests[].number` 或相同 `
 - `pull_request_target` 从**基线**分支解析 workflow，所以本次改动无法在它自己的 PR 上执行自己的车道。第一次真实轮次在合入之后；合入前的证据是上面那些执行式步骤 harness。
 - **排队中的手动 `/verify` 可能被随后的 push 挤掉。** 两种形态共用按 PR 的 group，更新的排队者会取代更旧的，与谁是被请求的无关。被挤掉的请求会收到一条「incomplete — cancelled」通告（它不是自动轮次，因此不静默），需要重新评论。要让显式请求优先就得另开一个 group，而那会让两个轮次共用同一个工作区——不可接受。
 - **push 落在某轮自己的 resolve→checkout 窗口内会让该轮失败。** `Pin agent inputs from base` 用 `HEAD^2` 与 resolve 步骤快照的 head 比对，不一致就 exit 1，于是该轮发基础设施通告，而不是执行没人核过的代码。这道检查是刻意的，保留。轮次变多意味着这种窗口也变多，所以一串快速 push 可能产生一条名不副实的「基础设施故障」通告；下一轮会正常验证最新 head。
+- **撤销落在执行器那段有上界的 runner 等待里时，代码仍会执行。** pre-flight 在队首复权，但它会在 `verify` 取得并发组之前释放该组，而任何执行 PR 代码的 job 都无法重复这道检查：读取协作者权限不是只读调用，`GITHUB_TOKEN` 没有可用来授予它的 `administration`/`members` 权限键，而 #20562 要求执行器无凭据。`authorized_at` 加 1800s 上界把暴露面收敛到这段等待，而不是任其无界。对最近 100 次 `Qwen Triage` run 的实测中，真正拿到 runner 的 6 轮，从上游可信 job 结束到 `verify` 启动分别为 4s（其中 4 轮）、167s 与 536s——该读数在基线上仍包含并发组等待，因此高估了残余窗口，上界只在等待本身异常时才触发。要把窗口收到零，要么在执行器内放一个只读授权凭据，要么加一个宿主侧授权代理——两者都是超出本车道的架构变更。
 - 该机群的 provisioning 尚未完成：hz15 有 20 个 runner unit 中的 19 个缺出口代理 drop-in，三台主机的新 unit 都缺 apt 镜像 drop-in 与 `.env` 的 npm 镜像两行。落到那里的轮次仍然能跑——Docker daemon 有自己的代理配置——但安装会走上游 registry 而不是镜像。若需要等待，`QWEN_VERIFY_ON_PUSH_DISABLED=true` 就是刹车。
 
 ## 涉及文件

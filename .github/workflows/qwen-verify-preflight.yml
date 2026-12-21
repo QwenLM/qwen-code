@@ -57,6 +57,9 @@ on:
       authorized_attempt:
         description: 'Run attempt whose re-authorization produced this decision'
         value: '${{ jobs.preflight.outputs.authorized_attempt }}'
+      authorized_at:
+        description: 'Epoch seconds at which this decision was authorized'
+        value: '${{ jobs.preflight.outputs.authorized_at }}'
       effective_trust:
         description: 'Effective trust level after execution-time checks (trusted or external)'
         value: '${{ jobs.preflight.outputs.effective_trust }}'
@@ -104,6 +107,7 @@ jobs:
       decision: '${{ steps.pr.outputs.decision }}'
       context_artifact: '${{ steps.pr.outputs.context_artifact }}'
       authorized_attempt: '${{ steps.pr.outputs.authorized_attempt }}'
+      authorized_at: '${{ steps.pr.outputs.authorized_at }}'
       effective_trust: '${{ steps.pr.outputs.effective_trust }}'
       java: '${{ steps.pr.outputs.java }}'
       web_shell: '${{ steps.pr.outputs.web_shell }}'
@@ -298,6 +302,11 @@ jobs:
             fi
           fi
           echo "effective_trust=${EFFECTIVE_TRUST}" >> "$GITHUB_OUTPUT"
+          # Anchored at the authorization above, not at the end of this step:
+          # the executor bounds how long it may act on this decision, so that
+          # budget has to cover this job's own remaining work as well as its
+          # wait for a pool runner.
+          echo "authorized_at=$(date +%s)" >> "$GITHUB_OUTPUT"
           echo "head_oid=$(jq -r '.headRefOid' "$RUNNER_TEMP/verify-context/pr.json")" >> "$GITHUB_OUTPUT"
           # External runs (including moved-head automatic fork rounds): pre-execution risk screen.
           # Fails closed on unfetchable diff, missing config, model error, or unparseable reply.

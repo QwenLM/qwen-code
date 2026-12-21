@@ -18,6 +18,44 @@ const preflightWorkflow = parse(
   readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
 );
 
+// Runs the executor's real restore step against a stubbed verify-context, so a
+// refusal is witnessed from the production script rather than restated here.
+const driveRestore = (env) => {
+  const restoreStep = triageWorkflow.jobs.verify.steps.find(
+    (step) => step.name === 'Restore verify preflight outputs',
+  );
+  const dir = mkdtempSync(join(tmpdir(), 'verify-restore-'));
+  mkdirSync(join(dir, 'verify-context'), { recursive: true });
+  writeFileSync(join(dir, 'verify-context', 'pr.json'), '{"number":7999}\n');
+  const outputs = join(dir, 'step-outputs');
+  writeFileSync(outputs, '');
+  const res = spawnSync('bash', ['-c', restoreStep.run], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      RUNNER_TEMP: dir,
+      GITHUB_OUTPUT: outputs,
+      PR_NUMBER: '7999',
+      HEAD_OID: 'a'.repeat(40),
+      DECISION: 'run',
+      EFFECTIVE_TRUST: 'trusted',
+      JAVA_FLAG: '',
+      WEB_SHELL_FLAG: '',
+      HISTORY_SINCE: '',
+      AUTHORIZED_ATTEMPT: '1',
+      RUN_ATTEMPT: '1',
+      AUTHORIZED_AT: String(Math.floor(Date.now() / 1000)),
+      AUTHZ_MAX_AGE_SECONDS: '1800',
+      ...env,
+    },
+  });
+  return {
+    status: res.status,
+    log: `${res.stdout}${res.stderr}`,
+    outputs: readFileSync(outputs, 'utf8'),
+  };
+};
+
 describe('qwen-triage verify token isolation (Batch 2)', () => {
   it('keeps verify strictly read-only and free of write PATs', () => {
     const verifyJob = triageWorkflow.jobs.verify;
@@ -194,40 +232,7 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
     // Drive the real step script: re-running only failed jobs keeps the
     // pre-flight's outputs and its artifact while bumping the attempt, so the
     // executor reaches this step with a decision nobody re-checked.
-    const restore = (authorizedAttempt, runAttempt) => {
-      const dir = mkdtempSync(join(tmpdir(), 'verify-restore-'));
-      mkdirSync(join(dir, 'verify-context'), { recursive: true });
-      writeFileSync(
-        join(dir, 'verify-context', 'pr.json'),
-        '{"number":7999}\n',
-      );
-      const outputs = join(dir, 'step-outputs');
-      writeFileSync(outputs, '');
-      const res = spawnSync('bash', ['-c', restoreStep.run], {
-        encoding: 'utf8',
-        env: {
-          ...process.env,
-          RUNNER_TEMP: dir,
-          GITHUB_OUTPUT: outputs,
-          PR_NUMBER: '7999',
-          HEAD_OID: 'a'.repeat(40),
-          DECISION: 'run',
-          EFFECTIVE_TRUST: 'trusted',
-          JAVA_FLAG: '',
-          WEB_SHELL_FLAG: '',
-          HISTORY_SINCE: '',
-          AUTHORIZED_ATTEMPT: authorizedAttempt,
-          RUN_ATTEMPT: runAttempt,
-        },
-      });
-      return {
-        status: res.status,
-        log: `${res.stdout}${res.stderr}`,
-        outputs: readFileSync(outputs, 'utf8'),
-      };
-    };
-
-    const rerun = restore('1', '2');
+    const rerun = driveRestore({ AUTHORIZED_ATTEMPT: '1', RUN_ATTEMPT: '2' });
     expect(rerun.status).toBe(1);
     expect(rerun.log).toContain(
       're-run every job so the authorization is re-checked',
@@ -236,9 +241,61 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
     // must route to the infrastructure notice rather than read as a PR outcome.
     expect(rerun.outputs).not.toContain('decision=run');
 
-    const fresh = restore('2', '2');
+    const fresh = driveRestore({ AUTHORIZED_ATTEMPT: '2', RUN_ATTEMPT: '2' });
     expect(fresh.status).toBe(0);
     expect(fresh.outputs).toContain('decision=run');
     expect(fresh.outputs).toContain('pr_number=7999');
+  });
+
+  it('refuses to execute PR code on an authorization that went stale while awaiting a runner', () => {
+    // The pre-flight holds the per-PR group, but it releases the group before
+    // the executor claims it and the executor then waits for a pool runner. No
+    // job that runs PR code can re-check permission — reading a collaborator's
+    // permission is not a read-only call — so the age of the decision is the
+    // only execution-time bound available.
+    const preflightJob = preflightWorkflow.jobs.preflight;
+    const resolveStep = preflightJob.steps.find(
+      (step) => step.name === 'Resolve PR and snapshot metadata',
+    );
+    const restoreStep = triageWorkflow.jobs.verify.steps.find(
+      (step) => step.name === 'Restore verify preflight outputs',
+    );
+
+    // Pin the chain, not just the refusal: an unwired producer output is a dead
+    // switch that reads as covered.
+    expect(resolveStep.run).toContain(
+      'echo "authorized_at=$(date +%s)" >> "$GITHUB_OUTPUT"',
+    );
+    expect(preflightJob.outputs.authorized_at).toBe(
+      '${{ steps.pr.outputs.authorized_at }}',
+    );
+    expect(preflightWorkflow.on.workflow_call.outputs.authorized_at.value).toBe(
+      '${{ jobs.preflight.outputs.authorized_at }}',
+    );
+    expect(restoreStep.env.AUTHORIZED_AT).toBe(
+      '${{ needs.verify-preflight.outputs.authorized_at }}',
+    );
+    expect(restoreStep.env.AUTHZ_MAX_AGE_SECONDS).toBe('1800');
+
+    const now = Math.floor(Date.now() / 1000);
+    const stale = driveRestore({ AUTHORIZED_AT: String(now - 1801) });
+    expect(stale.status).toBe(1);
+    expect(stale.log).toContain('predates this runner allocation');
+    // Same routing as the attempt refusal: an operator condition, not a verdict.
+    expect(stale.outputs).not.toContain('decision=run');
+
+    // Inside the bound runs, including the slowest wait measured on the pool.
+    for (const age of [1800, 536, 4, 0]) {
+      const allowed = driveRestore({ AUTHORIZED_AT: String(now - age) });
+      expect(allowed.status).toBe(0);
+      expect(allowed.outputs).toContain('decision=run');
+    }
+
+    // An authorization of unknown age fails closed rather than running.
+    for (const missing of ['', 'not-a-number']) {
+      const refused = driveRestore({ AUTHORIZED_AT: missing });
+      expect(refused.status).toBe(1);
+      expect(refused.outputs).not.toContain('decision=run');
+    }
   });
 });

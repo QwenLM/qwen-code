@@ -3499,6 +3499,12 @@ jobs:
           WEB_SHELL_FLAG: '${{ needs.verify-preflight.outputs.web_shell }}'
           HISTORY_SINCE: '${{ needs.verify-preflight.outputs.history_since }}'
           AUTHORIZED_ATTEMPT: '${{ needs.verify-preflight.outputs.authorized_attempt }}'
+          AUTHORIZED_AT: '${{ needs.verify-preflight.outputs.authorized_at }}'
+          # Measured on the dedicated 60-runner pool: the executor waited 4s for
+          # a runner in 4 of the last 6 rounds that ran, and 536s in the slowest.
+          # 1800s leaves ~3x headroom, so this fires only when the wait itself is
+          # the anomaly.
+          AUTHZ_MAX_AGE_SECONDS: '1800'
           RUN_ATTEMPT: '${{ github.run_attempt }}'
         run: |-
           set -euo pipefail
@@ -3518,6 +3524,20 @@ jobs:
           # the infrastructure notice rather than reading as a PR outcome.
           if [ "${AUTHORIZED_ATTEMPT:-}" != "${RUN_ATTEMPT:-1}" ]; then
             echo "::error::Trusted pre-flight authorized attempt ${AUTHORIZED_ATTEMPT:-<empty>} but this is attempt ${RUN_ATTEMPT:-1}; re-run every job so the authorization is re-checked. Refusing to run."
+            exit 1
+          fi
+          # The pre-flight holds the group, but it releases it before this job
+          # claims it, and this job then waits for a pool runner on a decision
+          # nobody can re-check here: reading a collaborator's permission is not
+          # a read-only call and this job holds no credential. Bound that wait
+          # instead of acting on an arbitrarily old authorization.
+          if ! [[ "${AUTHORIZED_AT:-}" =~ ^[0-9]+$ ]]; then
+            echo "::error::Trusted pre-flight sent no usable authorization timestamp (${AUTHORIZED_AT:-<empty>}); refusing to run."
+            exit 1
+          fi
+          AUTHZ_AGE=$(( $(date +%s) - AUTHORIZED_AT ))
+          if [ "$AUTHZ_AGE" -gt "${AUTHZ_MAX_AGE_SECONDS:-0}" ]; then
+            echo "::error::Trusted pre-flight authorized this round ${AUTHZ_AGE}s ago (max ${AUTHZ_MAX_AGE_SECONDS:-0}s), so the authorization predates this runner allocation and cannot be re-checked here; refusing to run."
             exit 1
           fi
           printf 'pr_number=%s\n' "$PR_NUMBER" >> "$GITHUB_OUTPUT"
