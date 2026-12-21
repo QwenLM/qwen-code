@@ -45,6 +45,7 @@
 65666 main-ci-failure-issue.yml
 18044 main-ci-failure-resolve.yml
 1343 mobile-shell.yml
+1558 nightly-platform-health.yml
 4716 pnpm-store.yml
 7060 pnpm-worktree-smoke.yml
 7299 pr-force-push-reminder.yml

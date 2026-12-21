@@ -167,40 +167,73 @@ export function advanceSessionArchiveGeneration(
   });
 }
 
-/** Publish a synced replacement under the shared transcript's archive lock. */
-export function replaceSessionForWorkspaceMove(
-  transcript: string,
-  replacement: string,
-  runtimeStatus: string,
+/** Publish synced replacements under the group's shared archive locks. */
+export function replaceSessionsForWorkspaceMove(
+  moves: ReadonlyArray<{
+    sourcePath: string;
+    tempPath: string;
+    runtimeStatus: string;
+  }>,
+  assertCleanupOwned: () => void,
 ): void {
-  advanceSessionArchiveGeneration(transcript);
-  if (!fs.existsSync(runtimeStatus)) {
-    fs.renameSync(replacement, transcript);
-    return;
-  }
-
-  // A legacy /cd session can depend on runtime status for ownership. Keep
-  // both originals until publication succeeds, then retire that fallback.
-  const backup = `${replacement}.original`;
-  fs.linkSync(transcript, backup);
+  const backups = new Map<string, string>();
+  const withBackup = (file: string, backup: string, apply: () => void) => {
+    fs.linkSync(file, backup);
+    try {
+      apply();
+    } catch (error) {
+      fs.unlinkSync(backup);
+      throw error;
+    }
+    backups.set(file, backup);
+  };
   try {
-    fs.renameSync(replacement, transcript);
+    for (const [index, move] of moves.entries()) {
+      const { sourcePath, tempPath, runtimeStatus } = move;
+      advanceSessionArchiveGeneration(sourcePath);
+      const last = index === moves.length - 1;
+      const hasStatus = fs.existsSync(runtimeStatus);
+      const replace = () => fs.renameSync(tempPath, sourcePath);
+      if (last && !hasStatus) {
+        replace();
+        break;
+      }
+      withBackup(sourcePath, `${tempPath}.original`, replace);
+      // Legacy /cd sessions can depend on this file for ownership. Keep it
+      // recoverable until the last member has been published.
+      if (hasStatus) {
+        const clear = () => fs.rmSync(runtimeStatus, { force: true });
+        if (last) clear();
+        else withBackup(runtimeStatus, `${tempPath}.runtime`, clear);
+      }
+    }
   } catch (error) {
-    fs.unlinkSync(backup);
+    assertCleanupOwned();
+    for (const { sourcePath, runtimeStatus } of [...moves].reverse()) {
+      const original = backups.get(sourcePath);
+      if (!original) continue;
+      try {
+        // If the old owner cannot be restored, leave the published copy
+        // readable in the target and keep both originals for recovery.
+        const status = backups.get(runtimeStatus);
+        if (status) fs.renameSync(status, runtimeStatus);
+        fs.renameSync(original, sourcePath);
+      } catch (rollbackError) {
+        debugLogger.warn(
+          `Failed to restore ${sourcePath} from ${original}: ${rollbackError}`,
+        );
+      }
+    }
     throw error;
   }
-  try {
-    fs.rmSync(runtimeStatus, { force: true });
-  } catch (error) {
-    fs.renameSync(backup, transcript);
-    throw error;
-  }
-  try {
-    fs.unlinkSync(backup);
-  } catch (error) {
-    debugLogger.warn(
-      `Failed to remove session move backup ${backup}: ${error}`,
-    );
+  for (const backup of backups.values()) {
+    try {
+      fs.unlinkSync(backup);
+    } catch (error) {
+      debugLogger.warn(
+        `Failed to remove session move backup ${backup}: ${error}`,
+      );
+    }
   }
 }
 

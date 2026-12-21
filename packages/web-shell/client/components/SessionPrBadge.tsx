@@ -108,16 +108,12 @@ interface SessionPrBadgeProps {
    * console for that workspace without threading an explicit callback.
    */
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export interface PrConsoleOpenRequest {
   number: number;
   url: string;
   workspaceCwd?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
 }
 
 export type OpenPrConsoleHandler = (
@@ -1020,8 +1016,6 @@ export function SessionPrBadge({
   onActivate,
   onOpenPrConsole,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
 }: SessionPrBadgeProps) {
   const { t } = useI18n();
   const contextOpenPrConsole = usePrConsoleOpener();
@@ -1033,8 +1027,6 @@ export function SessionPrBadge({
             number: pr.number,
             url: pr.url,
             workspaceCwd,
-            gitCwd,
-            gitSessionId,
           })
       : undefined);
   const openExternalLink = useExternalLinkOpener();
