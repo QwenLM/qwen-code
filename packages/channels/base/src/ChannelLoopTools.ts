@@ -5,6 +5,9 @@ import type {
   ChannelToolDefinition,
 } from './ChannelAgentBridge.js';
 
+export const CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX =
+  'Warning: Channel loop tools are unavailable for this session (';
+// Keep in sync with WILDCARD_EXEMPT_FIRST_PARTY_MCP_SERVERS in packages/core/src/config/mcp-server-config.ts.
 export const CHANNEL_LOOP_MCP_SERVER_NAME = 'channel_loop';
 export const CLIENT_MCP_MESSAGE_METHOD = 'qwen/control/client_mcp/message';
 export const SESSION_MCP_RUNTIME_ADD_METHOD =

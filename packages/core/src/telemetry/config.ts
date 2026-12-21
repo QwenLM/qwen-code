@@ -14,7 +14,7 @@ import {
   SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
   TelemetryTarget,
   isValidSensitiveSpanAttributeMaxLength,
-} from './index.js';
+} from './constants.js';
 import type { ResourceAttributeWarnings } from './resource-attributes.js';
 import {
   coerceStringResourceAttributes,
@@ -202,20 +202,37 @@ export async function resolveTelemetrySettings(options: {
     env['OTEL_EXPORTER_OTLP_ENDPOINT'] ??
     settings.otlpEndpoint;
 
-  const rawProtocol =
+  const parseOtlpProtocol = (
+    value: string | undefined,
+  ): 'grpc' | 'http' | undefined => {
+    const normalized =
+      typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+    if (normalized === 'grpc') {
+      return 'grpc';
+    }
+    if (
+      normalized === 'http' ||
+      normalized === 'http/json' ||
+      normalized === 'http/protobuf'
+    ) {
+      return 'http';
+    }
+    return undefined;
+  };
+  const explicitRawProtocol =
     (argv.telemetryOtlpProtocol as string | undefined) ??
     env['QWEN_TELEMETRY_OTLP_PROTOCOL'] ??
     settings.otlpProtocol;
-  const otlpProtocol = (['grpc', 'http'] as const).find(
-    (p) => p === rawProtocol,
-  );
-  if (rawProtocol !== undefined && otlpProtocol === undefined) {
+  const explicitProtocol = parseOtlpProtocol(explicitRawProtocol);
+  if (explicitRawProtocol !== undefined && explicitProtocol === undefined) {
     throw new FatalConfigError(
       `Invalid telemetry OTLP protocol: ${String(
-        rawProtocol,
+        explicitRawProtocol,
       )}. Valid values are: grpc, http`,
     );
   }
+  const otlpProtocol: 'grpc' | 'http' | undefined =
+    explicitProtocol ?? parseOtlpProtocol(env['OTEL_EXPORTER_OTLP_PROTOCOL']);
 
   const logPrompts =
     argv.telemetryLogPrompts ??

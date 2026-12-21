@@ -5,7 +5,7 @@
  */
 
 import type { Response } from 'express';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DeliveryResult, TransportStream } from './transport-stream.js';
 
 /**

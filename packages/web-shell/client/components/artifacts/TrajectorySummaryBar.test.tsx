@@ -29,7 +29,16 @@ const SUMMARY: TrajectorySummary = {
   plottedCount: 37,
   missingStartCount: 0,
   missingTimingCount: 0,
-  tokens: { input: 412_000, output: 6_800 },
+  tokens: {
+    input: 412_000,
+    output: 6_800,
+    reports: 18,
+    inputReports: 18,
+    outputReports: 18,
+    complete: 18,
+  },
+  longest: [],
+  mostTokens: [],
 };
 
 type Props = ComponentProps<typeof TrajectorySummaryBar>;
@@ -47,6 +56,7 @@ async function mount(
   });
   const props: Props = {
     summary: SUMMARY,
+    onLocate: vi.fn(),
     pill: 'live',
     onPill: vi.fn(),
     warnings: [],
@@ -93,6 +103,44 @@ it('leads with elapsed and active time, label first in Chinese', async () => {
   expect(byTestId('trajectory-metrics')?.textContent).toContain(
     '总历时23m 38s',
   );
+});
+
+it('does not present unreported input or output as zero', async () => {
+  await mount({
+    summary: {
+      ...SUMMARY,
+      tokens: {
+        ...SUMMARY.tokens!,
+        input: 0,
+        output: 75,
+        reports: 1,
+        inputReports: 0,
+        outputReports: 1,
+        complete: 0,
+      },
+    },
+  });
+  expect(byTestId('trajectory-metrics')?.textContent).toContain('— → 75');
+  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('0 → 75');
+  mounts.splice(0).forEach((unmount) => unmount());
+  await mount({
+    summary: {
+      ...SUMMARY,
+      tokens: {
+        ...SUMMARY.tokens!,
+        input: 0,
+        output: 0,
+        reports: 1,
+        inputReports: 0,
+        outputReports: 0,
+        complete: 0,
+      },
+    },
+  });
+  // With neither side reported the stat must disappear entirely; asserting
+  // on '0 → 0' would stay green even if the guard were deleted (it renders
+  // '— → —'), so pin the absence of the arrow instead.
+  expect(byTestId('trajectory-metrics')?.textContent).not.toContain('→');
 });
 
 it('shows failures as a toggle for the failed filter', async () => {
@@ -220,4 +268,48 @@ it('offers the way back to latest from an earlier window', async () => {
   await act(async () => actions.forEach((button) => button.click()));
   expect(props.onReturnToLatest).toHaveBeenCalledTimes(2);
   expect(props.onRefresh).not.toHaveBeenCalled();
+});
+
+it('renders requests as not recorded when the backend never records them', async () => {
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  await act(async () => {
+    root.render(
+      <I18nProvider language="en">
+        <TrajectorySummaryBar
+          summary={{
+            requestCount: 0,
+            toolCount: 1,
+            requestFailures: 0,
+            toolFailures: 0,
+            plottedCount: 0,
+            missingStartCount: 0,
+          }}
+          pill="history"
+          onPill={() => {}}
+          warnings={[]}
+          onRetry={() => {}}
+          onRefresh={() => {}}
+          onReturnToLatest={() => {}}
+          canRefresh={false}
+          history={true}
+          failuresOn={false}
+          onToggleFailures={() => {}}
+          about={{
+            pages: 1,
+            searchExcluded: 0,
+            executionsOmitted: 0,
+            executionsOutside: 0,
+          }}
+          requestStatsAvailable={false}
+        />
+      </I18nProvider>,
+    );
+  });
+  const totals = container.querySelector('[data-testid="trajectory-totals"]');
+  expect(totals?.textContent).toContain('—');
+  expect(totals?.textContent).not.toContain('0 requests');
+  act(() => root.unmount());
+  container.remove();
 });

@@ -1,14 +1,17 @@
 .collapseRow {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--border) 58%, transparent);
   padding-bottom: 10px;
   padding-top: 10px;
-  font-size: 12px;
-  line-height: 1.2;
-  color: var(--muted-foreground);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  color: color-mix(in srgb, var(--muted-foreground) 45%, var(--foreground));
 }
 
 .collapseRowClickable {
@@ -16,44 +19,227 @@
   user-select: none;
 }
 
-.collapseRowClickable:hover .collapseLabel,
-.collapseRowClickable:focus-visible .collapseLabel {
-  color: var(--muted-foreground);
+.collapseRowClickable:is(:hover, :focus-visible) {
+  color: var(--foreground);
 }
 
 .collapseRowClickable:focus-visible {
-  outline: none;
-}
-
-.collapseLabel {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  color: var(--muted-foreground);
+  outline: 2px solid var(--ring);
+  outline-offset: -2px;
 }
 
 .processedLabel {
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 14px;
-  color: var(--muted-foreground);
-}
-
-.processedMeta {
-  color: var(--muted-foreground);
-}
-
-.hiddenMetrics {
-  display: none;
-}
-
-.summaryMetrics {
+  flex: 1;
   min-width: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 3px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.desktopSummaryTrigger {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  row-gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 19px;
+}
+
+.desktopSummaryTrigger:has(> .desktopActions) {
+  flex-wrap: nowrap;
+}
+
+.desktopActions {
+  color: color-mix(in srgb, currentColor 75%, var(--muted-foreground));
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.desktopSummaryTrigger:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.desktopDuration {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
+}
+
+.processedLabelNarrow {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+}
+
+.narrowPrimaryRow {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+  width: 100%;
+}
+
+.narrowPrimaryMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 3px;
+  min-width: 0;
+  flex: 1;
+}
+
+.narrowStatus {
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+.durationAnchor {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
+}
+
+.iconStatGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 10px;
+  row-gap: 3px;
+  min-width: 0;
+}
+
+.iconStat {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12.5px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 32%, var(--foreground));
+}
+
+.processedLabel:has(> .executionGroup[data-turn-stat='editedFiles']),
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]),
+.narrowPrimaryMain:has(> .iconStat[data-turn-execution]):not(
+    :has(> .narrowTokenMetric)
+  ) {
+  flex-wrap: nowrap;
+}
+
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .statusSegment,
+.desktopSummaryTrigger:has(> .iconStat[data-turn-execution]) > .itemSep {
+  flex-shrink: 0;
+}
+
+.executionGroup[data-turn-stat='editedFiles'] + .summaryMetrics {
+  flex-shrink: 0;
+  max-width: 60%;
+}
+
+.iconStat[data-turn-execution] {
+  min-width: 0;
+}
+
+.editName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.iconStatSvg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  opacity: 0.7;
+}
+
+.iconStatCount {
+  font-weight: 500;
+}
+
+.statusSegment,
+.executionGroup {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 3px;
+  min-width: 0;
+}
+
+.summaryMetrics {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  row-gap: 2px;
+  min-width: 0;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 65%, var(--foreground));
+}
+
+.narrowTokenMetric {
+  white-space: nowrap;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+  color: color-mix(in srgb, var(--muted-foreground) 72%, var(--foreground));
+}
+
+.summaryItem {
+  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.itemSep {
+  white-space: pre;
+  color: color-mix(in srgb, var(--muted-foreground) 65%, transparent);
 }
 
 .collapseIcon {
@@ -61,12 +247,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted-foreground);
-}
-
-.collapseRowClickable:hover .collapseIcon,
-.collapseRowClickable:focus-visible .collapseIcon {
-  color: var(--muted-foreground);
+  height: 19px;
 }
 
 .chevronRight,
@@ -82,7 +263,111 @@
   transform: rotate(-45deg);
 }
 
+:global([dir='rtl']) .chevronRight {
+  transform: rotate(135deg);
+}
+
 .chevronDown {
   transform: rotate(45deg);
   margin-top: -3px;
+}
+
+.backgroundRoundRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 12px;
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+  background: color-mix(in srgb, var(--muted) 45%, transparent);
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
+  color: var(--muted-foreground);
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.backgroundRoundRow:hover,
+.backgroundRoundRow:focus-visible {
+  background: color-mix(in srgb, var(--muted) 72%, transparent);
+  border-color: var(--border);
+  color: var(--foreground);
+  outline: none;
+}
+
+.backgroundRoundCount {
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--foreground);
+}
+
+.backgroundRoundSep {
+  flex-shrink: 0;
+}
+
+.backgroundRoundDetail {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.backgroundRoundDuration {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+@container turn-status (max-width: 599px) {
+  .collapseRow {
+    padding-top: 8px;
+    padding-bottom: 8px;
+  }
+
+  .collapseIcon {
+    height: 18px;
+  }
+
+  .backgroundRoundRow {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+
+  .backgroundRoundSep {
+    display: none;
+  }
+
+  .backgroundRoundDetail {
+    order: 3;
+    flex: 1 0 100%;
+    box-sizing: border-box;
+    padding-inline-start: 15px;
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+  }
+}
+
+@media (pointer: coarse) {
+  .collapseRowClickable,
+  .backgroundRoundRow {
+    min-height: 44px;
+  }
+
+  .collapseRowClickable {
+    padding-top: 12px;
+    padding-bottom: 12px;
+  }
 }

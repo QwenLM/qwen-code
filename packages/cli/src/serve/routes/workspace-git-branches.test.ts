@@ -23,6 +23,11 @@ import {
   registerWorkspaceQualifiedGitBranchRoutes,
   sendGitError,
 } from './workspace-git-branches.js';
+import {
+  registerWorktreeGitCache,
+  WorktreeGitCache,
+} from './worktree-git-cache.js';
+import type { GitWorkingTreeStatus } from '@qwen-code/qwen-code-core';
 
 const passthroughMutate = () =>
   ((_req: unknown, _res: unknown, next: () => void) => next()) as never;
@@ -448,10 +453,10 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
   // owns it must be able to go red when the table changes — including the
   // remote-specific branches the remotes routes depend on.
   describe('sendGitError classification table', () => {
-    function classify(stderr: string): {
+    async function classify(stderr: string): Promise<{
       status: number;
       body: Record<string, unknown>;
-    } {
+    }> {
       const out: { status: number; body: Record<string, unknown> } = {
         status: 0,
         body: {},
@@ -466,7 +471,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           return res;
         },
       };
-      sendGitError(
+      await sendGitError(
         res as never,
         { stderr, stdout: '' },
         'test-route',
@@ -610,51 +615,194 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         409,
         'remote_shadows_inherited',
       ],
-    ])('maps %j to %i %s', (stderr, status, code) => {
-      const out = classify(stderr);
+      [
+        'fatal: Need to specify how to reconcile divergent branches.',
+        409,
+        'diverged',
+      ],
+      ['fatal: Not possible to fast-forward, aborting.', 409, 'diverged'],
+      [
+        `From github.com:org/repo\n   ${'a1b2c3d..e4f5a6b  fix-dirty-cache -> origin/fix-dirty-cache\n   '.repeat(10)}hint: You have divergent branches and need to specify how to reconcile them.\nfatal: Need to specify how to reconcile divergent branches.\n`,
+        409,
+        'diverged',
+      ],
+    ])('maps %j to %i %s', async (stderr, status, code) => {
+      const out = await classify(stderr);
       expect(out.status).toBe(status);
       expect(out.body['error']).toBe(code);
     });
 
-    it('bounds the loose keyword branches to the capped slice', () => {
+    it('anchors the diverged fatal match to the end of stderr', async () => {
+      // A newline-bearing URL is echoed verbatim mid-stderr; an embedded
+      // divergence fatal followed by more output must stay unclassified.
+      const urlNewlineOut = await classify(
+        "warning: url contains a newline in its path component: https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git\nfatal: credential url cannot be parsed: 'https://example.invalid'",
+      );
+      expect(urlNewlineOut.status).toBe(500);
+      expect(String(urlNewlineOut.body['error'])).toMatch(/credential url/i);
+    });
+
+    it('preserves a trailing fatal line past the 512-char client cap without widening loose keyword matching', async () => {
+      const trailingFatal =
+        'fatal: Need to specify how to reconcile divergent branches.';
+      const longPull = `From github.com:org/repo\n   ${'1111111..2222222  branch-dirty-name -> origin/branch-dirty-name\n   '.repeat(10)}hint: You have divergent branches and need to specify how to reconcile them.\n${trailingFatal}\n`;
+      const out = await classify(longPull);
+      expect(out.status).toBe(409);
+      expect(out.body['error']).toBe('diverged');
+      expect(String(out.body['message'])).toContain(trailingFatal);
+      expect(String(out.body['message'])).toContain('\n...\n');
+      expect(String(out.body['message']).length).toBeLessThanOrEqual(512);
+
+      // A trailing `fatal:` starting inside the cap but extending past it
+      // must still arrive intact.
+      const boundaryFatal =
+        'fatal: Need to specify how to reconcile divergent branches.';
+      const boundary = `${'x'.repeat(490)}\n${boundaryFatal}`;
+      const boundaryOut = await classify(boundary);
+      expect(boundaryOut.status).toBe(409);
+      expect(boundaryOut.body['error']).toBe('diverged');
+      expect(String(boundaryOut.body['message'])).toContain(boundaryFatal);
+      expect(String(boundaryOut.body['message']).length).toBeLessThanOrEqual(
+        512,
+      );
+
+      // An unclassified trailing `fatal:` keeps its tail while staying capped.
+      const otherFatal = 'fatal: some unexpected repository refusal.';
+      const unclassified = `${'w'.repeat(600)}\n${otherFatal}`;
+      const unclassifiedOut = await classify(unclassified);
+      expect(unclassifiedOut.status).toBe(500);
+      expect(String(unclassifiedOut.body['error'])).toContain(otherFatal);
+      expect(String(unclassifiedOut.body['error']).length).toBeLessThanOrEqual(
+        512,
+      );
+
+      // A trailing `error:` keyword past the cap stays visible to the user
+      // without widening the loose keyword classifier (remains 500).
+      const deepDirLine =
+        'error: Updating the following directories would lose untracked files in them:';
+      const deepDirOut = await classify(
+        `${'x'.repeat(600)}\n${deepDirLine}\n\td\n\nAborting`,
+      );
+      expect(deepDirOut.status).toBe(500);
+      expect(String(deepDirOut.body['error'])).toContain(deepDirLine);
+      expect(String(deepDirOut.body['error']).length).toBeLessThanOrEqual(512);
+
+      // Cutting `headBudget` inside a surrogate pair drops the dangling high
+      // surrogate rather than emitting malformed UTF-16.
+      const headBudget = 512 - '\n...\n'.length - trailingFatal.length;
+      const surrogateSplit = `${'x'.repeat(headBudget - 1)}\uD83D\uDE00${'y'.repeat(20)}\n${trailingFatal}`;
+      const surrogateOut = await classify(surrogateSplit);
+      expect(surrogateOut.status).toBe(409);
+      expect(surrogateOut.body['error']).toBe('diverged');
+      const surrogateMessage = String(surrogateOut.body['message']);
+      expect(surrogateMessage).toContain(trailingFatal);
+      expect(surrogateMessage.length).toBe(511);
+      expect(surrogateMessage).not.toContain('\uD83D');
+      expect(
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/.test(
+          surrogateMessage,
+        ),
+      ).toBe(false);
+
+      // When dropping a lone leading high surrogate leaves `head` empty,
+      // omit the leading ellipsis separator and return only the bounded tail.
+      const tightTail = `fatal: ${'z'.repeat(499)}`;
+      const emptyHeadAfterDrop = `\uD83D\uDE00${'y'.repeat(10)}\n${tightTail}`;
+      const emptyHeadOut = await classify(emptyHeadAfterDrop);
+      expect(emptyHeadOut.status).toBe(500);
+      const emptyHeadMessage = String(emptyHeadOut.body['error']);
+      expect(emptyHeadMessage).toBe(tightTail);
+      expect(emptyHeadMessage.startsWith('\n...\n')).toBe(false);
+
+      // M10 (`headBudget <= 0`): an oversized single diagnostic line cannot
+      // fit whole, so keep a bounded head prefix plus the start of the tail
+      // inside the 512-char cap instead of dropping the head entirely.
+      const overLongFatal = `fatal: unable to access 'https://example.invalid/${'u'.repeat(600)}': Could not resolve host`;
+      const overLongOut = await classify(
+        `${'x'.repeat(200)}\n${overLongFatal}`,
+      );
+      expect(overLongOut.status).toBe(500);
+      expect(String(overLongOut.body['error'])).toBe(
+        `${'x'.repeat(200)}\n...\n${overLongFatal.slice(0, 307)}`,
+      );
+
+      // A stash-pull failure leads with the recovery pointer (the only
+      // inline reference to the stash entry) and ends with git's detail; a
+      // huge final `error:` line must not drop that notice.
+      const stashNotice = `update failed and your local changes could not be restored automatically; they are kept in stash entry ${'a'.repeat(40)}:`;
+      const hugeRebaseError = `error: could not apply ${'b'.repeat(40)}... ${'s'.repeat(600)}`;
+      const stashOut = await classify(`${stashNotice}\n${hugeRebaseError}`);
+      expect(stashOut.status).toBe(500);
+      const stashMessage = String(stashOut.body['error']);
+      expect(stashMessage.length).toBeLessThanOrEqual(512);
+      expect(stashMessage.startsWith(`${stashNotice}\n...\n`)).toBe(true);
+      expect(stashMessage).toContain('error: could not apply ');
+
+      // The split cut can also land inside a surrogate pair in the head:
+      // drop the dangling high surrogate instead of emitting malformed UTF-16.
+      const splitHead = `${'q'.repeat(252)}\uD83D\uDE00${'r'.repeat(20)}`;
+      const splitOut = await classify(`${splitHead}\n${hugeRebaseError}`);
+      expect(splitOut.status).toBe(500);
+      const splitMessage = String(splitOut.body['error']);
+      expect(splitMessage.length).toBeLessThanOrEqual(512);
+      expect(splitMessage.startsWith(`${'q'.repeat(252)}\n...\n`)).toBe(true);
+
+      // `tailStart === -1`: non-diagnostic long text keeps the first 512 chars.
+      const noDiag = `remote: ${'a'.repeat(600)}`;
+      const noDiagOut = await classify(noDiag);
+      expect(noDiagOut.status).toBe(500);
+      expect(String(noDiagOut.body['error'])).toBe(noDiag.slice(0, 512));
+
+      // M9 (`tailLineEnd <= 512`): an early diagnostic followed by >512 chars of
+      // non-diagnostic tail keeps the head prefix rather than re-slicing.
+      const earlyDiag = 'fatal: early diagnostic line.';
+      const earlyLongTail = `${'p'.repeat(100)}\n${earlyDiag}\n${'t'.repeat(600)}`;
+      const earlyOut = await classify(earlyLongTail);
+      expect(earlyOut.status).toBe(500);
+      expect(String(earlyOut.body['error'])).toBe(earlyLongTail.slice(0, 512));
+    });
+
+    it('bounds the loose keyword branches to the capped slice', async () => {
       // A keyword past the 512 cap (a `dirty-cache.git` URL deep in a
       // long push rejection) is not a dirty tree — the loose branches
       // match the bounded slice, while the anchored remote branches
       // still read the full detail.
       const deep = `${'x'.repeat(600)} dirty`;
-      const out = classify(deep);
+      const out = await classify(deep);
       expect(out.body['error']).not.toBe('dirty_working_tree');
       // The positive arm still fires when the keyword is inside the cap.
-      const early = classify('error: the working tree is dirty');
+      const early = await classify('error: the working tree is dirty');
       expect(early.status).toBe(409);
       expect(early.body['error']).toBe('dirty_working_tree');
       // The not-a-repo family shares the bound: past the cap its
       // keywords must leave a long unclassified dump unclassified.
-      const deepRepo = classify(`${'x'.repeat(600)} not a git repository`);
+      const deepRepo = await classify(
+        `${'x'.repeat(600)} not a git repository`,
+      );
       expect(deepRepo.body['error']).not.toBe('not_a_git_repository');
-      const deepRef = classify(`${'x'.repeat(600)} invalid reference`);
+      const deepRef = await classify(`${'x'.repeat(600)} invalid reference`);
       expect(deepRef.body['error']).not.toBe('not_a_git_repository');
       // The directory-collision alternation shares the bound too: a
       // plain pull's fetch summary can push the refusal past the cap,
       // and then it stays unclassified (the inside-the-cap control is
       // the classification-table row for this message).
-      const deepDir = classify(
+      const deepDir = await classify(
         `${'x'.repeat(600)}\nerror: Updating the following directories would lose untracked files in them:\n\td\n\nAborting`,
       );
       expect(deepDir.body['error']).not.toBe('dirty_working_tree');
     });
 
-    it('anchors the remote-already-exists arm to line 1', () => {
+    it('anchors the remote-already-exists arm to line 1', async () => {
       // The anchored arm binds line 1 only, so a remote-already-exists
       // text on a later line falls to the loose keyword arm instead.
-      const out = classify(
+      const out = await classify(
         'fatal: pushing failed\nfatal: remote dup already exists.',
       );
       expect(out.status).toBe(409);
       expect(out.body['error']).toBe('branch_already_exists');
     });
 
-    it('keeps redaction linear over a long whitespace-free run', () => {
+    it('keeps redaction linear over a long whitespace-free run', async () => {
       // A bare remote's pre-receive hook prints one long line (sideband
       // data bypasses git's vreportf cap): an arm scanning an unbounded
       // \S* prefix per payload position costs O(L^2) of synchronous CPU
@@ -662,12 +810,12 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       // ever applies. The bound is deliberately loose: the quadratic arm
       // it discriminates against costs ~17 s on this payload.
       const start = Date.now();
-      const out = classify(`remote: ${'a'.repeat(200_000)}`);
+      const out = await classify(`remote: ${'a'.repeat(200_000)}`);
       expect(Date.now() - start).toBeLessThan(10_000);
       expect(out.status).not.toBe(0);
       // The labeled arm still redacts the build-time system path,
       // prefix included, when the same kind of payload carries it.
-      const labeled = classify(
+      const labeled = await classify(
         `/opt/homebrew/etc/gitconfig ${'a'.repeat(100_000)}`,
       );
       const text = String(labeled.body['error'] ?? labeled.body['message']);
@@ -675,11 +823,11 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(text).not.toContain('/opt/homebrew');
     });
 
-    it('sweeps absolute paths in config-error shapes no arm enumerates', () => {
+    it('sweeps absolute paths in config-error shapes no arm enumerates', async () => {
       // The ` in file ` arm owns the whole config-error family to end of
       // line — a SPACE-BEARING include target keeps no tail (the sweep's
       // whitespace-token boundary cannot own that class).
-      const out = classify(
+      const out = await classify(
         "fatal: bad numeric config value '999999999999999999999' for 'core.abbrev' in file /tmp/probe/inc sha/red/bad5.gitconfig: out of range",
       );
       const text = String(out.body['error'] ?? out.body['message']);
@@ -688,7 +836,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(text).not.toContain('sha/red');
       // The fail-closed sweep owns what no shape arm names: any
       // surviving absolute-path token goes, whatever sentence wraps it.
-      const other = classify(
+      const other = await classify(
         'fatal: cannot parse /tmp/probe/inc/shared/bad5.gitconfig header',
       );
       const otherText = String(other.body['error'] ?? other.body['message']);
@@ -697,7 +845,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       // An apostrophe-bearing include target stops the quoted arm's
       // [^']* payload early: the prefix still redacts, and the tail
       // carries no absolute-path token for the sweep to miss.
-      const apos = classify(
+      const apos = await classify(
         "fatal: unable to access '/tmp/probe/Team's cfg.gitconfig': No such file or directory",
       );
       const aposText = String(apos.body['error'] ?? apos.body['message']);
@@ -708,7 +856,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       // '<path>' does not appear to be a git repository`): the sweep's
       // whitespace-token boundary would keep everything past the first
       // space, so the quoted-path arm owns the whole quoted payload.
-      const quoted = classify(
+      const quoted = await classify(
         "fatal: '/tmp/probe/My Repos/app.git' does not appear to be a git repository",
       );
       const quotedText = String(quoted.body['error'] ?? quoted.body['message']);
@@ -718,7 +866,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       // An apostrophe INSIDE the quoted path stops the quoted-path
       // arm's raw payload early (git prints the path unescaped); the
       // fragment arm drops everything up to the closing quote.
-      const aposPath = classify(
+      const aposPath = await classify(
         "fatal: '/Users/o'brien/git/qwen-code' does not appear to be a git repository",
       );
       const aposPathText = String(
@@ -728,14 +876,14 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(aposPathText).toContain('<path>');
       // The transport negative control: a URL's slashes follow the
       // scheme's colon, so the sweep leaves it verbatim.
-      const url = classify(
+      const url = await classify(
         "fatal: unable to access 'https://example.invalid/org/repo.git/': Could not resolve host",
       );
       const urlText = String(url.body['error'] ?? url.body['message']);
       expect(urlText).toContain('https://example.invalid/org/repo.git/');
     });
 
-    it('classifies the stdout half of the detail too', () => {
+    it('classifies the stdout half of the detail too', async () => {
       // Empty stdout/stderr parts are dropped before the join, so a shape
       // arriving on stdout alone sits at line 1 — the anchored branches
       // match line 1 only.
@@ -750,7 +898,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           return res;
         },
       };
-      sendGitError(
+      await sendGitError(
         res as never,
         { stdout: "error: No such remote: 'gone'", stderr: '' },
         'test-route',
@@ -761,7 +909,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       expect(out.body['error']).toBe('no_such_remote');
     });
 
-    it('redacts the main gitdir a linked worktree cannot reach via its toplevel', () => {
+    it('redacts the main gitdir a linked worktree cannot reach via its toplevel', async () => {
       // A linked worktree's .git is a FILE pointing into the main
       // repository's .git dir; git echoes THAT absolute path for
       // config-lock failures, and neither the cwd substitution nor
@@ -769,10 +917,10 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       // process boundary.
       const root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-redact-'));
       try {
-        function classifyAt(
+        async function classifyAt(
           cwd: string,
           stderr: string,
-        ): { status: number; body: Record<string, unknown> } {
+        ): Promise<{ status: number; body: Record<string, unknown> }> {
           const out = { status: 0, body: {} as Record<string, unknown> };
           const res = {
             status(code: number) {
@@ -784,7 +932,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
               return res;
             },
           };
-          sendGitError(
+          await sendGitError(
             res as never,
             { stdout: '', stderr },
             'test-route',
@@ -807,7 +955,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const wt = path.join(root, 'wt');
         fs.mkdirSync(wt, { recursive: true });
         fs.writeFileSync(path.join(wt, '.git'), `gitdir: ${wtGit}\n`);
-        const out = classifyAt(
+        const out = await classifyAt(
           wt,
           `error: could not lock config file ${mainGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -829,7 +977,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         fs.mkdirSync(managedGit, { recursive: true });
         fs.mkdirSync(managed, { recursive: true });
         fs.writeFileSync(path.join(managed, '.git'), `gitdir: ${managedGit}\n`);
-        const wedged = classifyAt(
+        const wedged = await classifyAt(
           managed,
           `fatal: Unable to create '${managedGit}/index.lock': File exists.`,
         );
@@ -842,7 +990,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // the .git file lives at the git root, which is probed instead.
         const sub = path.join(wt, 'sub');
         fs.mkdirSync(sub, { recursive: true });
-        const outSub = classifyAt(
+        const outSub = await classifyAt(
           sub,
           `error: could not lock config file ${mainGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -859,7 +1007,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           path.join(subWt, '.git'),
           `gitdir: ${path.relative(subWt, superGit)}\n`,
         );
-        const outModule = classifyAt(
+        const outModule = await classifyAt(
           subWt,
           `error: could not lock config file ${superGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -880,7 +1028,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const movedWt = path.join(root, 'moved-wt');
         fs.mkdirSync(movedWt, { recursive: true });
         fs.writeFileSync(path.join(movedWt, '.git'), `gitdir: ${movedGit}\n`);
-        const outMoved = classifyAt(
+        const outMoved = await classifyAt(
           movedWt,
           `error: could not lock config file ${mainGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -902,7 +1050,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           const fifoWt = path.join(root, 'fifo-wt');
           fs.mkdirSync(fifoWt, { recursive: true });
           fs.writeFileSync(path.join(fifoWt, '.git'), `gitdir: ${fifoGit}\n`);
-          const outFifo = classifyAt(
+          const outFifo = await classifyAt(
             fifoWt,
             `error: could not lock config file ${fifoGit}/config\nerror: Could not remove config section 'remote.origin'`,
           );
@@ -917,7 +1065,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const nlWt = path.join(root, 'nl-wt');
         fs.mkdirSync(nlWt, { recursive: true });
         fs.writeFileSync(path.join(nlWt, '.git'), `gitdir:\n ${wtGit}\n`);
-        const outNl = classifyAt(
+        const outNl = await classifyAt(
           nlWt,
           `error: could not lock config file ${mainGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -933,7 +1081,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           path.join(bigWt, '.git'),
           `gitdir: ${wtGit}\n${'x'.repeat(128 * 1024)}`,
         );
-        const outBig = classifyAt(
+        const outBig = await classifyAt(
           bigWt,
           `error: could not lock config file ${mainGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -949,7 +1097,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         fs.mkdirSync(aliasWt, { recursive: true });
         fs.writeFileSync(path.join(aliasWt, '.git'), `gitdir: ${alias}\n`);
         const realMain = fs.realpathSync(mainGit);
-        const outAlias = classifyAt(
+        const outAlias = await classifyAt(
           aliasWt,
           `error: could not lock config file ${realMain}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -963,7 +1111,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // strips the redirectors), so they are redacted too.
         const home = process.env['HOME'];
         expect(home).toBeTruthy();
-        const outCfg = classifyAt(
+        const outCfg = await classifyAt(
           wt,
           `fatal: bad config line 1 in file ${path.join(home!, '.gitconfig')}`,
         );
@@ -985,7 +1133,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
             Buffer.from('junk\n'),
           ]),
         );
-        const outNul = classifyAt(
+        const outNul = await classifyAt(
           wt,
           `error: could not lock config file ${wtGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -1007,7 +1155,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
             Buffer.from('x'.repeat(16 * 1024)),
           ]),
         );
-        const outPad = classifyAt(
+        const outPad = await classifyAt(
           padWt,
           `error: could not lock config file ${wtGit}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -1019,7 +1167,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // target verbatim; sideband glue can extend the run) must not
         // survive on the wire, and a key-less long run must not cost
         // the daemon's single event loop a quadratic scan.
-        const glued = classifyAt(
+        const glued = await classifyAt(
           padWt,
           `error: could not lock config file ${wtGit}${'a'.repeat(100_000)}`,
         );
@@ -1043,7 +1191,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const nulCommonWt = path.join(root, 'nul-common-wt');
         fs.mkdirSync(nulCommonWt, { recursive: true });
         fs.writeFileSync(path.join(nulCommonWt, '.git'), `gitdir: ${gd}\n`);
-        const outCommon = classifyAt(
+        const outCommon = await classifyAt(
           nulCommonWt,
           `error: could not lock config file ${path.join(root, 'main2')}/config\nerror: Could not remove config section 'remote.origin'`,
         );
@@ -1061,7 +1209,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         try {
           process.env['XDG_CONFIG_HOME'] = '';
           const xdgFallback = path.join(home!, '.config', 'git', 'config');
-          const outEmpty = classifyAt(
+          const outEmpty = await classifyAt(
             wt,
             `fatal: bad config line 1 in file ${xdgFallback}`,
           );
@@ -1074,7 +1222,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           process.env['XDG_CONFIG_HOME'] = path.join(root, 'xdg');
           delete process.env['HOME'];
           const xdgOnly = path.join(root, 'xdg', 'git', 'config');
-          const outXdg = classifyAt(
+          const outXdg = await classifyAt(
             wt,
             `fatal: bad config line 1 in file ${xdgOnly}`,
           );
@@ -1090,7 +1238,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
           const fakeHome = path.join(root, 'home');
           process.env['HOME'] = `${fakeHome}/`;
           delete process.env['XDG_CONFIG_HOME'];
-          const outSlash = classifyAt(
+          const outSlash = await classifyAt(
             wt,
             `fatal: bad config line 1 in file ${fakeHome}//.gitconfig`,
           );
@@ -1102,7 +1250,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
           // The XDG fallback keeps the verbatim junction too: git builds
           // it as `%s/.config/git/config` % $HOME, double slash and all.
-          const outFallback = classifyAt(
+          const outFallback = await classifyAt(
             wt,
             `fatal: bad config line 1 in file ${fakeHome}//.config/git/config`,
           );
@@ -1114,7 +1262,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
           const fakeXdg = path.join(root, 'xdg2');
           process.env['XDG_CONFIG_HOME'] = `${fakeXdg}/`;
-          const outXdgSlash = classifyAt(
+          const outXdgSlash = await classifyAt(
             wt,
             `fatal: bad config line 1 in file ${fakeXdg}//git/config`,
           );
@@ -1135,7 +1283,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // payload wherever it points (the default locations keep their
         // <home> label: the shape arms run after them and skip '<').
         const shared = path.join(root, 'team', 'company.gitconfig');
-        const outInclude = classifyAt(
+        const outInclude = await classifyAt(
           wt,
           `fatal: bad config line 3 in file ${shared}`,
         );
@@ -1144,7 +1292,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         );
         expect(includeText).toContain('<config>');
         expect(includeText).not.toContain(root);
-        const outAccess = classifyAt(
+        const outAccess = await classifyAt(
           wt,
           `fatal: unable to access '${shared}': Permission denied`,
         );
@@ -1158,7 +1306,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // shape — a space-bearing path must redact whole, not to the
         // first space.
         const spaced = path.join(root, 'team dir', 'company.gitconfig');
-        const outSpaced = classifyAt(
+        const outSpaced = await classifyAt(
           wt,
           `fatal: bad config line 3 in file ${spaced}`,
         );
@@ -1170,7 +1318,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
         // The unable-to-access shape is also git's TRANSPORT error: a
         // remote URL is not a config target and must survive verbatim.
-        const outUrl = classifyAt(
+        const outUrl = await classifyAt(
           wt,
           "fatal: unable to access 'https://example.invalid/org/repo.git/': Could not resolve host",
         );
@@ -1180,7 +1328,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
         // A Windows drive-letter path is an absolute config target too.
         const winShared = 'D:\\a\\_temp\\team\\company.gitconfig';
-        const outWin = classifyAt(
+        const outWin = await classifyAt(
           wt,
           `fatal: unable to access '${winShared}': Permission denied`,
         );
@@ -1190,7 +1338,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
         // git-for-Windows predominantly echoes forward-slash paths.
         const winFwd = 'D:/a/_temp/team/company.gitconfig';
-        const outFwd = classifyAt(
+        const outFwd = await classifyAt(
           wt,
           `fatal: unable to access '${winFwd}': Permission denied`,
         );
@@ -1200,7 +1348,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
 
         // So is a UNC share path.
         const uncShared = String.raw`\\server\share\team.gitconfig`;
-        const outUnc = classifyAt(
+        const outUnc = await classifyAt(
           wt,
           `fatal: unable to access '${uncShared}': Permission denied`,
         );
@@ -1211,14 +1359,14 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         // The system gitconfig path is build-time (ETC_GITCONFIG) —
         // Homebrew git reads /opt/homebrew/etc/gitconfig — so any path
         // ENDING in /etc/gitconfig redacts, prefix included.
-        const outEtc = classifyAt(
+        const outEtc = await classifyAt(
           wt,
           'fatal: bad config line 1 in file /etc/gitconfig',
         );
         const etcText = String(outEtc.body['error'] ?? outEtc.body['message']);
         expect(etcText).toContain('<home>');
         expect(etcText).not.toContain('/etc/gitconfig');
-        const outBrew = classifyAt(
+        const outBrew = await classifyAt(
           wt,
           'fatal: bad config line 1 in file /opt/homebrew/etc/gitconfig',
         );
@@ -1236,7 +1384,7 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
         const longWt = path.join(root, 'long-wt');
         fs.mkdirSync(longWt, { recursive: true });
         fs.writeFileSync(path.join(longWt, '.git'), `gitdir: ${longTarget}\n`);
-        const outLong = classifyAt(
+        const outLong = await classifyAt(
           longWt,
           `fatal: not a git repository: ${longTarget}`,
         );
@@ -1310,6 +1458,62 @@ describe('workspace Git branch routes against a real repo (R10 #2)', () => {
       'untracked\n',
     );
     expect(fs.existsSync(path.join(dir, '.git', 'MERGE_HEAD'))).toBe(false);
+  });
+
+  it('preserves trailing fatal diagnostics on typed stash pull failure and ignores newline URL injection', async () => {
+    // gitEnv() scrubs every GIT_* variable (including GIT_CONFIG_GLOBAL /
+    // GIT_CONFIG_NOSYSTEM) before spawning git, so a throwaway HOME — which
+    // survives the scrub — is the seam that isolates the global pull policy.
+    const tmpHome = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitbranch-home-')),
+    );
+    tmpRoots.push(tmpHome);
+    const prevHome = process.env['HOME'];
+    const prevXdgConfigHome = process.env['XDG_CONFIG_HOME'];
+    process.env['HOME'] = tmpHome;
+    delete process.env['XDG_CONFIG_HOME'];
+    try {
+      const dir = makeRepo();
+      const clone = makeUpstream(dir);
+      git(dir, 'config', '--unset', 'pull.rebase');
+      commitAndPush(clone, 'remote-only.txt', 'remote\n');
+      fs.writeFileSync(path.join(dir, 'local-only.txt'), 'local\n');
+      git(dir, 'add', '.');
+      git(dir, 'commit', '-q', '-m', 'local');
+      fs.writeFileSync(path.join(dir, 'b.txt'), 'untracked\n');
+
+      const stashResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({ stash: true });
+      expect(stashResp.status).toBe(409);
+      expect(stashResp.body.error).toBe('pull_failed');
+      expect(stashResp.body.message).toContain('restored');
+      expect(stashResp.body.message).toContain(
+        'fatal: Need to specify how to reconcile divergent branches.',
+      );
+      expect(String(stashResp.body.message)).toContain('\n...\n');
+      expect(String(stashResp.body.message).length).toBeLessThanOrEqual(512);
+
+      git(
+        dir,
+        'remote',
+        'set-url',
+        'origin',
+        'https://example.invalid/org\nfatal: Need to specify how to reconcile divergent branches.\nrepo.git',
+      );
+      const urlResp = await request(appWithWorkspace(dir))
+        .post('/workspace/git/pull')
+        .send({});
+      expect(urlResp.status).toBe(500);
+      expect(urlResp.body.error).not.toBe('diverged');
+      expect(String(urlResp.body.error)).toMatch(/newline|credential url/i);
+    } finally {
+      if (prevHome === undefined) delete process.env['HOME'];
+      else process.env['HOME'] = prevHome;
+      if (prevXdgConfigHome === undefined)
+        delete process.env['XDG_CONFIG_HOME'];
+      else process.env['XDG_CONFIG_HOME'] = prevXdgConfigHome;
+    }
   });
 
   it('discards the local changes and updates with force', async () => {
@@ -1834,5 +2038,52 @@ describe('workspace qualified Git branch routes (input validation)', () => {
     const names = response.body.local.map((b: { name: string }) => b.name);
     expect(names).toContain(response.body.head);
     expect(names).toContain('feature-x');
+  });
+
+  it('git checkout route invalidates the registered worktree status cache', async () => {
+    const dir = makeRepo();
+    git(dir, 'branch', 'feature-cache');
+    const cache = new WorktreeGitCache();
+    registerWorktreeGitCache(cache);
+    let loads = 0;
+    const load = async (): Promise<{
+      status: GitWorkingTreeStatus | null;
+      computedAt: number;
+    }> => ({
+      status: {
+        branch: `route-${++loads}`,
+        hasHead: true,
+        detached: false,
+        staged: 0,
+        unstaged: 0,
+        untracked: 0,
+        conflicted: 0,
+        hasUpstream: false,
+        ahead: 0,
+        behind: 0,
+        stashCount: 0,
+        operation: undefined,
+      },
+      computedAt: Date.now(),
+    });
+    await cache.getStatus(dir, load);
+    expect(loads).toBe(1);
+    const invalidateSpy = vi.spyOn(cache, 'invalidate');
+
+    const app = express();
+    app.use(express.json());
+    registerWorkspaceQualifiedGitBranchRoutes(app, {
+      workspaceRegistry: createWorkspaceRegistry([trustedRuntime(dir)]),
+      sendBridgeError,
+      mutate: passthroughMutate,
+    });
+    const res = await request(app)
+      .post('/workspaces/primary/git/checkout')
+      .send({ ref: 'feature-cache' });
+    expect(res.status).toBe(200);
+    expect(invalidateSpy).toHaveBeenCalled();
+    expect(invalidateSpy.mock.calls.some(([arg]) => arg === dir)).toBe(true);
+    await cache.getStatus(dir, load);
+    expect(loads).toBe(2);
   });
 });

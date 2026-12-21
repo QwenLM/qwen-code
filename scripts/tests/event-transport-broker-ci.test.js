@@ -108,11 +108,14 @@ describe('EventTransport broker gates CI', () => {
     );
   });
 
-  it('routes like the non-Hosted MySQL lane, with the JDK 17 the broker needs', () => {
+  it('routes like the non-Hosted MySQL lane, with JDK 21 for the broker', () => {
     // The evaluated routing matrix lives in ci-runner-routing.test.mjs.
     expect(job['runs-on']).toBe(workflow.jobs['mysql-integration']['runs-on']);
     const java = step('Set up Java').with['java-version'];
-    expect(String(java).split('\n')).toEqual(['17', '21']);
+    expect(java).toBe('21');
+    expect(step('Start the RocketMQ LiteTopic cluster').run).toBe(
+      'RMQ_JAVA_HOME="$JAVA_HOME" scripts/rocketmq-lite-broker.sh start',
+    );
   });
 
   it('boots the cluster on free ports chosen for this job', () => {
@@ -204,8 +207,14 @@ describe('EventTransport broker gates CI', () => {
         preload,
         `import net from 'node:net';
 import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+// This fixture drives kernel-assigned port 0, not the host's ephemeral range.
+const existsSync = fs.existsSync;
+fs.existsSync = (file) =>
+  file === '/proc/sys/net/ipv4/ip_local_port_range'
+    ? false
+    : existsSync(file);
 const createServer = net.createServer;
 const candidates = [41000, 42000, 43000, 65535, 44000];
 const allocated = [];

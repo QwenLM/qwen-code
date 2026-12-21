@@ -5,6 +5,7 @@
  */
 
 import type { HookExecutionOwner } from '../hooks/hook-execution-context.js';
+import type { HookOutput } from '../hooks/types.js';
 import type { FunctionCall } from '@google/genai';
 import type {
   ToolConfirmationOutcome,
@@ -106,6 +107,10 @@ export interface ToolExecutionFailure<E = Error> {
   error: E;
 }
 
+export type RegisterHookTimeoutOutput = (
+  getOutput: () => HookOutput | undefined,
+) => void;
+
 export interface HookExecutionRequest {
   owner: HookExecutionOwner | undefined;
   type: MessageBusType.HOOK_EXECUTION_REQUEST;
@@ -114,6 +119,8 @@ export interface HookExecutionRequest {
   correlationId: string;
   /** Optional AbortSignal to cancel hook execution */
   signal?: AbortSignal;
+  /** In-process callback for a hook decision if waiting for the batch times out. */
+  registerTimeoutOutput?: RegisterHookTimeoutOutput;
 }
 
 export interface HookExecutionResponse {

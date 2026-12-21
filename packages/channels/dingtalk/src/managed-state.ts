@@ -4,22 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash, randomUUID } from 'node:crypto';
 import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
-import {
-  getGlobalQwenDir,
-  getWorkspaceScopeDirName,
   MANAGED_OUTBOUND_LIMIT,
+  MANAGED_PENDING_LIMIT,
+  MANAGED_RECENT_LIMIT,
+  ManagedLedgerStore,
+  managedChannelEntryDir,
   validManagedReceipt,
 } from '@qwen-code/channel-base';
 import type {
@@ -29,28 +19,36 @@ import type {
 
 export type { ManagedReceipt };
 
-// H5d of #12827: the managed DingTalk adapter's own locked state. It keeps
-// what the email managed state keeps for the same reasons — the account
-// generation, the in-flight admissions, the sent-but-unreceipted segments,
-// and the dedupe window — plus the conversationId → sessionWebhook map the
-// provider needs to answer a chat. Every claim persists before its side
-// effect, so a restart replays the same event or reports the same segment
-// unknown, never a second input and never a second send. See
-// docs/design/2026-11-13-managed-channel-dingtalk-adapter.md.
+// H5d of #12827: the managed DingTalk adapter's own locked state. pending holds the
+// full inbound events because an acked robot message is never redelivered; outbound
+// is the sent-but-unreceipted segment ledger; webhooks caches the newest session
+// webhook per conversation because a reply may arrive long after the message that
+// carried it. Every claim persists before its side effect, so a restart replays the
+// same event or reports the same segment unknown, never a second input and never a
+// second send.
 
-export const MANAGED_DINGTALK_PENDING_LIMIT = 32;
-export const RECENT_LIMIT = 256;
+export const MANAGED_DINGTALK_PENDING_LIMIT = MANAGED_PENDING_LIMIT;
+export const RECENT_LIMIT = MANAGED_RECENT_LIMIT;
 export const WEBHOOK_LIMIT = 256;
+// H5e: bounded so a burst of deliveries cannot grow every ledger write without
+// limit; the least-recently-touched entry is evicted, and an evicted delivery falls
+// back to the text path rather than creating a second card.
+export const MANAGED_CARD_PROGRESS_LIMIT = 64;
 
 export interface ManagedDingtalkPendingEvent {
   eventId: string;
   /**
-   * The full admission, persisted because a stream message is acked on
-   * receipt and never redelivered: after a restart the claim re-drives this
+   * The full admission, persisted because the provider acks the frame on receipt and
+   * never redelivers a SUCCESS-acked one: after a restart the claim re-drives this
    * exact event, never a rebuilt one.
    */
   event: ManagedInboundEvent;
   inputId?: string;
+  /**
+   * Set while the instance-scoped stall holds this claim: the stall flag is
+   * in-memory, so the marker is what re-arms it after a restart, and the claim itself
+   * never drops while it is set.
+   */
   held?: boolean;
 }
 
@@ -58,7 +56,28 @@ export interface ManagedDingtalkOutboundSegment {
   deliveryId: string;
   ordinal: number;
   messageId: string;
+  /**
+   * Set once the send resolved. A crash before the control plane's own answer
+   * replays this receipt idempotently — never a uniform unknown — so a delivery the
+   * server already settled still converges.
+   */
   receipt?: ManagedReceipt;
+}
+
+/**
+ * H5e: the durable per-delivery card progress. `body` is the accumulated snapshot
+ * the next segment edits onto, so a restart continues the same card instead of
+ * creating a second one. `mode: 'text'` records an overflow fallback so later
+ * segments stay on the text path; its body is dropped because nothing can render it
+ * again (R3-1).
+ *
+ * `outTrackId` is re-derivable from the deliveryId, but persisting it keeps the
+ * handle and the body it names in one atomic write.
+ */
+export interface ManagedDingtalkCardProgress {
+  outTrackId: string;
+  body: string;
+  mode: 'card' | 'text';
 }
 
 export interface ManagedDingtalkState {
@@ -68,7 +87,10 @@ export interface ManagedDingtalkState {
   pending: ManagedDingtalkPendingEvent[];
   outbound: ManagedDingtalkOutboundSegment[];
   recent: string[];
+  /** Newest session webhook per conversation, in least-recently-seen order. */
   webhooks: Record<string, string>;
+  /** Absent on a text-only deployment, so its ledger keeps the pre-cards shape. */
+  cards?: Record<string, ManagedDingtalkCardProgress>;
 }
 
 export function validManagedDingtalkState(
@@ -122,67 +144,57 @@ export function validManagedDingtalkState(
         key.length > 0 &&
         typeof entry === 'string' &&
         entry.length > 0,
-    )
+    ) &&
+    (state.cards === undefined ||
+      (!!state.cards &&
+        typeof state.cards === 'object' &&
+        !Array.isArray(state.cards) &&
+        Object.keys(state.cards).length <= MANAGED_CARD_PROGRESS_LIMIT &&
+        Object.entries(state.cards).every(
+          ([key, entry]) =>
+            typeof key === 'string' &&
+            key.length > 0 &&
+            !!entry &&
+            typeof entry === 'object' &&
+            typeof entry.outTrackId === 'string' &&
+            entry.outTrackId.length > 0 &&
+            typeof entry.body === 'string' &&
+            (entry.mode === 'card' || entry.mode === 'text'),
+        )))
   );
 }
 
-export class ManagedDingtalkStateStore {
-  readonly directory: string;
-  readonly file: string;
-
-  constructor(name: string, cwd: string, clientId: string) {
-    // One directory per robot app per workspace, beside the other channel
-    // state. Its lock serializes concurrent managed instances of this robot
-    // app; the Legacy DingTalk channel keeps no on-disk state and takes no
-    // lock, so the lock does not arbitrate managed-versus-Legacy.
-    const key = createHash('sha256')
-      .update(`${name}\u0000${clientId}`)
-      .digest('hex')
-      .slice(0, 16);
-    this.directory = join(
-      getGlobalQwenDir(),
-      'channels',
-      getWorkspaceScopeDirName(cwd),
-      `dingtalk-${key}`,
-    );
-    this.file = join(this.directory, 'managed-state.json');
+export class ManagedDingtalkStateStore extends ManagedLedgerStore<ManagedDingtalkState> {
+  // Two instances of the same robot app contend for one connection lock even across
+  // destinations, or both would run concurrently and duplicate inbound processing.
+  // The Legacy DingTalk channel keeps no on-disk state and takes no lock, so this
+  // lock does not arbitrate against it.
+  constructor(name: string, cwd: string, clientId: string, identityKey = '') {
+    super({
+      directory: managedChannelEntryDir(cwd, 'dingtalk', [name, clientId]),
+      identityKey,
+      label: 'DingTalk',
+      validate: validManagedDingtalkState,
+    });
   }
 
-  load(): ManagedDingtalkState | undefined {
-    try {
-      const value: unknown = JSON.parse(readFileSync(this.file, 'utf8'));
-      if (!validManagedDingtalkState(value)) throw new Error('invalid state');
-      return value;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
-      throw new Error(
-        'Managed DingTalk state is unreadable or invalid; restore it before restarting.',
-      );
+  strandedLegacyLedger():
+    | { path: string; pending: number; outbound: number; readable: boolean }
+    | undefined {
+    const raw = this.readStrandedLegacy();
+    if (!raw) return undefined;
+    if (!raw.readable) {
+      return { path: raw.path, pending: 0, outbound: 0, readable: false };
     }
-  }
-
-  save(state: ManagedDingtalkState): void {
-    mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-    const temporary = join(this.directory, `${randomUUID()}.tmp`);
-    try {
-      const fd = openSync(temporary, 'wx', 0o600);
-      try {
-        writeFileSync(fd, JSON.stringify(state));
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
-      renameSync(temporary, this.file);
-    } catch (error) {
-      // Keep the message (a cross-channel convention shared with the email
-      // store) but preserve the fs error on cause, so the adapter's logs can
-      // distinguish ENOSPC from EACCES from a read-only mount (#17432 R1-3).
-      throw new Error(
-        'Managed DingTalk state could not be saved; admission stopped.',
-        { cause: error },
-      );
-    } finally {
-      rmSync(temporary, { force: true });
-    }
+    const value = raw.parsed as {
+      pending?: unknown[];
+      outbound?: unknown[];
+    } | null;
+    return {
+      path: raw.path,
+      pending: Array.isArray(value?.pending) ? value.pending.length : 0,
+      outbound: Array.isArray(value?.outbound) ? value.outbound.length : 0,
+      readable: true,
+    };
   }
 }

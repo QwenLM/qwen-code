@@ -16,6 +16,8 @@ export const MANAGED_LIFECYCLE_MESSAGES_EN = {
     'Conversation history is still syncing. Please retry shortly.',
   'managed.exportTooLarge':
     'This conversation exceeds the 32 MiB export limit.',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `Outputs larger than ${v?.limit ?? ''} require a browser or host that supports streaming downloads.`,
   'managed.exportChanged':
     'The export snapshot is no longer available. Please start a new export.',
   'managed.sessionState.active': 'Active',
@@ -63,6 +65,8 @@ export const MANAGED_LIFECYCLE_MESSAGES_ZH = {
   'managed.exporting': '正在准备导出…',
   'managed.exportNotReady': '会话历史仍在同步，请稍后重试。',
   'managed.exportTooLarge': '此会话超出 32 MiB 导出限制。',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `超过 ${v?.limit ?? ''} 的输出需要支持流式下载的浏览器或宿主环境。`,
   'managed.exportChanged': '导出快照已不可用，请重新发起导出。',
   'managed.sessionState.active': '活动',
   'managed.sessionState.closing': '关闭中',
@@ -111,6 +115,8 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
   'managed.exportNotReady':
     'История разговора ещё синхронизируется. Повторите чуть позже.',
   'managed.exportTooLarge': 'Этот разговор превышает лимит экспорта 32 MiB.',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `Для загрузки вывода размером более ${v?.limit ?? ''} требуется браузер или хост с поддержкой потокового сохранения.`,
   'managed.exportChanged':
     'Снимок экспорта больше недоступен. Начните новый экспорт.',
   'managed.sessionState.active': 'Активна',
@@ -143,4 +149,55 @@ export const MANAGED_LIFECYCLE_MESSAGES_RU = {
     'Сначала остановите выполняющуюся задачу, затем повторите.',
   'managed.lifecycle.storageUnavailable':
     'Хранилище браузера недоступно. Операцию нельзя было безопасно сохранить.',
+};
+
+export const MANAGED_LIFECYCLE_MESSAGES_AR = {
+  'managed.sessionActions': 'إجراءات الجلسة',
+  'managed.historyFilter': 'تصفية سجل الجلسات',
+  'managed.history.unarchived': 'الجلسات',
+  'managed.history.archived': 'المؤرشفة',
+  'managed.exportHtml': 'تصدير HTML',
+  'managed.exportMarkdown': 'تصدير Markdown',
+  'managed.exportHtmlDescription':
+    'قراءة دون اتصال؛ يتم حظر السكربتات والصور البعيدة.',
+  'managed.exportMarkdownDescription':
+    'قد يحتوي المصدر الأصلي على HTML وروابط صور بعيدة. استخدم عارضاً يحظر السكربتات والطلبات البعيدة.',
+  'managed.exportFailed':
+    'تعذر تصدير هذه المحادثة. تحقق من الصلاحيات والاتصال ثم أعد المحاولة.',
+  'managed.exporting': 'جارٍ تحضير التصدير…',
+  'managed.exportNotReady':
+    'لا يزال سجل المحادثة قيد المزامنة. أعد المحاولة بعد قليل.',
+  'managed.exportTooLarge': 'تتجاوز هذه المحادثة حد التصدير البالغ 32 MiB.',
+  'managed.result.downloadTooLarge': (v?: Record<string, string | number>) =>
+    `تتطلب المخرجات الأكبر من ${v?.['limit'] ?? ''} متصفحًا أو مضيفًا يدعم التنزيل المتدفق.`,
+  'managed.exportChanged': 'لم تعد لقطة التصدير متاحة. ابدأ تصديراً جديداً.',
+  'managed.sessionState.active': 'نشطة',
+  'managed.sessionState.closing': 'قيد الإغلاق',
+  'managed.sessionState.closed': 'مغلقة · للقراءة فقط',
+  'managed.sessionState.archived': 'مؤرشفة · للقراءة فقط',
+  'managed.sessionState.deleting': 'قيد الحذف',
+  'managed.sessionState.deleted': 'محذوفة',
+  'managed.lifecycle.close': 'إغلاق الجلسة',
+  'managed.lifecycle.close_archive': 'إغلاق وأرشفة',
+  'managed.lifecycle.archive': 'أرشفة',
+  'managed.lifecycle.unarchive': 'استعادة من الأرشيف',
+  'managed.lifecycle.delete': 'حذف الجلسة',
+  'managed.lifecycle.submitting': 'جارٍ إرسال العملية',
+  'managed.lifecycle.pending': 'تم قبول العملية',
+  'managed.lifecycle.running': 'قيد المعالجة',
+  'managed.lifecycle.recovery_blocked': 'في انتظار الاسترداد',
+  'managed.lifecycle.failed': 'فشلت العملية',
+  'managed.lifecycle.unconfirmed': 'النتيجة غير مؤكدة',
+  'managed.lifecycle.retry': 'إعادة محاولة العملية',
+  'managed.lifecycle.confirm': 'التحقق من العملية',
+  'managed.lifecycle.deleteDescription':
+    'هل تريد حذف هذه الجلسة نهائياً؟ يتم الاحتفاظ بملفات مساحة العمل المشتركة والجلسات الأخرى.',
+  'managed.lifecycle.closeDescription':
+    'ستصبح هذه الجلسة للقراءة فقط. يمكنك عرض سجلها وتصديره، لكن لا يمكنك متابعة المحادثة. ويتم الاحتفاظ بملفات مساحة العمل المشتركة.',
+  'managed.lifecycle.archiveIncomplete': 'الجلسة مغلقة؛ ولم تكتمل الأرشفة بعد.',
+  'managed.lifecycle.openTask': 'فتح المهمة',
+  'managed.lifecycle.stopFirst':
+    'أوقف المهمة قيد التشغيل أولاً، ثم حاول مجدداً.',
+  'managed.lifecycle.storageUnavailable':
+    'تخزين المتصفح غير متاح. تعذر حفظ العملية بأمان.',
 };

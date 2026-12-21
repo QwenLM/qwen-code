@@ -89,24 +89,30 @@ events:
 (github.repository == 'QwenLM/qwen-code' &&
  vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' &&
  ((github.event.pull_request &&
-   github.event.pull_request.head.repo.full_name == github.repository) ||
+   (github.event.pull_request.head.repo.full_name == github.repository ||
+    needs.precheck-pr.outputs.verified_write_permission == 'true')) ||
   github.event_name == 'issue_comment' ||
+  github.event_name == 'pull_request_review' ||
+  github.event_name == 'pull_request_review_comment' ||
   github.event_name == 'workflow_dispatch'))
   && ECS || ubuntu-latest
 ```
 
+(`qwen-triage.yml`'s `authorize` carries the same `verified_write_permission`
+fork disjunct with `issue_comment` and `workflow_dispatch`; it does not trigger
+on `pull_request_review` or `pull_request_review_comment`.)
+
 Behavior by event:
 
-| Event                                   | Before | After   |
-| --------------------------------------- | ------ | ------- |
-| `pull_request_target` in-repo           | ECS    | ECS     |
-| `pull_request_target` fork              | hosted | hosted  |
-| `pull_request_review(_comment)` in-repo | ECS    | ECS     |
-| `pull_request_review(_comment)` fork    | hosted | hosted  |
-| `issue_comment` (/review, /resolve)     | hosted | **ECS** |
-| `workflow_dispatch`                     | hosted | **ECS** |
-
-Only the last two rows change.
+| Event                                            | Before | After   |
+| ------------------------------------------------ | ------ | ------- |
+| `pull_request_target` in-repo                    | ECS    | ECS     |
+| `pull_request_target` fork (API write+ author)   | hosted | **ECS** |
+| `pull_request_target` fork (non-write author)    | hosted | hosted  |
+| `pull_request_review(_comment)` in-repo          | ECS    | ECS     |
+| `pull_request_review(_comment)` fork (`/review`) | hosted | **ECS** |
+| `issue_comment` (/review, /resolve)              | hosted | **ECS** |
+| `workflow_dispatch`                              | hosted | **ECS** |
 
 The gate step also opens with the sibling jobs' gh config pins —
 `export GH_HOST=github.com` plus a private, guarded `GH_CONFIG_DIR` — so the
@@ -131,14 +137,20 @@ PAT-bearing API call cannot be rerouted through the pool's shared, writable
    `github.token`). `authorize` is the same shape (API-only, loads a bot PAT),
    so it follows the same rule.
 
-3. **Surgical, not a rewrite.** The same-repo guard is retained verbatim for the
-   PR-payload events; the two new disjuncts only cover events that have no
-   `github.event.pull_request` to guard on. The hosted fallback and the ECS kill
-   switch are unchanged.
+3. **Authoritative permission signal for fork PRs.** For `pull_request_target`
+   fork PRs, `precheck-pr` queries `repos/{owner}/{repo}/collaborators/{author}/permission`
+   and exposes `verified_write_permission` (`admin | maintain | write` only,
+   excluding `read`-only collaborators). `authorize` routes write-verified
+   `pull_request_target` fork PRs plus review/comment command triggers to ECS
+   and emits `verified_write_permission` for `review-pr` (resolving the PR
+   author's permission on comment/review triggers without elevating external
+   fork authors when a maintainer requests `/review`).
 
 ## Constraints
 
-- The fork guard for PR-payload events must remain byte-identical in behavior.
+- Unverified/non-write `pull_request_target` fork PRs must remain hosted on
+  `authorize` and `review-pr`; `author_association` must never be used to
+  bypass the API permission check here.
 - `MAINTAINER_ECS_RUNNER_DISABLED=true` must still force every event to hosted.
 - The repository guard (`github.repository == 'QwenLM/qwen-code'`) must remain,
   so forks of the repository do not route to a pool they cannot access.

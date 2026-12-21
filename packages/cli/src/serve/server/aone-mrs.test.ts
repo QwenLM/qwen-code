@@ -15,7 +15,7 @@ import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core';
+import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   A1_MAX_BUFFER,
   A1_TIMEOUT_MS,

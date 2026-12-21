@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { expect, test } from '@playwright/test';
+import { expect, test } from './utils/test';
 
 let script: string;
 let selectionScript: string;

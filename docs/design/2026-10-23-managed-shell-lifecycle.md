@@ -20,6 +20,8 @@ Ordinary renewal, seal and commit remain fenced after lifecycle admission. Effec
 
 This is a bounded allowance for the admission-to-effects delivery interval, not an unlimited promise to preserve a writer while the coordinator is unavailable. It closes the reported interval after the original remaining lease without permitting stale effects or unbounded lease extension.
 
+If the coordinator restarts during `DRAINING`, reclaiming the v2 close or delete on the original Harness boot preserves its placement epoch. The resident writer renews with its original credential and generation under the current operation claim. A replacement boot advances the epoch and fences the original writer.
+
 ## Capability and user behavior
 
 If `QWEN_HOSTED_LIFECYCLE_V2_PROFILES` is absent, advertise exactly `hosted-workspace-shell/1`. An explicit value remains the complete list: the empty string disables v2, and MCP requires explicit inclusion. Unknown or duplicate profiles remain startup errors. Java still requires original-Worker stop support and current owner/read authorization. Existing public-child and ordinary Shell MCP admissions also consume this capability: newly qualified Sessions can gain those existing features through their unchanged eligibility checks; saved Session scope is not rewritten.

@@ -1,4 +1,5 @@
-import { fork } from 'node:child_process';
+import { aotBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
+import { fork, spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -19,7 +20,7 @@ import {
   QWEN_DAEMON_WORKSPACE_ENV,
   QWEN_SERVER_TOKEN_ENV,
 } from './channel-worker-env.js';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import type { ChannelWebhookTask } from '@qwen-code/channel-base';
 import {
   CHANNEL_WORKER_KILL_GRACE_MS,
@@ -45,7 +46,7 @@ import {
   type ChannelDeliveryAccepted,
   type ChannelDeliveryErrorCode,
   type ChannelDeliveryRequest,
-} from '../runtime/channel-delivery-ipc.js';
+} from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import {
   createWorkerDiagnosticRedactor,
   normalizeWorkerDiagnostic,
@@ -243,7 +244,7 @@ export interface CreateChannelWorkerSupervisorOptions {
    * so rotating this file in place invalidates the merged bundle and rebuilds
    * it from the NEW contents — the same restart loop. Either way, rotating
    * `--tls-cert` requires a daemon restart; see the HTTPS / TLS notes in
-   * docs/users/qwen-serve.md.
+   * docs/users/qwen-serve-security.md.
    */
   tlsCaCertPath?: string;
   startupTimeoutMs?: number;
@@ -277,12 +278,12 @@ function defaultSpawnWorker(
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'];
   },
 ): ChannelWorkerChild {
-  const child = fork(argv[0]!, argv.slice(1), {
-    execPath,
-    cwd: options.cwd,
-    env: options.env,
-    stdio: options.stdio,
-  });
+  // Bun implements fork() by re-entering the runtime through BUN_BE_BUN, which
+  // a compiled AOT application does not carry, so relaunch the application
+  // directly and keep the IPC channel the worker reports readiness over.
+  const child = aotBundleDir()
+    ? spawn(execPath, argv, options)
+    : fork(argv[0]!, argv.slice(1), { execPath, ...options });
   return child as ChildProcess & ChannelWorkerChild;
 }
 
@@ -1055,7 +1056,7 @@ export function createChannelWorkerSupervisor(
   const launch = async (kind: 'initial' | 'restart'): Promise<void> => {
     clearStaleHeartbeatTimer();
     const argv = [
-      opts.cliEntryPath,
+      ...(aotBundleDir() ? [] : [opts.cliEntryPath]),
       'channel',
       'daemon-worker',
       ...selectionChannelArgs(opts.selection),

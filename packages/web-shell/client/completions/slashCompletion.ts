@@ -109,6 +109,43 @@ const SUBCOMMAND_TREE_ZH: Record<string, SubcommandNode[]> = {
   ],
 };
 
+const SUBCOMMAND_TREE_ZH_TW: Record<string, SubcommandNode[]> = {
+  agents: [
+    { name: 'manage', description: '管理現有 subagents' },
+    { name: 'create', description: '建立新的 subagent' },
+  ],
+  theme: [
+    { name: 'light', description: '切換到淺色主題' },
+    { name: 'dark', description: '切換到深色主題' },
+  ],
+  export: [
+    { name: 'md', description: '將會話匯出為 Markdown 檔案' },
+    { name: 'html', description: '將會話匯出為 HTML 檔案' },
+    { name: 'json', description: '將會話匯出為 JSON 檔案' },
+    { name: 'jsonl', description: '將會話匯出為 JSONL 檔案（每行一條訊息）' },
+  ],
+  language: [
+    {
+      name: 'ui',
+      description: '設定 UI 語言',
+      children: LANGUAGE_OPTIONS,
+    },
+    {
+      name: 'output',
+      description: '設定 LLM 輸出語言',
+      argumentHint: '<語言>',
+    },
+  ],
+  extensions: [
+    { name: 'manage', description: '管理擴充' },
+    {
+      name: 'install',
+      description: '安裝擴充',
+      argumentHint: '<來源>',
+    },
+  ],
+};
+
 const SUBCOMMAND_TREE_EN: Record<string, SubcommandNode[]> = {
   agents: [
     { name: 'manage', description: 'Manage existing subagents' },
@@ -170,6 +207,30 @@ const IMPLICIT_SUBCOMMAND_TREE_ZH: Record<string, SubcommandNode[]> = {
   ],
 };
 
+const IMPLICIT_SUBCOMMAND_TREE_ZH_TW: Record<string, SubcommandNode[]> = {
+  context: [{ name: 'detail', description: '顯示詳細上下文資訊' }],
+  copy: [
+    { name: 'code', description: '複製程式碼塊' },
+    { name: 'latex', description: '複製 LaTeX 公式' },
+    { name: 'inline-latex', description: '複製行內 LaTeX 公式' },
+  ],
+  tools: [{ name: 'desc', description: '顯示工具詳細描述' }],
+  stats: [
+    { name: 'model', description: '顯示各模型使用統計' },
+    { name: 'tools', description: '顯示工具使用統計' },
+  ],
+  mcp: [
+    { name: 'desc', description: '顯示 MCP server 和工具描述' },
+    { name: 'nodesc', description: '隱藏 MCP server 和工具描述' },
+    { name: 'schema', description: '顯示工具參數 schema' },
+  ],
+  memory: [
+    { name: 'show', description: '檢視 memory 檔案' },
+    { name: 'add', description: '新增 memory' },
+    { name: 'refresh', description: '重新整理 memory 檔案列表' },
+  ],
+};
+
 const IMPLICIT_SUBCOMMAND_TREE_EN: Record<string, SubcommandNode[]> = {
   context: [{ name: 'detail', description: 'Show detailed context info' }],
   copy: [
@@ -194,6 +255,81 @@ const IMPLICIT_SUBCOMMAND_TREE_EN: Record<string, SubcommandNode[]> = {
   ],
 };
 
+const SUBCOMMAND_TREE_AR: Record<string, SubcommandNode[]> = {
+  agents: [
+    { name: 'manage', description: 'إدارة الوكلاء الفرعيين الحاليين' },
+    { name: 'create', description: 'إنشاء وكيل فرعي جديد' },
+  ],
+  theme: [
+    { name: 'light', description: 'التبديل إلى السمة الفاتحة' },
+    { name: 'dark', description: 'التبديل إلى السمة الداكنة' },
+  ],
+  export: [
+    { name: 'md', description: 'التصدير بصيغة Markdown' },
+    { name: 'html', description: 'التصدير بصيغة HTML' },
+    { name: 'json', description: 'التصدير بصيغة JSON' },
+    { name: 'jsonl', description: 'التصدير بصيغة JSONL' },
+  ],
+  language: [
+    {
+      name: 'ui',
+      description: 'تعيين لغة الواجهة',
+      children: LANGUAGE_OPTIONS,
+    },
+    {
+      name: 'output',
+      description: 'تعيين لغة مخرجات النموذج',
+      argumentHint: '<اللغة>',
+    },
+  ],
+  extensions: [
+    { name: 'manage', description: 'إدارة الإضافات المثبتة' },
+    {
+      name: 'install',
+      description: 'تثبيت إضافة من مصدر',
+      argumentHint: '<المصدر>',
+    },
+  ],
+};
+
+const IMPLICIT_SUBCOMMAND_TREE_AR: Record<string, SubcommandNode[]> = {
+  context: [{ name: 'detail', description: 'عرض تفاصيل السياق' }],
+  copy: [
+    { name: 'code', description: 'نسخ مقاطع الكود' },
+    { name: 'latex', description: 'نسخ معادلة LaTeX' },
+    { name: 'inline-latex', description: 'نسخ معادلة LaTeX المضمّنة' },
+  ],
+  tools: [{ name: 'desc', description: 'إظهار أوصاف الأدوات' }],
+  stats: [
+    { name: 'model', description: 'عرض إحصائيات الاستخدام لكل نموذج' },
+    { name: 'tools', description: 'عرض إحصائيات استخدام الأدوات' },
+  ],
+  mcp: [
+    { name: 'desc', description: 'إظهار أوصاف خوادم وأدوات MCP' },
+    { name: 'nodesc', description: 'إخفاء أوصاف خوادم وأدوات MCP' },
+    { name: 'schema', description: 'عرض مخططات معاملات الأدوات' },
+  ],
+  memory: [
+    { name: 'show', description: 'عرض ملفات الذاكرة' },
+    { name: 'add', description: 'إضافة إلى الذاكرة' },
+    { name: 'refresh', description: 'تحديث ملفات الذاكرة' },
+  ],
+};
+
+function getSubcommandTree(language: WebShellLanguage) {
+  if (language === 'zh-TW') return SUBCOMMAND_TREE_ZH_TW;
+  if (language === 'zh-CN') return SUBCOMMAND_TREE_ZH;
+  if (language === 'ar') return SUBCOMMAND_TREE_AR;
+  return SUBCOMMAND_TREE_EN;
+}
+
+function getImplicitSubcommandTree(language: WebShellLanguage) {
+  if (language === 'zh-TW') return IMPLICIT_SUBCOMMAND_TREE_ZH_TW;
+  if (language === 'zh-CN') return IMPLICIT_SUBCOMMAND_TREE_ZH;
+  if (language === 'ar') return IMPLICIT_SUBCOMMAND_TREE_AR;
+  return IMPLICIT_SUBCOMMAND_TREE_EN;
+}
+
 function resolveSubcommands(
   cmdName: string,
   parts: string[],
@@ -211,14 +347,11 @@ function resolveSubcommands(
     }));
   }
 
-  const tree = language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
+  const tree = getSubcommandTree(language);
   let nodes = tree[cmdName];
 
   if (!nodes) {
-    const implicitTree =
-      language === 'zh-CN'
-        ? IMPLICIT_SUBCOMMAND_TREE_ZH
-        : IMPLICIT_SUBCOMMAND_TREE_EN;
+    const implicitTree = getImplicitSubcommandTree(language);
     nodes = implicitTree[cmdName];
   }
 
@@ -279,14 +412,22 @@ function compareSlashCommands(
   if (priority !== 0) return priority;
   const order = compareCommandsByCategory(a, b, categoryOrder);
   if (order !== 0) return order;
-  return query ? comparePrefixFirst(a.name, b.name, query) : 0;
+  if (query) return comparePrefixFirst(a.name, b.name, query);
+  // Skills are the one category re-sourced while the menu is open: they arrive
+  // first from the session catalog and then from the workspace snapshot, which
+  // sorts by name. Ranking them by the source array's order instead would move
+  // the rows under a pointer already aimed at one of them. Other categories
+  // keep their curated order.
+  return getCommandDisplayCategory(a) === 'skill'
+    ? a.name.localeCompare(b.name)
+    : 0;
 }
 
 function hasSubcommandPicker(
   command: CommandInfo,
   language: WebShellLanguage,
 ): boolean {
-  const tree = language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
+  const tree = getSubcommandTree(language);
   return (
     command.name === 'skills' ||
     Boolean(command.subcommands?.length) ||
@@ -345,15 +486,12 @@ export function getImplicitTabCompletion(
   const cmdName = match[1];
   const cmd = commands.find((c) => c.name === cmdName);
   if (cmd?.source === 'skill') return null;
-  const tree = language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
+  const tree = getSubcommandTree(language);
   if (cmd?.subcommands?.length || tree[cmdName] || cmdName === 'skills') {
     return null;
   }
 
-  const implicitTree =
-    language === 'zh-CN'
-      ? IMPLICIT_SUBCOMMAND_TREE_ZH
-      : IMPLICIT_SUBCOMMAND_TREE_EN;
+  const implicitTree = getImplicitSubcommandTree(language);
   const nodes = implicitTree[cmdName];
   if (!nodes || nodes.length === 0) return null;
 
@@ -419,15 +557,12 @@ export function getSlashCommandArgumentHint(
   const argumentHint = cmd.argumentHint?.trim();
   if (argumentHint) return argumentHint;
 
-  const tree = language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
+  const tree = getSubcommandTree(language);
   if (cmd.subcommands?.length || tree[cmdName] || cmdName === 'skills') {
     return null;
   }
 
-  const implicitTree =
-    language === 'zh-CN'
-      ? IMPLICIT_SUBCOMMAND_TREE_ZH
-      : IMPLICIT_SUBCOMMAND_TREE_EN;
+  const implicitTree = getImplicitSubcommandTree(language);
   const nodes = implicitTree[cmdName];
   if (!nodes || nodes.length === 0) return null;
 
@@ -644,8 +779,26 @@ function fuzzyRankCommands(
 ): CommandInfo[] {
   try {
     const { fzf, byName } = getCommandFzf(commands);
+    // fzf leaves equal scores in index order, i.e. the source array's order —
+    // the one thing that differs between the session catalog and the workspace
+    // snapshot that replaces it while the menu is open. Make the tie-break a
+    // consistent weak ordering: equal-score Skills sort by name, equal-score
+    // non-Skills keep their curated order (which decides what row 0 pre-selects
+    // and therefore what Enter runs), and a tied Skill never jumps ahead of a
+    // non-Skill.
+    const isSkill = (name: string) => {
+      const command = byName.get(name);
+      return command ? getCommandDisplayCategory(command) === 'skill' : false;
+    };
     const matches: CommandInfo[] = [];
-    for (const result of fzf.find(query)) {
+    for (const result of [...fzf.find(query)].sort((a, b) => {
+      const score = b.score - a.score;
+      if (score !== 0) return score;
+      const aSkill = isSkill(a.item);
+      const bSkill = isSkill(b.item);
+      if (aSkill !== bSkill) return aSkill ? 1 : -1;
+      return aSkill ? a.item.localeCompare(b.item) : 0;
+    })) {
       const command = byName.get(result.item);
       if (command) matches.push(command);
     }
@@ -699,11 +852,8 @@ export function getSlashCommandCompletionResult(
     const [, cmdName, rest] = subMatch;
     const cmd = commands.find((c) => c.name === cmdName);
     if (cmd?.source === 'skill') return null;
-    const tree = language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
-    const implicitTree =
-      language === 'zh-CN'
-        ? IMPLICIT_SUBCOMMAND_TREE_ZH
-        : IMPLICIT_SUBCOMMAND_TREE_EN;
+    const tree = getSubcommandTree(language);
+    const implicitTree = getImplicitSubcommandTree(language);
     const hasTree = !!tree[cmdName] || cmdName === 'skills';
     const hasImplicitTree = !!implicitTree[cmdName];
     if (!cmd?.subcommands?.length && !hasTree && !hasImplicitTree) {
@@ -775,14 +925,23 @@ export function getSlashCommandCompletionResult(
 
   const prefix = match[1];
   // Empty query: browse the full list grouped and ordered by category.
-  // Non-empty query: fuzzy-rank by relevance (best match first), matching the
-  // TUI, so partial or abbreviated input surfaces the command the user means.
+  // Fzf can tie an exact name with a word inside another command (e.g.
+  // auth and workflow-authoring). Promote the exact name before truncation.
   const isBrowsing = prefix.length === 0;
   const filteredCommands = isBrowsing
     ? [...commands].sort((a, b) =>
         compareSlashCommands(a, b, '', categoryOrder),
       )
     : fuzzyRankCommands(commands, prefix);
+  if (!isBrowsing) {
+    const query = prefix.toLowerCase();
+    const exact = filteredCommands.findIndex(
+      (c) => c.name.toLowerCase() === query,
+    );
+    if (exact > 0) {
+      filteredCommands.unshift(...filteredCommands.splice(exact, 1));
+    }
+  }
 
   const items = filteredCommands
     .slice(0, COMPLETION_ITEM_LIMIT)
@@ -850,12 +1009,8 @@ export function slashCompletionSource(
       const cmd = commands.find((c) => c.name === cmdName);
       if (cmd?.source === 'skill') return null;
       const language = getLanguage();
-      const tree =
-        language === 'zh-CN' ? SUBCOMMAND_TREE_ZH : SUBCOMMAND_TREE_EN;
-      const implicitTree =
-        language === 'zh-CN'
-          ? IMPLICIT_SUBCOMMAND_TREE_ZH
-          : IMPLICIT_SUBCOMMAND_TREE_EN;
+      const tree = getSubcommandTree(language);
+      const implicitTree = getImplicitSubcommandTree(language);
       const hasTree = !!tree[cmdName] || cmdName === 'skills';
       const hasImplicitTree = !!implicitTree[cmdName];
       if (!cmd?.subcommands?.length && !hasTree && !hasImplicitTree)

@@ -23,6 +23,7 @@ import { LoggingContentGenerator } from './index.js';
 import { OpenAIContentConverter } from '../openaiContentGenerator/converter.js';
 import { StreamingToolCallParser } from '../openaiContentGenerator/streamingToolCallParser.js';
 import { openaiRequestCaptureContext } from '../openaiContentGenerator/requestCaptureContext.js';
+import { markRequestDispatched } from './request-dispatch.js';
 import { setToolCallPreparations } from '../tool-call-preparation.js';
 import {
   convertResponsesEventToGemini,
@@ -70,6 +71,7 @@ const loggingSpanRecords = vi.hoisted(
       responseModel?: string;
       finishReasons?: string[];
       ttftMs?: number;
+      requestBuildMs?: number;
       requestSetupMs?: number;
       attempt?: number;
       retryTotalDelayMs?: number;
@@ -192,6 +194,7 @@ vi.mock('../../telemetry/index.js', () => {
           responseModel?: string;
           finishReasons?: string[];
           ttftMs?: number;
+          requestBuildMs?: number;
           requestSetupMs?: number;
           attempt?: number;
           retryTotalDelayMs?: number;
@@ -650,7 +653,8 @@ const deferred = () => {
 /**
  * Captures the 5-min stream idle-timeout callback through a setTimeout spy so
  * a test can fire it by hand: fake timers interact poorly with
- * async-generator iteration.
+ * async-generator iteration. The callback rechecks the time since the last
+ * chunk, so firing it also moves performance.now() 5 minutes ahead.
  */
 const captureIdleTimeout = () => {
   const realSetTimeout = global.setTimeout;
@@ -660,7 +664,15 @@ const captureIdleTimeout = () => {
   ) => {
     const [cb, ms] = args;
     if (ms === 5 * 60_000) {
-      idle.callback = cb as () => void;
+      idle.callback = () => {
+        const later = performance.now() + 5 * 60_000;
+        const now = vi.spyOn(performance, 'now').mockReturnValue(later);
+        try {
+          (cb as () => void)();
+        } finally {
+          now.mockRestore();
+        }
+      };
       return { unref: () => {} } as unknown as ReturnType<typeof setTimeout>;
     }
     return realSetTimeout(...args);
@@ -1889,6 +1901,134 @@ describe('LoggingContentGenerator', () => {
     expect(llmSpan().endMetadata?.ttftMs).toBe(800);
   });
 
+  it('times TTFT from the latest request dispatch before stream open', async () => {
+    let wallClockMs = 0;
+    let monotonicClockMs = 0;
+    const dateNowSpy = vi
+      .spyOn(Date, 'now')
+      .mockImplementation(() => wallClockMs);
+    const performanceNowSpy = vi
+      .spyOn(performance, 'now')
+      .mockImplementation(() => monotonicClockMs);
+    const streamFn = vi.fn().mockImplementation(async () => {
+      wallClockMs = 200;
+      monotonicClockMs = 200;
+      markRequestDispatched();
+      wallClockMs = 250;
+      monotonicClockMs = 250;
+      markRequestDispatched();
+      return (async function* () {
+        wallClockMs = 1000;
+        monotonicClockMs = 1000;
+        yield createResponse('r1', 'test-model', [{ text: 'a' }]);
+        wallClockMs = 1500;
+        monotonicClockMs = 1500;
+        yield createResponse('r1', 'test-model', [{ text: 'b' }]);
+        wallClockMs = 1600;
+        monotonicClockMs = 1600;
+        yield createResponse('r1', 'test-model', [], usage(10, 40), 'STOP');
+      })();
+    });
+
+    try {
+      await runStream(streamFn, 'prompt-dispatch');
+
+      expect(loggedResponse()).toMatchObject({
+        duration_ms: 1600,
+        ttft_ms: 750,
+        generation_ms: 500,
+        first_visible_offset_ms: 1000,
+      });
+      const spanRecord = llmSpan();
+      expect(spanRecord.endMetadata).toMatchObject({
+        ttftMs: 750,
+        requestBuildMs: 250,
+        durationMs: 1600,
+      });
+      expect(spanRecord.attributes[TTFC]).toBeCloseTo(0.75);
+    } finally {
+      dateNowSpy.mockRestore();
+      performanceNowSpy.mockRestore();
+    }
+  });
+
+  it('ignores dispatches from a nested non-streaming request during stream setup', async () => {
+    let now = 0;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const generator = makeGenerator({
+      generate: async () => {
+        now = 200;
+        markRequestDispatched();
+        return resp('inner');
+      },
+      stream: async () => {
+        await generator.generateContent(helloRequest(), 'nested');
+        now = 800;
+        markRequestDispatched();
+        return (async function* () {
+          now = 1000;
+          yield resp('outer');
+        })();
+      },
+    });
+
+    try {
+      await streamFrom(generator, 'outer');
+      const responses = vi
+        .mocked(logApiResponse)
+        .mock.calls.map((call) => call[1]);
+      expect(responses.map((response) => response.response_id)).toEqual([
+        'inner',
+        'outer',
+      ]);
+      expect(responses[0].ttft_ms).toBeUndefined();
+      expect(responses[1].ttft_ms).toBe(200);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
+  it('keeps a nested stream retry from starting the outer TTFT clock', async () => {
+    let now = 0;
+    const dateNowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const inner = makeGenerator({
+      stream: async () => {
+        now = 200;
+        markRequestDispatched();
+        return (async function* () {
+          now = 300;
+          markRequestDispatched();
+          now = 600;
+          yield resp('inner');
+        })();
+      },
+    });
+    const outer = makeGenerator({
+      stream: async () => {
+        await streamFrom(inner, 'inner');
+        now = 800;
+        markRequestDispatched();
+        return (async function* () {
+          now = 1000;
+          yield resp('outer');
+        })();
+      },
+    });
+
+    try {
+      await streamFrom(outer, 'outer');
+
+      expect(
+        vi.mocked(logApiResponse).mock.calls.map((call) => call[1]),
+      ).toMatchObject([
+        { response_id: 'inner', ttft_ms: 400 },
+        { response_id: 'outer', ttft_ms: 200, first_visible_offset_ms: 1000 },
+      ]);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+  });
+
   it('reports zero generation time when all visible output arrives in one chunk', async () => {
     await runTimedStream(
       [
@@ -2882,6 +3022,65 @@ describe('LoggingContentGenerator', () => {
     );
     expect(toolMessage?.content).toBe('hello world');
   });
+
+  it.each([
+    [
+      'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      true,
+      'data:audio/wav;base64,UklGRg==',
+    ],
+    ['https://api.openai.com/v1', false, 'UklGRg=='],
+  ] as const)(
+    'mirrors useAudioDataUri=%s in reconstructed OpenAI logs for %s',
+    async (baseUrl, expectedUseAudioDataUri, expectedAudioData) => {
+      convertLlmRequestToOpenAISpy.mockImplementationOnce(
+        (request, requestContext, options) =>
+          realConvertLlmRequestToOpenAI(request, requestContext, options),
+      );
+      const request = {
+        model: 'test-model',
+        contents: [
+          content('user', {
+            inlineData: {
+              mimeType: 'audio/wav',
+              data: 'UklGRg==',
+            },
+          }),
+        ],
+      } as unknown as GenerateContentParameters;
+
+      await runContent(resolving(resp('resp-audio-log')), 'prompt-audio-log', {
+        request,
+        overrides: {
+          enableOpenAILogging: true,
+          baseUrl,
+          modalities: { audio: true },
+        },
+      });
+
+      expect(convertLlmRequestToOpenAISpy).toHaveBeenCalledWith(
+        request,
+        expect.objectContaining({
+          useAudioDataUri: expectedUseAudioDataUri,
+        }),
+        { cleanOrphanToolCalls: false },
+      );
+      expect(loggedOpenAIRequest().messages).toEqual([
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_audio',
+              input_audio: {
+                data: expectedAudioData,
+                format: 'wav',
+              },
+            },
+          ],
+        },
+      ]);
+    },
+  );
 
   it('logs the captured wire request including provider-injected fields (generateContent)', async () => {
     const wireRequest = {

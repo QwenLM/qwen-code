@@ -255,7 +255,8 @@ beforeAll(async () => {
       (total, entry) => total + (entry.bytes ?? 0),
       0,
     );
-    assert.ok(unpackedBytes > 0 && unpackedBytes <= 160 * 1024 * 1024);
+    // Keep in sync with DEFAULT_MAX_NPM_PACKAGE_UNPACKED_BYTES in scripts/prepare-package.js.
+    assert.ok(unpackedBytes > 0 && unpackedBytes <= 161 * 1024 * 1024);
     distBefore = inventory(path.join(root, 'dist'));
     for (const kind of ['global', 'npx'] as const) {
       for (const ignoreScripts of [false, true]) {
@@ -719,7 +720,31 @@ for (const kind of ['global', 'npx'] as const) {
             }
             await session.idle();
             await session.send('/quit');
-            assert.ok(await until(() => session!.exitResult() !== undefined));
+            const exited = await until(
+              () => session!.exitResult() !== undefined,
+            );
+            if (!exited && mode === 'native' && process.platform === 'darwin') {
+              const bun = ready.find((row) =>
+                row.descriptors.split('\n').includes(`n${layout.bun}`),
+              );
+              try {
+                if (bun && sameProcess(bun)) {
+                  execFileSync(
+                    '/usr/bin/sample',
+                    [
+                      String(bun.pid),
+                      '1',
+                      '-file',
+                      path.join(out, 'quit.sample.txt'),
+                    ],
+                    { timeout: 3_000, stdio: 'ignore' },
+                  );
+                }
+              } catch (error) {
+                facts.quitSampleError = String(error);
+              }
+            }
+            assert.ok(exited, 'installed CLI did not exit within 15s of /quit');
             assert.equal(session.exitResult()!.exitCode, 0);
             assert.ok(!session.exitResult()!.signal);
             facts.naturalExit = session.exitResult();

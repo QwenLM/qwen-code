@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import { parseUnifiedDiff } from '../../../utils/unifiedDiff';
+import { useI18n } from '../../../i18n';
 import styles from './DiffView.module.css';
 
 interface DiffViewProps {
@@ -16,6 +17,7 @@ export const DiffView = memo(function DiffView({
   diff,
   fillScrollRegion = false,
 }: DiffViewProps) {
+  const { t } = useI18n();
   if (!diff) return null;
 
   const { lines, additions, deletions } = parseUnifiedDiff(diff);
@@ -33,7 +35,7 @@ export const DiffView = memo(function DiffView({
             : styles.lines
         }
         tabIndex={0}
-        aria-label="File diff"
+        aria-label={t('diff.fileDiff')}
       >
         {lines.map((line, i) => (
           <div

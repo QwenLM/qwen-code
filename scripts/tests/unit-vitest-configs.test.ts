@@ -22,8 +22,10 @@ import dingtalkConfig from '../../packages/channels/dingtalk/vitest.config.js';
 import dwsConfig from '../../packages/channels/dws/vitest.config.js';
 import emailConfig from '../../packages/channels/email/vitest.config.js';
 import feishuConfig from '../../packages/channels/feishu/vitest.config.js';
+import genericWebhookConfig from '../../packages/channels/generic-webhook/vitest.config.js';
 import githubConfig from '../../packages/channels/github/vitest.config.js';
 import gitlabConfig from '../../packages/channels/gitlab/vitest.config.js';
+import msteamsConfig from '../../packages/channels/msteams/vitest.config.js';
 import qqbotConfig from '../../packages/channels/qqbot/vitest.config.js';
 import telegramConfig from '../../packages/channels/telegram/vitest.config.js';
 import wecomConfig from '../../packages/channels/wecom/vitest.config.js';
@@ -31,8 +33,12 @@ import weixinConfig from '../../packages/channels/weixin/vitest.config.js';
 import chromeExtensionConfig from '../../packages/chrome-extension/vitest.config.js';
 import cliConfig from '../../packages/cli/vitest.config.js';
 import coreConfig from '../../packages/core/vitest.config.js';
+import networkPolicyConfig from '../../packages/network-policy/vitest.config.js';
 import nodeReplConfig from '../../packages/node-repl/vitest.config.js';
+import qwenConfig from '../../packages/qwen/vitest.config.js';
 import sdkTypescriptConfig from '../../packages/sdk-typescript/vitest.config.js';
+import serveConfig from '../../packages/serve/vitest.config.js';
+import settingsConfig from '../../packages/settings/vitest.config.js';
 import vscodeCompanionConfig from '../../packages/vscode-ide-companion/vitest.config.js';
 import webShellConfig from '../../packages/web-shell/vitest.config.js';
 import { getTestCiWorkspacePackageJsonPaths } from '../workspaces.js';
@@ -111,8 +117,10 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/channels/dws': dwsConfig,
   'packages/channels/email': emailConfig,
   'packages/channels/feishu': feishuConfig,
+  'packages/channels/generic-webhook': genericWebhookConfig,
   'packages/channels/github': githubConfig,
   'packages/channels/gitlab': gitlabConfig,
+  'packages/channels/msteams': msteamsConfig,
   'packages/channels/qqbot': qqbotConfig,
   'packages/channels/telegram': telegramConfig,
   'packages/channels/wecom': wecomConfig,
@@ -120,8 +128,12 @@ const configs: Record<string, ExemptionConfig> = {
   'packages/chrome-extension': chromeExtensionConfig,
   'packages/cli': cliConfig,
   'packages/core': coreConfig,
+  'packages/network-policy': networkPolicyConfig,
   'packages/node-repl': nodeReplConfig,
+  'packages/qwen': qwenConfig,
   'packages/sdk-typescript': sdkTypescriptConfig,
+  'packages/serve': serveConfig,
+  'packages/settings': settingsConfig,
   'packages/vscode-ide-companion': vscodeCompanionConfig,
   'packages/web-shell': webShellConfig,
   'scripts/tests': scriptsTestsConfig,
@@ -230,16 +242,19 @@ describe('JUnit report upload paths', () => {
     const laneWorkspaces = Object.keys(configModules).filter(
       (name) => name !== 'scripts/tests',
     );
-    const declared = declaredWorkspaceDirs(repoRoot);
+    // packages/harness/* rename test:ci to test:harness:ci, so the lane never
+    // runs them and they write no report for the publisher to reach.
+    const declared = declaredWorkspaceDirs(repoRoot).filter(
+      (dir) => !dir.startsWith('packages/harness/'),
+    );
     expect(
       laneWorkspaces.filter((name) => !declared.includes(name)),
       'lane workspace missing from pnpm-workspace.yaml/package.json',
     ).toEqual([]);
     const laneReports = laneWorkspaces.map((name) => `${name}/junit.xml`);
     const declaredReports = declared.map((dir) => `${dir}/junit.xml`);
-    // Cover the whole declared workspace set, not only the lane ones: the
-    // artifact step reaches all of them through `packages/**`, so the badge
-    // must agree with the raw evidence a workspace reports into.
+    // The badge and raw XML upload share these patterns. Keep every
+    // declared workspace in reach even before it enables test:ci.
     expect(
       declaredReports.filter(
         (path) => !segments.some((segment) => matchesGlob(path, segment)),
@@ -310,10 +325,14 @@ const configModules: Record<
     import('../../packages/channels/email/vitest.config.js'),
   'packages/channels/feishu': () =>
     import('../../packages/channels/feishu/vitest.config.js'),
+  'packages/channels/generic-webhook': () =>
+    import('../../packages/channels/generic-webhook/vitest.config.js'),
   'packages/channels/github': () =>
     import('../../packages/channels/github/vitest.config.js'),
   'packages/channels/gitlab': () =>
     import('../../packages/channels/gitlab/vitest.config.js'),
+  'packages/channels/msteams': () =>
+    import('../../packages/channels/msteams/vitest.config.js'),
   'packages/channels/qqbot': () =>
     import('../../packages/channels/qqbot/vitest.config.js'),
   'packages/channels/telegram': () =>
@@ -326,8 +345,11 @@ const configModules: Record<
     import('../../packages/chrome-extension/vitest.config.js'),
   'packages/cli': () => import('../../packages/cli/vitest.config.js'),
   'packages/core': () => import('../../packages/core/vitest.config.js'),
+  'packages/network-policy': () =>
+    import('../../packages/network-policy/vitest.config.js'),
   'packages/node-repl': () =>
     import('../../packages/node-repl/vitest.config.js'),
+  'packages/qwen': () => import('../../packages/qwen/vitest.config.js'),
   // qwen-live's ceiling is unconditional (its config carries a flat 60s), so
   // it passes the on-pool floor from any runner name and stays out of the
   // off-pool sample below.
@@ -335,6 +357,8 @@ const configModules: Record<
     import('../../packages/qwen-live/vitest.config.js'),
   'packages/sdk-typescript': () =>
     import('../../packages/sdk-typescript/vitest.config.js'),
+  'packages/serve': () => import('../../packages/serve/vitest.config.js'),
+  'packages/settings': () => import('../../packages/settings/vitest.config.js'),
   'packages/vscode-ide-companion': () =>
     import('../../packages/vscode-ide-companion/vitest.config.js'),
   'packages/web-shell': () =>
@@ -348,10 +372,16 @@ describe('shared-pool test timeout', () => {
   // (scripts/tests at 90s, sdk-typescript at E2E_TIMEOUT_MINUTES x 60s) pass
   // without pinning their own numbers here.
   const POOL_FLOOR_MS = 60_000;
-  // Two names that share only the documented prefix: a gate narrowed past
-  // `ecs-qwen-` (e.g. to the first stub itself) passes one name and fails the
-  // other. Real pool runners look like `ecs-qwen-runner-64c-23`.
-  const POOL_RUNNER_NAMES = ['ecs-qwen-parity', 'ecs-qwen-hk1-01'] as const;
+  // Names that share only the documented `ecs-qwen-` prefix: a gate narrowed
+  // past `ecs-qwen-` (e.g. to a Linux-only prefix or the first stub itself)
+  // fails here. Real pool runners include Linux (`ecs-qwen-runner-64c-23`) and
+  // Windows (`ecs-qwen-runner-win-hk-6`, labeled `ecs-win`), both of which
+  // intentionally inherit the shared-ECS ceilings.
+  const POOL_RUNNER_NAMES = [
+    'ecs-qwen-parity',
+    'ecs-qwen-hk1-01',
+    'ecs-qwen-runner-win-hk-6',
+  ] as const;
 
   for (const [name, load] of Object.entries(configModules)) {
     it(`raises the ceiling on the shared pool in ${name}`, async () => {
@@ -398,13 +428,19 @@ describe('shared-pool test timeout', () => {
     'packages/channels/dws',
     'packages/channels/email',
     'packages/channels/feishu',
+    'packages/channels/generic-webhook',
+    'packages/network-policy',
     'packages/channels/github',
     'packages/channels/gitlab',
+    'packages/channels/msteams',
     'packages/channels/qqbot',
     'packages/channels/telegram',
     'packages/channels/wecom',
     'packages/channels/weixin',
     'packages/chrome-extension',
+    'packages/qwen',
+    'packages/serve',
+    'packages/settings',
     'packages/web-shell',
   ] as const;
 
@@ -760,7 +796,7 @@ describe('scripts suite timeout', () => {
       ).not.toMatch(/vi\.setConfig\(\{[^}]*testTimeout/);
     }
     expect(
-      readFileSync(join(tests, 'qwen-autofix-workflow.test.js'), 'utf8'),
+      readFileSync(join(tests, 'qwen-autofix-fixtures.js'), 'utf8'),
       'the deferred-findings harness bounds its subprocess with its own figure',
     ).toContain('QWEN_SCRIPTS_TEST_TIMEOUT_MS');
   });

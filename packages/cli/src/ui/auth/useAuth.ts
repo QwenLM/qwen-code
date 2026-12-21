@@ -4,18 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  Config,
+  ProviderConfig,
+  ProviderSetupInputs,
+} from '@qwen-code/qwen-code-core';
+import { applyProviderInstallPlan } from '@qwen-code/qwen-code-core/providers/install.js';
 import {
-  AuthEvent,
-  AuthType,
-  getErrorMessage,
-  logAuth,
-  type Config,
   buildInstallPlan,
   getModelsForProviderProtocol,
-  applyProviderInstallPlan,
-  type ProviderConfig,
-  type ProviderSetupInputs,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/providers/provider-config.js';
+import { logAuth } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { AuthEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LoadedSettings } from '../../config/settings.js';
 import { createLoadedSettingsAdapter } from '../../config/loadedSettingsAdapter.js';
@@ -101,7 +103,8 @@ export const useAuthCommand = (
   const [authError, setAuthError] = useState<string | null>(null);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
   const [isAuthDialogOpen, setIsAuthDialogOpen] = useState(
-    unAuthenticated && !skipStartupDialog,
+    process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' ||
+      (unAuthenticated && !skipStartupDialog),
   );
   const [isAuthDialogDismissible, setIsAuthDialogDismissible] = useState(false);
   const [pendingAuthType, setPendingAuthType] = useState<AuthType | undefined>(

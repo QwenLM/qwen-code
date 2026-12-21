@@ -18,14 +18,14 @@ import {
   vi,
   type MockInstance,
 } from 'vitest';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   AGENT_CONTEXT_FILENAME,
   DEFAULT_CONTEXT_FILENAME,
-  Storage,
   setMemoryFilename,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/memory-constants.js';
 import { createMutationGate } from './auth.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   InvalidClientIdError,
   type WorkspaceEventBridge,

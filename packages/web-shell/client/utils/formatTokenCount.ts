@@ -1,3 +1,18 @@
+/** Clamp a cached-token share to the display range 0–1. */
+export function clampCacheReadRate(rate: number): number {
+  return Math.max(0, Math.min(1, rate));
+}
+
+/** Integer percentage (0–100) for a cached-token share, clamped for display. */
+export function cacheReadPercent(rate: number): number {
+  return Math.round(clampCacheReadRate(rate) * 100);
+}
+
+/** Clamped percentage string, or a dash when no ratio is available. */
+export function formatCacheReadRate(rate: number | null | undefined): string {
+  return rate == null ? '—' : `${cacheReadPercent(rate)}%`;
+}
+
 export function formatTokenCount(count: number): string {
   if (count < 1000) return `${count}`;
   if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
@@ -10,7 +25,7 @@ export function formatTokenCount(count: number): string {
  * exact locale-grouped counts instead.
  */
 export function formatContextTokens(count: number): string {
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+  if (count >= 999_950) return `${(count / 1_000_000).toFixed(1)}M`;
   if (count >= 1000) return `${(count / 1000).toFixed(1)}k`;
   return `${count}`;
 }

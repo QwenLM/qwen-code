@@ -1,12 +1,18 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ChannelSegmentRepository.SegmentLedger;
-import org.junit.jupiter.api.AfterEach;
+import com.mysql.cj.conf.PropertyKey;
+import com.mysql.cj.jdbc.JdbcConnection;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.api.parallel.Execution;
+import org.junit.jupiter.api.parallel.ExecutionMode;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
 import javax.sql.DataSource;
 
+import java.sql.SQLException;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executors;
@@ -14,20 +20,14 @@ import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Execution(ExecutionMode.SAME_THREAD)
 class JdbcChannelSegmentRepositoryMySqlIT extends JdbcChannelSegmentRepositoryTest {
-    private IsolatedManagedSchemaMySqlTestDatabase database;
+    @RegisterExtension
+    static final ManagedSchemaMySqlDatabase database = new ManagedSchemaMySqlDatabase();
 
     @Override
     protected DataSource dataSource() {
-        database = new IsolatedManagedSchemaMySqlTestDatabase();
-        return database.source();
-    }
-
-    @AfterEach
-    void closeDatabase() {
-        if (database != null) {
-            database.close();
-        }
+        return database.initializedSource();
     }
 
     @Test
@@ -47,6 +47,64 @@ class JdbcChannelSegmentRepositoryMySqlIT extends JdbcChannelSegmentRepositoryTe
             assertThat(segments.list(tenant, channel, "d1"))
                     .extracting(SegmentLedger::providerReceipt)
                     .containsExactly(winner);
+        }
+    }
+
+    @Test
+    @Timeout(60)
+    void rewrittenInsertIgnoreBatchStillReportsOneCountPerSegment() throws Exception {
+        // Production pools enable rewriteBatchedStatements, which collapses the
+        // batch into one multi-row INSERT IGNORE and reports SUCCESS_NO_INFO
+        // instead of per-row counts. plan() indexes that array per segment, so
+        // the driver must still return one entry per row.
+        DriverManagerDataSource base = database.initializedSource();
+        String url = base.getUrl();
+        var rewriting = new DriverManagerDataSource(
+                url + (url.contains("?") ? "&" : "?") + "rewriteBatchedStatements=true",
+                base.getUsername(), base.getPassword());
+        try (var connection = rewriting.getConnection()) {
+            assertThat(connection.unwrap(JdbcConnection.class).getPropertySet()
+                    .getBooleanProperty(PropertyKey.rewriteBatchedStatements).getValue()).isTrue();
+        }
+        var rewritten = new JdbcChannelSegmentRepository(new ManagedSchemaJdbcTemplate(rewriting));
+
+        // Fresh rows carry their receipt from the INSERT itself.
+        rewritten.plan(tenant, channel, "rw-fresh", List.of(
+                new SegmentLedger("rw-fresh:0", 0, "f0"),
+                new SegmentLedger("rw-fresh:1", 1, "f1"),
+                new SegmentLedger("rw-fresh:2", 2, "f2")));
+        assertThat(rewritten.list(tenant, channel, "rw-fresh"))
+                .extracting(SegmentLedger::providerReceipt)
+                .containsExactly("f0", "f1", "f2");
+
+        // Ignored rows take the guarded backfill instead, and a stored receipt
+        // still wins over the replayed plan.
+        rewritten.plan(tenant, channel, "rw-existing", List.of(
+                new SegmentLedger("rw-existing:0", 0, null),
+                new SegmentLedger("rw-existing:1", 1, null),
+                new SegmentLedger("rw-existing:2", 2, null)));
+        assertThat(rewritten.receipt(tenant, channel, "rw-existing", 0, "kept")).isTrue();
+        rewritten.plan(tenant, channel, "rw-existing", List.of(
+                new SegmentLedger("rw-existing:0", 0, "replayed"),
+                new SegmentLedger("rw-existing:1", 1, "b1"),
+                new SegmentLedger("rw-existing:2", 2, "b2")));
+        assertThat(rewritten.list(tenant, channel, "rw-existing"))
+                .extracting(SegmentLedger::providerReceipt)
+                .containsExactly("kept", "b1", "b2");
+        assertThat(countRows(rewriting, "rw-existing")).isEqualTo(3);
+    }
+
+    private int countRows(DataSource source, String delivery) throws SQLException {
+        try (var connection = source.getConnection();
+                var statement = connection.prepareStatement("SELECT COUNT(*) FROM ma_channel_segment"
+                        + " WHERE tenant_id = ? AND channel_id = ? AND delivery_id = ?")) {
+            statement.setString(1, tenant);
+            statement.setString(2, channel);
+            statement.setString(3, delivery);
+            try (var rows = statement.executeQuery()) {
+                assertThat(rows.next()).isTrue();
+                return rows.getInt(1);
+            }
         }
     }
 

@@ -14,7 +14,6 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcChildResultRelayStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
-import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.session.SessionLifecycleCoordinator;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
@@ -23,8 +22,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
-import com.alibaba.qwen.code.runtimebroker.persistence.RuntimeAdmissionFences;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.h2.jdbcx.JdbcDataSource;
@@ -137,8 +135,7 @@ class ManagedCwdChangeOperationTest {
     }
 
     private void installMigrationFence(Fixture fixture) {
-        fixture.jdbc.update("INSERT INTO ma_storage (alias_key, tenant_key, storage_key, tenant_id, storage_id, fence_operation_id) VALUES (?, ?, ?, ?, ?, ?)",
-                RuntimeAdmissionFences.storageAliasKey(TENANT, STORAGE), RuntimeAdmissionFences.storageFenceKey(TENANT), RuntimeAdmissionFences.storageFenceKey(STORAGE),
+        fixture.jdbc.update("INSERT INTO ma_storage (tenant_id, storage_id, fence_operation_id) VALUES (?, ?, ?)",
                 TENANT, STORAGE, UUID.randomUUID().toString());
     }
 
@@ -777,7 +774,7 @@ class ManagedCwdChangeOperationTest {
         OperationRecord failed = fixture.store.findOperation(TENANT,
                 sessionId, operationId).orElseThrow();
         assertThat(failed.attemptCount()).isZero();
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10)).isEmpty();
+        assertThat(fixture.store.findDeliverableOperations(10)).isEmpty();
     }
 
     // A warmer with no Workspace Runtime cannot answer the probe: the
@@ -811,7 +808,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(settled.state()).isEqualTo("FAILED");
         assertThat(settled.failureCode()).isEqualTo("workspace_unavailable");
         assertThat(settled.attemptCount()).isEqualTo(0);
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
         assertThat(fixture.store.requireSession(TENANT, sessionId)
                 .workspace().getContextRevision()).isEqualTo(1);
@@ -844,7 +841,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(failed.attemptCount()).isEqualTo(0);
         assertThat(fixture.store.requireSession(TENANT, secondId)
                 .workspace().getContextRevision()).isEqualTo(1);
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
 
         warmer.refuse(new IllegalStateException("transient"));
@@ -940,8 +937,7 @@ class ManagedCwdChangeOperationTest {
         // The 8th attempt exhausts the budget and writes the terminal row
         // instead of scheduling retry number 8 — attempts stay at 7.
         assertThat(failed.attemptCount()).isEqualTo(7);
-        assertThat(fixture.store.findDeliverableOperations(
-                System.currentTimeMillis(), 10)).isEmpty();
+        assertThat(fixture.store.findDeliverableOperations(10)).isEmpty();
         // The Session row itself never moved.
         assertThat(fixture.store.requireSession(TENANT, sessionId)
                 .workspace().getContextRevision()).isEqualTo(1);
@@ -1030,7 +1026,7 @@ class ManagedCwdChangeOperationTest {
         assertThat(settled.state()).isEqualTo("COMPLETED");
         assertThat(settled.resultContextRevision()).isEqualTo(2);
         // A later scan sees nothing and the event was appended once.
-        assertThat(fixture.store.findDeliverableOperations(System.currentTimeMillis(), 10))
+        assertThat(fixture.store.findDeliverableOperations(10))
                 .isEmpty();
         coordinator.dispatch(TENANT, sessionId, operationId);
         OperationRecord after = fixture.store.findOperation(TENANT,
@@ -1183,22 +1179,19 @@ class ManagedCwdChangeOperationTest {
         }
 
         void insertOperation(String sessionId, String operationId, String kind, String state, String delivery, String taskId) {
-            String scope = ManagedSessionStore.sessionScopeKey(TENANT, sessionId);
-            String target = ManagedSchemaKeys.key(sessionId);
-            jdbc.update("INSERT INTO ma_operation (operation_key, scope_key, target_kind, target_key, target_id, request_json,"
+            jdbc.update("INSERT INTO ma_operation (operation_ref, scope_kind, scope_id, target_kind, target_id, request_json,"
                             + " tenant_id, session_id, operation_id, operation_kind, request_digest, state, phase, admission_stage,"
                             + " delivery_state, session_status_before, task_id, gmt_create, gmt_modified)"
-                            + " VALUES (?, ?, 'SESSION', ?, ?, '{}', ?, ?, ?, ?, 'digest', ?, ?, 'JAVA_DURABLE', ?, 'ACTIVE', ?, 0, 0)",
-                    ManagedSchemaKeys.operationKey(com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.OperationKind.valueOf(kind),
-                            scope, target, operationId), scope, target, sessionId, TENANT, sessionId, operationId, kind, state, state, delivery, taskId);
+                            + " VALUES (?, 'SESSION', ?, 'SESSION', ?, '{}', ?, ?, ?, ?, 'digest', ?, ?, 'JAVA_DURABLE', ?, 'ACTIVE', ?, 0, 0)",
+                    ManagedIdentityRefs.operationRef(kind, TENANT, "SESSION", sessionId, sessionId, operationId),
+                    sessionId, sessionId, TENANT, sessionId, operationId, kind, state, state, delivery, taskId);
         }
 
         void insertAction(String sessionId, String actionId,
                 long expiresAtMillis) {
-            jdbc.update("INSERT INTO ma_session_record (session_scope_key, record_key, record_kind, domain, record_id, tenant_id,"
+            jdbc.update("INSERT INTO ma_session_record (record_kind, domain, record_id, tenant_id,"
                             + " workspace_id, session_id, action_id, action_version, revision, state, options_json, gmt_create)"
-                            + " VALUES (?, ?, 'ACTION', 'action', ?, ?, ?, ?, ?, 1, 1, 'requested', ?, 0)",
-                    ManagedSessionStore.sessionScopeKey(TENANT, sessionId), ManagedSchemaKeys.key("action", actionId),
+                            + " VALUES ('ACTION', 'action', ?, ?, ?, ?, ?, 1, 1, 'requested', ?, 0)",
                     actionId, TENANT, WS, sessionId, actionId,
                     mapper.valueToTree(java.util.Map.of("expiresAt",
                             expiresAtMillis)).toString());

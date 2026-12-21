@@ -19,7 +19,7 @@ import { readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import type { UnprovenSweepReport } from '../runtime/managed-quarantine-report.js';
+import type { UnprovenSweepReport } from '@qwen-code/serve/support/runtime/managed-quarantine-report.js';
 
 const debugLogger = createDebugLogger('MANAGED_RUNTIME_LEDGER');
 

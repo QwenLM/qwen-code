@@ -252,7 +252,7 @@ function openSessionMenu(displayName: string): HTMLElement {
   });
   const item = Array.from(
     document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-  ).find((node) => node.textContent?.trim() === 'Archive');
+  ).find((node) => node.textContent?.trim().startsWith('Archive'));
   expect(item).toBeDefined();
   return item!;
 }
@@ -362,6 +362,12 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
     connection.sessionId = 'session-current';
     const onSessionsDeleted = vi.fn();
 
+    active.archiveSession.mockImplementation(async () => {
+      // Simulate the daemon's terminal `session_closed` frame clearing
+      // `connection.sessionId` before the archive HTTP response resolves.
+      connection.sessionId = null;
+      return true;
+    });
     renderSidebar({ onSessionsDeleted });
     await flushSidebar();
 
@@ -428,10 +434,10 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
     expect(onSessionsDeleted).not.toHaveBeenCalled();
   });
 
-  it('does not land the attached tab when the archive reports no success', async () => {
+  it('does not land the attached tab and reports failure when the archive reports no success', async () => {
     // `archiveSession` resolves `false` when the daemon archived nothing and
-    // alreadyArchived nothing. The landing must not fire in that case, or the
-    // tab is stranded on a conversation that did not actually archive (#15480).
+    // alreadyArchived nothing. The landing must not fire in that case, and the
+    // user should see an error rather than a silent dialog dismissal (#15480).
     active.archiveSession.mockResolvedValue(false);
     active.sessions = [
       makeSession('session-current', { displayName: 'Current session' }),
@@ -439,8 +445,9 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
     active.data = active.sessions;
     connection.sessionId = 'session-current';
     const onSessionsDeleted = vi.fn();
+    const onError = vi.fn();
 
-    renderSidebar({ onSessionsDeleted });
+    renderSidebar({ onSessionsDeleted, onError });
     await flushSidebar();
 
     const archiveItem = openSessionMenu('Current session');
@@ -455,6 +462,7 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
       requireIdle: true,
     });
     expect(onSessionsDeleted).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalled();
   });
 
   it('archives the current session and lands when the daemon reports alreadyArchived', async () => {
@@ -502,6 +510,10 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
 
     const archiveItem = openSessionMenu('Current session');
     expect(archiveItem.hasAttribute('data-disabled')).toBe(true);
+    expect(
+      archiveItem.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('A running session cannot be archived; archiving would stop its work');
     await act(async () => {
       click(archiveItem);
     });
@@ -526,10 +538,58 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
 
     const archiveItem = openSessionMenu('Current session');
     expect(archiveItem.hasAttribute('data-disabled')).toBe(true);
+    expect(
+      archiveItem.querySelector('[data-web-shell-action-disabled-reason]')
+        ?.textContent,
+    ).toBe('The current session cannot be archived');
     await act(async () => {
       click(archiveItem);
     });
     expect(active.archiveSession).not.toHaveBeenCalled();
+  });
+
+  it('maps busy archive refusals to the translated busy message and passes unrelated errors through', async () => {
+    active.sessions = [
+      makeSession('session-current', { displayName: 'Current session' }),
+    ];
+    active.data = active.sessions;
+    connection.sessionId = 'session-current';
+    const onError = vi.fn();
+
+    active.archiveSession.mockRejectedValueOnce(
+      new Error('Session session-current has active or unconfirmed work'),
+    );
+    renderSidebar({ onError });
+    await flushSidebar();
+
+    const firstItem = openSessionMenu('Current session');
+    await act(async () => {
+      click(firstItem);
+    });
+    await act(async () => {
+      click(confirmArchiveButton());
+    });
+    expect(onError).toHaveBeenLastCalledWith(
+      new Error(
+        'This session is working again, so it was not archived; stop it first',
+      ),
+      'Failed to archive session',
+    );
+
+    active.archiveSession.mockRejectedValueOnce(
+      new Error('Disk temporarily unavailable'),
+    );
+    const secondItem = openSessionMenu('Current session');
+    await act(async () => {
+      click(secondItem);
+    });
+    await act(async () => {
+      click(confirmArchiveButton());
+    });
+    expect(onError).toHaveBeenLastCalledWith(
+      new Error('Disk temporarily unavailable'),
+      'Failed to archive session',
+    );
   });
 
   it('still archives a non-current session without routing the landing', async () => {
@@ -555,6 +615,33 @@ describe('WebShellSidebar current-session archive (issue #15480)', () => {
     });
     // Only the attached session routes the post-archive landing (#15480).
     expect(onSessionsDeleted).not.toHaveBeenCalled();
+  });
+
+  it('omits requireIdle for non-current archives when the daemon lacks session_archive_idle_guard', async () => {
+    connection.capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: ['session_archive', 'workspace_qualified_rest_core'],
+    };
+    active.sessions = [
+      makeSession('session-current', { displayName: 'Current session' }),
+      makeSession('session-other', { displayName: 'Other session' }),
+    ];
+    active.data = active.sessions;
+    connection.sessionId = 'session-current';
+
+    renderSidebar();
+    await flushSidebar();
+
+    const archiveItem = openSessionMenu('Other session');
+    expect(archiveItem.hasAttribute('data-disabled')).toBe(false);
+    await act(async () => {
+      click(archiveItem);
+    });
+
+    expect(active.archiveSession).toHaveBeenCalledWith(
+      'session-other',
+      undefined,
+    );
   });
 
   it('keeps archive disabled for the attached standalone session', async () => {
