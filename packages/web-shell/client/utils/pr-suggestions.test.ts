@@ -7,12 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import { derivePrAttention } from './prAttention';
-import {
-  derivePrSuggestionPlan,
-  isNoisePrComment,
-  prSuggestionReasons,
-  prSuggestions,
-} from './pr-suggestions';
+import { derivePrSuggestionPlan, isNoisePrComment } from './pr-suggestions';
 
 const headSha = 'a'.repeat(40);
 const observedAt = '2026-12-16T10:00:00Z';
@@ -32,7 +27,7 @@ function attention(activity: Partial<DaemonSessionPrActivity> = {}) {
   });
 }
 
-describe('prSuggestions', () => {
+describe('derivePrSuggestionPlan', () => {
   it('ignores unknown mergeability, pending checks and review requirements', () => {
     const state = attention({
       mergeable: 'unknown',
@@ -40,7 +35,7 @@ describe('prSuggestions', () => {
       checks: 'pending',
       reviewDecision: 'review_required',
     });
-    expect(prSuggestions(state, false)).toEqual([]);
+    expect(derivePrSuggestionPlan(state, false).kinds).toEqual([]);
   });
 
   it('does not infer failure from old check names or a head update', () => {
@@ -50,9 +45,9 @@ describe('prSuggestions', () => {
       reviewDecision: 'approved',
       mergeStateStatus: 'clean',
     });
-    expect(prSuggestions({ ...state, hasRemoteUpdate: true }, false)).toEqual(
-      [],
-    );
+    expect(
+      derivePrSuggestionPlan({ ...state, hasRemoteUpdate: true }, false).kinds,
+    ).toEqual([]);
   });
 
   it('offers only a read-only action for a fresh human comment alone', () => {
@@ -67,11 +62,11 @@ describe('prSuggestions', () => {
       }),
       hasNewComment: true,
     };
-    expect(prSuggestions(state, false)).toEqual(['comment']);
-    expect(prSuggestionReasons(state, false)).toEqual([
-      { kind: 'comment', author: 'alice' },
-    ]);
-    expect(prSuggestions(state, true)).toEqual([]);
+    expect(derivePrSuggestionPlan(state, false)).toEqual({
+      kinds: ['comment'],
+      reasons: [{ kind: 'comment', author: 'alice' }],
+    });
+    expect(derivePrSuggestionPlan(state, true).kinds).toEqual([]);
   });
 
   it('filters automated bot and release notification comments', () => {
@@ -92,7 +87,7 @@ describe('prSuggestions', () => {
         ...attention({ latestComment: comment }),
         hasNewComment: true,
       };
-      expect(prSuggestions(state, false)).toEqual([]);
+      expect(derivePrSuggestionPlan(state, false).kinds).toEqual([]);
     }
     expect(
       isNoisePrComment({
@@ -110,12 +105,10 @@ describe('prSuggestions', () => {
       ...attention({ commentsObservedAt: stale, unresolvedReviewThreads: 2 }),
       hasNewComment: true,
     };
-    expect(prSuggestions(state, false)).toEqual([]);
-    expect(prSuggestions({ ...state, hasFailingCi: true }, false)).toEqual([
-      'ci',
-      'analyze',
-      'deep',
-    ]);
+    expect(derivePrSuggestionPlan(state, false).kinds).toEqual([]);
+    expect(
+      derivePrSuggestionPlan({ ...state, hasFailingCi: true }, false).kinds,
+    ).toEqual(['ci', 'analyze', 'deep']);
   });
 
   it('surfaces verification failures and findings matching the current head', () => {
@@ -176,7 +169,7 @@ describe('prSuggestions', () => {
         },
       }),
     ]) {
-      expect(prSuggestions(ignored, false)).toEqual([]);
+      expect(derivePrSuggestionPlan(ignored, false).kinds).toEqual([]);
     }
   });
 
@@ -196,7 +189,7 @@ describe('prSuggestions', () => {
       checks: 'pending',
       unresolvedReviewThreads: 2,
     });
-    expect(prSuggestions(withThreads, false)).toEqual([
+    expect(derivePrSuggestionPlan(withThreads, false).kinds).toEqual([
       'changes',
       'analyze',
       'deep',
@@ -208,7 +201,7 @@ describe('prSuggestions', () => {
       commentsObservedAt: stale,
       unresolvedReviewThreads: 0,
     });
-    expect(prSuggestions(staleComments, false)).toEqual([
+    expect(derivePrSuggestionPlan(staleComments, false).kinds).toEqual([
       'changes',
       'analyze',
       'deep',
@@ -219,7 +212,7 @@ describe('prSuggestions', () => {
       checks: 'passing',
       unresolvedReviewThreads: 0,
     });
-    expect(prSuggestions(settledCi, false)).toEqual([
+    expect(derivePrSuggestionPlan(settledCi, false).kinds).toEqual([
       'changes',
       'analyze',
       'deep',
@@ -236,21 +229,21 @@ describe('prSuggestions', () => {
       kinds: ['behind'],
       reasons: [{ kind: 'behind' }],
     });
-    expect(prSuggestions(behind, true)).toEqual([]);
+    expect(derivePrSuggestionPlan(behind, true).kinds).toEqual([]);
 
     const behindPending = attention({
       mergeable: 'mergeable',
       mergeStateStatus: 'behind',
       checks: 'pending',
     });
-    expect(prSuggestions(behindPending, false)).toEqual([]);
+    expect(derivePrSuggestionPlan(behindPending, false).kinds).toEqual([]);
 
     const behindWithCiFailure = attention({
       mergeable: 'mergeable',
       mergeStateStatus: 'behind',
       checks: 'failing',
     });
-    expect(prSuggestions(behindWithCiFailure, false)).toEqual([
+    expect(derivePrSuggestionPlan(behindWithCiFailure, false).kinds).toEqual([
       'ci',
       'analyze',
       'deep',
@@ -291,8 +284,12 @@ describe('prSuggestions', () => {
   ] as const)(
     'orders %s before analysis and deep verification (case %#)',
     (kind, state) => {
-      expect(prSuggestions(state, false)).toEqual([kind, 'analyze', 'deep']);
-      expect(prSuggestions(state, true)).toEqual([]);
+      expect(derivePrSuggestionPlan(state, false).kinds).toEqual([
+        kind,
+        'analyze',
+        'deep',
+      ]);
+      expect(derivePrSuggestionPlan(state, true).kinds).toEqual([]);
     },
   );
 });

@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type { SessionReferenceResult } from './session-reference-search';
 import type {
   WebShellAtItem,
   WebShellAtProvider,
@@ -130,6 +131,10 @@ export interface AtMentionWorkspaceActions {
   scopeKey?: string;
   filesOnly?: boolean;
   listSessionReferences?: () => Promise<DaemonSessionSummary[]>;
+  searchSessionReferences?: (
+    query: string,
+    signal: AbortSignal,
+  ) => Promise<SessionReferenceResult[]>;
   currentSessionId?: string;
   loadExtensionsStatus?: LoadExtensionsStatusFn;
   listDirectory?: ListDirectoryFn;
@@ -522,6 +527,18 @@ export function createFileProvider(
   };
 }
 
+export function isSessionReferenceSource(session: DaemonSessionSummary) {
+  return (
+    !session.isArchived &&
+    session.lastUserPromptAt !== undefined &&
+    session.sourceType !== 'standalone' &&
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    )
+  );
+}
+
 export function createSessionReferenceTag(
   sessionId: string,
   displayName?: string | null,
@@ -547,39 +564,52 @@ export function createSessionProvider(
     description,
     order: 1.5,
     async search({ query, signal }) {
-      const listSessionReferences = getActions()?.listSessionReferences;
+      const {
+        listSessionReferences,
+        searchSessionReferences,
+        currentSessionId,
+      } = getActions() ?? {};
       if (!listSessionReferences) return [];
-      const cache = getCache();
-      cache.sessionReferences ??= listSessionReferences().catch((error) => {
-        cache.sessionReferences = undefined;
-        throw error;
-      });
-      const sessions = await cache.sessionReferences;
+      const needle = unescapeAtReferenceText(query);
+      let sessions: SessionReferenceResult[] | undefined;
+      if (searchSessionReferences) {
+        try {
+          sessions = await searchSessionReferences(needle, signal);
+        } catch {
+          if (signal.aborted) return [];
+          // A failed search stream should leave the local picker usable.
+        }
+      }
+      if (!sessions) {
+        const cache = getCache();
+        cache.sessionReferences ??= listSessionReferences().catch((error) => {
+          cache.sessionReferences = undefined;
+          throw error;
+        });
+        sessions = await cache.sessionReferences;
+      }
       if (signal.aborted) return [];
-      const currentSessionId = getActions()?.currentSessionId;
-      const needle = query === 'session' ? '' : unescapeAtReferenceText(query);
       return sessions
         .filter(
           (session) =>
             session.sessionId !== currentSessionId &&
-            session.lastUserPromptAt !== undefined &&
-            session.sourceType !== 'standalone' &&
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ),
+            isSessionReferenceSource(session),
         )
-        .map(({ sessionId, displayName }) => {
+        .map(({ sessionId, displayName, workspaceLabel }) => {
           const composerTag = createSessionReferenceTag(sessionId, displayName);
           return {
             id: sessionId,
             label: composerTag.value,
+            description: workspaceLabel
+              ? `${safeDisplayText(workspaceLabel)} · ${sessionId.slice(0, 8)}`
+              : undefined,
             detail: sessionId,
             insertText: `${composerTag.serialized} `,
             composerTag,
           };
         })
-        .filter((item) => matchesQuery(needle, item.label, item.id));
+        .filter((item) => matchesQuery(needle, item.label, item.id))
+        .slice(0, ITEM_LIMIT);
     },
   };
 }
