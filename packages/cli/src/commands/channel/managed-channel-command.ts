@@ -134,6 +134,8 @@ async function runManagedChannelLifecycle(
   });
   const adapter = await spec.createAdapter(channel, controlPlane, argv.cwd);
   await adapter.connect();
+  // Format matched by `hasChannelReadyLine` in
+  // `packages/cli/src/serve/managed-local-channels.ts`.
   writeStderrLine(
     `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,
   );

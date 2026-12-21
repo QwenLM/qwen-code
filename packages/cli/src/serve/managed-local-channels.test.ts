@@ -548,4 +548,130 @@ describe('channel child args, env scrubbing, and supervision', () => {
 
     expect(stopped).toEqual([spawned[0]]);
   });
+
+  it('rejects startup when a child prints readiness and crashes before the first poll', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-chan-race-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+
+    const spawned: ChildProcess[] = [];
+    await expect(
+      startManagedLocalChannelChildren({
+        channels: [
+          { name: 'lark', type: 'feishu', cwd: '/repo', explicitCwd: true },
+        ],
+        bindings: new Map([
+          ['lark', { workspaceId: 'ws-1', cwdRelative: '.' }],
+        ]),
+        cliEntry: '/pkg/cli.js',
+        internalUrl: 'http://127.0.0.1:42001',
+        tenantId: 'tenant-1',
+        actorId: 'local-user',
+        configCwd: '/repo',
+        baseEnv: {},
+        database: { engine: 'h2' },
+        logsDirectory,
+        shutdownSignal: new AbortController().signal,
+        spawnLoggedChild: (name) => {
+          const logPath = path.join(logsDirectory, `${name}.log`);
+          const child = fakeChild(9300);
+          spawned.push(child);
+          writeFileSync(
+            logPath,
+            'Managed Feishu channel "lark" is running (generation 1).\nfatal: post-connect crash\n',
+          );
+          // Child exits immediately before the first readiness check runs.
+          queueMicrotask(() => child.emit('exit', 1, null));
+          return { child, logPath };
+        },
+        stopChild: async () => {},
+      }),
+    ).rejects.toThrow(/failed during startup \(exited \(1\)\)/u);
+    expect(spawned).toHaveLength(1);
+  });
+
+  it('finds the readiness line across >64KiB post-ready floods and chunk-boundary splits', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-chan-flood-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+
+    const readyLine =
+      'Managed Feishu channel "lark" is running (generation 1).\r\n';
+    const cases = [
+      // Immediate 112 KiB flood right after readiness line.
+      `${readyLine}${'noisy post-ready line 0123456789\n'.repeat(3500)}`,
+      // Readiness line split right across the 64 KiB boundary with pre- and post-logs.
+      `${'p'.repeat(65_515)}\n${readyLine}${'q'.repeat(80_000)}\n`,
+    ];
+
+    for (const payload of cases) {
+      const handle = await startManagedLocalChannelChildren({
+        channels: [
+          { name: 'lark', type: 'feishu', cwd: '/repo', explicitCwd: true },
+        ],
+        bindings: new Map([
+          ['lark', { workspaceId: 'ws-1', cwdRelative: '.' }],
+        ]),
+        cliEntry: '/pkg/cli.js',
+        internalUrl: 'http://127.0.0.1:42001',
+        tenantId: 'tenant-1',
+        actorId: 'local-user',
+        configCwd: '/repo',
+        baseEnv: {},
+        database: { engine: 'h2' },
+        logsDirectory,
+        shutdownSignal: new AbortController().signal,
+        readyTimeoutMs: 1_000,
+        spawnLoggedChild: (name) => {
+          const logPath = path.join(logsDirectory, `${name}.log`);
+          const child = fakeChild(9400);
+          appendFileSync(logPath, payload);
+          return { child, logPath };
+        },
+        stopChild: async () => {},
+      });
+      expect(handle.names).toEqual(['lark']);
+      await handle.stopAll();
+    }
+  });
+
+  it('does not treat an oversized single line containing readiness text mid-line as ready', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-chan-longline-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+
+    await expect(
+      startManagedLocalChannelChildren({
+        channels: [
+          { name: 'lark', type: 'feishu', cwd: '/repo', explicitCwd: true },
+        ],
+        bindings: new Map([
+          ['lark', { workspaceId: 'ws-1', cwdRelative: '.' }],
+        ]),
+        cliEntry: '/pkg/cli.js',
+        internalUrl: 'http://127.0.0.1:42001',
+        tenantId: 'tenant-1',
+        actorId: 'local-user',
+        configCwd: '/repo',
+        baseEnv: {},
+        database: { engine: 'h2' },
+        logsDirectory,
+        shutdownSignal: new AbortController().signal,
+        readyTimeoutMs: 150,
+        spawnLoggedChild: (name) => {
+          const logPath = path.join(logsDirectory, `${name}.log`);
+          const child = fakeChild(9500);
+          writeFileSync(
+            logPath,
+            `${'x'.repeat(65_536)}Managed Feishu channel "lark" is running (generation 1).\n`,
+          );
+          return { child, logPath };
+        },
+        stopChild: async () => {},
+      }),
+    ).rejects.toThrow(/did not become ready within 150ms/u);
+  });
 });

@@ -8,6 +8,7 @@ import type { ChildProcess } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { open, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MANAGED_SESSION_ENABLED_CHANNEL_ADAPTERS } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
@@ -33,6 +34,8 @@ const CHANNEL_RESTART_WINDOW_MS = 60_000;
 const CHANNEL_MAX_RESTARTS_IN_WINDOW = 3;
 const CHANNEL_RESTART_BACKOFF_MS = [1_000, 2_000, 4_000] as const;
 const MAX_READINESS_LOG_SCAN_BYTES = 64 * 1024;
+const MAX_READINESS_SCAN_PER_POLL_BYTES = 1024 * 1024;
+const MAX_READINESS_CARRY_CHARS = 4 * 1024;
 const MAX_FAILURE_TAIL_BYTES = 4 * 1024;
 
 const ENABLED_MANAGED_CHANNEL_ADAPTERS: ReadonlySet<string> = new Set(
@@ -97,6 +100,8 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 }
 
+// Must stay in sync with the running line emitted in
+// `packages/cli/src/commands/channel/managed-channel-command.ts`.
 function hasChannelReadyLine(logDelta: string, channelName: string): boolean {
   const pattern = new RegExp(
     `^Managed .+ channel "${escapeRegExp(channelName)}" is running \\(generation \\d+\\)\\.$`,
@@ -395,6 +400,101 @@ async function readLogDelta(
   }
 }
 
+interface ReadinessLogCursor {
+  offset: number;
+  carry: string;
+  carryTruncated: boolean;
+  decoder: StringDecoder;
+}
+
+async function scanLogForChannelReadyLine(
+  logPath: string,
+  channelName: string,
+  cursor: ReadinessLogCursor,
+): Promise<boolean> {
+  let info;
+  try {
+    info = await stat(logPath);
+  } catch {
+    return false;
+  }
+  if (info.size < cursor.offset) {
+    cursor.offset = 0;
+    cursor.carry = '';
+    cursor.carryTruncated = false;
+    cursor.decoder = new StringDecoder('utf8');
+  }
+  if (info.size <= cursor.offset) return false;
+  let handle;
+  try {
+    handle = await open(logPath, 'r');
+  } catch {
+    return false;
+  }
+  try {
+    let scanned = 0;
+    const buffer = Buffer.allocUnsafe(
+      Math.min(MAX_READINESS_LOG_SCAN_BYTES, info.size - cursor.offset),
+    );
+    while (
+      cursor.offset < info.size &&
+      scanned < MAX_READINESS_SCAN_PER_POLL_BYTES
+    ) {
+      const remaining = info.size - cursor.offset;
+      const toRead = Math.min(buffer.length, remaining);
+      const { bytesRead } = await handle.read(buffer, 0, toRead, cursor.offset);
+      if (bytesRead <= 0) break;
+      cursor.offset += bytesRead;
+      scanned += bytesRead;
+      const decoded = cursor.decoder.write(buffer.subarray(0, bytesRead));
+      const segments = decoded.split(/\r?\n/u);
+      if (segments.length === 1) {
+        if (!cursor.carryTruncated) {
+          const nextCarry = cursor.carry + segments[0]!;
+          if (nextCarry.length > MAX_READINESS_CARRY_CHARS) {
+            cursor.carry = '';
+            cursor.carryTruncated = true;
+          } else {
+            cursor.carry = nextCarry;
+            if (
+              hasChannelReadyLine(cursor.carry.replace(/\r$/u, ''), channelName)
+            ) {
+              return true;
+            }
+          }
+        }
+        continue;
+      }
+      if (!cursor.carryTruncated) {
+        const firstLine = (cursor.carry + segments[0]!).replace(/\r$/u, '');
+        if (hasChannelReadyLine(firstLine, channelName)) return true;
+      }
+      cursor.carry = '';
+      cursor.carryTruncated = false;
+      for (let i = 1; i < segments.length - 1; i += 1) {
+        if (hasChannelReadyLine(segments[i]!, channelName)) return true;
+      }
+      const trailing = segments[segments.length - 1]!;
+      if (trailing.length > MAX_READINESS_CARRY_CHARS) {
+        cursor.carry = '';
+        cursor.carryTruncated = true;
+      } else {
+        cursor.carry = trailing;
+        if (
+          hasChannelReadyLine(cursor.carry.replace(/\r$/u, ''), channelName)
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function captureLogSize(logPath: string): Promise<number> {
   try {
     return (await stat(logPath)).size;
@@ -531,6 +631,22 @@ export async function startManagedLocalChannelChildren(
 
       if (isRestart) return;
 
+      const failIfExited = async (): Promise<void> => {
+        if (exitedReason === undefined) return;
+        const tail = (
+          await readLogDelta(logPath, logOffset, MAX_FAILURE_TAIL_BYTES)
+        ).trim();
+        throw new Error(
+          `Managed channel "${channel.name}" failed during startup (${exitedReason})${tail ? `: ${tail}` : `. See ${logPath}`}`,
+        );
+      };
+
+      const readyCursor: ReadinessLogCursor = {
+        offset: logOffset,
+        carry: '',
+        carryTruncated: false,
+        decoder: new StringDecoder('utf8'),
+      };
       const deadline = Date.now() + readyTimeoutMs;
       while (Date.now() < deadline) {
         const startupFailure = input.getStartupFailure?.();
@@ -540,22 +656,23 @@ export async function startManagedLocalChannelChildren(
         if (stopping || combinedSignal.aborted) {
           throw new Error('Managed channel startup interrupted.');
         }
-        const delta = await readLogDelta(
+        await failIfExited();
+        const matchedReady = await scanLogForChannelReadyLine(
           logPath,
-          logOffset,
-          MAX_READINESS_LOG_SCAN_BYTES,
+          channel.name,
+          readyCursor,
         );
-        if (hasChannelReadyLine(delta, channel.name)) {
+        const postScanFailure = input.getStartupFailure?.();
+        if (postScanFailure) {
+          throw postScanFailure;
+        }
+        if (stopping || combinedSignal.aborted) {
+          throw new Error('Managed channel startup interrupted.');
+        }
+        await failIfExited();
+        if (matchedReady) {
           ready = true;
           return;
-        }
-        if (exitedReason !== undefined) {
-          const tail = (
-            await readLogDelta(logPath, logOffset, MAX_FAILURE_TAIL_BYTES)
-          ).trim();
-          throw new Error(
-            `Managed channel "${channel.name}" failed during startup (${exitedReason})${tail ? `: ${tail}` : `. See ${logPath}`}`,
-          );
         }
         await delay(50);
       }
