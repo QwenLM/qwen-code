@@ -25,6 +25,14 @@ import { createInboxCaseStore } from './case-store.js';
 import { startInbox } from './collector.js';
 import { gh, mkColdChats, mkSum } from './inbox-fixtures.test-helper.js';
 import { createInboxPrEvidence } from './pr-evidence.js';
+import * as sources from './pr-evidence-runtime.js';
+import express from 'express';
+import request from 'supertest';
+import * as model from './conversation-model.js';
+import { startDaemonInboxAgent } from './daemon-agent.js';
+import type { InboxAgentExecutor } from './executor.js';
+import * as github from './pr-evidence-github.js';
+import * as admission from './restricted-admission.js';
 
 const it = test.skipIf(process.platform === 'win32');
 const head = 'a'.repeat(40);
@@ -193,6 +201,179 @@ printf '%s\\n' "$@" >> calls
     request,
   };
 }
+
+async function daemon(action = '') {
+  const f = await setup();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  vi.stubEnv('QWEN_HOME', f.base);
+  const app = express();
+  app.use(express.json());
+  const auth = { Authorization: 'Bearer test' };
+  const api = request(app);
+  const base = '/daemon/inbox/agent';
+  const config = () => ({
+    env: { LOCAL: 'test' },
+    modelProviders: {
+      openai: [{ id: 'm', envKey: 'LOCAL', baseUrl: 'http://127.0.0.1:1/v1' }],
+    },
+  });
+  const settings = {
+    ...f.deps.service.current().settings,
+    modelServiceId: model.inboxRoutes(config())[0]!.id,
+  };
+  if (action === 'create_session') {
+    settings.session.strategy = 'new_per_case';
+    settings.session.allowCreate = true;
+  }
+  if (action === 'resume_session') {
+    f.sessions.length = 0;
+    await f.write(
+      `${f.sessionId}.pr.json`,
+      JSON.stringify({
+        prs: [{ ...f.binding, createdAt: new Date().toISOString() }],
+      }),
+    );
+  }
+  await writeFile(
+    join(f.base, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: settings } }),
+  );
+  const factory = vi.spyOn(admission, 'createInboxRestrictedAdmission');
+  const agent = startDaemonInboxAgent(app, {
+    ...f.deps,
+    config,
+    executor: {} as InboxAgentExecutor,
+    runtimeToken: 'test',
+    strictGate: (_, __, next) => next(),
+    isClosing: () => false,
+    auditFilePath: join(f.base, 'audit'),
+  });
+  onTestFinished(async () => {
+    await agent.stop();
+    vi.useRealTimers();
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+  const get = (path: string) => api.get(base + path).set(auth);
+  const emit = () =>
+    f.inbox.observePrs(f.rt, f.sessionId, [
+      {
+        ...f.binding,
+        activity: { ...f.binding.activity!, mergeable: 'conflicting' },
+      },
+    ]);
+  return { ...f, factory, agent, get, emit, api, auth, base, settings };
+}
+
+it.each(['create_session', 'resume_session', 'dispatch_playbook'])(
+  'uses default PR evidence but denies ordinary ACP %s',
+  async (action) => {
+    const f = await daemon(action);
+    const restricted = f.factory.mock.results[0]!.value as ReturnType<
+      typeof admission.createInboxRestrictedAdmission
+    >;
+    const supports = vi.spyOn(restricted, 'supports');
+    const admit = vi.spyOn(restricted, 'admit');
+    const complete = vi.spyOn(model, 'completeInboxDecision').mockResolvedValue(
+      JSON.stringify({
+        choice: { action: 'escalate_human' },
+        reason: 'review',
+        expectedOutcome: 'manual',
+      }),
+    );
+    expect((await f.get('/cases')).body.items).toEqual([]);
+    const inspect = vi.spyOn(sources, 'inspectPrSources');
+    f.emit();
+    const [c] = (await f.get('/cases')).body.items;
+    expect(c.state).toBe('pending');
+    await f.api
+      .post(f.base + '/preview')
+      .set(f.auth)
+      .send({ settings: f.settings, eventRefs: c.eventRefs })
+      .expect(200);
+    expect(inspect).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(6000);
+    await vi.waitFor(
+      async () => {
+        expect((await f.get('/cases')).body.items[0].decision?.action).toBe(
+          'escalate_human',
+        );
+      },
+      { timeout: 8000 },
+    );
+    expect((await f.calls()).match(/query=/g)).toHaveLength(1);
+    expect(supports.mock.calls[0]).toEqual(
+      action === 'create_session'
+        ? [f.workspaceId, action]
+        : [f.workspaceId, action, f.sessionId],
+    );
+    expect(supports.mock.results[0]?.value).toBe(false);
+    expect(complete).toHaveBeenCalledTimes(1);
+    expect(complete.mock.calls[0]![1]).not.toMatch(
+      /"action":"(create_session|resume_session|dispatch_playbook)"/,
+    );
+    expect(admit).not.toHaveBeenCalled();
+    expect(f.rt.bridge.sendPrompt).not.toHaveBeenCalled();
+  },
+  10000,
+);
+
+it.each(['pause', 'untrust', 'remove', 'stop'])(
+  'aborts a default evidence read on %s',
+  async (action) => {
+    const f = await daemon();
+    const read = vi.spyOn(github, 'readInboxPullRequest').mockImplementation(
+      async (_, __, ___, signal) =>
+        new Promise((resolve) => {
+          signal.addEventListener('abort', () => resolve(undefined), {
+            once: true,
+          });
+        }),
+    );
+    f.emit();
+    await vi.advanceTimersByTimeAsync(5000);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    const signal = read.mock.calls[0]![3];
+    expect(signal.aborted).toBe(false);
+    if (action === 'pause') {
+      const { revision } = (await f.get('/settings')).body;
+      await f.api
+        .patch(f.base + '/settings')
+        .set(f.auth)
+        .send({ revision, settings: DEFAULT_INBOX_AGENT_SETTINGS })
+        .expect(200);
+    } else if (action === 'stop') await f.agent.stop();
+    else {
+      if (action === 'remove')
+        Object.assign(f.deps.registry, {
+          list: () => [],
+          getByWorkspaceId: () => undefined,
+        });
+      else Object.assign(f.rt, { trusted: false });
+      await vi.advanceTimersByTimeAsync(5000);
+    }
+    expect(signal.aborted).toBe(true);
+  },
+);
+
+it('previews an omitted zero thread count only with a current comments observation', async () => {
+  const { e, binding, inbox, rt, sessionId } = await setup();
+  const activity = { ...binding.activity!, unresolvedReviewThreads: undefined };
+  for (const commentsObservedAt of [
+    undefined,
+    '2020-01-01T00:00:00Z',
+    activity.observedAt,
+  ]) {
+    inbox.observePrs(rt, sessionId, [
+      { ...binding, activity: { ...activity, commentsObservedAt } },
+    ]);
+    expect(e.fact(inbox.current()[0]!)?.prSignals).toEqual(
+      commentsObservedAt === activity.observedAt
+        ? ['failingCi', 'changesRequested']
+        : undefined,
+    );
+  }
+});
 
 it('binds local preview to the exact observation without reading GitHub', async () => {
   const { e, event, binding, inbox, rt, sessionId, calls } = await setup();
@@ -432,16 +613,22 @@ it('requires the exact completed turn before another read, then validates thread
   const ledger = runWithWorkspaceRuntimeStorage(rt, () =>
     createWorkspaceRuntimeSessionService(rt).getPromptLedgerPath(sessionId),
   );
-  const terminal = (promptId: string, terminal: string) =>
+  const terminal = (
+    turnId: string | undefined,
+    terminal: string,
+    promptId = 'prompt',
+  ) =>
     writeFile(
       ledger,
-      JSON.stringify({ v: 1, promptId, terminal, at: Date.now() }) + '\n',
+      JSON.stringify({ v: 1, promptId, turnId, terminal, at: Date.now() }) +
+        '\n',
     );
   for (const [id, state] of [
+    [undefined, 'completed'],
     ['other', 'completed'],
     ['turn', 'error'],
   ] as const) {
-    await terminal(id, state);
+    await terminal(id, state, 'turn');
     expect(await e.refresh(running)).toBe(false);
   }
   expect(
@@ -452,7 +639,7 @@ it('requires the exact completed turn before another read, then validates thread
     ledger,
     JSON.stringify({
       v: 1,
-      promptId: 'turn',
+      promptId: 'prompt',
       state: 'in_flight',
       at: Date.now(),
     }) + '\n',

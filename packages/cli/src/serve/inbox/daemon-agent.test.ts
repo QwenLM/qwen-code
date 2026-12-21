@@ -48,8 +48,9 @@ function event(id: string, workspaceId = 'a'): InboxEvent {
 function start(adapters?: InboxAgentAdapters) {
   const app = express();
   app.use(express.json());
-  const runtimes = ['a', 'b', 'hidden'].map((workspaceId) => ({
+  const runtimes = ['a', 'b', 'hidden', 'internal'].map((workspaceId) => ({
     workspaceId,
+    provenance: workspaceId === 'internal' ? 'live-conversation' : undefined,
     trusted: workspaceId !== 'hidden',
     generationGuard: { closed: false },
   }));
@@ -82,6 +83,7 @@ function start(adapters?: InboxAgentAdapters) {
     },
     inbox: {
       current: () => events,
+      prBinding: () => undefined,
       subscribe(fn) {
         notify = fn;
         return () => {

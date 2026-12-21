@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import { dirname } from 'node:path';
 import type { IRouter, RequestHandler } from 'express';
 import { inboxAgentSettingsSchema } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
 import { readUserInboxAgentSettings } from '@qwen-code/settings/config/serve-inbox-agent-store.js';
@@ -12,6 +13,7 @@ import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import { registerInboxAgentCaseRoutes } from '../routes/inbox-agent-cases.js';
 import { registerInboxAgentPreviewRoutes } from '../routes/inbox-agent-preview.js';
 import { registerInboxAgentSettingsRoutes } from '../routes/inbox-agent-settings.js';
+import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import {
   startInboxAgentRunner,
   type InboxRunnerOptions,
@@ -28,7 +30,10 @@ import {
 } from './case-store.js';
 import { inboxRoutes, type InboxModelConfig } from './conversation-model.js';
 import type { InboxEvent } from './events.js';
+import type { DaemonInbox } from './collector.js';
 import type { InboxFact } from './policy.js';
+import { createInboxPrEvidence } from './pr-evidence.js';
+import { createInboxRestrictedAdmission } from './restricted-admission.js';
 
 type Receipt = Parameters<InboxExecutionDeps['result']>[1];
 export interface InboxAgentAdapters
@@ -57,14 +62,15 @@ interface DaemonAgentDeps
   runtimeToken?: string;
   strictGate: RequestHandler;
   config(): InboxModelConfig;
-  inbox: InboxRunnerOptions['inbox'];
+  inbox: InboxRunnerOptions['inbox'] & Pick<DaemonInbox, 'prBinding'>;
   auditFilePath: string;
   isClosing(): boolean;
   adapters?: InboxAgentAdapters;
 }
 
 export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
-  const { registry, executor, inbox, auditFilePath, adapters = {} } = deps;
+  const { registry, executor, inbox, auditFilePath } = deps;
+  let adapters: InboxAgentAdapters = deps.adapters ?? {};
   const primary = createPrimaryRuntimeCredentialGate(deps.runtimeToken);
   const gates = {
     runtimeToken: deps.runtimeToken,
@@ -77,6 +83,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     return (
       rt?.workspaceId === id &&
       rt.trusted === true &&
+      !isInternalWorkspaceRuntime(rt) &&
       !rt.generationGuard?.closed
     );
   };
@@ -186,6 +193,28 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     );
     return { stop: async () => {} };
   }
+  let invalidate: (() => void) | undefined;
+  if (!deps.adapters) {
+    const evidence = createInboxPrEvidence({ registry, inbox, store, service });
+    invalidate = evidence.invalidate;
+    adapters = {
+      resolvePr: evidence.source,
+      preview: evidence.fact,
+      snapshot: evidence.snapshot,
+      result: evidence.result,
+      targetCurrent: evidence.targetCurrent,
+      async refresh(c) {
+        // The PR sweep still enriches sidecars after notification. Sampling
+        // inside the debounce window can waste the five-minute read budget.
+        if (c.state === 'pending' && Date.now() < c.updatedAt + 5000) return;
+        await evidence.refresh(c);
+      },
+      restricted: createInboxRestrictedAdmission({
+        registry,
+        stateDir: dirname(auditFilePath),
+      }),
+    };
+  }
   registerInboxAgentCaseRoutes(app, { ...gates, store, onDecision: wake });
   const execution = createInboxCaseExecution({
     registry,
@@ -279,8 +308,21 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         }
       });
   }
+  let evidenceRevision: number | undefined;
   runner = startInboxAgentRunner({
     ...execution,
+    settings() {
+      try {
+        const settings = execution.settings();
+        if (settings.revision !== evidenceRevision || settings.mode === 'off')
+          invalidate?.();
+        evidenceRevision = settings.revision;
+        return settings;
+      } catch (error) {
+        invalidate?.();
+        throw error;
+      }
+    },
     file: `${auditFilePath}.runner`,
     inbox: { current: inbox.current, subscribe: () => inbox.subscribe(wake) },
     trusted: (id) => !closing() && trusted(id),
@@ -314,6 +356,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     async stop() {
       clearInterval(timer);
       shutdown.abort();
+      invalidate?.();
       await Promise.all([pending, runner?.stop()]);
       runner = undefined;
     },

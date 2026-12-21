@@ -384,6 +384,7 @@ it('drives a real case from collector to approved admission and reconciles after
       auditFilePath: join(f.base, 'agent'),
       inbox: {
         current: () => events,
+        prBinding: () => undefined,
         subscribe: (fn) => {
           notify = fn;
           return () => {};

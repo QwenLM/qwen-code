@@ -179,12 +179,14 @@ export async function inspectPrSources(
       service.getPromptLedgerPath(bound),
       { maxBytes: RECONCILE_LEDGER_MAX_BYTES },
     );
-    const matches = records.filter((t) => t.promptId === turnId);
-    const last = matches.at(-1);
+    const turns = records
+      .filter(isPromptLedgerTerminalRecord)
+      .filter((t) => t.turnId === turnId);
+    const completed = turns[0];
+    if (turns.length !== 1 || completed?.terminal !== 'completed') return;
+    const matches = records.filter((t) => t.promptId === completed.promptId);
     if (
-      !last ||
-      !isPromptLedgerTerminalRecord(last) ||
-      last.terminal !== 'completed' ||
+      matches.at(-1) !== completed ||
       matches.filter(isPromptLedgerTerminalRecord).length !== 1
     )
       return;

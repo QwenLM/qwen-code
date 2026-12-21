@@ -398,7 +398,11 @@ export function createInboxPrEvidence(deps: Dependencies) {
         a.mergeable === 'unknown' ||
         !a.mergeStateStatus ||
         a.mergeStateStatus === 'unknown' ||
-        a.unresolvedReviewThreads === undefined ||
+        (a.unresolvedReviewThreads === undefined &&
+          !(
+            a.commentsObservedAt &&
+            Date.parse(a.commentsObservedAt) >= Date.parse(a.observedAt)
+          )) ||
         a.unresolvedReviewThreadsTruncated
       )
         return;
