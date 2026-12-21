@@ -60,6 +60,7 @@ jobs:
       contains(fromJSON('["E2E Tests","Qwen Code CI","SDK Java","Desktop Checks","tui-parity","Managed Agent loop verification"]'), github.event.workflow.name)))) ||
       (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow.name == 'SDK Java') ||
       (github.event.workflow.name == 'Managed Agent gate' &&
+      github.event.workflow_run.conclusion == 'failure' &&
       contains(fromJSON('["pull_request","pull_request_review"]'), github.event.workflow_run.event))) }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 10
@@ -74,7 +75,8 @@ jobs:
     outputs:
       infra_only: '${{ steps.infra.outputs.infra_only }}'
       pr_number: '${{ steps.destination.outputs.pr_number }}'
-      file_issue: '${{ steps.destination.outputs.file_issue }}'
+      # Zero-job PR runs only warrant a PR comment, even after merge.
+      file_issue: "${{ steps.destination.outputs.file_issue == 'true' && (steps.destination.outputs.pr_number == '' || steps.download.outputs.zero_jobs != 'true') }}"
       comment_body: '${{ steps.summary.outputs.body }}'
       # Empty when the run named no failing test; that emptiness routes the
       # record to the workflow's aggregate issue downstream.
@@ -364,10 +366,11 @@ jobs:
           jobs_complete=false
           if gh api "repos/${REPO}/actions/runs/${WORKFLOW_RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
             --paginate \
-            | jq -s '{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \($doc.jobs | length) of \($total)") end' \
+            | jq -s '{jobs: [ .[].jobs[]? ]} as $doc | ([.[].total_count] | max) as $total | if $total != null and all(.[]; (.jobs | type) == "array") and ($doc.jobs | length) == $total then $doc else error("incomplete job list: merged \($doc.jobs | length) of \($total)") end' \
               > "${jobs_tmp}"; then
             mv "${jobs_tmp}" "${jobs_json}"
             jobs_complete=true
+            echo "zero_jobs=$(jq '.jobs | length == 0' "${jobs_json}")" >> "${GITHUB_OUTPUT}"
           else
             rm -f "${jobs_tmp}"
             printf '{"jobs":[]}\n' > "${jobs_json}"
@@ -376,20 +379,28 @@ jobs:
           # Both bodies read this list; the flag lets them say when it is short.
           echo "jobs_complete=${jobs_complete}" >> "${GITHUB_OUTPUT}"
 
-          # A job that hit its execution cap concludes cancelled; the live gate
-          # only lets such a run reach here, so name and fetch it too (#16272).
+          # Infra detection needs the full list. Only attribute cancellation to
+          # a timeout for the specific jobs confirmed by the live classifier.
+          timeouts="${RUNNER_TEMP}/timeout-jobs-${WORKFLOW_RUN_ID}-${RUN_ATTEMPT}"
+          touch "${timeouts}"
+          jq --rawfile ids "${timeouts}" '
+            ($ids | split("\n")) as $timeouts |
+            .jobs |= map(select(.conclusion == "failure" or
+              (.conclusion == "cancelled" and (.id | tostring | IN($timeouts[])))))
+          ' "${jobs_json}" > "${RUNNER_TEMP}/report-jobs.json"
+          jobs_json="${RUNNER_TEMP}/report-jobs.json"
           job_ids=()
           while IFS= read -r job_id; do
             job_ids+=("${job_id}")
           done < <(
-            jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .id' \
+            jq -r '.jobs[].id' \
               "${jobs_json}" 2>/dev/null
           )
           echo "Failed jobs: ${#job_ids[@]}"
 
           # Even without test results, the jobs payload names the failed job
           # and step. A missing listing costs detail, never the failure report.
-          jq -r '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv' \
+          jq -r '.jobs[] | [.name] + [.steps[] | select(.conclusion == "failure" or .conclusion == "cancelled") | .name] | @tsv' \
             "${jobs_json}" 2>/dev/null \
             > "${RUNNER_TEMP}/failed-jobs.tsv" || true
 
@@ -513,6 +524,7 @@ jobs:
           HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
           INFRA_ONLY: '${{ steps.infra.outputs.infra_only }}'
           JOBS_COMPLETE: '${{ steps.download.outputs.jobs_complete }}'
+          ZERO_JOBS: '${{ steps.download.outputs.zero_jobs }}'
         run: |-
           helper='.github/scripts/ci/main-failure-signature.mjs'
           shopt -s nullglob
@@ -520,7 +532,7 @@ jobs:
           node "${helper}" analyze --workflow "${WORKFLOW_NAME}" \
             --jobs "${RUNNER_TEMP}/failed-jobs.tsv" "${logs[@]}" > "${RUNNER_TEMP}/analysis.json"
           node "${helper}" comment --analysis "${RUNNER_TEMP}/analysis.json" \
-            --jobs-json "${RUNNER_TEMP}/run-jobs.json" --sha "${HEAD_SHA}" \
+            --jobs-json "${RUNNER_TEMP}/report-jobs.json" --zero-jobs "${ZERO_JOBS:-false}" --sha "${HEAD_SHA}" \
             --run-id "${WORKFLOW_RUN_ID}" --run-url "${WORKFLOW_RUN_URL}" > "${RUNNER_TEMP}/pr-comment.md"
           delim="QWEN_CI_COMMENT_$(openssl rand -hex 16)"
           {
@@ -604,6 +616,7 @@ jobs:
       queue: 'max'
     permissions:
       issues: 'write'
+      actions: 'read'
     outputs:
       issue_url: '${{ steps.issue.outputs.issue_url }}'
     steps:
@@ -626,6 +639,7 @@ jobs:
           TEST_MARKERS: '${{ needs.analyze.outputs.test_markers }}'
           PROVISIONAL: '${{ needs.analyze.outputs.provisional }}'
           RUN_AT: '${{ github.event.workflow_run.updated_at }}'
+          RUN_ID: '${{ github.event.workflow_run.id }}'
         run: |-
           set -euo pipefail
           # Every lookup below filters issues by the identity that writes
@@ -1026,7 +1040,7 @@ jobs:
             # body has the workflow marker, and a closed per-signature issue
             # (test markers, no workflow marker) is never reopened as one.
             issue_match="$(gh issue list --repo "${REPO}" --state closed \
-              --json number,title,author,body --limit 1000 \
+              --json number,title,author,body,closedAt --limit 1000 \
               | jq -r --arg bot "${LIST_BOT_LOGIN}" --arg title "${title}" --arg marker "${marker}" '
                 map(select(.author.login == $bot) | select(
                   .title == $title or
@@ -1037,11 +1051,29 @@ jobs:
                   (($b | contains("qwen-main-ci-failure-test:") | not))
                   or ($b | contains($marker))
                 )) | sort_by(.number) | .[] |
-                [.number, (if .title == $title then "exact" else "legacy" end)] | @tsv')" || issue_match=''
+                [.number, (if .title == $title then "exact" else "legacy" end), .closedAt] | @tsv')" || issue_match=''
             if [[ -n "${issue_match}" ]]; then
               # The jq emits one TSV candidate per line, oldest first; read
               # stops at the first line, which is the only one wanted.
-              IFS=$'\t' read -r existing_issue match_kind <<< "${issue_match}"
+              IFS=$'\t' read -r existing_issue match_kind closed_at <<< "${issue_match}"
+              # A late report stays on the closed issue only if a newer
+              # push passed every failed job (#20732).
+              covered_by_push() {
+                local GH_TOKEN="${WORKFLOW_TOKEN}" green failed
+                green="$(gh api "repos/${REPO}/actions/workflows/${WORKFLOW_ID}/runs?branch=main&event=push&status=success&per_page=1" |
+                  jq -er --arg at "${RUN_AT}" '.workflow_runs[0] | select(.created_at > $at and .conclusion == "success") | .id')" || return 1
+                failed="$(gh api "repos/${REPO}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" |
+                  jq -ce 'select(.total_count == (.jobs | length)) | [.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out") | .name] | select(length > 0)')" || return 1
+                gh api "repos/${REPO}/actions/runs/${green}/jobs?per_page=100" |
+                  jq -e --argjson failed "${failed}" '(.total_count == (.jobs | length)) and (($failed - [.jobs[] | select(.conclusion == "success") | .name]) == [])' >/dev/null
+              }
+              if [[ "${PROVISIONAL}" == true && "${WORKFLOW_NAME}" == 'Qwen Code CI' &&
+                -n "${RUN_AT}" && "${closed_at}" > "${RUN_AT}" ]] && covered_by_push; then
+                printf '%s\n\nRun attempt: %s\n' "${ISSUE_BODY}" "${RUN_ATTEMPT}" > "${RUNNER_TEMP}/issue-body.md"
+                gh_write issue comment "${existing_issue}" --repo "${REPO}" --body-file "${RUNNER_TEMP}/issue-body.md"
+                echo "issue_url=https://github.com/${REPO}/issues/${existing_issue}" >> "${GITHUB_OUTPUT}"
+                exit 0
+              fi
               via_title_lookup=true
               gh_write issue reopen "${existing_issue}" --repo "${REPO}"
             fi

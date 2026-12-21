@@ -149,6 +149,88 @@ export function filterHostedTurnHistory(
   });
 }
 
+export function canProjectHostedHistoryFromCompaction(
+  events: readonly ManagedSessionEvent[],
+  summaryRecord: ChatRecord,
+  compactionSequence: number,
+): boolean {
+  const knownPromptIds = new Set<string>();
+  const acceptedBefore = new Set<string>();
+  const settledTurns = new Set<string>();
+  let anyExcluded = false;
+  for (const event of events) {
+    if (event.kind === 'input.accepted') {
+      const inputId = event.payload['inputId'];
+      const turnId = event.payload['turnId'];
+      if (typeof inputId === 'string') knownPromptIds.add(inputId);
+      if (typeof turnId === 'string') {
+        knownPromptIds.add(turnId);
+        if (event.sequence < compactionSequence) acceptedBefore.add(turnId);
+      }
+    } else if (event.kind === 'turn.settled') {
+      const turnId = event.payload['turnId'];
+      if (typeof turnId === 'string') {
+        knownPromptIds.add(turnId);
+        settledTurns.add(turnId);
+      }
+      const outcome = event.payload['outcome'];
+      if (outcome === 'error') {
+        anyExcluded = true;
+      } else if (outcome === 'cancelled') {
+        if (event.payload['stopReason'] === 'harness_interruption') {
+          return false;
+        }
+        anyExcluded = true;
+      }
+    }
+  }
+  for (const turnId of acceptedBefore) {
+    if (!settledTurns.has(turnId)) return false;
+  }
+  const snapshot = summaryRecord.systemPayload as
+    | ChatCompressionRecordPayload
+    | undefined;
+  if (
+    Array.isArray(snapshot?.promptIds) &&
+    snapshot.promptIds.some(
+      (id) => typeof id === 'string' && !knownPromptIds.has(id),
+    )
+  ) {
+    return false;
+  }
+  const unmarkedTail =
+    Array.isArray(snapshot?.compressedHistory) &&
+    snapshot.compressedHistory.some(
+      (_, index) =>
+        index >= (snapshot.summaryPrefixLength ?? 0) &&
+        snapshot.promptIds?.[index] == null,
+    );
+  return !(unmarkedTail && anyExcluded);
+}
+
+export function lastManagedProjectedRecordUuid(
+  events: readonly ManagedSessionEvent[],
+  throughSequence: number,
+): string | null {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const event = events[i]!;
+    if (event.sequence > throughSequence) continue;
+    if (event.kind === 'message.committed') {
+      const id = event.payload['messageId'];
+      if (typeof id === 'string' && id.length > 0) return id;
+    } else if (event.kind === 'checkpoint.committed') {
+      const stateRef = event.payload['stateRef'] as
+        | { kind?: unknown }
+        | undefined;
+      if (stateRef?.kind === 'managed-branch-checkpoint') {
+        const id = event.payload['checkpointId'];
+        if (typeof id === 'string' && id.length > 0) return id;
+      }
+    }
+  }
+  return null;
+}
+
 export function consumedHostedModelRounds(
   records: readonly ChatRecord[],
   promptId: string,

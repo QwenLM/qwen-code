@@ -5,6 +5,10 @@ import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { build } from 'esbuild';
 import { findUnexpectedImportMeta } from './import-meta-guard.mjs';
+import {
+  countSubstringOccurrences,
+  evaluateDocumentRuntimeBudget,
+} from './runtime-budget.mjs';
 import { TRANSCRIPT_CSS_ENTRY_FILTER } from './transcript-css-entry.mjs';
 
 const assetsDir = dirname(fileURLToPath(import.meta.url));
@@ -563,6 +567,17 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // 2,170,010 injected JS bytes (component CSS 2,008,138; third-party input mix
 // unchanged, forbidden-input guard passes). Re-track with the same 713 / 1,713
 // margins.
+// Merging main 4db6d30716b5 (including #21083 desktop icon turn headers with
+// its transcript-mode stubs) onto the parent-session sender marker (PR #20956:
+// sender pill/lineage icon, user.sentFrom* catalogs, catalog-revision
+// invalidation and host-injected sender-navigation gate; the catalog lookup
+// stays on the host so the store never enters transcript.js) measures
+// 2,172,919 injected JS bytes (component CSS 2,010,433), +2,909 over the
+// 2,170,010 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main 04afd39b7e6d (Channels hub transcript stubs, Strict Watch and
+// Fix, serve i18n relocation) onto the 4db6d30716b5 row plus this PR measures
+// 2,168,587 injected JS bytes (component CSS 2,010,433), -4,332 under the
+// 2,172,919 row above. Re-track with the same 713 / 1,713 margins.
 // Merging main 4db6d30716b5 (the 2,170,010 row plus main's own growth since
 // f72a1b0d0158, which measures 2,170,686 injected JS bytes on Node 26.12.1,
 // component CSS 2,009,288) with this PR's CJK-aware bare-URL boundary plugin
@@ -577,10 +592,53 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // and its five locale catalogs measures 2,170,740 injected JS bytes on Node
 // 22.23.4 (component CSS 2,009,288). Re-track with the same 713 / 1,713
 // margins.
+// Merging main 4c2fcd2aeec5 (including #21113 CJK-aware bare-URL boundary
+// plugin, #20937 daemon perf, #21098 worktree initialCwd) onto the
+// 04afd39b7e6d Channels-stub baseline plus this PR measures 2,171,690
+// injected JS bytes on Node 26.12.1 (component CSS 2,010,433), +3,103 over
+// the 2,168,587 row above — the CJK plugin's delta (the 2,173,789 row was
+// measured before the #21108 Channels-hub transcript stubs). Re-track with
+// the same 713 / 1,713 margins.
+// Merging main e5bff6465cfe (including #21015 Watch and Fix command
+// summarization and unchanged-check folding) onto the 4c2fcd2aeec5 row plus
+// this PR measures 2,172,242 injected JS bytes on Node 26.12.1 (component CSS
+// 2,010,460), +552 over the 2,171,690 row above. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main c210e107072f (retry controls #20989, follow-up suggestion
+// editing #21124, Care Mode font floor #21109, browser notification
+// diagnostics #21068, model defaults #21127) onto the e5bff6465cfe row plus
+// this PR measures 2,172,974 injected JS bytes on Node 26.12.1 (component CSS
+// 2,013,044), +732 over the 2,172,242 row above. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main 665c1bee1bab (through #21109) with this PR's turn-bookmark
 // transcript stubs and catalog entries measures 2,170,952 injected JS bytes on
 // Node 24.22.1 (component CSS 2,012,738), +212 over the 2,170,740 row above.
 // Re-track with the same 713 / 1,713 margins.
+// Merging main f59c6a6e2b55 (conversation turn bookmarks #21025 plus #21210,
+// #21150, #21167) onto the c210e107072f row plus this PR measures 2,173,185
+// injected JS bytes on Node 26.12.1 (component CSS 2,014,335), +211 over the
+// 2,172,974 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main dfb170b0ef81 (Session Overview narrow mobile S1–S9 and queue
+// navigation #21118) onto the f59c6a6e2b55 row plus this PR keeps 2,173,185
+// injected JS bytes on Node 26.12.1 (component CSS 2,014,541), +0 over the
+// 2,173,185 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main c3709123f441 (core Qwen auto-compaction recovery #21131 and
+// ACP SDK 0.22.1 alignment #21147) onto the dfb170b0ef81 row plus this PR
+// measures 2,173,185 injected JS bytes on Node 26.12.1 (component CSS
+// 2,014,541), +0 over the 2,173,185 row above. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main through c644835e68ca (through #21221 and the Event Inbox
+// Copilot #21175) onto the c3709123f441 row plus this PR measures 2,173,158
+// injected JS bytes on Node 26.12.1 (component CSS 2,015,615), -27 under the
+// 2,173,185 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main 00b38be88083 (after 02a0eb29a159) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN i18n catalogs inlined into
+// the transcript entry measures 2,171,556 injected JS bytes on Node 22.23.4
+// x64 (component CSS 2,014,921), +604 over the 2,170,952 row above (measured
+// on Node 24.22.1). This PR's interactive shell-queue and quick-history
+// components remain outside the document entry; third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main 02a0eb29a159 (81 commits through #21191 compaction-settings
 // shortcut removal, #21147 ACP SDK 0.22.1, #21118 mobile Session Overview,
 // #21057 Inbox Agent, #21025 turn bookmarks, #20396 MCP env expansion, #20989
@@ -601,6 +659,50 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // state, and three transcript-inlined catalog keys across EN, ZH-CN and AR)
 // measures 2,172,843 injected JS bytes on Node 26.12.1 (component CSS
 // 2,016,376, separate). Re-track with the same 713 / 1,713 margins.
+// Merging main c666e4de80f2 (SystemMessage compact task completion row #21192,
+// managed-agent key ordering #21259, CodeQL split #21251) onto the
+// c644835e68ca row plus this PR measures 2,175,017 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,139), +1,859 over the 2,173,158 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main c245228e00a7 (through #21306, including #21099 folded initial
+// displayName, #20280 PR comment excerpts, #20981 PR watch triage, #21280
+// navigation-rail smoke split) onto the c666e4de80f2 row plus this PR
+// measures 2,175,422 injected JS bytes on Node 26.12.1 (component CSS
+// 2,017,959), +405 over the 2,175,017 row above. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main through b2089cd74b1d (including 70193acd5036: Watch and Fix
+// round strip, model route health, multi-workspace loading, desktop model
+// effort, and the model-health ChatPane hook) onto the c245228e00a7 row plus
+// this PR measures 2,175,293 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,675), -129 under the 2,175,422 row above. Re-track with the same
+// Merging main 06e53fd61cc4 (with #21192's compact background-task completion
+// row) plus this PR's six queue.shell*/shellHistory.* keys in the EN/ZH-CN
+// catalogs inlined into the transcript entry measures 2,173,415 injected JS
+// bytes on Node 22.23.4 x64 (component CSS 2,018,036), +572 over the 2,172,843
+// row above (measured on Node 26.12.1). This PR's interactive shell-queue and
+// quick-history components remain outside the document entry; third-party
+// inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
+// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
+// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
+// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
+// Merging main c245228e00a7 plus this PR's six queue.shell*/shellHistory.*
+// keys in the EN/ZH-CN catalogs inlined into the transcript entry measures
+// 2,173,820 injected JS bytes on Node 22.23.4 x64 (component CSS 2,017,923),
+// +499 over the 2,173,321 row above (measured on Node 26.12.1). This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+// Merging main cf0ba58259e9 (through #21207 and #21238) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,175,178 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +1,358 over the 2,173,820 row above. This PR's
+// interactive components remain outside the document entry; third-party inputs
+// are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
 // Merging main 268a15438750 (18 commits: #21183 mobile turn headers, #21192
 // compact background-task row, #21175 Event Inbox Copilot, #21198 model row
 // reveal, #21205 inline follow-ups, #21251 CodeQL split, managed-agent
@@ -628,9 +730,6 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // outside the transcript entry and this PR's transcript stubs keep the bundle
 // below main's own pin. The FORBIDDEN_DOCUMENT_INPUTS guard passes; pin
 // unchanged, re-tracked with the same 713 / 1,713 margins.
-// Merging main 413b106e907d onto this PR measures 2,173,321 injected JS bytes
-// on a Node 26.12.1 full workspace build (component CSS 2,017,260), +478 over
-// the 2,172,843 row. Re-track with the same 713 / 1,713 margins.
 // Merging main a13497a89386 (2 commits since 8aa5ee62ecc8: #21229 core
 // repetitive-call compaction recovery, #20280 PR comment excerpts) with this
 // PR's compression feedback/cancel work measures 2,173,252 injected JS bytes
@@ -654,6 +753,31 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // PR-watch health labels and unified autofix-pr round flow measures 2,174,220
 // injected JS bytes on Node 26.12.1 (component CSS 2,016,849, separate).
 // Re-track with the same 713 / 1,713 margins.
+// Merging main bc54c81867f8 (through #21359, including #20950 model route
+// health, #20983 workspace-scoped settings models, #19900 daemon startup
+// scaling, and title-suggestion/trajectory improvements) onto the
+// b2089cd74b1d row plus this PR measures 2,177,940 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,331), +2,647 over the 2,175,293 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 5e03aefe1085 (through #21333, including #20553 composer
+// compression progress and #21319 artifact snapshot supersede) onto the
+// bc54c81867f8 row plus this PR measures 2,178,000 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,331), +60 over the 2,177,940 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main bc54c81867f8 (through #21359) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,338 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +2,118 over the 2,174,220 row above (measured on
+// Node 26.12.1). This PR's interactive shell-queue and quick-history
+// components remain outside the document entry; third-party inputs are
+// unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main 5e03aefe1085 (through #21333) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,398 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,018,295), +60 over the 2,176,338 row above. Third-party
+// inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS passes. Re-track with the
+// same 713 / 1,713 margins.
 // Merging main 5e03aefe1085 (through #20553 composer compression strip and
 // #21320) with this PR's compression feedback/cancel work — unifying the S1
 // feedback layer with the S2 cancelCompress engine and keeping both the
@@ -661,7 +785,158 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // measures 2,175,830 injected JS bytes on Node 22.23.4 x64 (component CSS
 // 2,017,014). The FORBIDDEN_DOCUMENT_INPUTS guard passes; re-track with the
 // same 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_175_830;
+// Keep the higher main 5e4f5f11656 measurement of 2,175,911 JS bytes on
+// Node 22.24.0. The nightly version added 26 bytes, taking #21393 four
+// bytes over the former 2,175,933 ceiling.
+// Merging main 225788e7a341 (through #21392, #21227 turn critical-path
+// timing, #21215 serve perf, #21281 git guard, #20570 manual compression
+// feedback, #21384, #21244, #21375, #21354, #21293, #21310 mock-route RPC
+// storm, #21302 legacy ACP loop removal, #21318 ACP history replay move,
+// #21285 chat-trajectory navigation, #21218 generated-ui lazy spawn, #21179
+// voice WS parallel open, #21356, #21024, #21357, #21180, #21184 session
+// supervisor, #21153 PR watch transitions, #21196, #21158, #21234, #21398,
+// #21399) onto the 5e03aefe1085 row plus this PR and its review follow-ups
+// measures 2,178,207 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,186), +207 over the 2,178,000 row above. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main b4871a4bbd98 (1c9c54 autofix-pr merge-commit detection,
+// desktop live-preview origins, CI failure signature; b4871a serve export
+// move #21402 and nightly export-budget refresh #21394) onto the
+// 225788e7a341 row plus this PR keeps 2,178,207 injected JS bytes on Node
+// 26.12.1 (component CSS 2,018,186), +0 over the 2,178,207 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main 6e4e553421d5 (core generated-ui static registration prune
+// #21382, managed-local daemon status and health sync #21282, apt mirror
+// probe #21401) onto the b4871a4bbd98 row plus this PR keeps 2,178,207
+// injected JS bytes on Node 26.12.1 (component CSS 2,018,186), +0 over the
+// 2,178,207 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main 243f26e6195b (sidebar status palette, icons, micro-badges,
+// and mobile density #21380) onto the 6e4e553421d5 row plus this PR measures
+// 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,018,709),
+// -2 under the 2,178,207 row above. Re-track with the same 713 / 1,713
+// margins.
+// Merging main babde7e5d8fb (Session Supervisor AI triage view #21185, MCP
+// tools/list_changed refresh #21407, hosted-harness tool-rebuild perf,
+// managed-agent JDBC trims #21278, autofix watches matcher #21345, and
+// web-shell test stabilizations) onto the 243f26e6195b row plus this PR keeps
+// 2,178,205 injected JS bytes on Node 26.12.1 (component CSS 2,019,033), +0
+// over the 2,178,205 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main abd3cf4b3e6a (#20789 PR unbind, #21076 multi-workspace
+// worktree management, #21387 managed channel adapter migration, #21388/
+// #21389 stalled and repetitive-tool recovery, #21181 voice perf, #21412,
+// #21419) onto the babde7e5d8fb row plus this PR measures 2,178,341
+// injected JS bytes on Node 26.12.1 (component CSS 2,019,375), +136 over the
+// 2,178,205 row above. Re-track with the same 713 / 1,713 margins.
+// Merging main fbaeb287a8c4 (PR #21405 PR-watch observation diagnostics,
+// #21370 daemon webview proxy, #21417 conversation search, #21415 ETag
+// caching, #21364 polling/SSE batching, #21414 detached retention, #21413
+// worktree restore, #21485 export budget prerelease allowance, #21448 CI
+// test stabilization, #21460/#21438/#21437/#21435/#21376 perf and fixes)
+// onto the abd3cf4b3e6a row plus this PR keeps 2,178,341 injected JS bytes on
+// Node 26.12.1 (component CSS 2,019,375), +0 over the 2,178,341 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main f783b14e4822 (62 commits through #20789 PR unbinding, #21185
+// Session Supervisor, #21380 sidebar status polish, #21420 tool replay detail
+// toggles, and #21310 mock-route E2E timing) plus this PR's six
+// queue.shell*/shellHistory.* keys in the EN/ZH-CN catalogs inlined into the
+// transcript entry measures 2,176,739 injected JS bytes on Node 22.23.4 x64
+// (component CSS 2,019,339), +341 over the 2,176,398 row above. This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+// Merging main f2f7374f503a, which carries the rows above, with this PR's
+// remote-connection diagnostics i18n keys (EN in i18n.tsx, ZH-CN in
+// i18n-zh-cn.ts, both inlined into the transcript export) measures 2,174,965
+// injected JS bytes on Node 26.12.1 (component CSS 2,016,787; forbidden-input
+// guard passes). Re-track with the same 713 / 1,713 margins.
+// Merging main 70193acd5036 (through #21322's live-discovery fixture fix and
+// the wave-4 core-barrel migration) measures 2,174,836 injected JS bytes on
+// Node 26.12.1 (component CSS 2,016,849), -129 under the 2,174,965 row because
+// main shrank both arms. Re-track with the same 713 / 1,713 margins.
+// Merging main 67a30d848534 (20 commits, zero overlap with this PR's 25 files)
+// measures 2,174,801 injected JS bytes on Node 26.12.1 (component CSS
+// 2,017,159), -35 under the 2,174,836 row. Re-track with the same 713 / 1,713
+// margins.
+// Merging main 37cfe766aaae (through #20957's PR-watch health labels) measures
+// 2,177,483 injected JS bytes on Node 26.12.1 (component CSS 2,017,159). The
+// +2,682 growth over the 2,174,801 row is main's (main's own recorded 2,174,220
+// was stale and main itself exceeds its ceiling). The renderer does inline the
+// translation table: reverse-applying this PR's i18n net diff on the merged
+// head measured 2,175,707, so this PR's keys contribute 1,776 bytes (an earlier
+// note claiming 0 bytes came from a scratch control whose symlinked node_modules
+// resolved workspace packages into this tree). Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 2756126b48e2 (32 commits) with this PR measures 2,177,687
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,159); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,911, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main 225788e7a341 (12 commits, including #20570's compression
+// feedback/cancel work) with this PR measures 2,177,750 injected JS bytes on
+// Node 26.12.1 (component CSS 2,017,014); reverse-applying this PR's i18n net
+// diff on this merged head measures 2,175,974, again a 1,776-byte contribution
+// from this PR's keys. Re-track with the same 713 / 1,713 margins.
+// Merging main 243f26e6195b (9 commits, including #21380's sidebar palette
+// polish and #21394's nightly budget refresh) with this PR measures 2,177,748
+// injected JS bytes on Node 26.12.1 (component CSS 2,017,537); reverse-applying
+// this PR's i18n net diff on this merged head measures 2,175,972, again a
+// 1,776-byte contribution from this PR's keys. Re-track with the same 713 /
+// 1,713 margins.
+// Merging main b953622852f2 (24 commits, including #21185's Session Supervisor
+// AI triage view and #21420's Managed detail toggle spec fix) with this PR
+// measures 2,177,884 injected JS bytes on Node 26.12.1 (component CSS
+// 2,018,203); reverse-applying this PR's i18n net diff on this merged head
+// measures 2,176,108, again a 1,776-byte contribution from this PR's keys.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main ae885622fe4a (341 files: #21368 serve executionSandbox, #21516
+// hosted input store perf, #21515 web-shell public declarations, #21465
+// internal Live workspace polling, #21509 procedural agent loop removal,
+// #21493 serve review library move, #21486 Project Dream capacity, #21466
+// archive refusal work state, #21189 remote-connection diagnostics, #21427
+// stale workspace previews, etc.) onto the fbaeb287a8c4 row plus this PR
+// measures 2,180,117 injected JS bytes on Node 26.12.1 (component CSS
+// 2,019,375), +1,776 over the 2,178,341 row above. Re-track with the same
+// 713 / 1,713 margins.
+// Merging main bef8ee562efc (v0.30.8 release, #21385 lazy Managed tool
+// details, #21447 control-plane workload/JVM/DB pool ops in Daemon Status,
+// #21428 PR repair model pool, #21449 managed Feishu adapter, #21362 history
+// report dedupe, #21472 voice DNS pinning, #21483/#21495 fixes) onto the
+// ae885622fe4a row plus this PR measures 2,180,125 injected JS bytes on Node
+// 26.12.1 (component CSS 2,019,375), +8 over the 2,180,117 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main a7d7e77e7f3d (206 files: #21232 bounded user dream batches
+// and safe archive, #21430 autofix pre-compression guard and PR automation
+// settings card, #21416 transcript index cache, #21517 DingTalk OAuth,
+// #21243 Managed usage/tool timing, #21433 PR decision console and
+// sandboxed verification verdicts, sdk v0.1.58 release) onto the
+// bef8ee562efc row plus this PR measures 2,180,494 injected JS bytes on
+// Node 26.12.1 (component CSS 2,019,701), +369 over the 2,180,125 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main eb07c978600f (Inbox Copilot multi-batch planning, same-session
+// PR merging and collapsible UI #21343; PR-decision test deflake #21500) onto
+// the a7d7e77e7f3d row plus this PR keeps 2,180,494 injected JS bytes on
+// Node 26.12.1 (component CSS 2,019,701), +0 over the 2,180,494 row above.
+// Re-track with the same 713 / 1,713 margins.
+// Merging main ae885622fe4a (through #21368 executionSandbox serve support and
+// the latest web-shell/transcript bundles) plus this PR's shell-queue/quick-
+// history slice and R5 fixes (queued-edit clear, cmd paired-% refusal,
+// shell-mode async file-reference discard, proportional quick-strip leading)
+// measures 2,178,515 injected JS bytes on Node 22.23.4 x64 (component CSS
+// 2,019,339 unchanged), +631 over the 2,177,884 row above. This PR's
+// interactive shell-queue and quick-history components remain outside the
+// document entry; third-party inputs are unchanged and FORBIDDEN_DOCUMENT_INPUTS
+// passes. Re-track with the same 713 / 1,713 margins.
+// Merging main d7e1b342430c (61 commits, 746 files: #21321 Model settings
+// multi-workspace overhaul, #21591 compact PR-suggestion composer bar, #21571
+// remote-connection diagnostics follow-ups, #21487 shared chats-dir index
+// cache, #21474 explicit artifact registration, #21434 managed turn/tool
+// phase timing, #21463 MCP 2026-07-28 negotiation, #21494/#21561 Bun AOT
+// preview, #21624 rewind preserves later edits, #21620/#21614/#21625/#21613/
+// #21612 fixes, CI/verify follow-ups) onto the eb07c978600f row plus this PR
+// measures 2,181,182 injected JS bytes on Node 26.12.1 (component CSS
+// 2,021,944), +688 over the 2,180,494 row above. Re-track with the same
+// 713 / 1,713 margins.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_181_182;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
@@ -1223,7 +1498,11 @@ const rendererBuildId = createHash('sha256')
   .digest('hex')
   .slice(0, 16);
 const localRendererVersion = `${exportTranscriptRendererPackageVersion}+${rendererBuildId}`;
-if (!documentJsBundle.text.includes(rendererVersionPlaceholder)) {
+const placeholderCount = countSubstringOccurrences(
+  documentJsBundle.text,
+  rendererVersionPlaceholder,
+);
+if (placeholderCount === 0) {
   throw new Error('Document renderer build identity placeholder is missing.');
 }
 // Delegation changes generated documents, not the identity of this asset.
@@ -1232,21 +1511,32 @@ const documentJs = documentJsBundle.text.replaceAll(
   localRendererVersion,
 );
 const documentRendererJsBytes = Buffer.byteLength(documentJs);
+const runtimeBudget = evaluateDocumentRuntimeBudget({
+  emittedBytes: documentRendererJsBytes,
+  packageVersion: exportTranscriptRendererPackageVersion,
+  placeholderCount,
+  warningBytes: DOCUMENT_RUNTIME_WARNING_BYTES,
+  maxBytes: MAX_DOCUMENT_RUNTIME_BYTES,
+});
 console.log(
   `Document export renderer JS is ${documentRendererJsBytes} bytes; ` +
     `component CSS moved to export-transcript-document.css is ${transcriptCssBytes} bytes`,
 );
-if (documentRendererJsBytes > MAX_DOCUMENT_RUNTIME_BYTES) {
+const prereleaseBudgetDetail =
+  runtimeBudget.prereleaseSuffixBytes > 0
+    ? ` (${runtimeBudget.budgetBytes} bytes excluding ${runtimeBudget.prereleaseSuffixBytes}-byte prerelease version suffix)`
+    : '';
+if (runtimeBudget.exceedsMax) {
   throw new Error(
-    `Document export renderer JS is ${documentRendererJsBytes} bytes; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
+    `Document export renderer JS is ${documentRendererJsBytes} bytes${prereleaseBudgetDetail}; expected <= ${MAX_DOCUMENT_RUNTIME_BYTES}. ` +
       'Every reader of an exported file downloads and compiles this asset before the ' +
       'transcript renders; import only what the transcript needs ' +
       '(see packages/web-shell/client/transcript.ts) or raise the budget deliberately.',
   );
 }
-if (documentRendererJsBytes > DOCUMENT_RUNTIME_WARNING_BYTES) {
+if (runtimeBudget.exceedsWarning) {
   console.warn(
-    `Document export renderer JS exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
+    `Document export renderer JS${prereleaseBudgetDetail} exceeds the ${DOCUMENT_RUNTIME_WARNING_BYTES}-byte warning threshold`,
   );
 }
 const jsAsset = describeRendererAsset(

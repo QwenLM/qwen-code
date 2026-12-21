@@ -18,7 +18,14 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { WatchCompactRow } from '../autofixPr/WatchCompactRow';
 import { WatchRefresh } from '../autofixPr/WatchRefresh';
+import { WatchDiagnosticsSummary } from '../autofixPr/WatchDiagnosticsSummary';
 import { useAutofixPrSelection } from '../autofixPr/use-autofix-pr-selection';
+import { usePrWatchDiagnostics } from '../autofixPr/use-pr-watch-diagnostics';
+import {
+  normalizeWatchDiagnosticKey,
+  refreshWatchesWithDiagnostics,
+  summarizeWatchDiagnostics,
+} from '../autofixPr/watch-diagnostics-model';
 import {
   compareWatchFleetTriagePriority,
   type WatchFleetTriageInput,
@@ -247,6 +254,11 @@ export function AutofixPrWatchesDialog({
   }, [sharedReload]);
   const watches = sharedWatches ?? localWatches;
   const { lists, error, loaded } = watches;
+  const diagnostics = usePrWatchDiagnostics(true, watches.lastSyncedAt ?? null);
+  const watchDiagnosticsView = useMemo(
+    () => summarizeWatchDiagnostics(diagnostics.snapshot),
+    [diagnostics.snapshot],
+  );
   const watchIndex = useMemo(() => {
     if (sharedWatches) return sharedWatches.watchIndex;
     const cwdByKey = new Map<string, string>();
@@ -1411,6 +1423,14 @@ export function AutofixPrWatchesDialog({
     const isPrimaryBusy =
       busyRow?.key === row.key && busyRow.kind === 'primary';
     const rowPrKey = watchPrUrlKey(row.watch);
+    const watchDiagnostic = first
+      ? (watchDiagnosticsView.byKey.get(normalizeWatchDiagnosticKey(key)) ??
+        (rowPrKey
+          ? watchDiagnosticsView.byKey.get(
+              normalizeWatchDiagnosticKey(rowPrKey),
+            )
+          : undefined))
+      : undefined;
     const rowFleetBusy = Boolean(
       rowPrKey &&
         (fleet.pendingPrKeys.has(rowPrKey) ||
@@ -1517,6 +1537,7 @@ export function AutofixPrWatchesDialog({
         kind="watch"
         row={row}
         {...common}
+        watchDiagnostic={watchDiagnostic}
         workspaceLabel={
           row.workspaceCwd
             ? workspaceLabelForCwd(row.workspaceCwd, workspaceList)
@@ -1612,7 +1633,9 @@ export function AutofixPrWatchesDialog({
           error={error}
           refreshing={watches.refreshing ?? false}
           lastSyncedAt={watches.lastSyncedAt ?? null}
-          onRefresh={watches.refresh ?? watches.reload}
+          onRefresh={() =>
+            refreshWatchesWithDiagnostics(watches, diagnostics.reload)
+          }
         />
         {onStartWatch && canOpenStartForm && !isEmpty && (
           <Button
@@ -1668,6 +1691,7 @@ export function AutofixPrWatchesDialog({
           onDismissNotice={fleet.clearNotice}
         />
       )}
+      <WatchDiagnosticsSummary snapshot={diagnostics.snapshot} />
       {controls}
       {isEmpty && (
         <div className={styles.empty}>

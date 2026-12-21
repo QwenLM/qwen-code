@@ -397,7 +397,6 @@ export default {
   Auth: '認證',
   Model: '模型',
   'Fast Model': '快速模型',
-  'Agent Loop': 'Agent 迴圈',
   Sandbox: '沙箱',
   'Session ID': '會話 ID',
   'Base URL': 'Base URL',
@@ -485,6 +484,8 @@ export default {
     '無法回退到已被壓縮的輪次，請嘗試更近一些的輪次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '無法將對話回退到該輪次：它已無法與模型歷史對應（例如經過重試）。請嘗試更近一些的輪次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '無法安全還原 {{files}}。檔案已變更或歷史記錄不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '該輪次無法還原檔案（沒有擷取到檔案變更，或該輪次屬於本次會話之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1372,11 +1373,12 @@ export default {
     '沒有匹配的託管自動記憶條目：{{query}}',
   'Bind a GitHub pull request to this session':
     '將 GitHub 提取請求綁定到本會話',
-  'Usage: /pr <number | url>': '用法：/pr <編號 | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'No PRs bound to this session.': '本會話尚未綁定 PR。',
   'Bound PRs: {{list}}': '已綁定 PR：{{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    '無效的 PR 引用。用法：/pr <編號 | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    '無效的 PR 引用。用法：/pr [編號 | url | ~編號 | unbind <編號 | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     '無法透過 gh 解析 PR #{{number}}。請改用完整 PR URL。',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1386,6 +1388,14 @@ export default {
   'Failed to bind PR #{{number}}.': '綁定 PR #{{number}} 失敗。',
   'Failed to bind PR #{{number}}: {{message}}':
     '綁定 PR #{{number}} 失敗：{{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    '已取消綁定本會話的 PR #{{number}}：{{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'PR #{{number}} 未綁定到本會話。',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    '本會話上的 PR #{{number}} 綁定的是其他 URL：{{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    '取消綁定 PR #{{number}} 失敗：{{message}}',
   'Could not read the PR bindings for this session.':
     '無法讀取本會話的 PR 綁定。',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => {
     runCleanup: vi.fn(),
   }));
   const release = vi.fn(async () => {});
-  const ensureProcessManagedNpmVersionLease = vi.fn(async () => ({ release }));
+  const ensureManagedNpmVersionLease = vi.fn(async () => ({ release }));
   const registerDaemonCleanupRoutes = vi.fn();
   const registerDaemonStatusRoutes = vi.fn();
   const registerDaemonStorageInventoryRoute = vi.fn();
@@ -40,7 +40,7 @@ const mocks = vi.hoisted(() => {
     getStatus,
     createDaemonCleanupController,
     release,
-    ensureProcessManagedNpmVersionLease,
+    ensureManagedNpmVersionLease,
     registerDaemonCleanupRoutes,
     registerDaemonStatusRoutes,
     registerDaemonStorageInventoryRoute,
@@ -50,10 +50,6 @@ const mocks = vi.hoisted(() => {
 
 vi.mock('./daemon-cleanup.js', () => ({
   createDaemonCleanupController: mocks.createDaemonCleanupController,
-}));
-vi.mock('../utils/managed-npm-update.js', () => ({
-  ensureProcessManagedNpmVersionLease:
-    mocks.ensureProcessManagedNpmVersionLease,
 }));
 vi.mock('./routes/daemon-cleanup.js', () => ({
   registerDaemonCleanupRoutes: mocks.registerDaemonCleanupRoutes,
@@ -70,6 +66,11 @@ vi.mock('./routes/daemon-update.js', () => ({
 }));
 
 import { registerDaemonControlRoutes } from './daemon-maintenance.js';
+import {
+  resetServeHost,
+  setServeHost,
+  type ServeSelfUpdateHost,
+} from '@qwen-code/serve/host.js';
 
 const warnSnapshot: DiskSpaceSnapshot = {
   enabled: true,
@@ -100,9 +101,16 @@ function makeOptions(
 describe('registerDaemonControlRoutes', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    setServeHost({
+      getVersion: async () => '1.0.0',
+      selfUpdate: {
+        ensureManagedNpmVersionLease: mocks.ensureManagedNpmVersionLease,
+      } as unknown as ServeSelfUpdateHost,
+    });
   });
 
   afterEach(() => {
+    resetServeHost();
     vi.useRealTimers();
   });
 
@@ -234,7 +242,7 @@ describe('registerDaemonControlRoutes', () => {
         serveAppLifecycle: { addAppDrain } as never,
       }),
     );
-    expect(mocks.ensureProcessManagedNpmVersionLease).toHaveBeenCalledTimes(1);
+    expect(mocks.ensureManagedNpmVersionLease).toHaveBeenCalledTimes(1);
     expect(addAppDrain).toHaveBeenCalledWith(handle.stop);
     await handle.stop();
     await handle.stop();

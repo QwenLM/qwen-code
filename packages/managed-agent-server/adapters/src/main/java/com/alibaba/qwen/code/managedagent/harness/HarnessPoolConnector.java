@@ -34,6 +34,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.InputStream;
 import java.net.URI;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -427,10 +428,12 @@ public class HarnessPoolConnector implements HarnessConnector {
 
     private HostedHarnessClient channelClient(HarnessRequestChannel transport) {
         var settings = properties.getHarness();
+        // Pull holders are evicted by cleanup() placement checks and per-RPC failures;
+        // per-session SDK heartbeats over the SQL request tunnel renew nothing and contend with turns.
         return HostedHarnessClient.builder().baseUri(CHANNEL_URI).httpClient(transport)
                 .bearerToken(settings.getToken()).capabilityDigest(settings.getCapabilityDigest())
                 .requestTimeout(settings.getRequestTimeout()).loadTimeout(settings.getLoadTimeout())
-                .heartbeatInterval(settings.getHeartbeatInterval()).build();
+                .heartbeatInterval(Duration.ZERO).build();
     }
 
     private static HarnessContract contractOf(HostedHarnessCapabilities capabilities) {

@@ -27,7 +27,10 @@ import {
   MAX_CRON_TASK_ROUTING_ID_LENGTH,
   MAX_SCHEDULED_TASK_DELIVERIES,
 } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
-import { SESSION_PR_URL_MAX_LENGTH } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SESSION_PR_URL_MAX_LENGTH,
+  canonicalSessionPrUrl,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   MAX_CONCURRENT_SUB_SESSION_QUERIES,
   MAX_SUB_SESSION_QUERY_TASK_IDS,
@@ -39,7 +42,7 @@ import {
   readAndUnlinkStagedPayload,
   STAGED_WRITE_MAX_BYTES,
   STAGED_WRITE_META_KEY,
-} from './same-host-staging.js';
+} from './utils/same-host-staging.js';
 import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
@@ -68,6 +71,7 @@ import type {
   BridgePendingInteraction,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  SessionPrInfo,
   SessionRetryStatus,
 } from './bridgeTypes.js';
 import type { ModelRouteHealthEvent } from '@qwen-code/qwen-code-core/telemetry/model-route-health.js';
@@ -77,7 +81,7 @@ import {
   RETRY_STATUS_EVENT_TYPE,
   RETRY_STATUS_NOTIFICATION_METHOD,
   updateSessionRetryStatus,
-} from './retry-status.js';
+} from './utils/retry-status.js';
 import {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
@@ -88,8 +92,8 @@ import {
   parseWorkflowAncestorTrustRequest,
   WORKFLOW_ANCESTOR_TRUST_METHOD,
   type WorkflowAncestorTrustHandler,
-} from './workflow-ancestor-trust.js';
-import { isValidExternalToolGuardDenialReason } from './externalToolGuard.js';
+} from './session/workflow-ancestor-trust.js';
+import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
 import type {
   BridgeOptions,
   ChannelDeliveryErrorCode,
@@ -123,31 +127,31 @@ import {
   mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
-import { CANCEL_VOTE_SENTINEL } from './permissionMediator.js';
+import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
   isScheduledTaskRunSource,
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
-} from './session-source.js';
-import type { PermissionMediator } from './permission.js';
+} from './session/session-source.js';
+import type { PermissionMediator } from './permission/permission.js';
 import type {
   PermissionRequestRecord,
   PermissionResolution,
-} from './permission.js';
+} from './permission/permission.js';
 import { CancelSentinelCollisionError } from './bridgeErrors.js';
 import { writeStderrLine } from './internal/stderrLine.js';
 import type {
   SessionArtifactChange,
   SessionArtifactInput,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import {
   isSessionAttachmentReference,
   SessionAttachmentReferenceError,
   withAttachmentDegradationMarker,
   type SessionAttachmentReference,
   type SessionAttachmentStore,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 
 const MAX_SCHEDULED_TASK_CRON_CHARS = 200;
 const MAX_SCHEDULED_TASK_PROMPT_CHARS = 100_000;
@@ -797,9 +801,13 @@ export interface BridgeClientSessionEntry {
   sessionId: string;
   workspaceCwd: string;
   effectiveCwd: string;
+  displayName?: string;
+  prs?: SessionPrInfo[];
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
+  displayNameSource?: 'auto' | 'manual';
+  pendingInitialTitle?: { displayName: string; token: symbol };
   events: EventBus;
   restoreState?: BridgeSessionState;
   artifacts: SessionArtifactStore;
@@ -3580,6 +3588,25 @@ export class BridgeClient implements Client {
         return;
       const entry = this.resolveEntry(sessionId);
       if (!entry) return;
+      const titleSource =
+        typeof params['titleSource'] === 'string'
+          ? params['titleSource']
+          : undefined;
+      // A manual rename held in memory outranks a late background auto title,
+      // the same precedence the persist path enforces; applying it here would
+      // regress the live summary until the next catalog refresh. An explicit
+      // `/rename --auto` writes `titleSource: 'auto'` too, so the child marks
+      // it to keep that user action from being mistaken for a background one.
+      if (
+        titleSource !== 'manual' &&
+        entry.displayNameSource === 'manual' &&
+        params['explicitRename'] !== true
+      ) {
+        return;
+      }
+      entry.pendingInitialTitle = undefined;
+      entry.displayName = title;
+      entry.displayNameSource = titleSource === 'manual' ? 'manual' : 'auto';
       // The child appends the automatic title as a `custom_title` record to
       // the session's JSONL — the same file the persisted catalog scan reads
       // — before notifying, so this is a daemon-observed catalog change. The
@@ -3643,8 +3670,41 @@ export class BridgeClient implements Client {
       ) {
         return;
       }
+      const action = params['action'];
+      if (action !== undefined && action !== 'bind' && action !== 'unbind') {
+        return;
+      }
       const entry = this.resolveEntry(sessionId);
       if (!entry || !this.ownsSession(sessionId)) return;
+      if (action === 'unbind' && entry.prs) {
+        const targetCanonical = canonicalSessionPrUrl(url);
+        const next = entry.prs.filter(
+          (p) =>
+            !(
+              p.number === number &&
+              canonicalSessionPrUrl(p.url) === targetCanonical
+            ),
+        );
+        if (next.length !== entry.prs.length) {
+          entry.prs = next;
+          this.onSessionCatalogChanged?.();
+          try {
+            entry.events.publish({
+              type: 'session_metadata_updated',
+              data: {
+                sessionId,
+                ...(entry.displayName !== undefined
+                  ? { displayName: entry.displayName }
+                  : {}),
+                prs: entry.prs,
+              },
+            });
+          } catch {
+            /* bus already closed */
+          }
+          return;
+        }
+      }
       this.onSessionCatalogChanged?.();
       return;
     }

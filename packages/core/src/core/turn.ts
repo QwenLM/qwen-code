@@ -53,7 +53,8 @@ import {
   getThoughtText,
   type ThoughtSummary,
 } from '../utils/thoughtUtils.js';
-import type { LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { type LoopStopDetail, LoopType } from '../telemetry/types.js';
+import { StalledToolError } from './stalled-tool-guard.js';
 import type {
   GoalSnapshotV2,
   GoalStateCause,
@@ -547,6 +548,7 @@ export type CompactionTriggerReason =
   | 'image_overflow'
   | 'payload_overflow'
   | 'repetitive_tool_calls'
+  | 'stalled_tool_calls'
   | 'manual';
 
 export interface ChatCompressionInfo {
@@ -765,6 +767,8 @@ function getDisplayContentParts(
 // A turn manages the agentic loop turn within the server context.
 /** Options for one {@link Turn.run} a surface sends on its own `LlmChat`. */
 export interface TurnRunOptions {
+  /** The caller supplied only tool results before runtime context was added. */
+  toolResultsOnly?: boolean;
   /** Request fields the round sends, such as its tools. */
   requestConfig?: Pick<GenerateContentConfig, 'tools' | 'maxOutputTokens'>;
   /**
@@ -825,6 +829,7 @@ export class Turn {
       // inferred from "went through Turn": background rounds built on Turn
       // (turnModelRound) leave it unset. The remaining fields stay conditional.
       const sendOptions = {
+        ...(runOptions?.toolResultsOnly ? { toolResultsOnly: true } : {}),
         ...(this.isSessionTurn ? { isSessionTurn: true } : {}),
         ...(this.onPreparedRequest
           ? { onPreparedRequest: this.onPreparedRequest }
@@ -1078,6 +1083,13 @@ export class Turn {
         return;
       }
 
+      if (e instanceof StalledToolError) {
+        yield {
+          type: LlmEventType.LoopDetected,
+          value: { loopType: LoopType.STALLED_TOOL_CALLS },
+        };
+        return;
+      }
       const originalStatus = getErrorStatus(e);
       // Resolve against the raw caught error: toFriendlyError() below can
       // return a different Error that no longer carries the SDK's `.headers`,

@@ -586,9 +586,13 @@ export async function backfillWorkspaceSessionPrs(
       }
       reviewed = collectCommandPrNumbersFromPrompts(prompts);
     }
-    const conventionNumber = worktree
-      ? parsePrNumberFromWorktree(worktree.slug, worktree.worktreeBranch)
-      : undefined;
+    // Only explicit sweeps bind the worktree-convention PR number; live
+    // prompt admission (`/review`, `/verify-pr`) must not resurrect a
+    // convention binding that the user explicitly unbound.
+    const conventionNumber =
+      worktree && !live
+        ? parsePrNumberFromWorktree(worktree.slug, worktree.worktreeBranch)
+        : undefined;
     const hasSidecar =
       aoneRepo !== undefined &&
       existsSync(

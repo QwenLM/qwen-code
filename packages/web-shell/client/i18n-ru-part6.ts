@@ -102,6 +102,10 @@ export const RU_PART6: Record<
   'tasks.waitingForInput': 'Ждёт вашего ответа',
   'user.sentFrom': (v) => `Из ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `В ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Родительский сеанс · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Родительский сеанс · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Отправлено человеком',
   'tasks.pill.monitor': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'монитор', 'монитора', 'мониторов')}`,
   'tasks.pill.monitors': (v) =>

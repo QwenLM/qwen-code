@@ -13,7 +13,11 @@ import { makeRetentionRepo } from '../test-utils/worktree-session-retention-fixt
 import type { DaemonTrustPolicySnapshot } from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import { TrustLevel } from '@qwen-code/settings/config/trustedFolders.js';
 import { WorkspaceRegistrationStore } from './workspace-registration-store.js';
-import { createWorkspaceRegistry } from './workspace-registry.js';
+import {
+  createWorkspaceGenerationGuard,
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 import {
   createWorkspaceTrustReconciler,
   type WorkspaceTrustReconcilerOptions,
@@ -91,6 +95,83 @@ describe('workspace trust reconciler initial history report', () => {
       await reconciler.reconcile(nextPolicy);
       expect(onHistoryIncomplete).toHaveBeenCalledOnce();
       expect(onError).not.toHaveBeenCalled();
+    } finally {
+      vi.restoreAllMocks();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('dedupes the incomplete-history report per workspace after drain and re-register', async () => {
+    const root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-trust-history-readd-'),
+    );
+    try {
+      const primaryTarget = makeRetentionRepo(root, 'primary');
+      const secondaryTarget = makeRetentionRepo(root, 'secondary');
+      const primary: WorkspaceRuntime = {
+        ...primaryTarget.runtime,
+        provenance: 'live-conversation',
+        trusted: false,
+        trustMaterialization: 'false',
+      };
+      const secondary: WorkspaceRuntime = {
+        ...secondaryTarget.runtime,
+        trusted: false,
+        trustMaterialization: 'false',
+      };
+      const registry = createWorkspaceRegistry([secondary, primary]);
+      const store = new WorkspaceRegistrationStore(
+        primaryTarget.repo,
+        path.join(primaryTarget.home, '.qwen'),
+      );
+      fs.mkdirSync(path.dirname(store.filePath), { recursive: true });
+      fs.writeFileSync(
+        store.filePath,
+        JSON.stringify({
+          schemaVersion: 1,
+          primaryWorkspace: primaryTarget.repo,
+          workspaces: [],
+        }),
+      );
+      const nextPolicy = policy('increase', {
+        [secondaryTarget.repo]: TrustLevel.TRUST_FOLDER,
+      });
+      const buildRuntime =
+        vi.fn<WorkspaceTrustReconcilerOptions['buildRuntime']>();
+      const onHistoryIncomplete = vi.fn();
+      const reconciler = createWorkspaceTrustReconciler({
+        registry,
+        readLatestSnapshot: async () => nextPolicy,
+        buildRuntime,
+        drainRuntime: async () => undefined,
+        disposeRuntime: async () => undefined,
+        onHistoryIncomplete,
+      });
+
+      await reconciler.reconcile(nextPolicy);
+
+      expect(onHistoryIncomplete).toHaveBeenCalledOnce();
+      expect(onHistoryIncomplete.mock.calls[0]?.[0].workspaceCwd).toBe(
+        secondaryTarget.repo,
+      );
+      expect(buildRuntime).not.toHaveBeenCalled();
+
+      expect(registry.beginDrain(secondary)).toBe(true);
+      registry.completeDrain(secondary);
+      const readded: WorkspaceRuntime = {
+        ...secondary,
+        workspaceId: 'secondary-readded',
+        generationGuard: createWorkspaceGenerationGuard(),
+      };
+      registry.add(readded);
+
+      await reconciler.reconcile({ ...nextPolicy, revision: 'after-readd' });
+
+      expect(onHistoryIncomplete).toHaveBeenCalledOnce();
+      expect(onHistoryIncomplete.mock.calls[0]?.[0].workspaceCwd).toBe(
+        secondaryTarget.repo,
+      );
+      expect(buildRuntime).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });

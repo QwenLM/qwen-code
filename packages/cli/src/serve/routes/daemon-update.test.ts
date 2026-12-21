@@ -95,6 +95,13 @@ async function makeApp(
           cleanup: () => mocks.cleanupNpm(staged),
         };
       },
+      ensureManagedNpmVersionLease: async () => null,
+      pruneManagedNpmVersions: async () => ({
+        removed: 0,
+        orphanedStagingRemoved: 0,
+        reclaimedBytes: 0,
+        errors: 0,
+      }),
     },
   });
   const { registerDaemonUpdateRoutes } = await import('./daemon-update.js');

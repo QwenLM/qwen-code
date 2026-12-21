@@ -900,7 +900,7 @@ describe.skipIf(!binary)(
       expect(s2?.hits.length).toBe(1);
     });
 
-    it('streams walk-contained through the persistent worker and survives early cancel', async () => {
+    it('streams walk-contained through the persistent worker', async () => {
       const walkRoot = path.join(tmpRoot, 'walk-root');
       await fs.mkdir(path.join(walkRoot, 'src'), { recursive: true });
       await fs.mkdir(path.join(walkRoot, '.git'), { recursive: true });
@@ -946,6 +946,75 @@ describe.skipIf(!binary)(
       expect(stats?.alive).toBe(true);
       expect(stats?.spawnCount).toBe(1);
       expect(stats?.capabilities).toContain('walk-contained');
+    });
+
+    it('cancels a walk-contained request mid-stream, keeps the worker alive, and serves the next request', async () => {
+      const walkRoot = path.join(tmpRoot, 'walk-cancel-root');
+      await fs.mkdir(path.join(walkRoot, '.git'), { recursive: true });
+      // Enough entries that the first stdout chunk arrives while the walk is
+      // still running, so the cancel lands mid-stream rather than after done.
+      for (let i = 0; i < 3_000; i++) {
+        await fs.writeFile(path.join(walkRoot, `f${i}.ts`), 'x');
+      }
+
+      releaseWorkerMode = acquireSessionScannerWorkerMode();
+      const args = [
+        '--search-dir',
+        walkRoot,
+        '--containment-root',
+        walkRoot,
+        '--project-root',
+        walkRoot,
+      ];
+      const child = await tryOpenWorkerBackedChild({
+        binaryPath: binary!,
+        op: 'walk-contained',
+        args,
+        hasStderr: true,
+      });
+      expect(child).toBeDefined();
+
+      let firstChunk = '';
+      await new Promise<void>((resolve) => {
+        child!.stdout.once('data', (chunk: Buffer | string) => {
+          firstChunk =
+            typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+          resolve();
+        });
+      });
+      expect(firstChunk.length).toBeGreaterThan(0);
+      expect(firstChunk).not.toContain('"kind":"done"');
+
+      child!.kill('SIGTERM');
+      await new Promise<void>((resolve) => {
+        child!.once('close', () => resolve());
+      });
+
+      const afterCancel = getWorkerStats(binary!);
+      expect(afterCancel?.alive).toBe(true);
+      expect(afterCancel?.spawnCount).toBe(1);
+
+      const next = await tryOpenWorkerBackedChild({
+        binaryPath: binary!,
+        op: 'walk-contained',
+        args,
+        hasStderr: true,
+      });
+      expect(next).toBeDefined();
+      let out = '';
+      const exitCode = await new Promise<number | null>((resolve) => {
+        next!.stdout.on('data', (chunk: Buffer | string) => {
+          out += typeof chunk === 'string' ? chunk : chunk.toString('utf8');
+        });
+        next!.once('close', (code: number | null) => resolve(code));
+      });
+      expect(exitCode).toBe(0);
+      expect(out).toContain('"kind":"done"');
+      expect(out).toContain('f0.ts\t');
+
+      const afterNext = getWorkerStats(binary!);
+      expect(afterNext?.alive).toBe(true);
+      expect(afterNext?.spawnCount).toBe(1);
     });
   },
 );

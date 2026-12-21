@@ -924,12 +924,7 @@ export async function runAcpToolBatch(
         results: kept,
       };
     }
-    if (
-      !signal.aborted ||
-      config.isEventBusAgentLoopEnabled?.('acp') !== true
-    ) {
-      await Promise.all(approvals);
-    }
+    if (!signal.aborted) await Promise.all(approvals);
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
     for (const response of batch.responses ?? []) {
@@ -1023,8 +1018,8 @@ function emitDuplicate(
 
 /**
  * Start a model round on the shared agent loop for an ACP session, configuring
- * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
- * settlement policy for local vs managed runtimes.
+ * streaming read-only tool dispatch and the cancellation settlement policy for
+ * local vs managed runtimes.
  */
 export function startAcpSharedLoopRound(options: {
   config: Config;
@@ -1041,7 +1036,6 @@ export function startAcpSharedLoopRound(options: {
     // Cancellation intent must settle before ACP decides whether an
     // interrupted question batch belongs in the durable transcript.
     deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
-    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's
     // tools must stop first; a Managed session waits for its Runtime.
