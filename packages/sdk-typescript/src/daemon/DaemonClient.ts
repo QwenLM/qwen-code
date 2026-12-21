@@ -4644,7 +4644,9 @@ export class DaemonClient {
    * Move an idle session into another registered workspace
    * (`POST /session/:id/move`, capability `session_move_v1`). `workspaceCwd`
    * names the source workspace of a persisted session, as for `loadSession`.
-   * The session is closed if live, then listed and loadable only in
+   * When descendants move with the session, `movedSessionIds` lists all moved
+   * IDs, including the requested session. Older daemons move only that session.
+   * Live sessions are closed before moving and can then be loaded in
    * `targetCwd`. Refuses a busy session (`session_busy`), and sessions that
    * are archived, worktree-bound, managed, or have attachments or scheduled tasks
    * (`session_move_unsupported`).

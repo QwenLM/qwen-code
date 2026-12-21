@@ -128,6 +128,11 @@ export interface AutofixRoundPrecompressDeps {
   maxTrackedSessions?: number;
   now?: () => number;
   log?: (message: string) => void;
+  /**
+   * Share one in-flight set across per-call precompressors so callers that
+   * carry their own compaction context still dedupe per session.
+   */
+  inFlight?: Set<string>;
 }
 
 export type AutofixRoundPrecompressSkipReason =
@@ -721,7 +726,7 @@ function createInternalPrecompressor(
     }
   };
 
-  const inFlight = new Set<string>();
+  const inFlight = deps.inFlight ?? new Set<string>();
   const stats = {
     attempts: 0,
     compressed: 0,
@@ -1029,29 +1034,11 @@ export function createCentralDriverPrecompressHook(
   workspaceCwd: string;
   prKey: string;
 }) => Promise<AutofixRoundPrecompressResult> {
-  const activeContextBySession = new Map<
-    string,
-    { runtime: CentralDriverPrecompressRuntime; prKey: string }
-  >();
-  const precompressor = createAutofixRoundPrecompressor({
-    compactSession: async (sessionId, { signal }) => {
-      const ctx = activeContextBySession.get(sessionId);
-      if (!ctx) return;
-      ctx.runtime.generationGuard?.assertOpen();
-      await deps.admitCompressPrompt({
-        runtime: ctx.runtime,
-        sessionId,
-        prKey: ctx.prKey,
-        signal,
-      });
-    },
-    ...(deps.log ? { log: deps.log } : {}),
-    ...(deps.minCooldownMs !== undefined
-      ? { minCooldownMs: deps.minCooldownMs }
-      : {}),
-    ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
-    ...(deps.now ? { now: deps.now } : {}),
-  });
+  // Cooldown and in-flight are shared across calls; the compaction context is
+  // per-call closure state. A presence-keyed side map would let one caller's
+  // cleanup strand another caller's compaction as a silent success.
+  const cooldownMap = new Map<string, number>();
+  const inFlight = new Set<string>();
 
   return async ({ runtime, sessionId, workspaceCwd, prKey }) => {
     let rawConfig: unknown;
@@ -1101,23 +1088,29 @@ export function createCentralDriverPrecompressHook(
         contextUsageRatio = undefined;
       }
     }
-    const context = { runtime, prKey };
-    const ownsContext = !activeContextBySession.has(sessionId);
-    if (ownsContext) {
-      activeContextBySession.set(sessionId, context);
-    }
-    try {
-      return await precompressor.maybePreCompress({
-        sessionId,
-        workspaceCwd,
-        isIdle,
-        contextUsageRatio,
-        config,
-      });
-    } finally {
-      if (ownsContext && activeContextBySession.get(sessionId) === context) {
-        activeContextBySession.delete(sessionId);
-      }
-    }
+    return maybePreCompressAutofixSession({
+      sessionId,
+      workspaceCwd,
+      isIdle,
+      contextUsageRatio,
+      config,
+      cooldownMap,
+      inFlight,
+      compactSession: async (compressSessionId, { signal }) => {
+        runtime.generationGuard?.assertOpen();
+        await deps.admitCompressPrompt({
+          runtime,
+          sessionId: compressSessionId,
+          prKey,
+          signal,
+        });
+      },
+      ...(deps.log ? { log: deps.log } : {}),
+      ...(deps.minCooldownMs !== undefined
+        ? { minCooldownMs: deps.minCooldownMs }
+        : {}),
+      ...(deps.timeoutMs !== undefined ? { timeoutMs: deps.timeoutMs } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+    });
   };
 }
