@@ -14,6 +14,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
+import { PrConsoleOpenerContext } from '../SessionPrBadge';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
 
 const openerState = vi.hoisted(() => ({
@@ -123,5 +124,44 @@ describe('SessionDetailsContent PR row console entry', () => {
     });
     expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
     expect(openerState.calls).toEqual([pr.url, pr.url]);
+  });
+
+  it('omits worktree gitCwd when opening via PrConsoleOpenerContext from an offline worktree session', () => {
+    const contextOpener = vi.fn(() => true);
+    const worktreeSession = {
+      ...session,
+      sessionId: '0c31e4e8-cace-49f5-824c-bc7c902597fd',
+      clientCount: 0,
+      worktree: { path: '/repo/demo/.qwen/worktrees/bold-pine-e7c34d' },
+    } as DaemonSessionSummary;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <PrConsoleOpenerContext.Provider value={contextOpener}>
+            <SessionDetailsContent
+              session={worktreeSession}
+              label="Offline worktree row"
+              time=""
+              completedUnread={false}
+              variant="sheet"
+            />
+          </PrConsoleOpenerContext.Provider>
+        </I18nProvider>,
+      );
+    });
+
+    const rowLink = container.querySelector<HTMLAnchorElement>(
+      '[data-web-shell-session-pr-open-console="42"]',
+    );
+    expect(rowLink).not.toBeNull();
+    act(() => rowLink!.click());
+    expect(contextOpener).toHaveBeenCalledWith({
+      number: 42,
+      url: pr.url,
+      workspaceCwd: '/repo/demo',
+    });
   });
 });

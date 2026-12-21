@@ -542,16 +542,8 @@ export function SessionDetailsContent({
         number: pr.number,
         url: pr.url,
         workspaceCwd: session.workspaceCwd,
-        gitCwd: session.worktree?.path,
-        gitSessionId: session.worktree ? session.sessionId : undefined,
       });
-  }, [
-    onOpenPrConsole,
-    prConsoleContextOpener,
-    session.sessionId,
-    session.workspaceCwd,
-    session.worktree,
-  ]);
+  }, [onOpenPrConsole, prConsoleContextOpener, session.workspaceCwd]);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'failed'>(
     'idle',
   );

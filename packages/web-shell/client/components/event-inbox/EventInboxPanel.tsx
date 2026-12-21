@@ -1358,10 +1358,6 @@ export function EventInboxPanel({
                               ? undefined
                               : card.workspaceCwd
                           }
-                          gitCwd={card.worktree?.path}
-                          gitSessionId={
-                            card.worktree ? card.sessionId : undefined
-                          }
                           compact
                         />
                       ) : null}

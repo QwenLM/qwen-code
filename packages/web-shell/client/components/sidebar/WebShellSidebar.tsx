@@ -3178,8 +3178,6 @@ export function WebShellSidebar({
               workspaceCwd:
                 nonEmptyCwd(getSessionWorkspaceCwd(session)) ??
                 session.workspaceCwd,
-              gitCwd: session.worktree?.path,
-              gitSessionId: session.worktree ? session.sessionId : undefined,
             })
         : undefined,
     [getSessionWorkspaceCwd, openPrConsole],
