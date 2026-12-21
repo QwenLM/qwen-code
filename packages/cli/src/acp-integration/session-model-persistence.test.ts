@@ -190,6 +190,11 @@ describe('session-model-persistence', () => {
       'codegeex4:latest',
       'TheBloke/Llama-2-7B-GGUF:Q4_K_M',
       'lmstudio-community/Qwen2.5-7B-Instruct-GGUF:Q4_K_M',
+      'o1:latest',
+      'o3:mini',
+      'o4:latest',
+      'olmo2:latest',
+      'internvl2:latest',
     ];
     const modelIds = [
       ...safeNames,

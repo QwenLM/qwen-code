@@ -68,6 +68,12 @@ describe('isSafeModelHistoryName', () => {
     'mxbai-embed-large:latest',
     'TheBloke/Llama-2-7B-GGUF:Q4_K_M',
     'lmstudio-community/Qwen2.5-7B-Instruct-GGUF:Q4_K_M',
+    'o1:latest',
+    'o1-mini:latest',
+    'o3:mini',
+    'o4:latest',
+    'olmo2:latest',
+    'internvl2:latest',
   ])('accepts display name %s', (name) => {
     expect(isSafeModelHistoryName(name)).toBe(true);
   });
@@ -123,6 +129,9 @@ describe('isSafeModelHistoryName', () => {
     'bad\u0000name',
     'bad\u007fname',
     'openai//gpt-4o',
+    '[api.secret] x',
+    'foo (bar:baz)',
+    'bad/route',
     'bad[name]',
     '[foo]bar',
     '[DeepSeek]deepseek-chat',

@@ -74,6 +74,8 @@ const MODEL_FAMILIES = new Set([
   'neural',
   'nomic',
   'notus',
+  'olmo',
+  'internvl',
   'nous',
   'nova',
   'numina',
@@ -132,8 +134,15 @@ const FOUR_DOTTED = new RegExp(
 );
 const LOCALHOST = /(?:^|[^a-z0-9-])localhost(?:$|[^a-z0-9-])/i;
 
-function familyOf(label: string): string {
-  return label.toLowerCase().split(/[^a-z]/)[0] ?? '';
+function familyCandidates(label: string): string[] {
+  const token = /^[a-z0-9]+/i.exec(label.toLowerCase())?.[0] ?? '';
+  if (!token) return [];
+  const letters = token.replace(/\d+$/, '');
+  return letters && letters !== token ? [token, letters] : [token];
+}
+
+function hasModelFamily(label: string): boolean {
+  return familyCandidates(label).some((family) => MODEL_FAMILIES.has(family));
 }
 
 function hasAddressShape(label: string): boolean {
@@ -159,8 +168,7 @@ function isSafeLabelContent(label: string): boolean {
   if (slashParts.length > 2) return false;
   if (slashParts.length === 2) {
     const [provider, model] = slashParts;
-    if (!provider || !model || !MODEL_FAMILIES.has(familyOf(provider)))
-      return false;
+    if (!provider || !model || !hasModelFamily(provider)) return false;
   }
   const colon = label.indexOf(':');
   if (colon !== -1) {
@@ -169,7 +177,7 @@ function isSafeLabelContent(label: string): boolean {
     if (
       !TAG_TOKEN.test(suffix) ||
       /^\d+$/.test(suffix) ||
-      !MODEL_FAMILIES.has(familyOf(prefix))
+      !hasModelFamily(prefix)
     ) {
       return false;
     }
