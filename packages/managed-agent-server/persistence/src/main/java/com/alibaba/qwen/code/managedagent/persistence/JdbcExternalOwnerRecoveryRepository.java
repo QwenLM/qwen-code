@@ -114,7 +114,9 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                     || jdbc.queryForObject(
                             "SELECT COUNT(*) FROM ma_tool_execution WHERE binding_id = ?"
                                     + " AND runtime_generation = ?"
-                                    + " AND execution_state NOT IN ('SETTLED', 'ABANDONED')",
+                                    + " AND execution_state NOT IN ('SETTLED', 'ABANDONED')"
+                                    + " AND NOT (execution_state = 'PREPARED'"
+                                    + " AND execution_call_id LIKE 'terminal-attach:%:process')",
                             Long.class, saved.getBindingId(), saved.getGeneration()) != 0) {
                 throw WorkspaceExecutionStore.unavailable();
             }

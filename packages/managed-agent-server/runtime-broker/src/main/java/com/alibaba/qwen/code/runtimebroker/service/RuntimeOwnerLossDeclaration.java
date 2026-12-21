@@ -152,7 +152,7 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
                     throw busy();
                 }
             }
-            if (executionRepository.hasActiveByBinding(fenced.getBindingId(), fenced.getGeneration())) {
+            if (executionRepository.hasActiveNonTerminalByBinding(fenced.getBindingId(), fenced.getGeneration())) {
                 throw conflict("external_owner_recovery_active_execution",
                         "External Workspace binding has active or unsettled tool executions.");
             }

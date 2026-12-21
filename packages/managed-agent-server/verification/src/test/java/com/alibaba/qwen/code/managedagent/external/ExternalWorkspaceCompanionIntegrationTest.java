@@ -345,9 +345,22 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.actions.confirmReattach").value(true));
 
-        // Settle the execution, then confirm-reattach succeeds cleanly.
+        // Settle the model tool execution, but leave an interactive Web Terminal PTY hold
+        // (PREPARED terminal-attach:*:process) behind to simulate a laptop crash with an open PTY.
         executionRepository.resolveUnknown(unknownExec,
                 Map.of("executionStatus", "cancelled"), Instant.now());
+        String ptyHoldId = "terminal-attach:" + "0".repeat(64) + ":process";
+        String ptyDigest = "sha256:" + "c".repeat(64);
+        executionRepository.findOrCreate(new ToolExecutionRecord(
+                ptyHoldId,
+                "idem-pty-hold-" + UUID.randomUUID().toString().substring(0, 8),
+                ready.getBindingId(), ready.getGeneration(),
+                sessionId, rtSessionId, sessionId, "term-e2e-1",
+                ptyDigest,
+                Map.of("sessionId", rtSessionId, "promptId", sessionId,
+                        "callId", "term-e2e-1", "argsDigest", ptyDigest),
+                ToolExecutionRecord.State.PREPARED,
+                null, null, 0L, false, null, null, 0L, 0L, null));
 
         String firstBody = mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
                         .header(TenantContextFilter.HEADER, tenant)
@@ -365,12 +378,14 @@ class ExternalWorkspaceCompanionIntegrationTest {
         String operationId = firstJson.path("operationId").asText();
 
         // Binding is now retired (RELEASED) with persisted loss_evidence_json & stop_evidence_json,
-        // and slot active_binding_id is cleared.
+        // the leftover interactive PTY hold is ABANDONED, and slot active_binding_id is cleared.
         RuntimeBindingRecord retired = bindingRepository.findById(ready.getBindingId());
         assertThat(retired.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);
         assertThat(retired.getLossEvidence()).isNotNull();
         assertThat(retired.getLossEvidence().source()).isEqualTo("owner-confirmed-reattach");
         assertThat(retired.hasStoppedWriters()).isTrue();
+        assertThat(executionRepository.findByExecutionCallId(ptyHoldId).getState())
+                .isEqualTo(ToolExecutionRecord.State.ABANDONED);
 
         List<String> slotActive = jdbc.queryForList(
                 "SELECT active_binding_id FROM ma_runtime_slot WHERE active_binding_id = ?",
