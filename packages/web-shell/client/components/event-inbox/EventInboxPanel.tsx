@@ -1353,6 +1353,15 @@ export function EventInboxPanel({
                         <SessionPrBadge
                           prs={card.prs}
                           sessionId={card.sessionId}
+                          workspaceCwd={
+                            card.sourceType === 'standalone'
+                              ? undefined
+                              : card.workspaceCwd
+                          }
+                          gitCwd={card.worktree?.path}
+                          gitSessionId={
+                            card.worktree ? card.sessionId : undefined
+                          }
                           compact
                         />
                       ) : null}

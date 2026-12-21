@@ -4,11 +4,21 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useId, useState, type ReactNode } from 'react';
-import { ChevronDownIcon } from 'lucide-react';
+import {
+  useId,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type ReactNode,
+} from 'react';
+import { ChevronDownIcon, ExternalLinkIcon } from 'lucide-react';
 import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
-import type { DaemonAutofixPrWatch } from '../../daemon/workspace/types';
+import type {
+  DaemonAutofixPrWatch,
+  DaemonPrWatchDiagnosticEntry,
+} from '../../daemon/workspace/types';
 import { useI18n } from '../../i18n';
+import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
+import { usePrConsoleOpener } from '../SessionPrBadge';
 import {
   parseAutofixPrInput,
   watchPhase,
@@ -23,6 +33,10 @@ import {
 } from './AutofixPrWatchSummary';
 import { WatchFleetPrBadges } from './AutofixPrFleetBar';
 import { AutofixPrSelectionCheckbox } from './AutofixPrSelectionCheckbox';
+import {
+  WatchDiagnosticBadge,
+  WatchDiagnosticDetails,
+} from './WatchDiagnosticsSummary';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 import styles from './WatchCompactRow.module.css';
 
@@ -83,6 +97,7 @@ export interface WatchCompactRowWatchProps extends WatchCompactRowCommonProps {
   actionsDisabled?: boolean;
   outsideDaemon?: boolean;
   note?: ReactNode;
+  watchDiagnostic?: DaemonPrWatchDiagnosticEntry;
 }
 
 export interface WatchCompactRowLinkOnlyProps
@@ -138,7 +153,30 @@ function activityLabel(
   return key ? t(key) : value;
 }
 
+function watchDisplayPhase(
+  watch: DaemonAutofixPrWatch,
+): AutofixPrWatchPhase | NonNullable<DaemonAutofixPrWatch['health']> {
+  const terminal = watch.stopped ?? (watch.ended ? 'ended' : undefined);
+  return terminal ?? watch.health ?? watchPhase(watch);
+}
+
 function phaseText(watch: DaemonAutofixPrWatch, t: Translate): string {
+  const terminal = watch.stopped ?? (watch.ended ? 'ended' : undefined);
+  if (terminal) {
+    switch (terminal) {
+      case 'merged':
+        return t('autofixPrWatches.phase.merged');
+      case 'closed':
+        return t('autofixPrWatches.phase.closed');
+      case 'ended':
+        return t('autofixPrWatches.phase.ended', {
+          reason: watch.ended?.reason ?? '',
+        });
+    }
+  }
+  if (watch.health) {
+    return t(`autofixPrWatches.health.${watch.health}`);
+  }
   const phase = watchPhase(watch);
   switch (phase) {
     case 'merged':
@@ -173,19 +211,27 @@ function phaseText(watch: DaemonAutofixPrWatch, t: Translate): string {
   }
 }
 
-function phaseTone(phase: AutofixPrWatchPhase): string {
+function phaseTone(
+  phase: AutofixPrWatchPhase | NonNullable<DaemonAutofixPrWatch['health']>,
+): string {
   switch (phase) {
     case 'fixing':
       return styles.toneRunning ?? '';
     case 'watching':
+    case 'initializing':
       return styles.toneReady ?? '';
     case 'abandonedFix':
     case 'idle':
+    case 'stalled':
+    case 'degraded':
+    case 'needs_human':
+    case 'paused':
       return styles.toneAttention ?? '';
     case 'merged':
     case 'closed':
     case 'ended':
     case 'unscheduled':
+    case 'completed':
       return styles.toneMuted ?? '';
   }
 }
@@ -206,6 +252,17 @@ function catalogStatus(
   item: ClassifiedFleetPr,
   t: Translate,
 ): { label: string; tone: string } {
+  const health = item.watchEntry?.watch.health;
+  const healthLabel = health
+    ? t(`autofixPrWatches.health.${health}`)
+    : undefined;
+  const attentionHealthLabel =
+    health === 'stalled' ||
+    health === 'degraded' ||
+    health === 'paused' ||
+    health === 'needs_human'
+      ? healthLabel
+      : undefined;
   switch (item.bucket) {
     case 'ready_to_merge':
       return {
@@ -219,7 +276,7 @@ function catalogStatus(
             ? t('watchFleet.badge.needsHumanCount', {
                 count: item.needsHumanCount,
               })
-            : t('watchFleet.badge.needsHuman'),
+            : (attentionHealthLabel ?? t('watchFleet.badge.needsHuman')),
         tone: styles.toneAttention,
       };
     case 'auditing':
@@ -242,7 +299,10 @@ function catalogStatus(
         tone: styles.toneQueued,
       };
     case 'watching':
-      return { label: t('watchFleet.badge.watching'), tone: styles.toneReady };
+      return {
+        label: healthLabel ?? t('watchFleet.badge.watching'),
+        tone: styles.toneReady,
+      };
     case 'unwatched':
       return { label: t('watchFleet.badge.unwatched'), tone: styles.toneMuted };
   }
@@ -250,6 +310,8 @@ function catalogStatus(
 
 export function WatchCompactRow(props: WatchCompactRowProps) {
   const { t } = useI18n();
+  const openExternalLink = useExternalLinkOpener();
+  const openPrConsole = usePrConsoleOpener();
   const reactId = useId();
   const detailsId = `watch-compact-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}-details`;
   const [uncontrolledExpanded, setUncontrolledExpanded] = useState(
@@ -264,6 +326,9 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
 
   let prKey: string;
   let prHref: string | undefined;
+  let prConsoleTarget:
+    | { number: number; url: string; workspaceCwd: string }
+    | undefined;
   let chip: { label: string; tone: string } | undefined;
   let meta = '';
   let details: ReactNode = null;
@@ -272,10 +337,22 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
     case 'watch': {
       const { row } = props;
       const { watch } = row;
-      const phase = watchPhase(watch);
+      const displayPhase = watchDisplayPhase(watch);
       prKey = watchPrUrlKey(watch) ?? row.key;
       prHref = watch.url || undefined;
-      chip = { label: phaseText(watch, t), tone: phaseTone(phase) };
+      if (
+        Number.isSafeInteger(watch.pr) &&
+        watch.pr > 0 &&
+        watch.url &&
+        row.workspaceCwd
+      ) {
+        prConsoleTarget = {
+          number: watch.pr,
+          url: watch.url,
+          workspaceCwd: row.workspaceCwd,
+        };
+      }
+      chip = { label: phaseText(watch, t), tone: phaseTone(displayPhase) };
 
       const facts = [
         t('autofixPrWatches.pushes', {
@@ -335,6 +412,7 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
             actionsDisabled={props.actionsDisabled}
             outsideDaemon={props.outsideDaemon}
           />
+          <WatchDiagnosticDetails entry={props.watchDiagnostic} />
           {props.note && <div className={styles.note}>{props.note}</div>}
         </>
       );
@@ -345,6 +423,14 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       const parsed = parseAutofixPrInput(group.url);
       prKey = group.key;
       prHref = parsed?.kind === 'url' ? parsed.url : undefined;
+      const groupCwd = group.links.find((link) => link.cwd)?.cwd;
+      if (parsed?.kind === 'url' && groupCwd) {
+        prConsoleTarget = {
+          number: parsed.number,
+          url: parsed.url,
+          workspaceCwd: groupCwd,
+        };
+      }
       const activity = latestActivity(group.links);
       const unknown = t('prLinks.unknown');
       if (group.links.length > 0) {
@@ -403,6 +489,18 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
       const { item } = props;
       prKey = item.prKey;
       prHref = item.prUrl;
+      if (
+        Number.isSafeInteger(item.prNumber) &&
+        item.prNumber > 0 &&
+        item.prUrl &&
+        item.workspaceCwd
+      ) {
+        prConsoleTarget = {
+          number: item.prNumber,
+          url: item.prUrl,
+          workspaceCwd: item.workspaceCwd,
+        };
+      }
       const status = catalogStatus(item, t);
       chip = status;
       const activityParts = item.activity
@@ -433,6 +531,28 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
     }
   }
 
+  const canOpenPrConsole = Boolean(openPrConsole && prConsoleTarget && prHref);
+  const handleOpenInApp = (event: ReactMouseEvent<HTMLAnchorElement>) => {
+    if (
+      !canOpenPrConsole ||
+      !openPrConsole ||
+      !prConsoleTarget ||
+      !prHref ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const handled = openPrConsole(prConsoleTarget);
+    if (handled !== false) return;
+    const openedByShell = openExternalLink(event, prHref);
+    if (!openedByShell) {
+      window.open(prHref, '_blank', 'noopener,noreferrer');
+    }
+  };
   const prLabel =
     props.kind === 'watch'
       ? `${props.row.watch.repo}#${props.row.watch.pr}`
@@ -489,16 +609,40 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
         <div className={styles.content}>
           <div className={styles.lineOne}>
             {prHref ? (
-              <a
-                className={styles.prLink}
-                href={prHref}
-                aria-label={prLabel}
-                target="_blank"
-                rel="noreferrer noopener"
-                title={prHref}
-              >
-                {prText}
-              </a>
+              <span className="inline-flex min-w-0 items-center gap-1">
+                <a
+                  className={styles.prLink}
+                  href={prHref}
+                  aria-label={prLabel}
+                  target="_blank"
+                  rel="noreferrer noopener"
+                  title={prHref}
+                  data-web-shell-watch-open-console={
+                    canOpenPrConsole ? '' : undefined
+                  }
+                  onClick={handleOpenInApp}
+                >
+                  {prText}
+                </a>
+                {canOpenPrConsole ? (
+                  <a
+                    className="inline-flex size-6 shrink-0 items-center justify-center rounded text-muted-foreground hover:text-foreground"
+                    href={prHref}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                    aria-label={t('sidebar.sessionPrOpenExternal', {
+                      number: prConsoleTarget?.number ?? 0,
+                    })}
+                    title={t('sidebar.sessionPrOpenExternal', {
+                      number: prConsoleTarget?.number ?? 0,
+                    })}
+                    data-web-shell-watch-open-external=""
+                    onClick={(event) => openExternalLink(event, prHref)}
+                  >
+                    <ExternalLinkIcon size={12} aria-hidden="true" />
+                  </a>
+                ) : null}
+              </span>
             ) : (
               <span className={styles.prLinkText}>{prText}</span>
             )}
@@ -507,12 +651,15 @@ export function WatchCompactRow(props: WatchCompactRowProps) {
                 className={`${styles.chip}${chip.tone ? ` ${chip.tone}` : ''}`}
                 data-phase={
                   props.kind === 'watch'
-                    ? watchPhase(props.row.watch)
+                    ? watchDisplayPhase(props.row.watch)
                     : undefined
                 }
               >
                 {chip.label}
               </span>
+            )}
+            {props.kind === 'watch' && props.watchDiagnostic && (
+              <WatchDiagnosticBadge entry={props.watchDiagnostic} />
             )}
           </div>
           {meta && <div className={styles.lineTwo}>{meta}</div>}

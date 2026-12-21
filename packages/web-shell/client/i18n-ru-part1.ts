@@ -1,11 +1,13 @@
 import { ruPlural } from './utils/plural.js';
 import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_RU } from './components/remote-access-approval-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
   ...OAUTH_SESSION_MESSAGES_RU,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,
@@ -250,6 +252,8 @@ export const RU_PART1: Record<
   'managed.more': 'Загрузить ещё',
   'managed.titleSearch': 'Поиск по заголовкам сессий',
   'managed.titleSearchPlaceholder': 'Фильтр по заголовку…',
+  'managed.searchTruncated':
+    'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
   'managed.queue.paused': 'Пауза',
@@ -684,6 +688,11 @@ export const RU_PART1: Record<
   'gitMode.worktreeDesc':
     'Создаёт изолированную копию при отправке первого сообщения',
   'gitMode.confirmBranch': 'Создать ветку',
+  'gitMode.worktreeBaseRefLabel': 'Базовая ссылка',
+  'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+  'gitMode.worktreeHint':
+    'Необязательно — без базовой ссылки используется текущий HEAD; без ветки — отдельный checkout',
+  'gitMode.confirmWorktree': 'Создать worktree',
   'gitMode.resetToCurrent': 'Сбросить на текущую ветку',
   'gitLog.title': 'История',
   'gitLog.subtitle': (v) =>
@@ -794,6 +803,9 @@ export const RU_PART1: Record<
   'sessionsOverview.bindPrFailed': 'Не удалось привязать PR',
   'sessionsOverview.bindPrUnavailable':
     'Эта рабочая область не является git-репозиторием, поэтому номер PR нельзя найти. Вставьте полный URL PR.',
+  'sessionsOverview.boundPrsLabel': 'Привязанные PR',
+  'sessionsOverview.unbindPrAction': (v) => `Убрать PR #${v?.number ?? ''}`,
+  'sessionsOverview.unbindPrFailed': 'Не удалось отвязать PR',
   'workspace.paneLabel': (v) => `Рабочая область: ${v?.name ?? ''}`,
   'about.auth': 'Аутентификация',
   'about.baseUrl': 'Base URL',

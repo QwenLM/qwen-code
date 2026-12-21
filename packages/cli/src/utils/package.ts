@@ -5,8 +5,7 @@
  */
 
 import type { PackageJson as BasePackageJson } from 'read-package-up';
-import { fileURLToPath } from 'node:url';
-import path from 'node:path';
+import { resolveBundleDir } from '@qwen-code/qwen-code-core/utils/bundlePaths.js';
 
 export type PackageJson = BasePackageJson & {
   config?: {
@@ -14,8 +13,7 @@ export type PackageJson = BasePackageJson & {
   };
 };
 
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = path.dirname(__filename);
+const __dirname = resolveBundleDir(import.meta.url);
 
 let packageJson: PackageJson | undefined;
 

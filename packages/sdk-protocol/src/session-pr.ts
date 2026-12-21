@@ -12,6 +12,8 @@ import type {
   DaemonSessionPrBlockingReviewsResult,
   DaemonSessionPrCommentActivity,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrVerification,
@@ -83,11 +85,18 @@ const VERIFICATION_REASONS: ReadonlySet<string> = new Set(
 /** Upper bound for a bound PR's head/base branch name. */
 export const MAX_SESSION_PR_REF_NAME_LENGTH = 255;
 
+export interface SessionPrUnbindInput {
+  number: number;
+  url?: string;
+}
+
 export interface SessionMetadataInput {
   displayName?: string;
   /** Best-effort initial title for a session without a custom title. */
   initialDisplayName?: string;
   pr?: Omit<DaemonSessionPrInfo, 'issues' | 'activity'>;
+  /** Remove an existing PR binding from the session. Mutually exclusive with `pr`. */
+  unbindPr?: SessionPrUnbindInput;
 }
 
 // Mirrors the bridge's hasControlCharacter (ESLint forbids control-char
@@ -460,6 +469,77 @@ function isDaemonSessionPrAutoMergeRequest(
   );
 }
 
+const MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH = 256;
+const MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH = 4000;
+
+function isDisallowedDefaultTextCodePoint(
+  code: number,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  if (allowMultilineWhitespace && (code === 9 || code === 10 || code === 13)) {
+    return false;
+  }
+  if (code <= 31 || (code >= 127 && code <= 159)) return true;
+  if (code >= 0x200b && code <= 0x200f) return true;
+  if (code >= 0x202a && code <= 0x202e) return true;
+  if (code >= 0x2066 && code <= 0x2069) return true;
+  if (code === 0xfeff) return true;
+  return code >= 0xd800 && code <= 0xdfff;
+}
+
+function hasDisallowedDefaultTextCharacter(
+  value: string,
+  allowMultilineWhitespace: boolean,
+): boolean {
+  for (const ch of value) {
+    if (
+      isDisallowedDefaultTextCodePoint(
+        ch.codePointAt(0) ?? 0,
+        allowMultilineWhitespace,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isDaemonSessionPrMergeCommitDefault(
+  value: unknown,
+): value is DaemonSessionPrMergeCommitDefault {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['title'] === undefined ||
+      (typeof v['title'] === 'string' &&
+        v['title'].length <= MAX_SESSION_PR_MERGE_DEFAULT_TITLE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['title'], false))) &&
+    (v['message'] === undefined ||
+      (typeof v['message'] === 'string' &&
+        v['message'].length <= MAX_SESSION_PR_MERGE_DEFAULT_MESSAGE_LENGTH &&
+        !hasDisallowedDefaultTextCharacter(v['message'], true))) &&
+    (v['messageTruncated'] === undefined ||
+      typeof v['messageTruncated'] === 'boolean')
+  );
+}
+
+function isDaemonSessionPrMergeDefaultCommitMessages(
+  value: unknown,
+): value is DaemonSessionPrMergeDefaultCommitMessages {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const v = value as Record<string, unknown>;
+  return (
+    (v['squash'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['squash'])) &&
+    (v['merge'] === undefined ||
+      isDaemonSessionPrMergeCommitDefault(v['merge']))
+  );
+}
+
 /** Runtime guard for the live merge-info response body from the daemon. */
 export function isDaemonSessionPrMergeInfo(
   value: unknown,
@@ -499,6 +579,8 @@ export function isDaemonSessionPrMergeInfo(
       (typeof v['viewerLogin'] === 'string' &&
         v['viewerLogin'].length > 0 &&
         v['viewerLogin'].length <= 100 &&
-        !hasControlCharacter(v['viewerLogin'])))
+        !hasControlCharacter(v['viewerLogin']))) &&
+    (v['defaultCommitMessages'] === undefined ||
+      isDaemonSessionPrMergeDefaultCommitMessages(v['defaultCommitMessages']))
   );
 }

@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { Content, FunctionDeclaration } from '@google/genai';
 import type {
   AnyDeclarativeTool,
@@ -284,6 +285,8 @@ export class ToolRegistry {
    * throwing.
    */
   mcpStatusIsolated = false;
+  /** Whether this registry's MCP clients carry the Events extension. */
+  readonly mcpEvents: boolean;
 
   constructor(
     config: Config,
@@ -291,6 +294,7 @@ export class ToolRegistry {
     sendSdkMcpMessage?: SendSdkMcpMessage,
   ) {
     this.config = config;
+    this.mcpEvents = isMcpEventsActive(config);
     // options-bag
     // ctor; previously 7 positional args with `undefined, undefined`
     // sentinels for `healthConfig` / `budgetConfig`. `pool` is
@@ -753,6 +757,41 @@ export class ToolRegistry {
         // the tool exists this session. The reviewed-declaration record
         // is deliberately left alone: see `reviewedDeferredDeclarations`.
         this.revealedDeferred.delete(name);
+      }
+    }
+  }
+
+  /**
+   * Replaces one MCP server's tools with a new listing of them, after the
+   * server reported a change. Unlike removing the tools and registering the
+   * listing, a tool that remains keeps its revealed state: the model has
+   * already seen it in this session.
+   */
+  replaceMcpToolsByServer(
+    serverName: string,
+    tools: readonly DiscoveredMCPTool[],
+  ): void {
+    // Registered name → the server's own name for the tool.
+    const revealed = new Map<string, string>();
+    for (const [name, tool] of this.tools) {
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        this.revealedDeferred.has(name)
+      ) {
+        revealed.set(name, tool.serverToolName);
+      }
+    }
+    this.removeMcpToolsByServer(serverName);
+    for (const tool of tools) this.registerTool(tool);
+    for (const [name, serverToolName] of revealed) {
+      const tool = this.tools.get(name);
+      if (
+        tool instanceof DiscoveredMCPTool &&
+        tool.serverName === serverName &&
+        tool.serverToolName === serverToolName
+      ) {
+        this.revealedDeferred.add(name);
       }
     }
   }

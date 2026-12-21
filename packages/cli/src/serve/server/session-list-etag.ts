@@ -9,6 +9,7 @@ import fsPromises from 'node:fs/promises';
 import path from 'node:path';
 import type { Request, Response } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 import {
   WORKTREE_SESSION_FILE,
   readWorktreeSessionMarker,
@@ -109,6 +110,8 @@ interface FastEtagRecord {
   removedWorktreeParents: readonly RemovedWorktreeParentCheck[];
   otherChatsDir?: string;
   otherChatsDirStamp?: string;
+  cronTasksFile?: string;
+  cronTasksStamp?: string;
   unwatchedSidecarsTracked?: boolean;
   unwatchedSidecarChecks?: readonly UnwatchedTrackedSidecar[];
   recordedAt: number;
@@ -136,6 +139,8 @@ export interface SessionListEtagCapture {
   orgStampBefore: string | undefined;
   otherChatsDir: string | undefined;
   otherChatsDirStampBefore: string | undefined;
+  cronTasksFile?: string;
+  cronTasksStampBefore?: string;
   startedAtMs?: number;
 }
 
@@ -317,17 +322,27 @@ async function resolveExistingPathRealpath(
   }
 }
 
+interface DirectoryAncestorStampCache {
+  readonly ancestors: Map<string, Promise<string | undefined>>;
+  readonly parents: Map<string, Promise<string | undefined>>;
+}
+
+function createDirectoryAncestorStampCache(): DirectoryAncestorStampCache {
+  return {
+    ancestors: new Map(),
+    parents: new Map(),
+  };
+}
+
 async function readSingleDirectoryAncestorStamp(
   ancestorPath: string,
-  signal?: AbortSignal,
 ): Promise<string | undefined> {
   return runWorktreeStatSingleFlight(
     `ancestor:${ancestorPath}`,
-    signal,
+    undefined,
     async (): Promise<string | undefined> => {
       try {
         const st = await fsPromises.lstat(ancestorPath, { bigint: true });
-        signal?.throwIfAborted();
         if (st.isDirectory()) {
           // Omit mtime/ctime on real directories: creating or removing
           // unrelated siblings in `/tmp` or `<workspace>` changes directory
@@ -337,12 +352,10 @@ async function readSingleDirectoryAncestorStamp(
         }
         if (st.isSymbolicLink()) {
           const target = await fsPromises.readlink(ancestorPath);
-          signal?.throwIfAborted();
           return `lnk:${st.dev}:${st.ino}:${st.mode}:${st.mtimeNs}:${st.ctimeNs}:${target}`;
         }
         return undefined;
       } catch {
-        signal?.throwIfAborted();
         return undefined;
       }
     },
@@ -351,30 +364,53 @@ async function readSingleDirectoryAncestorStamp(
 
 async function readDirectoryResolutionParentStamp(
   dirPath: string,
-  signal?: AbortSignal,
+  ancestorCache?: DirectoryAncestorStampCache,
 ): Promise<string | undefined> {
-  const ancestors: string[] = [];
-  let current = path.dirname(path.resolve(dirPath));
-  for (;;) {
-    ancestors.push(current);
-    const parent = path.dirname(current);
-    if (parent === current) break;
-    current = parent;
+  const parentDir = path.dirname(path.resolve(dirPath));
+  const cachedParent = ancestorCache?.parents.get(parentDir);
+  if (cachedParent !== undefined) {
+    return cachedParent;
   }
-  const stamps = await Promise.all(
-    ancestors.map((ancestor) =>
-      readSingleDirectoryAncestorStamp(ancestor, signal),
-    ),
-  );
-  if (stamps.some((stamp) => stamp === undefined)) {
-    return undefined;
+  const compute = async (): Promise<string | undefined> => {
+    const ancestors: string[] = [];
+    let current = parentDir;
+    for (;;) {
+      ancestors.push(current);
+      const parent = path.dirname(current);
+      if (parent === current) break;
+      current = parent;
+    }
+    const stamps = await Promise.all(
+      ancestors.map((ancestor) => {
+        const cachedAncestor = ancestorCache?.ancestors.get(ancestor);
+        if (cachedAncestor !== undefined) {
+          return cachedAncestor;
+        }
+        const probe = readSingleDirectoryAncestorStamp(ancestor);
+        if (ancestorCache !== undefined) {
+          probe.catch(() => undefined);
+          ancestorCache.ancestors.set(ancestor, probe);
+        }
+        return probe;
+      }),
+    );
+    if (stamps.some((stamp) => stamp === undefined)) {
+      return undefined;
+    }
+    return stamps.join('|');
+  };
+  const promise = compute();
+  if (ancestorCache !== undefined) {
+    promise.catch(() => undefined);
+    ancestorCache.parents.set(parentDir, promise);
   }
-  return stamps.join('|');
+  return promise;
 }
 
 async function readDirectoryLstatStamp(
   dirPath: string,
   signal?: AbortSignal,
+  ancestorCache?: DirectoryAncestorStampCache,
 ): Promise<string | undefined> {
   const resolvedKey = path.resolve(dirPath);
   return runWorktreeStatSingleFlight(
@@ -387,7 +423,7 @@ async function readDirectoryLstatStamp(
         const pathStamp = `${st.dev}:${st.ino}:${st.mode}`;
         const parentStamp = await readDirectoryResolutionParentStamp(
           dirPath,
-          signal,
+          ancestorCache,
         );
         if (parentStamp !== undefined) {
           const cached = directoryResolutionCache.get(resolvedKey);
@@ -446,13 +482,62 @@ async function readOptionalDirStamp(
   }
 }
 
+interface CronTasksStampObservation {
+  stamp: string;
+  settled: boolean;
+}
+
+async function readCronTasksStamp(
+  filePath: string,
+  signal?: AbortSignal,
+  referenceNowMs?: number,
+): Promise<CronTasksStampObservation | undefined> {
+  signal?.throwIfAborted();
+  try {
+    const st = await fsPromises.lstat(filePath, { bigint: true });
+    signal?.throwIfAborted();
+    if (!st.isFile()) return undefined;
+    const fileStamp: WorktreeMarkerStamp = {
+      dev: st.dev,
+      ino: st.ino,
+      nlink: st.nlink,
+      size: st.size,
+      mtimeNs: st.mtimeNs,
+      ctimeNs: st.ctimeNs,
+    };
+    return {
+      stamp: `file:${st.dev}:${st.ino}:${st.nlink}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`,
+      settled:
+        referenceNowMs === undefined
+          ? true
+          : isMarkerStampSettled(fileStamp, referenceNowMs),
+    };
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      return undefined;
+    }
+    const parentStamp = await readOptionalDirStamp(
+      path.dirname(filePath),
+      signal,
+    );
+    if (parentStamp === undefined) return undefined;
+    return { stamp: `enoent:${parentStamp}`, settled: true };
+  }
+}
+
 async function activeWorktreeTargetStillMatches(
   target: ActiveWorktreeCheckTarget,
   signal?: AbortSignal,
+  ancestorCache?: DirectoryAncestorStampCache,
 ): Promise<boolean> {
   signal?.throwIfAborted();
   if (target.dirStamp !== undefined) {
-    const currentDirStamp = await readDirectoryLstatStamp(target.path, signal);
+    const currentDirStamp = await readDirectoryLstatStamp(
+      target.path,
+      signal,
+      ancestorCache,
+    );
     if (currentDirStamp !== target.dirStamp) {
       return false;
     }
@@ -522,18 +607,22 @@ async function worktreeTargetsStillMatch(
   removedParents: readonly RemovedWorktreeParentCheck[],
   signal?: AbortSignal,
 ): Promise<boolean> {
+  const ancestorCache = createDirectoryAncestorStampCache();
   const checks: Array<() => Promise<boolean>> = [];
   for (const parent of removedParents) {
     checks.push(
       async () =>
-        (await readDirectoryLstatStamp(parent.dir, signal)) === parent.stamp,
+        (await readDirectoryLstatStamp(parent.dir, signal, ancestorCache)) ===
+        parent.stamp,
     );
   }
   for (const target of targets) {
     if (target.kind === 'removed') {
       checks.push(() => removedWorktreeTargetStillMatches(target, signal));
     } else {
-      checks.push(() => activeWorktreeTargetStillMatches(target, signal));
+      checks.push(() =>
+        activeWorktreeTargetStillMatches(target, signal, ancestorCache),
+      );
     }
   }
   if (checks.length === 0) return true;
@@ -679,6 +768,19 @@ export async function checkFastSessionListNotModified(
     }
   }
 
+  if (record.cronTasksFile !== undefined) {
+    const cronObserved = await readCronTasksStamp(
+      record.cronTasksFile,
+      ctx.signal,
+    );
+    if (
+      cronObserved === undefined ||
+      cronObserved.stamp !== record.cronTasksStamp
+    ) {
+      return { orgStamp };
+    }
+  }
+
   if (
     (record.worktreeTargets.length > 0 ||
       record.removedWorktreeParents.length > 0) &&
@@ -747,6 +849,15 @@ export async function captureSessionListEtagBefore(
     otherChatsDir !== undefined
       ? await readOptionalDirStamp(otherChatsDir, ctx.signal)
       : undefined;
+  const cronTasksFile = ctx.usePersisted
+    ? Storage.runWithResolvedRuntimeBaseDir(resolvedRuntimeBaseDir, () =>
+        getCronFilePath(ctx.workspaceCwd),
+      )
+    : undefined;
+  const cronTasksStampBefore =
+    cronTasksFile !== undefined
+      ? (await readCronTasksStamp(cronTasksFile, ctx.signal))?.stamp
+      : undefined;
   return {
     cacheKey,
     resolvedRuntimeBaseDir,
@@ -754,6 +865,8 @@ export async function captureSessionListEtagBefore(
     orgStampBefore,
     otherChatsDir,
     otherChatsDirStampBefore,
+    ...(cronTasksFile !== undefined ? { cronTasksFile } : {}),
+    ...(cronTasksStampBefore !== undefined ? { cronTasksStampBefore } : {}),
     startedAtMs,
   };
 }
@@ -770,11 +883,40 @@ export async function recordSessionListResponseEtag(
 ): Promise<void> {
   if (result.liveMergeFailed || result.truncated || !ctx.usePersisted) return;
   if (observedCatalogVersions === undefined) return;
-  // A run can change visibility without touching the transcript or live state.
-  if (
-    result.sessions.some((session) => session.sourceType === 'scheduled_task')
-  ) {
-    return;
+
+  const hasScheduledTask = result.sessions.some(
+    (session) => session.sourceType === 'scheduled_task',
+  );
+  let cronTasksFile: string | undefined;
+  let cronTasksStamp: string | undefined;
+  if (hasScheduledTask) {
+    if (
+      capture.cronTasksFile === undefined ||
+      capture.cronTasksStampBefore === undefined
+    ) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
+    }
+    const nowMs = Date.now();
+    const effectiveRefMs =
+      capture.startedAtMs !== undefined
+        ? Math.min(capture.startedAtMs, nowMs)
+        : nowMs;
+    const cronAfter = await readCronTasksStamp(
+      capture.cronTasksFile,
+      ctx.signal,
+      effectiveRefMs,
+    );
+    if (
+      cronAfter === undefined ||
+      !cronAfter.settled ||
+      cronAfter.stamp !== capture.cronTasksStampBefore
+    ) {
+      fastEtagEntries.delete(capture.cacheKey);
+      return;
+    }
+    cronTasksFile = capture.cronTasksFile;
+    cronTasksStamp = cronAfter.stamp;
   }
 
   const pageSessionIds = result.sessions.map((s) => s.sessionId);
@@ -838,13 +980,21 @@ export async function recordSessionListResponseEtag(
   const activeTargets = worktreeTargets.filter(
     (target): target is ActiveWorktreeCheckTarget => target.kind === 'active',
   );
+  const ancestorCache =
+    activeTargets.length > 0 || removedSessions.length > 0
+      ? createDirectoryAncestorStampCache()
+      : undefined;
   if (activeTargets.length > 0) {
     let activeDirsValid = true;
     await runWithConcurrency(
       activeTargets,
       WORKTREE_VALIDATION_CONCURRENCY,
       async (target) => {
-        const stamp = await readDirectoryLstatStamp(target.path, ctx.signal);
+        const stamp = await readDirectoryLstatStamp(
+          target.path,
+          ctx.signal,
+          ancestorCache,
+        );
         if (stamp === undefined) {
           activeDirsValid = false;
           return;
@@ -900,7 +1050,11 @@ export async function recordSessionListResponseEtag(
       uniqueParentDirs,
       WORKTREE_VALIDATION_CONCURRENCY,
       async (dir) => {
-        const stamp = await readDirectoryLstatStamp(dir, ctx.signal);
+        const stamp = await readDirectoryLstatStamp(
+          dir,
+          ctx.signal,
+          ancestorCache,
+        );
         if (stamp === undefined) {
           removedValid = false;
           return;
@@ -1064,6 +1218,9 @@ export async function recordSessionListResponseEtag(
     removedWorktreeParents,
     ...(otherChatsDir !== undefined
       ? { otherChatsDir, otherChatsDirStamp }
+      : {}),
+    ...(cronTasksFile !== undefined && cronTasksStamp !== undefined
+      ? { cronTasksFile, cronTasksStamp }
       : {}),
     ...(unwatchedSidecarChecks !== undefined
       ? { unwatchedSidecarsTracked: true, unwatchedSidecarChecks }

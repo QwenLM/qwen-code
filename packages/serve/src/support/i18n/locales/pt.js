@@ -142,7 +142,6 @@ export default {
   Auth: 'Autenticação',
   Model: 'Modelo',
   'Fast Model': 'Modelo Rápido',
-  'Agent Loop': 'Loop do agente',
   Sandbox: 'Sandbox',
   'Session ID': 'ID da Sessão',
   'Base URL': 'Base URL',
@@ -240,6 +239,8 @@ export default {
     'Não é possível retroceder para um turno que foi compactado. Tente um turno mais recente.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     'Não é possível retroceder a conversa para este turno: ele não corresponde mais ao histórico do modelo (por exemplo, após uma nova tentativa). Tente um turno mais recente.',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'Não é possível restaurar {{files}} com segurança. Os arquivos foram alterados ou o histórico está incompleto.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'A restauração de arquivos não está disponível para este turno (sem alterações capturadas, ou o turno é anterior à sessão atual).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -1040,11 +1041,12 @@ export default {
     'Nenhuma entrada de memória automática gerenciada correspondeu: {{query}}',
   'Bind a GitHub pull request to this session':
     'Vincular um pull request do GitHub a esta sessão',
-  'Usage: /pr <number | url>': 'Uso: /pr <número | url>',
+  'Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Uso: /pr [número | url | ~número | unbind <número | url>]',
   'No PRs bound to this session.': 'Nenhum PR vinculado a esta sessão.',
   'Bound PRs: {{list}}': 'PRs vinculados: {{list}}',
-  'Invalid PR reference. Usage: /pr <number | url>':
-    'Referência de PR inválida. Uso: /pr <número | url>',
+  'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]':
+    'Referência de PR inválida. Uso: /pr [número | url | ~número | unbind <número | url>]',
   'Could not resolve PR #{{number}} via gh. Pass the full PR URL instead.':
     'Não foi possível resolver o PR #{{number}} via gh. Informe a URL completa do PR.',
   'Bound PR #{{number}} to this session: {{url}}':
@@ -1054,6 +1056,14 @@ export default {
   'Failed to bind PR #{{number}}.': 'Falha ao vincular o PR #{{number}}.',
   'Failed to bind PR #{{number}}: {{message}}':
     'Falha ao vincular o PR #{{number}}: {{message}}',
+  'Unbound PR #{{number}} from this session: {{url}}':
+    'PR #{{number}} desvinculado desta sessão: {{url}}',
+  'PR #{{number}} is not bound to this session.':
+    'O PR #{{number}} não está vinculado a esta sessão.',
+  'PR #{{number}} is bound to a different URL on this session: {{url}}':
+    'O PR #{{number}} está vinculado a uma URL diferente nesta sessão: {{url}}',
+  'Failed to unbind PR #{{number}}: {{message}}':
+    'Falha ao desvincular o PR #{{number}}: {{message}}',
   'Could not read the PR bindings for this session.':
     'Não foi possível ler as vinculações de PR desta sessão.',
   'GitHub CLI (gh) is unavailable or timed out. Pass the full PR URL to bind without it.':

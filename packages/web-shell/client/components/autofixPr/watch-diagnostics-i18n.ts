@@ -1,0 +1,123 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { WebShellLanguage } from '../../i18n';
+
+const en = {
+  summaryPrefix: 'Watch engine:',
+  pending: '{count} pending',
+  checksPending: '{count} awaiting checks',
+  files: '{count} state file issue(s)',
+  unavailable: 'watch store unavailable',
+  truncated: 'results truncated',
+  detailsLabel: 'Watch engine diagnostics',
+  observedAt: 'Observed {time}',
+  detailObservedAt: 'Full view {time}',
+  checksUnconfirmed: 'checks not confirmed',
+  checksAwaitedSince: 'waiting since {time}',
+  pendingSummary: '{count} pending: {kinds}',
+  pendingSummaryNoKinds: '{count} pending',
+  ended: 'watch ended',
+  badgePending: 'Pending watch events: {count}',
+  badgeChecks: 'Watch checks not confirmed',
+  unavailableDetail: 'The daemon could not list the PR watch state directory.',
+  filesDetail: '{count} watch state file(s) are unreadable or invalid.',
+  truncatedDetail:
+    'Only the first watch state files were scanned; diagnostics are truncated.',
+};
+
+export const watchDiagnostics: Record<WebShellLanguage, typeof en> = {
+  en,
+  'zh-CN': {
+    summaryPrefix: '看守诊断：',
+    pending: '{count} 个待处理事件',
+    checksPending: '{count} 个 checks 待确认',
+    files: '{count} 个状态文件异常',
+    unavailable: '状态目录不可读',
+    truncated: '结果已截断',
+    detailsLabel: '看守引擎诊断',
+    observedAt: '上次观测 {time}',
+    detailObservedAt: '完整观测 {time}',
+    checksUnconfirmed: 'checks 尚未确认',
+    checksAwaitedSince: '已等待 {time}',
+    pendingSummary: '{count} 个待处理事件：{kinds}',
+    pendingSummaryNoKinds: '{count} 个待处理事件',
+    ended: '看守已结束',
+    badgePending: '待处理看守事件：{count}',
+    badgeChecks: '看守 checks 尚未确认',
+    unavailableDetail: 'daemon 无法读取 PR 看守状态目录。',
+    filesDetail: '{count} 个看守状态文件不可读或无效。',
+    truncatedDetail: '只扫描了前一部分看守状态文件，诊断结果已截断。',
+  },
+  'zh-TW': {
+    summaryPrefix: '監視診斷：',
+    pending: '{count} 個待處理事件',
+    checksPending: '{count} 個 checks 待確認',
+    files: '{count} 個狀態檔異常',
+    unavailable: '狀態目錄無法讀取',
+    truncated: '結果已截斷',
+    detailsLabel: '監視引擎診斷',
+    observedAt: '上次觀測 {time}',
+    detailObservedAt: '完整觀測 {time}',
+    checksUnconfirmed: 'checks 尚未確認',
+    checksAwaitedSince: '已等待 {time}',
+    pendingSummary: '{count} 個待處理事件：{kinds}',
+    pendingSummaryNoKinds: '{count} 個待處理事件',
+    ended: '監視已結束',
+    badgePending: '待處理監視事件：{count}',
+    badgeChecks: '監視 checks 尚未確認',
+    unavailableDetail: 'daemon 無法讀取 PR 監視狀態目錄。',
+    filesDetail: '{count} 個監視狀態檔無法讀取或無效。',
+    truncatedDetail: '只掃描了前一部分監視狀態檔，診斷結果已截斷。',
+  },
+  ru: {
+    summaryPrefix: 'Диагностика наблюдения:',
+    pending: '{count} ожидающих событий',
+    checksPending: '{count} ожидают подтверждения проверок',
+    files: 'Проблемы с файлами состояния: {count}',
+    unavailable: 'хранилище наблюдения недоступно',
+    truncated: 'результаты усечены',
+    detailsLabel: 'Диагностика движка наблюдения',
+    observedAt: 'Наблюдение {time}',
+    detailObservedAt: 'Полный просмотр {time}',
+    checksUnconfirmed: 'проверки не подтверждены',
+    checksAwaitedSince: 'ожидание с {time}',
+    pendingSummary: 'Ожидает {count}: {kinds}',
+    pendingSummaryNoKinds: 'Ожидает {count}',
+    ended: 'наблюдение завершено',
+    badgePending: 'Ожидающие события наблюдения: {count}',
+    badgeChecks: 'Проверки наблюдения не подтверждены',
+    unavailableDetail:
+      'Daemon не смог прочитать каталог состояния наблюдения PR.',
+    filesDetail:
+      'Файлы состояния наблюдения недоступны или повреждены: {count}.',
+    truncatedDetail:
+      'Проверена только первая часть файлов состояния наблюдения; диагностика усечена.',
+  },
+  ar: {
+    summaryPrefix: 'تشخيص المراقبة:',
+    pending: '{count} حدث معلّق',
+    checksPending: '{count} بانتظار تأكيد الفحوصات',
+    files: 'مشكلات في ملفات الحالة: {count}',
+    unavailable: 'مخزن المراقبة غير متاح',
+    truncated: 'النتائج مقتطعة',
+    detailsLabel: 'تشخيص محرك المراقبة',
+    observedAt: 'آخر رصد {time}',
+    detailObservedAt: 'العرض الكامل {time}',
+    checksUnconfirmed: 'الفحوصات غير مؤكدة',
+    checksAwaitedSince: 'بانتظار منذ {time}',
+    pendingSummary: '{count} معلّق: {kinds}',
+    pendingSummaryNoKinds: '{count} معلّق',
+    ended: 'انتهت المراقبة',
+    badgePending: 'أحداث مراقبة معلّقة: {count}',
+    badgeChecks: 'فحوصات المراقبة غير مؤكدة',
+    unavailableDetail: 'تعذّر على الخادم سرد دليل حالة مراقبة طلبات السحب.',
+    filesDetail:
+      '{count} من ملفات حالة المراقبة غير قابلة للقراءة أو غير صالحة.',
+    truncatedDetail:
+      'تم فحص الجزء الأول فقط من ملفات حالة المراقبة؛ التشخيص مقتطع.',
+  },
+};

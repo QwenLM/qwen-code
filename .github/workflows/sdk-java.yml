@@ -330,8 +330,8 @@ jobs:
               cd ../../managed-agent-server || mvn_status=$?
               if [ "${mvn_status}" -eq 0 ]; then
                 if [ "${TIER}" = "fast" ]; then
-                  mvn_stage='managed-agent compile and class-size ratchet'
-                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?
+                  mvn_stage='managed-agent compile, class-size ratchet, and surface capture'
+                  mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test || mvn_status=$?
                 else
                   mvn_stage='runtime-broker suite'
                   mvn --batch-mode --no-transfer-progress '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test || mvn_status=$?
@@ -492,7 +492,7 @@ jobs:
         run: |-
           mvn --batch-mode --no-transfer-progress -f ../sdk-java/qwencode/pom.xml -DskipTests -Dgpg.skip=true -Dmaven.javadoc.skip=true install
           if [ "${TIER}" = "fast" ]; then
-            mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest -Dsurefire.failIfNoSpecifiedTests=false clean test
+            mvn --batch-mode --no-transfer-progress -pl verification -am -Dtest=ClassSizeRatchetTest,ManagedSurfaceCaptureTest -Dsurefire.failIfNoSpecifiedTests=false clean test
           else
             mvn --batch-mode --no-transfer-progress '-Dtest=com/alibaba/qwen/code/runtimebroker/**/Test*.java,com/alibaba/qwen/code/runtimebroker/**/*Test.java,com/alibaba/qwen/code/runtimebroker/**/*Tests.java,com/alibaba/qwen/code/runtimebroker/**/*TestCase.java' clean test
           fi

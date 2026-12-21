@@ -88,6 +88,15 @@ import {
   getSessionTurnRecordHint,
   type SessionTurnRecordHint,
 } from './session-turn-state.js';
+import { runOrSchedulePersistedTranscriptWrite } from './session-transcript-persist-scheduler.js';
+import {
+  buildCompactTelemetryFilterFromIndex,
+  createDeltaTelemetryFilterTracker,
+  estimateCompactTelemetryFilterBytes,
+  parseCompactTelemetryFilter,
+  serializeCompactTelemetryFilter,
+  type CompactProjectionTelemetryFilter,
+} from './session-transcript-projection-telemetry-filter.js';
 import { buildTurnChapters } from './session-turn-chapters.js';
 import type { PersistedSessionBookmark } from './session-bookmarks-sidecar.js';
 import {
@@ -418,6 +427,7 @@ export interface CompactTurnHookProjection {
     readonly CompactProjectionHookRecord[]
   >;
   readonly appendState?: CompactProjectionAppendState;
+  readonly telemetryFilter?: CompactProjectionTelemetryFilter;
 }
 
 /**
@@ -460,11 +470,17 @@ function emitTurnProjectionModeForTest(event: TurnProjectionModeEvent): void {
   turnProjectionModeHookForTest?.(event);
 }
 
+interface CachedProjectionHookTurnEntry {
+  signature: string;
+  value: unknown;
+  byteSize: number;
+}
+
 interface TurnProjectionCacheEntry {
   projection: CompactTurnHookProjection;
   expiresAt: number;
   byteSize: number;
-  hookTurns?: Map<string, unknown>;
+  hookTurns?: Map<string, CachedProjectionHookTurnEntry>;
   hookTurnsBytes: number;
 }
 
@@ -519,6 +535,8 @@ function estimateCompactProjectionBytes(
         ? 128 + projection.appendState.uuidBloom.buffer.byteLength
         : 0);
   }
+
+  bytes += estimateCompactTelemetryFilterBytes(projection.telemetryFilter);
 
   return bytes;
 }
@@ -656,6 +674,7 @@ export function putCachedTurnProjection(
 export function getCachedProjectionHookTurn<T>(
   projection: CompactTurnHookProjection,
   promptId: string,
+  signature = 'none',
 ): T | undefined {
   const key = makeProjectionCacheKey(
     projection.filePath,
@@ -665,7 +684,9 @@ export function getCachedProjectionHookTurn<T>(
   );
   const entry = turnProjectionCache.get(key);
   if (!entry || entry.projection !== projection) return undefined;
-  return entry.hookTurns?.get(promptId) as T | undefined;
+  const cached = entry.hookTurns?.get(promptId);
+  if (!cached || cached.signature !== signature) return undefined;
+  return cached.value as T;
 }
 
 export function setCachedProjectionHookTurn(
@@ -673,6 +694,7 @@ export function setCachedProjectionHookTurn(
   promptId: string,
   value: unknown,
   byteSize: number,
+  signature = 'none',
 ): void {
   if (byteSize <= 0 || byteSize > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES) return;
   const key = makeProjectionCacheKey(
@@ -683,17 +705,31 @@ export function setCachedProjectionHookTurn(
   );
   const entry = turnProjectionCache.get(key);
   if (!entry || entry.projection !== projection) return;
-  if (entry.hookTurns?.has(promptId)) return;
+  const existing = entry.hookTurns?.get(promptId);
+  if (existing && existing.signature === signature) return;
+  const prevBytes = existing?.byteSize ?? 0;
+  const deltaBytes = byteSize - prevBytes;
   if (
-    entry.hookTurnsBytes + byteSize > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES ||
-    turnProjectionCacheTotalBytes + byteSize > TURN_PROJECTION_CACHE_MAX_BYTES
+    entry.hookTurnsBytes + deltaBytes > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES ||
+    turnProjectionCacheTotalBytes + deltaBytes > TURN_PROJECTION_CACHE_MAX_BYTES
   ) {
+    if (existing) {
+      entry.hookTurns?.delete(promptId);
+      entry.hookTurnsBytes = Math.max(0, entry.hookTurnsBytes - prevBytes);
+      turnProjectionCacheTotalBytes = Math.max(
+        0,
+        turnProjectionCacheTotalBytes - prevBytes,
+      );
+    }
     return;
   }
   entry.hookTurns ??= new Map();
-  entry.hookTurns.set(promptId, value);
-  entry.hookTurnsBytes += byteSize;
-  turnProjectionCacheTotalBytes += byteSize;
+  entry.hookTurns.set(promptId, { signature, value, byteSize });
+  entry.hookTurnsBytes = Math.max(0, entry.hookTurnsBytes + deltaBytes);
+  turnProjectionCacheTotalBytes = Math.max(
+    0,
+    turnProjectionCacheTotalBytes + deltaBytes,
+  );
 }
 
 function findExtendableTurnProjectionBase(params: {
@@ -833,6 +869,7 @@ export function buildCompactTurnHookProjectionFromIndex(
 
   let anchorBaseLeafUuid: string | undefined;
   let anchorDepth = 0;
+  const anchorUuids: string[] = [];
   if (!hasManagedHeader && index.replayUuids.length > 0) {
     let cursor = index.leafUuid;
     const seen = new Set<string>();
@@ -850,6 +887,7 @@ export function buildCompactTurnHookProjectionFromIndex(
       if (!parentNode || !isTranscriptConversationRecord(parentNode)) {
         break;
       }
+      anchorUuids.unshift(cursor);
       cursor = node.parentUuid;
       anchorDepth += 1;
     }
@@ -861,8 +899,18 @@ export function buildCompactTurnHookProjectionFromIndex(
       anchorBaseLeafUuid = cursor;
     } else {
       anchorDepth = 0;
+      anchorUuids.length = 0;
     }
   }
+
+  const telemetryFilter = buildCompactTelemetryFilterFromIndex({
+    runtimeUuids: index.runtimeUuids,
+    physicalRecordCount: index.physicalRecords.length,
+    byUuidSize: index.byUuid.size,
+    hasGaps: index.gaps.length > 0,
+    anchorUuids,
+    deletedTelemetry: index.deletedTelemetry,
+  });
 
   return {
     filePath: index.filePath,
@@ -890,6 +938,7 @@ export function buildCompactTurnHookProjectionFromIndex(
     turnPromptIds,
     hookRecordsByPromptId,
     ...(appendState ? { appendState } : {}),
+    telemetryFilter,
   };
 }
 
@@ -1016,6 +1065,9 @@ export function serializePersistedTurnHookProjection(
     tp: [...projection.turnPromptIds],
     hk,
     ...(inc ? { inc } : {}),
+    ...(projection.telemetryFilter
+      ? { tf: serializeCompactTelemetryFilter(projection.telemetryFilter) }
+      : {}),
   });
   const bodySha256 = computeEnvelopeIntegritySha256(
     {
@@ -1236,6 +1288,19 @@ function parsePersistedTurnHookProjectionBody(
     };
   }
 
+  let telemetryFilter: CompactProjectionTelemetryFilter | undefined;
+  if (obj['tf'] !== undefined) {
+    telemetryFilter = parseCompactTelemetryFilter(obj['tf']);
+    if (
+      !telemetryFilter ||
+      (abl !== undefined &&
+        telemetryFilter.activeUuids !== undefined &&
+        telemetryFilter.anchorUuids?.length !== ad)
+    ) {
+      return undefined;
+    }
+  }
+
   return {
     filePath: header.filePath,
     fileIdentity,
@@ -1258,6 +1323,7 @@ function parsePersistedTurnHookProjectionBody(
     turnPromptIds,
     hookRecordsByPromptId,
     ...(appendState ? { appendState } : {}),
+    ...(telemetryFilter ? { telemetryFilter } : {}),
   };
 }
 
@@ -1329,6 +1395,21 @@ async function lookupPersistedTurnHookProjection(params: {
     return { kind: 'prefix', base: projection };
   }
   return { kind: 'miss' };
+}
+
+export function persistTurnHookProjection(params: {
+  runtimeBaseDir: string;
+  projection: CompactTurnHookProjection;
+}): Promise<void> {
+  return runOrSchedulePersistedTranscriptWrite({
+    runtimeBaseDir: params.runtimeBaseDir,
+    filePath: params.projection.filePath,
+    kind: 'projection',
+    snapshotSize: params.projection.snapshotSize,
+    lastUpdated: params.projection.lastUpdated,
+    fileIdentity: params.projection.fileIdentity,
+    run: () => writePersistedTurnHookProjection(params),
+  });
 }
 
 export async function writePersistedTurnHookProjection(params: {
@@ -1902,6 +1983,10 @@ async function tryExtendCompactTurnHookProjection(params: {
     >(base?.hookRecordsByPromptId ?? []),
     clonedHookGroups: new Set<string>(),
     deltaSeenUuids: new Set<string>(),
+    telemetryTracker: createDeltaTelemetryFilterTracker(
+      base?.telemetryFilter,
+      isCold,
+    ),
     deltaRecords: 0,
     baseLeaf: initialBaseLeaf,
     anchorLeaf: initialAnchorLeaf,
@@ -2007,6 +2092,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
 
     if (!isTranscriptConversationRecord(validated)) {
+      acc.telemetryTracker.onNonConversation();
       return true;
     }
 
@@ -2018,6 +2104,7 @@ async function tryExtendCompactTurnHookProjection(params: {
           acc.baseLeaf.length === 0 &&
           record.parentUuid === null)
       ) {
+        acc.telemetryTracker.onReanchor(record.uuid, true);
         acc.anchorLeaf = record.uuid;
         acc.anchorDepth = 1;
         acc.replayLength = acc.baseReplayLength + 1;
@@ -2025,6 +2112,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         acc.anchorLeaf !== undefined &&
         record.parentUuid === acc.anchorLeaf
       ) {
+        acc.telemetryTracker.onReanchor(record.uuid, false);
         acc.anchorLeaf = record.uuid;
         acc.anchorDepth += 1;
         acc.replayLength = acc.baseReplayLength + acc.anchorDepth;
@@ -2049,6 +2137,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         acc.baseLeaf.length === 0 &&
         record.parentUuid === null)
     ) {
+      acc.telemetryTracker.onConversation(record.uuid, true);
       position = acc.baseReplayLength;
       acc.baseReplayLength += 1;
       acc.replayLength = acc.baseReplayLength;
@@ -2059,6 +2148,7 @@ async function tryExtendCompactTurnHookProjection(params: {
       acc.anchorLeaf !== undefined &&
       record.parentUuid === acc.anchorLeaf
     ) {
+      acc.telemetryTracker.onConversation(record.uuid, false);
       position = acc.baseReplayLength + acc.anchorDepth;
       acc.baseReplayLength = position + 1;
       acc.replayLength = acc.baseReplayLength;
@@ -2535,6 +2625,7 @@ async function tryExtendCompactTurnHookProjection(params: {
             throw new Error('invalid collapsed bloom field');
           }
 
+          acc.telemetryTracker.onCollapsed();
           acc.baseLeaf = nextBaseLeaf;
           acc.anchorLeaf = nextAnchorLeaf ?? undefined;
           acc.anchorDepth = nextAnchorDepth;
@@ -2646,6 +2737,11 @@ async function tryExtendCompactTurnHookProjection(params: {
     acc.baseLeaf.length > 0 &&
     acc.anchorDepth >= 1 &&
     acc.anchorDepth < acc.replayLength;
+  const telemetryFilter = acc.telemetryTracker.finalize({
+    hasValidAnchor,
+    replayLength: acc.replayLength,
+    physicalRecordCount: acc.physicalRecordCount,
+  });
   const projection: CompactTurnHookProjection = {
     filePath,
     fileIdentity,
@@ -2677,6 +2773,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     turnPromptIds: acc.turnPromptIds,
     hookRecordsByPromptId: acc.hookRecordsByPromptId,
     ...(nextAppendState ? { appendState: nextAppendState } : {}),
+    ...(telemetryFilter ? { telemetryFilter } : {}),
   };
 
   if (heapBudgets && createTooLargeError) {
@@ -3178,7 +3275,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
                 }
                 putCachedTurnProjection(extended);
                 if (diskEligible) {
-                  await writePersistedTurnHookProjection({
+                  await persistTurnHookProjection({
                     runtimeBaseDir,
                     projection: extended,
                   });
@@ -3228,7 +3325,7 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
                 }
                 putCachedTurnProjection(cold);
                 if (diskEligible) {
-                  await writePersistedTurnHookProjection({
+                  await persistTurnHookProjection({
                     runtimeBaseDir,
                     projection: cold,
                   });

@@ -15,9 +15,7 @@ function str(v: Record<string, string | number> | undefined, key: string) {
 }
 
 export const MONITOR_MESSAGES_EN: Messages = {
-  'sidebar.liveMonitor': 'Live monitor',
   'monitor.title': 'Live monitor',
-  'monitor.subtitle': 'Watch concurrent sessions via shared live state',
   'monitor.summary.active': (v) => `${num(v, 'count')} active`,
   'monitor.summary.attention': (v) => `${num(v, 'count')} attention`,
   'monitor.summary.error': (v) =>
@@ -28,11 +26,8 @@ export const MONITOR_MESSAGES_EN: Messages = {
   'monitor.view.attention': 'Attention & errors',
   'monitor.view.workspace': 'By workspace',
   'monitor.view.lineage': 'Parent / child',
-  'monitor.searchPlaceholder': 'Filter by title, workspace, branch, PR…',
-  'monitor.searchClear': 'Clear filter',
   'monitor.showIdle': 'Show idle',
   'monitor.hideIdle': 'Active only',
-  'monitor.refresh': 'Refresh',
   'monitor.status.needsApproval': 'Needs approval',
   'monitor.status.askUserQuestion': 'Needs answer',
   'monitor.status.error': 'Turn error',
@@ -131,9 +126,7 @@ export const MONITOR_MESSAGES_EN: Messages = {
 };
 
 export const MONITOR_MESSAGES_ZH: Messages = {
-  'sidebar.liveMonitor': '实时监控墙',
   'monitor.title': '实时监控墙',
-  'monitor.subtitle': '基于共享 live-state 实时盯多路并发会话',
   'monitor.summary.active': (v) => `${num(v, 'count')} 活跃`,
   'monitor.summary.attention': (v) => `${num(v, 'count')} 待干预`,
   'monitor.summary.error': (v) => `${num(v, 'count')} 报错`,
@@ -143,11 +136,8 @@ export const MONITOR_MESSAGES_ZH: Messages = {
   'monitor.view.attention': '异常与待干预',
   'monitor.view.workspace': '按工作区分组',
   'monitor.view.lineage': '父子任务聚合',
-  'monitor.searchPlaceholder': '按标题、工作区、分支或 PR 过滤…',
-  'monitor.searchClear': '清除过滤',
   'monitor.showIdle': '显示空闲',
   'monitor.hideIdle': '仅看活跃',
-  'monitor.refresh': '刷新',
   'monitor.status.needsApproval': '待审批',
   'monitor.status.askUserQuestion': '待回答',
   'monitor.status.error': '回合报错',
@@ -235,9 +225,7 @@ export const MONITOR_MESSAGES_ZH: Messages = {
 };
 
 export const MONITOR_MESSAGES_ZH_TW: Messages = {
-  'sidebar.liveMonitor': '即時監控牆',
   'monitor.title': '即時監控牆',
-  'monitor.subtitle': '透過共用 live-state 即時掌握多路並行工作階段',
   'monitor.summary.active': (v) => `${num(v, 'count')} 進行中`,
   'monitor.summary.attention': (v) => `${num(v, 'count')} 待處理`,
   'monitor.summary.error': (v) => `${num(v, 'count')} 錯誤`,
@@ -247,11 +235,8 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
   'monitor.view.attention': '異常與待處理',
   'monitor.view.workspace': '依工作區分組',
   'monitor.view.lineage': '父子任務彙整',
-  'monitor.searchPlaceholder': '依標題、工作區、分支或 PR 篩選…',
-  'monitor.searchClear': '清除篩選',
   'monitor.showIdle': '顯示閒置',
   'monitor.hideIdle': '僅看進行中',
-  'monitor.refresh': '重新整理',
   'monitor.status.needsApproval': '待核准',
   'monitor.status.askUserQuestion': '待回覆',
   'monitor.status.error': '回合錯誤',
@@ -340,10 +325,7 @@ export const MONITOR_MESSAGES_ZH_TW: Messages = {
 };
 
 export const MONITOR_MESSAGES_RU: Messages = {
-  'sidebar.liveMonitor': 'Монитор сессий',
   'monitor.title': 'Монитор сессий',
-  'monitor.subtitle':
-    'Наблюдение за параллельными сессиями через общий live-state',
   'monitor.summary.active': (v) => `Активных: ${num(v, 'count')}`,
   'monitor.summary.attention': (v) => `Требуют внимания: ${num(v, 'count')}`,
   'monitor.summary.error': (v) => `Ошибок: ${num(v, 'count')}`,
@@ -353,11 +335,8 @@ export const MONITOR_MESSAGES_RU: Messages = {
   'monitor.view.attention': 'Ошибки и внимание',
   'monitor.view.workspace': 'По рабочим областям',
   'monitor.view.lineage': 'Родитель / дочерние',
-  'monitor.searchPlaceholder': 'Фильтр по названию, области, ветке, PR…',
-  'monitor.searchClear': 'Сбросить фильтр',
   'monitor.showIdle': 'Показать неактивные',
   'monitor.hideIdle': 'Только активные',
-  'monitor.refresh': 'Обновить',
   'monitor.status.needsApproval': 'Ждёт одобрения',
   'monitor.status.askUserQuestion': 'Ждёт ответа',
   'monitor.status.error': 'Ошибка хода',
@@ -446,9 +425,7 @@ export const MONITOR_MESSAGES_RU: Messages = {
 };
 
 export const MONITOR_MESSAGES_AR: Messages = {
-  'sidebar.liveMonitor': 'لوحة المراقبة الحية',
   'monitor.title': 'لوحة المراقبة الحية',
-  'monitor.subtitle': 'متابعة الجلسات المتزامنة عبر حالة البث المشتركة',
   'monitor.summary.active': (v) => `نشطة: ${num(v, 'count')}`,
   'monitor.summary.attention': (v) => `تحتاج تدخلاً: ${num(v, 'count')}`,
   'monitor.summary.error': (v) => `أخطاء: ${num(v, 'count')}`,
@@ -458,11 +435,8 @@ export const MONITOR_MESSAGES_AR: Messages = {
   'monitor.view.attention': 'الأخطاء والتدخل',
   'monitor.view.workspace': 'حسب مساحة العمل',
   'monitor.view.lineage': 'الأصل والفرع',
-  'monitor.searchPlaceholder': 'تصفية حسب العنوان أو المساحة أو الفرع أو PR…',
-  'monitor.searchClear': 'مسح التصفية',
   'monitor.showIdle': 'إظهار الخاملة',
   'monitor.hideIdle': 'النشطة فقط',
-  'monitor.refresh': 'تحديث',
   'monitor.status.needsApproval': 'بانتظار الموافقة',
   'monitor.status.askUserQuestion': 'بانتظار الإجابة',
   'monitor.status.error': 'خطأ في الدور',

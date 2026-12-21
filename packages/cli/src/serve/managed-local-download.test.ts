@@ -208,7 +208,7 @@ describe('Managed server first-use download', () => {
         : new Response('', { status: 404 }),
     );
     await expect(install()).rejects.toThrow(
-      /not published yet.*HTTP 403.*HTTP 404.*QWEN_MANAGED_LOCAL_RUNTIME_DIR.*npm run dev:managed-local/,
+      /not published yet.*HTTP 403.*HTTP 404.*Retry shortly or upgrade to a newer CLI release\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
     );
   });
 
@@ -240,7 +240,7 @@ describe('Managed server first-use download', () => {
       throw new TypeError('connect ECONNREFUSED');
     });
     await expect(install()).rejects.toThrow(
-      /not found on one mirror and another failed with a network error.*npm run dev:managed-local/,
+      /not found on one mirror and another failed with a network error.*upgrade to a newer CLI release if v0\.25\.4-preview\.1 has no published Managed runtime artifacts\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
     );
   });
 
@@ -292,7 +292,7 @@ describe('Managed server first-use download', () => {
         : response(String(url)),
     );
     await expect(install()).rejects.toThrow(
-      /downloaded artifacts failed verification.*Server checksum mismatch.*QWEN_MANAGED_LOCAL_RUNTIME_DIR/,
+      /downloaded artifacts failed verification.*Server checksum mismatch.*Retry later or upgrade to a newer CLI release\. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally verified runtime directory, or run `npm run dev:managed-local` from a source checkout\.$/,
     );
   });
 

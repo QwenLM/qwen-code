@@ -595,13 +595,32 @@ describe('workspace-github-pr-actions route', () => {
 
     const enabled = await request(app)
       .post(`${base}/auto-merge`)
-      .send({ method: 'squash', expectedHeadSha: HEAD });
+      .send({ method: 'squash', expectedHeadSha: HEAD, commitMessage: '' });
     expect(enabled.status).toBe(200);
     expect(enabled.body).toEqual({
       autoMergeEnabled: true,
       method: 'squash',
       enabledAt: '2026-12-17T00:00:00Z',
     });
+    expect(enableAutoMerge).toHaveBeenCalledWith(
+      'https://github.com/o/r/pull/42',
+      primary.workspaceCwd,
+      expect.objectContaining({
+        method: 'squash',
+        expectedHeadSha: HEAD,
+        commitMessage: '',
+      }),
+    );
+
+    const badRebaseMessage = await request(app)
+      .post(`${base}/auto-merge`)
+      .send({
+        method: 'rebase',
+        expectedHeadSha: HEAD,
+        commitMessage: 'Custom message not allowed on rebase',
+      });
+    expect(badRebaseMessage.status).toBe(400);
+    expect(badRebaseMessage.body.code).toBe('invalid_pr_action');
 
     const disabled = await request(app)
       .post(`${base}/auto-merge/disable`)
