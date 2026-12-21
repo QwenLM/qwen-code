@@ -720,7 +720,7 @@ describe('createInboxActionExecutor autopilot guards', () => {
     await undoPromise;
   });
 
-  it('pending undos do not consume the normal history cap', async () => {
+  it('pending undos do not consume the normal history cap and reject new pending slots when full', async () => {
     const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-pending-cap-'));
     tempDirs.push(dir);
     const fp = join(dir, 'audit.json');
@@ -739,21 +739,24 @@ describe('createInboxActionExecutor autopilot guards', () => {
         }),
       }),
     );
+    const pendingExecIds: string[] = [];
     const undoPromises: Array<Promise<unknown>> = [];
     for (let i = 0; i < 3; i++) {
       ex.registerCandidates([
         c(`p-${i}`, `s-${i}`, { source: 'autopilot', eventId: `evt-p-${i}` }),
       ]);
       const [e] = await ex.execute({ actionIds: [`p-${i}`], confirmed: true });
+      pendingExecIds.push(e.executionId);
       undoPromises.push(ex.undo(e.executionId));
     }
     expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(3);
+    const restoredUnarchive = vi.fn(ok);
     const restored = createInboxActionExecutor(
       mkDeps({
         auditFilePath: fp,
         maxAuditEntries: 3,
         maxSuppressionEntries: 3,
-        unarchiveSession: vi.fn(ok),
+        unarchiveSession: restoredUnarchive,
       }),
     );
     restored.registerCandidates([
@@ -768,17 +771,196 @@ describe('createInboxActionExecutor autopilot guards', () => {
     expect(
       restored.listAudit().some((e) => e.executionId === newEntry.executionId),
     ).toBe(true);
-    const disk = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    const diskBefore = JSON.parse(fs.readFileSync(fp, 'utf8'));
     expect(
-      disk.entries.some(
+      diskBefore.entries.some(
         (e: { executionId: string }) => e.executionId === newEntry.executionId,
       ),
     ).toBe(true);
-    expect(disk.pending).toHaveLength(3);
+    expect(diskBefore.pending).toHaveLength(3);
+
+    // Queue is at capacity (3/3): starting a 4th pending undo must fail closed
+    // with 503 before touching the session and keep all 3 existing pendings intact.
+    await expect(restored.undo(newEntry.executionId)).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(restoredUnarchive).not.toHaveBeenCalled();
+    const diskAfter503 = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    expect(
+      diskAfter503.pending.map((p: { executionId: string }) => p.executionId),
+    ).toEqual([...pendingExecIds].reverse());
+    for (let i = 0; i < 3; i++) {
+      expect(
+        restored.isAutopilotSuppressed({
+          workspaceId: 'ws-1',
+          sessionId: `s-${i}`,
+          eventId: `evt-p-${i}`,
+          eventVersion: 'ver-1',
+        }),
+      ).toBe(true);
+    }
+
+    // Retrying an existing pending ID still succeeds when at capacity and frees a slot.
+    const retriedExisting = await restored.undo(pendingExecIds[0]!);
+    expect(retriedExisting.status).toBe('undone');
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(2);
+
+    // Now the new archive can be undone cleanly.
     const undone = await restored.undo(newEntry.executionId);
     expect(undone.status).toBe('undone');
     resolveGate();
     await Promise.all(undoPromises);
+  });
+
+  it('fails closed without archiving when supersession recovery returns not ok', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-supersede-unarchive-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let resolveGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      resolveGate = r;
+    });
+    const ex1 = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        unarchiveSession: vi.fn(async () => {
+          await gate;
+          return { ok: true as const };
+        }),
+      }),
+    );
+    ex1.registerCandidates([
+      c('a-1', 's-1', { source: 'autopilot', eventId: 'evt-1' }),
+    ]);
+    const [e1] = await ex1.execute({ actionIds: ['a-1'], confirmed: true });
+    const undoPromise = ex1.undo(e1.executionId);
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(1);
+
+    const archiveSession = vi.fn(ok);
+    const ex2 = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        archiveSession,
+        unarchiveSession: vi.fn(async () => ({
+          ok: false as const,
+          reason: 'Session "s-1" is being archived or unarchived; retry later.',
+        })),
+      }),
+    );
+    ex2.registerCandidates([
+      c('a-2', 's-1', { source: 'manual', eventId: 'evt-2' }),
+    ]);
+    const [rearchive] = await ex2.execute({
+      actionIds: ['a-2'],
+      confirmed: true,
+    });
+    expect(rearchive.status).toBe('failed');
+    expect(rearchive.detail).toContain('retry later');
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(1);
+    expect(
+      ex2.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's-1',
+        eventId: 'evt-2',
+        eventVersion: 'ver-1',
+      }),
+    ).toBe(true);
+    resolveGate();
+    await undoPromise;
+  });
+
+  it('restores trimmed suppression tombstone and lifts when confirmed undo commit write fails', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-single-write-revert-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    let clock = 1000;
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 5,
+        maxSuppressionEntries: 1,
+        now: () => ++clock,
+      }),
+    );
+    // Fill suppression cap with s-old and record a session lift on s-old.
+    ex.registerCandidates([
+      c('old-1', 's-old', { source: 'autopilot', eventId: 'evt-old-1' }),
+    ]);
+    const [old1] = await ex.execute({ actionIds: ['old-1'], confirmed: true });
+    await ex.undo(old1.executionId);
+    ex.registerCandidates([
+      c('old-2', 's-old', { source: 'manual', eventId: 'evt-old-2' }),
+    ]);
+    await ex.execute({ actionIds: ['old-2'], confirmed: true });
+    expect(
+      ex.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's-old',
+        eventId: 'evt-old-1',
+        eventVersion: 'ver-1',
+      }),
+    ).toBe(true);
+    expect(
+      ex.isAutopilotSuppressed({
+        workspaceId: 'ws-1',
+        sessionId: 's-old',
+        eventId: 'evt-old-3',
+        eventVersion: 'ver-1',
+      }),
+    ).toBe(false);
+
+    // Archive s-new, then make dir read-only during unarchiveSession so the
+    // pending write succeeds while commitConfirmedUndo's single write throws 502.
+    ex.registerCandidates([
+      c('new-1', 's-new', { source: 'autopilot', eventId: 'evt-new-1' }),
+    ]);
+    const [new1] = await ex.execute({ actionIds: ['new-1'], confirmed: true });
+    const failingCommit = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        maxAuditEntries: 5,
+        maxSuppressionEntries: 1,
+        now: () => ++clock,
+        unarchiveSession: vi.fn(async () => {
+          fs.chmodSync(dir, 0o500);
+          return { ok: true as const };
+        }),
+      }),
+    );
+    try {
+      await expect(failingCommit.undo(new1.executionId)).rejects.toMatchObject({
+        status: 502,
+      });
+      // Both s-old's original event tombstone and its session lift must survive the revert.
+      expect(
+        failingCommit.isAutopilotSuppressed({
+          workspaceId: 'ws-1',
+          sessionId: 's-old',
+          eventId: 'evt-old-1',
+          eventVersion: 'ver-1',
+        }),
+      ).toBe(true);
+      expect(
+        failingCommit.isAutopilotSuppressed({
+          workspaceId: 'ws-1',
+          sessionId: 's-old',
+          eventId: 'evt-old-3',
+          eventVersion: 'ver-1',
+        }),
+      ).toBe(false);
+      // s-new stays suppressed via pending.
+      expect(
+        failingCommit.isAutopilotSuppressed({
+          workspaceId: 'ws-1',
+          sessionId: 's-new',
+          eventId: 'evt-new-1',
+          eventVersion: 'ver-1',
+        }),
+      ).toBe(true);
+    } finally {
+      fs.chmodSync(dir, 0o700);
+    }
   });
 
   it('restore keeps pending entries from an oversized snapshot', async () => {
@@ -834,5 +1016,51 @@ describe('createInboxActionExecutor autopilot guards', () => {
     const retried = await ex.undo('exec-pending');
     expect(retried.status).toBe('undone');
     expect(JSON.parse(fs.readFileSync(fp, 'utf8')).pending).toHaveLength(0);
+  });
+
+  it('keeps indexed isAutopilotSuppressed consistent across equal-timestamp archive, undo, lift, and re-undo transitions', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-idx-tiebreak-'));
+    tempDirs.push(dir);
+    const fp = join(dir, 'audit.json');
+    const ex = createInboxActionExecutor(
+      mkDeps({
+        auditFilePath: fp,
+        now: () => 5000,
+      }),
+    );
+    const t1 = {
+      workspaceId: 'ws-1',
+      sessionId: 's-tie',
+      eventId: 'evt-1',
+      eventVersion: 'ver-1',
+    };
+    const t2 = { ...t1, eventId: 'evt-2', eventVersion: 'ver-2' };
+    expect(ex.isAutopilotSuppressed(t1)).toBe(false);
+
+    ex.registerCandidates([
+      c('a1', 's-tie', { source: 'autopilot', eventId: 'evt-1' }),
+    ]);
+    const [e1] = await ex.execute({ actionIds: ['a1'], confirmed: true });
+    expect(ex.isAutopilotSuppressed(t1)).toBe(false);
+
+    await ex.undo(e1.executionId);
+    expect(ex.isAutopilotSuppressed(t1)).toBe(true);
+    expect(ex.isAutopilotSuppressed(t2)).toBe(true);
+
+    // Manual re-archive at the exact same timestamp lifts session-level suppression
+    // while keeping the undone event version protected.
+    ex.registerCandidates([
+      c('a2', 's-tie', { source: 'manual', eventId: 'evt-2' }),
+    ]);
+    const [e2] = await ex.execute({ actionIds: ['a2'], confirmed: true });
+    expect(ex.isAutopilotSuppressed(t1)).toBe(true);
+    expect(ex.isAutopilotSuppressed(t2)).toBe(false);
+
+    // Re-undoing at the same timestamp restores session-level suppression.
+    await ex.undo(e2.executionId);
+    expect(ex.isAutopilotSuppressed(t2)).toBe(true);
+    expect(
+      ex.isAutopilotSuppressed({ ...t1, eventId: 'evt-3', eventVersion: 'v3' }),
+    ).toBe(true);
   });
 });
