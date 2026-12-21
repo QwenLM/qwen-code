@@ -289,6 +289,8 @@ describe('sedEditParser', () => {
     expect(parseSedEditCommand("sed -i 's/a\\|ab/X/' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -i 's/foo\\|foobar/X/' f.txt")).toBeNull();
     expect(parseSedEditCommand("sed -E -i 's/x|xy/X/' f.txt")).toBeNull();
+    // Equal-length ungrouped branches are not a blanket top-level decline.
+    expect(applySed("sed -i 's/a\\|b/X/g' f.txt", 'ab\n')).toBe('XX\n');
   });
 
   it('simulates equal-length alternation branches', () => {
