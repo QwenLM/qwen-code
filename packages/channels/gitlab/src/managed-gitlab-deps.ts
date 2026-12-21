@@ -11,7 +11,6 @@ import {
 import {
   GITLAB_API_TIMEOUT_MS,
   GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES,
-  isDefinitiveGitlabHttpStatus,
   isValidGitlabProjectPath,
   type GitlabTargetType,
   type GitlabTodo,
@@ -228,7 +227,6 @@ function isDefinitiveGitlabJsonFailure(
   return (
     parsed !== undefined &&
     Object.keys(parsed).length > 0 &&
-    isDefinitiveGitlabHttpStatus(status) &&
     GITLAB_DEFINITIVE_NOTE_HTTP_STATUSES.has(status)
   );
 }

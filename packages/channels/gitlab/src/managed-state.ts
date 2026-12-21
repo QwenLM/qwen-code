@@ -36,6 +36,7 @@ export interface ManagedGitlabOutboundSegment {
 
 export interface ManagedGitlabCursor {
   initialized: boolean;
+  initialTodoId: number;
   lastTodoId: number;
   dispatchedTodos: string[];
 }
@@ -121,13 +122,17 @@ function validPendingEvent(entry: unknown): boolean {
 function validCursor(cursor: unknown): boolean {
   if (!isPlainObject(cursor)) return false;
   const initialized = cursor['initialized'];
+  const initialTodoId = cursor['initialTodoId'];
   const lastTodoId = cursor['lastTodoId'];
   const dispatchedTodos = cursor['dispatchedTodos'];
   return (
     typeof initialized === 'boolean' &&
+    typeof initialTodoId === 'number' &&
+    Number.isSafeInteger(initialTodoId) &&
+    initialTodoId >= 0 &&
     typeof lastTodoId === 'number' &&
     Number.isSafeInteger(lastTodoId) &&
-    lastTodoId >= 0 &&
+    lastTodoId >= initialTodoId &&
     Array.isArray(dispatchedTodos) &&
     dispatchedTodos.length <= DISPATCHED_TODOS_LIMIT &&
     dispatchedTodos.every(

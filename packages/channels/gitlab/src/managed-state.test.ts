@@ -99,6 +99,7 @@ describe('ManagedGitlabStateStore', () => {
       instanceRefusals: 0,
       cursor: {
         initialized: true,
+        initialTodoId: 95,
         lastTodoId: 100,
         dispatchedTodos: ['gitlab:todo:99'],
       },
@@ -137,6 +138,7 @@ describe('ManagedGitlabStateStore', () => {
       generation: 1,
       cursor: {
         initialized: true,
+        initialTodoId: 5,
         lastTodoId: 10,
         dispatchedTodos: ['gitlab:todo:9'],
       },
@@ -158,6 +160,17 @@ describe('ManagedGitlabStateStore', () => {
       validManagedGitlabState({
         ...valid,
         cursor: { initialized: true, lastTodoId: -1, dispatchedTodos: [] },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
+          initialTodoId: 11,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+        },
       }),
     ).toBe(false);
     expect(

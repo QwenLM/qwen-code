@@ -256,6 +256,7 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
     await adapter.tick(); // initialize cursor on empty list
     expect(JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor).toEqual({
       initialized: true,
+      initialTodoId: 0,
       lastTodoId: 0,
       dispatchedTodos: [],
     });
@@ -702,6 +703,89 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
     await adapter.disconnect();
   });
 
+  it('recovers a todo omitted by a recurring tail-page skew instead of filtering it permanently', async () => {
+    let todos: GitlabTodo[] = [];
+    let triggerEnabled = true;
+    let restorePending = false;
+    const pageCounts: Record<number, number> = {
+      1: 0,
+      2: 0,
+      3: 0,
+      4: 0,
+      5: 0,
+    };
+    const markedDone: number[] = [];
+    const baseUrl = await startGitlab((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v4/user') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 1, username: 'qwen-bot' }));
+        return;
+      }
+      if (req.method === 'GET' && req.url.startsWith('/api/v4/todos?')) {
+        const url = new URL(req.url, 'https://gitlab.invalid');
+        const page = Number(url.searchParams.get('page'));
+        pageCounts[page] = (pageCounts[page] ?? 0) + 1;
+        if (triggerEnabled && page === 5) {
+          todos = todos.filter((todo) => todo.id !== 420);
+          restorePending = true;
+        }
+        if (page === 4 && restorePending && pageCounts[4] % 2 === 0) {
+          restorePending = false;
+          todos = [...todos, makeTodo(420)];
+        }
+        const sorted = [...todos].sort((a, b) => b.id - a.id);
+        const slice = sorted.slice((page - 1) * 100, page * 100);
+        const hasNext = sorted.length > page * 100;
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-next-page': hasNext ? String(page + 1) : '',
+        });
+        res.end(JSON.stringify(slice));
+        return;
+      }
+      const doneMatch = /^\/api\/v4\/todos\/(\d+)\/mark_as_done$/.exec(req.url);
+      if (req.method === 'POST' && doneMatch) {
+        const id = Number(doneMatch[1]);
+        markedDone.push(id);
+        todos = todos.filter((todo) => todo.id !== id);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id, state: 'done' }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: `unexpected ${req.url}` }));
+    });
+
+    const plane = new ControlPlane();
+    const logs: string[] = [];
+    const adapter = createAdapter(baseUrl, plane, logs);
+    await adapter.connect();
+    await adapter.tick();
+    for (const page of Object.keys(pageCounts)) pageCounts[Number(page)] = 0;
+
+    todos = Array.from({ length: 420 }, (_, i) => makeTodo(i + 1));
+    await adapter.tick();
+    const firstBatch = plane.admitted.map((event) => event.platformEventId);
+    expect(firstBatch).toHaveLength(32);
+    expect(firstBatch).not.toContain('gitlab:todo:20');
+    expect(logs.some((line) => line.includes('todo poll failed'))).toBe(false);
+
+    triggerEnabled = false;
+    restorePending = false;
+    await adapter.tick();
+    const admittedIds = plane.admitted.map((event) => event.platformEventId);
+    expect(admittedIds.filter((id) => id === 'gitlab:todo:20')).toHaveLength(1);
+    expect(markedDone.filter((id) => id === 20)).toEqual([20]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor,
+    ).toMatchObject({
+      initialized: true,
+      initialTodoId: 0,
+      lastTodoId: 64,
+    });
+    await adapter.disconnect();
+  });
+
   it('retries a rate-limited page within the scan and holds the cursor when 429 persists', async () => {
     let todos: GitlabTodo[] = [];
     let rateLimitPage2 = false;
@@ -835,6 +919,7 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
     expect(markedDone).toEqual([]);
     expect(JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor).toEqual({
       initialized: true,
+      initialTodoId: 10_000,
       lastTodoId: 10_000,
       dispatchedTodos: [],
     });

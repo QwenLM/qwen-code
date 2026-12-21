@@ -445,7 +445,12 @@ export class ManagedGitlabAdapter {
       this.state = this.store.load() ?? {
         version: 1,
         generation: 1,
-        cursor: { initialized: false, lastTodoId: 0, dispatchedTodos: [] },
+        cursor: {
+          initialized: false,
+          initialTodoId: 0,
+          lastTodoId: 0,
+          dispatchedTodos: [],
+        },
         pending: [],
         outbound: [],
       };
@@ -567,6 +572,15 @@ export class ManagedGitlabAdapter {
     }
   }
 
+  private markTodoHandled(eventId: string, todoId: number): boolean {
+    const state = this.state!;
+    const previousDispatched = state.cursor.dispatchedTodos;
+    this.recordDispatched(eventId);
+    if (this.advanceCursorOnly(todoId)) return true;
+    state.cursor.dispatchedTodos = previousDispatched;
+    return false;
+  }
+
   private async pollInbound(): Promise<void> {
     const state = this.state!;
     if (
@@ -603,16 +617,19 @@ export class ManagedGitlabAdapter {
     );
 
     if (!state.cursor.initialized) {
+      const prevInitialTodoId = state.cursor.initialTodoId;
       const prevLastTodoId = state.cursor.lastTodoId;
       const maxId = validTodos.reduce(
         (max, todo) => (todo.id > max ? todo.id : max),
         prevLastTodoId,
       );
+      state.cursor.initialTodoId = maxId;
       state.cursor.lastTodoId = maxId;
       state.cursor.initialized = true;
       try {
         this.persist();
       } catch (error) {
+        state.cursor.initialTodoId = prevInitialTodoId;
         state.cursor.lastTodoId = prevLastTodoId;
         state.cursor.initialized = false;
         this.log(
@@ -622,8 +639,11 @@ export class ManagedGitlabAdapter {
       return;
     }
 
+    // Keep the initialization high-water immutable so a pending todo missed
+    // by a page-boundary skew can still be admitted when a later listing
+    // returns it, while historical pending todos are never replayed.
     const newTodos = validTodos
-      .filter((todo) => todo.id > state.cursor.lastTodoId)
+      .filter((todo) => todo.id > state.cursor.initialTodoId)
       .sort((a, b) => a.id - b.id);
 
     let stagedAny = false;
@@ -649,7 +669,7 @@ export class ManagedGitlabAdapter {
       }
 
       if (todo.target_type !== 'Issue' && todo.target_type !== 'MergeRequest') {
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
       const targetType: GitlabTargetType =
@@ -662,7 +682,7 @@ export class ManagedGitlabAdapter {
         !Number.isSafeInteger(iid) ||
         iid < 1
       ) {
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -671,7 +691,7 @@ export class ManagedGitlabAdapter {
         !authorUsername ||
         authorUsername.toLowerCase() === this.botUsername!.toLowerCase()
       ) {
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -680,7 +700,7 @@ export class ManagedGitlabAdapter {
         todo.action_name,
       );
       if (!template) {
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -689,7 +709,7 @@ export class ManagedGitlabAdapter {
         this.log(
           `Managed GitLab project ${normalizedProject} is not allowed; todo ${todo.id} skipped.`,
         );
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -698,7 +718,7 @@ export class ManagedGitlabAdapter {
         this.log(
           `Managed GitLab sender ${senderId} is not allowed; todo ${todo.id} skipped.`,
         );
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -732,7 +752,7 @@ export class ManagedGitlabAdapter {
             this.log(
               `Managed GitLab drops unreadable target ${rawProjectPath} ${targetType}:${iid} for todo ${todo.id}: ${String(error)}`,
             );
-            if (!this.advanceCursorOnly(todo.id)) return;
+            if (!this.markTodoHandled(eventId, todo.id)) return;
             continue;
           }
           this.log(
@@ -748,7 +768,7 @@ export class ManagedGitlabAdapter {
         : description || todo.body || '';
       const cleanedBody = stripBotMention(rawBody, this.botUsername!).trim();
       if (!cleanedBody) {
-        if (!this.advanceCursorOnly(todo.id)) return;
+        if (!this.markTodoHandled(eventId, todo.id)) return;
         continue;
       }
 
@@ -796,7 +816,7 @@ export class ManagedGitlabAdapter {
       const previousPending = state.pending;
       const previousLastTodoId = state.cursor.lastTodoId;
       state.pending = [...state.pending, { eventId, event }];
-      state.cursor.lastTodoId = todo.id;
+      state.cursor.lastTodoId = Math.max(previousLastTodoId, todo.id);
       try {
         this.persist();
       } catch (error) {

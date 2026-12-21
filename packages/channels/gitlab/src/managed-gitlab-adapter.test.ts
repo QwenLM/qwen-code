@@ -412,6 +412,7 @@ describe('ManagedGitlabAdapter', () => {
     const afterInit = JSON.parse(readFileSync(adapter.stateFile, 'utf8'));
     expect(afterInit.cursor).toEqual({
       initialized: true,
+      initialTodoId: 50,
       lastTodoId: 50,
       dispatchedTodos: [],
     });
@@ -470,13 +471,71 @@ describe('ManagedGitlabAdapter', () => {
       true,
     );
 
-    // Re-listing already-dispatched todo 57 does not re-admit.
-    todosQueue.push([makeTodo(57)]);
+    // Re-listing already-dispatched todo 57 does not re-admit, and a
+    // previously skipped todo is not re-logged.
+    todosQueue.push([makeTodo(57), makeTodo(55)]);
     await adapter.tick();
     expect(plane.admitted).toHaveLength(2);
+    expect(
+      logs.filter((line) => line.includes('other/project is not allowed')),
+    ).toHaveLength(1);
 
     await adapter.disconnect();
     expect(plane.disconnected).toBe(1);
+  });
+
+  it('recovers a late-visible todo without moving the high-water cursor backwards', async () => {
+    const { adapter, plane, todosQueue } = setup({
+      allowedProjects: ['owner/repo'],
+    });
+    await adapter.connect();
+    todosQueue.push([]);
+    await adapter.tick();
+
+    const firstBatch = [
+      ...[1, 2, 3, 4].map((id) => makeTodo(id)),
+      ...Array.from({ length: 28 }, (_, i) => makeTodo(i + 6)),
+    ];
+    todosQueue.push(firstBatch);
+    await adapter.tick();
+    expect(plane.admitted).toHaveLength(32);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(33);
+
+    todosQueue.push([makeTodo(5)]);
+    await adapter.tick();
+    expect(plane.admitted.map((event) => event.platformEventId)).toContain(
+      'gitlab:todo:5',
+    );
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(33);
+    await adapter.disconnect();
+  });
+
+  it('keeps historical pending todos at or below the initialization baseline skipped', async () => {
+    const { adapter, plane, todosQueue, markedDone } = setup({
+      allowedProjects: ['owner/repo'],
+    });
+    await adapter.connect();
+    todosQueue.push([makeTodo(50), makeTodo(20)]);
+    await adapter.tick();
+
+    todosQueue.push([makeTodo(50), makeTodo(20), makeTodo(51)]);
+    await adapter.tick();
+    expect(plane.admitted.map((event) => event.platformEventId)).toEqual([
+      'gitlab:todo:51',
+    ]);
+    expect(markedDone).toEqual([51]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor,
+    ).toMatchObject({
+      initialized: true,
+      initialTodoId: 50,
+      lastTodoId: 51,
+    });
+    await adapter.disconnect();
   });
 
   it('keeps explicit allowlisted projects when groups also contains "*" for inbound and outbound paths', async () => {

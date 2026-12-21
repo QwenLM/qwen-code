@@ -746,6 +746,47 @@ describe('createManagedGitlabClient against real local HTTP server', () => {
     expect(page1Calls).toBe(3);
   });
 
+  it('treats invalid X-Total headers as unavailable and requires two identical scans', async () => {
+    let page1Calls = 0;
+    let page2Calls = 0;
+    const { settings } = await startFakeGitlab((req) => {
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=1') {
+        page1Calls += 1;
+        return {
+          status: 200,
+          body:
+            page1Calls <= 3 ? [{ id: 3 }, { id: 2 }] : [{ id: 4 }, { id: 3 }],
+          headers: { 'x-next-page': '2', 'x-total': 'abc' },
+        };
+      }
+      if (req.url === '/api/v4/todos?state=pending&per_page=100&page=2') {
+        page2Calls += 1;
+        return {
+          status: 200,
+          body: page2Calls === 1 ? [{ id: 1 }] : [{ id: 2 }, { id: 1 }],
+          headers: { 'x-next-page': '', 'x-total': 'abc' },
+        };
+      }
+      return { status: 404, body: { message: 'unexpected route' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    await expect(client.listPendingTodos()).rejects.toThrow(
+      /confirmation scans/,
+    );
+    expect(page1Calls).toBe(6);
+  });
+
+  it('does not repeat a single-page scan when X-Total is unavailable', async () => {
+    let requests = 0;
+    const { settings } = await startFakeGitlab(() => {
+      requests += 1;
+      return { status: 200, body: [{ id: 1 }], headers: { 'x-next-page': '' } };
+    });
+    const client = await createManagedGitlabClient(settings);
+    expect(await client.listPendingTodos()).toEqual([{ id: 1 }]);
+    expect(requests).toBe(1);
+  });
+
   it('requires two identical scans when X-Total is unavailable', async () => {
     let page1Calls = 0;
     let page2Calls = 0;
