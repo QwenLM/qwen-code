@@ -177,23 +177,20 @@ final class JournalWriterLifecycle {
         fencing.checkLifecycleWriter(tenantId, sessionId, authority);
         JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         validateLeaseMillis(request.leaseMillis());
-        // Acquisition stays serialized with an in-flight delete/retire: while
-        // a Session has no head row, the tenant CAS row is the only ordering
-        // point, so it stays. Both acquisitions run in the codebase-wide
-        // placement-before-publication order, bounded — a held row degrades
-        // to a named failure instead of a silent wedge or a 1213 (#13800).
-        // Placement must precede the drain admission check below: begin paths
-        // insert drain rows only after locking placement, so checking the
-        // drain first would take its gap lock and deadlock against a
-        // lifecycle that already holds placement (#13800).
-        // requireSessionOpen must run after the CAS guard: it is this
-        // transaction's first consistent read, so its REPEATABLE READ
-        // snapshot only sees a retirement committed underneath the CAS wait
-        // if it is pinned after that wait (#13800 R2).
-        JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenantId,
-                JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
-        JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
-                tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+        // A first acquisition, or one with a lifecycle authority, keeps both
+        // tenant guards before the Session root, in the placement-before-
+        // publication order and bounded so a held row fails named (#13800):
+        // while a Session has no head row, the tenant CAS row is the only
+        // ordering point against an in-flight delete/retire. Re-acquiring an
+        // established head is ordered by the Session root, the storage rows and
+        // the head instead (#20962), except on external storage, whose execution
+        // membership locks the owner row before the Session row.
+        if (authority != null || !reacquiresWithoutGuards(tenantId, sessionId, request.workspaceId())) {
+            JournalFencing.lockBounded(() -> JdbcWorkspaceLifecycleStore.lockPlacement(jdbc, tenantId,
+                    JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+            JournalFencing.lockBounded(() -> ToolPublicationRetentionStore.lockTenant(jdbc,
+                    tenantId, JournalFencing.GUARD_ACQUIRE_TIMEOUT_SECONDS));
+        }
         fencing.lockSessionFirst(tenantId, sessionId);
         WorkspaceMigrationAdmission.requireSessionOpenForAdmission(jdbc, tenantId, sessionId, request.workspaceId());
         // The read above pinned the snapshot, and stream and head rows are never
@@ -313,6 +310,18 @@ final class JournalWriterLifecycle {
         return advertise(new WriterGrant(generation, JournalStoreRows.epochMillis(leaseUntil),
                 head.journalRevision(), head.committedSequence(),
                 head.lastCommitDigest(), head.activationEpoch(), false), bootEpoch != null);
+    }
+
+    // Head rows are never deleted and only turn from HARNESS into
+    // MANAGED_SESSION, so a MANAGED_SESSION head read before any lock stays.
+    private boolean reacquiresWithoutGuards(String tenantId, String sessionId, String workspaceId) {
+        if (jdbc.queryForList("SELECT 1 FROM ma_session_head WHERE tenant_id = ? AND harness_session_id = ?"
+                + " AND head_kind = 'MANAGED_SESSION'", tenantId, sessionId).isEmpty()) {
+            return false;
+        }
+        String storage = WorkspaceMigrationAdmission.sessionStorage(jdbc, tenantId, sessionId, workspaceId);
+        return storage == null || jdbc.queryForList("SELECT 1 FROM ma_storage WHERE tenant_id = ? AND storage_id = ?"
+                + " AND storage_kind IN ('EXTERNAL', 'EPHEMERAL')", tenantId, storage).isEmpty();
     }
 
     WriterGrant renewWriter(String tenantId, String sessionId, String writerToken,
