@@ -38,6 +38,7 @@ vi.mock('../ChatEditor', async () => {
 });
 
 import { ManagedSessionsPage } from './ManagedSessionsPage';
+import { ManagedGatewayContext } from './ManagedStandaloneSidebar';
 import {
   emptyManagedEventStream,
   makeManagedSessionSummary as makeSummary,
@@ -147,6 +148,7 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
   function renderBackgroundPollFixture(
     initialBackground: ManagedAgentSessionSummary,
     nextBackground: () => ManagedAgentSessionSummary,
+    options: { gateway?: boolean } = {},
   ) {
     const selected = makeSummary('s1', { phase: 'completed', updatedAt: 100 });
     const getSession = vi.fn(async (id: string) =>
@@ -175,6 +177,7 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
     });
     const provider = {
       storageKey: 'test-bg-poll-equality',
+      ...(options.gateway ? { titleSearch: true } : {}),
       listSessions: vi.fn().mockResolvedValue({
         sessions: [selected, initialBackground],
         nextCursor: undefined,
@@ -193,14 +196,23 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
       backgroundCalls: () =>
         getSession.mock.calls.filter(([id]) => id === 's2').length,
       mount: async () => {
+        const page = (
+          <ManagedSessionsPage
+            sessionId="s1"
+            onSelectSession={vi.fn()}
+            managedAgentProvider={provider}
+          />
+        );
         await act(async () => {
           root.render(
             <I18nProvider language="en">
-              <ManagedSessionsPage
-                sessionId="s1"
-                onSelectSession={vi.fn()}
-                managedAgentProvider={provider}
-              />
+              {options.gateway ? (
+                <ManagedGatewayContext.Provider value={true}>
+                  {page}
+                </ManagedGatewayContext.Provider>
+              ) : (
+                page
+              )}
             </I18nProvider>,
           );
           await vi.advanceTimersByTimeAsync(0);
@@ -270,6 +282,46 @@ describe('ManagedSessionsPage background session polling visibility gating', () 
       await vi.advanceTimersByTimeAsync(6_000);
     });
     expect(fixture.backgroundCalls()).toBe(1);
+  });
+
+  it('syncs the unfiltered catalog so the gateway list shows a background rename at an equal updatedAt', async () => {
+    const initial = makeSummary('s2', {
+      title: 'Stale Catalog Title',
+      phase: 'agent_running',
+      updatedAt: 200,
+    });
+    const fixture = renderBackgroundPollFixture(
+      initial,
+      () =>
+        makeSummary('s2', {
+          title: 'Fresh Catalog Title',
+          phase: 'agent_running',
+          updatedAt: 200,
+        }),
+      { gateway: true },
+    );
+
+    await fixture.mount();
+    await act(async () => {
+      document.body
+        .querySelector<HTMLButtonElement>(
+          'aside [aria-label="Search session titles"]',
+        )!
+        .click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(container.textContent).toContain('Stale Catalog Title');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3_000);
+    });
+
+    expect(fixture.backgroundCalls()).toBe(1);
+    // The gateway search list seeds from the unfiltered catalog first and only
+    // replaces an entry on a strictly newer updatedAt, so an equal-timestamp
+    // rename is visible only if the poll also synced that catalog.
+    expect(container.textContent).toContain('Fresh Catalog Title');
+    expect(document.body.textContent).not.toContain('Stale Catalog Title');
   });
 
   it('ignores stale background poll responses with an older updatedAt without re-rendering', async () => {
