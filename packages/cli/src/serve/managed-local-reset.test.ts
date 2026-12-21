@@ -793,6 +793,62 @@ describe.skipIf(process.platform === 'win32')(
       expect(await readdir(path.join(dataDir, 'backups'))).toEqual(
         backupsBeforeDisplaced,
       );
+
+      // Clean displacedDir and test real 0500 read-only database/ permissions (non-root): displaced cleanup fails -> marker & archive stay -> restoring 0700 lets retry finish cleanly.
+      await rm(displacedDir, { recursive: true, force: true });
+      if (process.getuid?.() !== 0) {
+        await writeFile(
+          path.join(dataDir, 'database', 'managed.mv.db'),
+          'READONLY-DB-BYTES',
+          { mode: 0o600 },
+        );
+        await chmod(path.join(dataDir, 'database'), 0o500);
+        try {
+          await expect(
+            resetManagedLocalStorageBeforeStartup(dataDir),
+          ).rejects.toThrow(/EACCES|EPERM/u);
+          const entriesAfterReadonly = await readdir(dataDir);
+          expect(entriesAfterReadonly).toContain('.reset-in-progress.json');
+          const stuckDisplaced = entriesAfterReadonly.find((entry) =>
+            entry.startsWith('.tmp-displaced-db-'),
+          );
+          expect(stuckDisplaced).toBeDefined();
+          await expect(
+            openManagedLocalState(dataDir, { cliVersion: '0.30.9' }),
+          ).rejects.toThrow(/Interrupted local storage reset detected/u);
+          await chmod(path.join(dataDir, stuckDisplaced!), 0o700);
+          const finished = await resetManagedLocalStorageBeforeStartup(dataDir);
+          expect(finished.archivePath).toBeDefined();
+          expect(
+            await readFile(
+              path.join(finished.archivePath!, 'database', 'managed.mv.db'),
+              'utf8',
+            ),
+          ).toBe('READONLY-DB-BYTES');
+          const entriesAfterFinish = await readdir(dataDir);
+          expect(entriesAfterFinish).not.toContain('.reset-in-progress.json');
+          expect(
+            entriesAfterFinish.some((entry) =>
+              entry.startsWith('.tmp-displaced-db-'),
+            ),
+          ).toBe(false);
+          const okAfterReadonly = await openManagedLocalState(dataDir, {
+            cliVersion: '0.30.9',
+          });
+          await okAfterReadonly.release();
+        } finally {
+          for (const entry of await readdir(dataDir).catch(
+            () => [] as string[],
+          )) {
+            if (
+              entry === 'database' ||
+              entry.startsWith('.tmp-displaced-db-')
+            ) {
+              await chmod(path.join(dataDir, entry), 0o700).catch(() => {});
+            }
+          }
+        }
+      }
     });
   },
 );

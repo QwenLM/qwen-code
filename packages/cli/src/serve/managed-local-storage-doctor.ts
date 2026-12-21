@@ -1868,7 +1868,8 @@ async function replaceDatabaseDirectoryWithRollback(
   stagedDbDir: string,
   commitMetadata: () => Promise<void>,
   rollbackMetadata?: () => Promise<void>,
-): Promise<void> {
+  options?: { deferDisplacedCleanup?: boolean },
+): Promise<{ displacedDbDir?: string }> {
   const liveDbDir = path.join(canonicalDir, 'database');
   const displacedDbDir = path.join(
     canonicalDir,
@@ -1896,9 +1897,10 @@ async function replaceDatabaseDirectoryWithRollback(
     }
     throw error;
   }
-  if (hasLiveDb) {
+  if (hasLiveDb && !options?.deferDisplacedCleanup) {
     await rm(displacedDbDir, { recursive: true, force: true }).catch(() => {});
   }
+  return { displacedDbDir: hasLiveDb ? displacedDbDir : undefined };
 }
 
 async function copyFileAtomically(
@@ -2382,43 +2384,63 @@ export async function archiveAndResetManagedLocalDatabase(
     };
     let metaMutated = false;
     const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
-    await replaceDatabaseDirectoryWithRollback(
-      canonical,
-      emptyDbDir,
-      async () => {
-        await writeJsonAtomically(liveMetaPath, updatedMeta);
-        metaMutated = true;
-        lock.assertHeld();
-      },
-      async () => {
-        if (metaMutated) {
-          try {
-            if (archivePath && archiveHasMeta) {
-              await copyFileAtomically(
-                path.join(archivePath, STORAGE_META_FILE),
-                liveMetaPath,
-              );
-            } else if (previousMetaRaw) {
-              await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
-            } else {
-              await rm(liveMetaPath, { force: true });
-            }
-          } catch {
-            metadataRollbackOk = false;
+    const commitMetadata = async () => {
+      await writeJsonAtomically(liveMetaPath, updatedMeta);
+      metaMutated = true;
+      lock.assertHeld();
+    };
+    const rollbackAll = async () => {
+      if (metaMutated) {
+        try {
+          if (archivePath && archiveHasMeta) {
+            await copyFileAtomically(
+              path.join(archivePath, STORAGE_META_FILE),
+              liveMetaPath,
+            );
+          } else if (previousMetaRaw) {
+            await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
+          } else {
+            await rm(liveMetaPath, { force: true });
           }
+        } catch {
+          metadataRollbackOk = false;
         }
-        await rollbackWorkspaces();
-      },
-    );
+      }
+      await rollbackWorkspaces();
+    };
+
+    let currentDisplacedDbDir: string | undefined;
+    if (dbFiles.length > 0) {
+      const swapped = await replaceDatabaseDirectoryWithRollback(
+        canonical,
+        emptyDbDir,
+        commitMetadata,
+        rollbackAll,
+        { deferDisplacedCleanup: true },
+      );
+      currentDisplacedDbDir = swapped.displacedDbDir;
+    } else {
+      await ensurePrivateDirectory(path.join(canonical, 'database'));
+      try {
+        await commitMetadata();
+      } catch (error) {
+        await rollbackAll().catch(() => {});
+        throw error;
+      }
+    }
     // Past this point database/, workspaces/, and storage-meta.json are all
-    // atomically committed and the displaced old live database has been removed.
-    // Any subsequent cleanup error must preserve the archive and leave marker
-    // cleanup to the next startup rather than rolling back or deleting archivePath.
+    // atomically committed. Any subsequent cleanup error (removing the displaced
+    // old database directory or .reset-in-progress.json) must preserve archivePath
+    // and keep the marker so a subsequent reset/startup can recover cleanly.
     committed = true;
 
+    if (currentDisplacedDbDir) {
+      verifiedDisplacedDirsToClean.push(currentDisplacedDbDir);
+    }
     for (const staleDisplaced of verifiedDisplacedDirsToClean) {
       await rm(staleDisplaced, { recursive: true, force: true });
     }
+    await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});
     for (const entry of await readdir(canonical)) {
       if (
         entry.startsWith('.tmp-empty-db-') ||

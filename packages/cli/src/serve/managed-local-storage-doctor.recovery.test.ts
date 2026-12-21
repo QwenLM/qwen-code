@@ -14,6 +14,7 @@ const faultState = vi.hoisted(() => ({
   failRenameToBasename: undefined as string | undefined,
   failRmPathSubstring: undefined as string | undefined,
   failRmBasenameOnce: undefined as string | undefined,
+  failRmPathSubstringOnce: undefined as string | undefined,
   failLockError: undefined as NodeJS.ErrnoException | undefined,
   compromiseAfterRenameBasename: undefined as string | undefined,
   lockOptions: undefined as
@@ -55,6 +56,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           path.basename(String(targetPath)) === faultState.failRmBasenameOnce
         ) {
           faultState.failRmBasenameOnce = undefined;
+          const err = Object.assign(
+            new Error(`EIO: i/o error, unlink '${targetPath}'`),
+            { code: 'EIO' },
+          );
+          throw err;
+        }
+        if (
+          faultState.failRmPathSubstringOnce &&
+          String(targetPath).includes(faultState.failRmPathSubstringOnce)
+        ) {
+          faultState.failRmPathSubstringOnce = undefined;
           const err = Object.assign(
             new Error(`EIO: i/o error, unlink '${targetPath}'`),
             { code: 'EIO' },
@@ -126,6 +138,7 @@ afterEach(async () => {
   faultState.failRenameToBasename = undefined;
   faultState.failRmPathSubstring = undefined;
   faultState.failRmBasenameOnce = undefined;
+  faultState.failRmPathSubstringOnce = undefined;
   faultState.failLockError = undefined;
   faultState.compromiseAfterRenameBasename = undefined;
   faultState.lockOptions = undefined;
@@ -312,6 +325,59 @@ describe.skipIf(process.platform === 'win32')(
       expect(
         (await readdir(directory)).includes('.reset-in-progress.json'),
       ).toBe(false);
+      // Restore liveDb and liveMetaBefore for step 3c.
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        liveDb,
+        {
+          mode: 0o600,
+        },
+      );
+      await writeFile(
+        path.join(directory, 'storage-meta.json'),
+        liveMetaBefore,
+        {
+          mode: 0o600,
+        },
+      );
+
+      // 3c. EIO removing the newly displaced .tmp-displaced-db-* dir AFTER commit must keep both the archive and .reset-in-progress.json so retrying reset cleans it cleanly.
+      faultState.failRmPathSubstringOnce = '.tmp-displaced-db-';
+      await expect(
+        archiveAndResetManagedLocalDatabase(directory, {
+          now: () => new Date('2026-12-15T00:04:45.000Z'),
+        }),
+      ).rejects.toThrow(/EIO/u);
+      expect(
+        (await readdir(directory)).includes('.reset-in-progress.json'),
+      ).toBe(true);
+      expect(
+        (await readdir(directory)).some((e) =>
+          e.startsWith('.tmp-displaced-db-'),
+        ),
+      ).toBe(true);
+      await expect(
+        openManagedLocalState(directory, { cliVersion: '0.30.0' }),
+      ).rejects.toThrow(/Interrupted local storage reset detected/u);
+      const resumedAfterDisplacedEio =
+        await archiveAndResetManagedLocalDatabase(directory, {
+          now: () => new Date('2026-12-15T00:04:50.000Z'),
+        });
+      expect(resumedAfterDisplacedEio.archivePath).toBeDefined();
+      expect(
+        (await readdir(directory)).includes('.reset-in-progress.json'),
+      ).toBe(false);
+      expect(
+        (await readdir(directory)).some((e) =>
+          e.startsWith('.tmp-displaced-db-'),
+        ),
+      ).toBe(false);
+      const reopenedAfterDisplacedClean = await openManagedLocalState(
+        directory,
+        { cliVersion: '0.30.0' },
+      );
+      await reopenedAfterDisplacedClean.release();
+
       // Restore liveDb and liveMetaBefore for step 4 below.
       await writeFile(
         path.join(directory, 'database', 'managed.mv.db'),
