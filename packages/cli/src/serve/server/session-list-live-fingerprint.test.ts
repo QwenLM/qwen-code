@@ -282,4 +282,43 @@ describe('session list live fingerprint', () => {
       run(arrBridge, [a({ pendingInteractions: [{ kind: 'permission' }] })]),
     ).toBe(cold([a({ pendingInteractions: [{ kind: 'permission' }] })]));
   });
+
+  it('reads catalog fields for cache validation, including non-enumerable prototype getters', () => {
+    const createBridge = () =>
+      ({
+        getSessionRetirement: () => undefined,
+      }) as unknown as AcpSessionBridge;
+    const run = (bridge: AcpSessionBridge, session: BridgeSessionSummary) =>
+      hashLiveSessions(bridge, [session], true, false, 'active') as string;
+    const cold = (session: BridgeSessionSummary) =>
+      run(createBridge(), session);
+
+    let title: string | undefined;
+    class PrototypeGetterSession {
+      get displayName(): string | undefined {
+        return title;
+      }
+    }
+    const makeSession = () =>
+      Object.assign(
+        new PrototypeGetterSession() as BridgeSessionSummary,
+        summary('session-a'),
+      );
+    const bridge = createBridge();
+
+    title = undefined;
+    const before = run(bridge, makeSession());
+    expect(before).toBe(cold(makeSession()));
+    const sample = makeSession();
+    expect('displayName' in sample).toBe(true);
+    expect(Object.keys(sample)).not.toContain('displayName');
+
+    title = 'Updated title';
+    const after = run(bridge, makeSession());
+    expect(after).toBe(cold(makeSession()));
+    expect(after).not.toBe(before);
+
+    title = undefined;
+    expect(run(bridge, makeSession())).toBe(before);
+  });
 });

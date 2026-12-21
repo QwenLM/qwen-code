@@ -73,11 +73,6 @@ const CATALOG_FIELDS: Array<keyof CatalogSession> = [
   ...LIST_SUMMARY_FIELDS,
   ...(Object.keys(CATALOG_SUMMARY_FIELD_SET) as CatalogExtraField[]),
 ];
-const CATALOG_FIELD_INDEX: Readonly<Record<string, number>> = Object.assign(
-  Object.create(null) as Record<string, number>,
-  Object.fromEntries(CATALOG_FIELDS.map((field, index) => [field, index])),
-);
-
 const EMPTY_ARRAY_FIELD = Object.freeze({});
 
 class JsonFieldSnapshot {
@@ -175,10 +170,12 @@ function visibleSessionsMatchSnapshot(
     snapshot.seenRun = run;
     const record = session as unknown as Record<string, unknown>;
     let presentCount = 0;
-    for (const key in record) {
-      const fieldIndex = CATALOG_FIELD_INDEX[key];
-      if (fieldIndex === undefined) continue;
-      const value = record[key];
+    for (let index = 0; index < CATALOG_FIELDS.length; index++) {
+      // Read the same fields the projection reads (`field in record`), so
+      // non-enumerable getters on a bridge summary cannot hide changes.
+      const field = CATALOG_FIELDS[index]!;
+      if (!(field in record)) continue;
+      const value = record[field];
       if (
         value === undefined ||
         typeof value === 'function' ||
@@ -187,8 +184,7 @@ function visibleSessionsMatchSnapshot(
         continue;
       }
       presentCount++;
-      const cachedValue = snapshot.values[fieldIndex];
-      if (cachedValue === undefined) return false;
+      const cachedValue = snapshot.values[index];
       if (cachedValue === EMPTY_ARRAY_FIELD) {
         if (!Array.isArray(value) || value.length !== 0) return false;
       } else if (cachedValue instanceof JsonFieldSnapshot) {
