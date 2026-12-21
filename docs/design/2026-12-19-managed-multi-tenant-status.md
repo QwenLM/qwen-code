@@ -127,9 +127,9 @@ Existing endpoints reused directly without duplication:
 - `POST /api/agent/web-shell/v1/runtime-nodes/query`
 - `GET /v1/agent-channels` (and `/deliveries`)
 
-### Persistence Schema Additions (V1 Baseline)
+### Persistence Schema Additions (V8 Incremental Migration)
 
-Per the header comment in `packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql` (pre-first-release baseline edited in place), add five bounded tables and supporting indexes:
+Shipped `V1__managed_schema.sql` through `V7__add_phase_timings.sql` remain byte-identical (the frozen V1 checksum is unchanged). A new `V8__managed_ops_status.sql` migration adds five bounded tables, the supporting indexes, and extends `ManagedSchemaContract.TABLES` while keeping the V1 baseline table contract untouched; existing V7 H2/MySQL catalogs upgrade through Flyway with historical rows preserved, and fresh catalogs baseline at V8.
 
 1. **`ma_tenant_quota`**: Per-tenant status quota limits (`tenant_id`, `max_active_sessions`, `max_concurrent_turns`, `max_workspaces`, `max_storage_bytes`, `gmt_create`, `gmt_modified`), with server defaults applied when no explicit tenant row exists.
 2. **`ma_usage_rollup_hourly`**: Pre-aggregated usage counters keyed by `(tenant_id, bucket_hour_ms, workspace_id, source_kind, model_key, owner_actor_key)` storing `model_display_name`, `requests_total`, `requests_success`, `requests_error`, `prompt_tokens`, `output_tokens`, `cached_tokens`, `cache_known_prompt_tokens`, `cache_known_requests`, `total_ttft_ms`, `ttft_count`, `total_generation_ms`, `generation_count`, `throughput_output_tokens`, `throughput_ttft_ms`, `throughput_generation_ms`, `backoff_retries`, `failures_429`, `failures_5xx`, `failures_timeout`, `failures_other`, `runtime_provision_ms_sum`, `runtime_provision_count`, `claim_wait_ms_sum`, `claim_wait_count`. `owner_actor_key` is empty for shared workspace usage and carries the owner's actor key for usage from owner-only Sessions; usage, performance, and async workload reads filter `(owner_actor_key = '' OR owner_actor_key = actor)` so another user's private Session never enters shared aggregates. Updated incrementally from committed native model-statistics snapshots so `status/usage/query` and `status/performance/query` never scan `ma_message` or `ma_session_journal_tx`.

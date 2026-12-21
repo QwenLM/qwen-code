@@ -156,7 +156,8 @@ export const ManagedStatusDialog = forwardRef<
   const awaitingScopeSummary =
     !hasFreshSummary &&
     activeSummary === undefined &&
-    scopedSummary.error === null;
+    scopedSummary.error === null &&
+    !scopedSummary.unsupported;
 
   // Preserve the union of authorized workspaces so selecting a single workspace
   // does not drop sibling options from the scope picker.

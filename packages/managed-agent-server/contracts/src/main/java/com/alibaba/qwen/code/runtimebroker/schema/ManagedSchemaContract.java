@@ -74,17 +74,19 @@ public final class ManagedSchemaContract {
                     "ma_acp_ticket",
                     "ma_hosted_cleanup_retry",
                     "ma_wake_recovery_proof",
-                    "ma_recovery_image",
-                    "ma_tenant_quota",
-                    "ma_usage_rollup_hourly",
-                    "ma_ops_audit_log",
-                    "ma_ops_harness_drain",
-                    "ma_ops_tenant_throttle");
+                    "ma_recovery_image");
 
     public static final Set<String> TABLES =
             Stream.concat(
                             TABLES_V1.stream(),
-                            Stream.of("ma_session_deliverable", "ma_session_deliverable_turn"))
+                            Stream.of(
+                                    "ma_session_deliverable",
+                                    "ma_session_deliverable_turn",
+                                    "ma_tenant_quota",
+                                    "ma_usage_rollup_hourly",
+                                    "ma_ops_audit_log",
+                                    "ma_ops_harness_drain",
+                                    "ma_ops_tenant_throttle"))
                     .collect(Collectors.toUnmodifiableSet());
 
     private ManagedSchemaContract() {}

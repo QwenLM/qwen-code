@@ -6,6 +6,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { I18nProvider } from '../../../i18n';
 import { WebShellPortalRootContext } from '../../../portalRoot';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
+import { JavaManagedAgentHttpError } from '../java-managed-agent-client';
 import type {
   ManagedStatusProvider,
   ManagedStatusSummary,
@@ -600,6 +601,84 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
       ).toBe(firstOptions.idempotencyKey);
     });
   }
+
+  it('shows switch-or-retry guidance when workspace_not_found is returned', async () => {
+    const { provider, status } = createProvider();
+    status.getSummary.mockImplementation(
+      async (query?: { workspaceId?: string }) => {
+        if (query?.workspaceId === 'ws-other') {
+          throw new JavaManagedAgentHttpError(
+            404,
+            'workspace_not_found',
+            'The requested workspace was not found.',
+          );
+        }
+        return summaryForWorkspace(query?.workspaceId);
+      },
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-workspace-404"
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await selectWorkspace('ws-other');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const text = host!.textContent ?? '';
+    expect(text).toContain(
+      'The selected workspace is unavailable. Choose another workspace or retry.',
+    );
+    expect(text).not.toContain('Loading service status');
+    const retryButton = Array.from(host!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Retry',
+    );
+    expect(retryButton).toBeDefined();
+    const callsBefore = status.getSummary.mock.calls.length;
+    await act(async () => {
+      retryButton!.click();
+      await Promise.resolve();
+    });
+    expect(status.getSummary.mock.calls.length).toBeGreaterThan(callsBefore);
+  });
+
+  it('ends loading and shows unavailable when the status endpoint is unsupported', async () => {
+    const { provider, status } = createProvider();
+    status.getSummary.mockImplementation(
+      async (query?: { workspaceId?: string }) => {
+        if (query?.workspaceId === 'ws-other') {
+          throw new JavaManagedAgentHttpError(404, 'not_found', 'Not Found');
+        }
+        return summaryForWorkspace(query?.workspaceId);
+      },
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-unsupported-404"
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await selectWorkspace('ws-other');
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const text = host!.textContent ?? '';
+    expect(text).toContain('Unavailable');
+    expect(text).not.toContain('Loading service status');
+  });
 
   it('keeps the same pending key and payload after closing and reopening the dialog', async () => {
     const { provider, status } = createProvider();

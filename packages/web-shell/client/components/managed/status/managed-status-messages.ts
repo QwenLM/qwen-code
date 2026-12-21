@@ -164,6 +164,7 @@ export interface ManagedStatusMessages {
   readonly diagIncidentTrace: string;
   readonly loading: string;
   readonly failedToLoad: string;
+  readonly workspaceNotFound: string;
   readonly unavailableValue: string;
   readonly lastUpdated: string;
   readonly statusConnected: string;
@@ -340,6 +341,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     diagIncidentTrace: 'Trace',
     loading: 'Loading service status…',
     failedToLoad: 'Failed to load status',
+    workspaceNotFound:
+      'The selected workspace is unavailable. Choose another workspace or retry.',
     unavailableValue: 'Unavailable',
     lastUpdated: 'Updated {time}',
     statusConnected: 'Connected',
@@ -509,6 +512,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     diagIncidentTrace: 'Trace',
     loading: '正在加载运行状态…',
     failedToLoad: '加载运行状态失败',
+    workspaceNotFound: '所选工作区不可用，请切换工作区或重试。',
     unavailableValue: '不可用',
     lastUpdated: '更新于 {time}',
     statusConnected: '已连接',
@@ -678,6 +682,7 @@ export const MANAGED_STATUS_MESSAGES: Record<
     diagIncidentTrace: 'Trace',
     loading: '正在載入運行狀態…',
     failedToLoad: '載入運行狀態失敗',
+    workspaceNotFound: '所選工作區不可用，請切換工作區或重試。',
     unavailableValue: '不可用',
     lastUpdated: '更新於 {time}',
     statusConnected: '已連線',
@@ -850,6 +855,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     diagIncidentTrace: 'Trace',
     loading: 'Загрузка состояния сервиса…',
     failedToLoad: 'Не удалось загрузить состояние',
+    workspaceNotFound:
+      'Выбранное рабочее пространство недоступно. Выберите другое или повторите попытку.',
     unavailableValue: 'Недоступно',
     lastUpdated: 'Обновлено {time}',
     statusConnected: 'Подключено',
@@ -1020,6 +1027,8 @@ export const MANAGED_STATUS_MESSAGES: Record<
     diagIncidentTrace: 'Trace',
     loading: 'جارٍ تحميل حالة الخدمة…',
     failedToLoad: 'فشل تحميل الحالة',
+    workspaceNotFound:
+      'مساحة العمل المحددة غير متاحة. اختر مساحة عمل أخرى أو أعد المحاولة.',
     unavailableValue: 'غير متاح',
     lastUpdated: 'تم التحديث {time}',
     statusConnected: 'متصل',

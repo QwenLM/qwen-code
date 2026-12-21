@@ -159,7 +159,7 @@ class ManagedSchemaMySqlIT {
             var flyway = Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION).load();
             new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
 
-            assertEquals(7, ManagedSchema.schemaVersion(source));
+            assertEquals(8, ManagedSchema.schemaVersion(source));
             assertEquals(List.of("id", "gmt_create", "gmt_modified"), jdbc.queryForList(
                     "SELECT COLUMN_NAME FROM information_schema.columns WHERE TABLE_SCHEMA = DATABASE()"
                             + " AND TABLE_NAME = 'ma_output_capture' ORDER BY ORDINAL_POSITION LIMIT 3",
@@ -174,6 +174,79 @@ class ManagedSchemaMySqlIT {
                     "SELECT id, gmt_create, gmt_modified FROM ma_output_capture WHERE id > ?",
                     (row, index) -> List.of(row.getLong("id"), row.getLong("gmt_create"), row.getLong("gmt_modified")),
                     existingId));
+        }
+    }
+
+    @Test
+    void upgradingFromV7CreatesOpsStatusTablesAndPreservesExistingRows() throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            var source = database.source();
+            Flyway.configure().dataSource(source).locations(ManagedSchema.FLYWAY_LOCATION)
+                    .target("7").load().migrate();
+            var jdbc = new ManagedSchemaJdbcTemplate(source);
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
+                            + " ORDER BY installed_rank",
+                    String.class));
+            var witness = seedCleanupAndReceiptWitness(source);
+            assertEquals(0, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE()"
+                            + " AND table_name = 'ma_tenant_quota'",
+                    Integer.class));
+
+            var flyway = Flyway.configure().dataSource(source)
+                    .locations(ManagedSchema.FLYWAY_LOCATION).load();
+            new ManagedSchemaConfiguration().freshManagedSchema(source).migrate(flyway);
+
+            assertEquals(8, ManagedSchema.schemaVersion(source));
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8"), jdbc.queryForList(
+                    "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL"
+                            + " ORDER BY installed_rank",
+                    String.class));
+            assertWitnessPreserved(source, witness);
+
+            String tenant = "v8-tenant";
+            jdbc.update("INSERT INTO ma_tenant_quota (tenant_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, 1, 1)", tenant);
+            assertEquals(32, jdbc.queryForObject(
+                    "SELECT max_concurrent_turns FROM ma_tenant_quota WHERE tenant_id = ?",
+                    Integer.class, tenant));
+            jdbc.update("INSERT INTO ma_usage_rollup_hourly (tenant_id, bucket_hour_ms,"
+                    + " workspace_id, source_kind, model_key, model_display_name,"
+                    + " gmt_create, gmt_modified)"
+                    + " VALUES (?, 1, 'ws-v8', 'main', ?, 'qwen', 1, 1)",
+                    tenant, "a".repeat(64));
+            assertEquals(1, jdbc.queryForObject(
+                    "SELECT COUNT(*) FROM ma_usage_rollup_hourly WHERE tenant_id = ?",
+                    Integer.class, tenant));
+            jdbc.update("INSERT INTO ma_ops_audit_log (audit_id, operator_principal,"
+                    + " action_kind, target_scope, target_id, idempotency_key,"
+                    + " request_digest, reason, outcome, result_json, gmt_create)"
+                    + " VALUES ('audit-v8', 'ops', 'HARNESS_DRAIN', 'HARNESS', 'harness-v8',"
+                    + " 'idem-v8', ?, 'upgrade check', 'APPLIED', '{}', 1)",
+                    "sha256:" + "b".repeat(64));
+            jdbc.update("INSERT INTO ma_ops_harness_drain (instance_id, is_draining, reason,"
+                    + " operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                    + " VALUES ('harness-v8', 1, 'upgrade check', 'ops', 'audit-v8', 1, 1)");
+            jdbc.update("INSERT INTO ma_ops_tenant_throttle (tenant_id, max_active_turns,"
+                    + " reason, operator_principal, last_audit_id, gmt_create, gmt_modified)"
+                    + " VALUES (?, 2, 'upgrade check', 'ops', 'audit-v8', 1, 1)", tenant);
+            assertThat(jdbc.queryForObject(
+                    "SELECT is_draining FROM ma_ops_harness_drain WHERE instance_id = 'harness-v8'",
+                    Integer.class)).isEqualTo(1);
+            for (String index : List.of(
+                    "idx_ma_turn_tenant_status_modified",
+                    "idx_ma_runtime_workspace_active",
+                    "idx_ma_usage_rollup_tenant_hour",
+                    "idx_ma_usage_rollup_tenant_ws_hour",
+                    "idx_ma_ops_audit_target",
+                    "idx_ma_ops_audit_created",
+                    "idx_ma_ops_tenant_throttle_expiry")) {
+                assertEquals(1, jdbc.queryForObject(
+                        "SELECT COUNT(DISTINCT index_name) FROM information_schema.statistics"
+                                + " WHERE table_schema = DATABASE() AND index_name = ?",
+                        Integer.class, index), index);
+            }
         }
     }
 
@@ -194,11 +267,11 @@ class ManagedSchemaMySqlIT {
             strategy.migrate(flyway);
             ManagedSchema.initialize(flywayFirst.source());
             ManagedSchema.validate(flywayFirst.source());
-            assertEquals(7, ManagedSchema.schemaVersion(flywayFirst.source()));
+            assertEquals(8, ManagedSchema.schemaVersion(flywayFirst.source()));
             assertEquals(history, jdbc.queryForList(
                     "SELECT installed_rank, version, type, success FROM flyway_schema_history"
                             + " ORDER BY installed_rank"));
-            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7"), jdbc.queryForList(
+            assertEquals(List.of("1", "2", "3", "4", "5", "6", "7", "8"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
             assertWitnessPreserved(flywayFirst.source(), witness);
             flywayShape = describeSchema(flywayFirst.source());
@@ -215,10 +288,10 @@ class ManagedSchemaMySqlIT {
             ManagedSchema.initialize(brokerFirst.source());
             ManagedSchema.validate(brokerFirst.source());
             var jdbc = new ManagedSchemaJdbcTemplate(brokerFirst.source());
-            assertEquals(7, ManagedSchema.schemaVersion(brokerFirst.source()));
-            assertEquals(List.of("7"), jdbc.queryForList(
+            assertEquals(8, ManagedSchema.schemaVersion(brokerFirst.source()));
+            assertEquals(List.of("8"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank", String.class));
-            assertEquals(List.of("7"), jdbc.queryForList(
+            assertEquals(List.of("8"), jdbc.queryForList(
                     "SELECT version FROM flyway_schema_history WHERE type = 'BASELINE'", String.class));
             assertEquals(flywayShape, describeSchema(brokerFirst.source()));
             assertWitnessPreserved(brokerFirst.source(), witness);

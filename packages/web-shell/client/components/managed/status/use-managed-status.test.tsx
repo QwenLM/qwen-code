@@ -288,6 +288,51 @@ describe('useManagedStatusSummary polling discipline', () => {
     });
     expect(getSummary).toHaveBeenCalledTimes(1);
   });
+
+  it('surfaces workspace_not_found as an error and keeps polling', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const getSummary = vi.fn(async () => {
+      calls += 1;
+      if (calls === 1) {
+        throw new JavaManagedAgentHttpError(
+          404,
+          'workspace_not_found',
+          'The requested workspace was not found.',
+        );
+      }
+      return makeSummary();
+    });
+    const statusProvider = { getSummary } as unknown as ManagedStatusProvider;
+
+    let latest: ManagedStatusSummaryState | undefined;
+    function Harness() {
+      latest = useManagedStatusSummary({
+        statusProvider,
+        clientId: 'client-1',
+        enabled: true,
+        suspended: false,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    expect(latest?.unsupported).toBe(false);
+    expect(latest?.error).not.toBeNull();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(latest?.error).toBeNull();
+    expect(latest?.summary).toBeDefined();
+  });
 });
 
 describe('useManagedStatus late settlement in-flight guards', () => {

@@ -39,7 +39,8 @@ function isAbortError(error: unknown): boolean {
 function isUnsupportedStatusError(error: unknown): boolean {
   return (
     error instanceof JavaManagedAgentHttpError &&
-    (error.status === 404 || error.status === 405)
+    (error.status === 405 ||
+      (error.status === 404 && error.code !== 'workspace_not_found'))
   );
 }
 

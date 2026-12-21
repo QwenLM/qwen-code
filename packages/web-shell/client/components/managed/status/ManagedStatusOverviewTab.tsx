@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { useI18n } from '../../../i18n';
 import { Button } from '../../ui/button';
 import { managedRequestId } from '../managed-session-storage';
+import { JavaManagedAgentHttpError } from '../java-managed-agent-client';
 import type { ManagedAgentProvider } from '../managed-agent-provider';
 import {
   canOperateWorkspace,
@@ -111,10 +112,16 @@ export function ManagedStatusOverviewTab({
   }
 
   if (!summary && error) {
+    const workspaceNotFound =
+      error instanceof JavaManagedAgentHttpError &&
+      error.status === 404 &&
+      error.code === 'workspace_not_found';
     return (
       <div className={styles.stateText}>
         <div>
-          {msg.failedToLoad}: {error.message}
+          {workspaceNotFound
+            ? msg.workspaceNotFound
+            : `${msg.failedToLoad}: ${error.message}`}
         </div>
         <Button
           type="button"

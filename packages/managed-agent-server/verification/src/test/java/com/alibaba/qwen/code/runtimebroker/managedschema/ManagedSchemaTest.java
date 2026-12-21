@@ -101,7 +101,8 @@ class ManagedSchemaTest {
                             "bucket_hour_ms",
                             "workspace_id",
                             "source_kind",
-                            "model_key")),
+                            "model_key",
+                            "owner_actor_key")),
             Map.entry("ma_ops_audit_log", List.of("audit_id")),
             Map.entry("ma_ops_harness_drain", List.of("instance_id")),
             Map.entry("ma_ops_tenant_throttle", List.of("tenant_id")));
@@ -231,7 +232,7 @@ class ManagedSchemaTest {
     void preservesSessionAndTurnModelsAcrossRestart() throws Exception {
         DataSource source = source();
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(8, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             statement.execute("INSERT INTO ma_session (tenant_id,session_id,agent_id,gmt_create,gmt_modified)"
                     + " VALUES ('tenant','session','qwen-code',1,1)");
@@ -240,7 +241,7 @@ class ManagedSchemaTest {
                     + "'prompt','[]','digest','COMPLETED',1,1)");
         }
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(8, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT model_id,model_revision FROM ma_session")) {
                 assertTrue(row.next());
@@ -268,7 +269,7 @@ class ManagedSchemaTest {
         ManagedSchema.initialize(source);
         ManagedSchema.initialize(source);
         ManagedSchema.validate(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(8, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection()) {
             assertEquals(
                     ManagedSchemaContract.TABLES, ManagedSchemaCatalog.tables(connection).keySet());
@@ -284,7 +285,7 @@ class ManagedSchemaTest {
             receipt(connection, "workspace", "WORKSPACE_CREATE");
         }
         ManagedSchema.initialize(source);
-        assertEquals(7, ManagedSchema.schemaVersion(source));
+        assertEquals(8, ManagedSchema.schemaVersion(source));
         try (var connection = source.getConnection(); var statement = connection.createStatement()) {
             try (var row = statement.executeQuery("SELECT COUNT(*) FROM ma_request_receipt")) {
                 assertTrue(row.next());
