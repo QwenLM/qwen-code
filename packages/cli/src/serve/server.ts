@@ -3285,7 +3285,9 @@ export function createServeApp(
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
     register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+        env: daemonEnv,
+      }),
   });
 
   if (liveVoiceSurfaceAvailable) {
