@@ -275,11 +275,12 @@ export class ModelsConfig {
   }
 
   constructor(options: ModelsConfigOptions = {}) {
-    this.subscriptionCatalogIdentity =
-      readCachedSubscriptionCatalog()?.revision;
+    const cachedSubscriptionCatalog = readCachedSubscriptionCatalog();
+    this.subscriptionCatalogIdentity = cachedSubscriptionCatalog?.revision;
     this.modelRegistry = new ModelRegistry(
       options.modelProvidersConfig,
       options.providerProtocolConfig,
+      { cachedSubscriptionCatalog: cachedSubscriptionCatalog ?? null },
     );
     this.onModelChange = options.onModelChange;
     this.baseUrlOverrideLayers = options.baseUrlOverrideLayers;
@@ -431,9 +432,9 @@ export class ModelsConfig {
 
   hasSubscriptionCatalog(scene?: SubscriptionScene): boolean {
     return (
+      this.modelRegistry.hasSubscriptionCatalog(scene) &&
       this.subscriptionCatalogIdentity ===
-        new QwenSubscriptionSession().getIdentity() &&
-      this.modelRegistry.hasSubscriptionCatalog(scene)
+        new QwenSubscriptionSession().getIdentity()
     );
   }
 

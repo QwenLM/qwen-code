@@ -13,7 +13,7 @@ import type { ChannelWebhookConfigSource } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
   loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
+  parseChannelWebhookConfig: typeof import('@qwen-code/serve/support/commands/channel/config-utils.js').parseChannelWebhookConfig;
 };
 
 export type DeferredChannelWebhookAuthenticator = (
@@ -28,7 +28,7 @@ let channelWebhookConfigRuntimePromise:
 export function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
   channelWebhookConfigRuntimePromise ??= Promise.all([
     import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
+    import('@qwen-code/serve/support/commands/channel/config-utils.js'),
   ])
     .then(([channelRuntime, configUtils]) => ({
       loadChannelsConfig: channelRuntime.loadChannelsConfig,
