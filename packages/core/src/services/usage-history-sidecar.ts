@@ -124,49 +124,77 @@ function probeSidecarPathSync(transcriptPath: string): SidecarProbeResult {
   }
 }
 
+const EMPTY_SIDECAR_NAMES: ReadonlySet<string> = new Set();
+
+type SidecarDirIndexLookup =
+  | { kind: 'names'; names: ReadonlySet<string> }
+  | { kind: 'per-file' };
+
 async function loadSidecarNamesForChatsDir(
   chatsDir: string,
-): Promise<ReadonlySet<string> | undefined> {
+): Promise<SidecarDirIndexLookup> {
   let st: fs.BigIntStats;
   try {
-    st = await withDiscoverySlot(() =>
-      fs.promises.stat(chatsDir, { bigint: true }),
+    const lst = await withDiscoverySlot(() =>
+      fs.promises.lstat(chatsDir, { bigint: true }),
     );
+    st =
+      lst.isSymbolicLink() && !lst.isDirectory()
+        ? await withDiscoverySlot(() =>
+            fs.promises.stat(chatsDir, { bigint: true }),
+          )
+        : lst;
   } catch (error) {
     sidecarDirIndexCache.delete(chatsDir);
     const code = (error as NodeJS.ErrnoException).code;
     if (code === 'ENOENT' || code === 'ENOTDIR') {
-      return new Set<string>();
+      return { kind: 'names', names: EMPTY_SIDECAR_NAMES };
     }
-    return undefined;
+    return { kind: 'per-file' };
   }
   if (!st.isDirectory()) {
     sidecarDirIndexCache.delete(chatsDir);
-    return undefined;
+    return { kind: 'per-file' };
   }
   const nowMs = realDateNow();
   const dirMtimeMs = Number(st.mtimeNs / 1_000_000n);
   const cached = sidecarDirIndexCache.get(chatsDir);
-  if (
-    cached &&
+  const sameIdentity =
+    cached !== undefined &&
     cached.dev === st.dev &&
     cached.ino === st.ino &&
     cached.mtimeNs === st.mtimeNs &&
-    cached.ctimeNs === st.ctimeNs &&
-    nowMs >= cached.indexedAtMs &&
-    cached.indexedAtMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS &&
-    nowMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS
-  ) {
+    cached.ctimeNs === st.ctimeNs;
+  if (sameIdentity) {
+    if (
+      nowMs >= cached.indexedAtMs &&
+      cached.indexedAtMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS &&
+      nowMs - dirMtimeMs > RACY_DIR_MTIME_GUARD_MS
+    ) {
+      sidecarDirIndexCache.delete(chatsDir);
+      sidecarDirIndexCache.set(chatsDir, cached);
+      return { kind: 'names', names: cached.sidecarNames };
+    }
+    if (
+      nowMs < cached.indexedAtMs ||
+      nowMs - dirMtimeMs <= RACY_DIR_MTIME_GUARD_MS
+    ) {
+      // The directory mtime is too fresh (or the clock stepped back) to trust
+      // a coarse-grained directory snapshot. Keep the cached index and verify
+      // only the requested transcript sidecars directly instead of re-reading
+      // the whole directory.
+      return { kind: 'per-file' };
+    }
     sidecarDirIndexCache.delete(chatsDir);
-    sidecarDirIndexCache.set(chatsDir, cached);
-    return cached.sidecarNames;
+  } else {
+    sidecarDirIndexCache.delete(chatsDir);
   }
   let entries: string[];
   try {
     entries = await withDiscoverySlot(() => fs.promises.readdir(chatsDir));
   } catch {
     sidecarDirIndexCache.delete(chatsDir);
-    return undefined;
+    return { kind: 'per-file' };
   }
   const sidecarNames = new Set<string>();
   for (const name of entries) {
@@ -187,7 +215,7 @@ async function loadSidecarNamesForChatsDir(
     const oldest = sidecarDirIndexCache.keys().next().value;
     if (oldest !== undefined) sidecarDirIndexCache.delete(oldest);
   }
-  return sidecarNames;
+  return { kind: 'names', names: sidecarNames };
 }
 
 export function replayEntrySidecarMatches(
@@ -356,11 +384,18 @@ export function createPassSidecarTracker(): PassSidecarTracker {
       const dirWorker = async (): Promise<void> => {
         while (dirCursor < dirEntries.length) {
           const [chatsDir, paths] = dirEntries[dirCursor++]!;
-          const sidecarNames = await loadSidecarNamesForChatsDir(chatsDir);
-          if (sidecarNames === undefined) {
-            for (const fp of paths) pathsToStat.push(fp);
+          const lookup = await loadSidecarNamesForChatsDir(chatsDir);
+          if (lookup.kind === 'per-file') {
+            for (const fp of paths) {
+              if (!path.basename(fp).endsWith('.jsonl')) {
+                byPath.set(fp, ABSENT_SIDECAR_PROBE);
+                continue;
+              }
+              pathsToStat.push(fp);
+            }
             continue;
           }
+          const sidecarNames = lookup.names;
           if (collectSidecarSessionIds) {
             for (const name of sidecarNames) {
               collectSidecarSessionIds.add(
