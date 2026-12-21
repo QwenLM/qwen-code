@@ -22,7 +22,6 @@ import {
   MAX_SSE_LINE_BYTES,
   ProtocolLimitError,
 } from '../../utils/protocol-limits.js';
-import { createSseLineNormalizer } from '../../utils/sse-line-endings.js';
 import { normalizePositiveTimeoutMs } from '../../utils/timeouts.js';
 
 // ---------------------------------------------------------------------------
@@ -111,6 +110,7 @@ export const DEFAULT_SSE_MAX_EVENT_BYTES = MAX_MODEL_STREAM_EVENT_BYTES;
 export const DEFAULT_SSE_BODY_PREVIEW_CHARS = 2048;
 /** Field names the parser recognizes, per the SSE spec. */
 const SSE_FIELD_NAMES = ['data', 'event', 'id', 'retry'] as const;
+const TRAILING_CR = /\r$/;
 
 // ---------------------------------------------------------------------------
 // SSE stream parser
@@ -163,7 +163,6 @@ export async function* streamSSE(
 
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  const normalizeLines = createSseLineNormalizer();
 
   const startedAt = Date.now();
   let readCount = 0;
@@ -374,11 +373,10 @@ export async function* streamSSE(
         bodyPreview += sampled;
         bodyPreviewBudget -= sampled.length;
       }
-      const normalized = normalizeLines(decodedChunk);
-      const fragments = normalized.split('\n');
+      const fragments = decodedChunk.split('\n');
       if (fragments.length === 1) {
-        buffer += normalized;
-        bufferBytes += Buffer.byteLength(normalized, 'utf8');
+        buffer += decodedChunk;
+        bufferBytes += Buffer.byteLength(decodedChunk, 'utf8');
         guardLineBytes(bufferBytes);
         continue;
       }
@@ -400,11 +398,12 @@ export async function* streamSSE(
       bufferBytes = Buffer.byteLength(lastFragment, 'utf8');
       guardLineBytes(bufferBytes);
 
-      for (const { value: line, byteLength } of lines) {
-        guardLineBytes(byteLength);
+      for (const line of lines) {
+        guardLineBytes(line.byteLength);
         lineCount++;
+        const trimmed = line.value.replace(/\r$/, '');
 
-        if (line === '') {
+        if (trimmed === '') {
           // Empty line = event boundary
           const eventNow = Date.now();
           const eventGapMs = eventNow - lastEventTime;
@@ -431,20 +430,20 @@ export async function* streamSSE(
         }
 
         // Comment line (starts with ':')
-        if (line.startsWith(':')) {
+        if (trimmed.startsWith(':')) {
           continue;
         }
 
         // Parse field
-        const colonIdx = line.indexOf(':');
+        const colonIdx = trimmed.indexOf(':');
         if (colonIdx === -1) {
           // Line with no colon — treat as field name with empty value
           continue;
         }
 
-        const field = line.slice(0, colonIdx);
+        const field = trimmed.slice(0, colonIdx);
         // Value: skip optional leading space after colon
-        let value = line.slice(colonIdx + 1);
+        let value = trimmed.slice(colonIdx + 1);
         if (value.startsWith(' ')) {
           value = value.slice(1);
         }
@@ -516,12 +515,13 @@ function normalizePositiveLimit(value: unknown, fallback: number): number {
 
 /** Prevent a truncated first SSE frame from being mistaken for an error body. */
 function hasUnfinishedSSEFrame(
-  line: string,
+  buffer: string,
   currentEvent: Partial<SseEvent>,
 ): boolean {
   if (currentEvent.event !== undefined || currentEvent.id !== undefined) {
     return true;
   }
+  const line = buffer.replace(TRAILING_CR, '');
   if (!line) return false;
   if (line.startsWith(':')) return true;
   // The tail line was never newline-terminated, so its field name may itself be

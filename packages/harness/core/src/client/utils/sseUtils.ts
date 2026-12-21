@@ -5,7 +5,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createSseLineNormalizer } from '../../utils/sse-line-endings.js';
 import {
   ClientError,
   MALFORMED_RESPONSE_CODE,
@@ -42,7 +41,6 @@ export async function* streamSse(
 
   const reader = response.body.getReader();
   const decoder = new TextDecoder();
-  const normalizeLines = createSseLineNormalizer();
   let buffer = '';
   let dataLines: string[] = [];
   let eventType: string | undefined;
@@ -103,17 +101,19 @@ export async function* streamSse(
       if (done) break;
       if (timeouts.resetTimeoutOnStreamActivity)
         lastActivityAt = performance.now();
-      buffer += normalizeLines(decoder.decode(value, { stream: true }));
+      buffer += decoder.decode(value, { stream: true });
       const lines = buffer.split('\n');
       buffer = lines.pop() ?? '';
-      for (const line of lines) {
-        const event = acceptLine(line);
+      for (const rawLine of lines) {
+        const event = acceptLine(
+          rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine,
+        );
         if (event !== undefined) yield event;
       }
     }
     buffer += decoder.decode();
     if (buffer.length > 0) {
-      const event = acceptLine(buffer);
+      const event = acceptLine(buffer.replace(/\r$/, ''));
       if (event !== undefined) yield event;
     }
     const trailingEvent = emit();

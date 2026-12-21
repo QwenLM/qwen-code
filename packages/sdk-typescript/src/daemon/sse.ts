@@ -27,9 +27,7 @@ export class SseFramingError extends Error {
  *
  * Field handling follows the EventSource spec subset the daemon emits
  * (`packages/cli/src/serve/server.ts` `formatSseFrame`):
- *   - Frames are separated by a blank line. Both `\n\n` and `\r\n\r\n`
- *     are accepted; CRLF can show up when an intermediary (corporate
- *     proxy, some Node http servers) normalizes line endings.
+ *   - Frames are separated by a blank line. LF, CRLF and CR are accepted.
  *   - Comment lines (`: ...`) and the `retry:` directive are ignored.
  *   - The `data` field is parsed as JSON and yielded as the event payload;
  *     `id` and `event` fields are encoded redundantly inside the JSON
@@ -213,11 +211,8 @@ export function parseNamedSseStream(
 }
 
 /**
- * Walk `buf` and pull off every complete frame (either `\n\n` or
- * `\r\n\r\n` separator). Returns the frames + the unconsumed tail.
- *
- * Exported so other SSE readers (e.g. the ACP transport's raw JSON-RPC frame
- * parser) reuse this CRLF-aware boundary scan instead of reimplementing it.
+ * Return complete frames with LF-normalized field separators for the daemon
+ * and ACP readers. Keep the tail verbatim so a split CRLF stays one line ending.
  */
 export function consumeFrames(buf: string): {
   frames: string[];
@@ -225,37 +220,13 @@ export function consumeFrames(buf: string): {
 } {
   const frames: string[] = [];
   let cursor = 0;
-  // BX9_a + BeFHR + BeFId: scan for `\n\n` first; on hit, look for
-  // an earlier `\r\n\r\n` within the window `[cursor, lf)` ONLY by
-  // slicing before scanning (Node's `String.indexOf` has no upper-
-  // bound argument). On the LF-not-found path, fall back to a full
-  // CRLF scan over the remainder. Net cost in the common LF-only
-  // case is one full scan + one bounded scan over the matched
-  // frame's bytes (small).
-  while (cursor < buf.length) {
-    const lf = buf.indexOf('\n\n', cursor);
-    if (lf === -1) {
-      // No LF separator left — try the CRLF fallback.
-      const crlf = buf.indexOf('\r\n\r\n', cursor);
-      if (crlf === -1) break;
-      frames.push(buf.slice(cursor, crlf));
-      cursor = crlf + 4;
-      continue;
-    }
-    // An LF exists. Look for a CRLF that appears earlier
-    // (mixed-encoding edge case) by searching ONLY the
-    // pre-LF window so we don't pay for a full-remainder scan
-    // every iteration.
-    const window = buf.slice(cursor, lf);
-    const crlfInWindow = window.indexOf('\r\n\r\n');
-    if (crlfInWindow !== -1) {
-      const crlf = cursor + crlfInWindow;
-      frames.push(buf.slice(cursor, crlf));
-      cursor = crlf + 4;
-    } else {
-      frames.push(buf.slice(cursor, lf));
-      cursor = lf + 2;
-    }
+  // Two line endings delimit a frame. The first CR must not backtrack
+  // and consume a single CRLF as two independent line endings.
+  const boundary = /(?:\r\n|\r(?!\n)|\n)(?:\r\n?|\n)/g;
+  let match;
+  while ((match = boundary.exec(buf)) !== null) {
+    frames.push(buf.slice(cursor, match.index).replace(/\r\n?/g, '\n'));
+    cursor = boundary.lastIndex;
   }
   return { frames, tail: buf.slice(cursor) };
 }
@@ -269,7 +240,7 @@ function extractFrameFields(raw: string):
   if (!raw) return undefined;
   let event: string | undefined;
   const dataLines: string[] = [];
-  for (const line of raw.split(/\r?\n/)) {
+  for (const line of raw.split(/\r\n?|\n/)) {
     if (line.startsWith('event:')) {
       const rest = line.slice(6);
       event = (rest.startsWith(' ') ? rest.slice(1) : rest).trim() || undefined;
@@ -296,7 +267,6 @@ function parseFrame(raw: string): DaemonEvent | undefined {
   // pure-comment frame still returns undefined via the
   // `dataLines.length === 0` guard — without us dropping real events
   // whose first line happens to be a comment (BRgq-).
-  // Split on either CRLF or LF (same forgiving stance as frame boundaries).
   const extracted = extractFrameFields(raw);
   if (!extracted) return undefined;
   try {

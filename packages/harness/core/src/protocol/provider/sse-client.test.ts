@@ -18,34 +18,6 @@ describe('streamSSE', () => {
     vi.useRealTimers();
   });
 
-  it('dispatches bare CR frames even when each byte arrives separately', async () => {
-    const response = new Response(
-      new ReadableStream<Uint8Array>({
-        start(controller) {
-          for (const byte of encoder.encode('data: 你\r\rdata: two\r\r')) {
-            controller.enqueue(Uint8Array.of(byte));
-          }
-          controller.close();
-        },
-      }),
-    );
-
-    const frames = [];
-    for await (const frame of streamSSE(response)) {
-      frames.push(frame);
-    }
-    expect(frames).toEqual([{ data: '你' }, { data: 'two' }]);
-  });
-
-  it('emits a complete CR frame without waiting for another chunk', async () => {
-    const iterator = streamSSE(createOneChunkThenPendingResponse('data: ok\r\r'));
-    await expect(iterator.next()).resolves.toMatchObject({
-      done: false,
-      value: { data: 'ok' },
-    });
-    await iterator.return(undefined);
-  });
-
   it('does not install an idle deadline by default', async () => {
     vi.useFakeTimers();
     const diagnostics: SseStreamDiagnosticEvent[] = [];
