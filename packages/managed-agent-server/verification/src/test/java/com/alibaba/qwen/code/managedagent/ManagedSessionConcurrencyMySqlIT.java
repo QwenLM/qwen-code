@@ -25,6 +25,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.AnnotationTransactionAttributeSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -172,9 +173,12 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.beforeUpdate("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id,"
                         + " kind, schema_version, byte_length, sha256, storage_kind, inline_bytes, state, gmt_create)",
                 List.of("ma_resource", "ma_resource_ref", "ma_session_record"), sessions,
-                session -> inTransactionOf(JdbcManagedSessionStore.class, "commit", 5,
+                session -> withoutTransaction(JdbcManagedSessionStore.class, "commit", 5,
                         () -> sessionsStore.commit(tenant, session, ExtensionRecordJournal.TOKEN,
                                 firstRequests.get(session), null)));
+        assertThat(paused.transactionIsolations).as("commit transaction isolations before INSERT INTO ma_resource")
+                .hasSize(sessions.size())
+                .containsOnly(TransactionDefinition.ISOLATION_READ_COMMITTED);
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource").isEmpty();
         for (String session : sessions) {
             journals.get(session).committed(firstRequests.get(session));
@@ -189,10 +193,13 @@ class ManagedSessionConcurrencyMySqlIT {
         paused.beforeUpdate("INSERT INTO ma_resource_ref (owner_kind, owner_ref, owner_revision, tenant_id,"
                         + " workspace_id, session_id, resource_id, gmt_create) VALUES ('SESSION_RECORD'",
                 List.of("ma_resource", "ma_resource_ref", "ma_session_record"), sessions,
-                session -> inTransactionOf(JdbcManagedSessionStore.class, "commit", 5,
+                session -> withoutTransaction(JdbcManagedSessionStore.class, "commit", 5,
                         () -> sessionsStore.commit(tenant, session, ExtensionRecordJournal.TOKEN,
                                 secondRequests.get(session), null)));
 
+        assertThat(paused.transactionIsolations).as("commit transaction isolations before INSERT INTO ma_resource_ref")
+                .hasSize(sessions.size())
+                .containsOnly(TransactionDefinition.ISOLATION_READ_COMMITTED);
         assertThat(paused.rangeLocks).as("range locks before INSERT INTO ma_resource_ref").isEmpty();
         assertThat(MySqlLockProbe.innodbDeadlocks(adminJdbc) - deadlocks).as("InnoDB deadlocks").isZero();
         for (String session : sessions) {
@@ -398,7 +405,7 @@ class ManagedSessionConcurrencyMySqlIT {
                 .execute(status -> body.get());
     }
 
-    // A single auto-committed UPDATE holds no lock once it returns.
+    // Verifies no declarative @Transactional wraps the method (auto-committed or programmatically transactional).
     private <T> T withoutTransaction(Class<?> type, String method, int parameterCount, Supplier<T> body) {
         var target = Arrays.stream(type.getMethods())
                 .filter(candidate -> candidate.getName().equals(method)
@@ -415,6 +422,7 @@ class ManagedSessionConcurrencyMySqlIT {
      */
     private final class PausingJdbc extends ManagedSchemaJdbcTemplate {
         private final List<String> rangeLocks = new CopyOnWriteArrayList<>();
+        private final List<Integer> transactionIsolations = new CopyOnWriteArrayList<>();
         private final Set<Thread> pausedThreads = ConcurrentHashMap.newKeySet();
         private volatile String pauseOn;
         private volatile boolean pauseAfter;
@@ -442,6 +450,10 @@ class ManagedSessionConcurrencyMySqlIT {
         }
 
         private void recordRangeLocksAndAwait() {
+            if (TransactionSynchronizationManager.isActualTransactionActive()) {
+                Integer isolation = TransactionSynchronizationManager.getCurrentTransactionIsolationLevel();
+                transactionIsolations.add(isolation == null ? TransactionDefinition.ISOLATION_DEFAULT : isolation);
+            }
             String placeholders = String.join(", ", observedTables.stream().map(ignored -> "?").toList());
             rangeLocks.addAll(super.queryForList("SELECT CONCAT_WS(' ', OBJECT_NAME, INDEX_NAME, LOCK_MODE, LOCK_DATA)"
                             + " FROM performance_schema.data_locks WHERE THREAD_ID = PS_CURRENT_THREAD_ID()"
@@ -468,6 +480,7 @@ class ManagedSessionConcurrencyMySqlIT {
         private <T> List<T> runAtOnce(String statement, boolean after, List<String> tables, List<String> sessions,
                 Function<String, T> operation) throws Exception {
             pausedThreads.clear();
+            transactionIsolations.clear();
             observedTables = tables;
             pauseAfter = after;
             together = new CyclicBarrier(sessions.size());
