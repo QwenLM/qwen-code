@@ -67,7 +67,8 @@ files, and the rate of change.
 `scripts/check-serve-boundary.mjs` (`npm run check:serve-boundary`) collects the
 modules of the CLI package that serve names: static, type-only and dynamic
 imports, re-exports, `require()` and the `vi.mock` family, in source and test
-files. Serve is `packages/cli/src/serve` and, once it exists, `packages/serve`.
+files. Serve is `packages/serve` and, until block M moves the daemon out of the CLI,
+`packages/cli/src/serve`; the check fails when `packages/serve` is missing.
 A relative specifier counts when it resolves into `packages/cli` outside the
 serve directory of the importing file (from `packages/serve`, any file of
 `packages/cli`), and a bare specifier counts when it names the CLI package.

@@ -117,6 +117,10 @@ describe('strict-pr-verifier', () => {
     'commands/autofix-pr/fix',
     'commands/autofix-pr/refusal',
     'commands/autofix-pr/schedule',
+    'commands/channel/channel-cwd',
+    'commands/channel/channel-registry',
+    'commands/channel/config-utils',
+    'commands/channel/observed-contact-store',
     'config/config',
     'services/web-shell-brand',
   ])(

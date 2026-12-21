@@ -7215,7 +7215,7 @@ describe('MessageList — turn collapse (DOM)', () => {
       rerenderMessages(c, nextTranscript, { sessionKey: nextSessionKey });
       expect(scrollTop).toBe(1200);
 
-      // Content can grow before its next render. An old animation timer
+      // Content can grow before its next render. A stale follow check
       // must not interpret that geometry as a new user reading pause.
       scrollHeight = 2400;
       act(() => vi.advanceTimersByTime(500));
@@ -7891,8 +7891,6 @@ describe('MessageList — turn collapse (DOM)', () => {
     click(toggle(c, 'u1'));
     scrollHeight = 1200;
     await nextFrame();
-    await nextFrame();
-    await act(() => new Promise<void>((resolve) => setTimeout(resolve, 230)));
     await nextFrame();
 
     expect(onCanScrollToBottomChange).toHaveBeenLastCalledWith(true);
