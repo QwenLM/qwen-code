@@ -80,6 +80,8 @@ describe.skipIf(process.platform === 'win32')(
       commitsByCursor = null,
       jobsByRunId = {},
       failJobsForRunIds = [],
+      failCompareForKeys = [],
+      failRunsForShas = [],
       compareResponses = {},
       commitMessage = 'feat: normal commit',
       releaseRef = 'main',
@@ -144,6 +146,12 @@ describe.skipIf(process.platform === 'win32')(
       for (const id of failJobsForRunIds) {
         writeFileSync(join(fxDir, 'jobs', `${id}.fail`), '1');
       }
+      for (const key of failCompareForKeys) {
+        writeFileSync(join(fxDir, 'compare', `${key}.fail`), '1');
+      }
+      for (const sha of failRunsForShas) {
+        writeFileSync(join(fxDir, 'runs', `${sha}.fail`), '1');
+      }
       for (const [key, resp] of Object.entries(compareResponses)) {
         writeFileSync(
           join(fxDir, 'compare', `${key}.json`),
@@ -177,6 +185,10 @@ case "$url" in
     ;;
   */compare/*)
     key="\${url#*/compare/}"
+    if [[ -f "${fxDir}/compare/\${key}.fail" ]]; then
+      echo "simulated compare API failure" >&2
+      exit 1
+    fi
     if [[ -f "${fxDir}/compare/\${key}.json" ]]; then
       cat "${fxDir}/compare/\${key}.json"
     else
@@ -193,6 +205,10 @@ case "$url" in
     ;;
   *head_sha=*)
     sha="\${url#*head_sha=}"; sha="\${sha%%&*}"
+    if [[ -f "${fxDir}/runs/\${sha}.fail" ]]; then
+      echo "simulated runs API failure" >&2
+      exit 1
+    fi
     if [[ -f "${fxDir}/runs/\${sha}.json" ]]; then
       cat "${fxDir}/runs/\${sha}.json"
     else
@@ -755,6 +771,77 @@ cat "${join(dir, 'commit-msg.txt')}"
       const apiErr = runGateCheck({ apiExitCode: 1 });
       expect(apiErr.status).toBe(1);
       expect(apiErr.calls.split('\n')).toHaveLength(3);
+    });
+
+    it('classifies non-main ahead refs, rejects unknown compare statuses, and fails closed on compare or ancestor-run query errors', () => {
+      const shaHead = '1111111111111111111111111111111111111111';
+      const shaParent = '2222222222222222222222222222222222222222';
+
+      const nonMainAhead = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: 'v0.30.9-hotfix',
+        shaRuns: [],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'ahead', files: [] },
+        },
+      });
+      expect(
+        nonMainAhead.status,
+        nonMainAhead.stderr + nonMainAhead.stdout,
+      ).toBe(0);
+      expect(nonMainAhead.stdout).toContain('non-main ref');
+
+      const unknownCompare = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: shaHead,
+        shaRuns: [],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'unexpected', files: [] },
+        },
+      });
+      expect(unknownCompare.status).toBe(1);
+      expect(unknownCompare.stdout).toContain(
+        "Unexpected compare status 'unexpected'",
+      );
+
+      const compareApiFailure = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: shaHead,
+        shaRuns: [],
+        failCompareForKeys: [`main...${shaHead}`],
+      });
+      expect(compareApiFailure.status).toBe(1);
+      expect(compareApiFailure.stderr).toContain(
+        `Could not verify Managed Agent gate status via repos/QwenLM/qwen-code/compare/main...${shaHead}`,
+      );
+
+      const ancestorRunFailure = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: 'v0.30.9-hotfix',
+        shaRuns: [
+          mkRun(702, shaHead, 'completed', 'success', '2026-12-21T00:02:00Z', {
+            event: 'push',
+            head_branch: 'release/v0.30.9-hotfix',
+          }),
+        ],
+        commitsByCursor: {
+          [shaHead]: [
+            { sha: shaHead, parents: [{ sha: shaParent }] },
+            { sha: shaParent, parents: [] },
+          ],
+        },
+        jobsByRunId: { 702: NONE_JOBS },
+        failRunsForShas: [shaParent],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'ahead', files: [] },
+        },
+        extraEnv: { GATE_ALWAYS_QUERY_ANCESTOR_RUNS: 'true' },
+      });
+      expect(ancestorRunFailure.status).toBe(1);
+      expect(ancestorRunFailure.stderr).toContain(
+        `Could not verify Managed Agent gate status via repos/QwenLM/qwen-code/actions/workflows/managed-agent-gate.yml/runs?head_sha=${shaParent}`,
+      );
+      expect(ancestorRunFailure.stdout).not.toContain('passed on first-parent');
     });
   },
 );
