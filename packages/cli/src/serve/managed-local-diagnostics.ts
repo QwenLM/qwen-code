@@ -129,24 +129,42 @@ const MANAGED_SECRET_PATTERNS: ReadonlyArray<{
 
 function collectExactSecrets(options: ManagedLocalWebOptions): string[] {
   const seen = new Set<string>();
-  const add = (candidate: string | undefined) => {
+  const add = (candidate: string | undefined, minLength: number) => {
     if (!candidate) return;
     const trimmed = candidate.trim();
-    if (trimmed.length < MIN_EXACT_SECRET_LENGTH) return;
+    if (trimmed.length < minLength) return;
     seen.add(trimmed);
     const encoded = encodeURIComponent(trimmed);
-    if (encoded !== trimmed && encoded.length >= MIN_EXACT_SECRET_LENGTH) {
+    if (encoded !== trimmed && encoded.length >= minLength) {
       seen.add(encoded);
     }
   };
-  add(options.signingKey);
-  add(options.localOps?.harnessToken);
+  add(options.signingKey, MIN_EXACT_SECRET_LENGTH);
+  add(options.localOps?.harnessToken, MIN_EXACT_SECRET_LENGTH);
   if (options.localOps?.redactedSecrets) {
     for (const secret of options.localOps.redactedSecrets) {
-      add(secret);
+      add(secret, 1);
     }
   }
   return [...seen].sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redactExactSecret(text: string, secret: string): string {
+  if (secret.length >= MIN_EXACT_SECRET_LENGTH) {
+    return text.replaceAll(secret, REDACTED);
+  }
+  // Short configured secrets (for example a six-character database password)
+  // still must be redacted, but only as a standalone token so a one- or
+  // two-character password cannot rewrite unrelated log text.
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escapeRegExp(secret)}(?![\\p{L}\\p{N}_])`,
+    'gu',
+  );
+  return text.replace(pattern, REDACTED);
 }
 
 export function redactManagedLocalLogLine(
@@ -160,8 +178,8 @@ export function redactManagedLocalLogLine(
     .replace(UNSAFE_INVISIBLE_RE, '');
   let result = cleaned;
   for (const secret of exactSecrets) {
-    if (secret.length >= MIN_EXACT_SECRET_LENGTH && result.includes(secret)) {
-      result = result.replaceAll(secret, REDACTED);
+    if (secret && result.includes(secret)) {
+      result = redactExactSecret(result, secret);
     }
   }
   result = redactLogCredentials(result);
@@ -1077,9 +1095,13 @@ async function computeDirectoryBytesNoFollow(
 
 function unavailableStorage(
   error: string,
+  databaseEngine?: 'h2' | 'mysql',
+  databaseTarget?: string,
 ): ManagedLocalOpsStatusResponse['storage'] {
   return {
     status: 'unavailable',
+    ...(databaseEngine ? { databaseEngine } : {}),
+    ...(databaseEngine === 'mysql' && databaseTarget ? { databaseTarget } : {}),
     dataDirectoryBytes: null,
     dataDirectoryBytesTruncated: false,
     databaseBytes: null,
@@ -1170,14 +1192,24 @@ async function readBackupMeta(
 async function readStorageSummary(
   dataDirectory: string | undefined,
   exactSecrets: readonly string[],
+  databaseEngine: 'h2' | 'mysql' = 'h2',
+  databaseTarget?: string,
 ): Promise<ManagedLocalOpsStatusResponse['storage']> {
-  if (!dataDirectory) return unavailableStorage('data_directory_unconfigured');
+  if (!dataDirectory) {
+    return unavailableStorage(
+      'data_directory_unconfigured',
+      databaseEngine,
+      databaseTarget,
+    );
+  }
   const dirCheck = await assertNoSymlinkDir(dataDirectory);
   if (dirCheck !== 'ok') {
     return unavailableStorage(
       dirCheck === 'symlink'
         ? 'data_directory_symlink_refused'
         : 'data_directory_unavailable',
+      databaseEngine,
+      databaseTarget,
     );
   }
 
@@ -1192,9 +1224,11 @@ async function readStorageSummary(
       fsStats,
       backupMeta,
     ] = await Promise.all([
-      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
-        remaining: STORAGE_WALK_MAX_ENTRIES,
-      }),
+      databaseEngine === 'mysql'
+        ? Promise.resolve(null)
+        : computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
+            remaining: STORAGE_WALK_MAX_ENTRIES,
+          }),
       computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
@@ -1216,20 +1250,20 @@ async function readStorageSummary(
       statfs(dataDirectory).catch(() => null),
       readBackupMeta(dataDirectory, exactSecrets),
     ]);
-    const databaseBytes = databaseWalk.bytes;
+    const databaseBytes = databaseWalk ? databaseWalk.bytes : null;
     const logsBytes = logsWalk.bytes;
     const backupsBytes = backupsWalk.bytes;
     const workspacesBytes = workspacesWalk.bytes;
     const runtimeBytes = runtimeWalk.bytes;
     const dataDirectoryBytes =
-      databaseBytes +
+      (databaseBytes ?? 0) +
       logsBytes +
       backupsBytes +
       workspacesBytes +
       runtimeBytes +
       otherWalk.bytes;
     const dataDirectoryBytesTruncated =
-      databaseWalk.truncated ||
+      Boolean(databaseWalk?.truncated) ||
       logsWalk.truncated ||
       backupsWalk.truncated ||
       workspacesWalk.truncated ||
@@ -1267,6 +1301,10 @@ async function readStorageSummary(
 
     return {
       status: 'ok',
+      databaseEngine,
+      ...(databaseEngine === 'mysql' && databaseTarget
+        ? { databaseTarget }
+        : {}),
       dataDirectoryBytes,
       dataDirectoryBytesTruncated,
       databaseBytes,
@@ -1280,7 +1318,11 @@ async function readStorageSummary(
       ...(backupMeta ? { backupMeta } : {}),
     };
   } catch (error) {
-    return unavailableStorage(sanitizeErrorText(error, exactSecrets));
+    return unavailableStorage(
+      sanitizeErrorText(error, exactSecrets),
+      databaseEngine,
+      databaseTarget,
+    );
   }
 }
 
@@ -1603,7 +1645,12 @@ export async function collectManagedLocalOpsStatus(
         nowMs,
         processAlive,
       ),
-      readStorageSummary(dataDirectory, exactSecrets),
+      readStorageSummary(
+        dataDirectory,
+        exactSecrets,
+        options.localOps?.databaseEngine,
+        options.localOps?.databaseTarget,
+      ),
       readRuntimeWorkersSummary(
         dataDirectory,
         exactSecrets,

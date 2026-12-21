@@ -784,6 +784,7 @@ export interface EditorHandle extends WebShellComposerApi {
   clearText(): void;
   focus(): void;
   getText(): string;
+  getTextBeforeCaret?(): string;
   hasAttachments(): boolean;
   hasInput(): boolean;
   isShellMode(): boolean;
@@ -6310,6 +6311,18 @@ export function useComposerCore(
     return viewRef.current?.state.doc.toString() ?? '';
   }, [isTouchComposer]);
 
+  const getTextBeforeCaret = useCallback(() => {
+    if (isTouchComposer) {
+      const current = mobileTextRef.current;
+      const el = expandedTextareaRef.current ?? mobileTextareaRef.current;
+      const start = el ? el.selectionStart : current.length;
+      return current.slice(0, start);
+    }
+    const view = viewRef.current;
+    if (!view) return '';
+    return view.state.doc.sliceString(0, view.state.selection.main.from);
+  }, [isTouchComposer]);
+
   const saveDraftToHistory = useCallback(
     (kind: 'prompt' | 'shell') => {
       if (!composerMountedRef.current) return;
@@ -7240,6 +7253,7 @@ export function useComposerCore(
       clear,
       focus,
       getText,
+      getTextBeforeCaret,
       hasAttachments,
       hasInput,
       getContinuationInput: () => {
@@ -7286,6 +7300,7 @@ export function useComposerCore(
     editShellCommand,
     focus,
     getText,
+    getTextBeforeCaret,
     hasAttachments,
     hasInput,
     insertText,
