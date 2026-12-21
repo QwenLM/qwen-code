@@ -468,8 +468,6 @@ export interface GitHubPrsAdapter {
 export interface GitHubPrsContentProps {
   workspaceCwd: string;
   sessionId?: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   /** Open this PR detail (and its decision console) once the list loads. */
   initialPrNumber?: number;
   initialPrUrl?: string;
@@ -511,8 +509,6 @@ export function GitHubPrsContent(props: GitHubPrsContentProps) {
 export function GitHubPrsContentInner({
   workspaceCwd,
   sessionId,
-  gitCwd,
-  gitSessionId,
   initialPrNumber,
   initialPrUrl,
   onOpenSession,
@@ -878,8 +874,6 @@ export function GitHubPrsContentInner({
         <GitHubPrDetailViewContent
           pr={selectedPr}
           workspaceCwd={workspaceCwd}
-          gitCwd={gitCwd}
-          gitSessionId={gitSessionId}
           repo={selectedPrRepo}
           now={now}
           listFiles={detailListFiles}

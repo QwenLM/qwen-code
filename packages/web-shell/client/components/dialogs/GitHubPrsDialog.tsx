@@ -83,11 +83,11 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
         .workspaceByCwd(props.workspaceCwd)
         .workspaceGitHubPullRequestFiles(
           prNumber,
-          props.gitCwd,
-          props.gitSessionId,
+          undefined,
+          undefined,
           ...(repo ? [repo] : []),
         ),
-    [client, props.workspaceCwd, props.gitCwd, props.gitSessionId],
+    [client, props.workspaceCwd],
   );
   return (
     <GitHubPrsContentInner
