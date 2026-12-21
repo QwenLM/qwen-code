@@ -142,9 +142,9 @@ for (const { width, lifecycle, keyboard, details } of [
       });
       await page.clock.fastForward(500);
       await expect(ghost).toHaveText('Run tests');
-      // Model follow-ups beneath the reply coexist with the compact PR bar.
+      // On desktop the primary renders as the ghost, so the alternative chip
+      // beneath the reply coexists with both the ghost and the compact PR bar.
       await expect(page.locator('[data-web-shell-followup-chip]')).toHaveText([
-        'Run tests',
         'Check logs',
       ]);
       await editor.press('ArrowRight');
