@@ -27,14 +27,16 @@ export const BLOCK_MOUNT_RETRY_GAPS_MS = [
 export const RELEASE_MOUNT_VERDICT_BOUND_MS = 2000;
 // A reply that decided nothing earns a re-send — the holder-conditioned
 // clear is idempotent — and so do the busy refusal, whose executions settle
-// on their own clock, and the Broker's internal error. Every other refusal
-// is final: a superseded claim, a lifecycle drain, a writer that never
-// proved it stopped, a Session the Broker no longer holds.
+// on their own clock, the Broker's internal error, and a contended tenant
+// guard, which is raised before the guarded work mutates anything. Every
+// other refusal is final: a superseded claim, a lifecycle drain, a writer
+// that never proved it stopped, a Session the Broker no longer holds.
 export function retryableMountHandback(cause: unknown): boolean {
   if (!(cause instanceof HostedWorkspaceBrokerRejection)) return true;
   return (
     (cause.status === 409 && cause.code === 'runtime_session_busy') ||
-    (cause.status === 500 && cause.code === 'runtime_broker_internal_error')
+    (cause.status === 500 && cause.code === 'runtime_broker_internal_error') ||
+    (cause.status === 503 && cause.code === 'tenant_guard_contended')
   );
 }
 

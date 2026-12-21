@@ -144,6 +144,31 @@ describe('SessionService catalog transcript reads', () => {
     });
   });
 
+  it.each(['long first record', 'glued head records'])(
+    'finds references by UUID and title with %s',
+    async (shape) => {
+      const head =
+        shape === 'long first record'
+          ? prompt('x'.repeat(LITE_READ_BUF_SIZE + 1)) +
+            '\n' +
+            source('default')
+          : prompt() + source('default');
+      fs.writeFileSync(
+        transcript,
+        head + '\n' + title('Reference title') + '\n',
+      );
+      const signal = new AbortController().signal;
+      await expect(
+        service.readSessionReferenceSource(SESSION_ID, signal),
+      ).resolves.toMatchObject({
+        sourceType: 'default',
+      });
+      await expect(
+        service.findSessionsByTitle('Reference title', { signal }),
+      ).resolves.toMatchObject([{ sessionId: SESSION_ID }]);
+    },
+  );
+
   it('reads one long transcript handle with head title and boundary-aligned tail source', async () => {
     const tailSource = `${source('channel')}\n`;
     const emptyTail = `${line('assistant', { padding: '' })}\n`;

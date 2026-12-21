@@ -60,6 +60,11 @@ true
 {{- if or (ne (float64 $wakeShards) (float64 $rawWakeShards)) (lt $wakeShards 1) (gt $wakeShards 256) -}}
 {{- fail "Set eventTransport.wakeBootstrapShards to an integer between 1 and 256." -}}
 {{- end -}}
+{{- $wakeBase := default "" $eventTransport.wakeBootstrapLiteTopic | toString | trim -}}
+{{- $longestWakeTopic := ternary $wakeBase (printf "%s-%d" $wakeBase (sub $wakeShards 1)) (eq $wakeShards 1) -}}
+{{- if gt (len $longestWakeTopic) 64 -}}
+{{- fail (printf "Derived wake-bootstrap LiteTopic %s exceeds the 64-character limit; shorten eventTransport.wakeBootstrapLiteTopic or reduce eventTransport.wakeBootstrapShards." $longestWakeTopic) -}}
+{{- end -}}
 {{- $rawRetryCap := $eventTransport.producerRetryBufferCapacity -}}
 {{- if not (or (kindIs "int" $rawRetryCap) (kindIs "int64" $rawRetryCap) (kindIs "float64" $rawRetryCap) (eq (typeOf $rawRetryCap) "json.Number")) -}}
 {{- fail "Set eventTransport.producerRetryBufferCapacity to an integer between 0 and 65536." -}}

@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 #[cfg(unix)]
 use std::sync::{Arc, Condvar};
-use std::thread;
+#[cfg(unix)]
+use std::time::Duration;
 use std::time::Instant;
 
 use crate::json::{
@@ -26,6 +27,7 @@ use crate::platform::pread_at_unix;
 use crate::platform::{
     file_dev_ino, is_session_file_name, open_regular_nofollow, system_time_to_ms, SafeOpen,
 };
+use crate::thread_pool::parallel_workers;
 
 // ---------- Subcommand: search-sessions ----------
 
@@ -2619,8 +2621,8 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
 /// files whose result is known (including `NoMatch`), which is not the same as
 /// `next_emit`: a large file probed first holds the ordered drain back while
 /// every other file has already finished.
-pub(crate) struct SearchOutState {
-    pub(crate) out: BufWriter<io::Stdout>,
+pub(crate) struct SearchOutState<W: Write> {
+    pub(crate) out: BufWriter<W>,
     pub(crate) next_emit: usize,
     pub(crate) pending: BTreeMap<usize, FileSearchResult>,
     pub(crate) scanned: usize,
@@ -2628,7 +2630,7 @@ pub(crate) struct SearchOutState {
     pub(crate) last_progress: Instant,
 }
 
-impl SearchOutState {
+impl<W: Write> SearchOutState<W> {
     fn fail(&mut self, stop: &AtomicBool, write_error: &Mutex<Option<io::Error>>, e: io::Error) {
         stop.store(true, Ordering::Relaxed);
         if e.kind() != io::ErrorKind::BrokenPipe {
@@ -2664,8 +2666,8 @@ impl SearchOutState {
 // Only the unix tail-chunk path needs a heartbeat between file completions;
 // the sequential not(unix) path ticks inside emit_search_file_result.
 #[cfg(unix)]
-pub(crate) fn tick_search_progress(
-    out_state: &Mutex<SearchOutState>,
+pub(crate) fn tick_search_progress<W: Write>(
+    out_state: &Mutex<SearchOutState<W>>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,
 ) {
@@ -2675,8 +2677,8 @@ pub(crate) fn tick_search_progress(
     out_state.lock().unwrap().tick_progress(stop, write_error);
 }
 
-pub(crate) fn emit_search_file_result(
-    out_state: &Mutex<SearchOutState>,
+pub(crate) fn emit_search_file_result<W: Write>(
+    out_state: &Mutex<SearchOutState<W>>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,
     file_idx: usize,
@@ -2752,11 +2754,14 @@ pub(crate) fn enumerate_search_candidates(
     Ok(Some(candidates))
 }
 
-pub(crate) fn cmd_search_sessions(
+pub(crate) fn cmd_search_sessions_with_io<W: Write + Send>(
     dir: &str,
     threads: usize,
     max_files: usize,
     query_stdin: bool,
+    raw_query: &str,
+    sink: W,
+    cancel: &AtomicBool,
 ) -> io::Result<()> {
     if !query_stdin {
         return Err(io::Error::new(
@@ -2765,28 +2770,24 @@ pub(crate) fn cmd_search_sessions(
         ));
     }
 
-    let mut raw_query = String::new();
-    io::stdin().read_to_string(&mut raw_query)?;
-    let folded_query = normalize_search_query(&raw_query);
+    let folded_query = normalize_search_query(raw_query);
 
     let chats_dir = PathBuf::from(dir);
     let Some(candidates) = enumerate_search_candidates(&chats_dir, max_files)? else {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
+        let mut out = BufWriter::new(sink);
         out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
         return out.flush();
     };
 
     if folded_query.is_empty() {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
+        let mut out = BufWriter::new(sink);
         out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
         return out.flush();
     }
 
     let total = candidates.len();
     let out_state = Mutex::new(SearchOutState {
-        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        out: BufWriter::with_capacity(64 * 1024, sink),
         next_emit: 0,
         pending: BTreeMap::new(),
         scanned: 0,
@@ -2809,7 +2810,7 @@ pub(crate) fn cmd_search_sessions(
     }
 
     let prefilter = QueryPrefilter::from_folded_query(&folded_query);
-    let stop = AtomicBool::new(false);
+    let local_stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
     #[cfg(unix)]
@@ -2834,125 +2835,146 @@ pub(crate) fn cmd_search_sessions(
         });
         let queue_cv = Condvar::new();
 
-        thread::scope(|s| {
-            for _ in 0..worker_count {
-                let dir_ref = &chats_dir;
-                let candidates_ref = &candidates;
-                let query_ref = folded_query.as_str();
-                let prefilter_ref = &prefilter;
-                let queue_mu_ref = &queue_mu;
-                let queue_cv_ref = &queue_cv;
-                let stop_ref = &stop;
-                let out_ref = &out_state;
-                let err_ref = &write_error;
-                s.spawn(move || {
-                    let mut scratch = SearchWorkerScratch::new();
+        parallel_workers(worker_count, || {
+            let dir_ref = &chats_dir;
+            let candidates_ref = &candidates;
+            let query_ref = folded_query.as_str();
+            let prefilter_ref = &prefilter;
+            let queue_mu_ref = &queue_mu;
+            let queue_cv_ref = &queue_cv;
+            let local_stop_ref = &local_stop;
+            let out_ref = &out_state;
+            let err_ref = &write_error;
+            let mut scratch = SearchWorkerScratch::new();
+            loop {
+                let task = {
+                    let mut q = queue_mu_ref.lock().unwrap();
                     loop {
-                        let task = {
-                            let mut q = queue_mu_ref.lock().unwrap();
-                            loop {
-                                if stop_ref.load(Ordering::Relaxed) {
-                                    break None;
-                                }
-                                if let Some(tc) = q.probes.pop_continuation() {
-                                    break Some(DequeuedTask::TailChunk(tc));
-                                }
-                                if q.next_file < total {
-                                    let file_idx = q.next_file;
-                                    q.next_file += 1;
-                                    if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
-                                        break Some(DequeuedTask::LargeProbe(file_idx));
-                                    }
-                                    break Some(DequeuedTask::WholeFile(file_idx));
-                                }
-                                if !q.probes.has_active_probes() {
-                                    break None;
-                                }
-                                q = queue_cv_ref.wait(q).unwrap();
-                            }
-                        };
-
-                        let Some(task) = task else {
-                            break;
-                        };
-
-                        match task {
-                            DequeuedTask::WholeFile(file_idx) => {
-                                let name = candidates_ref[file_idx].0.clone();
-                                let res = scan_one_search_file(
-                                    dir_ref,
-                                    name,
-                                    query_ref,
-                                    prefilter_ref,
-                                    stop_ref,
-                                    &mut scratch,
-                                );
-                                emit_search_file_result(out_ref, stop_ref, err_ref, file_idx, res);
-                            }
-                            DequeuedTask::LargeProbe(file_idx) => {
-                                let name = candidates_ref[file_idx].0.clone();
-                                let outcome = probe_large_search_file(
-                                    dir_ref,
-                                    file_idx,
-                                    name,
-                                    query_ref,
-                                    prefilter_ref,
-                                    stop_ref,
-                                    &mut scratch,
-                                );
-                                let immediate_res = match outcome {
-                                    LargeProbeOutcome::Immediate(res) => {
-                                        let mut q = queue_mu_ref.lock().unwrap();
-                                        let probes_idle = q.probes.finish_probe();
-                                        if probes_idle
-                                            && q.next_file >= total
-                                            && q.probes.continuations_is_empty()
-                                        {
-                                            queue_cv_ref.notify_all();
-                                        }
-                                        Some(res)
-                                    }
-                                    LargeProbeOutcome::Tail(tasks) => {
-                                        let mut q = queue_mu_ref.lock().unwrap();
-                                        q.probes.finish_probe();
-                                        q.probes.push_continuations(tasks);
-                                        queue_cv_ref.notify_all();
-                                        None
-                                    }
-                                };
-                                if let Some(res) = immediate_res {
-                                    emit_search_file_result(
-                                        out_ref, stop_ref, err_ref, file_idx, res,
-                                    );
-                                }
-                            }
-                            DequeuedTask::TailChunk(tc) => {
-                                if let Some((file_idx, res)) = run_tail_chunk_task(
-                                    tc,
-                                    query_ref,
-                                    prefilter_ref,
-                                    stop_ref,
-                                    &mut scratch,
-                                ) {
-                                    emit_search_file_result(
-                                        out_ref, stop_ref, err_ref, file_idx, res,
-                                    );
-                                } else {
-                                    // A single multi-GB file can hold the only
-                                    // unfinished slot for minutes; its chunks
-                                    // still have to heartbeat the caller.
-                                    tick_search_progress(out_ref, stop_ref, err_ref);
-                                }
-                            }
+                        if cancel.load(Ordering::Relaxed)
+                            || local_stop_ref.load(Ordering::Relaxed)
+                        {
+                            break None;
                         }
+                        if let Some(tc) = q.probes.pop_continuation() {
+                            break Some(DequeuedTask::TailChunk(tc));
+                        }
+                        if q.next_file < total {
+                            let file_idx = q.next_file;
+                            q.next_file += 1;
+                            if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
+                                break Some(DequeuedTask::LargeProbe(file_idx));
+                            }
+                            break Some(DequeuedTask::WholeFile(file_idx));
+                        }
+                        if !q.probes.has_active_probes() {
+                            break None;
+                        }
+                        let (guard, _) = queue_cv_ref
+                            .wait_timeout(q, Duration::from_millis(20))
+                            .unwrap();
+                        q = guard;
+                    }
+                };
 
-                        if stop_ref.load(Ordering::Relaxed) {
-                            let _q = queue_mu_ref.lock().unwrap();
-                            queue_cv_ref.notify_all();
-                            break;
+                let Some(task) = task else {
+                    break;
+                };
+
+                match task {
+                    DequeuedTask::WholeFile(file_idx) => {
+                        let name = candidates_ref[file_idx].0.clone();
+                        let res = scan_one_search_file(
+                            dir_ref,
+                            name,
+                            query_ref,
+                            prefilter_ref,
+                            cancel,
+                            &mut scratch,
+                        );
+                        if !cancel.load(Ordering::Relaxed) {
+                            emit_search_file_result(
+                                out_ref,
+                                local_stop_ref,
+                                err_ref,
+                                file_idx,
+                                res,
+                            );
                         }
                     }
-                });
+                    DequeuedTask::LargeProbe(file_idx) => {
+                        let name = candidates_ref[file_idx].0.clone();
+                        let outcome = probe_large_search_file(
+                            dir_ref,
+                            file_idx,
+                            name,
+                            query_ref,
+                            prefilter_ref,
+                            cancel,
+                            &mut scratch,
+                        );
+                        let immediate_res = match outcome {
+                            LargeProbeOutcome::Immediate(res) => {
+                                let mut q = queue_mu_ref.lock().unwrap();
+                                let probes_idle = q.probes.finish_probe();
+                                if probes_idle
+                                    && q.next_file >= total
+                                    && q.probes.continuations_is_empty()
+                                {
+                                    queue_cv_ref.notify_all();
+                                }
+                                Some(res)
+                            }
+                            LargeProbeOutcome::Tail(tasks) => {
+                                let mut q = queue_mu_ref.lock().unwrap();
+                                q.probes.finish_probe();
+                                q.probes.push_continuations(tasks);
+                                queue_cv_ref.notify_all();
+                                None
+                            }
+                        };
+                        if let Some(res) = immediate_res {
+                            if !cancel.load(Ordering::Relaxed) {
+                                emit_search_file_result(
+                                    out_ref,
+                                    local_stop_ref,
+                                    err_ref,
+                                    file_idx,
+                                    res,
+                                );
+                            }
+                        }
+                    }
+                    DequeuedTask::TailChunk(tc) => {
+                        if let Some((file_idx, res)) = run_tail_chunk_task(
+                            tc,
+                            query_ref,
+                            prefilter_ref,
+                            cancel,
+                            &mut scratch,
+                        ) {
+                            if !cancel.load(Ordering::Relaxed) {
+                                emit_search_file_result(
+                                    out_ref,
+                                    local_stop_ref,
+                                    err_ref,
+                                    file_idx,
+                                    res,
+                                );
+                            }
+                        } else if !cancel.load(Ordering::Relaxed) {
+                            // A single multi-GB file can hold the only
+                            // unfinished slot for minutes; its chunks
+                            // still have to heartbeat the caller.
+                            tick_search_progress(out_ref, local_stop_ref, err_ref);
+                        }
+                    }
+                }
+
+                if cancel.load(Ordering::Relaxed) || local_stop_ref.load(Ordering::Relaxed) {
+                    let _q = queue_mu_ref.lock().unwrap();
+                    queue_cv_ref.notify_all();
+                    break;
+                }
             }
         });
     }
@@ -2962,38 +2984,28 @@ pub(crate) fn cmd_search_sessions(
         let next_idx = AtomicUsize::new(0);
         let worker_count = search_worker_count(threads, total, std::iter::empty());
 
-        thread::scope(|s| {
-            for _ in 0..worker_count {
-                let dir_ref = &chats_dir;
-                let candidates_ref = &candidates;
-                let query_ref = folded_query.as_str();
-                let prefilter_ref = &prefilter;
-                let next_ref = &next_idx;
-                let stop_ref = &stop;
-                let out_ref = &out_state;
-                let err_ref = &write_error;
-                s.spawn(move || {
-                    let mut scratch = SearchWorkerScratch::new();
-                    loop {
-                        if stop_ref.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                        if idx >= total {
-                            break;
-                        }
-                        let name = candidates_ref[idx].0.clone();
-                        let res = scan_one_search_file(
-                            dir_ref,
-                            name,
-                            query_ref,
-                            prefilter_ref,
-                            stop_ref,
-                            &mut scratch,
-                        );
-                        emit_search_file_result(out_ref, stop_ref, err_ref, idx, res);
-                    }
-                });
+        parallel_workers(worker_count, || {
+            let mut scratch = SearchWorkerScratch::new();
+            loop {
+                if cancel.load(Ordering::Relaxed) || local_stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if idx >= total {
+                    break;
+                }
+                let name = candidates[idx].0.clone();
+                let res = scan_one_search_file(
+                    &chats_dir,
+                    name,
+                    folded_query.as_str(),
+                    &prefilter,
+                    cancel,
+                    &mut scratch,
+                );
+                if !cancel.load(Ordering::Relaxed) {
+                    emit_search_file_result(&out_state, &local_stop, &write_error, idx, res);
+                }
             }
         });
     }
@@ -3001,7 +3013,7 @@ pub(crate) fn cmd_search_sessions(
     if let Some(err) = write_error.into_inner().unwrap() {
         return Err(err);
     }
-    if stop.load(Ordering::Relaxed) {
+    if cancel.load(Ordering::Relaxed) || local_stop.load(Ordering::Relaxed) {
         return Ok(());
     }
 
@@ -3019,9 +3031,35 @@ pub(crate) fn cmd_search_sessions(
     Ok(())
 }
 
+pub(crate) fn cmd_search_sessions(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    query_stdin: bool,
+) -> io::Result<()> {
+    if !query_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "search-sessions requires --query-stdin",
+        ));
+    }
+    let mut raw_query = String::new();
+    io::stdin().read_to_string(&mut raw_query)?;
+    let cancel = AtomicBool::new(false);
+    cmd_search_sessions_with_io(
+        dir,
+        threads,
+        max_files,
+        query_stdin,
+        &raw_query,
+        io::stdout(),
+        &cancel,
+    )
+}
+
 #[cfg(test)]
 mod tests {
-    fn progress_state(total: usize) -> SearchOutState {
+    fn progress_state(total: usize) -> SearchOutState<io::Stdout> {
         SearchOutState {
             out: BufWriter::with_capacity(64, io::stdout()),
             next_emit: 0,

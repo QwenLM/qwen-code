@@ -27,6 +27,7 @@ import {
   isTerminalBackgroundAgentStatus,
   projectTerminalBackgroundAgentTool,
 } from '../adapters/toolClassification';
+import { publishBackgroundAgentResolutions } from './background-agent-resolutions.js';
 
 // Re-exported for existing callers. The projection itself lives in a leaf module
 // so the read-only transcript entry does not pull this file's daemon imports —
@@ -554,6 +555,16 @@ export function useMessagesFromBlocks(
     resolutionSnapshot,
     t,
   ]);
+  // Root surfaces read the transcript through a sparse summary that does not
+  // mount this probe, so share the overlay with them; without it a probe-resolved
+  // agent keeps the root's task-activity flag set for the session lifetime.
+  useEffect(() => {
+    if (!resolutionSnapshot) return;
+    publishBackgroundAgentResolutions(
+      resolutionSnapshot.sessionId,
+      resolutionSnapshot.resolutions,
+    );
+  }, [resolutionSnapshot]);
   const reconciliationKeysRef = useRef<
     | {
         source?: object;

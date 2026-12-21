@@ -6,7 +6,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MonitorIcon } from 'lucide-react';
+import { ChevronRightIcon, MonitorIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   useConnection,
@@ -21,6 +21,7 @@ import {
   type DesktopRelayProbe,
 } from '../desktop-relay/desktop-relay-client';
 import { resolveLocalFilesWorkspaceRoute } from './LocalFilesControl';
+import { isDesktopMacPlatform } from '../utils/platform';
 import { Button } from './ui/button';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { Spinner } from './ui/spinner';
@@ -41,6 +42,7 @@ export type DesktopRelayPhase =
   | 'failed';
 
 export type DesktopRelayBlocker =
+  | 'unsupported-platform'
   | 'insecure-context'
   | 'unsupported-daemon'
   | 'workspace-ineligible'
@@ -86,6 +88,8 @@ const EN_COPY = {
     "This conversation's workspace cannot use this computer (untrusted or live workspace).",
   'desktopRelay.blocker.workspaceResolving':
     'Which workspace this conversation belongs to is not known yet.',
+  'desktopRelay.blocker.unsupportedPlatform':
+    'The desktop relay only runs on a macOS desktop. Use a Mac to connect this computer.',
   'desktopRelay.permissionHint':
     'Allow local network access for this site in the browser prompt or site settings, then check again.',
   'desktopRelay.error.denied': 'The request was declined on this computer.',
@@ -132,6 +136,8 @@ const COPY = {
     'desktopRelay.blocker.workspaceIneligible':
       '該會話的工作區不能使用這臺電腦（不受信任或 live 工作區）。',
     'desktopRelay.blocker.workspaceResolving': '尚不能確定該會話所屬的工作區。',
+    'desktopRelay.blocker.unsupportedPlatform':
+      '桌面中繼只能在 macOS 桌面上執行。請使用 Mac 連線這臺電腦。',
     'desktopRelay.permissionHint':
       '請在瀏覽器提示或網站設定中允許本地網路訪問，然後重新檢測。',
     'desktopRelay.error.denied': '請求在這臺電腦上被拒絕。',
@@ -174,6 +180,8 @@ const COPY = {
     'desktopRelay.blocker.workspaceIneligible':
       '该会话的工作区不能使用这台电脑（不受信任或 live 工作区）。',
     'desktopRelay.blocker.workspaceResolving': '尚不能确定该会话所属的工作区。',
+    'desktopRelay.blocker.unsupportedPlatform':
+      '桌面中继只能在 macOS 桌面上运行。请使用 Mac 连接这台电脑。',
     'desktopRelay.permissionHint':
       '请在浏览器提示或网站设置中允许本地网络访问，然后重新检测。',
     'desktopRelay.error.denied': '请求在这台电脑上被拒绝。',
@@ -219,6 +227,8 @@ const COPY = {
       'Рабочая область этого разговора не может использовать этот компьютер (недоверенная или live-область).',
     'desktopRelay.blocker.workspaceResolving':
       'Пока неизвестно, к какой рабочей области относится этот разговор.',
+    'desktopRelay.blocker.unsupportedPlatform':
+      'Настольное реле работает только на macOS. Подключите этот компьютер с Mac.',
     'desktopRelay.permissionHint':
       'Разрешите доступ к локальной сети для этого сайта в запросе браузера или в настройках сайта, затем проверьте снова.',
     'desktopRelay.error.denied': 'Запрос был отклонён на этом компьютере.',
@@ -265,6 +275,8 @@ const COPY = {
       'لا يمكن لمساحة عمل هذه المحادثة استخدام هذا الحاسوب (مساحة عمل غير موثوقة أو live).',
     'desktopRelay.blocker.workspaceResolving':
       'لم يُعرف بعد أي مساحة عمل تنتمي إليها هذه المحادثة.',
+    'desktopRelay.blocker.unsupportedPlatform':
+      'يعمل مرحّل سطح المكتب على macOS فقط. استخدم حاسوب Mac لربط هذا الحاسوب.',
     'desktopRelay.permissionHint':
       'اسمح بالوصول إلى الشبكة المحلية لهذا الموقع في نافذة المتصفح أو إعدادات الموقع، ثم افحص مجدداً.',
     'desktopRelay.error.denied': 'تم رفض الطلب على هذا الحاسوب.',
@@ -307,6 +319,7 @@ const STATUS_KEY: Record<DesktopRelayPhase, CopyKey> = {
 };
 
 const BLOCKER_KEY: Record<DesktopRelayBlocker, CopyKey> = {
+  'unsupported-platform': 'desktopRelay.blocker.unsupportedPlatform',
   'insecure-context': 'desktopRelay.blocker.insecureContext',
   'unsupported-daemon': 'desktopRelay.blocker.unsupportedDaemon',
   'workspace-ineligible': 'desktopRelay.blocker.workspaceIneligible',
@@ -596,6 +609,8 @@ interface DesktopRelayControlProps {
   /** Class for the trigger, supplied by the sidebar so it matches its neighbours. */
   triggerClassName: string;
   portalContainer?: HTMLElement | null;
+  menuItem?: boolean;
+  showChevron?: boolean;
   workspaces?: readonly DaemonWorkspaceCapability[];
   showWhenIdle?: boolean;
 }
@@ -607,9 +622,12 @@ interface DesktopRelayControlProps {
 export function DesktopRelayControl({
   triggerClassName,
   portalContainer,
+  menuItem = false,
+  showChevron = false,
   workspaces,
   showWhenIdle = true,
 }: DesktopRelayControlProps) {
+  const { isRtl } = useI18n();
   const t = useDesktopRelayCopy();
   const { baseUrl, token, capabilities } = useWorkspace();
   const { sessionId, workspaceCwd } = useConnection();
@@ -636,9 +654,15 @@ export function DesktopRelayControl({
       }),
     [capabilities, workspaces, workspaceCwd, sessionId],
   );
+  const desktopMac = useMemo(() => isDesktopMacPlatform(), []);
+  // The relay installer is macOS-only, so a non-mac platform cannot host it at
+  // all — more fundamental than the secure-context or daemon-feature checks.
   // Browsers only let a secure page reach a loopback address.
-  const blocker: DesktopRelayBlocker | undefined =
-    typeof window !== 'undefined' && !window.isSecureContext
+  const insecureContext =
+    typeof window !== 'undefined' && !window.isSecureContext;
+  const blocker: DesktopRelayBlocker | undefined = !desktopMac
+    ? 'unsupported-platform'
+    : insecureContext
       ? 'insecure-context'
       : capabilities !== undefined &&
           !capabilities.features?.includes('client_mcp_over_ws')
@@ -696,13 +720,15 @@ export function DesktopRelayControl({
   const watching =
     status.canDisconnect || CAN_DISCONNECT.includes(status.phase);
   const interval =
-    !showWhenIdle && !watching
+    blocker === 'unsupported-platform'
       ? 0
-      : open || status.phase === 'connecting'
-        ? 3_000
-        : watching
-          ? 30_000
-          : 0;
+      : !showWhenIdle && !watching
+        ? 0
+        : open || status.phase === 'connecting'
+          ? 3_000
+          : watching
+            ? 30_000
+            : 0;
   useEffect(() => {
     if (interval === 0) return;
     void refresh();
@@ -773,8 +799,42 @@ export function DesktopRelayControl({
           aria-label={t('desktopRelay.trigger')}
           title={t('desktopRelay.trigger')}
         >
-          <MonitorIcon size={16} strokeWidth={1.2} aria-hidden="true" />
-          {watching ? (
+          <MonitorIcon
+            size={16}
+            strokeWidth={1.2}
+            aria-hidden="true"
+            className="shrink-0"
+          />
+          {menuItem ? (
+            <span data-web-shell-more-label>{t('desktopRelay.trigger')}</span>
+          ) : null}
+          {menuItem ? (
+            watching || showChevron ? (
+              <span
+                aria-hidden="true"
+                className="ms-auto inline-flex shrink-0 items-center gap-1.5"
+              >
+                {watching ? (
+                  <span
+                    data-web-shell-desktop-relay-dot
+                    className={cn(
+                      'h-2 w-2 rounded-full',
+                      status.phase === 'connected'
+                        ? 'bg-primary'
+                        : 'bg-muted-foreground',
+                    )}
+                  />
+                ) : null}
+                {showChevron ? (
+                  <ChevronRightIcon
+                    size={14}
+                    strokeWidth={1.5}
+                    className="text-muted-foreground rtl:rotate-180"
+                  />
+                ) : null}
+              </span>
+            ) : null
+          ) : watching ? (
             <span
               aria-hidden="true"
               className={cn(
@@ -788,7 +848,9 @@ export function DesktopRelayControl({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        side={showChevron ? (isRtl ? 'left' : 'right') : undefined}
         align="end"
+        sideOffset={showChevron ? 14 : undefined}
         className="w-80"
         data-web-shell-desktop-relay-panel
       >

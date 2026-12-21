@@ -13,7 +13,7 @@ import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileW
 import { join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { ensureLocalAuth, gh, ghAsync, setGhHost } from '../review/lib/gh.js';
+import { ensureLocalAuth, ghAsync, setGhHost } from '../review/lib/gh.js';
 import {
   assertWatching,
   NO_FOLLOW,
@@ -217,15 +217,249 @@ async function jobLogAsync(
 
 /** How long `ci-log` spends downloading, inside the shell tool's ten
  * minutes: the jobs left after it are listed, their logs not read. */
-const CI_LOG_BUDGET_MS = 8 * 60_000;
+export const CI_LOG_BUDGET_MS = 8 * 60_000;
 
-export async function runCiLog(
+export const DEFAULT_CI_LOG_LINES = 200;
+
+export const CI_FAILURE_DIGEST_MAX_CHARS = 220;
+
+export interface CiFailureJobDigest {
+  name: string;
+  summary: string;
+  isAggregate?: true;
+}
+
+export interface CiFailureDigest {
+  failedJobs: CiFailureJobDigest[];
+}
+
+export interface CiLogOutcome {
+  path: string;
+  jobs: string[];
+  unavailableJobs: string[];
+  failureDigest?: CiFailureDigest;
+}
+
+const OMITTED_LINE_RE = /^… \d+ (?:earlier|later) lines omitted$/;
+const GH_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z\s+/;
+const GH_GROUP_RE = /^##\[(?:group|endgroup)\]/;
+const GH_ERROR_PREFIX_RE = /^##\[error\]\s*/;
+const GENERIC_EXIT_CODE_RE =
+  /^(?:##\[error\])?Process completed with exit code \d+\.?$/i;
+
+const CONCRETE_FAILURE_PATTERNS: readonly RegExp[] = [
+  /^(?:FAIL|✕|×|❯)\s+\S+/,
+  /\bAssertionError\b|\bExpected:|\bReceived:/,
+  /\berror TS\d+:/,
+  /^\d+\)\s+\[[^\]]+\]\s+›\s+/,
+  /\bTimeoutError:|\bTimed out \d+ms waiting for\b/i,
+  /^\[ERROR\]\s+(?:Failures:|Errors:|Failed to execute goal|\S+Test\b|Tests run:)/,
+  /\bTests run:\s*\d+,\s*Failures:\s*[1-9]|\bTests run:\s*\d+,\s*Failures:\s*\d+,\s*Errors:\s*[1-9]/,
+  /^FAILED\s+\S+::\S+/,
+  /^---\s+FAIL:\s+\S+/,
+  /^error\[E\d+\]:/,
+  /\bCode style issues found\b|\b\d+\s+errors?\b.*\b\d+\s+warnings?\b/i,
+  /^\d+:\d+\s+error\s+/,
+  /\bTest Files\s+\d+\s+failed\b|\bTests\s+\d+\s+failed\b/,
+  /\bFATAL ERROR:|\bERR_[A-Z0-9_]+\b|\bSyntaxError:|\bTypeError:|\bReferenceError:|\bRangeError:/,
+  /\bexceeded the maximum execution time\b|\bThe operation was canceled\b/i,
+  /^(?:[A-Z]\w*)?Error:\s+\S+/,
+  /\bELIFECYCLE\b|\bCommand failed with exit code\b|\bKilled\b/,
+];
+
+const AGGREGATE_LINE_RE =
+  /\b(?:some|one or more|downstream|child|matrix|required|upstream)?\s*(?:shards?|jobs?|checks?|workflows?)\s+(?:failed|did not succeed|unsuccessful)\b|\bfailed (?:shards?|jobs?)\s*:|\bneeds\.[A-Za-z0-9_-]+\.result\b|\bno failed tests? found\b/i;
+
+const AGGREGATE_NAME_RE =
+  /\b(?:summary|aggregate|rollup|all[- ]checks|check[- ]results|gate|status)\b/i;
+
+function compactDigestText(
+  raw: string,
+  maxChars = CI_FAILURE_DIGEST_MAX_CHARS,
+): string {
+  const cleaned = stripVTControlCharacters(raw)
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const chars = [...cleaned];
+  if (chars.length <= maxChars) return cleaned;
+  return `${chars
+    .slice(0, maxChars - 1)
+    .join('')
+    .trimEnd()}…`;
+}
+
+function normalizeLogLine(rawLine: string): string {
+  return rawLine.replace(GH_TIMESTAMP_RE, '').trim();
+}
+
+function hasSpecificChildJob(
+  jobName: string,
+  allNames: readonly string[],
+): boolean {
+  const trimmed = jobName.trim();
+  const baseNoCloseParen = trimmed.endsWith(')')
+    ? trimmed.slice(0, -1).trimEnd()
+    : trimmed;
+  for (const other of allNames) {
+    const otherTrimmed = other.trim();
+    if (otherTrimmed === trimmed) continue;
+    if (
+      trimmed.endsWith(')') &&
+      otherTrimmed.startsWith(`${baseNoCloseParen},`)
+    ) {
+      return true;
+    }
+    if (
+      otherTrimmed.startsWith(`${trimmed} `) ||
+      otherTrimmed.startsWith(`${trimmed}/`) ||
+      otherTrimmed.startsWith(`${trimmed} (`) ||
+      otherTrimmed.startsWith(`${trimmed}:`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function summarizeJobFailure(
+  jobName: string,
+  rawLines: readonly string[],
+  allJobNames: readonly string[],
+): CiFailureJobDigest | null {
+  const cleanedLines: string[] = [];
+  for (const raw of rawLines) {
+    const trimmed = raw.trim();
+    if (!trimmed || OMITTED_LINE_RE.test(trimmed)) continue;
+    const line = normalizeLogLine(trimmed);
+    if (!line || GH_GROUP_RE.test(line)) continue;
+    cleanedLines.push(line);
+  }
+  if (cleanedLines.length === 0) return null;
+
+  const unavailable = cleanedLines.find((line) =>
+    line.startsWith('log unavailable:'),
+  );
+  if (unavailable) {
+    return { name: jobName, summary: compactDigestText(unavailable) };
+  }
+
+  let bestConcrete: string | undefined;
+  let bestConcreteRank = Number.POSITIVE_INFINITY;
+  let concreteSecondary: string | undefined;
+  let ghErrorLine: string | undefined;
+  let genericExitLine: string | undefined;
+  let aggregateHintLine: string | undefined;
+
+  for (const line of cleanedLines) {
+    const withoutGhError = line.replace(GH_ERROR_PREFIX_RE, '');
+    if (GENERIC_EXIT_CODE_RE.test(line)) {
+      genericExitLine = withoutGhError;
+      continue;
+    }
+    if (AGGREGATE_LINE_RE.test(withoutGhError)) {
+      aggregateHintLine = withoutGhError;
+    }
+    const isGhError = GH_ERROR_PREFIX_RE.test(line);
+    if (isGhError && !GENERIC_EXIT_CODE_RE.test(line)) {
+      ghErrorLine = withoutGhError;
+    }
+
+    for (let rank = 0; rank < CONCRETE_FAILURE_PATTERNS.length; rank += 1) {
+      if (CONCRETE_FAILURE_PATTERNS[rank]!.test(withoutGhError)) {
+        if (rank < bestConcreteRank) {
+          if (bestConcrete && bestConcrete !== withoutGhError) {
+            concreteSecondary = bestConcrete;
+          }
+          bestConcrete = withoutGhError;
+          bestConcreteRank = rank;
+        } else if (
+          bestConcrete &&
+          withoutGhError !== bestConcrete &&
+          !concreteSecondary &&
+          rank <= 5
+        ) {
+          concreteSecondary = withoutGhError;
+        }
+        break;
+      }
+    }
+  }
+
+  const hasConcreteError =
+    bestConcrete !== undefined ||
+    (ghErrorLine !== undefined && !AGGREGATE_LINE_RE.test(ghErrorLine));
+
+  const looksAggregate =
+    !hasConcreteError &&
+    (aggregateHintLine !== undefined ||
+      hasSpecificChildJob(jobName, allJobNames) ||
+      (genericExitLine !== undefined && AGGREGATE_NAME_RE.test(jobName)));
+
+  let summarySource: string;
+  if (bestConcrete) {
+    summarySource =
+      concreteSecondary && bestConcrete.length < 120
+        ? `${bestConcrete} | ${concreteSecondary}`
+        : bestConcrete;
+  } else if (aggregateHintLine) {
+    summarySource = aggregateHintLine;
+  } else if (ghErrorLine) {
+    summarySource = ghErrorLine;
+  } else if (genericExitLine) {
+    summarySource = genericExitLine;
+  } else {
+    summarySource = cleanedLines.at(-1)!;
+  }
+
+  return {
+    name: jobName,
+    summary: compactDigestText(summarySource),
+    ...(looksAggregate ? { isAggregate: true as const } : {}),
+  };
+}
+
+/**
+ * Extract a compact per-job failure digest from a `ci-log` file (`<job>\t<line>`).
+ */
+export function extractCiFailureDigest(
+  logText: string,
+  failedChecks?: readonly string[],
+): CiFailureDigest {
+  if (!logText) return { failedJobs: [] };
+  const byJob = new Map<string, string[]>();
+  for (const rawLine of logText.split(/\r?\n/)) {
+    if (!rawLine) continue;
+    const tabIdx = rawLine.indexOf('\t');
+    if (tabIdx <= 0) continue;
+    const jobName = rawLine.slice(0, tabIdx);
+    const content = rawLine.slice(tabIdx + 1);
+    let bucket = byJob.get(jobName);
+    if (!bucket) {
+      bucket = [];
+      byJob.set(jobName, bucket);
+    }
+    bucket.push(content);
+  }
+  if (byJob.size === 0) return { failedJobs: [] };
+
+  const allJobNames = [...new Set([...byJob.keys(), ...(failedChecks ?? [])])];
+  const failedJobs: CiFailureJobDigest[] = [];
+  for (const [jobName, lines] of byJob) {
+    const entry = summarizeJobFailure(jobName, lines, allJobNames);
+    if (entry) failedJobs.push(entry);
+  }
+  return { failedJobs };
+}
+
+export async function fetchCiLog(
   prNumber: number,
   runId: number,
-  limit: number,
+  limit: number = DEFAULT_CI_LOG_LINES,
   task?: string,
   jobIds?: readonly number[],
-): Promise<void> {
+  deadlineMs?: number,
+): Promise<CiLogOutcome> {
   // `slice(-0)` and `slice(NaN)` both keep the whole log.
   assertPositiveInteger(limit, '--lines');
   assertPositiveInteger(runId, 'run id');
@@ -238,7 +472,7 @@ export async function runCiLog(
   setGhHost(state.host);
   ensureLocalAuth();
   // From the start: listing the jobs of a large run takes its time too.
-  const deadline = Date.now() + CI_LOG_BUDGET_MS;
+  const deadline = deadlineMs ?? Date.now() + CI_LOG_BUDGET_MS;
   const repo = `${state.owner}/${state.repo}`;
 
   let failed: Array<{ id: number; name: string }>;
@@ -254,15 +488,21 @@ export async function runCiLog(
     }));
   } else {
     // Only finished failures: a job still running may yet pass, and its log is
-    // not complete.
-    failed = gh(
-      'api',
-      '--paginate',
-      // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
-      // re-run run with a 502 after ten seconds, every time.
-      `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
-      '--jq',
-      '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
+    // not complete. The listing shares the fetch budget: a composite helper
+    // that spent its call on earlier stages must not pay a full listing here.
+    failed = (
+      await ghAsync(
+        [
+          'api',
+          '--paginate',
+          // Pages of 30, gh's own: GitHub answers a page of 100 jobs of a large
+          // re-run run with a 502 after ten seconds, every time.
+          `repos/${repo}/actions/runs/${runId}/jobs?per_page=30`,
+          '--jq',
+          '.jobs[] | select(.status == "completed") | {id, name, conclusion}',
+        ],
+        { timeoutMs: Math.max(1_000, deadline - Date.now()) },
+      )
     )
       .split('\n')
       .filter((line) => line !== '')
@@ -284,6 +524,7 @@ export async function runCiLog(
   // as soon as it arrives so large logs are not all retained at once, and
   // results are assembled in the original job order.
   const tailedByIndex = new Array<string[]>(failed.length);
+  const unavailableByIndex = new Array<boolean>(failed.length).fill(false);
   let nextIndex = 0;
   const workerCount = Math.min(CI_LOG_CONCURRENCY, failed.length);
   const runWorker = async () => {
@@ -296,15 +537,20 @@ export async function runCiLog(
       if (remainingMs <= 0) {
         log =
           'log unavailable: ci-log ran out of time; the jobs above were read';
+        unavailableByIndex[idx] = true;
       } else {
         // One log that cannot be read must not cost the others.
         try {
           const fetched = await jobLogAsync(repo, job.id, deadline);
-          log =
-            fetched.trim() === ''
-              ? 'log unavailable: empty log (job may still be running or produced no output)'
-              : fetched;
+          if (fetched.trim() === '') {
+            log =
+              'log unavailable: empty log (job may still be running or produced no output)';
+            unavailableByIndex[idx] = true;
+          } else {
+            log = fetched;
+          }
         } catch (err) {
+          unavailableByIndex[idx] = true;
           const timedOut =
             (err as { killed?: boolean }).killed === true ||
             (err as { code?: unknown }).code === 'ETIMEDOUT';
@@ -332,6 +578,9 @@ export async function runCiLog(
   }
   const text = `${parts.join('\n')}\n`;
   const jobs = failed.map((job) => job.name);
+  const unavailableJobs = failed
+    .filter((_, idx) => unavailableByIndex[idx])
+    .map((job) => job.name);
   const path = join(
     root,
     '.qwen',
@@ -339,6 +588,23 @@ export async function runCiLog(
     `autofix-pr-${prNumber}-ci-${runId}.log`,
   );
   atomicWriteFileSync(path, text, NO_FOLLOW);
+  const failureDigest = extractCiFailureDigest(text, jobs);
+  return {
+    path,
+    jobs,
+    unavailableJobs,
+    ...(failureDigest.failedJobs.length > 0 ? { failureDigest } : {}),
+  };
+}
+
+export async function runCiLog(
+  prNumber: number,
+  runId: number,
+  limit: number,
+  task?: string,
+  jobIds?: readonly number[],
+): Promise<void> {
+  const { path, jobs } = await fetchCiLog(prNumber, runId, limit, task, jobIds);
   writeStdoutLine(JSON.stringify({ path, jobs }));
 }
 

@@ -17,7 +17,7 @@ import {
 import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import { SessionTranscriptChangedError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { randomUUID } from 'node:crypto';
-import { writeStderrLineSafe } from '../../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { readHostedInput } from '../hosted-input.js';
 import { LOOP_INPUT_SOURCE } from '../hosted-loop-session.js';
 import { wakeHasPriorAttempt } from '../hosted-monitor-wake.js';

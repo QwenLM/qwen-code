@@ -88,7 +88,28 @@ import {
   getSessionTurnRecordHint,
   type SessionTurnRecordHint,
 } from './session-turn-state.js';
+import { runOrSchedulePersistedTranscriptWrite } from './session-transcript-persist-scheduler.js';
+import {
+  buildCompactTelemetryFilterFromIndex,
+  createDeltaTelemetryFilterTracker,
+  estimateCompactTelemetryFilterBytes,
+  parseCompactTelemetryFilter,
+  serializeCompactTelemetryFilter,
+  type CompactProjectionTelemetryFilter,
+} from './session-transcript-projection-telemetry-filter.js';
 import { buildTurnChapters } from './session-turn-chapters.js';
+import type { PersistedSessionBookmark } from './session-bookmarks-sidecar.js';
+import {
+  clearTurnProjectionFlightState,
+  createSharedAbortableTask,
+  deleteInFlightTurnProjectionIfOwned,
+  getInFlightTurnProjection,
+  hasTurnProjectionFallbackMemo,
+  invalidateTurnProjectionFallbackForSnapshot,
+  recordTurnProjectionFallbackMemo,
+  setInFlightTurnProjection,
+  type TurnProjectionFlightTask,
+} from './session-transcript-turn-projection-flight.js';
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
@@ -406,6 +427,7 @@ export interface CompactTurnHookProjection {
     readonly CompactProjectionHookRecord[]
   >;
   readonly appendState?: CompactProjectionAppendState;
+  readonly telemetryFilter?: CompactProjectionTelemetryFilter;
 }
 
 /**
@@ -448,11 +470,17 @@ function emitTurnProjectionModeForTest(event: TurnProjectionModeEvent): void {
   turnProjectionModeHookForTest?.(event);
 }
 
+interface CachedProjectionHookTurnEntry {
+  signature: string;
+  value: unknown;
+  byteSize: number;
+}
+
 interface TurnProjectionCacheEntry {
   projection: CompactTurnHookProjection;
   expiresAt: number;
   byteSize: number;
-  hookTurns?: Map<string, unknown>;
+  hookTurns?: Map<string, CachedProjectionHookTurnEntry>;
   hookTurnsBytes: number;
 }
 
@@ -508,6 +536,8 @@ function estimateCompactProjectionBytes(
         : 0);
   }
 
+  bytes += estimateCompactTelemetryFilterBytes(projection.telemetryFilter);
+
   return bytes;
 }
 
@@ -540,6 +570,7 @@ function evictTurnProjectionCache(now: number): void {
 export function clearTurnProjectionCache(): void {
   turnProjectionCache.clear();
   turnProjectionCacheTotalBytes = 0;
+  clearTurnProjectionFlightState();
 }
 
 export function getTurnProjectionCacheStatsForTest(): {
@@ -636,12 +667,14 @@ export function putCachedTurnProjection(
   };
   turnProjectionCache.set(key, entry);
   turnProjectionCacheTotalBytes += byteSize;
+  invalidateTurnProjectionFallbackForSnapshot(key);
   evictTurnProjectionCache(now);
 }
 
 export function getCachedProjectionHookTurn<T>(
   projection: CompactTurnHookProjection,
   promptId: string,
+  signature = 'none',
 ): T | undefined {
   const key = makeProjectionCacheKey(
     projection.filePath,
@@ -651,7 +684,9 @@ export function getCachedProjectionHookTurn<T>(
   );
   const entry = turnProjectionCache.get(key);
   if (!entry || entry.projection !== projection) return undefined;
-  return entry.hookTurns?.get(promptId) as T | undefined;
+  const cached = entry.hookTurns?.get(promptId);
+  if (!cached || cached.signature !== signature) return undefined;
+  return cached.value as T;
 }
 
 export function setCachedProjectionHookTurn(
@@ -659,6 +694,7 @@ export function setCachedProjectionHookTurn(
   promptId: string,
   value: unknown,
   byteSize: number,
+  signature = 'none',
 ): void {
   if (byteSize <= 0 || byteSize > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES) return;
   const key = makeProjectionCacheKey(
@@ -669,17 +705,31 @@ export function setCachedProjectionHookTurn(
   );
   const entry = turnProjectionCache.get(key);
   if (!entry || entry.projection !== projection) return;
-  if (entry.hookTurns?.has(promptId)) return;
+  const existing = entry.hookTurns?.get(promptId);
+  if (existing && existing.signature === signature) return;
+  const prevBytes = existing?.byteSize ?? 0;
+  const deltaBytes = byteSize - prevBytes;
   if (
-    entry.hookTurnsBytes + byteSize > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES ||
-    turnProjectionCacheTotalBytes + byteSize > TURN_PROJECTION_CACHE_MAX_BYTES
+    entry.hookTurnsBytes + deltaBytes > TURN_PROJECTION_MAX_HOOK_CACHE_BYTES ||
+    turnProjectionCacheTotalBytes + deltaBytes > TURN_PROJECTION_CACHE_MAX_BYTES
   ) {
+    if (existing) {
+      entry.hookTurns?.delete(promptId);
+      entry.hookTurnsBytes = Math.max(0, entry.hookTurnsBytes - prevBytes);
+      turnProjectionCacheTotalBytes = Math.max(
+        0,
+        turnProjectionCacheTotalBytes - prevBytes,
+      );
+    }
     return;
   }
   entry.hookTurns ??= new Map();
-  entry.hookTurns.set(promptId, value);
-  entry.hookTurnsBytes += byteSize;
-  turnProjectionCacheTotalBytes += byteSize;
+  entry.hookTurns.set(promptId, { signature, value, byteSize });
+  entry.hookTurnsBytes = Math.max(0, entry.hookTurnsBytes + deltaBytes);
+  turnProjectionCacheTotalBytes = Math.max(
+    0,
+    turnProjectionCacheTotalBytes + deltaBytes,
+  );
 }
 
 function findExtendableTurnProjectionBase(params: {
@@ -819,6 +869,7 @@ export function buildCompactTurnHookProjectionFromIndex(
 
   let anchorBaseLeafUuid: string | undefined;
   let anchorDepth = 0;
+  const anchorUuids: string[] = [];
   if (!hasManagedHeader && index.replayUuids.length > 0) {
     let cursor = index.leafUuid;
     const seen = new Set<string>();
@@ -836,6 +887,7 @@ export function buildCompactTurnHookProjectionFromIndex(
       if (!parentNode || !isTranscriptConversationRecord(parentNode)) {
         break;
       }
+      anchorUuids.unshift(cursor);
       cursor = node.parentUuid;
       anchorDepth += 1;
     }
@@ -847,8 +899,18 @@ export function buildCompactTurnHookProjectionFromIndex(
       anchorBaseLeafUuid = cursor;
     } else {
       anchorDepth = 0;
+      anchorUuids.length = 0;
     }
   }
+
+  const telemetryFilter = buildCompactTelemetryFilterFromIndex({
+    runtimeUuids: index.runtimeUuids,
+    physicalRecordCount: index.physicalRecords.length,
+    byUuidSize: index.byUuid.size,
+    hasGaps: index.gaps.length > 0,
+    anchorUuids,
+    deletedTelemetry: index.deletedTelemetry,
+  });
 
   return {
     filePath: index.filePath,
@@ -876,6 +938,7 @@ export function buildCompactTurnHookProjectionFromIndex(
     turnPromptIds,
     hookRecordsByPromptId,
     ...(appendState ? { appendState } : {}),
+    telemetryFilter,
   };
 }
 
@@ -1002,6 +1065,9 @@ export function serializePersistedTurnHookProjection(
     tp: [...projection.turnPromptIds],
     hk,
     ...(inc ? { inc } : {}),
+    ...(projection.telemetryFilter
+      ? { tf: serializeCompactTelemetryFilter(projection.telemetryFilter) }
+      : {}),
   });
   const bodySha256 = computeEnvelopeIntegritySha256(
     {
@@ -1222,6 +1288,19 @@ function parsePersistedTurnHookProjectionBody(
     };
   }
 
+  let telemetryFilter: CompactProjectionTelemetryFilter | undefined;
+  if (obj['tf'] !== undefined) {
+    telemetryFilter = parseCompactTelemetryFilter(obj['tf']);
+    if (
+      !telemetryFilter ||
+      (abl !== undefined &&
+        telemetryFilter.activeUuids !== undefined &&
+        telemetryFilter.anchorUuids?.length !== ad)
+    ) {
+      return undefined;
+    }
+  }
+
   return {
     filePath: header.filePath,
     fileIdentity,
@@ -1244,6 +1323,7 @@ function parsePersistedTurnHookProjectionBody(
     turnPromptIds,
     hookRecordsByPromptId,
     ...(appendState ? { appendState } : {}),
+    ...(telemetryFilter ? { telemetryFilter } : {}),
   };
 }
 
@@ -1315,6 +1395,21 @@ async function lookupPersistedTurnHookProjection(params: {
     return { kind: 'prefix', base: projection };
   }
   return { kind: 'miss' };
+}
+
+export function persistTurnHookProjection(params: {
+  runtimeBaseDir: string;
+  projection: CompactTurnHookProjection;
+}): Promise<void> {
+  return runOrSchedulePersistedTranscriptWrite({
+    runtimeBaseDir: params.runtimeBaseDir,
+    filePath: params.projection.filePath,
+    kind: 'projection',
+    snapshotSize: params.projection.snapshotSize,
+    lastUpdated: params.projection.lastUpdated,
+    fileIdentity: params.projection.fileIdentity,
+    run: () => writePersistedTurnHookProjection(params),
+  });
 }
 
 export async function writePersistedTurnHookProjection(params: {
@@ -1535,9 +1630,10 @@ export function createTurnIndexPreview(
   limit: number,
   chapterTimeZone?: string,
   signal?: AbortSignal,
+  persistedBookmarks?: readonly PersistedSessionBookmark[],
 ) {
   const selectedTurns = navigationTurns.slice(start, start + limit);
-  const selectedKinds = new Map(
+  const labelKinds = new Map(
     selectedTurns.map((turn) => [turn.turnId, turn.kind]),
   );
   const selectedAssistantUuids = new Set<string>();
@@ -1547,6 +1643,27 @@ export function createTurnIndexPreview(
     if (turn.finalAssistantRecordId) {
       recordIds.add(turn.finalAssistantRecordId);
       selectedAssistantUuids.add(turn.finalAssistantRecordId);
+    }
+  }
+  const matchedBookmarks: Array<{
+    ordinal: number;
+    turn: PersistedTranscriptNavigationTurnHint;
+    createdAt: string;
+  }> = [];
+  if (persistedBookmarks && persistedBookmarks.length > 0) {
+    const createdAtByTurnId = new Map(
+      persistedBookmarks.map((bookmark) => [
+        bookmark.turnId,
+        bookmark.createdAt,
+      ]),
+    );
+    for (let ordinal = 0; ordinal < navigationTurns.length; ordinal += 1) {
+      const turn = navigationTurns[ordinal]!;
+      const createdAt = createdAtByTurnId.get(turn.turnId);
+      if (createdAt === undefined) continue;
+      matchedBookmarks.push({ ordinal, turn, createdAt });
+      labelKinds.set(turn.turnId, turn.kind);
+      recordIds.add(turn.turnId);
     }
   }
   const missingChapterTimes = new Map<
@@ -1577,7 +1694,7 @@ export function createTurnIndexPreview(
       const chapterTurn = missingChapterTimes.get(record.uuid);
       if (chapterTurn)
         recoveredNavigationTimestamps.set(chapterTurn, record.timestamp ?? '');
-      const kind = selectedKinds.get(record.uuid);
+      const kind = labelKinds.get(record.uuid);
       if (kind) {
         labels.set(record.uuid, {
           label: projectNavigationLabel(record, kind),
@@ -1595,12 +1712,13 @@ export function createTurnIndexPreview(
         uuid: string;
         segments: readonly PersistedRecordSegment[];
       }> = [];
-      const turnsToRead = missingChapterTimes.size
-        ? projection.navigationTurns
-        : projection.navigationTurns.slice(start, start + limit);
+      const turnsToRead =
+        missingChapterTimes.size || matchedBookmarks.length
+          ? projection.navigationTurns
+          : projection.navigationTurns.slice(start, start + limit);
       for (const turn of turnsToRead) {
         if (
-          (selectedKinds.has(turn.turnId) ||
+          (labelKinds.has(turn.turnId) ||
             missingChapterTimes.has(turn.turnId)) &&
           !seen.has(turn.turnId) &&
           turn.turnSegments.length > 0
@@ -1634,6 +1752,31 @@ export function createTurnIndexPreview(
           })),
           chapterTimeZone,
         ),
+      };
+    },
+    bookmarks() {
+      if (!persistedBookmarks) return {};
+      return {
+        bookmarks: matchedBookmarks.map(({ ordinal, turn, createdAt }) => {
+          const label = labels.get(turn.turnId);
+          const timestamp =
+            label?.timestamp ??
+            turn.timestamp ??
+            recoveredNavigationTimestamps.get(turn);
+          return {
+            turnId: turn.turnId,
+            ordinal,
+            label: label
+              ? label.label
+              : turn.kind === 'scheduled'
+                ? 'Scheduled prompt'
+                : turn.kind === 'realtime'
+                  ? 'Realtime message'
+                  : 'Prompt',
+            ...(timestamp ? { timestamp } : {}),
+            createdAt,
+          };
+        }),
       };
     },
   };
@@ -1840,6 +1983,10 @@ async function tryExtendCompactTurnHookProjection(params: {
     >(base?.hookRecordsByPromptId ?? []),
     clonedHookGroups: new Set<string>(),
     deltaSeenUuids: new Set<string>(),
+    telemetryTracker: createDeltaTelemetryFilterTracker(
+      base?.telemetryFilter,
+      isCold,
+    ),
     deltaRecords: 0,
     baseLeaf: initialBaseLeaf,
     anchorLeaf: initialAnchorLeaf,
@@ -1945,6 +2092,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     }
 
     if (!isTranscriptConversationRecord(validated)) {
+      acc.telemetryTracker.onNonConversation();
       return true;
     }
 
@@ -1956,6 +2104,7 @@ async function tryExtendCompactTurnHookProjection(params: {
           acc.baseLeaf.length === 0 &&
           record.parentUuid === null)
       ) {
+        acc.telemetryTracker.onReanchor(record.uuid, true);
         acc.anchorLeaf = record.uuid;
         acc.anchorDepth = 1;
         acc.replayLength = acc.baseReplayLength + 1;
@@ -1963,6 +2112,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         acc.anchorLeaf !== undefined &&
         record.parentUuid === acc.anchorLeaf
       ) {
+        acc.telemetryTracker.onReanchor(record.uuid, false);
         acc.anchorLeaf = record.uuid;
         acc.anchorDepth += 1;
         acc.replayLength = acc.baseReplayLength + acc.anchorDepth;
@@ -1987,6 +2137,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         acc.baseLeaf.length === 0 &&
         record.parentUuid === null)
     ) {
+      acc.telemetryTracker.onConversation(record.uuid, true);
       position = acc.baseReplayLength;
       acc.baseReplayLength += 1;
       acc.replayLength = acc.baseReplayLength;
@@ -1997,6 +2148,7 @@ async function tryExtendCompactTurnHookProjection(params: {
       acc.anchorLeaf !== undefined &&
       record.parentUuid === acc.anchorLeaf
     ) {
+      acc.telemetryTracker.onConversation(record.uuid, false);
       position = acc.baseReplayLength + acc.anchorDepth;
       acc.baseReplayLength = position + 1;
       acc.replayLength = acc.baseReplayLength;
@@ -2473,6 +2625,7 @@ async function tryExtendCompactTurnHookProjection(params: {
             throw new Error('invalid collapsed bloom field');
           }
 
+          acc.telemetryTracker.onCollapsed();
           acc.baseLeaf = nextBaseLeaf;
           acc.anchorLeaf = nextAnchorLeaf ?? undefined;
           acc.anchorDepth = nextAnchorDepth;
@@ -2584,6 +2737,11 @@ async function tryExtendCompactTurnHookProjection(params: {
     acc.baseLeaf.length > 0 &&
     acc.anchorDepth >= 1 &&
     acc.anchorDepth < acc.replayLength;
+  const telemetryFilter = acc.telemetryTracker.finalize({
+    hasValidAnchor,
+    replayLength: acc.replayLength,
+    physicalRecordCount: acc.physicalRecordCount,
+  });
   const projection: CompactTurnHookProjection = {
     filePath,
     fileIdentity,
@@ -2615,6 +2773,7 @@ async function tryExtendCompactTurnHookProjection(params: {
     turnPromptIds: acc.turnPromptIds,
     hookRecordsByPromptId: acc.hookRecordsByPromptId,
     ...(nextAppendState ? { appendState: nextAppendState } : {}),
+    ...(telemetryFilter ? { telemetryFilter } : {}),
   };
 
   if (heapBudgets && createTooLargeError) {
@@ -2670,7 +2829,7 @@ const COLD_FAIL_CLOSED_MARKERS = [
 ] as const;
 const COLD_MARKER_MAX_OVERLAP =
   Math.max(...COLD_FAIL_CLOSED_MARKERS.map((m) => m.length)) - 1;
-const COLD_MARKER_SCAN_CHUNK_BYTES = 1024 * 1024;
+const COLD_MARKER_SCAN_CHUNK_BYTES = 4 * 1024 * 1024;
 
 async function fillSnapshotWindow(
   handle: FileHandle,
@@ -2834,6 +2993,7 @@ async function coldSnapshotHasFailClosedMarker(
   signal?: AbortSignal,
 ): Promise<boolean> {
   signal?.throwIfAborted();
+  if (snapshotSize <= 0) return false;
   let handle: FileHandle;
   try {
     handle = await open(filePath, 'r');
@@ -2841,16 +3001,27 @@ async function coldSnapshotHasFailClosedMarker(
     return false;
   }
   try {
+    const chunkCap = Math.min(COLD_MARKER_SCAN_CHUNK_BYTES, snapshotSize);
+    const buffer = Buffer.allocUnsafe(chunkCap + COLD_MARKER_MAX_OVERLAP);
     let position = 0;
-    let prevTail: Buffer | undefined;
+    let overlapLen = 0;
     while (position < snapshotSize) {
       signal?.throwIfAborted();
-      const length = Math.min(
-        COLD_MARKER_SCAN_CHUNK_BYTES,
-        snapshotSize - position,
-      );
-      const chunk = await fillSnapshotWindow(handle, position, length);
-      const searchBuf = prevTail ? Buffer.concat([prevTail, chunk]) : chunk;
+      const length = Math.min(chunkCap, snapshotSize - position);
+      let filled = 0;
+      while (filled < length) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await handle.read(
+          buffer,
+          overlapLen + filled,
+          length - filled,
+          position + filled,
+        );
+        if (bytesRead === 0) break;
+        filled += bytesRead;
+      }
+      const total = overlapLen + filled;
+      const searchBuf = buffer.subarray(0, total);
       for (const marker of COLD_FAIL_CLOSED_MARKERS) {
         if (searchBuf.includes(marker)) {
           debugLogger.debug(
@@ -2859,11 +3030,12 @@ async function coldSnapshotHasFailClosedMarker(
           return true;
         }
       }
-      prevTail = Buffer.from(
-        chunk.subarray(Math.max(0, chunk.length - COLD_MARKER_MAX_OVERLAP)),
-      );
-      position += chunk.length;
-      if (chunk.length < length) break;
+      if (filled < length) break;
+      position += filled;
+      overlapLen = Math.min(total, COLD_MARKER_MAX_OVERLAP);
+      if (overlapLen > 0) {
+        buffer.copy(buffer, 0, total - overlapLen, total);
+      }
     }
     return false;
   } catch (error) {
@@ -2962,17 +3134,19 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
   const warmBase = !isFrozen
     ? findExtendableTurnProjectionBase({ filePath, fileIdentity, snapshotSize })
     : undefined;
+  const persistedMinBytes = getPersistedTranscriptIndexCacheMinBytes();
+  const persistedDisabled = isPersistedTranscriptIndexCacheDisabled();
+  const rustMinBytes = getRustTranscriptIndexMinBytes();
+  const rustDisabled = isRustTranscriptIndexDisabled();
+  const helperAvailable = hasPruneTranscriptHelper();
   const diskEligible =
     allowPersistedIndexCache &&
-    snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
-    !isPersistedTranscriptIndexCacheDisabled();
-  const coldMinSnapshotBytes = Math.max(
-    getRustTranscriptIndexMinBytes(),
-    getPersistedTranscriptIndexCacheMinBytes(),
-  );
+    snapshotSize >= persistedMinBytes &&
+    !persistedDisabled;
+  const coldMinSnapshotBytes = Math.max(rustMinBytes, persistedMinBytes);
   const coldNativeEligible =
-    !isRustTranscriptIndexDisabled() &&
-    hasPruneTranscriptHelper() &&
+    !rustDisabled &&
+    helperAvailable &&
     snapshotSize >= coldMinSnapshotBytes &&
     snapshotSize <= maxSnapshotBytes;
 
@@ -2980,164 +3154,217 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
     return undefined;
   }
 
-  const releasePermit = await acquireBuildPermit(signal);
-  try {
-    signal?.throwIfAborted();
-    const afterPermitHit = getCachedTurnProjection({
-      filePath,
-      fileIdentity,
-      snapshotSize,
-      lastUpdated,
-    });
-    if (afterPermitHit && !afterPermitHit.hasManagedHeader) {
-      if (!(await hasSnapshotSignature(true))) {
-        throw createSnapshotUnavailableError();
-      }
-      verifyFrozenMatch(afterPermitHit);
-      emitTurnProjectionModeForTest({
-        filePath,
-        mode: 'memory_hit',
-        snapshotSize,
-      });
-      return afterPermitHit;
-    }
+  signal?.throwIfAborted();
 
-    let base: CompactTurnHookProjection | undefined = !isFrozen
-      ? findExtendableTurnProjectionBase({
-          filePath,
-          fileIdentity,
-          snapshotSize,
-        })
-      : undefined;
+  const snapshotKey = makeProjectionCacheKey(
+    filePath,
+    fileIdentity,
+    snapshotSize,
+    lastUpdated,
+  );
+  const flightKey = `${snapshotKey}\0${runtimeBaseDir}\0${allowPersistedIndexCache ? '1' : '0'}\0${isFrozen ? 'F' : 'L'}`;
+  const fallbackMemoKey = `${flightKey}\0${warmBase ? warmBase.snapshotSize : -1}\0${persistedMinBytes}\0${rustMinBytes}\0${rustDisabled ? '1' : '0'}\0${persistedDisabled ? '1' : '0'}\0${helperAvailable ? '1' : '0'}`;
 
-    if (diskEligible) {
-      const lookup = await lookupPersistedTurnHookProjection({
-        runtimeBaseDir,
-        filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
-        ...(base ? { minPrefixSize: base.snapshotSize } : {}),
-        heapBudget: computeHeapBudgets(),
-        signal,
-      });
-      signal?.throwIfAborted();
-      if (lookup.kind === 'budget_exceeded') {
-        throw createTooLargeError(
-          lookup.measuredBytes,
-          lookup.limitBytes,
-          lookup.retryable,
-        );
-      }
-      if (lookup.kind === 'exact') {
-        if (!(await hasSnapshotSignature(true))) {
-          throw createSnapshotUnavailableError();
-        }
-        verifyFrozenMatch(lookup.projection);
-        putCachedTurnProjection(lookup.projection);
-        emitTurnProjectionModeForTest({
-          filePath,
-          mode: 'disk_hit',
-          snapshotSize,
-        });
-        return lookup.projection;
-      }
-      if (lookup.kind === 'prefix' && !isFrozen) {
-        base = lookup.base;
-      }
-    }
-
-    if (base && !isFrozen) {
-      // Warm incremental extensions omit computeHeapBudgets/createTooLargeError
-      // to preserve pre-PR availability under transient heap pressure; only
-      // cold construction enforces the new heap/estimate ceilings below.
-      const extended = await tryExtendCompactTurnHookProjection({
-        sessionId,
-        filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
-        base,
-        maxLineBytes,
-        forEachLineInRange,
-        verifySnapshotStable: () => hasSnapshotSignature(false),
-        afterUnit,
-        signal,
-      });
-      if (extended) {
-        await onProjectionBuildComplete(base.snapshotSize, false);
-        if (!(await hasSnapshotSignature(true))) {
-          throw createSnapshotUnavailableError();
-        }
-        putCachedTurnProjection(extended);
-        if (diskEligible) {
-          await writePersistedTurnHookProjection({
-            runtimeBaseDir,
-            projection: extended,
-          });
-        }
-        emitTurnProjectionModeForTest({
-          filePath,
-          mode: 'incremental',
-          startOffset: base.snapshotSize,
-          snapshotSize,
-        });
-        return extended;
-      }
-    }
-
-    if (
-      !base &&
-      coldNativeEligible &&
-      (await coldTailSupportsCompact(filePath, snapshotSize, signal)) &&
-      !(await coldSnapshotHasFailClosedMarker(filePath, snapshotSize, signal))
-    ) {
-      const cold = await tryExtendCompactTurnHookProjection({
-        sessionId,
-        filePath,
-        fileIdentity,
-        snapshotSize,
-        lastUpdated,
-        maxLineBytes,
-        forEachLineInRange,
-        verifySnapshotStable: () => hasSnapshotSignature(false),
-        afterUnit,
-        computeHeapBudgets,
-        createTooLargeError,
-        signal,
-      });
-      if (cold) {
-        await onProjectionBuildComplete(0, true);
-        if (!(await hasSnapshotSignature(true))) {
-          throw createSnapshotUnavailableError();
-        }
-        verifyFrozenMatch(cold);
-        putCachedTurnProjection(cold);
-        if (diskEligible) {
-          await writePersistedTurnHookProjection({
-            runtimeBaseDir,
-            projection: cold,
-          });
-        }
-        emitTurnProjectionModeForTest({
-          filePath,
-          mode: 'compact_cold',
-          startOffset: 0,
-          snapshotSize,
-        });
-        return cold;
-      }
-    }
-
+  if (hasTurnProjectionFallbackMemo(fallbackMemoKey)) {
     emitTurnProjectionModeForTest({
       filePath,
       mode: 'fallback',
       snapshotSize,
     });
     return undefined;
-  } finally {
-    releasePermit();
   }
+
+  let task = getInFlightTurnProjection(flightKey);
+  if (!task) {
+    const owner: { task?: TurnProjectionFlightTask } = {};
+    const clearIfOwned = () => {
+      if (owner.task) {
+        deleteInFlightTurnProjectionIfOwned(flightKey, owner.task);
+      }
+    };
+    task = createSharedAbortableTask<CompactTurnHookProjection | undefined>(
+      async (taskSignal) => {
+        try {
+          taskSignal.throwIfAborted();
+          const releasePermit = await acquireBuildPermit(taskSignal);
+          try {
+            taskSignal.throwIfAborted();
+            const afterPermitHit = getCachedTurnProjection({
+              filePath,
+              fileIdentity,
+              snapshotSize,
+              lastUpdated,
+            });
+            if (afterPermitHit && !afterPermitHit.hasManagedHeader) {
+              if (!(await hasSnapshotSignature(true))) {
+                throw createSnapshotUnavailableError();
+              }
+              emitTurnProjectionModeForTest({
+                filePath,
+                mode: 'memory_hit',
+                snapshotSize,
+              });
+              return afterPermitHit;
+            }
+
+            let base: CompactTurnHookProjection | undefined = !isFrozen
+              ? findExtendableTurnProjectionBase({
+                  filePath,
+                  fileIdentity,
+                  snapshotSize,
+                })
+              : undefined;
+
+            if (diskEligible) {
+              const lookup = await lookupPersistedTurnHookProjection({
+                runtimeBaseDir,
+                filePath,
+                fileIdentity,
+                snapshotSize,
+                lastUpdated,
+                ...(base ? { minPrefixSize: base.snapshotSize } : {}),
+                heapBudget: computeHeapBudgets(),
+                signal: taskSignal,
+              });
+              taskSignal.throwIfAborted();
+              if (lookup.kind === 'budget_exceeded') {
+                throw createTooLargeError(
+                  lookup.measuredBytes,
+                  lookup.limitBytes,
+                  lookup.retryable,
+                );
+              }
+              if (lookup.kind === 'exact') {
+                if (!(await hasSnapshotSignature(true))) {
+                  throw createSnapshotUnavailableError();
+                }
+                putCachedTurnProjection(lookup.projection);
+                emitTurnProjectionModeForTest({
+                  filePath,
+                  mode: 'disk_hit',
+                  snapshotSize,
+                });
+                return lookup.projection;
+              }
+              if (lookup.kind === 'prefix' && !isFrozen) {
+                base = lookup.base;
+              }
+            }
+
+            if (base && !isFrozen) {
+              // Warm incremental extensions omit computeHeapBudgets/createTooLargeError
+              // to preserve pre-PR availability under transient heap pressure; only
+              // cold construction enforces the new heap/estimate ceilings below.
+              const extended = await tryExtendCompactTurnHookProjection({
+                sessionId,
+                filePath,
+                fileIdentity,
+                snapshotSize,
+                lastUpdated,
+                base,
+                maxLineBytes,
+                forEachLineInRange,
+                verifySnapshotStable: () => hasSnapshotSignature(false),
+                afterUnit,
+                signal: taskSignal,
+              });
+              if (extended) {
+                await onProjectionBuildComplete(base.snapshotSize, false);
+                if (!(await hasSnapshotSignature(true))) {
+                  throw createSnapshotUnavailableError();
+                }
+                putCachedTurnProjection(extended);
+                if (diskEligible) {
+                  await persistTurnHookProjection({
+                    runtimeBaseDir,
+                    projection: extended,
+                  });
+                }
+                emitTurnProjectionModeForTest({
+                  filePath,
+                  mode: 'incremental',
+                  startOffset: base.snapshotSize,
+                  snapshotSize,
+                });
+                return extended;
+              }
+            }
+
+            if (
+              !base &&
+              coldNativeEligible &&
+              (await coldTailSupportsCompact(
+                filePath,
+                snapshotSize,
+                taskSignal,
+              )) &&
+              !(await coldSnapshotHasFailClosedMarker(
+                filePath,
+                snapshotSize,
+                taskSignal,
+              ))
+            ) {
+              const cold = await tryExtendCompactTurnHookProjection({
+                sessionId,
+                filePath,
+                fileIdentity,
+                snapshotSize,
+                lastUpdated,
+                maxLineBytes,
+                forEachLineInRange,
+                verifySnapshotStable: () => hasSnapshotSignature(false),
+                afterUnit,
+                computeHeapBudgets,
+                createTooLargeError,
+                signal: taskSignal,
+              });
+              if (cold) {
+                await onProjectionBuildComplete(0, true);
+                if (!(await hasSnapshotSignature(true))) {
+                  throw createSnapshotUnavailableError();
+                }
+                putCachedTurnProjection(cold);
+                if (diskEligible) {
+                  await persistTurnHookProjection({
+                    runtimeBaseDir,
+                    projection: cold,
+                  });
+                }
+                emitTurnProjectionModeForTest({
+                  filePath,
+                  mode: 'compact_cold',
+                  startOffset: 0,
+                  snapshotSize,
+                });
+                return cold;
+              }
+            }
+
+            recordTurnProjectionFallbackMemo(snapshotKey, fallbackMemoKey);
+            emitTurnProjectionModeForTest({
+              filePath,
+              mode: 'fallback',
+              snapshotSize,
+            });
+            return undefined;
+          } finally {
+            releasePermit();
+          }
+        } finally {
+          clearIfOwned();
+        }
+      },
+      clearIfOwned,
+    );
+    owner.task = task;
+    setInFlightTurnProjection(flightKey, task);
+  }
+
+  const resolved = await task.attach(signal);
+  if (resolved) {
+    verifyFrozenMatch(resolved);
+  }
+  return resolved;
 }
 
 export type CachedHookTurnAggregate = Pick<
@@ -3151,10 +3378,11 @@ export async function buildHookTurnAggregate(params: {
   initialPartial: boolean;
   hasTurnPromptId: () => boolean;
   forEachRecord: (onRecord: (record: ChatRecord) => void) => Promise<void>;
+  extraRecords?: readonly ChatRecord[];
 }): Promise<CachedHookTurnAggregate | undefined> {
   const executionsById = new Map<string, HookExecutionEntry>();
   let partial = params.initialPartial;
-  await params.forEachRecord((record) => {
+  const collect = (record: ChatRecord): void => {
     const value = (record.systemPayload as UiTelemetryRecordPayload | undefined)
       ?.uiEvent;
     if (value?.['event.name'] !== 'hook_lifecycle') return;
@@ -3175,7 +3403,9 @@ export async function buildHookTurnAggregate(params: {
         'replay',
       ),
     );
-  });
+  };
+  await params.forEachRecord(collect);
+  for (const record of params.extraRecords ?? []) collect(record);
   if (executionsById.size === 0 && !params.hasTurnPromptId()) {
     return undefined;
   }

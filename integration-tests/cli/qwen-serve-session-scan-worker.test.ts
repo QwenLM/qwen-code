@@ -80,14 +80,19 @@ function seedWorkspace(
       message: { role: 'user', parts: [{ text: `worker rig ${tag} ${i}` }] },
     };
     const lines = [JSON.stringify(record)];
+    let prevMs = Date.parse(record.timestamp);
     for (let j = 1; j < RECORDS_PER_SESSION; j += 1) {
+      const stamp = new Date(Date.UTC(2026, 11, 12, i % 10, 10 + j));
+      // lastUserPromptAt is taken from the last eligible user record in file
+      // order, so a stamp that runs backwards moves it before this session's
+      // own createdAt without any row-count assertion noticing.
+      expect(stamp.getTime()).toBeGreaterThan(prevMs);
+      prevMs = stamp.getTime();
       lines.push(
         JSON.stringify({
           ...record,
           uuid: `u-${tag}-${i}-${j}`,
-          timestamp: new Date(
-            Date.UTC(2026, 11, 12, i % 10, 10 + j),
-          ).toISOString(),
+          timestamp: stamp.toISOString(),
           message: {
             role: 'user',
             parts: [{ text: `worker rig ${tag} ${i} turn ${j}` }],
@@ -169,6 +174,14 @@ function buildFixture(): Fixture {
 
 const hasProcfs = process.platform === 'linux';
 
+// Deliberately outside `describe.skipIf(!hasProcfs)`: a mutation that turns the
+// predicate off would skip that whole suite, including any assertion placed
+// inside it. The expectation reads the platform rather than the predicate, so
+// it also fails if the gate is widened to a POSIX host without procfs.
+it('derives the CPU-witness gate from the platform', () => {
+  expect(hasProcfs).toBe(process.platform === 'linux');
+});
+
 /**
  * Whole-process CPU ticks (utime+stime) of a live worker. procfs is Linux-only:
  * macOS is POSIX but has no `/proc`, and its `ps -o time=` resolves to whole
@@ -199,6 +212,17 @@ function workerPids(daemonPid: number): number[] {
 }
 
 function isAlive(pid: number): boolean {
+  // Signal 0 also succeeds for a zombie until it is reaped.
+  if (process.platform === 'linux') {
+    try {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
+      return (
+        stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) !== 'Z'
+      );
+    } catch {
+      return false;
+    }
+  }
   try {
     process.kill(pid, 0);
     return true;

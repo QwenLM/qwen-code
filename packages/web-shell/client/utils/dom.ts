@@ -14,7 +14,7 @@ const OPEN_MODAL_SURFACE_SELECTOR =
 // AlertDialog) are not in the shell's own dialog state. They portal into
 // the shell portal root, which a shadowDom `portals` embedding places inside
 // a shadow root that document.querySelector cannot see, so query it too.
-export function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
+export function hasOpenModalSurface(portalRoot: ParentNode | null): boolean {
   return (
     document.querySelector(OPEN_MODAL_SURFACE_SELECTOR) !== null ||
     (portalRoot?.querySelector(OPEN_MODAL_SURFACE_SELECTOR) ?? null) !== null
@@ -39,6 +39,48 @@ export function getShadowAwareActiveElement(
   return root instanceof Document || root instanceof ShadowRoot
     ? root.activeElement
     : null;
+}
+
+// Selected text inside a shadow root is invisible to document.getSelection()
+// on WebKit, which reports a collapsed document selection instead, so read the
+// root's own selection and fall back to composed ranges.
+export function hasSelectionInside(container: HTMLElement | null): boolean {
+  if (!container) return false;
+  const root = container.getRootNode();
+  const shadowSelection =
+    root instanceof ShadowRoot &&
+    'getSelection' in root &&
+    typeof root.getSelection === 'function'
+      ? (
+          root as ShadowRoot & { getSelection(): Selection | null }
+        ).getSelection()
+      : null;
+  const selection = shadowSelection ?? container.ownerDocument.getSelection();
+  if (!selection) return false;
+  if (root instanceof ShadowRoot && !shadowSelection) {
+    const range = (
+      selection as Selection & {
+        getComposedRanges?: (options: {
+          shadowRoots: ShadowRoot[];
+        }) => StaticRange[];
+      }
+    ).getComposedRanges?.({ shadowRoots: [root] })[0];
+    if (range) {
+      const { startContainer, startOffset, endContainer, endOffset } = range;
+      return (
+        (startContainer !== endContainer || startOffset !== endOffset) &&
+        (container.contains(startContainer) || container.contains(endContainer))
+      );
+    }
+  }
+  if (selection.isCollapsed || selection.rangeCount === 0) {
+    return false;
+  }
+  const { anchorNode, focusNode } = selection;
+  return Boolean(
+    (anchorNode && container.contains(anchorNode)) ||
+      (focusNode && container.contains(focusNode)),
+  );
 }
 
 // Use the root captured before removal; detached nodes no longer identify it.

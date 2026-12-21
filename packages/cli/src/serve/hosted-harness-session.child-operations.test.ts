@@ -46,7 +46,7 @@ import {
   ManagedSessionJournalFencedError,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
-import * as stdio from '../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import { HostedMonitorWakeScheduler } from './hosted-monitor-wake.js';
 import { monitorWakeNeedsRecovery } from './hosted-monitor-wake-turn.js';

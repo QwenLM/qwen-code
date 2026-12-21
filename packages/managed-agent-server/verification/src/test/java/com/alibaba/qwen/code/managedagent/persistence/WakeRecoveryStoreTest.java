@@ -38,13 +38,13 @@ public class WakeRecoveryStoreTest {
         var source = new JdbcDataSource();
         source.setURL("jdbc:h2:mem:wake-" + UUID.randomUUID()
                 + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
+        ManagedSchema.initialize(source);
         return source;
     }
 
     @BeforeEach
     void setup() {
         var source = dataSource();
-        ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         store = new JdbcWakeRecoveryStore(jdbc);
         jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create,"
@@ -190,6 +190,17 @@ public class WakeRecoveryStoreTest {
     }
 
     @Test
+    void aWriterWhoseBootLapsedStopsHoldingItsSessionFromRecovery() {
+        jdbc.update("INSERT INTO ma_harness_boot (boot_id, instance_id, lease_until, lease_epoch, gmt_create,"
+                + " gmt_modified) VALUES ('boot-a', 'pod-a', ?, 1, 1, 1)", Long.MAX_VALUE);
+        jdbc.update("UPDATE ma_session_head SET writer_id = 'boot-a', writer_boot_epoch = 1, writer_lease_until = ?",
+                Long.MAX_VALUE);
+        assertThat(store.findPending("workspace", 8)).isEmpty();
+        jdbc.update("UPDATE ma_harness_boot SET lease_until = 1");
+        assertThat(store.findPending("workspace", 8)).hasSize(1);
+    }
+
+    @Test
     void tenantAndWorkspaceChangesCannotHideOrConsumeAnotherScope() {
         var before = candidate();
         jdbc.update("UPDATE ma_session_head SET workspace_id = 'other'");
@@ -316,17 +327,17 @@ public class WakeRecoveryStoreTest {
         store = new JdbcWakeRecoveryStore(reads);
         for (int pass = 0; pass < 2; pass++) {
             assertThat(store.hasPendingInput(pending)).isEmpty();
-            assertThat(reads.revisions).hasSize(32 * (pass + 1));
+            assertThat(reads.contentRevisions).hasSize(pass + 1);
+            assertThat(reads.revisions).hasSize(2 * (pass + 1));
             assertThat(jdbc.queryForObject("SELECT wake_head_revision FROM ma_session_head", Long.class)).isNull();
             assertThat(store.findPending("workspace", 8)).containsExactly(pending);
         }
         assertThat(store.hasPendingInput(pending)).contains(true);
-        assertThat(reads.revisions).hasSize(65);
-        for (int index = 0; index < reads.revisions.size(); index++) {
-            assertThat(reads.revisions.get(index)).isEqualTo((long) index);
-        }
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L);
+        assertThat(reads.revisions).hasSize(5);
         assertThat(store.hasPendingInput(pending)).contains(true);
-        assertThat(reads.revisions).hasSize(65);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L);
+        assertThat(reads.revisions).hasSize(5);
     }
 
     @Test
@@ -513,6 +524,11 @@ public class WakeRecoveryStoreTest {
 
     private static final class CountingJdbcTemplate extends ManagedSchemaJdbcTemplate {
         private final List<Long> revisions = new ArrayList<>();
+        private final List<Long> contentRevisions = new ArrayList<>();
+        private final List<Long> contentUpperBounds = new ArrayList<>();
+        private final List<Long> contentRows = new ArrayList<>();
+        private final List<Integer> contentLimits = new ArrayList<>();
+        private Runnable beforeContentQuery;
 
         private CountingJdbcTemplate(DataSource source) {
             super(source);
@@ -522,6 +538,21 @@ public class WakeRecoveryStoreTest {
         public <T> List<T> query(String sql, RowMapper<T> mapper, Object... arguments) {
             if (sql.contains("FROM ma_session_journal_tx")) {
                 revisions.add((Long) arguments[2]);
+                if (sql.contains("record_bytes")) {
+                    contentRevisions.add((Long) arguments[2]);
+                    contentUpperBounds.add((Long) arguments[3]);
+                    contentLimits.add((Integer) arguments[4]);
+                    if (beforeContentQuery != null) {
+                        Runnable action = beforeContentQuery;
+                        beforeContentQuery = null;
+                        action.run();
+                    }
+                    return super.query(sql, (result, row) -> {
+                        T mapped = mapper.mapRow(result, row);
+                        contentRows.add(result.getLong("journal_revision"));
+                        return mapped;
+                    }, arguments);
+                }
             }
             return super.query(sql, mapper, arguments);
         }
@@ -640,16 +671,17 @@ public class WakeRecoveryStoreTest {
         var reads = new CountingJdbcTemplate(jdbc.getDataSource());
         store = new JdbcWakeRecoveryStore(reads);
         store.setNowMillis(() -> 1_000_000L);
-        // The first scan pages past the deferred input and certifies nothing.
+        // The first scan pages past the deferred input in one batch and certifies nothing.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
-        assertThat(reads.revisions).hasSize(32);
+        assertThat(reads.contentRevisions).containsExactly(0L);
+        assertThat(reads.revisions).hasSize(2);
         // The next scan resumes at the page boundary instead of restarting:
         // a deferred proof refuses the answer, not the progress. Throwing the
         // partial proof away would restart every scan at revision 0 and stop
         // in the same window forever.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
-        assertThat(reads.revisions).hasSize(64);
-        assertThat(reads.revisions.get(32)).isEqualTo(32L);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L);
+        assertThat(reads.revisions).hasSize(4);
         // Drain to the head; the deferred-only journal keeps the hint (empty).
         var answer = store.hasPendingInput(candidate());
         for (int i = 0; i < 5 && answer.isEmpty(); i++) {
@@ -657,7 +689,8 @@ public class WakeRecoveryStoreTest {
         }
         assertThat(answer).isEmpty();
         int readsAtHead = reads.revisions.size();
-        assertThat(readsAtHead).isEqualTo(201);
+        assertThat(reads.contentRevisions).containsExactly(0L, 32L, 64L, 96L, 128L, 160L, 192L);
+        assertThat(readsAtHead).isEqualTo(14);
         // The head-reached deferred proof is cached: the next scan re-reads
         // nothing and still keeps the hint.
         assertThat(store.hasPendingInput(candidate())).isEmpty();
@@ -732,6 +765,58 @@ public class WakeRecoveryStoreTest {
         // cache and re-prove from revision zero on every scan.
         assertThat(store.hasPendingInput(pending)).contains(true);
         assertThat(reads.revisions).hasSize(readsAfterFirst);
+    }
+
+    @Test
+    void batchedProofSplitsLargeTransactionsWithinByteBudget() {
+        String largePadding = "x".repeat(5 * 1024 * 1024);
+        ObjectNode first = event("input.accepted", "large-turn", "monitor");
+        ((ObjectNode) first.get("payload")).put("padding", largePadding);
+        appendBatch(first);
+        ObjectNode second = event("model.attempt", "large-turn", null);
+        ((ObjectNode) second.get("payload")).put("padding", largePadding);
+        appendBatch(second);
+        append("model.attempt", "large-turn", null);
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(reads);
+        assertThat(store.hasPendingInput(candidate())).contains(true);
+        // Rev 1 (5 MiB) + rev 2 (5 MiB) exceed MAX_TRANSACTION_BYTES (8 MiB), so rev 1 is fetched alone,
+        // then rev 2 (5 MiB) + rev 3 (small) fit together in one 2-row batch.
+        assertThat(reads.contentRevisions).containsExactly(0L, 1L);
+        assertThat(reads.contentLimits).containsExactly(1, 2);
+    }
+
+    @Test
+    void retirementGapRefusesStaleProofWithoutFetchingUnbudgetedLaterRows() {
+        for (int index = 0; index < 32; index++) {
+            append("model.attempt", "turn-" + index, null);
+        }
+        jdbc.update("UPDATE ma_session_head SET journal_revision = 132 WHERE session_id = 'session'");
+        var reads = new CountingJdbcTemplate(jdbc.getDataSource());
+        store = new JdbcWakeRecoveryStore(reads);
+        reads.beforeContentQuery = () -> {
+            jdbc.update("DELETE FROM ma_session_journal_tx WHERE tenant_id = 'tenant'"
+                    + " AND session_id = 'session' AND journal_revision <= 100");
+            for (long revision = 101; revision <= 132; revision++) {
+                byte[] bytes = revision <= 102
+                        ? "x".repeat(5 * 1024 * 1024).getBytes(StandardCharsets.UTF_8)
+                        : new byte[] {'x'};
+                jdbc.update("INSERT INTO ma_session_journal_tx (tenant_id, workspace_id, session_id,"
+                                + " journal_revision, command_ref, transaction_id, operation, command_id,"
+                                + " content_digest, first_sequence, last_sequence, event_count, writer_generation,"
+                                + " writer_id, writer_token_hash, activation_epoch, record_encoding, record_bytes,"
+                                + " byte_length, record_digest, gmt_create) VALUES ('tenant', 'workspace', 'session',"
+                                + " ?, ?, ?, 'fixture', ?, ?, 0, 0, 0, 1, 'writer', ?, 0, 'identity', ?, ?, ?, 1)",
+                        revision, ManagedIdentityRefs.commandRef("fixture", "gap-" + revision),
+                        "tx-gap-" + revision, "command-gap-" + revision, "a".repeat(64), "b".repeat(64),
+                        bytes, bytes.length, DigestUtils.sha256Hex(bytes));
+            }
+        };
+
+        assertThatThrownBy(() -> store.hasPendingInput(candidate()))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(reads.contentUpperBounds).containsExactly(32L);
+        assertThat(reads.contentRows).isEmpty();
     }
 
     private void append(String kind, String turn, String source) {

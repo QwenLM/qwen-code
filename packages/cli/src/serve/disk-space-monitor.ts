@@ -7,7 +7,7 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getGlobalQwenDirLite } from '../config/storage-paths-lite.js';
+import { getGlobalQwenDirLite } from '@qwen-code/settings/config/storage-paths-lite.js';
 import { isInternalWorkspaceRuntime } from './workspace-runtime-visibility.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 
@@ -15,11 +15,15 @@ export const DISK_SPACE_SAMPLE_MS = 30_000;
 
 export const DISK_BYTES_WARN_ENTER_CAP = 5 * 1024 ** 3;
 export const DISK_BYTES_WARN_EXIT_CAP = 6 * 1024 ** 3;
-export const DISK_BYTES_CRIT_ENTER_CAP = 1024 ** 3;
-export const DISK_BYTES_CRIT_EXIT_CAP = 1.5 * 1024 ** 3;
+export const DISK_BYTES_WARN_ENTER_MAX = 50 * 1024 ** 3;
+export const DISK_BYTES_WARN_EXIT_MAX = 60 * 1024 ** 3;
+export const DISK_BYTES_CRIT_ENTER_MAX = 20 * 1024 ** 3;
+export const DISK_BYTES_CRIT_EXIT_MAX = 25 * 1024 ** 3;
 
 export const DISK_BYTES_WARN_ENTER_RATIO = 0.1;
 export const DISK_BYTES_WARN_EXIT_RATIO = 0.12;
+export const DISK_BYTES_WARN_ENTER_SCALE_RATIO = 0.05;
+export const DISK_BYTES_WARN_EXIT_SCALE_RATIO = 0.06;
 export const DISK_BYTES_CRIT_ENTER_RATIO = 0.02;
 export const DISK_BYTES_CRIT_EXIT_RATIO = 0.03;
 
@@ -74,6 +78,14 @@ export interface DiskSpaceMountSnapshot {
   readonly critExitInodes: number | null;
 }
 
+export interface DiskHeadroomSummary {
+  readonly minFreeBytes: number;
+  readonly minFreeTotalBytes: number;
+  readonly minFreeRatio: number;
+  readonly minFreeInodeRatio?: number;
+  readonly minFreeInodes?: number;
+}
+
 export interface DiskSpaceSnapshot {
   readonly enabled: boolean;
   readonly level: DiskSpaceLevel;
@@ -86,6 +98,116 @@ export interface DiskSpaceSnapshot {
    */
   readonly tickSampledAtMs?: number;
   readonly mounts: readonly DiskSpaceMountSnapshot[];
+  /** Compact worst-mount headroom summary kept even when healthy. */
+  readonly headroom?: DiskHeadroomSummary;
+}
+
+function diskLevelRank(level: DiskSpaceLevel): number {
+  if (level === 'critical') return 2;
+  if (level === 'warning') return 1;
+  return 0;
+}
+
+function mountByteSeverityRank(
+  mount: DiskSpaceMountSnapshot,
+  byteLevel?: DiskSpaceLevel,
+): number {
+  if (byteLevel !== undefined) return diskLevelRank(byteLevel);
+  if (mount.reason === 'bytes') return diskLevelRank(mount.level);
+  if (mount.reason === 'both') {
+    return mount.freeBytes < mount.critExitBytes ? 2 : 1;
+  }
+  return 0;
+}
+
+function isTighterByteMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
+): boolean {
+  const rankDiff =
+    mountByteSeverityRank(candidate, byteLevels?.get(candidate.deviceKey)) -
+    mountByteSeverityRank(current, byteLevels?.get(current.deviceKey));
+  if (rankDiff !== 0) return rankDiff > 0;
+  const candidateMargin =
+    candidate.warnEnterBytes > 0
+      ? candidate.freeBytes / candidate.warnEnterBytes
+      : candidate.freeRatio;
+  const currentMargin =
+    current.warnEnterBytes > 0
+      ? current.freeBytes / current.warnEnterBytes
+      : current.freeRatio;
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeBytes < current.freeBytes;
+}
+
+function inodeHeadroomMargin(
+  mount: DiskSpaceMountSnapshot,
+): number | undefined {
+  if (mount.freeInodes === null || mount.freeInodeRatio === null) {
+    return undefined;
+  }
+  return mount.warnEnterInodes !== null && mount.warnEnterInodes > 0
+    ? mount.freeInodes / mount.warnEnterInodes
+    : mount.freeInodeRatio;
+}
+
+function isTighterInodeMount(
+  candidate: DiskSpaceMountSnapshot,
+  current: DiskSpaceMountSnapshot,
+  candidateMargin: number,
+  currentMargin: number,
+): boolean {
+  if (candidateMargin !== currentMargin) {
+    return candidateMargin < currentMargin;
+  }
+  return candidate.freeInodes! < current.freeInodes!;
+}
+
+export function summarizeDiskHeadroom(
+  mounts: readonly DiskSpaceMountSnapshot[],
+  byteLevels?: ReadonlyMap<string, DiskSpaceLevel>,
+): DiskHeadroomSummary | undefined {
+  if (mounts.length === 0) return undefined;
+  let worstBytesMount = mounts[0]!;
+  let worstInodeMount: DiskSpaceMountSnapshot | undefined;
+  let worstInodeMargin: number | undefined;
+  for (const mount of mounts) {
+    if (isTighterByteMount(mount, worstBytesMount, byteLevels)) {
+      worstBytesMount = mount;
+    }
+    const inodeMargin = inodeHeadroomMargin(mount);
+    if (inodeMargin !== undefined) {
+      if (
+        worstInodeMount === undefined ||
+        isTighterInodeMount(
+          mount,
+          worstInodeMount,
+          inodeMargin,
+          worstInodeMargin!,
+        )
+      ) {
+        worstInodeMount = mount;
+        worstInodeMargin = inodeMargin;
+      }
+    }
+  }
+  const roundRatio = (value: number): number => Number(value.toFixed(4));
+  return {
+    minFreeBytes: worstBytesMount.freeBytes,
+    minFreeTotalBytes: worstBytesMount.totalBytes,
+    minFreeRatio: roundRatio(worstBytesMount.freeRatio),
+    ...(worstInodeMount &&
+    worstInodeMount.freeInodeRatio !== null &&
+    worstInodeMount.freeInodes !== null
+      ? {
+          minFreeInodeRatio: roundRatio(worstInodeMount.freeInodeRatio),
+          minFreeInodes: worstInodeMount.freeInodes,
+        }
+      : {}),
+  };
 }
 
 export const DISABLED_DISK_SPACE_SNAPSHOT: DiskSpaceSnapshot = {
@@ -174,22 +296,44 @@ export function advanceDiskMetricLevel(
   return 'critical';
 }
 
+function computeLargeVolumeThreshold(
+  totalBytes: number,
+  smallCap: number,
+  smallRatio: number,
+  scaleRatio: number,
+  max: number,
+): number {
+  return Math.min(
+    max,
+    Math.max(
+      Math.min(smallCap, totalBytes * smallRatio),
+      totalBytes * scaleRatio,
+    ),
+  );
+}
+
 export function computeByteThresholds(totalBytes: number): MetricThresholds {
   return {
-    warnEnter: Math.min(
+    warnEnter: computeLargeVolumeThreshold(
+      totalBytes,
       DISK_BYTES_WARN_ENTER_CAP,
-      totalBytes * DISK_BYTES_WARN_ENTER_RATIO,
+      DISK_BYTES_WARN_ENTER_RATIO,
+      DISK_BYTES_WARN_ENTER_SCALE_RATIO,
+      DISK_BYTES_WARN_ENTER_MAX,
     ),
-    warnExit: Math.min(
+    warnExit: computeLargeVolumeThreshold(
+      totalBytes,
       DISK_BYTES_WARN_EXIT_CAP,
-      totalBytes * DISK_BYTES_WARN_EXIT_RATIO,
+      DISK_BYTES_WARN_EXIT_RATIO,
+      DISK_BYTES_WARN_EXIT_SCALE_RATIO,
+      DISK_BYTES_WARN_EXIT_MAX,
     ),
     critEnter: Math.min(
-      DISK_BYTES_CRIT_ENTER_CAP,
+      DISK_BYTES_CRIT_ENTER_MAX,
       totalBytes * DISK_BYTES_CRIT_ENTER_RATIO,
     ),
     critExit: Math.min(
-      DISK_BYTES_CRIT_EXIT_CAP,
+      DISK_BYTES_CRIT_EXIT_MAX,
       totalBytes * DISK_BYTES_CRIT_EXIT_RATIO,
     ),
   };
@@ -605,12 +749,18 @@ export function createDiskSpaceMonitor(
       aggregateLevel = highestLevel(aggregateLevel, mount.level);
     }
 
+    const byteLevels = new Map<string, DiskSpaceLevel>();
+    for (const [key, state] of deviceStates) {
+      byteLevels.set(key, state.bytes);
+    }
+    const headroom = summarizeDiskHeadroom(mounts, byteLevels);
     latest = {
       enabled: true,
       level: aggregateLevel,
       sampledAtMs: completeSample ? tickSampledAtMs : latest.sampledAtMs,
       tickSampledAtMs,
       mounts,
+      ...(headroom ? { headroom } : {}),
     };
     return latest;
   };

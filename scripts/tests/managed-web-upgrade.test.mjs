@@ -441,6 +441,9 @@ PASS   unit-files     unchanged
         version: file === `${installed}/manifest.json` ? active : version,
       }),
     );
+    // The fake child pid is hard-coded; mock process.kill here so any kill
+    // path reached by this suite signals the mock, never a real host group.
+    const kill = t.mock.method(process, 'kill', () => true);
     t.mock.method(childProcess, 'spawn', (file, args, config) => {
       const child = Object.assign(new EventEmitter(), {
         pid: 12345,
@@ -460,6 +463,7 @@ PASS   unit-files     unchanged
     await runnerUpgrade(version, async (phase) => {
       phases.push(phase);
     });
+    assert.equal(kill.mock.callCount(), 0);
 
     const source = readFileSync(
       new URL(

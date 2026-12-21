@@ -17,8 +17,7 @@ use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
-use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::json::trim_js_line_bytes;
 use crate::platform::{
@@ -37,6 +36,7 @@ use crate::search::{
     ProbeQueue, TailChunkTask,
 };
 use crate::sha256::Sha256;
+use crate::thread_pool::parallel_workers;
 
 const MAGIC: &[u8; 4] = b"QST1";
 /// Skip marker written for transcripts that cannot be projected (e.g. folded
@@ -1005,11 +1005,9 @@ fn build_one_file(
 
 // ---------- Subcommands ----------
 
-/// Emits an empty result stream. The stdout lock must be released before the
-/// worker pool starts: workers write through their own `io::stdout()` handle.
-fn write_empty_stream() -> io::Result<()> {
-    let stdout = io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+/// Emits an empty result stream.
+fn write_empty_stream<W: Write>(sink: W) -> io::Result<()> {
+    let mut out = BufWriter::new(sink);
     out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
     out.flush()
 }
@@ -1023,7 +1021,7 @@ fn write_empty_stream() -> io::Result<()> {
 /// `SearchWorkerScratch`, and on Unix uncached files at or above
 /// `SEARCH_PARALLEL_FILE_MIN_BYTES` fan out across the worker pool via
 /// `probe_large_search_file` / `run_tail_chunk_task` just like `search-sessions`.
-fn run_search_sessions_text(
+fn run_search_sessions_text_inner(
     chats_dir: &Path,
     candidates: &[(String, f64, u64)],
     folded_query: &str,
@@ -1032,10 +1030,15 @@ fn run_search_sessions_text(
     emit: &(dyn Fn(usize, FileSearchResult) + Sync),
     tick: &(dyn Fn() + Sync),
     stop: &AtomicBool,
+    local_stop: Option<&AtomicBool>,
 ) {
     // The callback is only useful inside the unix chunk loop, so explicitly
     // mark the parameter consumed rather than dropping it on other targets.
     let _ = tick;
+    let is_stopped = || {
+        stop.load(Ordering::Relaxed)
+            || local_stop.is_some_and(|s| s.load(Ordering::Relaxed))
+    };
     let total = candidates.len();
     if total == 0 {
         return;
@@ -1119,157 +1122,159 @@ fn run_search_sessions_text(
     });
     let queue_cv = Condvar::new();
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let dir_ref = chats_dir;
-            let candidates_ref = candidates;
-            let query_ref = folded_query;
-            let prefilter_ref = &prefilter;
-            let cache_dir_ref = cache.dir.as_path();
-            let queue_mu_ref = &queue_mu;
-            let queue_cv_ref = &queue_cv;
-            let stop_ref = stop;
-            s.spawn(move || {
-                let mut scratch = SearchWorkerScratch::new();
+    parallel_workers(worker_count, || {
+        let dir_ref = chats_dir;
+        let candidates_ref = candidates;
+        let query_ref = folded_query;
+        let prefilter_ref = &prefilter;
+        let cache_dir_ref = cache.dir.as_path();
+        let queue_mu_ref = &queue_mu;
+        let queue_cv_ref = &queue_cv;
+        let stop_ref = stop;
+        let mut scratch = SearchWorkerScratch::new();
+        loop {
+            let task = {
+                let mut q = queue_mu_ref.lock().unwrap();
                 loop {
-                    let task = {
-                        let mut q = queue_mu_ref.lock().unwrap();
-                        loop {
-                            if stop_ref.load(Ordering::Relaxed) {
-                                break None;
-                            }
-                            #[cfg(unix)]
-                            if let Some(tc) = q.probes.pop_continuation() {
-                                break Some(Task::TailChunk(tc));
-                            }
-                            if let Some(&file_idx) = q.raw_ready.iter().next() {
-                                q.raw_ready.remove(&file_idx);
-                                #[cfg(unix)]
-                                if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
-                                    break Some(Task::LargeProbe(file_idx));
-                                }
-                                break Some(Task::WholeRaw(file_idx));
-                            }
-                            if q.next_classify < total {
-                                let idx = q.next_classify;
-                                q.next_classify += 1;
-                                q.active_classify += 1;
-                                break Some(Task::Classify(idx));
-                            }
-                            if q.is_drained(total) {
-                                break None;
-                            }
-                            q = queue_cv_ref.wait(q).unwrap();
-                        }
-                    };
-
-                    let Some(task) = task else {
-                        break;
-                    };
-
-                    match task {
-                        Task::Classify(file_idx) => {
-                            let name = candidates_ref[file_idx].0.clone();
-                            let outcome = if stop_ref.load(Ordering::Relaxed) {
-                                ClassifySearchOutcome::Resolved(FileSearchResult::NoMatch)
-                            } else {
-                                classify_search_file(dir_ref, name, query_ref, cache_dir_ref)
-                            };
-                            let ready_emit = {
-                                let mut q = queue_mu_ref.lock().unwrap();
-                                q.active_classify -= 1;
-                                q.classified.insert(file_idx, outcome);
-                                let emit_list = q.drain_watermark(max_raw_files);
-                                if !q.raw_ready.is_empty() || q.is_drained(total) {
-                                    queue_cv_ref.notify_all();
-                                }
-                                emit_list
-                            };
-                            for (idx, res) in ready_emit {
-                                emit(idx, res);
-                            }
-                        }
-                        Task::WholeRaw(file_idx) => {
-                            let name = candidates_ref[file_idx].0.clone();
-                            let res = scan_one_search_file(
-                                dir_ref,
-                                name,
-                                query_ref,
-                                prefilter_ref,
-                                stop_ref,
-                                &mut scratch,
-                            );
-                            emit(file_idx, res);
-                        }
-                        #[cfg(unix)]
-                        Task::LargeProbe(file_idx) => {
-                            let name = candidates_ref[file_idx].0.clone();
-                            let outcome = probe_large_search_file(
-                                dir_ref,
-                                file_idx,
-                                name,
-                                query_ref,
-                                prefilter_ref,
-                                stop_ref,
-                                &mut scratch,
-                            );
-                            let immediate_res = match outcome {
-                                LargeProbeOutcome::Immediate(res) => {
-                                    let mut q = queue_mu_ref.lock().unwrap();
-                                    q.probes.finish_probe();
-                                    if q.is_drained(total) {
-                                        queue_cv_ref.notify_all();
-                                    }
-                                    Some(res)
-                                }
-                                LargeProbeOutcome::Tail(tasks) => {
-                                    let mut q = queue_mu_ref.lock().unwrap();
-                                    q.probes.finish_probe();
-                                    q.probes.push_continuations(tasks);
-                                    queue_cv_ref.notify_all();
-                                    None
-                                }
-                            };
-                            if let Some(res) = immediate_res {
-                                emit(file_idx, res);
-                            }
-                        }
-                        #[cfg(unix)]
-                        Task::TailChunk(tc) => {
-                            if let Some((file_idx, res)) = run_tail_chunk_task(
-                                tc,
-                                query_ref,
-                                prefilter_ref,
-                                stop_ref,
-                                &mut scratch,
-                            ) {
-                                emit(file_idx, res);
-                            } else {
-                                // Mirror search.rs: a multi-GB transcript
-                                // consuming tail chunks while every other
-                                // candidate completed still has to heartbeat.
-                                tick();
-                            }
-                        }
+                    if is_stopped() {
+                        break None;
                     }
+                    #[cfg(unix)]
+                    if let Some(tc) = q.probes.pop_continuation() {
+                        break Some(Task::TailChunk(tc));
+                    }
+                    if let Some(&file_idx) = q.raw_ready.iter().next() {
+                        q.raw_ready.remove(&file_idx);
+                        #[cfg(unix)]
+                        if q.probes.claim_probe(threads, candidates_ref[file_idx].2) {
+                            break Some(Task::LargeProbe(file_idx));
+                        }
+                        break Some(Task::WholeRaw(file_idx));
+                    }
+                    if q.next_classify < total {
+                        let idx = q.next_classify;
+                        q.next_classify += 1;
+                        q.active_classify += 1;
+                        break Some(Task::Classify(idx));
+                    }
+                    if q.is_drained(total) {
+                        break None;
+                    }
+                    let (guard, _) = queue_cv_ref
+                        .wait_timeout(q, Duration::from_millis(20))
+                        .unwrap();
+                    q = guard;
+                }
+            };
 
-                    if stop_ref.load(Ordering::Relaxed) {
-                        let _q = queue_mu_ref.lock().unwrap();
-                        queue_cv_ref.notify_all();
-                        break;
+            let Some(task) = task else {
+                break;
+            };
+
+            match task {
+                Task::Classify(file_idx) => {
+                    let name = candidates_ref[file_idx].0.clone();
+                    let outcome = if is_stopped() {
+                        ClassifySearchOutcome::Resolved(FileSearchResult::NoMatch)
+                    } else {
+                        classify_search_file(dir_ref, name, query_ref, cache_dir_ref)
+                    };
+                    let ready_emit = {
+                        let mut q = queue_mu_ref.lock().unwrap();
+                        q.active_classify -= 1;
+                        q.classified.insert(file_idx, outcome);
+                        let emit_list = q.drain_watermark(max_raw_files);
+                        if !q.raw_ready.is_empty() || q.is_drained(total) {
+                            queue_cv_ref.notify_all();
+                        }
+                        emit_list
+                    };
+                    for (idx, res) in ready_emit {
+                        emit(idx, res);
                     }
                 }
-            });
+                Task::WholeRaw(file_idx) => {
+                    let name = candidates_ref[file_idx].0.clone();
+                    let res = scan_one_search_file(
+                        dir_ref,
+                        name,
+                        query_ref,
+                        prefilter_ref,
+                        stop_ref,
+                        &mut scratch,
+                    );
+                    emit(file_idx, res);
+                }
+                #[cfg(unix)]
+                Task::LargeProbe(file_idx) => {
+                    let name = candidates_ref[file_idx].0.clone();
+                    let outcome = probe_large_search_file(
+                        dir_ref,
+                        file_idx,
+                        name,
+                        query_ref,
+                        prefilter_ref,
+                        stop_ref,
+                        &mut scratch,
+                    );
+                    let immediate_res = match outcome {
+                        LargeProbeOutcome::Immediate(res) => {
+                            let mut q = queue_mu_ref.lock().unwrap();
+                            q.probes.finish_probe();
+                            if q.is_drained(total) {
+                                queue_cv_ref.notify_all();
+                            }
+                            Some(res)
+                        }
+                        LargeProbeOutcome::Tail(tasks) => {
+                            let mut q = queue_mu_ref.lock().unwrap();
+                            q.probes.finish_probe();
+                            q.probes.push_continuations(tasks);
+                            queue_cv_ref.notify_all();
+                            None
+                        }
+                    };
+                    if let Some(res) = immediate_res {
+                        emit(file_idx, res);
+                    }
+                }
+                #[cfg(unix)]
+                Task::TailChunk(tc) => {
+                    if let Some((file_idx, res)) = run_tail_chunk_task(
+                        tc,
+                        query_ref,
+                        prefilter_ref,
+                        stop_ref,
+                        &mut scratch,
+                    ) {
+                        emit(file_idx, res);
+                    } else {
+                        // Mirror search.rs: a multi-GB transcript
+                        // consuming tail chunks while every other
+                        // candidate completed still has to heartbeat.
+                        tick();
+                    }
+                }
+            }
+
+            if is_stopped() {
+                let _q = queue_mu_ref.lock().unwrap();
+                queue_cv_ref.notify_all();
+                break;
+            }
         }
     });
 }
 
-pub(crate) fn cmd_search_sessions_text(
+pub(crate) fn cmd_search_sessions_text_with_io<W: Write + Send>(
     dir: &str,
     threads: usize,
     max_files: usize,
     query_stdin: bool,
     cache: TextCacheOptions,
+    raw_query: &str,
+    sink: W,
+    cancel: &AtomicBool,
 ) -> io::Result<()> {
     if !query_stdin {
         return Err(io::Error::new(
@@ -1277,20 +1282,18 @@ pub(crate) fn cmd_search_sessions_text(
             "search-sessions-text requires --query-stdin",
         ));
     }
-    let mut raw_query = String::new();
-    io::stdin().read_to_string(&mut raw_query)?;
-    let folded_query = normalize_search_query(&raw_query);
+    let folded_query = normalize_search_query(raw_query);
 
     let chats_dir = PathBuf::from(dir);
     let Some(candidates) = enumerate_search_candidates(&chats_dir, max_files)? else {
-        return write_empty_stream();
+        return write_empty_stream(sink);
     };
     if folded_query.is_empty() {
-        return write_empty_stream();
+        return write_empty_stream(sink);
     }
 
     let out_state = Mutex::new(SearchOutState {
-        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        out: BufWriter::with_capacity(64 * 1024, sink),
         next_emit: 0,
         pending: BTreeMap::new(),
         scanned: 0,
@@ -1311,23 +1314,36 @@ pub(crate) fn cmd_search_sessions_text(
         }
     }
 
-    let stop = AtomicBool::new(false);
+    let local_stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
-    run_search_sessions_text(
+    run_search_sessions_text_inner(
         &chats_dir,
         &candidates,
         &folded_query,
         threads,
         &cache,
-        &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
+        &|idx, res| {
+            if !cancel.load(Ordering::Relaxed) {
+                emit_search_file_result(&out_state, &local_stop, &write_error, idx, res);
+            }
+        },
         &|| {
             #[cfg(unix)]
-            tick_search_progress(&out_state, &stop, &write_error);
+            if !cancel.load(Ordering::Relaxed) {
+                tick_search_progress(&out_state, &local_stop, &write_error);
+            }
         },
-        &stop,
+        cancel,
+        Some(&local_stop),
     );
 
+    if let Some(e) = write_error.lock().unwrap().take() {
+        return Err(e);
+    }
+    if cancel.load(Ordering::Relaxed) || local_stop.load(Ordering::Relaxed) {
+        return Ok(());
+    }
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
         .out
@@ -1338,10 +1354,35 @@ pub(crate) fn cmd_search_sessions_text(
             return Err(e);
         }
     }
-    if let Some(e) = write_error.lock().unwrap().take() {
-        return Err(e);
-    }
     Ok(())
+}
+
+pub(crate) fn cmd_search_sessions_text(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    query_stdin: bool,
+    cache: TextCacheOptions,
+) -> io::Result<()> {
+    if !query_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "search-sessions-text requires --query-stdin",
+        ));
+    }
+    let mut raw_query = String::new();
+    io::stdin().read_to_string(&mut raw_query)?;
+    let cancel = AtomicBool::new(false);
+    cmd_search_sessions_text_with_io(
+        dir,
+        threads,
+        max_files,
+        query_stdin,
+        cache,
+        &raw_query,
+        io::stdout(),
+        &cancel,
+    )
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1382,45 +1423,35 @@ fn run_build_search_text(
     let next_file = AtomicUsize::new(0);
     let worker_count = threads.max(1).min(total.max(1));
 
-    thread::scope(|s| {
-        for _ in 0..worker_count {
-            let budget_ref = &budget;
-            let built_ref = &built;
-            let consumed_ref = &consumed;
-            let extracted_ref = &extracted;
-            let oversize_ref = &oversize;
-            let next_ref = &next_file;
-            s.spawn(move || {
-                let mut scratch = Scratch::new();
-                loop {
-                    let idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                    if idx >= total {
-                        break;
-                    }
-                    match build_one_file(
-                        chats_dir,
-                        &candidates[idx].0,
-                        cache_dir,
-                        max_bytes,
-                        budget_ref,
-                        use_avx2,
-                        &mut scratch,
-                    ) {
-                        BuildOutcome::Built {
-                            read,
-                            extracted: ext,
-                        } => {
-                            built_ref.fetch_add(1, Ordering::Relaxed);
-                            consumed_ref.fetch_add(read as usize, Ordering::Relaxed);
-                            extracted_ref.fetch_add(ext as usize, Ordering::Relaxed);
-                        }
-                        BuildOutcome::Oversize => {
-                            oversize_ref.fetch_add(1, Ordering::Relaxed);
-                        }
-                        BuildOutcome::Skipped => {}
-                    }
+    parallel_workers(worker_count, || {
+        let mut scratch = Scratch::new();
+        loop {
+            let idx = next_file.fetch_add(1, Ordering::Relaxed);
+            if idx >= total {
+                break;
+            }
+            match build_one_file(
+                chats_dir,
+                &candidates[idx].0,
+                cache_dir,
+                max_bytes,
+                &budget,
+                use_avx2,
+                &mut scratch,
+            ) {
+                BuildOutcome::Built {
+                    read,
+                    extracted: ext,
+                } => {
+                    built.fetch_add(1, Ordering::Relaxed);
+                    consumed.fetch_add(read as usize, Ordering::Relaxed);
+                    extracted.fetch_add(ext as usize, Ordering::Relaxed);
                 }
-            });
+                BuildOutcome::Oversize => {
+                    oversize.fetch_add(1, Ordering::Relaxed);
+                }
+                BuildOutcome::Skipped => {}
+            }
         }
     });
 
@@ -1468,6 +1499,29 @@ pub(crate) fn cmd_build_search_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn run_search_sessions_text(
+        chats_dir: &Path,
+        candidates: &[(String, f64, u64)],
+        folded_query: &str,
+        threads: usize,
+        cache: &TextCacheOptions,
+        emit: &(dyn Fn(usize, FileSearchResult) + Sync),
+        tick: &(dyn Fn() + Sync),
+        stop: &AtomicBool,
+    ) {
+        run_search_sessions_text_inner(
+            chats_dir,
+            candidates,
+            folded_query,
+            threads,
+            cache,
+            emit,
+            tick,
+            stop,
+            None,
+        );
+    }
 
     /// Full owned decode, used only to assert the round trip and the rejection
     /// arms; production searches the borrowed entries instead.

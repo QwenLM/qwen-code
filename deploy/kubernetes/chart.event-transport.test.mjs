@@ -609,6 +609,32 @@ test('fails closed on invalid EventTransport values', async () => {
       ],
       /Set eventTransport\.producerRetryBufferCapacity to an integer between 0 and 65536/,
     ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        `eventTransport.wakeBootstrapLiteTopic=${'a'.repeat(62)}`,
+        '--set',
+        'eventTransport.wakeBootstrapShards=16',
+      ],
+      /exceeds the 64-character limit; shorten eventTransport\.wakeBootstrapLiteTopic or reduce eventTransport\.wakeBootstrapShards/,
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        `eventTransport.wakeBootstrapLiteTopic=${'a'.repeat(65)}`,
+        '--set',
+        'eventTransport.wakeBootstrapShards=1',
+      ],
+      /exceeds the 64-character limit; shorten eventTransport\.wakeBootstrapLiteTopic or reduce eventTransport\.wakeBootstrapShards/,
+    ],
   ];
   for (const [args, pattern] of invalidCases) {
     await assert.rejects(render(args), pattern);
@@ -648,6 +674,40 @@ test('EventTransport integer bounds render exact string values including capacit
         QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY:
           '65536',
         QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '256',
+      },
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        `eventTransport.wakeBootstrapLiteTopic=${'a'.repeat(61)}`,
+        '--set',
+        'eventTransport.wakeBootstrapShards=16',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC:
+          'a'.repeat(61),
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '16',
+      },
+    ],
+    [
+      [
+        '--set',
+        'eventTransport.enabled=true',
+        '--set',
+        'eventTransport.endpoints=rmq-proxy:8081',
+        '--set',
+        `eventTransport.wakeBootstrapLiteTopic=${'a'.repeat(64)}`,
+        '--set',
+        'eventTransport.wakeBootstrapShards=1',
+      ],
+      {
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_LITE_TOPIC:
+          'a'.repeat(64),
+        QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS: '1',
       },
     ],
   ];

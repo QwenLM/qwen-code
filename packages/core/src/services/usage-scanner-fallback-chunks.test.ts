@@ -144,8 +144,12 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   });
 
-  function transcript(sessionId: string, lines: string[]): string {
-    const chatsDir = path.join(qwenDir, 'projects', 'unused-project', 'chats');
+  function transcript(
+    sessionId: string,
+    lines: string[],
+    projectId = 'unused-project',
+  ): string {
+    const chatsDir = path.join(qwenDir, 'projects', projectId, 'chats');
     fs.mkdirSync(chatsDir, { recursive: true });
     const filePath = path.join(chatsDir, `${sessionId}.jsonl`);
     fs.writeFileSync(filePath, `${lines.join('\n')}\n`, 'utf8');
@@ -407,9 +411,6 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
       const ids = ['one', 'three', 'two', 'big'];
       const bigRows = 3;
       const paths = ids.map((id, i) => {
-        const dir = path.join(qwenDir, 'projects', id, 'chats');
-        fs.mkdirSync(dir, { recursive: true });
-        const file = path.join(dir, `${id}.jsonl`);
         const rows = id === 'big' ? bigRows : i + 1;
         const lines = Array.from({ length: rows }, (_, n) =>
           apiLine(id, '/repo', `2026-12-01T10:00:0${n}.000Z`, id),
@@ -426,8 +427,8 @@ describeWithBinary('usage-scanner recovered rows and chunk boundaries', () => {
           });
           for (let n = 0; n < 25; n += 1) lines.push(filler);
         }
-        fs.writeFileSync(file, `${lines.join('\n')}\n`);
-        return file;
+        // One project per session so --projects-dir discovery sees four dirs.
+        return transcript(id, lines, id);
       });
       expect(fs.statSync(paths[ids.indexOf('big')]!).size).toBeGreaterThan(
         16 * 1024 * 1024,

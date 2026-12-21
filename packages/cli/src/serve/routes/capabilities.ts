@@ -5,8 +5,11 @@
  */
 
 import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   getServeProtocolVersions,
@@ -32,9 +35,11 @@ import {
   type HostedHarnessCapabilities,
   type ServeOptions,
 } from '../types.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
+import {
+  canSearchSessionReferences,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 
 interface RegisterCapabilitiesRoutesDeps {
@@ -52,7 +57,9 @@ interface RegisterCapabilitiesRoutesDeps {
   sessionRestoreTimeoutMs: number;
   languageCodes: string[];
   daemonEnv: Readonly<NodeJS.ProcessEnv>;
-  agentCollaborationEnabledFor?: (workspaceCwd: string) => boolean;
+  agentCollaborationEnabledFor?: ((workspaceCwd: string) => boolean) & {
+    forPass?: () => (workspaceCwd: string) => boolean;
+  };
   hostedHarness?: HostedHarnessCapabilities;
 }
 
@@ -98,6 +105,7 @@ export function registerCapabilitiesRoutes(
       ? configuredPollIntervalMs
       : 5_000;
   let cached: CachedCapabilitiesResponse | undefined;
+  let checkFirstTask = !deps.hostedHarness;
 
   app.get('/capabilities', (req, res) => {
     const entries = deps.workspaceRegistry
@@ -120,6 +128,11 @@ export function registerCapabilitiesRoutes(
     );
     const permissionPolicy =
       activePrimary?.bridge.permissionPolicy ?? deps.permissionPolicy;
+    const agentCollaborationEnabledFor =
+      agentCollaborationFeature && deps.agentCollaborationEnabledFor
+        ? (deps.agentCollaborationEnabledFor.forPass?.() ??
+          deps.agentCollaborationEnabledFor)
+        : undefined;
     const workspaceSnapshots = entries.map((entry) => {
       const activeRuntime =
         entry.state === 'active' ? entry.current?.runtime : undefined;
@@ -129,9 +142,10 @@ export function registerCapabilitiesRoutes(
         ssh: entry.current?.runtime.routeFileSystemFactory.sshWorkspace,
         trusted,
         workspaceGeneration: activeRuntime?.generationGuard?.id,
+        crossWorkspaceSessionReferences: canSearchSessionReferences(entry),
         agentCollaborationEnabled: agentCollaborationFeature
           ? trusted &&
-            deps.agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
+            agentCollaborationEnabledFor?.(entry.workspaceCwd) === true
           : undefined,
         workflowsEnabled: workflowsEnabledForRuntime(
           activeRuntime,
@@ -144,10 +158,34 @@ export function registerCapabilitiesRoutes(
       };
     });
 
+    const shell = getShellConfiguration().shell;
+    let firstTaskAvailable = false;
+    if (
+      checkFirstTask &&
+      activePrimary?.trusted &&
+      !activePrimary.routeFileSystemFactory.sshWorkspace &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getGlobalQwenDir() &&
+      activePrimary.sessionRuntimeBaseDir === Storage.getRuntimeBaseDir() &&
+      workspaceSnapshots.every(
+        ({ entry, kind }) => entry.primary || kind === 'live',
+      )
+    ) {
+      try {
+        firstTaskAvailable = !lstatSync(Storage.getProjectsDir(), {
+          throwIfNoEntry: false,
+        });
+      } catch {
+        // An inaccessible store is not a fresh home.
+      }
+      checkFirstTask = firstTaskAvailable;
+    }
+
     const cacheKey = JSON.stringify([
+      firstTaskAvailable,
       deps.workspaceRegistry.revision ?? null,
       features,
       permissionPolicy ?? null,
+      shell,
       workspaceSnapshots.map((snapshot) => [
         snapshot.entry.workspaceId,
         snapshot.entry.workspaceCwd,
@@ -156,9 +194,11 @@ export function registerCapabilitiesRoutes(
         snapshot.entry.primary,
         snapshot.trusted,
         snapshot.workspaceGeneration ?? null,
+        snapshot.crossWorkspaceSessionReferences,
         snapshot.agentCollaborationEnabled ?? null,
         snapshot.workflowsEnabled,
         runtimeRemoval ? snapshot.entry.removable : null,
+        snapshot.entry.startup === true,
         snapshot.kind ?? null,
       ]),
     ]);
@@ -166,11 +206,13 @@ export function registerCapabilitiesRoutes(
     if (!cached || cached.cacheKey !== cacheKey) {
       const envelope: CapabilitiesEnvelope = {
         v: CAPABILITIES_SCHEMA_VERSION,
+        ...(firstTaskAvailable && { firstTaskAvailable: true }),
         ...(deps.hostedHarness ? { hostedHarness: deps.hostedHarness } : {}),
         protocolVersions: getServeProtocolVersions(),
         ...(deps.qwenCodeVersion
           ? { qwenCodeVersion: deps.qwenCodeVersion }
           : {}),
+        shell,
         mode: deps.mode,
         features,
         sessionLiveStatePollIntervalMs,
@@ -194,6 +236,12 @@ export function registerCapabilitiesRoutes(
             deps.maxPendingPromptsPerSession,
           ),
           sessionRestoreTimeoutMs: deps.sessionRestoreTimeoutMs,
+          ...(features.includes('workspace_session_live_state_batch')
+            ? {
+                maxSessionLiveStateBatchWorkspaces:
+                  MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES,
+              }
+            : {}),
           ...(features.includes('workspace_file_upload')
             ? { maxWorkspaceFileUploadBytes: MAX_UPLOAD_BYTES }
             : {}),
@@ -232,11 +280,15 @@ export function registerCapabilitiesRoutes(
           ...(snapshot.workspaceGeneration
             ? { workspaceGeneration: snapshot.workspaceGeneration }
             : {}),
+          ...(snapshot.crossWorkspaceSessionReferences
+            ? { crossWorkspaceSessionReferences: true }
+            : {}),
           ...(snapshot.agentCollaborationEnabled !== undefined
             ? { agentCollaborationEnabled: snapshot.agentCollaborationEnabled }
             : {}),
           workflowsEnabled: snapshot.workflowsEnabled,
           ...(runtimeRemoval ? { removable: snapshot.entry.removable } : {}),
+          ...(snapshot.entry.startup ? { startup: true } : {}),
           ...(snapshot.kind ? { kind: snapshot.kind } : {}),
         })),
         supportedLanguages: deps.languageCodes,

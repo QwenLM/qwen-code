@@ -8,8 +8,8 @@ import { createHash } from 'node:crypto';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DefinitionPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-record.js';
-import { loadCliConfig } from '../config/config.js';
-import { loadSettings } from '../config/settings.js';
+import { loadCliConfig } from '@qwen-code/serve/support/config/config.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   HostedWorkflowTurnError,
   parseHostedWorkflowLaunchBlock,
@@ -53,7 +53,7 @@ const configDouble = vi.hoisted(() => {
     }>,
   };
 });
-vi.mock('../config/config.js', () => ({
+vi.mock('@qwen-code/serve/support/config/config.js', () => ({
   loadCliConfig: vi.fn(async () => {
     const state = {
       initialized: false,
@@ -88,7 +88,7 @@ vi.mock('../config/config.js', () => ({
     };
   }),
 }));
-vi.mock('../config/settings.js', () => ({
+vi.mock('@qwen-code/settings/config/settings.js', () => ({
   loadSettings: vi.fn(() => ({
     merged: {},
     getSystemHooks: () => undefined,

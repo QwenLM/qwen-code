@@ -6,7 +6,7 @@ It complements, rather than replaces, these existing docs:
 
 | Existing doc                                                                         | Audience              | Source of truth for                                      |
 | ------------------------------------------------------------------------------------ | --------------------- | -------------------------------------------------------- |
-| [`../../users/qwen-serve.md`](../../users/qwen-serve.md)                             | Operators             | User quickstart, flags, threat model                     |
+| [`../../users/qwen-serve.md`](../../users/qwen-serve.md)                             | Operators             | User quickstart and links to the other daemon user pages |
 | [`../qwen-serve-protocol.md`](../qwen-serve-protocol.md)                             | Protocol implementers | HTTP route catalog, request/response shapes, error codes |
 | [`../examples/daemon-client-quickstart.md`](../examples/daemon-client-quickstart.md) | SDK users             | End-to-end TypeScript walkthrough                        |
 | [`../daemon-client-adapters/`](../daemon-client-adapters/)                           | Adapter authors       | Legacy client adapter design docs                        |
@@ -104,7 +104,7 @@ Use these anchors when moving from the docs into the latest `main` code:
 
 - **Java / Python SDK daemon clients** - only the TypeScript SDK ships a daemon client today. Doc 13 is TypeScript-only.
 - **Web UI product details** - the shared transcript layer and web UI daemon entry points are covered here, but product UI layout is tracked in `docs/developers/daemon-ui/` and adapter design notes.
-- **Zed extension (`packages/zed-extension/`)** - it launches `qwen --acp` over stdio directly and bypasses the daemon.
+- **[Zed](../../users/integration-zed.md)** - both the ACP Registry agent and a custom `qwen --acp` command communicate over stdio and bypass the daemon.
 - **Experimental in-process hosting** - `--no-http-bridge` still falls back to http-bridge today; a stable in-process serve mode would need new docs when it lands.
 
 ## Current daemon mode coverage

@@ -17,12 +17,12 @@
 - 将共享唤醒引导通道按可配置的固定分片数拆分（`qwen.managed-agent.event-transport.wake-bootstrap-shards`，范围 `1..256`，默认 `16`）。
 - 按 `sessionId` 将每条 `wake.requested` 确定性路由到对应分片（`N > 1` 时为 `<base>-0` .. `<base>-(N-1)`；`N == 1` 时保持直接使用 `<base>` 以兼容旧单通道命名）。
 - 每个控制面节点的共享 `wake-bootstrap` 消费者在启动和 `#14249` 后台重连时订阅全部配置分片，无需运维额外创建新的 RocketMQ Topic 或消费组。
-- 对越界分片数（`< 1` 或 `> 256`）和空白 `wake-bootstrap-lite-topic` 在应用启动与 Helm 渲染阶段均执行 fail-closed 校验。
+- 对越界分片数（`< 1` 或 `> 256`）、空白 `wake-bootstrap-lite-topic` 以及最长派生分片名超过 RocketMQ 64 字符上限（1 分片时为 `<base>`，多分片时为 `<base>-(N-1)`）的配置，在应用启动与 Helm 渲染阶段均执行 fail-closed 校验。
 - 在 `EventTransportMultiNodeGate` 中验证：当崩溃节点持有的分片等待 broker 死客户端过期期间，位于其他分片的无关 Session 可立即在存活节点上激活。
 
 ### 非目标
 
-- 不修改 broker 侧死客户端过期配置，也不引入额外的 RocketMQ 普通（NORMAL）Topic。
+- 不修改 broker 侧死客户端过期配置（`channelExpiredTimeout` 默认 2 分钟，已在 `deploy/kubernetes/README.zh-CN.md` 中说明运维调优建议），也不引入额外的 RocketMQ 普通（NORMAL）Topic。
 - 不消除崩溃节点所持单个分片自身约 2 分钟的 broker 重投窗口（待处理唤醒输入仍由 SQL `WakeRecovery` 独立兜底）。
 - 不在本变更中实现生产者重试缓冲（由 `#14250` 单独跟踪）。
 
@@ -45,7 +45,7 @@
   - `LiteTopicEventTransport`：通过 `WakeBootstrapLanes.liteTopicFor(...)` 路由 `wake.requested`（保留既有 4 参数构造器默认 `1` 分片以向后兼容）。
   - `RocketMqEventClients`：在 `clientConfiguration(...)` 中校验 `wakeBootstrapLiteTopic` 与 `wakeBootstrapShards`，向 `LiteTopicEventTransport` 传入分片数，并在 `buildAndSubscribeWakeConsumer(...)` 启动与后台重连时订阅全部分片。
 - **`packages/managed-agent-server/server`**：`ManagedAgentProperties.EventTransport` 绑定 `wakeBootstrapShards`（默认 `16`）；`application.yml` 绑定 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS`。
-- **`deploy/kubernetes/chart/`**：`values.yaml` 新增 `eventTransport.wakeBootstrapShards: 16`，`_helpers.tpl` 校验 `1..256` 整数（兼容 Helm 3.18+ `json.Number` 与 Helm 4.x 数值类型），`deployment.yaml` 仅向 `server` 容器注入 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS`。
+- **`deploy/kubernetes/chart/`**：`values.yaml` 新增 `eventTransport.wakeBootstrapShards: 16`，`_helpers.tpl` 校验 `1..256` 整数（兼容 Helm 3.18+ `json.Number` 与 Helm 4.x 数值类型）并校验最长派生分片名不超过 64 个字符，`deployment.yaml` 仅向 `server` 容器注入 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_WAKE_BOOTSTRAP_SHARDS`。
 - **配置参考文档**：更新 `configuration-descriptions.json` 并重新生成 `docs/users/managed-agent-configuration-reference{,.zh-CN}.md`。
 
 ## 5. 验证计划与验收标准
@@ -59,5 +59,5 @@
 ### 验收标准
 
 - 启用默认配置时，节点订阅全部 16 个分片（`qwen-wake-bootstrap-0` .. `qwen-wake-bootstrap-15`），并按 `sessionId` 确定性路由每条 `wake.requested`。
-- `wake-bootstrap-shards=1` 时直接使用不带后缀的 `wake-bootstrap-lite-topic`；超出 `1..256` 的配置在启动阶段与 Helm 渲染阶段均快速失败。
+- `wake-bootstrap-shards=1` 时直接使用不带后缀的 `wake-bootstrap-lite-topic`；超出 `1..256` 或最长派生分片名超过 64 字符的配置在启动阶段与 Helm 渲染阶段均快速失败。
 - 在 `EventTransportMultiNodeGate` 中，持未确认唤醒的节点崩溃仅延迟对应分片，不同分片上的无关 Session 无需等待死客户端过期即可立即在存活节点激活。

@@ -5,13 +5,15 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::thread;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
 
 use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
 use crate::platform::{
     file_stamp, is_session_file_name, open_regular_nofollow, read_exact_at, system_time_to_ms,
     SafeOpen,
 };
+use crate::thread_pool::parallel_workers;
 
 const LITE_READ_BUF_SIZE: usize = 64 * 1024;
 const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
@@ -1335,37 +1337,42 @@ fn scan_catalog_entries(
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in candidates.chunks(chunk_size.max(1)) {
-            let dir_ref = chats_dir;
-            let sidecars_ref = title_sidecars;
-            let recency_ref = recency_sidecars;
-            let masks_ref = sidecar_masks;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
-                for (name, mtime_ms) in chunk {
-                    local.push(scan_one_catalog_entry(
-                        dir_ref,
-                        name.clone(),
-                        *mtime_ms,
-                        sidecars_ref,
-                        recency_ref,
-                        masks_ref,
-                        &mut buf,
-                    ));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[(String, f64)]> = candidates.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<CatalogEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for (name, mtime_ms) in chunk {
+                local.push(scan_one_catalog_entry(
+                    chats_dir,
+                    name.clone(),
+                    *mtime_ms,
+                    title_sidecars,
+                    recency_sidecars,
+                    sidecar_masks,
+                    &mut buf,
+                ));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
+
+    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
     entries
 }
 
@@ -1753,26 +1760,34 @@ pub(crate) fn cmd_scan_project_ids_to<W: Write>(
     let worker_count = threads.max(1).min(total.max(1));
     let chunk_size = (total + worker_count - 1) / worker_count;
 
-    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in names.chunks(chunk_size.max(1)) {
-            let dir_ref = &chats_dir;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
-                for name in chunk {
-                    local.push(scan_one_project_id(dir_ref, name.clone(), &mut buf));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
+    let chunks: Vec<&[String]> = names.chunks(chunk_size.max(1)).collect();
+    let num_chunks = chunks.len();
+    let results: Vec<Mutex<Option<Vec<ProjectIdEntry>>>> =
+        (0..num_chunks).map(|_| Mutex::new(None)).collect();
+    let next_chunk = AtomicUsize::new(0);
+
+    parallel_workers(worker_count, || {
+        let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE);
+        loop {
+            let ci = next_chunk.fetch_add(1, Ordering::Relaxed);
+            if ci >= num_chunks {
+                break;
             }
+            let chunk = chunks[ci];
+            let mut local = Vec::with_capacity(chunk.len());
+            for name in chunk {
+                local.push(scan_one_project_id(&chats_dir, name.clone(), &mut buf));
+            }
+            *results[ci].lock().unwrap_or_else(|e| e.into_inner()) = Some(local);
         }
     });
+
+    let mut entries: Vec<ProjectIdEntry> = Vec::with_capacity(total);
+    for slot in results {
+        if let Some(local) = slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            entries.extend(local);
+        }
+    }
 
     let mut out = BufWriter::with_capacity(128 * 1024, sink);
     out.write_all(b"{\"version\":1,\"entries\":[")?;

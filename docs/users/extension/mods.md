@@ -2,7 +2,8 @@
 
 Qwen Code can run a small subset of the Claude Code Mod API in headless, interactive terminal and [ACP](#acp-sessions) sessions.
 This feature is opt-in and requires a trusted workspace and an enabled Claude or
-native Qwen extension. Agent Plugins v1 packages continue to ignore hooks.
+native Qwen extension. Agent Plugins v1 packages do not load Mods. Their
+[portable hooks](./agent-plugins.md#portable-hooks-in-the-110-draft) use a separate protocol.
 
 In the Ink or OpenTUI terminal, open `/settings`, search for **Mods**, and turn on
 **Mods (Experimental)**. The setting is disabled by default. Changes take effect
@@ -1507,7 +1508,7 @@ Chinese, in the Ink and OpenTUI terminals and the Web Shell. It rewrites the
 `$.model.complete`. The stored conversation, what the session model reads in
 the main conversation, `/copy` and the Web Shell's copy buttons keep the original.
 
-For Simplified Chinese or English you do not need this Mod: the
+For Simplified Chinese, English or Russian you do not need this Mod: the
 [`general.displayLanguage`](../features/language.md#display-translation)
 setting provides built-in display translation without `experimental.mods`.
 The example shows how such a Mod is built, and is a

@@ -16,4 +16,4 @@ Issue #14226：Web Shell 设置页已有 `ui.showResponseTokensPerSecond`，但�
 
 ## 限制
 
-数值基于已有 token 估算和整轮耗时，不代表服务端上报的瞬时生成速度。设置沿用 Web Shell 已有的工作空间及用户有效值解析。
+数值是估算值，不代表服务端上报的瞬时生成速度：展示用 token 计数估算助手、思考、工具调用与子 agent token，而实时速率使用主助手流式文本除以有效接收耗时（剔除思考、工具等待与子 agent token，中途挂载时以 `startedAt` 折算轮均值）。详见[改进 Web Shell 输入框输出速度与实时流式速率准确性](./accurate-composer-output-speed.zh-CN.md)（D5）。设置沿用 Web Shell 已有的工作空间及用户有效值解析。

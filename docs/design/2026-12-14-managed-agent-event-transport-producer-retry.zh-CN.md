@@ -45,7 +45,7 @@
   - `RocketMqMessages`：新增带 `onSuccess` 回调的 `publishAsync` 重载，并确保在触发回调前先结束 producer span。
   - `RocketMqEventClients`：校验 `producerRetryBufferCapacity`，在 `Publisher` 内持有共享 `ProducerRetryBuffer`，在 `CONNECTED` 转换时立即触发排空，暴露 `flushRetryBuffer()`，并在 `StatusSnapshot` 中上报 `bufferedEnvelopes` / `droppedEnvelopes`。
   - `LiteTopicEventTransport` 与 `LiteTopicPublicEventTransport`：统一委托给 `ProducerRetryBuffer` 发布（保留既有直接构造器默认 `capacity = 0`）。
-- **`packages/managed-agent-server/server`**：`ManagedAgentProperties.EventTransport` 绑定 `producerRetryBufferCapacity`（默认 `1024`），`application.yml` 绑定 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY`，`EventTransportConfiguration` 除在对账周期刷新外另设独立的 1 秒重试刷新定时任务，并在 `eventTransportHealthIndicator` 中暴露 `bufferedEnvelopes` / `droppedEnvelopes`。
+- **`packages/managed-agent-server/server`**：`ManagedAgentProperties.EventTransport` 绑定 `producerRetryBufferCapacity`（默认 `1024`），`application.yml` 绑定 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY`，`EventTransportConfiguration` 将 `eventTransportScheduler` 设为 `poolSize(2)` 并在对账任务之外独立调度 1 秒重试刷新任务，避免慢 broker RPC 阻塞重试刷新，同时在 `eventTransportHealthIndicator` 中暴露 `bufferedEnvelopes` / `droppedEnvelopes`。
 - **`deploy/kubernetes/chart/`**：`values.yaml` 新增 `eventTransport.producerRetryBufferCapacity: 1024`，`_helpers.tpl` 校验 `0..65536` 整数，`deployment.yaml` 仅向 `server` 容器注入 `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_PRODUCER_RETRY_BUFFER_CAPACITY`。
 - **配置参考文档**：更新 `configuration-descriptions.json` 并重新生成 `docs/users/managed-agent-configuration-reference{,.zh-CN}.md`。
 

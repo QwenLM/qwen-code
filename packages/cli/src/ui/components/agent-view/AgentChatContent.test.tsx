@@ -40,7 +40,7 @@ import {
   useContextMenu,
   type ContextMenuContextValue,
 } from '../../context-menu/ContextMenuContext.js';
-import { AgentStatus } from '@qwen-code/qwen-code-core';
+import { AgentStatus } from '@qwen-code/qwen-code-core/agents/runtime/agent-types.js';
 import type { AgentMessage } from '@qwen-code/qwen-code-core';
 
 vi.mock('../../utils/measure-element-position.js', () => ({

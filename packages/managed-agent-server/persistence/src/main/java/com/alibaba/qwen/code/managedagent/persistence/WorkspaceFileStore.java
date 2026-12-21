@@ -8,6 +8,7 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.JsonProcessingException;
@@ -320,7 +321,9 @@ public class WorkspaceFileStore {
     }
 
     private ContextBinding sessionBinding(String tenant, String actor, String sessionId, boolean lock) {
-        var bindings = jdbc.query("SELECT * FROM ma_session WHERE tenant_id = ? AND session_id = ?"
+        var bindings = jdbc.query(
+                "SELECT " + ManagedSchemaProjection.SESSION.columns()
+                        + " FROM ma_session WHERE tenant_id = ? AND session_id = ?"
                         + " AND status <> 'DELETED' AND (owner_only = 0 OR COALESCE(owner_actor_key, creator_actor_key) = ?)"
                         + (lock ? " FOR UPDATE" : ""),
                 (result, row) -> ManagedAgentStore.readBinding(result), tenant, sessionId, actor);

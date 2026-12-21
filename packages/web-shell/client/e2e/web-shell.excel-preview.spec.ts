@@ -281,11 +281,26 @@ test('previews artifact and @file with lazy Excel loading, formats and virtual s
     exact: true,
   });
   await expect(missingForegroundCell).toHaveCSS('font-weight', '700');
-  await expect(missingForegroundCell).toHaveCSS('color', 'rgb(0, 0, 0)');
+  const themeColors = await missingForegroundCell.evaluate((element) => {
+    const sample = document.createElement('span');
+    sample.style.color = 'var(--foreground)';
+    sample.style.backgroundColor = 'var(--card)';
+    element.append(sample);
+    const computed = getComputedStyle(sample);
+    const colors = {
+      color: computed.color,
+      backgroundColor: computed.backgroundColor,
+    };
+    sample.remove();
+    return colors;
+  });
+  await expect(missingForegroundCell).toHaveCSS('color', themeColors.color);
   await expect(missingForegroundCell).toHaveCSS(
     'background-color',
-    'rgb(255, 255, 255)',
+    themeColors.backgroundColor,
   );
+  expect(themeColors.backgroundColor).not.toBe('rgb(255, 255, 255)');
+  expect(themeColors.backgroundColor).not.toBe('rgb(0, 0, 0)');
   expect(modules.some((url) => url.includes('SpreadsheetPreview'))).toBe(true);
   // Worker creation is observable in both dev and the production inline build.
   expect(workers).toHaveLength(1);

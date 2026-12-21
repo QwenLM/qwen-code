@@ -1460,12 +1460,17 @@ describe('POST /sessions/recovery/continue', () => {
     const continued = randomUUID();
     fixture.seed([inFlight('p1', Date.now())], failed);
     fixture.seed([inFlight('p1', Date.now())], continued);
-    restoreMocks.restoreSessionCore
-      .mockRejectedValueOnce(new Error('load failed'))
-      .mockResolvedValueOnce({
-        kind: 'restored',
-        session: { sessionId: continued, clientId: 'batch-client' },
-      });
+    restoreMocks.restoreSessionCore.mockImplementation(
+      async (opts: { sessionId: string }) => {
+        if (opts.sessionId === failed) {
+          throw new Error('load failed');
+        }
+        return {
+          kind: 'restored',
+          session: { sessionId: continued, clientId: 'batch-client' },
+        };
+      },
+    );
 
     const response = await request(fixture.app)
       .post('/sessions/recovery/continue')

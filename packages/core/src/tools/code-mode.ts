@@ -36,6 +36,8 @@ const HIDDEN_TOOLS = new Set<string>([
 const DIRECT_ONLY_TOOLS = new Set<string>([
   ToolNames.AGENT,
   ToolNames.ASK_USER_QUESTION,
+  ToolNames.ASK_USER_QUESTION_ASYNC,
+  ToolNames.WAIT_FOR_USER_INPUT,
   ToolNames.STRUCTURED_OUTPUT,
   ToolNames.ENTER_PLAN_MODE,
   ToolNames.EXIT_PLAN_MODE,

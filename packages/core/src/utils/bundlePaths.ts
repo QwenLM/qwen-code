@@ -25,6 +25,21 @@ import { fileURLToPath } from 'node:url';
  */
 export const BUNDLE_CHUNK_DIR = 'chunks';
 
+/** The AOT archive keeps workers and native dependencies outside Bun's virtual filesystem. */
+export function aotBundleDir(): string | undefined {
+  if (
+    !process.versions['bun'] ||
+    path.basename(process.execPath) !== 'qwen-aot'
+  )
+    return;
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  const dir = path.dirname(process.execPath);
+  return bun?.isStandaloneExecutable && path.basename(dir) === 'lib'
+    ? dir
+    : undefined;
+}
+
 /**
  * Resolves the on-disk directory a module should treat as a sibling of the
  * bundled `cli.js` entry, given the caller's `import.meta.url`.
@@ -55,6 +70,8 @@ export const BUNDLE_CHUNK_DIR = 'chunks';
  *   asset lookups (`path.join(result, 'bundled')`, etc.).
  */
 export function resolveBundleDir(importMetaUrl: string): string {
+  const installed = aotBundleDir();
+  if (installed) return installed;
   const moduleDir = path.dirname(fileURLToPath(importMetaUrl));
   return path.basename(moduleDir) === BUNDLE_CHUNK_DIR
     ? path.dirname(moduleDir)

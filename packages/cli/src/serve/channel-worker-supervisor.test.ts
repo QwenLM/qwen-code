@@ -23,7 +23,9 @@ import {
   type ChannelDeliveryRequest,
 } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
 import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
+import { daemonWorkerCommand } from '../commands/channel/daemon-worker.js';
 
+// The full command graph is evaluated before individual test budgets start.
 // `tls.getCACertificates` arrives in Node 22.15, while engines still allow
 // 22.0: there the loader oracle answers `legacy` and the inspection throws,
 // so merge tests that drive the real oracle skip instead of failing.
@@ -152,9 +154,6 @@ describe('createChannelWorkerSupervisor', () => {
   });
 
   it('passes flag-shaped channel names through the real worker parser as values', async () => {
-    const { daemonWorkerCommand } = await import(
-      '../commands/channel/daemon-worker.js'
-    );
     const child = new FakeChild();
     const spawnWorker = vi.fn((_execPath: string, _argv: string[]) => child);
     const supervisor = createChannelWorkerSupervisor({

@@ -407,6 +407,9 @@ eventTransport:
   sslEnabled: true
   # Optional existing Secret with access-key and secret-key (uncomment only after creating it).
   # existingSecret: rocketmq-acl
+  # Optional sharding and bounded producer retry buffer defaults:
+  wakeBootstrapShards: 16
+  producerRetryBufferCapacity: 1024
 ```
 
 Set `eventTransport.existingSecret` only after creating that Secret, omit it
@@ -419,6 +422,24 @@ starting the `server` container.
 - **Container isolation**: `QWEN_MANAGED_AGENT_EVENT_TRANSPORT_*` environment
   variables and ACL `secretKeyRef` references are injected only into the
   `server` container — never into the `web` sidecar or `<release>-harness` Pods.
+- **Wake-bootstrap sharding and broker client expiry**: `eventTransport.wakeBootstrapShards`
+  (`1..256`, default `16`) partitions `wake.requested` notices across
+  `<wakeBootstrapLiteTopic>-0` .. `-(N-1)` (`1` uses the bare base name). Both
+  Helm rendering and server startup reject any combination whose longest derived
+  LiteTopic name exceeds RocketMQ's 64-character limit. If a server Pod crashes
+  while holding an unacknowledged wake, only its shard waits on the RocketMQ
+  broker's dead-client expiry (`channelExpiredTimeout`, 2 minutes by default;
+  shorten it on self-managed brokers if tighter single-shard redelivery is
+  needed, while SQL `WakeRecovery` continues to recover pending wakes every 2 s).
+- **Bounded producer retry buffer**: `eventTransport.producerRetryBufferCapacity`
+  (`0..65536`, default `1024`; `0` disables buffering) retains pending sends
+  (each sharded `wake.requested` occupies two entries: the Session LiteTopic and
+  its bootstrap shard) while the broker is degraded or transiently failing,
+  draining asynchronously with probe-first backoff (1 s → 15 s) on recovery.
+  Actuator's optional `eventTransport` health details expose `bufferedEnvelopes`
+  and `droppedEnvelopes` (all envelopes abandoned without delivery: overflow,
+  permanent 4xx refusals/build errors, `capacity = 0` drops, and shutdown
+  discards).
 - **Soft-degrade startup and readiness isolation**: `eventTransport` is
   intentionally excluded from `MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE`
   (`readinessState,db,harnessContract`). If the RocketMQ proxy is unreachable
@@ -438,13 +459,20 @@ To verify multi-replica EventTransport behavior in a real cluster:
    Pods, and confirm server logs report clean startup with no EventTransport
    warnings (or inspect `/actuator/health` via `port-forward` if health details
    are enabled).
-2. Verify broker-outage resilience by blocking server Pod egress to the
-   RocketMQ proxy (for example with a temporary `NetworkPolicy`), running
+2. Verify broker-outage resilience and retry-buffer draining by blocking server
+   Pod egress to the RocketMQ proxy (for example with a temporary
+   `NetworkPolicy`), running
    `kubectl -n qwen-managed-agent rollout restart deployment/managed-agent`,
    confirming new server Pods become `Ready` with
    `event-transport broker unreachable` in server logs while `smoke.mjs` still
-   completes Turns, then removing the egress block and confirming server logs
-   report `event-transport connected to broker` without restarting Pods.
+   completes Turns and buffers notices (`bufferedEnvelopes > 0`), then removing
+   the egress block and confirming server logs report
+   `event-transport connected to broker` and `bufferedEnvelopes` drains to `0`
+   without restarting Pods.
+3. Verify wake-bootstrap shard isolation by killing one server Pod while
+   submitting new Sessions; confirm unrelated Sessions routed to other shards
+   continue activating promptly on surviving Pods without waiting for RocketMQ
+   dead-client expiry.
 
 ## Verify a Session
 

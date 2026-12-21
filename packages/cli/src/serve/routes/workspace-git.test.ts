@@ -27,6 +27,7 @@ import {
   registerWorkspaceGitRoutes,
   registerWorkspaceQualifiedGitRoutes,
 } from './workspace-git.js';
+import { WORKTREE_GIT_CACHE_TTL_MS } from './worktree-git-cache.js';
 
 vi.mock('@qwen-code/qwen-code-core/utils/gitDiff.js', () => ({
   getGitWorkingTreeStatus: vi.fn(),
@@ -336,17 +337,19 @@ describe('qualified worktree Git status caching', () => {
     expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
     expect(hit.headers['etag']).toBe(first.headers['etag']);
 
-    now.mockReturnValue(3_000);
+    const expiredAt = 1_000 + WORKTREE_GIT_CACHE_TTL_MS;
+    now.mockReturnValue(expiredAt);
     const expired = await request(app).get('/workspaces/primary/git');
     expect(expired.status).toBe(200);
-    expect(expired.body.computedAt).toBe(3_000);
+    expect(expired.body.computedAt).toBe(expiredAt);
     expect(expired.headers['etag']).toBe(first.headers['etag']);
     expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
 
-    now.mockReturnValue(4_000);
+    const forcedAt = expiredAt + 1_000;
+    now.mockReturnValue(forcedAt);
     const forced = await request(app).get('/workspaces/primary/git?wait=1');
     expect(forced.status).toBe(200);
-    expect(forced.body.computedAt).toBe(4_000);
+    expect(forced.body.computedAt).toBe(forcedAt);
     expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(3);
     expect(getStatus).not.toHaveBeenCalled();
   });

@@ -1114,7 +1114,11 @@ export class LiveTaskService {
       () =>
         bridge.sendPrompt(
           sessionId,
-          { sessionId, prompt: [{ type: 'text', text: prompt }] },
+          {
+            sessionId,
+            _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
+            prompt: [{ type: 'text', text: prompt }],
+          },
           undefined,
           {
             promptId: randomUUID(),

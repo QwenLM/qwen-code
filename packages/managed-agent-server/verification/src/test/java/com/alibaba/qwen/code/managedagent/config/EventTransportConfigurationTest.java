@@ -39,17 +39,23 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 import javax.net.ssl.SSLHandshakeException;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
@@ -58,6 +64,7 @@ import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -162,6 +169,9 @@ class EventTransportConfigurationTest {
             assertThat(started).hasNotFailed();
             assertThat(started).hasSingleBean(com.alibaba.qwen.code.managedagent.adapters.event.RocketMqEventClients.Publisher.class);
             assertThat(started).hasSingleBean(LiteTopicEventTransport.class);
+            assertThat(started.getBeanFactory()
+                    .getBeanDefinition("liteTopicEventTransport")
+                    .getDestroyMethodName()).isEqualTo("close");
             assertThat(started).getBean(JournalEventTransport.class)
                     .isSameAs(started.getBean(LiteTopicEventTransport.class));
             assertThat(started.getBeansOfType(EventTransport.class).values())
@@ -313,6 +323,8 @@ class EventTransportConfigurationTest {
                     started.getBean(LiteTopicPublicEventTransport.class).publish(List.of(
                             new EventRecord("t1", "s1", 1, "evt-pub-1", "turn-1", "turn.started",
                                     Map.of(), false, null, 1_760_000_000_001L)));
+                    awaitUntil(() -> Integer.valueOf(2).equals(
+                            indicator.health().getDetails().get("bufferedEnvelopes")));
                     verify(producer, never()).sendAsync(any());
                     assertThat(indicator.health().getDetails())
                             .containsEntry("bufferedEnvelopes", 2)
@@ -320,7 +332,7 @@ class EventTransportConfigurationTest {
 
                     // Bring the broker online and wait for the background scheduler to reconnect and flush.
                     brokerReachable.set(true);
-                    long deadline = System.nanoTime() + java.time.Duration.ofSeconds(10).toNanos();
+                    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
                     while ((!clients.isConnected()
                             || !Integer.valueOf(0).equals(
                                     indicator.health().getDetails().get("bufferedEnvelopes")))
@@ -338,7 +350,7 @@ class EventTransportConfigurationTest {
                     // The two degraded-window envelopes were flushed immediately upon reconnect.
                     verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
                     started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
-                    verify(producer, org.mockito.Mockito.times(4)).sendAsync(any());
+                    verify(producer, timeout(5000).times(4)).sendAsync(any());
                 });
         verify(probe).subscribeLite("capability-probe");
         verify(probe).unsubscribeLite("capability-probe");
@@ -387,6 +399,8 @@ class EventTransportConfigurationTest {
                             + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
                             .getBytes(StandardCharsets.UTF_8);
                     started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                    awaitUntil(() -> Integer.valueOf(1).equals(
+                            indicator.health().getDetails().get("bufferedEnvelopes")));
                     assertThat(indicator.health().getDetails())
                             .containsEntry("bufferedEnvelopes", 1)
                             .containsEntry("droppedEnvelopes", 0L);
@@ -403,7 +417,61 @@ class EventTransportConfigurationTest {
                     assertThat(indicator.health().getDetails())
                             .containsEntry("bufferedEnvelopes", 0)
                             .containsEntry("droppedEnvelopes", 0L);
+                    assertThat(started.getBean("eventTransportScheduler",
+                            ThreadPoolTaskScheduler.class).getPoolSize()).isEqualTo(2);
                 });
+    }
+
+    @Test
+    void retryFlushTaskStillDrainsWhileOwnerReconcileBlocksOnSlowBrokerRpc() throws Exception {
+        CountDownLatch reconcileStarted = new CountDownLatch(1);
+        CountDownLatch releaseReconcile = new CountDownLatch(1);
+        when(owner.getLiteTopicSet()).thenAnswer(invocation -> {
+            reconcileStarted.countDown();
+            releaseReconcile.await(10, TimeUnit.SECONDS);
+            return Set.of();
+        });
+        when(producer.sendAsync(any())).thenReturn(
+                CompletableFuture.failedFuture(new ProxyTimeoutException(
+                        50400, "req-blocked-reconcile", "transient timeout")),
+                CompletableFuture.completedFuture(null));
+
+        try {
+            enabled().withPropertyValues(
+                    "qwen.managed-agent.event-transport.owner-reconcile-interval=25ms")
+                    .run(started -> {
+                        assertThat(started).hasNotFailed();
+                        assertThat(reconcileStarted.await(5, TimeUnit.SECONDS)).isTrue();
+                        HealthIndicator indicator = started.getBean(
+                                "eventTransportHealthIndicator", HealthIndicator.class);
+                        byte[] journalLine = ("{\"subtype\":\"managed_session_event_v1\",\"sessionId\":\"s1\","
+                                + "\"managedSession\":{\"v\":1,\"sequence\":1,\"eventId\":\"evt-concurrent-flush\","
+                                + "\"sessionKey\":{\"tenantId\":\"t1\",\"workspaceId\":\"w1\",\"sessionId\":\"s1\"},"
+                                + "\"kind\":\"input.accepted\",\"occurredAt\":1760000000000,\"payload\":{}}}\n")
+                                .getBytes(StandardCharsets.UTF_8);
+                        started.getBean(LiteTopicEventTransport.class).publishCommitted(journalLine);
+                        awaitUntil(() -> Integer.valueOf(1).equals(
+                                indicator.health().getDetails().get("bufferedEnvelopes")));
+                        assertThat(indicator.health().getDetails())
+                                .containsEntry("bufferedEnvelopes", 1);
+
+                        long deadline = System.nanoTime() + java.time.Duration.ofSeconds(6).toNanos();
+                        while (!Integer.valueOf(0).equals(
+                                indicator.health().getDetails().get("bufferedEnvelopes"))
+                                && System.nanoTime() < deadline) {
+                            Thread.sleep(50);
+                        }
+                        verify(producer, org.mockito.Mockito.times(2)).sendAsync(any());
+                        assertThat(indicator.health().getDetails())
+                                .containsEntry("bufferedEnvelopes", 0)
+                                .containsEntry("droppedEnvelopes", 0L);
+                        // Reconcile is still blocked while retry flush completed on the second scheduler thread.
+                        assertThat(releaseReconcile.getCount()).isEqualTo(1L);
+                        releaseReconcile.countDown();
+                    });
+        } finally {
+            releaseReconcile.countDown();
+        }
     }
 
     @Test
@@ -538,6 +606,15 @@ class EventTransportConfigurationTest {
         assertThat(sent.getAllValues().get(1).getLiteTopic())
                 .contains(WakeBootstrapLanes.liteTopicFor("qwen-wake-bootstrap", 4, "s1"));
 
+        setUp();
+        enabled().withPropertyValues(
+                "qwen.managed-agent.event-transport.wake-bootstrap-shards=" + WakeBootstrapLanes.MAX_SHARDS)
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getWakeBootstrapShards()).isEqualTo(WakeBootstrapLanes.MAX_SHARDS);
+                });
+
         for (String invalid : List.of("0", "-1", "257")) {
             setUp();
             enabled().withPropertyValues("qwen.managed-agent.event-transport.wake-bootstrap-shards=" + invalid)
@@ -564,6 +641,14 @@ class EventTransportConfigurationTest {
                             .getProducerRetryBufferCapacity()).isEqualTo(256);
                 });
 
+        setUp();
+        enabled().withPropertyValues("qwen.managed-agent.event-transport.producer-retry-buffer-capacity=65536")
+                .run(started -> {
+                    assertThat(started).hasNotFailed();
+                    assertThat(started.getBean(ManagedAgentProperties.class).getEventTransport()
+                            .getProducerRetryBufferCapacity()).isEqualTo(65536);
+                });
+
         for (String invalid : List.of("-1", "65537")) {
             setUp();
             enabled().withPropertyValues(
@@ -571,6 +656,13 @@ class EventTransportConfigurationTest {
                     .run(started -> assertThat(started).hasFailed()
                             .getFailure().hasStackTraceContaining("producer-retry-buffer-capacity"));
             verify(provider, never()).newProducerBuilder();
+        }
+    }
+
+    private static void awaitUntil(BooleanSupplier condition) throws InterruptedException {
+        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+        while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
+            Thread.sleep(10);
         }
     }
 }
