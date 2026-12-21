@@ -310,7 +310,8 @@ describe('derivePrSuggestionPlan', () => {
       { status: 'passed' as const, headSha: 'abcdef1', updatedAt: observedAt },
     ]) {
       expect(
-        prSuggestions(attention({ headSha, verification }), false),
+        derivePrSuggestionPlan(attention({ headSha, verification }), false)
+          .kinds,
       ).toEqual([]);
     }
   });
