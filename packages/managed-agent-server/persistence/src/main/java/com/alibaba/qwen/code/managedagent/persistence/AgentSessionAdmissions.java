@@ -40,7 +40,7 @@ final class AgentSessionAdmissions {
     private final AgentSessionCommands sessionCommands;
     private final AgentSessionPolicies sessionPolicies;
     private final AgentStoreRows storeRows;
-    private final JdbcManagedExtensionRecordStore configRecords;
+    private final ManagedExtensionRecordReader configRecords;
     private final ManagedSessionModelConfigs modelConfigs;
     private final JdbcTemplate jdbc;
     private final Clock clock;
@@ -66,7 +66,7 @@ final class AgentSessionAdmissions {
             AgentSessionCommands sessionCommands,
             AgentSessionPolicies sessionPolicies,
             AgentStoreRows storeRows,
-            JdbcManagedExtensionRecordStore configRecords,
+            ManagedExtensionRecordReader configRecords,
             JdbcTemplate jdbc,
             Clock clock,
             String approvalMode,

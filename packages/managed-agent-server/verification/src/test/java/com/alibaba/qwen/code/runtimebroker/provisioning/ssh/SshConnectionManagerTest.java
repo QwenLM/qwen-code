@@ -579,6 +579,95 @@ class SshConnectionManagerTest {
         }
     }
 
+    @Test
+    void inPlaceRemoteCliRollbackOnLiveConnectionStillRejectsReadAsUnsupported() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicInteger fileDispatches = new AtomicInteger();
+        AtomicBoolean filesSupported = new AtomicBoolean(true);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            String remote = command.getLast();
+            if (remote.endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                String output = filesSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}"
+                        : "Usage: qwen [options]";
+                return new HostCommandRunner.Result(0, output.getBytes(StandardCharsets.UTF_8));
+            }
+            fileDispatches.incrementAndGet();
+            if (!filesSupported.get()) {
+                return new HostCommandRunner.Result(0, "Usage: qwen [options]".getBytes(StandardCharsets.UTF_8));
+            }
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> queryRequest = Map.of("operation", "probe", "files", Map.of("operation", "query"));
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "read"));
+
+            manager.bootstrap(NODE, queryRequest);
+            assertEquals(1, helpCalls.get());
+            assertEquals(1, fileDispatches.get());
+
+            // Roll back the remote CLI in-place at the same path on the same live SSH control socket.
+            filesSupported.set(false);
+            RuntimeBrokerException rollbackDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.bootstrap(NODE, readRequest));
+            assertEquals(409, rollbackDenied.getStatusCode());
+            assertEquals("workspace_files_unsupported", rollbackDenied.getCode(),
+                    "First read after in-place rollback must fail closed with 409 before sending the file request");
+            assertEquals(2, helpCalls.get());
+            assertEquals(1, fileDispatches.get(),
+                    "Rolled-back CLI must be rejected before invoking the file read command");
+        }
+    }
+
+    @Test
+    void inPlaceRemoteCliRollbackOnLiveConnectionStillRejectsUploadAsUnsupported() {
+        AtomicInteger helpCalls = new AtomicInteger();
+        AtomicInteger uploadDispatches = new AtomicInteger();
+        AtomicBoolean uploadSupported = new AtomicBoolean(true);
+        try (var manager = manager(URI.create("http://127.0.0.1:8080"), (command, input, timeout) -> {
+            if (command.contains("-N") || command.contains("check") || command.contains("exit")) {
+                return success();
+            }
+            String remote = command.getLast();
+            if (remote.endsWith(" --help")) {
+                helpCalls.incrementAndGet();
+                String caps = uploadSupported.get()
+                        ? "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1,\"workspaceFileUpload\":1}}"
+                        : "{\"protocolVersion\":1,\"capabilities\":{\"workspaceFiles\":1}}";
+                return new HostCommandRunner.Result(0, caps.getBytes(StandardCharsets.UTF_8));
+            }
+            uploadDispatches.incrementAndGet();
+            if (!uploadSupported.get()) {
+                return new HostCommandRunner.Result(2, "unknown flag --workspace-file-upload".getBytes(StandardCharsets.UTF_8));
+            }
+            return new HostCommandRunner.Result(0,
+                    JsonCodec.encode(Map.of("protocolVersion", 1, "ok", true, "result", Map.of("ok", true))));
+        })) {
+            Map<String, Object> readRequest = Map.of("operation", "probe", "files", Map.of("operation", "list"));
+            Map<String, Object> uploadRequest = Map.of("operation", "probe", "files", Map.of("operation", "upload"));
+
+            manager.bootstrap(NODE, readRequest);
+            manager.upload(NODE, uploadRequest);
+            assertEquals(2, helpCalls.get());
+            assertEquals(2, uploadDispatches.get());
+
+            // Roll back the remote CLI in-place at the same path on the same live SSH control socket.
+            uploadSupported.set(false);
+            RuntimeBrokerException rollbackDenied = assertThrows(RuntimeBrokerException.class,
+                    () -> manager.upload(NODE, uploadRequest));
+            assertEquals(409, rollbackDenied.getStatusCode());
+            assertEquals("workspace_files_unsupported", rollbackDenied.getCode(),
+                    "In-place rollback must fail closed with workspace_files_unsupported, not ssh_runtime_unavailable");
+            assertEquals(3, helpCalls.get());
+            assertEquals(2, uploadDispatches.get(),
+                    "Rolled-back CLI must be rejected before invoking --workspace-file-upload");
+        }
+    }
+
     private static HostCommandRunner.Result success() {
         return new HostCommandRunner.Result(0, new byte[0]);
     }
