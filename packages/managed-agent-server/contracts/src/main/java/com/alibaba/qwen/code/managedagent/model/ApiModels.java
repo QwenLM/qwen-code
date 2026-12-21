@@ -349,6 +349,22 @@ public final class ApiModels {
         }
     }
 
+    public record WebShellSessionSearchRequest(String query, String archiveState,
+            String workspaceId, Boolean unassignedOnly, Integer limit) {
+    }
+
+    public record WebShellSessionSearchMatch(String field, String snippet,
+            Integer matchStart, Integer matchEnd, String role) {
+    }
+
+    public record WebShellSessionSearchHit(WebShellSession session,
+            WebShellSessionSearchMatch match) {
+    }
+
+    public record WebShellSessionSearchResponse(List<WebShellSessionSearchHit> data,
+            boolean truncated) {
+    }
+
     public record WebShellSessionRequest(@NotBlank String sessionId) {
         @JsonAnySetter
         public void rejectUnknown(String name, JsonNode value) {

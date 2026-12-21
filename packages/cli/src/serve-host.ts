@@ -56,6 +56,18 @@ const cliSelfUpdateHost: ServeSelfUpdateHost = {
       cleanup: () => cleanupManagedNpmUpdate(staged),
     };
   },
+  async ensureManagedNpmVersionLease() {
+    const { ensureProcessManagedNpmVersionLease } = await import(
+      './utils/managed-npm-update.js'
+    );
+    return ensureProcessManagedNpmVersionLease();
+  },
+  async pruneManagedNpmVersions(options) {
+    const { pruneManagedNpmUpdateVersions } = await import(
+      './utils/managed-npm-update.js'
+    );
+    return pruneManagedNpmUpdateVersions(options);
+  },
 };
 
 export const cliServeHost: ServeHost = {

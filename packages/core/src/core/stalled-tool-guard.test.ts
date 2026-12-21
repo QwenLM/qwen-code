@@ -619,6 +619,109 @@ it('treats a resized file as new read evidence', () => {
   ]);
 });
 
+it('escalates repeated unchanged-read placeholders for full and ranged reads', () => {
+  const placeholder =
+    'Wasted call — file src/app.ts unchanged since it was last read in this conversation. ' +
+    'Refer to that earlier content instead. If you cannot retrieve it (e.g. after context compaction) ' +
+    'or suspect the file was modified outside the read/edit tools, re-read with a different offset/limit.';
+  const ranged = sequence();
+  const window =
+    'Showing lines 537-546 of 901 total lines.\n\n---\n\n' +
+    Array.from({ length: 10 }, (_, i) => 'line ' + (537 + i)).join('\n');
+  expect(
+    ranged(
+      'read_file',
+      { file_path: '/src/app.ts', offset: 536, limit: 10 },
+      window,
+      true,
+    ),
+  ).toBeUndefined();
+  // Simulate cache hits before compaction, a post-compaction cache-miss return of
+  // the same lines, and a subsequent cache hit.
+  const rangedActions = [
+    ...Array.from({ length: 8 }, () =>
+      ranged(
+        'read_file',
+        { file_path: '/src/app.ts', offset: 536, limit: 10 },
+        placeholder,
+      ),
+    ),
+    ranged(
+      'read_file',
+      { file_path: '/src/app.ts', offset: 536, limit: 10 },
+      window,
+      true,
+    ),
+    ranged(
+      'read_file',
+      { file_path: '/src/app.ts', offset: 536, limit: 10 },
+      placeholder,
+    ),
+  ];
+  expect(rangedActions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+
+  const full = sequence();
+  expect(
+    full('read_file', { file_path: '/src/app.ts' }, 'const x = 1;'),
+  ).toBeUndefined();
+  const fullActions = Array.from({ length: 10 }, () =>
+    full('read_file', { file_path: '/src/app.ts' }, placeholder),
+  );
+  expect(fullActions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
+it('breaks an unchanged-read placeholder streak on new lines and ignores truncated or multi-line files', () => {
+  const placeholder =
+    'Wasted call — file src/app.ts unchanged since it was last read in this conversation. ' +
+    'Refer to that earlier content instead.';
+  const send = sequence();
+  // Truncated output matching the placeholder text is not treated as a cache hit.
+  for (let i = 0; i < 12; i++) {
+    expect(
+      send('read_file', { file_path: '/src/app.ts' }, placeholder, true),
+    ).toBeUndefined();
+  }
+  // A multi-line file quoting the placeholder on line 1 is treated as normal content.
+  const doc = `${placeholder}\nsecond line`;
+  expect(
+    send('read_file', { file_path: '/docs/note.md' }, doc),
+  ).toBeUndefined();
+  expect(
+    Array.from({ length: 6 }, () =>
+      send('read_file', { file_path: '/docs/note.md' }, doc),
+    ).filter(Boolean),
+  ).toEqual(['warn']);
+
+  // Reading a new unread range breaks a placeholder streak.
+  const batch = batchSequence();
+  const seenRange = {
+    name: 'read_file',
+    args: { file_path: '/src/app.ts', offset: 0, limit: 2 },
+    output: 'Showing lines 1-2 of 20 total lines.\n\n---\n\nline 1\nline 2',
+  };
+  const stub = {
+    name: 'read_file',
+    args: { file_path: '/src/app.ts', offset: 0, limit: 2 },
+    output: placeholder,
+  };
+  expect(batch([seenRange])).toBeUndefined();
+  for (let i = 0; i < 5; i++) expect(batch([stub])).toBeUndefined();
+  expect(
+    batch([
+      stub,
+      {
+        name: 'read_file',
+        args: { file_path: '/src/app.ts', offset: 2, limit: 2 },
+        output: 'Showing lines 3-4 of 20 total lines.\n\n---\n\nline 3\nline 4',
+      },
+    ]),
+  ).toBeUndefined();
+  // Combining a placeholder with an already-seen read or repeated search still escalates.
+  expect(batch([FOUND])).toBeUndefined();
+  const mixedActions = Array.from({ length: 10 }, () => batch([stub, FOUND]));
+  expect(mixedActions.filter(Boolean)).toEqual(['warn', 'compact', 'stop']);
+});
+
 it('recognizes immediate background waits with fresh IDs and allows paced checks', () => {
   const { poll, clock } = waitSequence();
   try {
