@@ -404,6 +404,7 @@ describe('managed-local diagnostics enrichment (Step 1)', () => {
       }),
     ).toEqual({
       cliVersion: '0.30.6',
+      runtimeVersion: '0.30.6',
       javaSource: 'bundled',
       javaVersion: '21.0.7',
       serverSha256Prefix: sha.slice(0, 12),
