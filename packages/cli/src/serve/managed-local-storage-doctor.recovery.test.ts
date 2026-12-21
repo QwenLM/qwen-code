@@ -13,6 +13,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const faultState = vi.hoisted(() => ({
   failRenameToBasename: undefined as string | undefined,
   failRmPathSubstring: undefined as string | undefined,
+  failRmBasenameOnce: undefined as string | undefined,
   failLockError: undefined as NodeJS.ErrnoException | undefined,
   compromiseAfterRenameBasename: undefined as string | undefined,
   lockOptions: undefined as
@@ -49,6 +50,17 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     }),
     rm: vi.fn(
       async (targetPath: string, options?: Parameters<typeof actual.rm>[1]) => {
+        if (
+          faultState.failRmBasenameOnce &&
+          path.basename(String(targetPath)) === faultState.failRmBasenameOnce
+        ) {
+          faultState.failRmBasenameOnce = undefined;
+          const err = Object.assign(
+            new Error(`EIO: i/o error, unlink '${targetPath}'`),
+            { code: 'EIO' },
+          );
+          throw err;
+        }
         if (
           faultState.failRmPathSubstring &&
           String(targetPath).includes(faultState.failRmPathSubstring)
@@ -113,6 +125,7 @@ let temporary: string | undefined;
 afterEach(async () => {
   faultState.failRenameToBasename = undefined;
   faultState.failRmPathSubstring = undefined;
+  faultState.failRmBasenameOnce = undefined;
   faultState.failLockError = undefined;
   faultState.compromiseAfterRenameBasename = undefined;
   faultState.lockOptions = undefined;
@@ -253,6 +266,66 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(liveMetaBefore);
       expect(await readdir(path.join(directory, 'backups'))).toEqual(
         backupsBefore,
+      );
+
+      // 3b. EIO removing .reset-in-progress.json AFTER commit must keep the archive intact and let next startup clean the stale marker.
+      faultState.failRenameToBasename = undefined;
+      faultState.failRmBasenameOnce = '.reset-in-progress.json';
+      await expect(
+        archiveAndResetManagedLocalDatabase(directory, {
+          now: () => new Date('2026-12-15T00:04:30.000Z'),
+        }),
+      ).rejects.toThrow(/EIO/u);
+      expect(await readdir(path.join(directory, 'database'))).toEqual([]);
+      expect(await readdir(path.join(directory, 'workspaces'))).toEqual([]);
+      const postCommitMeta = JSON.parse(
+        await readFile(path.join(directory, 'storage-meta.json'), 'utf8'),
+      ) as { lastArchiveResetPath?: string };
+      expect(postCommitMeta.lastArchiveResetPath).toBeDefined();
+      expect(
+        await readFile(
+          path.join(
+            postCommitMeta.lastArchiveResetPath!,
+            'database',
+            'managed.mv.db',
+          ),
+        ),
+      ).toEqual(liveDb);
+      expect(
+        await readFile(
+          path.join(
+            postCommitMeta.lastArchiveResetPath!,
+            'workspaces',
+            'ws-rollback',
+            '.qwen-managed-storage.json',
+          ),
+          'utf8',
+        ),
+      ).toBe('{"ws":"rollback"}');
+      expect(
+        (await readdir(directory)).includes('.reset-in-progress.json'),
+      ).toBe(true);
+      const afterMarkerClean = await openManagedLocalState(directory, {
+        cliVersion: '0.30.0',
+      });
+      await afterMarkerClean.release();
+      expect(
+        (await readdir(directory)).includes('.reset-in-progress.json'),
+      ).toBe(false);
+      // Restore liveDb and liveMetaBefore for step 4 below.
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        liveDb,
+        {
+          mode: 0o600,
+        },
+      );
+      await writeFile(
+        path.join(directory, 'storage-meta.json'),
+        liveMetaBefore,
+        {
+          mode: 0o600,
+        },
       );
 
       // 4. Launcher lock compromise during commit rolls back database/state/meta.

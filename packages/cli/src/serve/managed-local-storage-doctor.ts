@@ -2072,6 +2072,77 @@ export async function restoreManagedLocalBackup(
   }
 }
 
+async function listDisplacedDatabaseDirs(
+  canonicalDir: string,
+): Promise<string[]> {
+  const entries = await readdir(canonicalDir);
+  const displaced: string[] = [];
+  for (const name of entries) {
+    if (!name.startsWith('.tmp-displaced-db-')) {
+      continue;
+    }
+    const fullPath = path.join(canonicalDir, name);
+    const info = await lstat(fullPath);
+    if (!info.isSymbolicLink() && info.isDirectory()) {
+      displaced.push(fullPath);
+    }
+  }
+  return displaced;
+}
+
+async function compareDatabaseDirectoryToArchive(
+  dirPath: string,
+  manifest: ManagedLocalBackupManifest,
+): Promise<{ matches: boolean; reason?: string }> {
+  const expected = new Map<string, { bytes: number; sha256: string }>();
+  for (const entry of manifest.files) {
+    if (entry.relativePath.startsWith('database/')) {
+      expected.set(entry.relativePath.slice('database/'.length), {
+        bytes: entry.bytes,
+        sha256: entry.sha256,
+      });
+    }
+  }
+  const actualEntries = (await readdir(dirPath)).sort();
+  if (actualEntries.length !== expected.size) {
+    return {
+      matches: false,
+      reason: `file count differs (directory has ${actualEntries.length}, archive has ${expected.size})`,
+    };
+  }
+  for (const name of actualEntries) {
+    const expectedFile = expected.get(name);
+    if (!expectedFile) {
+      return {
+        matches: false,
+        reason: `unexpected file "${name}" not present in archive`,
+      };
+    }
+    const fullPath = path.join(dirPath, name);
+    const info = await lstat(fullPath);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      return {
+        matches: false,
+        reason: `non-regular or symlink entry "${name}"`,
+      };
+    }
+    if (info.size !== expectedFile.bytes) {
+      return {
+        matches: false,
+        reason: `size mismatch for "${name}" (${info.size} bytes vs archive ${expectedFile.bytes} bytes)`,
+      };
+    }
+    const { bytes, sha256 } = await measureAndHashFile(fullPath);
+    if (bytes !== expectedFile.bytes || sha256 !== expectedFile.sha256) {
+      return {
+        matches: false,
+        reason: `SHA-256 digest mismatch for "${name}"`,
+      };
+    }
+  }
+  return { matches: true };
+}
+
 export async function archiveAndResetManagedLocalDatabase(
   dataDirectory: string,
   options?: {
@@ -2096,6 +2167,8 @@ export async function archiveAndResetManagedLocalDatabase(
   let markerWrittenInThisAttempt = false;
   let workspacesMovedToArchive = false;
   let workspacesReplacedWithEmpty = false;
+  let metadataRollbackOk = true;
+  let committed = false;
 
   const rollbackWorkspaces = async (): Promise<boolean> => {
     if (!workspacesMovedToArchive || !archivePath) {
@@ -2129,6 +2202,7 @@ export async function archiveAndResetManagedLocalDatabase(
     }
 
     const dbFiles = await listDatabaseRegularFiles(canonical);
+    const displacedDbDirs = await listDisplacedDatabaseDirs(canonical);
     const hasWorkspacesDir = await assertNotSymlinkIfExists(workspacesDir);
     let hasWorkspacesContent = false;
     if (hasWorkspacesDir) {
@@ -2156,6 +2230,7 @@ export async function archiveAndResetManagedLocalDatabase(
     let archivedWorkspacesAlreadyPresent = false;
     let hadDatabaseForReturn = dbFiles.length > 0;
     let hadWorkspacesForReturn = hasWorkspacesContent;
+    const verifiedDisplacedDirsToClean: string[] = [];
 
     if (interruptedMarker.kind === 'valid') {
       // Resume an interrupted reset using the already-verified archive rather
@@ -2166,6 +2241,29 @@ export async function archiveAndResetManagedLocalDatabase(
         throw new Error(
           `Interrupted local storage reset marker points to a non-reset backup (${existingArchive}); refusing to resume.`,
         );
+      }
+      if (dbFiles.length > 0) {
+        const liveDbMatch = await compareDatabaseDirectoryToArchive(
+          path.join(canonical, 'database'),
+          manifest,
+        );
+        if (!liveDbMatch.matches) {
+          throw new Error(
+            `Interrupted local storage reset cannot resume because live database/ diverged from archive ${existingArchive} (${liveDbMatch.reason}). Refusing to discard modified or newly added database files; reconcile database/ manually before retrying.`,
+          );
+        }
+      }
+      for (const displacedDir of displacedDbDirs) {
+        const displacedMatch = await compareDatabaseDirectoryToArchive(
+          displacedDir,
+          manifest,
+        );
+        if (!displacedMatch.matches) {
+          throw new Error(
+            `Interrupted local storage reset found displaced database directory ${displacedDir} that does not match archive ${existingArchive} (${displacedMatch.reason}); refusing to delete unarchived database files.`,
+          );
+        }
+        verifiedDisplacedDirsToClean.push(displacedDir);
       }
       archivePath = existingArchive;
       archivedFiles = manifest.files.map((entry) => entry.relativePath);
@@ -2195,6 +2293,12 @@ export async function archiveAndResetManagedLocalDatabase(
         archivedWorkspacesAlreadyPresent ||
         hasWorkspacesContent;
     } else {
+      if (displacedDbDirs.length > 0) {
+        throw new Error(
+          `Interrupted database swap detected (${displacedDbDirs.join(', ')}); ` +
+            'refusing to reset while an unarchived displaced database directory is present. Inspect or restore the displaced directory before resetting.',
+        );
+      }
       if (metaCorrupt && dbFiles.length === 0 && hasWorkspacesContent) {
         throw new Error(
           `Cannot reset local storage: ${path.join(canonical, STORAGE_META_FILE)} is corrupt and no embedded H2 database files exist to confirm that ${workspacesDir} belongs to H2 rather than an external MySQL database. Restore ${STORAGE_META_FILE} before resetting.`,
@@ -2276,45 +2380,60 @@ export async function archiveAndResetManagedLocalDatabase(
       lastBackupAt: now.toISOString(),
       lastBackupReason: 'manual-reset',
     };
+    let metaMutated = false;
     const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
     await replaceDatabaseDirectoryWithRollback(
       canonical,
       emptyDbDir,
       async () => {
         await writeJsonAtomically(liveMetaPath, updatedMeta);
+        metaMutated = true;
         lock.assertHeld();
       },
       async () => {
-        try {
-          if (archivePath && archiveHasMeta) {
-            await copyFileAtomically(
-              path.join(archivePath, STORAGE_META_FILE),
-              liveMetaPath,
-            );
-          } else if (previousMetaRaw) {
-            await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
-          } else {
-            await rm(liveMetaPath, { force: true }).catch(() => {});
+        if (metaMutated) {
+          try {
+            if (archivePath && archiveHasMeta) {
+              await copyFileAtomically(
+                path.join(archivePath, STORAGE_META_FILE),
+                liveMetaPath,
+              );
+            } else if (previousMetaRaw) {
+              await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
+            } else {
+              await rm(liveMetaPath, { force: true });
+            }
+          } catch {
+            metadataRollbackOk = false;
           }
-        } catch {
-          // Proceed to restore workspaces even if metadata rollback fails.
         }
         await rollbackWorkspaces();
       },
     );
+    // Past this point database/, workspaces/, and storage-meta.json are all
+    // atomically committed and the displaced old live database has been removed.
+    // Any subsequent cleanup error must preserve the archive and leave marker
+    // cleanup to the next startup rather than rolling back or deleting archivePath.
+    committed = true;
 
-    // Clean any stale displaced/temp directories left by an earlier crashed
-    // reset attempt now that both directories and metadata are committed.
+    for (const staleDisplaced of verifiedDisplacedDirsToClean) {
+      await rm(staleDisplaced, { recursive: true, force: true });
+    }
     for (const entry of await readdir(canonical)) {
       if (
-        entry.startsWith('.tmp-displaced-db-') ||
         entry.startsWith('.tmp-empty-db-') ||
         entry.startsWith('.tmp-empty-workspaces-')
       ) {
-        await rm(path.join(canonical, entry), {
-          recursive: true,
-          force: true,
-        }).catch(() => {});
+        const candidate = path.join(canonical, entry);
+        const info = await lstat(candidate).catch(() => undefined);
+        if (info && !info.isSymbolicLink() && info.isDirectory()) {
+          const children = await readdir(candidate).catch(() => ['non-empty']);
+          if (children.length === 0) {
+            await rm(candidate, { recursive: true, force: true }).catch(
+              () => {},
+            );
+          }
+        }
       }
     }
     await rm(markerPath, { force: true });
@@ -2329,23 +2448,28 @@ export async function archiveAndResetManagedLocalDatabase(
       workspacesReset: hadWorkspacesForReturn,
     };
   } catch (error) {
-    const workspacesSafelyRestored = await rollbackWorkspaces();
-    const remainingEntries = await readdir(canonical).catch(
-      () => [] as string[],
-    );
-    const hasDisplacedDb = remainingEntries.some((entry) =>
-      entry.startsWith('.tmp-displaced-db-'),
-    );
-    if (
-      createdArchiveInThisAttempt &&
-      workspacesSafelyRestored &&
-      !hasDisplacedDb
-    ) {
-      if (markerWrittenInThisAttempt) {
-        await rm(markerPath, { force: true }).catch(() => {});
-      }
-      if (archivePath) {
-        await rm(archivePath, { recursive: true, force: true }).catch(() => {});
+    if (!committed) {
+      const workspacesSafelyRestored = await rollbackWorkspaces();
+      const remainingEntries = await readdir(canonical).catch(
+        () => [] as string[],
+      );
+      const hasDisplacedDb = remainingEntries.some((entry) =>
+        entry.startsWith('.tmp-displaced-db-'),
+      );
+      if (
+        createdArchiveInThisAttempt &&
+        workspacesSafelyRestored &&
+        metadataRollbackOk &&
+        !hasDisplacedDb
+      ) {
+        if (markerWrittenInThisAttempt) {
+          await rm(markerPath, { force: true }).catch(() => {});
+        }
+        if (archivePath) {
+          await rm(archivePath, { recursive: true, force: true }).catch(
+            () => {},
+          );
+        }
       }
     }
     await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});

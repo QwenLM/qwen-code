@@ -147,13 +147,13 @@
 
 1. 若上一次复位中途崩溃并遗留 `.reset-in-progress.json`：
    - 正常启动（`prepareManagedLocalStorageForStartup`）与备份恢复在触碰数据库/工作区前优先检查 `.reset-in-progress.json`。若两个目录与 `storage-meta.json`（`lastArchiveResetPath`）均已提交且仅在清除标记前中断，则自动清理陈旧标记；否则一律 fail-closed 拒绝启动并指出归档路径，彻底阻止旧数据库配上空工作区启动。
-   - 重新运行 `qwen serve --managed --reset-local-storage` 会校验 `.reset-in-progress.json` 指向的既有归档，续完剩余目录替换与元数据提交（不覆盖已归档的 `workspaces/`），全部提交后清除标记。
-2. 否则，若 `database/` 与 `workspaces/` 均无内容且 `storage-meta.json` 未损坏，不做多余空归档，输出提示后正常进入干净初始化。
+   - 重新运行 `qwen serve --managed --reset-local-storage` 会校验 `.reset-in-progress.json` 指向的既有 `archived-reset` 归档，并逐文件核对任何残留非空活动 `database/` 与 `.tmp-displaced-db-*` 目录的文件集合、大小与 SHA-256 是否与归档 `database/*` 完全一致（发现改写或未归档文件时 fail-closed 保留两侧数据），续完剩余目录替换与元数据提交（不覆盖已归档的 `workspaces/`），提交后仅清理经逐字节校验确认属于本次归档的移出目录并清除标记。
+2. 否则（无复位标记）：若存在之前中断交换留下的任意 `.tmp-displaced-db-*` 目录，直接 fail-closed 拒绝复位（绝不按前缀删除未归档旧库）；若 `database/` 与 `workspaces/` 均无内容且 `storage-meta.json` 未损坏，不做多余空归档，输出提示后正常进入干净初始化。
 3. 通过 `createAtomicSnapshot` 在 `<dataDir>/backups/archived-reset-<timestamp>-<shortId>/` 原子创建并通过完整性校验的归档快照（暂存于 `.tmp-archived-reset-<uuid>`，权限 `0o700`），包含经 SHA-256 校验的 `database/*`、`state.json`、`storage-meta.json` 副本及 `backup-manifest.json`（`kind: 'archived-reset'`，含 `archivedWorkspaces: true/false`）。活动 `<dataDir>/state.json` 全程原样保留，不改动安装身份 `installationId`、端口、签名密钥与访问 token。
 4. 在移动 `workspaces/` 或 `database/` **之前**，原子写入 `<dataDir>/.reset-in-progress.json`（`writeJsonAtomically`）持久化记录已校验的 `archivePath`。
 5. 若 `workspaces/` 非空，执行同文件系统 O(1) 原子 `rename`：`workspaces/` → `<archivePath>/workspaces`，并替换为全新空目录 `workspaces/`（`0o700`），无需复制大体积工作区，也不会被用户项目内部符号链接阻断。
-6. 通过 `replaceDatabaseDirectoryWithRollback` 将 `database/` 原子替换为全新空目录（`0o700`），同步更新活动 `storage-meta.json`（清除旧的 `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`，写入 `lastArchiveResetPath`、`lastBackupPath`、`lastBackupAt` 与 `lastBackupReason: 'manual-reset'`），并在提交前核实 `.launcher.lock` 未受损；仅在两个目录与元数据均提交后再清除 `.reset-in-progress.json`。
-7. **任意步骤异常或锁受损时完整回滚**：恢复原始 `database/` 与 `storage-meta.json`，将 `<archivePath>/workspaces` 原子移回原位，仅当本次尝试新建了归档且活动目录安全恢复后才清理未提交的归档目录与 `.reset-in-progress.json`。
+6. 通过 `replaceDatabaseDirectoryWithRollback` 将 `database/` 原子替换为全新空目录（`0o700`），同步更新活动 `storage-meta.json`（清除旧的 `lastSuccessfulCliVersion` / `lastSuccessfulRuntimeFingerprint`，写入 `lastArchiveResetPath`、`lastBackupPath`、`lastBackupAt` 与 `lastBackupReason: 'manual-reset'`），并在提交前核实 `.launcher.lock` 未受损。`replaceDatabaseDirectoryWithRollback` 一旦成功即标记不可逆 `committed = true`；此后任何清理失败（例如删除 `.reset-in-progress.json` 抛出 `EIO`）均保留整份归档与已提交目录，绝不回滚或删除归档，留待下次启动清理残留标记。
+7. **提交前异常或锁受损时完整回滚**：仅当 `!committed` 时恢复原始 `database/` 与 `storage-meta.json`，将 `<archivePath>/workspaces` 原子移回原位，且仅当本次尝试新建了归档并安全恢复活动目录后才清理未提交的归档目录与 `.reset-in-progress.json`。
 
 本地启动失败诊断文案（`managed-local-storage-doctor.ts`）同步优先推荐 `qwen serve --managed --reset-local-storage`（自定义数据目录时自动携带 `--managed-data-dir <dir>`），同时保留手动归档步骤说明。
 

@@ -639,8 +639,54 @@ describe.skipIf(process.platform === 'win32')(
         ),
       );
 
+      // Modifying or adding files in live database/ after an interrupted reset must fail closed instead of discarding them.
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        Buffer.from('USER-RECOVERED-NEWER-DB'),
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/live database\/ diverged from archive/u);
+      expect(
+        await readFile(path.join(dataDir, 'database', 'managed.mv.db'), 'utf8'),
+      ).toBe('USER-RECOVERED-NEWER-DB');
+      expect(
+        await readFile(
+          path.join(marker.archivePath, 'database', 'managed.mv.db'),
+        ),
+      ).toEqual(originalDb);
+      // Restore originalDb; an unarchived displaced db dir during resume must also be refused and preserved.
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        originalDb,
+        { mode: 0o600 },
+      );
+      const foreignDisplaced = path.join(dataDir, '.tmp-displaced-db-foreign');
+      await mkdir(foreignDisplaced, { mode: 0o700 });
+      await writeFile(
+        path.join(foreignDisplaced, 'managed.mv.db'),
+        'FOREIGN-UNARCHIVED-DB',
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/does not match archive/u);
+      expect(
+        await readFile(path.join(foreignDisplaced, 'managed.mv.db'), 'utf8'),
+      ).toBe('FOREIGN-UNARCHIVED-DB');
+      // Replace with a displaced copy that byte-matches the archive so resume cleans only verified copies.
+      await writeFile(
+        path.join(foreignDisplaced, 'managed.mv.db'),
+        originalDb,
+        { mode: 0o600 },
+      );
+
       // Re-running --reset-local-storage resumes using the same archive and commits cleanly.
       const resumed = await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(
+        (await readdir(dataDir)).includes('.tmp-displaced-db-foreign'),
+      ).toBe(false);
       expect(resumed.archivePath).toBe(marker.archivePath);
       expect(resumed.databaseReset).toBe(true);
       expect(resumed.workspacesReset).toBe(true);
@@ -717,6 +763,36 @@ describe.skipIf(process.platform === 'win32')(
       await expect(
         resetManagedLocalStorageBeforeStartup(dataDir),
       ).rejects.toThrow(/\.reset-in-progress\.json is corrupt/u);
+
+      // Without a reset marker, an empty database/ paired with .tmp-displaced-db-* from an interrupted swap must fail closed without deleting it.
+      await rm(path.join(dataDir, '.reset-in-progress.json'), { force: true });
+      const displacedDir = path.join(dataDir, '.tmp-displaced-db-interrupted');
+      await mkdir(displacedDir, { mode: 0o700 });
+      await writeFile(
+        path.join(displacedDir, 'managed.mv.db'),
+        'SOLE-COPY-OF-OLD-DB',
+        { mode: 0o600 },
+      );
+      const wsKeepDir = path.join(dataDir, 'workspaces', 'ws-nonempty');
+      await mkdir(wsKeepDir, { recursive: true, mode: 0o700 });
+      await writeFile(path.join(wsKeepDir, 'keep.txt'), 'keep', {
+        mode: 0o600,
+      });
+      const backupsBeforeDisplaced = await readdir(
+        path.join(dataDir, 'backups'),
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/Interrupted database swap detected/u);
+      expect(
+        await readFile(path.join(displacedDir, 'managed.mv.db'), 'utf8'),
+      ).toBe('SOLE-COPY-OF-OLD-DB');
+      expect(await readFile(path.join(wsKeepDir, 'keep.txt'), 'utf8')).toBe(
+        'keep',
+      );
+      expect(await readdir(path.join(dataDir, 'backups'))).toEqual(
+        backupsBeforeDisplaced,
+      );
     });
   },
 );
