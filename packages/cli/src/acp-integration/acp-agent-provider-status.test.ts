@@ -1352,9 +1352,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       ...mockConfig,
       getTargetDir: vi.fn().mockReturnValue('/work/status'),
       getAuthType: vi.fn().mockReturnValue('qwen'),
+      getApprovalMode: vi.fn().mockReturnValue('default'),
       getActiveRuntimeModelSnapshot: vi.fn().mockReturnValue({
         id: 'runtime-qwen-plus',
         authType: 'qwen',
+        baseUrl: 'https://runtime.example/v1',
+        apiKeyEnvKey: 'RUNTIME_KEY',
       }),
       getCurrentModelRegistryBaseUrl: vi
         .fn()
@@ -1396,6 +1399,12 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
             {
               modelId: 'runtime-qwen-plus(qwen)',
               baseModelId: 'runtime-qwen-plus',
+              channelKey: modelChannelKey(
+                'qwen',
+                'qwen-plus',
+                'https://runtime.example/v1',
+                'RUNTIME_KEY',
+              ),
               contextLimit: 128_000,
               isCurrent: true,
               isRuntime: true,
@@ -1404,6 +1413,40 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
         },
       ],
     });
+    const builders = agent as unknown as {
+      buildAvailableModels(config: Config): {
+        availableModels: Array<{
+          modelId: string;
+          _meta?: Record<string, unknown>;
+        }>;
+      };
+      buildConfigOptions(config: Config): Array<{
+        id?: string;
+        options?: Array<{ value: string; _meta?: Record<string, unknown> }>;
+      }>;
+    };
+    const runtimeChannelKey = modelChannelKey(
+      'qwen',
+      'qwen-plus',
+      'https://runtime.example/v1',
+      'RUNTIME_KEY',
+    );
+    expect(builders.buildAvailableModels(mockConfig).availableModels).toEqual([
+      expect.objectContaining({
+        modelId: 'runtime-qwen-plus(qwen)',
+        _meta: expect.objectContaining({ channelKey: runtimeChannelKey }),
+      }),
+    ]);
+    expect(
+      builders
+        .buildConfigOptions(mockConfig)
+        .find((option) => option.id === 'model')?.options,
+    ).toEqual([
+      expect.objectContaining({
+        value: 'runtime-qwen-plus(qwen)',
+        _meta: expect.objectContaining({ channelKey: runtimeChannelKey }),
+      }),
+    ]);
     expect(vi.mocked(tokenLimit)).toHaveBeenCalledWith(
       'runtime-qwen-plus',
       'input',

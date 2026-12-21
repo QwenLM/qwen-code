@@ -65,7 +65,11 @@ function Picker({
 }
 function render(
   scope?: string,
-  available = models,
+  available: Array<{
+    id: string;
+    label: string;
+    channelKey?: string;
+  }> = models,
   routes?: ReadonlyMap<string, string>,
   language: 'zh-CN' | 'ar' = 'zh-CN',
   showModelChannels = true,

@@ -18,6 +18,8 @@ function typeValue(input: HTMLInputElement, value: string) {
   )!.set!.call(input, value);
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
+const stored = (key: string) =>
+  localStorage.getItem(`qwen.modelAlias.v1.${key}`);
 function hostWith(ui: ReactNode) {
   const host = document.createElement('div');
   document.body.append(host);
@@ -155,9 +157,7 @@ it('renders measured health and saves an alias on blur while Escape cancels', as
     act(() => {
       field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe(
-      'Saved on close',
-    );
+    expect(stored(key)).toBe('Saved on close');
     expect(host.textContent).toContain('Saved on close');
     const cancelled = open();
     act(() => typeValue(cancelled, 'Discarded'));
@@ -166,9 +166,7 @@ it('renders measured health and saves an alias on blur while Escape cancels', as
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
       );
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe(
-      'Saved on close',
-    );
+    expect(stored(key)).toBe('Saved on close');
     expect(host.textContent).not.toContain('Discarded');
   } finally {
     cleanup();
@@ -181,9 +179,7 @@ it('commits a typed alias when the picker unmounts without a blur event', async 
     const field = open();
     act(() => typeValue(field, 'Close draft'));
     unmount();
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe(
-      'Close draft',
-    );
+    expect(stored(key)).toBe('Close draft');
   } finally {
     cleanup();
   }
@@ -202,7 +198,7 @@ it('ignores WebKit IME keyCode 229 confirmation keys while editing', async () =>
     act(() => {
       field.dispatchEvent(keydown('Enter', 229));
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     expect(host.querySelector('input')).toBe(field);
     act(() => {
       field.dispatchEvent(keydown('Escape', 229));
@@ -211,7 +207,7 @@ it('ignores WebKit IME keyCode 229 confirmation keys while editing', async () =>
     act(() => {
       field.dispatchEvent(keydown('Enter', 13));
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('ni');
+    expect(stored(key)).toBe('ni');
   } finally {
     cleanup();
   }
@@ -228,7 +224,7 @@ it('does not steal focus when an alias blur saves into another field', async () 
     act(() => search.focus());
     expect(host.querySelector('[data-channel-input]')).toBeNull();
     expect(document.activeElement).toBe(search);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+    expect(stored(key)).toBe('Blue');
   } finally {
     search.remove();
     cleanup();
@@ -246,7 +242,7 @@ it('returns focus to the edit button after Enter saves an alias', async () => {
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
       );
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+    expect(stored(key)).toBe('Blue');
     expect(document.activeElement).toBe(
       host.querySelector('[data-channel-alias]'),
     );
@@ -274,7 +270,7 @@ it('saves and returns focus when the input blurs to the save button', async () =
     });
     const restoredFocus = focusSpy.mock.calls.length > 0;
     focusSpy.mockRestore();
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Saved');
+    expect(stored(key)).toBe('Saved');
     expect(restoredFocus).toBe(true);
     expect(host.querySelector('[data-channel-alias]')).not.toBe(saveButton);
     expect(document.activeElement).toBe(
@@ -298,7 +294,7 @@ it('defers a pointer blur save until the click completes', async () => {
     act(() => typeValue(field, 'Blue'));
     act(() => blurTo(host, field));
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       host.dispatchEvent(new Event('pointerup', { bubbles: true }));
       host.dispatchEvent(new Event('click', { bubbles: true }));
@@ -306,7 +302,7 @@ it('defers a pointer blur save until the click completes', async () => {
     act(() => {
       vi.advanceTimersByTime(0);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Blue');
+    expect(stored(key)).toBe('Blue');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -332,14 +328,14 @@ it('defers a touch blur save when pointerup precedes blur', async () => {
       );
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       host.dispatchEvent(new Event('click', { bubbles: true }));
     });
     act(() => {
       vi.advanceTimersByTime(0);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Touch');
+    expect(stored(key)).toBe('Touch');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -362,11 +358,11 @@ it('flushes a deferred blur save on the pointerup fallback without a click', asy
       vi.advanceTimersByTime(999);
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Fallback');
+    expect(stored(key)).toBe('Fallback');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -386,11 +382,11 @@ it('flushes a deferred blur save when pointerup is lost', async () => {
       vi.advanceTimersByTime(2999);
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Lost');
+    expect(stored(key)).toBe('Lost');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -412,7 +408,7 @@ it('flushes a deferred blur save on pointercancel', async () => {
     act(() => {
       vi.advanceTimersByTime(0);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Cancelled');
+    expect(stored(key)).toBe('Cancelled');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -438,7 +434,7 @@ it('keeps editing when the input regains focus before the deferred flush', async
       vi.advanceTimersByTime(1000);
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
   } finally {
     cleanup();
   }
@@ -466,11 +462,11 @@ it('keeps the pointerup fallback deadline when blur follows pointerup', async ()
       vi.advanceTimersByTime(999);
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('AfterUp');
+    expect(stored(key)).toBe('AfterUp');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -492,11 +488,11 @@ it('restarts the safety deadline when a pending save sees another pointerdown', 
       vi.advanceTimersByTime(2999);
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       vi.advanceTimersByTime(1);
     });
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBe('Again');
+    expect(stored(key)).toBe('Again');
     expect(host.querySelector('[data-channel-input]')).toBeNull();
   } finally {
     cleanup();
@@ -563,7 +559,7 @@ it('keeps the draft open when a deferred storage write fails', async () => {
     });
     expect(host.querySelector('[data-channel-input]')).toBe(field);
     expect(field.value).toBe('Quota');
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
   } finally {
     setItem.mockRestore();
     cleanup();
@@ -643,7 +639,7 @@ it('lets Tab leave the alias input while handling Enter and Escape locally', asy
     });
     expect(bubbled).toEqual([]);
     expect(host.querySelector('[data-channel-input]')).toBe(field);
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
     act(() => {
       field.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }),
@@ -676,7 +672,7 @@ it('keeps the draft open when storage rejects an alias write', async () => {
     });
     expect(host.querySelector('input')).toBe(field);
     expect(field.value).toBe('Blue');
-    expect(localStorage.getItem(`qwen.modelAlias.v1.${key}`)).toBeNull();
+    expect(stored(key)).toBeNull();
   } finally {
     setItem.mockRestore();
     cleanup();

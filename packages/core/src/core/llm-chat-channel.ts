@@ -143,6 +143,7 @@ export function createChatChannelTracker(options: {
       options.abortSignal,
     );
   let model = options.route.model;
+  let config = options.route.config;
   let overrides = options.route.overrides;
   let attempt = create(options.route);
   return {
@@ -150,17 +151,25 @@ export function createChatChannelTracker(options: {
       return attempt;
     },
     sync(route) {
-      if (route.model === model && route.overrides === overrides) return;
+      if (
+        route.model === model &&
+        route.config === config &&
+        route.overrides === overrides
+      ) {
+        return;
+      }
       attempt?.fail();
       model = route.model;
+      config = route.config;
       overrides = route.overrides;
       attempt = create(route);
     },
     async awaitProviderStream(pending, signal) {
+      const tracked = attempt;
       try {
         return await abortableProviderStream(pending, signal);
       } catch (error) {
-        attempt?.fail();
+        tracked?.fail();
         throw error;
       }
     },
