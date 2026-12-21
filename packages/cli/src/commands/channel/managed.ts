@@ -15,15 +15,18 @@ import {
   qqSettings,
 } from '@qwen-code/channel-qqbot';
 import { loadSettings } from '../../config/settings.js';
+import { getPlugin } from './channel-registry.js';
 import {
   createManagedChannelDispatcherCommand,
   type ManagedChannelCommandSpec,
+  type ManagedChannelExtensionAdapterSpec,
 } from './managed-channel-command.js';
 import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
 import { resolveProxyUrl } from './proxy.js';
+import type { ParsedChannel } from './runtime.js';
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
   command: 'managed-feishu <name>',
@@ -84,5 +87,34 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedQqSpec,
 ];
 
-export const managedChannelCommand =
-  createManagedChannelDispatcherCommand(specs);
+async function resolveExtensionAdapter(
+  channel: ParsedChannel,
+): Promise<ManagedChannelExtensionAdapterSpec | undefined> {
+  const channelType = channel.config['type'];
+  if (typeof channelType !== 'string') return undefined;
+  const plugin = await getPlugin(channelType);
+  if (typeof plugin?.createManagedAdapter !== 'function') return undefined;
+  return {
+    label: plugin.displayName,
+    createAdapter: (parsed, controlPlane, cwd) => {
+      const settings = loadSettings(cwd);
+      const proxy = resolveProxyUrl(
+        undefined,
+        settings.merged.proxy as string | undefined,
+      );
+      return plugin.createManagedAdapter!({
+        name: parsed.name,
+        cwd: parsed.config.cwd,
+        config: parsed.config,
+        rawConfig: parsed.rawConfig,
+        controlPlane,
+        proxy,
+      });
+    },
+  };
+}
+
+export const managedChannelCommand = createManagedChannelDispatcherCommand(
+  specs,
+  { resolveExtensionAdapter },
+);

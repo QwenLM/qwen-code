@@ -6,6 +6,7 @@ import sidebarStyles from '../sidebar/WebShellSidebar.module.css';
 import {
   isManagedSessionRunning,
   type ManagedAgentSessionSummary,
+  type ManagedSessionSearchMatch,
 } from './managed-agent-provider';
 import { matchesManagedSearchQuery } from './managed-sidebar-bridge';
 
@@ -23,6 +24,10 @@ export interface ManagedStandaloneSearchItem {
   readonly title: string;
   readonly workspaceLabel?: string;
   readonly running: boolean;
+  readonly snippet?: string;
+  readonly matchStart?: number;
+  readonly matchEnd?: number;
+  readonly matchRole?: 'user' | 'assistant';
 }
 
 export function computeManagedStandaloneSearchItems({
@@ -32,6 +37,7 @@ export function computeManagedStandaloneSearchItems({
   settledQuery,
   workspaceLabelMap,
   archiveState,
+  searchMatches,
 }: {
   query: string;
   sessions: readonly ManagedAgentSessionSummary[];
@@ -39,6 +45,7 @@ export function computeManagedStandaloneSearchItems({
   settledQuery?: string;
   workspaceLabelMap?: ReadonlyMap<string, string>;
   archiveState?: 'unarchived' | 'archived';
+  searchMatches?: ReadonlyMap<string, ManagedSessionSearchMatch>;
 }): ManagedStandaloneSearchItem[] {
   const trimmed = query.trim();
   const effectiveSettled = settledQuery ?? trimmed;
@@ -47,6 +54,11 @@ export function computeManagedStandaloneSearchItems({
     (archiveState === 'archived'
       ? session.lifecycleStatus === 'archived'
       : session.lifecycleStatus !== 'archived');
+  const snippetFor = (sessionId: string) => {
+    if (!trimmed) return undefined;
+    const match = searchMatches?.get(sessionId);
+    return match?.field === 'content' && match.snippet ? match : undefined;
+  };
   const matchesQuery = (session: ManagedAgentSessionSummary) => {
     const wsId = session.workspace?.workspaceId;
     return matchesManagedSearchQuery(
@@ -55,6 +67,7 @@ export function computeManagedStandaloneSearchItems({
         title: session.title,
         workspaceId: wsId,
         workspaceLabel: wsId ? workspaceLabelMap?.get(wsId) : undefined,
+        snippet: snippetFor(session.sessionId)?.snippet,
       },
       trimmed,
     );
@@ -107,11 +120,26 @@ export function computeManagedStandaloneSearchItems({
 
   return [...merged.values()].map((session) => {
     const wsId = session.workspace?.workspaceId;
+    const contentMatch = snippetFor(session.sessionId);
     return {
       session,
       title: session.title.trim() || session.sessionId,
       workspaceLabel: wsId ? (workspaceLabelMap?.get(wsId) ?? wsId) : undefined,
       running: isManagedSessionRunning(session.phase),
+      ...(contentMatch?.snippet
+        ? {
+            snippet: contentMatch.snippet,
+            ...(contentMatch.matchStart !== undefined
+              ? { matchStart: contentMatch.matchStart }
+              : {}),
+            ...(contentMatch.matchEnd !== undefined
+              ? { matchEnd: contentMatch.matchEnd }
+              : {}),
+            ...(contentMatch.role !== undefined
+              ? { matchRole: contentMatch.role }
+              : {}),
+          }
+        : {}),
     };
   });
 }
@@ -139,6 +167,37 @@ function HighlightMatch({
   );
 }
 
+function HighlightSnippet({
+  snippet,
+  matchStart,
+  matchEnd,
+  pattern,
+}: {
+  snippet: string;
+  matchStart?: number;
+  matchEnd?: number;
+  pattern: RegExp | undefined;
+}) {
+  if (
+    typeof matchStart === 'number' &&
+    typeof matchEnd === 'number' &&
+    matchStart >= 0 &&
+    matchEnd > matchStart &&
+    matchEnd <= snippet.length
+  ) {
+    return (
+      <>
+        {snippet.slice(0, matchStart)}
+        <mark className="bg-transparent font-semibold text-foreground">
+          {snippet.slice(matchStart, matchEnd)}
+        </mark>
+        {snippet.slice(matchEnd)}
+      </>
+    );
+  }
+  return <HighlightMatch text={snippet} pattern={pattern} />;
+}
+
 export function ManagedStandaloneSearchResults({
   listId,
   query,
@@ -147,6 +206,7 @@ export function ManagedStandaloneSearchResults({
   keyboardMode,
   loading,
   error,
+  truncated = false,
   archiveState,
   onArchiveStateChange,
   onActiveIndexChange,
@@ -160,6 +220,7 @@ export function ManagedStandaloneSearchResults({
   keyboardMode: boolean;
   loading: boolean;
   error?: ManagedStandaloneSearchError;
+  truncated?: boolean;
   archiveState?: 'unarchived' | 'archived';
   onArchiveStateChange?: (state: 'unarchived' | 'archived') => void;
   onActiveIndexChange: (index: number) => void;
@@ -219,6 +280,14 @@ export function ManagedStandaloneSearchResults({
           </span>
         ) : null}
       </div>
+      {Boolean(trimmed) && truncated && !loading && !error && (
+        <div
+          className="px-3 pb-2 text-xs text-muted-foreground"
+          data-managed-search-truncated
+        >
+          {t('managed.searchTruncated')}
+        </div>
+      )}
       {error && (
         <div
           role="alert"
@@ -307,13 +376,27 @@ export function ManagedStandaloneSearchResults({
                     />
                   )}
                 </div>
-                {showMatchedId && (
-                  <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
-                    <HighlightMatch
-                      text={item.session.sessionId}
+                {item.snippet ? (
+                  <div
+                    className="mt-1 truncate text-xs text-muted-foreground"
+                    data-managed-search-snippet
+                  >
+                    <HighlightSnippet
+                      snippet={item.snippet}
+                      matchStart={item.matchStart}
+                      matchEnd={item.matchEnd}
                       pattern={queryPattern}
                     />
                   </div>
+                ) : (
+                  showMatchedId && (
+                    <div className="mt-0.5 truncate font-mono text-xs text-muted-foreground">
+                      <HighlightMatch
+                        text={item.session.sessionId}
+                        pattern={queryPattern}
+                      />
+                    </div>
+                  )
                 )}
               </div>
               {item.workspaceLabel && (
