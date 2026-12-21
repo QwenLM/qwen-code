@@ -670,12 +670,22 @@ export function copyBundleAssets({ root = defaultRoot } = {}) {
   if (existsSync(webShellIndexHtml) && existsSync(webShellAssetsDir)) {
     const destWebShellDir = join(distDir, 'web-shell');
     mkdirSync(destWebShellDir, { recursive: true });
-    copyFileSync(webShellIndexHtml, join(destWebShellDir, 'index.html'));
+    const copyRootAsset = (file) => {
+      const source = join(webShellDistDir, file);
+      copyFileSync(source, join(destWebShellDir, file));
+      for (const ext of ['.br', '.gz']) {
+        const companion = `${source}${ext}`;
+        if (existsSync(companion)) {
+          copyFileSync(companion, join(destWebShellDir, `${file}${ext}`));
+        }
+      }
+    };
+    copyRootAsset('index.html');
     copyRecursiveSync(webShellAssetsDir, join(destWebShellDir, 'assets'));
     for (const file of ['manifest.webmanifest', 'sw.js']) {
       const source = join(webShellDistDir, file);
       if (existsSync(source)) {
-        copyFileSync(source, join(destWebShellDir, file));
+        copyRootAsset(file);
       } else {
         console.warn(`Warning: Web Shell PWA asset not found: ${source}`);
       }
