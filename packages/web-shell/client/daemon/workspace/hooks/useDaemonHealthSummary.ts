@@ -8,8 +8,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DaemonHttpError,
   type DaemonDiskSpaceSnapshot,
+  type DaemonHostMemorySnapshot,
   type DaemonStatusHealthReport,
   type DaemonStatusReport,
+  type DaemonStatusReportIssue,
   type DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
 import { useOptionalDaemonWorkspace } from '../DaemonWorkspaceProvider.js';
@@ -18,6 +20,7 @@ import { useDaemonResource } from './useDaemonResource.js';
 export const DAEMON_HEALTH_POLL_INTERVAL_MS = 5_000;
 
 const LIGHTWEIGHT_STATUS_FEATURE = 'daemon_status_lightweight';
+const NO_ISSUES: readonly DaemonStatusReportIssue[] = [];
 
 type DaemonHealthReport = DaemonStatusReport | DaemonStatusHealthReport;
 
@@ -37,10 +40,14 @@ export interface DaemonHealthSummary {
   status: DaemonStatusReportLevel | undefined;
   /** Issue count from the latest fresh summary (`0` while unavailable or errored). */
   issueCount: number;
+  /** Issues from the latest fresh summary (empty while unavailable or errored). */
+  issues: readonly DaemonStatusReportIssue[];
   /** Latest `runtime.loadAdmission` reading from the last fetched report. */
   loadAdmission:
     | NonNullable<DaemonStatusReport['runtime']['loadAdmission']>
     | undefined;
+  /** Latest fresh enabled `runtime.hostMemory` reading, or `undefined` when unavailable/errored. */
+  hostMemory: DaemonHostMemorySnapshot | undefined;
   /** Latest fresh enabled `runtime.diskSpace` reading, or `undefined` when unavailable/errored. */
   diskSpace: DaemonDiskSpaceSnapshot | undefined;
   /** True iff the latest fresh summary reports `loadAdmission.overloaded === true`. */
@@ -187,16 +194,24 @@ export function useDaemonHealthSummary(options: {
   // A daemon (or a test fixture) may answer with an envelope carrying no
   // `runtime` block at all; guard the nested read so a partial payload degrades
   // to "no reading" instead of throwing the App into its root ErrorBoundary.
-  const loadAdmission = report?.runtime?.loadAdmission;
+  const rawLoadAdmission = report?.runtime?.loadAdmission;
+  const loadAdmission = fresh ? rawLoadAdmission : undefined;
+  const rawHostMemory = report?.runtime?.hostMemory;
+  const hostMemory =
+    fresh && rawHostMemory?.enabled === true ? rawHostMemory : undefined;
   const rawDiskSpace = report?.runtime?.diskSpace;
   const diskSpace =
     fresh && rawDiskSpace?.enabled === true ? rawDiskSpace : undefined;
 
+  const issues =
+    fresh && Array.isArray(report.issues) ? report.issues : NO_ISSUES;
+
   return {
     status: fresh ? report.status : undefined,
-    issueCount:
-      fresh && Array.isArray(report.issues) ? report.issues.length : 0,
+    issueCount: issues.length,
+    issues,
     loadAdmission,
+    hostMemory,
     diskSpace,
     pollOverloaded: fresh && loadAdmission?.overloaded === true,
     syncSummary,

@@ -47,7 +47,7 @@ import { registerHostedTakeoverRoutes } from './hosted-harness-session/takeover-
 import { registerHostedCancellationRoutes } from './hosted-harness-session/turn-cancellation.js';
 import { registerHostedPromptRoute } from './hosted-harness-session/turn.js';
 import { pendingSessionInputs } from './hosted-wake-intake.js';
-import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedWorkspaceBrokerOptions } from './hosted-workspace-broker.js';
 
 export { reloadStableOwnerIds } from './hosted-harness-session/runtime-ownership.js';

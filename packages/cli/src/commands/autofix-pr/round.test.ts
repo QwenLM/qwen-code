@@ -71,14 +71,20 @@ vi.mock('./ci-log.js', async (importOriginal) => ({
 }));
 vi.mock('./push.js', () => ({ runPush: mocks.runPush }));
 vi.mock('./reply.js', () => ({ runReply: mocks.runReply }));
-vi.mock('./state.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('./state.js')>();
-  return {
-    ...actual,
-    resolveWatchRoot: mocks.resolveWatchRoot,
-  };
-});
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/commands/autofix-pr/state.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/commands/autofix-pr/state.js')
+      >();
+    return {
+      ...actual,
+      resolveWatchRoot: mocks.resolveWatchRoot,
+    };
+  },
+);
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
   writeStderrLineSafe: vi.fn(),
@@ -617,7 +623,7 @@ describe('autofix-pr round helpers', () => {
     it('never discards for --in-place: blocks on dirty/diverged checkout and preserves clean unpushed commits', async () => {
       writeState(
         autofixPrPaths(root, 12).statePath,
-        makeState(root, { inPlace: true, inPlaceWatch: true }),
+        makeState(root, { inPlace: true, inPlaceWatch: true, strict: true }),
       );
 
       // Explicit --discard is refused immediately.
@@ -638,7 +644,7 @@ describe('autofix-pr round helpers', () => {
         action: 'blocked',
         synced: false,
         reason: 'checkout has uncommitted changes',
-        watch: { inPlace: true },
+        watch: { inPlace: true, strict: true },
       });
       expect(mocks.runSync).toHaveBeenCalledTimes(1);
       expect(mocks.takeSnapshot).not.toHaveBeenCalled();
@@ -658,7 +664,7 @@ describe('autofix-pr round helpers', () => {
         action: 'fix',
         synced: true,
         unpushed: 2,
-        watch: { inPlace: true },
+        watch: { inPlace: true, strict: true },
       });
       expect(ok.autoDiscarded).toBeUndefined();
       expect(mocks.runSync).toHaveBeenCalledTimes(2);
@@ -1351,6 +1357,69 @@ describe('autofix-pr round helpers', () => {
         replied: false,
       });
       expect(mocks.runReply).not.toHaveBeenCalled();
+    });
+
+    it('passes adopt=true to runPush when sync reports alreadyOnRemote with snapshotRound, or when --adopt is explicit', async () => {
+      const planPath = join(root, '.qwen', 'tmp', 'autofix-pr-12-plan.json');
+      const FIX = 'f'.repeat(40);
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: FIX,
+        moved: true,
+        alreadyOnRemote: true,
+      });
+      mocks.runPush.mockReturnValue({
+        pushed: false,
+        adopted: true,
+        sha: FIX,
+        pushes: 0,
+        maxPushes: 20,
+      });
+      mocks.runReply.mockReturnValue(makeReplyOutcome());
+
+      expect(
+        await runRoundFinish({ pr: 12, planPath, snapshotRound: 'round-1' }),
+      ).toMatchObject({
+        phase: 'done',
+        pushed: false,
+        adopted: true,
+        sha: FIX,
+        replied: true,
+      });
+      expect(mocks.runPush).toHaveBeenCalledWith(
+        12,
+        undefined,
+        'round-1',
+        expect.any(Number),
+        true,
+      );
+
+      // Explicit `adopt: true` works even when a prior sync already moved head.
+      mocks.runPush.mockClear();
+      mocks.runSync.mockReturnValue({
+        synced: true,
+        headSha: FIX,
+        moved: false,
+      });
+      expect(
+        await runRoundFinish({
+          pr: 12,
+          planPath,
+          snapshotRound: 'round-1',
+          adopt: true,
+        }),
+      ).toMatchObject({ phase: 'done', adopted: true, sha: FIX });
+      expect(mocks.runPush).toHaveBeenCalledWith(
+        12,
+        undefined,
+        'round-1',
+        expect.any(Number),
+        true,
+      );
+
+      await expect(
+        runRoundFinish({ pr: 12, planPath, adopt: true, skipPush: true }),
+      ).rejects.toThrow(/--adopt cannot be used with --skip-push/);
     });
 
     it('answers budget without auto-discarding or replying when sync times out on its own submodule budget inside the call deadline', async () => {

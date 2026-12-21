@@ -89,7 +89,15 @@ const { connection, workspace, workspaceActions, active, activity } =
         retry: vi.fn(),
         archive: vi.fn(),
         undo: vi.fn(),
-        loadPreview: vi.fn(),
+        loadPreview: vi.fn().mockResolvedValue(undefined),
+        options: undefined as
+          | {
+              open: boolean;
+              sortBy?: string;
+              groupByParent?: boolean;
+              sourceType?: string;
+            }
+          | undefined,
       },
     };
   });
@@ -134,8 +142,14 @@ vi.mock('../../session-catalog/session-catalog-hooks', () => ({
 vi.mock('./use-activity-catalog', () => ({
   activityKey: (workspaceCwd: string, sessionId: string) =>
     JSON.stringify([workspaceCwd, sessionId]),
-  useActivityCatalog: (options: { open: boolean }) => {
+  useActivityCatalog: (options: {
+    open: boolean;
+    sortBy?: string;
+    groupByParent?: boolean;
+    sourceType?: string;
+  }) => {
     activity.open = options.open;
+    activity.options = options;
     return activity;
   },
 }));
@@ -979,5 +993,51 @@ describe('WebShellSidebar session grouping', () => {
         document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
       ).some((item) => item.textContent?.startsWith('Group by')),
     ).toBe(false);
+  });
+
+  it('mirrors selected sort and source in activity-date requests and falls back when opened', async () => {
+    connection.capabilities = {
+      ...capabilities,
+      features: [
+        ...capabilities.features,
+        'session_source_metadata',
+        'session_recency_sort',
+        'session_last_user_prompt_sort',
+        'session_parent_activity_sort',
+      ],
+    };
+    workspace.capabilities = connection.capabilities;
+    localStorage.setItem(
+      `web-shell:session-group-by:${window.location.origin}`,
+      'activityDate',
+    );
+    localStorage.setItem(
+      `web-shell:session-sort:${window.location.origin}`,
+      'lastUserPromptAt',
+    );
+    activity.entries = [activityEntry('alpha', '/tmp/project')];
+    renderSidebar();
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'lastUserPromptAt',
+      groupByParent: true,
+      sourceType: 'default',
+    });
+    const openActivity = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(openActivity).not.toBeNull();
+    await act(async () => {
+      clickSidebarElement(openActivity!, true);
+      await Promise.resolve();
+    });
+    await flushSidebar();
+    expect(activity.options).toMatchObject({
+      open: true,
+      sortBy: 'recencyAt',
+      groupByParent: false,
+    });
+    expect(activity.options?.sourceType).toBeUndefined();
   });
 });

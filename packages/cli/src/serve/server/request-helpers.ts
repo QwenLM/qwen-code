@@ -11,7 +11,7 @@ import {
 import type { Request, Response } from 'express';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { WorkspaceRequestContext } from '../workspace-service/index.js';
 
 export function sendJsonBodyParserError(res: Response, err: unknown): boolean {

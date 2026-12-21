@@ -7,7 +7,10 @@ import {
   getQwenOAuthConfig,
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
-import { loadSettings, SettingScope } from '../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import {
   getModelConfigurationKey,
   isImageModelConfiguration,

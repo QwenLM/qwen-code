@@ -4,13 +4,46 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { ruPlural } from '../../utils/plural.js';
+import { arPlural, ruPlural } from '../../utils/plural.js';
+
+function ruMainRequests(count: string | number | undefined): string {
+  return `${ruPlural(count, 'основной', 'основных', 'основных')} ${ruPlural(count, 'запрос', 'запроса', 'запросов')}`;
+}
+
+function ruLatest(count: string | number | undefined): string {
+  return ruPlural(count, 'Последний', 'Последние', 'Последние');
+}
+
+function ruTokenCount(count: string | number | undefined): string {
+  return ruPlural(
+    String(count ?? '').replace(/\D/g, ''),
+    'токен',
+    'токена',
+    'токенов',
+  );
+}
+
+function arMainRequests(count: string | number | undefined): string {
+  return arPlural(
+    count,
+    '0 طلبات رئيسية',
+    '1 طلب رئيسي',
+    'طلبين رئيسيين',
+    `${Number(count ?? 0)} طلبات رئيسية`,
+    `${Number(count ?? 0)} طلباً رئيسياً`,
+    `${Number(count ?? 0)} طلب رئيسي`,
+  );
+}
 
 type TokenUsageMessage =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `${v?.used} of ${v?.total} tokens used`,
+  'contextUsage.viewInConversation':
+    'Click to view the breakdown in the conversation.',
   'tokenUsage.total': 'Total tokens',
   'tokenUsage.avgLatency': 'Avg latency',
   'tokenUsage.firstToken': 'First token',
@@ -95,6 +128,10 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'Show fewer',
   'tokenUsage.approvalTimeNote':
     'Tool durations include time spent waiting for approval.',
+  'tokenUsage.executionOnlyTimeNote':
+    'Tool durations measure execution time only and exclude approval waits.',
+  'tokenUsage.toolTimingPartialNote':
+    'Tool timing covers only part of the recorded tool executions.',
   'tokenUsage.excludedTime': 'Excluded tool time',
   'tokenUsage.overlapTime': (v) => `Overlap: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Unallocated: ${v?.duration ?? ''}`,
@@ -143,6 +180,13 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     'Tool time is unavailable from this backend.',
   'tokenUsage.allModels': 'All models',
   'tokenUsage.otherModels': 'Other models',
+  'tokenUsage.otherTools': 'Other tools',
+  'tokenUsage.timelineSetupQueue': 'Setup & queue',
+  'tokenUsage.timelineApprovalWait': 'Approval wait',
+  'tokenUsage.timelineModelHook': 'Hook call',
+  'tokenUsage.timelineModelCompression': 'Context compression',
+  'tokenUsage.timelineChildAgent': 'Sub-agent',
+  'tokenUsage.timelineWorkflow': 'Workflow',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Cache: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% of ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -156,6 +200,16 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% cache hit`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Total ${v?.total ?? 0} · Input ${v?.input ?? 0} (cache ${v?.cached ?? 0}) · Output ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (incl. TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Recent ${v?.count ?? 0} ${Number(v?.count) === 1 ? 'main request' : 'main requests'} (generation only): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Model cumulative (incl. TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Model cumulative (generation only): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `Generation ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `Session avg ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'Live history · 1 min',
   'tokenUsage.history.minutesSection': 'By minute',
   'tokenUsage.history.cache': 'Cache hit',
@@ -174,6 +228,8 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
+  'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
   'tokenUsage.firstToken': '首 token',
@@ -254,6 +310,9 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `显示其余 ${v?.count ?? 0} 项 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
   'tokenUsage.approvalTimeNote': '工具耗时包含等待审批的时间。',
+  'tokenUsage.executionOnlyTimeNote':
+    '工具耗时仅统计执行阶段，不含等待审批的时间。',
+  'tokenUsage.toolTimingPartialNote': '工具耗时仅覆盖部分已记录的工具执行。',
   'tokenUsage.excludedTime': '未计入的工具耗时',
   'tokenUsage.overlapTime': (v) => `重叠：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未归类：${v?.duration ?? ''}`,
@@ -297,6 +356,13 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': '此后端不提供工具耗时。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '准备与排队',
+  'tokenUsage.timelineApprovalWait': '等待审批',
+  'tokenUsage.timelineModelHook': 'Hook 调用',
+  'tokenUsage.timelineModelCompression': '上下文压缩',
+  'tokenUsage.timelineChildAgent': '子智能体',
+  'tokenUsage.timelineWorkflow': '工作流',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `缓存：${v?.count ?? 0}（已统计 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -309,6 +375,16 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `缓存命中 ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `总计 ${v?.total ?? 0} · 输入 ${v?.input ?? 0}（缓存 ${v?.cached ?? 0}） · 输出 ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}最近 ${v?.count ?? 0} 次主对话生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}该模型累计有效速度（含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}该模型累计生成速度（不含首 token）：${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `纯生成 ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `会话均值 ${v?.speed ?? ''}`,
   'tokenUsage.history.title': '实时历史 · 分钟',
   'tokenUsage.history.minutesSection': '按分钟',
   'tokenUsage.history.cache': '缓存命中',
@@ -327,6 +403,10 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `Использовано ${v?.used} из ${v?.total} ${ruTokenCount(v?.total)}`,
+  'contextUsage.viewInConversation':
+    'Нажмите, чтобы открыть разбивку в разговоре.',
   'timeline.title': 'Хронология выполнения',
   'timeline.start': 'Начало',
   'timeline.end': 'Конец',
@@ -411,6 +491,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'Свернуть',
   'tokenUsage.approvalTimeNote':
     'Время инструментов включает ожидание подтверждения.',
+  'tokenUsage.executionOnlyTimeNote':
+    'Время инструментов учитывает только выполнение и не включает ожидание подтверждения.',
+  'tokenUsage.toolTimingPartialNote':
+    'Время инструментов охватывает только часть записанных запусков.',
   'tokenUsage.excludedTime': 'Время инструментов вне итога',
   'tokenUsage.overlapTime': (v) => `Пересечение: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Не распределено: ${v?.duration ?? ''}`,
@@ -459,6 +543,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
     'Время инструментов для этого бэкенда недоступно.',
   'tokenUsage.allModels': 'Все модели',
   'tokenUsage.otherModels': 'Другие модели',
+  'tokenUsage.otherTools': 'Другие инструменты',
+  'tokenUsage.timelineSetupQueue': 'Подготовка и очередь',
+  'tokenUsage.timelineApprovalWait': 'Ожидание подтверждения',
+  'tokenUsage.timelineModelHook': 'Вызов хука',
+  'tokenUsage.timelineModelCompression': 'Сжатие контекста',
+  'tokenUsage.timelineChildAgent': 'Субагент',
+  'tokenUsage.timelineWorkflow': 'Рабочий процесс',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Кэш: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% из ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -472,6 +563,17 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `${v?.percent ?? 0}% попаданий в кэш`,
   'tokenUsage.bar.detailTokens': (v) =>
     `Всего ${v?.total ?? 0} · Ввод ${v?.input ?? 0} (кэш ${v?.cached ?? 0}) · Вывод ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (с учётом TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}${ruLatest(v?.count)} ${v?.count ?? 0} ${ruMainRequests(v?.count)} (только генерация): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Накопленная скорость модели (с учётом TTFT): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}Накопленная скорость модели (только генерация): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `Генерация ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) =>
+    `Среднее за сессию ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'История в реальном времени · 1 мин',
   'tokenUsage.history.minutesSection': 'По минутам',
   'tokenUsage.history.cache': 'Попадания в кэш',
@@ -490,6 +592,9 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 };
 
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
+  'contextUsage.accessibleUsage': (v) =>
+    `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
+  'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'timeline.title': 'المخطط الزمني للتنفيذ',
   'timeline.start': 'البداية',
   'timeline.end': 'النهاية',
@@ -574,6 +679,10 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'عرض أقل',
   'tokenUsage.approvalTimeNote':
     'تشمل مدة استدعاء الأدوات وقت انتظار الموافقة.',
+  'tokenUsage.executionOnlyTimeNote':
+    'تقيس مدد الأدوات وقت التنفيذ فقط ولا تشمل وقت انتظار الموافقة.',
+  'tokenUsage.toolTimingPartialNote':
+    'يغطي توقيت الأدوات جزءاً فقط من عمليات تنفيذ الأدوات المسجّلة.',
   'tokenUsage.excludedTime': 'الوقت المستبعد من حساب الأدوات',
   'tokenUsage.overlapTime': (v) => `الوقت المتداخل: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) =>
@@ -619,6 +728,13 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': 'وقت الأدوات غير متوفر من هذا الخادم.',
   'tokenUsage.allModels': 'جميع النماذج',
   'tokenUsage.otherModels': 'نماذج أخرى',
+  'tokenUsage.otherTools': 'أدوات أخرى',
+  'tokenUsage.timelineSetupQueue': 'التهيئة والانتظار',
+  'tokenUsage.timelineApprovalWait': 'انتظار الموافقة',
+  'tokenUsage.timelineModelHook': 'استدعاء Hook',
+  'tokenUsage.timelineModelCompression': 'ضغط السياق',
+  'tokenUsage.timelineChildAgent': 'وكيل فرعي',
+  'tokenUsage.timelineWorkflow': 'سير العمل',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `التخزين المؤقت: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% من ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -631,6 +747,16 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.bar.cacheHit': (v) => `إصابة التخزين المؤقت ${v?.percent ?? 0}%`,
   'tokenUsage.bar.detailTokens': (v) =>
     `الإجمالي ${v?.total ?? 0} · الإدخال ${v?.input ?? 0} (الذاكرة المؤقتة ${v?.cached ?? 0}) · الإخراج ${v?.output ?? 0}`,
+  'tokenUsage.bar.speedRecentEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (شامل أول رمز): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedRecentGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}آخر ${arMainRequests(v?.count)} (التوليد فقط): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelEffective': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (شامل أول رمز): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedModelGeneration': (v) =>
+    `${v?.model ? `${v.model} · ` : ''}السرعة التراكمية للنموذج (التوليد فقط): ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedGenDetail': (v) => `التوليد ${v?.speed ?? ''}`,
+  'tokenUsage.bar.speedSessionAvg': (v) => `متوسط الجلسة ${v?.speed ?? ''}`,
   'tokenUsage.history.title': 'السجل المباشر · دقيقة',
   'tokenUsage.history.minutesSection': 'حسب الدقيقة',
   'tokenUsage.history.cache': 'إصابة التخزين المؤقت',

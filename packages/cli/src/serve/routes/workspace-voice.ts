@@ -21,8 +21,8 @@ import {
   loadSettings,
   SettingScope,
   type LoadedSettings,
-} from '../../config/settings.js';
-import { getWorkspaceTrustStatus } from '../../config/trustedFolders.js';
+} from '@qwen-code/settings/config/settings.js';
+import { getWorkspaceTrustStatus } from '@qwen-code/settings/config/trustedFolders.js';
 import {
   buildWorkspaceVoiceSettingsWrites,
   buildWorkspaceVoiceStatus,
@@ -36,18 +36,18 @@ import {
   type WorkspaceVoiceSettingsWrite,
   type WorkspaceVoiceTranscriptionInput,
   type WorkspaceVoiceTranscriptionResult,
-} from '../../services/voice-service.js';
-import { sanitizeVoiceErrorMessage } from '../../services/voice-transcriber.js';
+} from '@qwen-code/serve/support/services/voice-service.js';
+import { sanitizeVoiceErrorMessage } from '@qwen-code/serve/support/services/voice-transcriber.js';
 import {
   isVoiceEnabled,
   isVoiceMode,
   readVoiceModel,
-} from '../../services/voice-settings.js';
+} from '@qwen-code/serve/support/services/voice-settings.js';
 import {
   MAX_VOICE_LANGUAGE_LENGTH,
   MAX_VOICE_MODEL_LENGTH,
 } from '../validation-limits.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrites,
@@ -397,12 +397,14 @@ function loadVoiceSettings(deps: WorkspaceVoiceRouteDeps): LoadedSettings {
           skipLoadEnvironment: true,
           skipWorkspaceSettings: workspaceTrusted === false,
           workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         }
       : {
           consumeCorruptionEnvVars: true,
           skipLoadEnvironment: workspaceTrusted === false,
           skipWorkspaceSettings: workspaceTrusted === false,
           workspaceTrusted,
+          preserveInvalidWorkspaceSettings: true,
         },
   );
 }

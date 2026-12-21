@@ -556,6 +556,7 @@ export function createQwenAcpAdapter(
                 sessionId,
                 {
                   sessionId,
+                  _meta: { 'qwen.daemon.followupSuggestionCount': 0 },
                   prompt: [
                     {
                       type: 'text',

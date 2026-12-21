@@ -95,7 +95,6 @@ import {
   MAX_BACKGROUND_NOTIFICATION_QUEUE,
   type BackgroundNotificationKind,
   renderGoalContinuationTurn,
-  getApiHistoryPromptId,
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
@@ -104,7 +103,10 @@ import type {
   AgentLoopStopReason,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { findPlanModeEntryBatchBoundaryIndex } from '@qwen-code/qwen-code-core/core/plan-mode-entry-policy.js';
-import { logAgentLoopEntry } from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
+import {
+  finishHeldTurnTiming,
+  getActiveTurnTiming,
+} from '@qwen-code/qwen-code-core/core/turn-timing-tracker.js';
 import {
   startInkSharedLoopRound,
   type SharedLoopRound,
@@ -161,6 +163,7 @@ import { useStateAndRef } from './useStateAndRef.js';
 import { normalizePartList } from '../../utils/normalize-part-list.js';
 import { isInlineModelOverrideAllowed } from '../../utils/acpModelUtils.js';
 import type { UseHistoryManagerReturn } from './useHistoryManager.js';
+import { useRestorableToolCallCheckpoints } from './use-llm-stream-checkpoint.js';
 import {
   useReactToolScheduler,
   mapToDisplay as mapTrackedToolCallsToDisplay,
@@ -170,9 +173,6 @@ import {
   type TrackedExecutingToolCall,
   type TrackedWaitingToolCall,
 } from './useReactToolScheduler.js';
-import { atomicWriteJSON } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
-import { promises as fs } from 'node:fs';
-import path from 'node:path';
 import { useSessionStats } from '../contexts/SessionContext.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { t } from '../../i18n/index.js';
@@ -462,7 +462,7 @@ interface SharedToolBatchHandle {
 
 /**
  * A shared model round's tool calls, which run as one batch of the shared
- * loop on the TUI's scheduler (`experimental.unifiedAgentLoop`).
+ * loop on the TUI's scheduler.
  */
 interface SharedToolBatch {
   calls: ToolCallRequestInfo[];
@@ -537,11 +537,11 @@ function backgroundSlotsSpent(config: Config): boolean {
 }
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`): the
- * round and its tool batch run in one `runAgentLoop` call, which collects
- * the round's tool calls and turns the client's terminal events into a stop
- * reason. `loop` is the call once the processor started it; the caller
- * closes it, so a processor that leaves without the batch skips it.
+ * A round on the shared agent loop: the round and its tool batch run in one
+ * `runAgentLoop` call, which collects the round's tool calls and turns the
+ * client's terminal events into a stop reason. `loop` is the call once the
+ * processor started it; the caller closes it, so a processor that leaves
+ * without the batch skips it.
  */
 interface SharedModelRound {
   client: LlmClient;
@@ -826,6 +826,8 @@ export const useLlmStream = (
   const activeInteractionOwnerRef = useRef<
     NonNullable<ReturnType<typeof getActiveInteractionSpan>> | undefined
   >(undefined);
+  const activeTurnTimingOwnerRef =
+    useRef<ReturnType<typeof getActiveTurnTiming>>(undefined);
   const activeGoalTurnRef = useRef<GoalTurnBinding | null>(null);
   const activeGoalAdmissionRef = useRef<GoalTurnAdmission | null>(null);
   const goalTurnBindingsRef = useRef(new Map<string, GoalTurnBinding>());
@@ -1778,6 +1780,11 @@ export const useLlmStream = (
     }
     const activeInteractionPromptId = activeInteractionPromptIdRef.current;
     const activeInteractionOwner = activeInteractionOwnerRef.current;
+    finishHeldTurnTiming(
+      activeTurnTimingOwnerRef,
+      activeInteractionPromptId,
+      'cancelled',
+    );
     if (
       activeInteractionPromptId &&
       activeInteractionOwner &&
@@ -3020,7 +3027,11 @@ export const useLlmStream = (
           ? `accumulated enough tool screenshots to trigger compaction for ${activeModel}`
           : eventValue?.triggerReason === 'payload_overflow'
             ? `exceeded the endpoint request-body limit for ${activeModel}`
-            : `approached the input token limit for ${activeModel}`;
+            : eventValue?.triggerReason === 'stalled_tool_calls'
+              ? 'was automatically compacted because repeated tool calls made no progress'
+              : eventValue?.triggerReason === 'repetitive_tool_calls'
+                ? `was rejected for repetitive tool calls by ${activeModel} and was automatically compacted to recover`
+                : `approached the input token limit for ${activeModel}`;
       const warningSuffix = eventValue?.warning
         ? `\n⚠️ ${eventValue.warning}`
         : '';
@@ -3348,6 +3359,9 @@ export const useLlmStream = (
           if (trackInteractionOwner && streamInteractionOwner) {
             activeInteractionOwnerRef.current ??= streamInteractionOwner;
           }
+        }
+        if (trackInteractionOwner && promptId) {
+          activeTurnTimingOwnerRef.current ??= getActiveTurnTiming(promptId);
         }
         dualOutput?.processEvent(event);
         const modTurn = modTurnRef.current;
@@ -4536,6 +4550,7 @@ export const useLlmStream = (
           submitType !== SendMessageType.Steer
         ) {
           activeInteractionOwnerRef.current = undefined;
+          activeTurnTimingOwnerRef.current = undefined;
         }
       }
 
@@ -5024,7 +5039,6 @@ export const useLlmStream = (
                   }
                 : {}),
           };
-          logAgentLoopEntry(config, 'ink');
           const source: SharedModelRound = {
             client: llmClient,
             signal: providerSignal,
@@ -6361,6 +6375,9 @@ export const useLlmStream = (
         ) {
           abortControllerRef.current = null;
         }
+        if (activeInteractionPromptIdRef.current === promptId) {
+          finishHeldTurnTiming(activeTurnTimingOwnerRef, promptId, status);
+        }
         if (
           !promptId ||
           !interactionOwner ||
@@ -7461,9 +7478,7 @@ export const useLlmStream = (
       const ranCallIds = new Set<string>();
       let planModeEntryCallId: string | undefined;
       let batchEnded = false;
-      const abandonment = config.isEventBusAgentLoopEnabled?.('ink')
-        ? new AbortController()
-        : undefined;
+      const abandonment = new AbortController();
       let finishBatch!: () => void;
       const batchFinished = new Promise<void>((resolve) => {
         finishBatch = resolve;
@@ -7530,7 +7545,7 @@ export const useLlmStream = (
           return waitForModelStreamsIdle(batchFinished);
         },
         schedulerHold,
-        abandonment?.signal,
+        abandonment.signal,
       );
       const backgroundLaunchCallIds = new Set<string>();
       // Failed or abandoned batches roll back only their own replay answers.
@@ -7594,7 +7609,7 @@ export const useLlmStream = (
         }
         if (result.stop === 'cancelled' && settled.length === 0) {
           batchEnded = true;
-          if (!result.responses) abandonment?.abort();
+          if (!result.responses) abandonment.abort();
           let continuationOwner: ToolContinuationOwner | undefined;
           let goalBinding: GoalTurnBinding | undefined;
           for (const { callId, goalContext } of batch.calls) {
@@ -7766,94 +7781,15 @@ export const useLlmStream = (
     pendingToolCallGroupDisplay,
   ]);
 
-  useEffect(() => {
-    const saveRestorableToolCalls = async () => {
-      if (!config.getFileCheckpointingEnabled()) {
-        return;
-      }
-      const restorableToolCalls = toolCalls.filter(
-        (toolCall) =>
-          EDIT_TOOL_NAMES.has(toolCall.request.name) &&
-          toolCall.status === 'awaiting_approval' &&
-          !toolCall.request.isClientInitiated,
-      );
-
-      if (restorableToolCalls.length > 0) {
-        const checkpointDir = storage.getProjectTempCheckpointsDir();
-
-        if (!checkpointDir) {
-          return;
-        }
-
-        try {
-          await fs.mkdir(checkpointDir, { recursive: true });
-        } catch (error) {
-          if (!isNodeError(error) || error.code !== 'EEXIST') {
-            onDebugMessage(
-              `Failed to create checkpoint directory: ${getErrorMessage(error)}`,
-            );
-            return;
-          }
-        }
-
-        for (const toolCall of restorableToolCalls) {
-          const filePath = (toolCall.request.args['file_path'] ??
-            toolCall.request.args['notebook_path']) as string;
-          if (!filePath) {
-            onDebugMessage(
-              `Skipping restorable tool call due to missing file_path: ${toolCall.request.name}`,
-            );
-            continue;
-          }
-
-          try {
-            const promptId = toolCall.request.prompt_id;
-            const timestamp = new Date()
-              .toISOString()
-              .replace(/:/g, '-')
-              .replace(/\./g, '_');
-            const toolName = toolCall.request.name;
-            const fileName = path.basename(filePath);
-            const toolCallWithSnapshotFileName = `${timestamp}-${fileName}-${toolName}.json`;
-            const clientHistory = llmClient?.getHistoryShallow();
-            // JSON.stringify drops the Symbol-keyed prompt identity, so
-            // persist it as a parallel array for /restore to re-mark against.
-            const promptIds = clientHistory?.map(
-              (content) => getApiHistoryPromptId(content) ?? null,
-            );
-            const toolCallWithSnapshotFilePath = path.join(
-              checkpointDir,
-              toolCallWithSnapshotFileName,
-            );
-
-            await atomicWriteJSON(
-              toolCallWithSnapshotFilePath,
-              {
-                history,
-                clientHistory,
-                ...(promptIds?.some(Boolean) ? { promptIds } : {}),
-                toolCall: {
-                  callId: toolCall.request.callId,
-                  name: toolCall.request.name,
-                  args: toolCall.request.args,
-                },
-                promptId,
-                filePath,
-              },
-              { flush: false },
-            );
-          } catch (error) {
-            onDebugMessage(
-              `Failed to create checkpoint for ${filePath}: ${getErrorMessage(
-                error,
-              )}. This may indicate a problem with file system permissions.`,
-            );
-          }
-        }
-      }
-    };
-    saveRestorableToolCalls();
-  }, [toolCalls, config, onDebugMessage, history, llmClient, storage]);
+  useRestorableToolCallCheckpoints({
+    toolCalls,
+    config,
+    storage,
+    llmClient,
+    historyRef,
+    editToolNames: EDIT_TOOL_NAMES,
+    onDebugMessage,
+  });
 
   // ─── Unified notification queue (cron + background agents) ──────
   const notificationQueueRef = useRef<QueuedNotification[]>([]);

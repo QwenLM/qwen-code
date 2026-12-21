@@ -17,6 +17,14 @@ export const WORKTREE_LOCK_MESSAGES_EN: Record<string, MessageEntry> = {
     `A git lock (${v?.['lockPath'] ?? '.git/index.lock'}) appears to be stale and is blocking worktree creation. Verify no git process or other tool is using it, then remove the lock file and try again.`,
   'daemon.worktree.gitLockedStaleWithAge': (v) =>
     `A git lock (${v?.['lockPath'] ?? '.git/index.lock'}, ${v?.['age'] ?? ''} old) appears to be stale and is blocking worktree creation. Verify no git process or other tool is using it, then remove the lock file and try again.`,
+  'daemon.worktree.restoreCheckoutMissing':
+    "This session's worktree no longer exists. Archive or delete the session, or recreate the worktree and try again.",
+  'daemon.worktree.restoreSidecarMissing':
+    "This session's worktree metadata references a workspace that no longer exists. Archive or delete the session, or open it from its original workspace.",
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    "This session's worktree belongs to another workspace. Archive or delete the session, or open it from its original workspace.",
+  'daemon.worktree.restoreInvalid':
+    "This session's worktree state is invalid. Archive or delete the session, or recreate the worktree and try again.",
 };
 
 export const WORKTREE_LOCK_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -28,6 +36,14 @@ export const WORKTREE_LOCK_MESSAGES_ZH: Record<string, MessageEntry> = {
     `git 锁文件（${v?.['lockPath'] ?? '.git/index.lock'}）疑似已过期并阻塞了 worktree 创建。请确认没有 git 进程或其他工具正在使用它，再删除该锁文件并重试。`,
   'daemon.worktree.gitLockedStaleWithAge': (v) =>
     `git 锁文件（${v?.['lockPath'] ?? '.git/index.lock'}，已存在 ${v?.['age'] ?? ''}）疑似已过期并阻塞了 worktree 创建。请确认没有 git 进程或其他工具正在使用它，再删除该锁文件并重试。`,
+  'daemon.worktree.restoreCheckoutMissing':
+    '该会话的 worktree 已不存在。请归档或删除该会话，或重建 worktree 后重试。',
+  'daemon.worktree.restoreSidecarMissing':
+    '该会话的 worktree 元数据指向了一个不存在的工作区。请归档或删除该会话，或从其原始工作区打开。',
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    '该会话的 worktree 属于另一个工作区。请归档或删除该会话，或从其原始工作区打开。',
+  'daemon.worktree.restoreInvalid':
+    '该会话的 worktree 状态无效。请归档或删除该会话，或重建 worktree 后重试。',
 };
 
 export const WORKTREE_LOCK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -39,6 +55,14 @@ export const WORKTREE_LOCK_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `git 鎖定檔案（${v?.['lockPath'] ?? '.git/index.lock'}）疑似已過期並阻塞了 worktree 建立。請確認沒有 git 程序或其他工具正在使用它，再刪除該鎖定檔案並重試。`,
   'daemon.worktree.gitLockedStaleWithAge': (v) =>
     `git 鎖定檔案（${v?.['lockPath'] ?? '.git/index.lock'}，已存在 ${v?.['age'] ?? ''}）疑似已過期並阻塞了 worktree 建立。請確認沒有 git 程序或其他工具正在使用它，再刪除該鎖定檔案並重試。`,
+  'daemon.worktree.restoreCheckoutMissing':
+    '該會話的 worktree 已不存在。請歸檔或刪除該會話，或重建 worktree 後重試。',
+  'daemon.worktree.restoreSidecarMissing':
+    '該會話的 worktree 中繼資料指向了不存在的工作區。請歸檔或刪除該會話，或從其原始工作區開啟。',
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    '該會話的 worktree 屬於另一個工作區。請歸檔或刪除該會話，或從其原始工作區開啟。',
+  'daemon.worktree.restoreInvalid':
+    '該會話的 worktree 狀態無效。請歸檔或刪除該會話，或重建 worktree 後重試。',
 };
 
 export const WORKTREE_LOCK_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -50,6 +74,14 @@ export const WORKTREE_LOCK_MESSAGES_RU: Record<string, MessageEntry> = {
     `Файл блокировки git (${v?.['lockPath'] ?? '.git/index.lock'}), по-видимому, устарел и блокирует создание worktree. Убедитесь, что его не использует процесс git или другой инструмент, затем удалите файл блокировки и повторите попытку.`,
   'daemon.worktree.gitLockedStaleWithAge': (v) =>
     `Файл блокировки git (${v?.['lockPath'] ?? '.git/index.lock'}, возраст: ${v?.['age'] ?? ''}), по-видимому, устарел и блокирует создание worktree. Убедитесь, что его не использует процесс git или другой инструмент, затем удалите файл блокировки и повторите попытку.`,
+  'daemon.worktree.restoreCheckoutMissing':
+    'Worktree этой сессии больше не существует. Архивируйте или удалите сессию либо пересоздайте worktree и повторите попытку.',
+  'daemon.worktree.restoreSidecarMissing':
+    'Метаданные worktree этой сессии указывают на рабочее пространство, которого больше не существует. Архивируйте или удалите сессию либо откройте её в исходном рабочем пространстве.',
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    'Worktree этой сессии принадлежит другому рабочему пространству. Архивируйте или удалите сессию либо откройте её в исходном рабочем пространстве.',
+  'daemon.worktree.restoreInvalid':
+    'Состояние worktree этой сессии недействительно. Архивируйте или удалите сессию либо пересоздайте worktree и повторите попытку.',
 };
 
 export const WORKTREE_LOCK_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -61,4 +93,12 @@ export const WORKTREE_LOCK_MESSAGES_AR: Record<string, MessageEntry> = {
     `يبدو أن ملف قفل git (${v?.['lockPath'] ?? '.git/index.lock'}) قديم ويمنع إنشاء شجرة العمل. تأكد من عدم استخدامه بواسطة عملية git أو أداة أخرى، ثم احذف ملف القفل وأعد المحاولة.`,
   'daemon.worktree.gitLockedStaleWithAge': (v) =>
     `يبدو أن ملف قفل git (${v?.['lockPath'] ?? '.git/index.lock'}، منذ ${v?.['age'] ?? ''}) قديم ويمنع إنشاء شجرة العمل. تأكد من عدم استخدامه بواسطة عملية git أو أداة أخرى، ثم احذف ملف القفل وأعد المحاولة.`,
+  'daemon.worktree.restoreCheckoutMissing':
+    'شجرة عمل هذه الجلسة لم تعد موجودة. أرشِف الجلسة أو احذفها، أو أعد إنشاء شجرة العمل وحاول مرة أخرى.',
+  'daemon.worktree.restoreSidecarMissing':
+    'تشير بيانات وصفية لشجرة عمل هذه الجلسة إلى مساحة عمل لم تعد موجودة. أرشِف الجلسة أو احذفها، أو افتحها من مساحة العمل الأصلية.',
+  'daemon.worktree.restoreSidecarForeignWorkspace':
+    'تنتمي شجرة عمل هذه الجلسة إلى مساحة عمل أخرى. أرشِف الجلسة أو احذفها، أو افتحها من مساحة العمل الأصلية.',
+  'daemon.worktree.restoreInvalid':
+    'حالة شجرة عمل هذه الجلسة غير صالحة. أرشِف الجلسة أو احذفها، أو أعد إنشاء شجرة العمل وحاول مرة أخرى.',
 };

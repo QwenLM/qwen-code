@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import * as settingsRuntime from '../config/settings.js';
+import * as settingsRuntime from '@qwen-code/settings/config/settings.js';
 import { runQwenServe } from './run-qwen-serve.js';
 
 // Dual-role fake ACP worker:

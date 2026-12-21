@@ -29,7 +29,7 @@ import {
   writeStderrLine,
   writeStderrLineSafe,
   writeStdoutLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 export interface RegisterWorkspaceLocalControlRoutesDeps {
   service: LocalControlService;

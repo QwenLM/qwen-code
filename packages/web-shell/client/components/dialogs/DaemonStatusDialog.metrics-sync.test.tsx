@@ -639,6 +639,21 @@ describe('DaemonStatusDialog metrics sync and touch', () => {
     });
     expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
     expect(container.querySelector('[data-metrics-sync-clear]')).not.toBeNull();
+
+    // Pin again, then tap a metrics group chip: the group bar is an inside
+    // surface, so the pinned comparison survives the filter click (guards
+    // `[data-metrics-group-bar]` in the outside-tap exemption chain).
+    const latencyChip = container.querySelector<HTMLButtonElement>(
+      '[data-metrics-group="latency"]',
+    )!;
+    act(() => {
+      latencyChip.dispatchEvent(mkTouch('pointerdown', 20, 60, 660));
+      latencyChip.dispatchEvent(mkTouch('pointerup', 20, 60, 660));
+      latencyChip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(latencyChip.getAttribute('aria-pressed')).toBe('true');
+    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
+    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(5);
   });
 
   it('never re-arms an evicted pin when the same timestamp reappears in a later poll', () => {

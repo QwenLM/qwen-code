@@ -14,7 +14,7 @@ import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ManagedRuntimeOutcomeUnknownError } from '@qwen-code/qwen-code-core/services/execution-environment.js';
 import { promptIdContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import type { LocalManagedRuntimeOutcomes } from '@qwen-code/qwen-code-core/managed-runtime/managed-runtime-outcomes.js';
-import { processBootLoaderEnv } from '../config/shared-env-keys.js';
+import { processBootLoaderEnv } from '@qwen-code/settings/config/shared-env-keys.js';
 import { createServer } from 'node:http';
 import { MANAGED_RUNTIME_TOOL_RESULT_BODY_LIMIT_BYTES } from './managed-runtime-attestation-contract.js';
 import {

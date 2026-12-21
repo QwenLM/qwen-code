@@ -416,7 +416,7 @@ public class JdbcHarnessPlacementStore
         return rows.isEmpty() ? null : rows.getFirst();
     }
 
-    /** Writer acquisition consumes the claim; the caller already holds the placement row lock. */
+    /** Writer acquisition consumes the claim; the caller already holds the Session row lock. */
     static void consumeClaim(JdbcTemplate jdbc, String tenant, String session) {
         jdbc.update("UPDATE ma_session SET harness_claim_requested_at = NULL, harness_claim_reserved_until = NULL"
                 + " WHERE tenant_id = ? AND session_id = ?"

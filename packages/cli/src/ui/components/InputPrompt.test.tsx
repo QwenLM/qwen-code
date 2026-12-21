@@ -19,7 +19,7 @@ import {
 } from './InputPrompt.js';
 import { useTextBuffer, type TextBuffer } from './shared/text-buffer.js';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { ApprovalMode } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';

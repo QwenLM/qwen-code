@@ -26,6 +26,8 @@ import type {
   PartListUnion,
   GenerateContentResponse,
 } from '@google/genai';
+import { StalledToolError } from './stalled-tool-guard.js';
+import { LoopType } from '../telemetry/types.js';
 import { reportError } from '../utils/errorReporting.js';
 import type { LlmChat } from './llm-chat.js';
 import { StreamEventType } from './llm-chat.js';
@@ -226,6 +228,16 @@ describe('Turn', () => {
     mockMaybeIncludeSchemaDepthContext.mockResolvedValue(undefined);
     return collect(turn.run('test-model', req, new AbortController().signal));
   };
+
+  it('reports an exhausted tool loop separately from provider errors', async () => {
+    expect(await runFailing(new StalledToolError('No progress'))).toEqual([
+      {
+        type: LlmEventType.LoopDetected,
+        value: { loopType: LoopType.STALLED_TOOL_CALLS },
+      },
+    ]);
+    expect(reportError).not.toHaveBeenCalled();
+  });
   /** A part-list summary as reportError receives it (history tail entries also carry `role`). */
   const summary = (
     partCount: number,
@@ -307,6 +319,34 @@ describe('Turn', () => {
       expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
         isSessionTurn: true,
         ledgerTurnKey: 'goal-prompt/goal/goal-runtime:t1',
+      });
+    });
+    it('forwards deliveredNotificationTurn to the chat send options (#12042)', async () => {
+      const isolated = new Turn(
+        { sendMessageStream: mockSendMessageStream } as unknown as LlmChat,
+        'notif-prompt',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        false,
+        undefined,
+        undefined,
+        true,
+      );
+      for await (const event of isolated.run(
+        'test-model',
+        [{ text: '<task-notification>done</task-notification>' }],
+        new AbortController().signal,
+      )) {
+        expect(event).toBeDefined();
+      }
+      expect(mockSendMessageStream.mock.lastCall?.[4]).toEqual({
+        deliveredNotificationTurn: true,
       });
     });
     it('should yield content events for text parts', async () => {

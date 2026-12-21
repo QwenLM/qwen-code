@@ -106,6 +106,7 @@ let workspaceActions: {
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
 };
@@ -278,6 +279,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
@@ -797,23 +799,43 @@ describe('SessionOverviewPanel', () => {
     expect(container!.textContent).toContain('Page 1 of 1');
     expect(footerButton('Open in new tab')).toBeNull();
     act(() => setInputValue(container!.querySelector('input')!, 'Run'));
-    expect(container!.textContent).toContain('No data');
+    expect(container!.textContent).toContain('No matching sessions');
     act(() => click(statusFilterButton('Running')));
     expect(rowTitles()).toHaveLength(10);
     expect(statusFilterButton('Idle').textContent).toContain('0');
+  });
+
+  it('distinguishes a status filter with no matches from first use', () => {
+    sessionsState.sessions = [];
+    render();
+    act(() => click(statusFilterButton('Needs attention')));
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('No matching sessions');
   });
 
   it('renders an empty state when there are no sessions', () => {
     render();
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No sessions yet');
+    expect(empty?.textContent).toContain('Send a message to start a session');
+    act(() => setInputValue(container!.querySelector('input')!, 'zzz'));
+    expect(empty?.textContent).toBe('No matching sessions');
     expect(footerButton('Refresh')).not.toBeNull();
+  });
+
+  it('waits for sessions before showing guidance', () => {
+    sessionsState.loading = true;
+    render();
+    const empty = container!.querySelector('[data-slot="data-table-empty"]');
+    expect(empty?.textContent).toBe('Loading sessions…');
   });
 
   it('keeps manual refresh available when the initial load fails', async () => {
     sessionsState.error = new Error('offline');
     render();
+    expect(
+      container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
+    ).toBe('Failed to load sessions: offline');
     act(() => click(footerButton('Refresh')!));
     await flushAsync();
     expect(sessionsReload).toHaveBeenCalledOnce();
@@ -2038,7 +2060,7 @@ describe('SessionOverviewPanel', () => {
     });
     const empty = container!.querySelector('[data-slot="data-table-empty"]');
     expect(empty?.closest('tbody')).not.toBeNull();
-    expect(empty?.textContent).toContain('No data');
+    expect(empty?.textContent).toContain('No matching sessions');
   });
 
   it('filters rows by workspace via the multi-select panel', async () => {
@@ -2100,7 +2122,7 @@ describe('SessionOverviewPanel', () => {
     act(() => click(payments));
     expect(
       container!.querySelector('[data-slot="data-table-empty"]')?.textContent,
-    ).toContain('No data');
+    ).toContain('No matching sessions');
     expect(
       container!.querySelector('button[aria-label^="Filter by workspace:"]'),
     ).not.toBeNull();

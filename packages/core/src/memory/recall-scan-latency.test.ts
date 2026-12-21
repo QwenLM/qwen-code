@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { getAutoMemoryFilePath } from './paths.js';
 import { resolveRelevantAutoMemoryPromptForQuery } from './recall.js';
+import { clearAutoMemoryScanCaches } from './recall-scan-cache.js';
 import type { AutoMemoryDocumentCache } from './scan.js';
 import { selectRelevantAutoMemoryDocumentsByModel } from './relevanceSelector.js';
 import { ensureAutoMemoryScaffold } from './store.js';
@@ -474,6 +475,7 @@ describe('auto-memory recall scan latency', () => {
 
       const samples: number[] = [];
       for (let i = 0; i < REPEATS; i += 1) {
+        clearAutoMemoryScanCaches();
         samples.push(await measureTimeToFastResultMs(projectRoot));
       }
       samples.sort((a, b) => a - b);

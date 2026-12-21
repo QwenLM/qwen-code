@@ -39,7 +39,7 @@ export function createGeneratedUiServer(
   server.registerTool(
     'generated_ui_show',
     {
-      description: `Show one complete local interactive view in the conversation for parameter simulation, option comparison or a small list the user keeps editing. Use it when the user wants to adjust values and see results in the chat; write files instead only when the user asks for a file, page or project code. Supply title, readable summary, HTML body, CSS and JavaScript using the documented ui.on/input/text/html/value API. ${stateDescription} ${effectDescription} JavaScript runs in an isolated bounded interpreter, without browser DOM, network, imports, timers, Intl, files or MCP tools/messages. Before display, the initial calculation is checked once in the same interpreter against the initial input values in the markup; a VIEW_ERROR result names the problem so you can correct the document. ${revisionDescription} Field limits: title 120, summary 2000, HTML 12000, CSS 6000, JavaScript 12000 characters; complete result must fit 24000 characters and UTF-8 bytes. Use the generated-ui skill for the API and examples.`,
+      description: `Show one complete local interactive view in the conversation for parameter simulation, option comparison or a small list the user keeps editing. Use it when the user wants to adjust values and see results in the chat; write files instead only when the user asks for a file, page or project code. Supply title, readable summary, HTML body, CSS and JavaScript using the documented ui.on/input/text/html/value API. ${stateDescription} ${effectDescription} JavaScript runs in an isolated bounded interpreter, without browser DOM, network, imports, timers, Intl, files or MCP tools/messages. Before display, the initial calculation is checked once in the same interpreter against the initial input values in the markup; a VIEW_ERROR result names the problem so you can correct the document. ${revisionDescription} You cannot remove a card once it is shown. If you showed one by mistake, say so in your reply; do not call again, for example with placeholder content, to cancel it. Field limits: title 120, summary 2000, HTML 12000, CSS 6000, JavaScript 12000 characters; complete result must fit 24000 characters and UTF-8 bytes. Use the generated-ui skill for the API and examples.`,
       inputSchema: z.strictObject(showInputSchema.shape, {
         error: (issue) =>
           issue.code === 'unrecognized_keys'
@@ -74,7 +74,7 @@ export function createGeneratedUiServer(
           content: [
             {
               type: 'text',
-              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.${revisionRetry}`,
+              text: `VIEW_ERROR: ${problem} Nothing was displayed. Correct the document and call generated_ui_show again with all five required fields.${revisionRetry} If the view is not needed, do not call generated_ui_show again; reply in text instead.`,
             },
           ],
         };

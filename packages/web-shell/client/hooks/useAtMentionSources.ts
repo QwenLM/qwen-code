@@ -522,6 +522,31 @@ export function createFileProvider(
   };
 }
 
+export function isSessionReferenceSource(session: DaemonSessionSummary) {
+  return (
+    !session.isArchived &&
+    session.lastUserPromptAt !== undefined &&
+    session.sourceType !== 'standalone' &&
+    !(
+      session.sourceType === 'default' &&
+      session.sourceId?.startsWith('realtime_voice:')
+    )
+  );
+}
+
+export function createSessionReferenceTag(
+  sessionId: string,
+  displayName?: string | null,
+) {
+  const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+  return {
+    id: serialized,
+    kind: 'session',
+    value: sanitizeDisplayText(displayName ?? '') ?? sessionId,
+    serialized,
+  } satisfies WebShellComposerTag;
+}
+
 export function createSessionProvider(
   getActions: () => AtMentionWorkspaceActions | undefined,
   getCache: () => BuiltinProviderCache,
@@ -549,27 +574,16 @@ export function createSessionProvider(
         .filter(
           (session) =>
             session.sessionId !== currentSessionId &&
-            session.lastUserPromptAt !== undefined &&
-            session.sourceType !== 'standalone' &&
-            !(
-              session.sourceType === 'default' &&
-              session.sourceId?.startsWith('realtime_voice:')
-            ),
+            isSessionReferenceSource(session),
         )
         .map(({ sessionId, displayName }) => {
-          const title = sanitizeDisplayText(displayName ?? '') ?? sessionId;
-          const serialized = `@${SESSION_REFERENCE_PREFIX}${sessionId}`;
+          const composerTag = createSessionReferenceTag(sessionId, displayName);
           return {
             id: sessionId,
-            label: title,
+            label: composerTag.value,
             detail: sessionId,
-            insertText: `${serialized} `,
-            composerTag: {
-              id: serialized,
-              kind: 'session',
-              value: title,
-              serialized,
-            },
+            insertText: `${composerTag.serialized} `,
+            composerTag,
           };
         })
         .filter((item) => matchesQuery(needle, item.label, item.id));
