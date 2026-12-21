@@ -83,6 +83,54 @@ const EN_MESSAGES: ModelHealthMessages = {
     unknown: 'unknown error',
   },
 };
+const JA_MESSAGES: ModelHealthMessages = {
+  sortDefault: 'デフォルト',
+  sortHealth: '健全性と速度',
+  sortButtonAriaLabel: 'モデルの並び順をデフォルトと正常性/速度で切り替え',
+  sourceProviderDetail: 'ソース: モデルプロバイダー',
+  sourceLocalDetail: 'ソース: ローカル 15 分の観測',
+  localFaultOverrideDetail: 'このデーモンでローカルの障害を検出しました',
+  statusHealthy: '正常',
+  statusDegraded: '機能低下',
+  statusUnhealthy: '異常',
+  statusUnknown: 'データなし',
+  tokPerSec: (v) => `${v}tok/s`,
+  secondsShort: (s) => `${s}s`,
+  ttftLabel: (s) => `TTFT P50: ${s}s`,
+  genSpeedLabel: (tps) => `生成: ${tps}tok/s`,
+  errorRateLabel: (errors, requests, pct) =>
+    `エラー: ${errors}/${requests} (${pct}%)`,
+  errorRatePctOnly: (pct) => `エラー率: ${pct}%`,
+  errorCountShort: (count) => `err×${count}`,
+  errorPctShort: (pct) => `err ${pct}%`,
+  activeSessionsShort: (count) => `${count} アクティブ`,
+  activeSessionsDetail: (count) => `アクティブなセッション (5分): ${count}`,
+  recentErrorDetail: (label, ago) => `前回のエラー: ${label} (${ago})`,
+  noteDetail: (note) => `プロバイダーからの注意: ${note}`,
+  justNow: 'たった今',
+  secondsAgo: (s) => `${s}秒前`,
+  minutesAgo: (m) => `${m}分前`,
+  hoursAgo: (h) => `${h}時間前`,
+  reasonLabels: {
+    rate_limited: 'レート制限中',
+    permission_denied: '権限 / クォータ',
+    authentication_failed: '認証に失敗しました',
+    payment_required: '課金設定が必要',
+    quota_exceeded: 'クォータ超過',
+    timeout: 'タイムアウト',
+    server_error: 'サーバーエラー',
+    overloaded: '過負荷',
+    network_error: 'ネットワークエラー',
+    cancelled: 'キャンセル済み',
+    context_length_exceeded: 'コンテキスト長を超過しました',
+    content_filtered: 'コンテンツがフィルタリングされました',
+    not_found: '見つかりません',
+    invalid_request: '無効なリクエスト',
+    service_unavailable: 'サービス利用不可',
+    invalid_response: '無効なレスポンス',
+    unknown: '不明なエラー',
+  },
+};
 
 const ZH_CN_MESSAGES: ModelHealthMessages = {
   sortDefault: '默认顺序',
@@ -189,6 +237,9 @@ export function getModelHealthMessages(locale?: string): ModelHealthMessages {
   }
   if (lower.startsWith('zh')) {
     return ZH_CN_MESSAGES;
+  }
+  if (lower.startsWith('ja')) {
+    return JA_MESSAGES;
   }
   return EN_MESSAGES;
 }

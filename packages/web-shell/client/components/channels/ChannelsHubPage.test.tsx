@@ -264,11 +264,15 @@ describe('ChannelsHubPage', () => {
     expect(Object.keys(hubMessages.CHANNELS_HUB_MESSAGES_AR).sort()).toEqual(
       enKeys,
     );
+    expect(Object.keys(hubMessages.CHANNELS_HUB_MESSAGES_JA).sort()).toEqual(
+      enKeys,
+    );
     expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_EN).toEqual({});
     expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_ZH).toEqual({});
     expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_ZH_TW).toEqual({});
     expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_RU).toEqual({});
     expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_AR).toEqual({});
+    expect(hubMessagesStub.CHANNELS_HUB_MESSAGES_JA).toEqual({});
 
     const viteLibConfig = readFileSync(
       resolve(import.meta.dirname, '../../../vite.lib.config.ts'),

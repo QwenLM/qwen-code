@@ -186,6 +186,188 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.side.removedWorktreeUnsupported':
     'This session’s worktree was removed on disk.',
 };
+export const EVENT_INBOX_MESSAGES_JA: Record<string, MessageEntry> = {
+  'eventInbox.watchOverdue': '監視チェックが期限超過',
+  'eventInbox.watchReadOnly':
+    '読み取り専用: PR ウォッチを更新し、オーナーのセッションとワークスペースへのアクセスを確認します。',
+  'eventInbox.dismissUnavailable': '永続的な非表示は利用できません。',
+  'eventInbox.navTitle': 'イベント受信トレイ',
+  'eventInbox.navAttention': (v) =>
+    `イベント受信トレイ · ${v?.['count'] ?? 0} 件が対応必要`,
+  'eventInbox.fix': 'PR を修正…',
+  'eventInbox.fixPrompt': (v) =>
+    `現在のヘッドを確認: ${v?.['pr']}。このシグナルに対処してください: ${v?.['name']}. 変更を検証して結果を報告してください。レビューをマージしたり却下したりしないでください。`,
+  'eventInbox.title': 'イベント受信トレイ',
+  'eventInbox.agent.title': '受信トレイエージェント',
+  'eventInbox.agent.model': 'アシスタントモデルを選択',
+  'eventInbox.agent.notice':
+    '読み取り専用です。分析または質問を行った場合にのみ、フィルターに関係なく、許可されたすべてのワークスペースのイベント要約が選択したモデルに送信されます。',
+  'eventInbox.agent.noticeCopilot':
+    '分析は読み取り専用です。提案された操作は承認後にのみ実行されます。分析や質問を行う際は、フィルターに関係なく、許可されたすべてのワークスペースのイベント概要が選択したモデルに送信されます。',
+  'eventInbox.agent.analyze': '分析',
+  'eventInbox.agent.ask': '質問',
+  'eventInbox.agent.question': 'これらのイベントについて質問…',
+  'eventInbox.agent.you': 'あなた',
+  'eventInbox.agent.human': '人間の対応が必要',
+  'eventInbox.agent.watch': '監視',
+  'eventInbox.agent.info': '参考情報',
+  'eventInbox.agent.failed': '分析に失敗しました。もう一度お試しください。',
+  'eventInbox.agent.unavailable': 'セッションのプレビューはありません。',
+  'eventInbox.agent.statsTotal': (v) => `${v?.['count'] ?? 0} 件のイベント`,
+  'eventInbox.agent.statsClustered': (v) => `${v?.['count'] ?? 0} 件分類済み`,
+  'eventInbox.agent.statsAutoClean': (v) => `${v?.['count'] ?? 0} 自動クリーン`,
+  'eventInbox.agent.statsSuppressed': (v) =>
+    `${v?.['count'] ?? 0} 件のアクティブを非表示`,
+  'eventInbox.agent.actionPlanTitle': '提案されたアクション',
+  'eventInbox.agent.selectAll': '実行可能なものをすべて選択',
+  'eventInbox.agent.clearSelection': 'クリア',
+  'eventInbox.agent.approveAndRun': (v) =>
+    `承認して実行 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.executing': '実行中…',
+  'eventInbox.agent.executeFailed': '実行に失敗しました。再試行してください。',
+  'eventInbox.agent.executionUnavailable':
+    'このデーモンではアクションを実行できません。',
+  'eventInbox.agent.promptPreviewLabel': '送信するプロンプト',
+  'eventInbox.agent.inspectSource': 'セッションをプレビュー',
+  'eventInbox.agent.escalationsTitle': '人間の判断が必要',
+  'eventInbox.agent.deferredTitle': '延期 / 手動のみ',
+  'eventInbox.agent.readOnlyBadge': '読み取り専用',
+  'eventInbox.agent.kind.archive_session': 'セッションをアーカイブ',
+  'eventInbox.agent.kind.dispatch_playbook': 'ディスパッチプレイブック',
+  'eventInbox.agent.kind.escalate_human': '人間へのエスカレーション',
+  'eventInbox.agent.kind.defer': '保留',
+  'eventInbox.agent.risk.low': '低リスク',
+  'eventInbox.agent.risk.medium': '中程度のリスク',
+  'eventInbox.agent.risk.high': '高リスク',
+  'eventInbox.agent.status.succeeded': '成功',
+  'eventInbox.agent.status.skipped_stale': 'スキップ (情報が古い)',
+  'eventInbox.agent.status.skipped_busy': 'スキップ (使用中)',
+  'eventInbox.agent.status.skipped_watching': 'スキップ (監視中)',
+  'eventInbox.agent.status.failed': '失敗',
+  'eventInbox.agent.status.undone': '取り消し済み',
+  'eventInbox.agent.auditTitle': (v) => `実行した操作 (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.undo': '元に戻す',
+  'eventInbox.agent.undoFailed':
+    '元に戻せませんでした。もう一度お試しください。',
+  'eventInbox.agent.groupsTitle': (v) => `グループ (${v?.['count'] ?? 0})`,
+  'eventInbox.agent.showMore': (v) => `表示 ${v?.['count'] ?? 0} 件追加`,
+  'eventInbox.agent.autopilotOn': 'オートパイロット: オン',
+  'eventInbox.agent.autopilotOff': 'オートパイロット: オフ',
+  'eventInbox.agent.autopilotHint':
+    'マージ済み PR のセッションが落ち着いた時点で、モデルを呼び出さずに自動でアーカイブします。いつでも元に戻せます。',
+  'eventInbox.agent.autopilotCount': (v) =>
+    `${v?.['count'] ?? 0} 自動アーカイブ済み`,
+  'eventInbox.agent.autopilotFailed':
+    'オートパイロットを更新できませんでした。',
+  'eventInbox.agent.autopilotOverridden':
+    '設定を保存しましたが、現在は優先度の高い設定により制限されています。',
+  'eventInbox.agent.autopilotBadge': '自動',
+  'eventInbox.subtitle':
+    'セッションをその場で処理できる状態遷移トリアージキュー',
+  'eventInbox.tab.inbox': '受信トレイ',
+  'eventInbox.tab.all': 'すべてのアクティビティ',
+  'eventInbox.tab.resolved': '解決済み',
+  'eventInbox.filter.all': 'すべて',
+  'eventInbox.filter.blocking': 'ブロック中',
+  'eventInbox.filter.error': 'エラー',
+  'eventInbox.filter.completed': '完了済み',
+  'eventInbox.filter.pr': 'PR イベント',
+  'eventInbox.filter.ops': 'バックグラウンドと操作',
+  'eventInbox.searchPlaceholder': 'イベント、セッション、ブランチ、PR を検索…',
+  'eventInbox.workspaceAll': 'すべてのワークスペース',
+  'eventInbox.workspaceStandalone': 'スタンドアロン',
+  'eventInbox.archiveMerged': '表示中のマージ済みセッションをアーカイブ',
+  'eventInbox.releaseIdle': '表示中のアイドル状態のセッションを解放',
+  'eventInbox.archiveSelected': '選択したイベントのセッションをアーカイブ',
+  'eventInbox.releaseSelected':
+    '選択したアイドル状態のセッションのメモリを解放',
+  'eventInbox.stopSelected': '選択した実行中のセッションを停止',
+  'eventInbox.ackSelected': '選択したイベントを完了にする',
+  'eventInbox.refresh': '更新',
+  'eventInbox.binding.all': 'すべての PR バインディング',
+  'eventInbox.binding.exclude': 'レビュー/検証を除外',
+  'eventInbox.binding.only': 'レビュー/検証のみ',
+  'eventInbox.binding.merged': 'マージ済みレビュー/検証',
+  'eventInbox.binding.onlyField': 'バインディングによる PR を含める',
+  'eventInbox.binding.excludeField': 'バインディングで PR を除外',
+  'eventInbox.restore': '再度開く',
+  'eventInbox.batchDone': '完了としてマーク済み',
+  'eventInbox.undo': '元に戻す',
+  'eventInbox.clear': 'ローカル無視設定をクリア',
+  'eventInbox.clearConfirm':
+    'このブラウザー内のすべてのワークスペースのローカル無視設定をクリアしますか？ まだアクティブなイベントは再表示されます。',
+  'eventInbox.ackVisible': '表示中の対象イベントを完了にする',
+  'eventInbox.ackVisibleCount': (v) => `完了 (${v?.['count'] ?? 0})`,
+  'eventInbox.severity.p0': 'P0 ブロッキング',
+  'eventInbox.severity.p1': 'P1 アクション',
+  'eventInbox.severity.p2': 'P2 アクティビティ',
+  'eventInbox.liveEdge': '新規',
+  'eventInbox.occurrences': (v) => `×${v?.['count'] ?? 1} 回`,
+  'eventInbox.durationSec': (v) => `${v?.['seconds'] ?? 0}秒`,
+  'eventInbox.durationMin': (v) => `${v?.['minutes'] ?? 0}分`,
+  'eventInbox.parentSession': (v) => `親: ${v?.['name'] ?? ''}`,
+  'eventInbox.kind.permission_requested': '承認を待機中',
+  'eventInbox.kind.question_asked': '回答を待機中',
+  'eventInbox.kind.sub_session_failed': 'サブセッションが失敗しました',
+  'eventInbox.kind.turn_errored': 'ターンが失敗しました',
+  'eventInbox.kind.daemon_issue': 'デーモンアラート',
+  'eventInbox.kind.pr_attention': (v) =>
+    `PR #${v?.['pr'] ?? ''} には対応が必要です`,
+  'eventInbox.kind.sub_session_completed': 'サブセッションが完了しました',
+  'eventInbox.kind.turn_completed': 'ターン完了',
+  'eventInbox.kind.pr_merged_cleanup': (v) =>
+    `PR #${v?.['pr'] ?? ''} マージ済み — アーカイブ可能`,
+  'eventInbox.kind.pr_ready_to_merge': (v) =>
+    `PR #${v?.['pr'] ?? ''} 件がマージ可能`,
+  'eventInbox.kind.background_running': 'アクティブ / バックグラウンド作業',
+  'eventInbox.kind.session_idle_resident': 'メモリ上でアイドル (解放可能)',
+  'eventInbox.prTransition': (v) =>
+    `変更: ${v?.['from'] ?? ''} → ${v?.['to'] ?? ''}`,
+  'eventInbox.resolved.auto_resolved': '自動解決済み',
+  'eventInbox.resolved.acked': '完了としてマーク済み',
+  'eventInbox.empty.inboxTitle': '受信トレイは空です',
+  'eventInbox.empty.inboxDescription':
+    '新しい承認、エラー、ターン完了、PRの通知がここに自動的に表示されます。',
+  'eventInbox.empty.allTitle': '一致するイベントなし',
+  'eventInbox.empty.allDescription':
+    '検索クエリをクリアするか、ワークスペースやカテゴリのフィルターを切り替えてみてください。',
+  'eventInbox.empty.resolvedTitle': '解決済みのイベントはまだありません',
+  'eventInbox.empty.resolvedDescription':
+    '処理済みの承認、解消されたエラー、確認済みの項目がここに表示されます。',
+  'eventInbox.side.placeholderTitle': 'その場で処理するイベントを選択',
+  'eventInbox.side.placeholderDescription':
+    '左側のイベントカードをクリックすると、受信トレイから移動せずにここでセッションを確認して操作できます。',
+  'eventInbox.side.startTriage': 'トリアージを開始',
+  'eventInbox.side.queuePosition': (v) =>
+    `${v?.['current'] ?? 0} / ${v?.['total'] ?? 0} 件`,
+  'eventInbox.side.previous': '前のイベント',
+  'eventInbox.side.next': '次のイベント',
+  'eventInbox.side.doneAndNext': '完了して次へ',
+  'eventInbox.side.doneAndNextHint':
+    'このイベントを完了にして次の項目に進む (Alt+E)',
+  'eventInbox.side.ack': '完了',
+  'eventInbox.side.ackHint': 'このイベントを完了にする',
+  'eventInbox.side.stop': '停止',
+  'eventInbox.side.release': 'リリース',
+  'eventInbox.side.archive': 'アーカイブ',
+  'eventInbox.side.openFull': 'メインビューで開く',
+  'eventInbox.side.close': 'ペインを閉じる',
+  'eventInbox.side.backToInbox': '受信トレイに戻る',
+  'eventInbox.side.resizeHandle':
+    'イベント受信トレイとセッションペインのサイズ変更',
+  'eventInbox.side.actionFailed': (v) =>
+    `アクションに失敗しました: ${v?.['error'] ?? ''}`,
+  'eventInbox.side.paneError': 'セッションペインでエラーが発生しました',
+  'eventInbox.side.eventResolvedBanner':
+    'このイベントは解決済みです — ここで続行するか、次の項目に進むことができます。',
+  'eventInbox.side.daemonIssueTitle': 'デーモン運用アラート',
+  'eventInbox.side.daemonIssueCode': (v) => `コード: ${v?.['code'] ?? ''}`,
+  'eventInbox.side.openDaemonStatus': 'デーモンの状態を開く',
+  'eventInbox.side.liveVoiceUnsupported':
+    'Realtime 音声セッションはメインの音声ワークスペースで開きます。',
+  'eventInbox.side.removedWorktreeUnsupported':
+    'このセッションのワークツリーはディスク上から削除されました。',
+};
 
 export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.watchOverdue': '看守检查已逾期',

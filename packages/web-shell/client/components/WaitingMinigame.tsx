@@ -750,7 +750,9 @@ export function WaitingMinigame({
           ? 'ru-RU'
           : language === 'ar'
             ? 'ar-SA'
-            : 'en';
+            : language === 'ja'
+              ? 'ja-JP'
+              : 'en';
   const { formatDay, formatMonth } = useMemo(() => {
     const dayFormatter = new Intl.DateTimeFormat(locale, {
       year: 'numeric',

@@ -924,6 +924,12 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       getTranslator('ar')('trajectory.turnSummaryNoRequestsCompact', noReqVars),
     ).toBe('— · 1 أدوات · —');
+    expect(getTranslator('ja')('trajectory.turnSummaryCompact', vars)).toBe(
+      '12 リクエスト · 34 ツール · 1h 2m',
+    );
+    expect(
+      getTranslator('ja')('trajectory.turnSummaryNoRequestsCompact', noReqVars),
+    ).toBe('— · 1 ツール · —');
   });
 
   it('declares narrow container wrapping, coarse-only touch height, and keeps trajectory turnSummary visible', () => {

@@ -51,6 +51,10 @@ const labels: Record<
     expand: (count) => `إظهار ${count} إضافية`,
     collapse: 'إظهار أقل',
   },
+  ja: {
+    expand: (count) => `${count} 件の追加提案を表示`,
+    collapse: '候補の表示を減らす',
+  },
 };
 
 function subscribeCoarsePointer(onChange: () => void): () => void {

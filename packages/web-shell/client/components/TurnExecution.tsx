@@ -376,6 +376,10 @@ const shortActions: Partial<
     askedQuestions: 'أسئلة',
     otherTools: 'استدعاءات أخرى',
   },
+
+  ja: {
+    updatedTodos: 'タスクリストの更新',
+  },
 };
 
 function DesktopActions({
