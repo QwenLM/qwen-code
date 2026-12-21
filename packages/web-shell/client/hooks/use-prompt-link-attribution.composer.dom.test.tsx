@@ -39,6 +39,7 @@ function Harness() {
     onPromptLinkFillMarkers: (markers) => {
       controller!.reconcileFillMarkers(markers);
     },
+    onDraftReplaced: () => controller!.clear(),
   });
   return <div ref={composer.containerRef} />;
 }
@@ -204,6 +205,24 @@ describe('composer prompt-link fill undo markers', () => {
       promptLinkId: attribution.linkId,
       promptLinkEdited: true,
     });
+  });
+
+  it('clears attribution when editing a shell card replaces the draft', () => {
+    const attribution = makeAttribution({
+      linkId: 'fillLinkId123456789',
+      appliedText: 'Linked body text',
+      fillToken: 'fill-shell-edit',
+    });
+    applyFill('Linked body text', attribution);
+
+    act(() => {
+      composer!.handle.editShellCommand('pwd');
+    });
+    expect(currentText()).toBe('pwd');
+    pressKey('Escape', 'Escape');
+
+    expect(controller!.resolve('pwd', target)).toBeUndefined();
+    expect(controller!.resolve('fresh question', target)).toBeUndefined();
   });
 
   it('keeps separate undo steps for sequential different-text links', () => {

@@ -335,6 +335,96 @@ describe('App tracked prompt-link attribution', () => {
     expect(lastCall?.[1]?.promptLinkId).toBeUndefined();
   });
 
+  it('keeps attribution for the untouched draft when rerunning a historical shell card', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+    const actions = (
+      testState.latestMessageListProps as {
+        userShellActions?: {
+          onRerunCommand?: (command: string) => void;
+        };
+      } | null
+    )?.userShellActions;
+
+    await act(async () => {
+      actions?.onRerunCommand?.('pwd');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendShellCommand).toHaveBeenCalledWith('pwd');
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
+      }),
+    );
+  });
+
+  it('keeps edited attribution for the draft after rerunning a historical shell card', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+    const actions = (
+      testState.latestMessageListProps as {
+        userShellActions?: {
+          onRerunCommand?: (command: string) => void;
+        };
+      } | null
+    )?.userShellActions;
+
+    await act(async () => {
+      actions?.onRerunCommand?.('pwd');
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit(`${linkedPrompt} edited`);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: true,
+      }),
+    );
+  });
+
+  it('clears attribution when editing a historical shell card replaces the draft', async () => {
+    mountAppWithTrackedLink();
+    await confirmTrackedPromptDialog();
+    const actions = (
+      testState.latestMessageListProps as {
+        userShellActions?: {
+          onEditCommand?: (command: string) => void;
+        };
+      } | null
+    )?.userShellActions;
+
+    await act(async () => {
+      actions?.onEditCommand?.('pwd');
+      await flush();
+    });
+    expect(testState.chatEditorShellMode).toBe(true);
+    expect(testState.prompt).toBe('pwd');
+
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('pwd');
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkId,
+    ).toBeUndefined();
+    expect(
+      mockSessionActions.sendPrompt.mock.calls[0][1]?.promptLinkEdited,
+    ).toBeUndefined();
+  });
+
   it('carries composer attribution onto a queued prompt and clears it after enqueue', async () => {
     rawEnqueuePrompt.mockClear();
     rawEnqueuePrompt.mockReturnValue(true);

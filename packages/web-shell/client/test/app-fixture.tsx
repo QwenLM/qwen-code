@@ -2086,6 +2086,7 @@ vi.mock('../components/ChatEditor', async () => {
             },
             isShellMode: () => testState.chatEditorShellMode,
             editShellCommand: (command) => {
+              latestPropsRef.current.onDraftReplaced?.();
               editorSaveDraftHistory();
               const draft = testState.prompt.trim();
               if (draft) {

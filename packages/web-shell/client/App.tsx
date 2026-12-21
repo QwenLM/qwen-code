@@ -11940,11 +11940,12 @@ export function App({
       closePanel();
       expandMobileComposerIfCollapsed();
       window.setTimeout(() => {
+        promptLinkAttribution.clear();
         editorRef.current?.setText(`/${name} `);
         editorRef.current?.focus();
       }, 0);
     },
-    [closePanel, expandMobileComposerIfCollapsed],
+    [closePanel, expandMobileComposerIfCollapsed, promptLinkAttribution],
   );
   // The Settings/Status panel (activePanel) and the Scheduled Tasks page
   // (mainView) are mutually-exclusive full-pane views — the latter is a
@@ -22770,7 +22771,6 @@ export function App({
     ) => {
       const submission = resolveComposerSubmission(submittedText, metadata);
       const { text, promptAnnotations } = submission;
-      if (/^[!/]/.test(text.trimStart())) promptLinkAttribution.clear();
       if (sessionWriteBlockedRef.current) return false;
       if (connectionRef.current.runtimeStopped) {
         pushToast('warning', t('capacityChoice.stopped'));
@@ -24451,6 +24451,8 @@ export function App({
       commitComposerAccepted?: ComposerSubmitCommit,
       metadata?: ComposerSubmitMetadata,
     ) => {
+      const resolvedText = resolveComposerSubmission(text, metadata).text;
+      if (/^[!/]/.test(resolvedText.trimStart())) promptLinkAttribution.clear();
       const accepted = handleSubmitRef.current(
         text,
         images,
@@ -24463,7 +24465,7 @@ export function App({
       }
       return accepted;
     },
-    [resumeChatBottomFollow],
+    [promptLinkAttribution, resumeChatBottomFollow],
   );
 
   // The composer is hidden while a question is pending, so the panel itself
@@ -26369,6 +26371,7 @@ export function App({
         return;
       }
       editor.saveCurrentDraftToHistory();
+      promptLinkAttribution.clear();
       editor.setText(prompt);
     },
   );
@@ -28124,6 +28127,7 @@ export function App({
               closePanel();
               expandMobileComposerIfCollapsed();
               window.setTimeout(() => {
+                promptLinkAttribution.clear();
                 editorRef.current?.setText(`@${name} `);
                 editorRef.current?.focus();
               }, 0);

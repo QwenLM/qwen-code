@@ -7309,6 +7309,7 @@ export function useComposerCore(
   );
   const editShellCommand = useCallback(
     (command: string) => {
+      onDraftReplacedRef.current?.();
       saveDraftToHistory(shellModeRef.current ? 'shell' : 'prompt');
       clear();
       const shellMode = shellModeEnabledRef.current;
