@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedActivityDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionProjection.Body;
@@ -35,6 +36,7 @@ import org.apache.commons.codec.digest.DigestUtils;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -133,9 +135,17 @@ public class JdbcManagedExtensionRecordStore
     private final ManagedMcpSettingsProjection mcpSettingsProjection;
     private final ManagedSkillActivationProjection skillActivationProjection;
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
 
     @Autowired(required = false)
     void setJournalPacks(JdbcJournalPacks packs) { this.packs = packs; }
+
+    @Autowired(required = false)
+    void setObjectStore(ObjectProvider<ToolPublicationObjectStore> objects) {
+        this.objects = objects == null ? null : objects.getIfAvailable();
+    }
+
+    void setObjectStore(ToolPublicationObjectStore objects) { this.objects = objects; }
 
     JdbcJournalPacks journalPacks() { return packs; }
 
@@ -328,35 +338,8 @@ public class JdbcManagedExtensionRecordStore
 
     StoredResource readResource(String tenantId, String sessionId,
             String resourceId) {
-        // Agent configuration and inherited extension packages are published once and stay
-        // PUBLISHED for the Session's whole life: JournalResourceWrites.publishAgentResource
-        // writes that state and no writer ever promotes those kinds to REFERENCED. The
-        // transaction reader already treats PUBLISHED as their committed terminal state
-        // (JournalStoreRows.storedResource / verifyStoredResource), so this record reader must
-        // answer the same question the same way -- it asks that reader's own predicate,
-        // JournalStoreRows.settledPublishedConfiguration, instead of restating the kind
-        // whitelist and its per-kind byte bounds in SQL where the two copies could drift.
-        // Every other kind still has to be REFERENCED.
-        // The capture guards mirror that reader too: a deletion intent is refused outright, and a
-        // non-NULL capture_state is refused unless it is VERIFIED. VERIFIED must stay readable --
-        // ToolPublicationAdmissionStore.referenceCapturedResource promotes a captured receipt to
-        // REFERENCED and MYSQL_INLINE without clearing it, while quarantine later sets QUARANTINED
-        // on that same row and both readers refuse it.
-        JournalStoreRows.ResourceRow resource = jdbc.query(
-                                "SELECT " + ManagedSchemaProjection.RESOURCE.columns() + " FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ? AND (state = 'REFERENCED' OR state = 'PUBLISHED') AND storage_kind = 'MYSQL_INLINE' AND object_key IS NULL AND object_version_id IS NULL AND encryption_key_id IS NULL AND (capture_state IS NULL OR capture_state = 'VERIFIED') AND deletion_operation_ref IS NULL",
-                (result, row) -> JournalStoreRows.resourceRow(result),
-                tenantId, sessionId, resourceId).stream()
-                .filter(candidate -> "REFERENCED".equals(candidate.state())
-                        || JournalStoreRows.settledPublishedConfiguration(candidate))
-                .findFirst()
-                .orElseThrow(() -> rejected("Missing committed MCP resource."));
-        require(resource.bytes() != null
-                && resource.bytes().length == resource.byteLength()
-                && sha256(resource.bytes()).equals(resource.digest()),
-                "The committed MCP resource is corrupt.");
-        return new StoredResource(resource.resourceId(), resource.kind(),
-                resource.schemaVersion(), resource.byteLength(),
-                resource.digest(), resource.bytes());
+        return SessionResourceObjectReader.readExtensionResource(
+                jdbc, objects, tenantId, sessionId, resourceId);
     }
 
     /**
