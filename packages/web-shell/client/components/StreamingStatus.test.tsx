@@ -51,6 +51,7 @@ function render(
     onCancel?: () => void;
     onRetryNow?: () => void;
     cancelArmed?: boolean;
+    cancelHint?: boolean;
     retryStatus?: {
       attempt: number;
       maxRetries: number;
@@ -450,6 +451,14 @@ describe('StreamingStatus cancel affordance', () => {
       button.click();
     });
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('omits the cancel hint when the owner disables it', () => {
+    const container = render({}, { hasActivePrompt: true, cancelHint: false });
+    expect(container.textContent).not.toContain('esc to cancel');
+    expect(
+      container.querySelector('[data-web-shell-streaming-cancel]'),
+    ).toBeNull();
   });
 
   it('disables the hint when no cancel callback is wired', () => {
