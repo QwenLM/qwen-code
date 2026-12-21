@@ -134,6 +134,11 @@ setup_pinned_ossutil() {
   install -m 0755 "${ossutil_path}" "${ossutil_bin}"
   export PATH="${tmp_dir}/bin:${PATH}" # the publisher spawns `ossutil` by name
 
+  # Retain the pre-existing `ossutil config -i/-k/-t` invocation pinned by
+  # scripts/tests/publish-export-renderer-oss.test.js. Note that
+  # publish-managed-runtime-oss runs exclusively inside the ephemeral
+  # GitHub-hosted `publish` VM (no concurrent tenants), and STS env vars are
+  # already scrubbed above before spawning any child process.
   (
     umask 077
     "${ossutil_bin}" config \
@@ -1407,6 +1412,23 @@ BODY
     is_main_ref="false"
     if [[ "${release_ref}" == "main" || "${release_ref}" == "refs/heads/main" ]]; then
       is_main_ref="true"
+    else
+      # Determine main-branch membership from git ancestry rather than the ref
+      # spelling alone so a main commit referenced by full 40-char SHA or tag
+      # cannot fail open through the non-main exemption when no gate run exists.
+      main_compare_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/compare/main...${release_sha}" 'type == "object" and (.status | type == "string")')"
+      main_compare_status="$(jq -r '.status' <<< "${main_compare_json}")"
+      case "${main_compare_status}" in
+        identical | behind)
+          is_main_ref="true"
+          ;;
+        ahead | diverged)
+          ;;
+        *)
+          echo "::error::Unexpected compare status '${main_compare_status}' for main...${release_sha}; cannot classify main-branch membership."
+          exit 1
+          ;;
+      esac
     fi
 
     sha_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${release_sha}&per_page=20")"
@@ -1484,7 +1506,7 @@ BODY
     fi
 
     scripts_dir="$(dirname "$0")/../../scripts"
-    out_dir="${MANAGED_RUNTIME_OUT_DIR:-dist/managed-runtime}"
+    out_dir="dist/managed-runtime"
     build_timestamp="$(git show -s --format=%cI HEAD)"
     default_retry_flags='-Daether.connector.basic.threads=2 -Daether.connector.http.retryHandler.serviceUnavailable=429,502,503,504 -Daether.connector.http.retryHandler.count=8 -Daether.connector.http.retryHandler.interval=10000'
     read -r -a maven_retry_flags <<< "${MAVEN_RETRY_FLAGS:-${default_retry_flags}}"

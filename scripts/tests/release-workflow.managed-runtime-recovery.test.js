@@ -192,11 +192,18 @@ describe.skipIf(process.platform === 'win32')(
         'clean-runner-build-',
         jarBytes,
       );
+      const mvnLog = join(dir, 'mvn.log');
+      const expectedBuildTs = spawnSync(
+        'git',
+        ['show', '-s', '--format=%cI', 'HEAD'],
+        { cwd: dir, encoding: 'utf8' },
+      ).stdout.trim();
 
       writeExecutable(
         join(bin, 'mvn'),
         `#!/usr/bin/env bash
 set -euo pipefail
+printf '%s | %s\\n' "$PWD" "$*" >> "${mvnLog}"
 if [[ "$*" == *"--version"* ]]; then echo "Apache Maven 3.9.11"; exit 0; fi
 if [[ "$*" == *"clean install"* && -f pom.xml && "$PWD" == *"managed-agent-server" ]]; then
   mkdir -p server-local/target
@@ -222,6 +229,21 @@ fi
         { cwd: dir, encoding: 'utf8', env },
       );
       expect(res.status, res.stderr + res.stdout).toBe(0);
+      const mvnCalls = readFileSync(mvnLog, 'utf8').trim().split('\n');
+      const sdkCall = mvnCalls.find((line) =>
+        line.includes('packages/sdk-java/qwencode | '),
+      );
+      const serverBuildCall = mvnCalls.find(
+        (line) =>
+          line.includes('packages/managed-agent-server | ') &&
+          line.includes('clean install'),
+      );
+      expect(sdkCall).toContain(
+        `-Dproject.build.outputTimestamp=${expectedBuildTs}`,
+      );
+      expect(serverBuildCall).toContain(
+        `-Dproject.build.outputTimestamp=${expectedBuildTs}`,
+      );
       expect(
         existsSync(
           join(
@@ -869,6 +891,44 @@ fi
       expect(readFileSync(ghOutput, 'utf8')).toContain(
         `asset_sha256=${expectedSha}`,
       );
+    });
+
+    it('emits has_runtime=false without invoking mvn when packages/managed-agent-server/pom.xml is absent', () => {
+      const { dir, bin, ghOutput } = setupCleanBuildWorkspace(
+        'legacy-no-runtime-',
+        makeJarBytes(),
+      );
+      rmSync(join(dir, 'packages/managed-agent-server/pom.xml'));
+      const mvnLog = join(dir, 'mvn-absent.log');
+      writeExecutable(
+        join(bin, 'mvn'),
+        `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "${mvnLog}"
+exit 99
+`,
+      );
+
+      const res = spawnSync(
+        'bash',
+        [
+          join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
+          'build-managed-runtime',
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}${delimiter}${process.env.PATH}`,
+            GITHUB_OUTPUT: ghOutput,
+            RELEASE_VERSION: '0.24.0',
+          },
+        },
+      );
+      expect(res.status, res.stderr + res.stdout).toBe(0);
+      expect(readFileSync(ghOutput, 'utf8').trim()).toBe('has_runtime=false');
+      expect(existsSync(mvnLog)).toBe(false);
+      expect(existsSync(join(dir, 'dist/managed-runtime'))).toBe(false);
     });
   },
 );

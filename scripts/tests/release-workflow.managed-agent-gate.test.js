@@ -606,9 +606,65 @@ cat "${join(dir, 'commit-msg.txt')}"
       expect(missingOnMain.status).toBe(1);
       expect(missingOnMain.stdout).toContain('No managed-agent-gate.yml run');
 
+      // Full 40-char SHA of a main commit with zero runs must fail closed identically to ref=main.
+      const missingMainBySha = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: shaHead,
+        shaRuns: [],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'behind', files: [] },
+        },
+      });
+      expect(missingMainBySha.status).toBe(1);
+      expect(missingMainBySha.stdout).toContain(
+        'No managed-agent-gate.yml run',
+      );
+
+      // Full 40-char SHA of a [skip ci] commit on main must enter the inherited Java gate check.
+      const skipCiByShaRed = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: shaHead,
+        shaRuns: [],
+        commitMessage: 'chore(release): v0.30.9 [skip ci]',
+        mainRuns: [
+          mkRun(22, shaParent, 'completed', 'failure', '2026-12-21T00:00:00Z'),
+        ],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'identical', files: [] },
+        },
+      });
+      expect(skipCiByShaRed.status).toBe(1);
+      expect(skipCiByShaRed.stdout).toContain('conclusion=failure');
+
+      const skipCiByShaGreen = runGateCheck({
+        releaseSha: shaHead,
+        releaseRef: shaHead,
+        shaRuns: [],
+        commitMessage: 'chore(release): v0.30.9 [skip ci]',
+        mainRuns: [
+          mkRun(23, shaParent, 'completed', 'success', '2026-12-21T00:00:00Z'),
+        ],
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'identical', files: [] },
+          [`${shaParent}...${shaHead}`]: {
+            status: 'ahead',
+            files: [{ filename: 'package.json' }],
+          },
+        },
+      });
+      expect(
+        skipCiByShaGreen.status,
+        skipCiByShaGreen.stderr + skipCiByShaGreen.stdout,
+      ).toBe(0);
+      expect(skipCiByShaGreen.stdout).toContain('skip-CI directive');
+
       const hotfix = runGateCheck({
+        releaseSha: shaHead,
         shaRuns: [],
         releaseRef: 'release/v0.30.9-hotfix',
+        compareResponses: {
+          [`main...${shaHead}`]: { status: 'diverged', files: [] },
+        },
       });
       expect(hotfix.status, hotfix.stderr + hotfix.stdout).toBe(0);
       expect(hotfix.stdout).toContain('non-main ref');
