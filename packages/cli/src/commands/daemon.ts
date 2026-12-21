@@ -70,7 +70,6 @@ import {
   openNoFollowRegularFile,
   prepareManagedStartChildEnv,
   probeManagedLocalFrontDoorReady,
-  resolveManagedDatabaseEnvPasswordFile,
   resolveManagedLocalLogFile,
   validateManagedLocalRestartDatabase,
   validateManagedStartOptions,
@@ -832,13 +831,6 @@ export function buildDaemonStartEnv(
     } else {
       child[key] = resolved;
     }
-  }
-  const dbPasswordFile = resolveManagedDatabaseEnvPasswordFile(
-    child['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE'],
-    cwd,
-  );
-  if (dbPasswordFile !== undefined) {
-    child['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE'] = dbPasswordFile;
   }
   if (token) child['QWEN_SERVER_TOKEN'] = token;
   return child;

@@ -111,7 +111,7 @@ export interface DaemonDiscoveryManagedLocal {
 
 - **保留既有守卫：** 先拒绝 HTTPS；停机前执行 `hostedBy` 父链检查防止自杀重启；若提供了 token，停机前先经 `rejectsToken` 向运行中 daemon 验证。
 - **托管模式覆盖拦截：** 对 `managedLocal` 记录拒绝 `--no-web` 与 `--no-require-auth`；`--managed-db-*` 仅允许用于 `managedLocal` 记录，普通 daemon 一律拒绝。
-- **停机前数据库兼容性守卫（`validateManagedLocalRestartDatabase`）：** 在停止运行中 `managedLocal` 实例前，解析重启后生效的数据库配置（`--managed-db-* > QWEN_MANAGED_LOCAL_DB_* > managed.database`）并与当前绑定引擎/目标比对（优先取发现记录，旧记录回退读 `<dataDirectory>/storage-meta.json` 或 H2 文件存在性）。若 MySQL 实例缺少配置或目标库不匹配、旧版 MySQL 元数据缺少 `databaseTarget`，或 H2 实例尝试切换进 MySQL，则在停机前直接拒绝，避免误杀健康实例。
+- **停机前数据库兼容性守卫（`validateManagedLocalRestartDatabase`）：** 在停止运行中 `managedLocal` 实例前，解析重启后生效的数据库配置（`--managed-db-* > QWEN_MANAGED_LOCAL_DB_* > managed.database`）并与当前绑定引擎/目标比对（优先取发现记录，旧记录回退读 `<dataDirectory>/storage-meta.json` 或 H2 文件存在性，元数据复用存储诊断同一 `STORAGE_META_FILE` / `parseManagedLocalStorageMeta` 契约解析）。若 MySQL 实例缺少配置或目标库不匹配、旧版元数据记录 MySQL 却缺少 `databaseTarget`、元数据损坏且不存在嵌入式 H2 文件，或 H2 实例尝试切换进 MySQL，则在停机前直接拒绝，避免误杀健康实例。
 - **回放计划（`startArgs`）：** 回放 `daemon start --managed --port <port> --hostname <hostname> --wait`，按记录附带 `--managed-data-dir`、`--managed-approval-mode`、显式传入的 `--managed-db-url`/`--managed-db-username`/`--managed-db-password-file`（`--managed-db-password` 仅走环境变量），以及 `--managed-only`（此时不依赖也不校验 `startupWorkspaces`）或 `--conversations-dir` + `startupWorkspaces`。
 - **租约接管提示：** 停机前明确提示：重启后继续活跃的 Managed 会话可能需要等待原 SQL writer 租约到期（默认 60 秒）。
 - **持久化 token 侧车安全：** 若旧 PID 存在 `--save-token` 侧车文件，而本次 loopback 重启未显式提供 token（新实例回退使用 `state.json` 的 `publicToken`），`runDaemonRestart` **不会**把旧侧车 token 错误复制到新 PID，而是打印明确警告。

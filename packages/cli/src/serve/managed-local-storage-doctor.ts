@@ -25,7 +25,7 @@ import lockfile from 'proper-lockfile';
 
 const OWNER_DIRECTORY = 0o700;
 const OWNER_FILE = 0o600;
-const STORAGE_META_FILE = 'storage-meta.json';
+export const STORAGE_META_FILE = 'storage-meta.json';
 const BACKUPS_DIR = 'backups';
 const BACKUP_MANIFEST_FILE = 'backup-manifest.json';
 const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
@@ -407,7 +407,9 @@ async function writeJsonAtomically(
   }
 }
 
-function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
+export function parseManagedLocalStorageMeta(
+  raw: unknown,
+): ManagedLocalStorageMeta | undefined {
   if (!isObjectRecord(raw) || raw['schemaVersion'] !== 1) {
     return undefined;
   }
@@ -474,7 +476,7 @@ export async function readManagedLocalStorageMeta(
   }
   try {
     const parsed = JSON.parse(await readFile(metaPath, 'utf8'));
-    const meta = parseStorageMeta(parsed);
+    const meta = parseManagedLocalStorageMeta(parsed);
     if (!meta) {
       return { meta: undefined, corrupt: true };
     }

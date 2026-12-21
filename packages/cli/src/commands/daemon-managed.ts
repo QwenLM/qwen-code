@@ -29,6 +29,10 @@ import {
 } from '../serve/daemon-identity.js';
 import { isLoopbackBind } from '../serve/loopback-binds.js';
 import {
+  STORAGE_META_FILE,
+  parseManagedLocalStorageMeta,
+} from '../serve/managed-local-storage-doctor.js';
+import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
   MANAGED_LOCAL_DB_URL_ENV,
@@ -226,7 +230,7 @@ export function validateManagedDatabaseCliOptions(
   argv: ManagedDatabaseCliOptionInput,
   options: {
     requireManaged: boolean;
-    notManagedMessage: (flag: string) => string;
+    notManagedMessage?: (flag: string) => string;
     cwd?: string;
   },
 ): { ok: true; value: ValidatedManagedDatabaseCliOptions } | { error: string } {
@@ -245,7 +249,11 @@ export function validateManagedDatabaseCliOptions(
   if (!options.requireManaged) {
     const firstFlag = hasAnyManagedDatabaseCliOption(argv);
     if (firstFlag) {
-      return { error: options.notManagedMessage(firstFlag) };
+      return {
+        error:
+          options.notManagedMessage?.(firstFlag) ??
+          `${firstFlag} requires --managed.`,
+      };
     }
     return { ok: true, value: {} };
   }
@@ -436,7 +444,6 @@ export function validateManagedStartOptions(
   }
   const dbCheck = validateManagedDatabaseCliOptions(argv, {
     requireManaged: argv.managed === true,
-    notManagedMessage: (flag) => `${flag} requires --managed.`,
     cwd,
   });
   if (!argv.managed) {
@@ -806,8 +813,6 @@ export function buildManagedLocalRestartPlan(
 
   const dbCheck = validateManagedDatabaseCliOptions(options, {
     requireManaged: true,
-    notManagedMessage: (flag) =>
-      `${flag} is only supported when restarting a managed-local daemon.`,
     cwd,
   });
   if ('error' in dbCheck) {
@@ -910,15 +915,11 @@ export function buildManagedLocalRestartPlan(
   if (managedLocal.approvalMode !== undefined) {
     startArgs.push('--managed-approval-mode', managedLocal.approvalMode);
   }
-  if (dbCli.databaseUrl !== undefined) {
-    startArgs.push('--managed-db-url', dbCli.databaseUrl);
-  }
-  if (dbCli.databaseUsername !== undefined) {
-    startArgs.push('--managed-db-username', dbCli.databaseUsername);
-  }
-  if (dbCli.databasePasswordFile !== undefined) {
-    startArgs.push('--managed-db-password-file', dbCli.databasePasswordFile);
-  }
+  appendManagedDatabaseStartArgs(startArgs, {
+    managedDbUrl: dbCli.databaseUrl,
+    managedDbUsername: dbCli.databaseUsername,
+    managedDbPasswordFile: dbCli.databasePasswordFile,
+  });
   if (managedOnly) {
     startArgs.push('--managed-only');
   } else {
@@ -981,35 +982,35 @@ async function readExpectedDatabaseBindingFromDataDir(
   } catch {
     return undefined;
   }
-  const metaPath = path.join(realDataDir, 'storage-meta.json');
+  const metaPath = path.join(realDataDir, STORAGE_META_FILE);
+  let metaCorrupt = false;
   try {
     const opened = await openNoFollowRegularFile(metaPath);
     if (opened.ok) {
       try {
         if (opened.stat.size <= MAX_STORAGE_META_READ_BYTES) {
-          const parsed: unknown = JSON.parse(
-            await opened.handle.readFile({ encoding: 'utf8' }),
+          const meta = parseManagedLocalStorageMeta(
+            JSON.parse(await opened.handle.readFile({ encoding: 'utf8' })),
           );
-          if (isRecord(parsed)) {
-            if (parsed['databaseEngine'] === 'mysql') {
-              const rawTarget = parsed['databaseTarget'];
-              const target =
-                typeof rawTarget === 'string' && rawTarget.trim().length > 0
-                  ? rawTarget.trim()
-                  : undefined;
-              return { engine: 'mysql', ...(target ? { target } : {}) };
-            }
-            if (parsed['databaseEngine'] === 'h2') {
-              return { engine: 'h2' };
-            }
+          if (!meta) {
+            metaCorrupt = true;
+          } else if (meta.databaseEngine === 'mysql') {
+            const target = meta.databaseTarget?.trim() || undefined;
+            return { engine: 'mysql', ...(target ? { target } : {}) };
+          } else if (meta.databaseEngine === 'h2') {
+            return { engine: 'h2' };
           }
+        } else {
+          metaCorrupt = true;
         }
       } finally {
         await opened.handle.close().catch(() => {});
       }
+    } else if (opened.kind === 'refused') {
+      metaCorrupt = true;
     }
   } catch {
-    // Ignore unreadable or malformed metadata; fall through to H2 file check.
+    metaCorrupt = true;
   }
   try {
     const h2File = path.join(realDataDir, 'database', 'managed.mv.db');
@@ -1019,6 +1020,11 @@ async function readExpectedDatabaseBindingFromDataDir(
     }
   } catch {
     // No legacy H2 file present.
+  }
+  if (metaCorrupt) {
+    throw new Error(
+      `Managed local storage metadata (${metaPath}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
+    );
   }
   return undefined;
 }

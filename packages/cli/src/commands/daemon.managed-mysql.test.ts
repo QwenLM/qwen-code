@@ -4,13 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { EventEmitter } from 'node:events';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import yargs from 'yargs';
 
 const sanitizeTerminalText = vi.hoisted(() =>
   vi.fn((value: string) => value.replace(/\p{Cc}/gu, '')),
@@ -43,15 +41,16 @@ import {
   buildDaemonRestartPlan,
   buildDaemonStartArgs,
   buildDaemonStartEnv,
-  daemonCommand,
   runDaemonRestart,
   type DaemonRestartDeps,
 } from './daemon.js';
 import {
   MYSQL_TARGET,
   MYSQL_URL,
+  makeFakeChild,
   makeManagedRecord,
   makeOpsPayload,
+  runDaemonCli,
 } from './daemon.managed-mysql.test-helpers.js';
 import {
   MANAGED_DB_PASSWORD_ARGV_WARNING,
@@ -71,53 +70,6 @@ import {
   SUPPORTED_MANAGED_LOCAL_FLAGS,
   SUPPORTED_MANAGED_ONLY_FLAGS,
 } from '../serve/managed-local-frontdoor-options.js';
-
-function makeFakeChild(pid: number): ChildProcess {
-  const emitter = new EventEmitter();
-  return Object.assign(emitter, {
-    pid,
-    exitCode: null as number | null,
-    signalCode: null as NodeJS.Signals | null,
-    unref: vi.fn(),
-  }) as unknown as ChildProcess;
-}
-
-async function runDaemonCli(args: string[]): Promise<{
-  stdout: string;
-  stderr: string;
-  exitCode: number | undefined;
-}> {
-  const prevExitCode = process.exitCode;
-  process.exitCode = undefined;
-  const out: string[] = [];
-  const err: string[] = [];
-  const stdoutSpy = vi
-    .spyOn(process.stdout, 'write')
-    .mockImplementation((chunk) => {
-      out.push(String(chunk));
-      return true;
-    });
-  const stderrSpy = vi
-    .spyOn(process.stderr, 'write')
-    .mockImplementation((chunk) => {
-      err.push(String(chunk));
-      return true;
-    });
-  try {
-    await yargs([])
-      .exitProcess(false)
-      .fail(false)
-      .command(daemonCommand)
-      .parseAsync(['daemon', ...args]);
-    const exitCode =
-      typeof process.exitCode === 'number' ? process.exitCode : undefined;
-    return { stdout: out.join(''), stderr: err.join(''), exitCode };
-  } finally {
-    process.exitCode = prevExitCode;
-    stdoutSpy.mockRestore();
-    stderrSpy.mockRestore();
-  }
-}
 
 describe('qwen daemon managed-local MySQL parity', () => {
   const tempDirs: string[] = [];
@@ -316,36 +268,27 @@ describe('qwen daemon managed-local MySQL parity', () => {
     });
 
     it('resolves relative QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE and clears superseded env password sources', () => {
-      const envFromRelative = buildDaemonStartEnv(
-        {
-          PATH: '/usr/bin',
-          QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: './rel.pw',
-        },
-        undefined,
-        '/launch/cwd',
-      );
+      const envFromRelative: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin',
+        QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: './rel.pw',
+      };
+      applyManagedDatabaseChildEnv(envFromRelative, {}, '/launch/cwd');
       expect(envFromRelative['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE']).toBe(
         path.resolve('/launch/cwd', './rel.pw'),
       );
 
-      const envBlankAndTilde = buildDaemonStartEnv(
-        {
-          PATH: '/usr/bin',
-          QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: '   ',
-        },
-        undefined,
-        '/launch/cwd',
-      );
-      expect(envBlankAndTilde['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE']).toBe('');
+      const envBlank: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin',
+        QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: '   ',
+      };
+      applyManagedDatabaseChildEnv(envBlank, {}, '/launch/cwd');
+      expect(envBlank['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE']).toBe('');
 
-      const envTilde = buildDaemonStartEnv(
-        {
-          PATH: '/usr/bin',
-          QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: '~/mysql.pw',
-        },
-        undefined,
-        '/launch/cwd',
-      );
+      const envTilde: NodeJS.ProcessEnv = {
+        PATH: '/usr/bin',
+        QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE: '~/mysql.pw',
+      };
+      applyManagedDatabaseChildEnv(envTilde, {}, '/launch/cwd');
       expect(envTilde['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE']).toBe(
         '~/mysql.pw',
       );
@@ -810,6 +753,88 @@ describe('qwen daemon managed-local MySQL parity', () => {
           { readSettings: () => undefined },
         ),
       ).rejects.toThrow('bound to embedded H2 storage');
+
+      const corruptDataDir = path.join(root, 'corrupt-meta');
+      await fsp.mkdir(corruptDataDir, { recursive: true });
+      await fsp.writeFile(
+        path.join(corruptDataDir, 'storage-meta.json'),
+        '{"schemaVersion": 1, "databaseEngine": "mysql"',
+      );
+      await expect(
+        validateManagedLocalRestartDatabase(
+          makeManagedRecord({
+            port: 4183,
+            managedLocal: {
+              enabled: true,
+              dataDirectory: corruptDataDir,
+            },
+          }),
+          { env: {} },
+          { env: {}, readSettings: () => undefined },
+        ),
+      ).rejects.toThrow(
+        'is corrupt and no embedded H2 database files exist to establish ownership',
+      );
+
+      const corruptWithH2 = path.join(root, 'corrupt-meta-h2');
+      await fsp.mkdir(path.join(corruptWithH2, 'database'), {
+        recursive: true,
+      });
+      await fsp.writeFile(path.join(corruptWithH2, 'storage-meta.json'), '{');
+      await fsp.writeFile(
+        path.join(corruptWithH2, 'database', 'managed.mv.db'),
+        'h2',
+      );
+      await expect(
+        validateManagedLocalRestartDatabase(
+          makeManagedRecord({
+            port: 4184,
+            managedLocal: {
+              enabled: true,
+              dataDirectory: corruptWithH2,
+            },
+          }),
+          {
+            env: {
+              QWEN_MANAGED_LOCAL_DB_URL: MYSQL_URL,
+              QWEN_MANAGED_LOCAL_DB_USERNAME: 'qwen_managed',
+              QWEN_MANAGED_LOCAL_DB_PASSWORD: 'pw',
+            },
+          },
+          { readSettings: () => undefined },
+        ),
+      ).rejects.toThrow('bound to embedded H2 storage');
+
+      const emptyDataDir = path.join(root, 'no-probes');
+      await fsp.mkdir(emptyDataDir, { recursive: true });
+      const unclassifiableRecord = makeManagedRecord({
+        port: 4187,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: emptyDataDir,
+        },
+      });
+      await expect(
+        validateManagedLocalRestartDatabase(
+          unclassifiableRecord,
+          { env: {} },
+          { env: {}, readSettings: () => undefined },
+        ),
+      ).resolves.toBeUndefined();
+      await expect(
+        validateManagedLocalRestartDatabase(
+          unclassifiableRecord,
+          {
+            managedDatabaseCli: {
+              databaseUrl: MYSQL_URL,
+              databaseUsername: 'qwen_managed',
+              databasePassword: 'pw',
+            },
+            env: {},
+          },
+          { readSettings: () => undefined },
+        ),
+      ).resolves.toBeUndefined();
     });
 
     it('replays matching CLI password-file, passes CLI password via env only, and accepts settings-backed MySQL restarts', async () => {
@@ -819,7 +844,6 @@ describe('qwen daemon managed-local MySQL parity', () => {
       const record = makeManagedRecord({ port: 4182, pid: 8100 });
       const restarted = { ...record, pid: 8101 };
 
-      // 1. CLI --managed-db-password-file (relative path resolved against cwd)
       const filePlan = buildDaemonRestartPlan(
         record,
         {
@@ -862,7 +886,6 @@ describe('qwen daemon managed-local MySQL parity', () => {
         ).resolves.toBe(0);
         expect(run).toHaveBeenCalledTimes(2);
 
-        // 2. CLI --managed-db-password -> env only, never in startArgs, stderr warns without secret
         run.mockClear();
         stderrLines.length = 0;
         const secret = 'restart-cli-secret-7711';
@@ -900,7 +923,6 @@ describe('qwen daemon managed-local MySQL parity', () => {
         expect(run).toHaveBeenCalledTimes(2);
         expect(stderrLines.join('')).not.toContain(secret);
 
-        // 3. No CLI flags or env, matching managed.database in QWEN_HOME/settings.json
         run.mockClear();
         await fsp.writeFile(
           path.join(root, 'settings.json'),

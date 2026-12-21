@@ -4,8 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { EventEmitter } from 'node:events';
+import type { ChildProcess } from 'node:child_process';
+import { vi } from 'vitest';
+import yargs from 'yargs';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
-import { processStartTime } from './daemon.js';
+import { daemonCommand, processStartTime } from './daemon.js';
 import type { DaemonDiscoveryRecord } from '../serve/daemon-discovery.js';
 
 export const MYSQL_URL =
@@ -41,6 +45,53 @@ export function makeManagedRecord(
     },
     ...overrides,
   };
+}
+
+export function makeFakeChild(pid: number): ChildProcess {
+  const emitter = new EventEmitter();
+  return Object.assign(emitter, {
+    pid,
+    exitCode: null as number | null,
+    signalCode: null as NodeJS.Signals | null,
+    unref: vi.fn(),
+  }) as unknown as ChildProcess;
+}
+
+export async function runDaemonCli(args: string[]): Promise<{
+  stdout: string;
+  stderr: string;
+  exitCode: number | undefined;
+}> {
+  const prevExitCode = process.exitCode;
+  process.exitCode = undefined;
+  const out: string[] = [];
+  const err: string[] = [];
+  const stdoutSpy = vi
+    .spyOn(process.stdout, 'write')
+    .mockImplementation((chunk) => {
+      out.push(String(chunk));
+      return true;
+    });
+  const stderrSpy = vi
+    .spyOn(process.stderr, 'write')
+    .mockImplementation((chunk) => {
+      err.push(String(chunk));
+      return true;
+    });
+  try {
+    await yargs([])
+      .exitProcess(false)
+      .fail(false)
+      .command(daemonCommand)
+      .parseAsync(['daemon', ...args]);
+    const exitCode =
+      typeof process.exitCode === 'number' ? process.exitCode : undefined;
+    return { stdout: out.join(''), stderr: err.join(''), exitCode };
+  } finally {
+    process.exitCode = prevExitCode;
+    stdoutSpy.mockRestore();
+    stderrSpy.mockRestore();
+  }
 }
 
 export function makeOpsPayload(
