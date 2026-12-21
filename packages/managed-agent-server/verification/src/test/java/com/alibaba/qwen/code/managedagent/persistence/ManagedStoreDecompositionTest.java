@@ -26,6 +26,8 @@ class ManagedStoreDecompositionTest {
             AgentEventJournal.class,
             AgentSessionQueries.class,
             AgentMessageProjection.class,
+            MessageHandoffReader.class,
+            MessageHandoffRewind.class,
             AgentSessionPolicies.class,
             AgentSessionCommands.class,
             AgentLifecycleOperations.class,
@@ -108,8 +110,8 @@ class ManagedStoreDecompositionTest {
                 insertWorkspaceSessionCommand/1::REQUIRED:DEFAULT:false insertInternalTeamLeadSessionCommand/6::REQUIRED:DEFAULT:false findWorkspaceCreateReplay/4:-
                 replayWorkspaceSessionCommand/4::REQUIRED:DEFAULT:false
                 insertChildSessionCommand/8::REQUIRED:DEFAULT:false insertChildSessionCommand/9::REQUIRED:DEFAULT:false findChildWorkspaceCwd/3:-
-                insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:-
-                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- hasMcpServers/1:-
+                insertPublicChildSessionCommand/9::REQUIRED:DEFAULT:false replayChildSessionCommand/4::REQUIRED:DEFAULT:false findChildLineage/2:- findChildLineages/2:-
+                workspaceSessionOptions/2::REQUIRED:DEFAULT:false supportsPlanMode/1:- planModeSupportedSessions/3:- hasMcpServers/1:-
                 externalPackageChildMcpServers/3:-
                 requireMcpManagement/4::REQUIRED:DEFAULT:false requireIdleForUserShell/3::REQUIRED:DEFAULT:false requireMcpSettingsCommit/3::MANDATORY:DEFAULT:false requireExtensionManagement/5::REQUIRED:DEFAULT:false canApplyExtensions/1:-
                 requireConfigurationCommit/4::MANDATORY:DEFAULT:false insertTurnCommand/7::REQUIRED:DEFAULT:false insertTurnCommand/8::REQUIRED:DEFAULT:false
@@ -129,12 +131,12 @@ class ManagedStoreDecompositionTest {
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
                 settleTaskCancel/7::REQUIRED:DEFAULT:false hasExecutionRegistryFacts/2:- sessionsWithExecutionRegistryFacts/2:-
-                findOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
+                findOperation/3:- findTurnCommandOperation/3:- findDeliverableOperations/1:- claimOperation/5::REQUIRED:DEFAULT:false
                 completeOperation/6::REQUIRED:DEFAULT:false failOperation/6::REQUIRED:DEFAULT:false renewLifecycleOperation/6::REQUIRED:DEFAULT:false
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
-                findCommand/3:- hasExternalPackageChildAdmission/2:- findSession/2:- findSessionById/1:-
-                listSessions/5:- listSessions/6:- listSessions/7:-
+                findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
+                listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
                 findModelSelections/2:- findTurnModelSelection/3:- changeSessionModel/8::REQUIRED:DEFAULT:false
@@ -143,6 +145,7 @@ class ManagedStoreDecompositionTest {
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
                 findEvents/4:- findEventTails/1:- findLatestEnvironmentEvents/2:- findControlEvents/3:-
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
+                findMessageHandoffPage/4:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
                 deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
@@ -169,7 +172,7 @@ class ManagedStoreDecompositionTest {
                 lockPublicationWriter/6:- lockPublicationWriter/8:- acquireWriter/4::NOT_SUPPORTED:DEFAULT:false acquireWriter/5::NOT_SUPPORTED:DEFAULT:false
                 renewWriter/4::REQUIRED:DEFAULT:false renewWriter/5::REQUIRED:DEFAULT:false sealWriter/4::REQUIRED:DEFAULT:false
                 sealWriter/5::REQUIRED:DEFAULT:false quiesceOwnership/4::REQUIRED:DEFAULT:false releaseOwnership/4::REQUIRED:DEFAULT:false
-                blockRecovery/4::REQUIRED:DEFAULT:false commit/4::REQUIRED:READ_COMMITTED:false commit/5::REQUIRED:READ_COMMITTED:false
+                blockRecovery/4::REQUIRED:DEFAULT:false commit/4:- commit/5:-
                 restore/4::REQUIRED:DEFAULT:true transactions/6::REQUIRED:REPEATABLE_READ:true recentTransactions/7::REQUIRED:READ_COMMITTED:true
                 commandTransaction/7::REQUIRED:READ_COMMITTED:true hasPristineInitialJournal/3::NOT_SUPPORTED:DEFAULT:true readResource/5:-
                 readSnapshotResource/5:- readOwnerResource/5:- readOwnerMessageBatch/5:- publishAgentInstructions/4::REQUIRED:READ_COMMITTED:false publishSessionInstructions/5::REQUIRED:READ_COMMITTED:false
@@ -213,13 +216,14 @@ class ManagedStoreDecompositionTest {
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
                     AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
                     AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
-                    AgentTurnPhaseTimings.class);
+                    AgentTurnPhaseTimings.class, AgentSessionContentSearch.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
-                "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-", "findSession/2:-", "findSessionById/1:-",
+                "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
+                "externalPackageChildAdmissions/2:-", "findSession/2:-", "findSessionById/1:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
-                "findChildLineage/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
-                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
+                "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
+                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",
@@ -232,13 +236,13 @@ class ManagedStoreDecompositionTest {
                 "findDispatchable/1:-", "findRuntimeRecoveryParked/1:-", "findPullHeldCancels/1:-", "databaseNow/0:-",
                 "isHarnessSettledPrompt/3:-",
                 "findLeasedTurn/3:-", "actionParkingMetrics/0:-",
-                "supportsPlanMode/1:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
+                "supportsPlanMode/1:-", "planModeSupportedSessions/3:-", "hasMcpServers/1:-", "canApplyExtensions/1:-",
                 "workspaceFilesEnabled/0:-", "workspaceShellEnabled/0:-",
                 "contextCompressionState/2:-", "contextCompressionStates/2:-",
                 "contextCompressionRequest/3:-", "findContextCompressions/1:-",
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
                 "findParkedOperations/1:-", "turnInputAcceptance/3:-",
-                "findOperation/3:-", "findDeliverableOperations/1:-",
+                "findOperation/3:-", "findTurnCommandOperation/3:-", "findDeliverableOperations/1:-",
                 "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));

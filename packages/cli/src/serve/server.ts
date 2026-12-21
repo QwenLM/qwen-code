@@ -72,6 +72,10 @@ import {
 import { gzipJsonResponses } from './gzip-response.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import {
+  PrimaryOriginApprovalManager,
+  type RejectedOriginTracker,
+} from './primary-origin-approval.js';
+import {
   CredentialStore,
   listenerIdentityOf,
   LocalControlService,
@@ -455,7 +459,7 @@ import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-autho
 import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
-} from '../commands/channel/config-utils.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
 import { loadChannelsConfig } from '../commands/channel/runtime.js';
 import {
   writeStderrLine,
@@ -656,6 +660,10 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    */
   webShellDir?: string;
   remoteOAuth?: RemoteOAuthRuntime;
+  persistedAllowedOrigins?: readonly string[];
+  policyAllowedOrigins?: readonly string[];
+  rejectedTracker?: RejectedOriginTracker;
+  persistAllowedOrigins?: (origins: readonly string[]) => Promise<void>;
   /**
    * Qwen Code version advertised to web/SDK clients. Production passes the
    * resolved CLI package version; tests/direct embeds may omit it.
@@ -2573,6 +2581,18 @@ export function createServeApp(
   // on and lose it again on disable. Re-registering middleware at that point
   // is not an option: Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
+  const primaryOrigins =
+    !isLoopbackBind(opts.hostname) && authConfigured
+      ? new PrimaryOriginApprovalManager({
+          originAllowlist,
+          staticOrigins: opts.allowOrigins ?? [],
+          policyOrigins: deps.policyAllowedOrigins ?? [],
+          initialOrigins: deps.persistedAllowedOrigins ?? [],
+          rejectedTracker: deps.rejectedTracker,
+          environment: deps.daemonEnv,
+          persist: deps.persistAllowedOrigins,
+        })
+      : undefined;
   const credentials = new CredentialStore(
     opts.token,
     deps.remoteOAuth?.authenticator,
@@ -2618,7 +2638,17 @@ export function createServeApp(
   app.use(
     allowOriginCors(
       originAllowlist,
-      deps.managedLocalWeb ? { includeAcpHeaders: true } : undefined,
+      deps.managedLocalWeb || primaryOrigins
+        ? {
+            ...(deps.managedLocalWeb ? { includeAcpHeaders: true } : {}),
+            ...(primaryOrigins
+              ? {
+                  onPrimaryRejectedOrigin: (origin) =>
+                    primaryOrigins.recordRejectedOrigin(origin),
+                }
+              : {}),
+          }
+        : undefined,
     ),
   );
   if (opts.profile === 'hosted-harness') {
@@ -3173,7 +3203,7 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    registerInboxAgentRoutes(app, {
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
       events: inbox.current,
@@ -3201,7 +3231,28 @@ export function createServeApp(
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
       }),
+      autopilot: {
+        initialConfig: liveSettingsAtBoot?.serve?.inboxAutopilot,
+        getConfig: () => loadLiveSettings().serve?.inboxAutopilot,
+        ...(deps.persistSetting
+          ? {
+              persistEnabled: async (enabled: boolean) => {
+                await deps.persistSetting!(
+                  primaryBoundWorkspace,
+                  SettingScope.User,
+                  'serve.inboxAutopilot.enabled',
+                  enabled,
+                  undefined,
+                  { throwOnWriteFailure: true },
+                );
+              },
+            }
+          : {}),
+        isClosing: () => runtimeStopsClosing,
+        onLog: (message) => daemonLog?.info(message),
+      },
     });
+    serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 
   if (conversationRuntimeManager) {
@@ -4839,11 +4890,9 @@ export function createServeApp(
     credentials,
     // Mirror the REST CORS allowlist onto the WS CSRF wall so an
     // explicitly permitted origin (e.g. the extension's
-    // `chrome-extension://<id>`) can open the reverse tool channel.
-    allowedOrigins:
-      opts.allowOrigins && opts.allowOrigins.length > 0
-        ? parseAllowOriginPatterns(opts.allowOrigins)
-        : undefined,
+    // `chrome-extension://<id>`) or an operator-approved primary origin
+    // can open the reverse tool channel without restarting the daemon.
+    allowedOrigins: originAllowlist,
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
@@ -5091,6 +5140,7 @@ export function createServeApp(
       app,
       { ...localListenerOptions, credentials },
       {
+        primaryOrigins,
         primaryHostname: opts.hostname,
         trustedLoopbackMode,
         mutate,

@@ -17,7 +17,7 @@ import type {
   ChannelEventQuery,
   ChannelEventType,
 } from '@qwen-code/channel-base';
-import { supportedChannelCatalog } from '../../commands/channel/channel-registry.js';
+import { supportedChannelCatalog } from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { channelLinkMetaForEvents } from '../channel-link-meta.js';
 import type {

@@ -67,7 +67,8 @@ files, and the rate of change.
 `scripts/check-serve-boundary.mjs` (`npm run check:serve-boundary`) collects the
 modules of the CLI package that serve names: static, type-only and dynamic
 imports, re-exports, `require()` and the `vi.mock` family, in source and test
-files. Serve is `packages/cli/src/serve` and, once it exists, `packages/serve`.
+files. Serve is `packages/serve` and, until block M moves the daemon out of the CLI,
+`packages/cli/src/serve`; the check fails when `packages/serve` is missing.
 A relative specifier counts when it resolves into `packages/cli` outside the
 serve directory of the importing file (from `packages/serve`, any file of
 `packages/cli`), and a bare specifier counts when it names the CLI package.
@@ -199,6 +200,11 @@ cut along that line:
   interface supplies the version and the default container image, the CLI
   installs its host at its entry points, and the bundle defines both values at
   build time for serve's default host.
+  The managed npm update module stays in the CLI, because it is built on the
+  CLI's installation and npm runtime modules: the daemon takes the lease on its
+  running version and prunes old versions through the host's self-update
+  interface, and a host without self-update has no managed versions to hold or
+  prune.
   `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
   with them: the package build copies them beside serve's compiled module, and
   the bundle and the npm package take them from the new path.
