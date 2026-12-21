@@ -956,10 +956,7 @@ describe('registerDaemonLogsRoutes', () => {
       'BENIGN_F1_UNI',
       'BENIGN_F1_RAW',
       'BENIGN_F1_D',
-      'api key=[REDACTED]',
-      'private key=[REDACTED]',
-      'api key="[REDACTED]"',
-      'z=1',
+      'Cookie: [REDACTED]',
       String.raw`host=\"orders.example\"`,
       String.raw`password=\"[REDACTED]`,
     ]) {

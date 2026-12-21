@@ -99,6 +99,53 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`headers="Cookie: a=\"unclosedFieldCookieSecret\" note=status`,
     );
     expect(unclosedCookieField).not.toContain('unclosedFieldCookieSecret');
+    const directCookieNote = redactDaemonLogText(
+      String.raw`Cookie: sid=abc note="say \"hi\""`,
+    );
+    expect(directCookieNote).not.toContain('sid=abc');
+    expect(directCookieNote).toContain('note="say \\"hi\\""');
+    const truncFieldShapes = [
+      String.raw`{\"password\":\"prefix${rq(5)}}note=truncFieldBraceSecret`,
+      String.raw`{\"password\":\"prefix${rq(5)}} status=truncFieldSpaceSecret`,
+      String.raw`{\"password\":\"prefix${rq(5)};note=truncFieldSemiSecret`,
+      String.raw`{\"password\":\"prefix${rq(5)}}a=1 note=truncFieldTwoSecret`,
+      String.raw`{\u0022password\u0022:\u0022prefix${uq(3)}}note=truncFieldUnicodeSecret`,
+      String.raw`upstream password=\"prefix${rq(5)}}note=truncFieldBareSecret`,
+    ];
+    const unknownSchemeShapes = [
+      String.raw`authorization=Negotiate TlRMTVNTUAABAAAKRBEnNegotiateSecret`,
+      String.raw`authorization: Negotiate TlRMTVNTUAABAAAKRBEnNegotiateColonSecret`,
+      String.raw`authorization=AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE/20261220/us-east-1/s3/aws4_request, Signature=aws4SignatureSecret`,
+      String.raw`proxy-authorization=OAuth oauthTokenSecret`,
+      String.raw`authorization=SCRAM-SHA-256 scramSecretValue`,
+    ];
+    const spaceCookieHeader =
+      'Cookie: api key=spaceCookieApiKey; session=spaceCookieSessionSecret';
+    const reviewShapesOut = [
+      ...truncFieldShapes,
+      ...unknownSchemeShapes,
+      spaceCookieHeader,
+    ]
+      .map((line) => redactDaemonLogText(line))
+      .join('\n');
+    for (const secret of [
+      'truncFieldBraceSecret',
+      'truncFieldSpaceSecret',
+      'truncFieldSemiSecret',
+      'truncFieldTwoSecret',
+      'truncFieldUnicodeSecret',
+      'truncFieldBareSecret',
+      'TlRMTVNTUAABAAAKRBEnNegotiateSecret',
+      'TlRMTVNTUAABAAAKRBEnNegotiateColonSecret',
+      'aws4SignatureSecret',
+      'oauthTokenSecret',
+      'scramSecretValue',
+      'spaceCookieApiKey',
+      'spaceCookieSessionSecret',
+    ]) {
+      expect(reviewShapesOut).not.toContain(secret);
+    }
+    expect(reviewShapesOut).toContain('Cookie: [REDACTED]');
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );

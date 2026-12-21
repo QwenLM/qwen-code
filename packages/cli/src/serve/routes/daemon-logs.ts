@@ -65,9 +65,17 @@ const DIGEST_AUTH_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*Digest\s+)[^\r\n]*/gi;
 const AUTH_HEADER_UNQUOTED_RE =
   /\b((?:proxy-)?authorization\s*[:=]\s*)(?!\[REDACTED\]|\\+["']|\\+u002[27]|(?:Bearer|Basic|Token|Digest)\s+(?:\[REDACTED\]|\\+["']|\\+u002[27]))(?:(?:Bearer|Basic|Token|Digest)\s+)?([^\s,;"'&}\]]+)/gi;
+// Unknown RFC 7235 auth schemes (`Negotiate`, `AWS4-HMAC-SHA256`, `OAuth`,
+// `SCRAM-SHA-256`, …) carry credentials after the scheme word; the known
+// scheme branch above stops at whitespace, so consume through end of line.
+const AUTH_HEADER_UNKNOWN_SCHEME_RE =
+  /\b((?:proxy-)?authorization\s*[:=]\s*)(?!(?:Bearer|Basic|Token|Digest)\b)(?!\[REDACTED\]|\\+["']|\\+u002[27])([A-Za-z][A-Za-z0-9!#$%&'*+.^_`|~-]*[ \t]+)([^\r\n]+)/gi;
 // Matches multi-pair HTTP Cookie / Set-Cookie headers (`Cookie: a=1; b="x y"`)
-// without crossing into subsequent space-separated log fields.
-const COOKIE_PAIR = `(?:[^\\s,;="'&}\\]]+=${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;"'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
+// without crossing into subsequent space-separated log fields. Cookie names
+// may contain up to four space-separated words (`api key`, `x api key`), kept
+// bounded so a long wordy header stays linear.
+const COOKIE_PAIR_NAME = `[^\\s,;="'&}\\]]+(?:[ \\t]+[^\\s,;="'&}\\]]+){0,4}`;
+const COOKIE_PAIR = `(?:${COOKIE_PAIR_NAME}=${ESCAPED_QUOTED_VALUE}|${COOKIE_PAIR_NAME}=[^\\s,;"'&}\\]]*|${ESCAPED_QUOTED_VALUE}|[^\\s,;="'&}\\]]+(?=[\\s,;}\\]]|$)(?!\\s+[^\\s,;="'&}\\]]+\\s*=))`;
 const COOKIE_HEADER_UNQUOTED_RE = new RegExp(
   `((?<![A-Za-z0-9])(?:set-)?cookie\\s*:\\s*)(?!\\[REDACTED\\])${COOKIE_PAIR}(?:;[ \\t]*${COOKIE_PAIR})*`,
   'gi',
@@ -161,12 +169,13 @@ function closesEscapedValue(
   return token.run % period === open.run;
 }
 
-// A deeper-run congruent token is ambiguous: it is either the value's close
-// after trailing literal backslashes (`abc\\\"`) or a literal backslash
-// immediately before an inner quote (`prefix\\\\\"tail`). A safe structural
-// tail (line end, enclosing punctuation, trailing key=value fields) or a comma
-// plus a sensitive same-depth sibling key decides it; anything else fails
-// closed and redacts through the end of the line.
+// A deeper-run token is ambiguous: it is either the value's close after
+// trailing literal backslashes (`abc\\\"`) or a literal backslash immediately
+// before an inner quote (`prefix\\\\\"tail`). Only line end / closing
+// punctuation or the validated `; status=<3 digits>` trailer may close it
+// safely; arbitrary `key=value` text could be the truncated tail of an
+// unclosed secret and fails closed. A comma plus a sensitive same-depth
+// sibling key also decides it.
 function isBenignTrailingTail(line: string, from: number): boolean {
   let cursor = from;
   while (
@@ -179,19 +188,8 @@ function isBenignTrailingTail(line: string, from: number): boolean {
   ) {
     cursor += 1;
   }
-  const field = /[A-Za-z_][A-Za-z0-9_.-]*=[^\s"'\\]*/y;
-  while (cursor < line.length) {
-    const ch = line[cursor]!;
-    if (ch === ' ' || ch === '\t' || ch === '\r') {
-      cursor += 1;
-      continue;
-    }
-    field.lastIndex = cursor;
-    const match = field.exec(line);
-    if (!match) return false;
-    cursor += match[0].length;
-  }
-  return true;
+  const rest = line.slice(cursor);
+  return rest.length === 0 || /^[ \t]*status=[0-9]{3}[ \t\r]*$/.test(rest);
 }
 
 function classifyStructuralTail(
@@ -491,28 +489,64 @@ function redactEscapedJsonPairs(line: string): string {
 
 const COOKIE_ESCAPED_QUOTE_TOKEN_RE = /\\["']|\\u002[27]/i;
 
+function countPrecedingBackslashes(line: string, index: number): number {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && line[i] === '\\'; i -= 1) {
+    count += 1;
+  }
+  return count;
+}
+
+function isUnescapedQuote(line: string, index: number, quote: string): boolean {
+  return (
+    line[index] === quote && countPrecedingBackslashes(line, index) % 2 === 0
+  );
+}
+
 function findQuotedFieldEnd(line: string, position: number): number {
   let open = position - 1;
-  while (open >= 0) {
-    if (line[open] === '"') {
-      let backslashes = 0;
-      for (let i = open - 1; i >= 0 && line[i] === '\\'; i -= 1) {
-        backslashes += 1;
-      }
-      if (backslashes % 2 === 0) break;
-    }
+  while (open >= 0 && !isUnescapedQuote(line, open, '"')) {
     open -= 1;
   }
   if (open < 1 || line[open - 1] !== '=') return -1;
   for (let i = position; i < line.length; i += 1) {
-    if (line[i] !== '"') continue;
-    let backslashes = 0;
-    for (let j = i - 1; j >= 0 && line[j] === '\\'; j -= 1) {
-      backslashes += 1;
-    }
-    if (backslashes % 2 === 0) return i;
+    if (isUnescapedQuote(line, i, '"')) return i;
   }
   return -1;
+}
+
+// For a direct (non-field) Cookie header, find where its `;`-separated pairs
+// stop before a following space-separated `key=` log field. Escaped quote
+// tokens and plain-quoted values stay inside the header value.
+function findUnquotedCookieHeaderEnd(line: string, start: number): number {
+  let inQuote: string | null = null;
+  let segmentHasEquals = false;
+  const fieldAfter = /[ \t]+[A-Za-z_][A-Za-z0-9_.-]*=/y;
+  for (let i = start; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (inQuote !== null) {
+      if (isUnescapedQuote(line, i, inQuote)) inQuote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      if (isUnescapedQuote(line, i, ch)) inQuote = ch;
+      continue;
+    }
+    if (ch === '=') {
+      segmentHasEquals = true;
+      continue;
+    }
+    if (ch === ';') {
+      segmentHasEquals = false;
+      continue;
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (!segmentHasEquals) continue;
+      fieldAfter.lastIndex = i;
+      if (fieldAfter.test(line)) return i;
+    }
+  }
+  return line.length;
 }
 
 function hasCookieEscapedQuote(
@@ -525,10 +559,10 @@ function hasCookieEscapedQuote(
 
 // A Cookie/Set-Cookie header value written through JSON.stringify spells its
 // inner quotes as escaped tokens; the plain pair pattern would replace only
-// the leading backslash and leave the value visible. Inside a quoted writer
-// field, only that field is inspected and redacted so later note/status fields
-// and the message survive; when the field boundary is unknown, redact through
-// end of line.
+// the leading backslash and leave the value visible. A quoted writer field
+// bounds redaction to that field, and a direct header is bounded to its
+// `;`-separated pairs so later note/status fields and the message survive;
+// any unknown boundary conservatively redacts through end of line.
 const COOKIE_HEADER_PREFIX_RE = /((?<![A-Za-z0-9])(?:set-)?cookie\s*:\s*)/gi;
 
 function redactEscapedCookieHeaders(line: string): string {
@@ -542,22 +576,16 @@ function redactEscapedCookieHeaders(line: string): string {
   ) {
     if (match.index < cursor) continue;
     const end = match.index + match[0].length;
-    const fieldEnd = findQuotedFieldEnd(line, match.index);
-    if (fieldEnd >= 0) {
-      if (!hasCookieEscapedQuote(line, end, fieldEnd)) {
-        COOKIE_HEADER_PREFIX_RE.lastIndex = fieldEnd;
-        continue;
-      }
-      out += line.slice(cursor, end) + '[REDACTED]';
-      cursor = fieldEnd;
-      COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
+    const quotedEnd = findQuotedFieldEnd(line, match.index);
+    const headerEnd =
+      quotedEnd >= 0 ? quotedEnd : findUnquotedCookieHeaderEnd(line, end);
+    if (!hasCookieEscapedQuote(line, end, headerEnd)) {
+      COOKIE_HEADER_PREFIX_RE.lastIndex = headerEnd;
       continue;
     }
-    if (hasCookieEscapedQuote(line, end, line.length)) {
-      out += line.slice(cursor, end) + '[REDACTED]';
-      cursor = line.length;
-    }
-    break;
+    out += line.slice(cursor, end) + '[REDACTED]';
+    cursor = headerEnd;
+    COOKIE_HEADER_PREFIX_RE.lastIndex = cursor;
   }
   return out ? out + line.slice(cursor) : line;
 }
@@ -568,6 +596,7 @@ function redactSingleLogLine(line: string): string {
     .replace(URL_USERINFO_RE, '$1[REDACTED]:[REDACTED]@')
     .replace(AUTH_HEADER_QUOTED_RE, '$1"[REDACTED]"')
     .replace(DIGEST_AUTH_RE, '$1[REDACTED]')
+    .replace(AUTH_HEADER_UNKNOWN_SCHEME_RE, '$1[REDACTED]')
     .replace(AUTH_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(COOKIE_HEADER_UNQUOTED_RE, '$1[REDACTED]')
     .replace(SENSITIVE_KV_QUOTED_RE, '$1"[REDACTED]"')
