@@ -6,7 +6,10 @@
 
 import type { Application, RequestHandler } from 'express';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { ensureProcessManagedNpmVersionLease } from '../utils/managed-npm-update.js';
+import {
+  getServeHost,
+  type ServeManagedNpmVersionLease,
+} from '@qwen-code/serve/host.js';
 import {
   createDaemonCleanupController,
   type DaemonCleanupSnapshot,
@@ -36,6 +39,14 @@ export interface RegisterDaemonControlRoutesOptions
   serveAppLifecycle: ServeAppLifecycleController;
 }
 
+// A host without self-update runs no managed npm version: no lease to hold.
+function ensureManagedNpmVersionLease(): Promise<ServeManagedNpmVersionLease | null> {
+  return (
+    getServeHost().selfUpdate?.ensureManagedNpmVersionLease() ??
+    Promise.resolve(null)
+  );
+}
+
 export function registerDaemonControlRoutes(
   app: Application,
   options: RegisterDaemonControlRoutesOptions,
@@ -61,7 +72,7 @@ export function registerDaemonControlRoutes(
     // run an older managed release: hold the version lease so another daemon's
     // pruner cannot delete it mid-run, and release it on graceful app drain.
     // The process-wide entry point shares one lease with the CLI bootstrap.
-    const versionLeasePromise = ensureProcessManagedNpmVersionLease();
+    const versionLeasePromise = ensureManagedNpmVersionLease();
     const hostedHandle: DaemonMaintenanceHandle = {
       getCleanupSnapshot: () => undefined,
       stop: (() => {
@@ -137,7 +148,7 @@ export function registerDaemonControlRoutes(
 
   // Shares the process-wide lease the CLI bootstrap publishes, so a daemon
   // holds exactly one lease file for its running version.
-  const versionLeasePromise = ensureProcessManagedNpmVersionLease();
+  const versionLeasePromise = ensureManagedNpmVersionLease();
 
   const handle: DaemonMaintenanceHandle = {
     getCleanupSnapshot: () => cleanupController.getStatus(),

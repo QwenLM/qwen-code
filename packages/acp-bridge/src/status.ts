@@ -169,7 +169,7 @@ export const SERVE_STATUS_EXT_METHODS = {
 export {
   MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
   parseModelRouteHealthNotification,
-} from './model-route-health-notification.js';
+} from './session/model-route-health-notification.js';
 
 /**
  * The client capability (`clientCapabilities._meta`) naming the Mod row
