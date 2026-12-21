@@ -142,35 +142,35 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/logRedaction',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/logRedaction.ts',
+          '../acp-bridge/src/utils/logRedaction.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/sessionSource',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/session-source.ts',
+          '../acp-bridge/src/session/session-source.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/ndJsonStream',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/ndJsonStream.ts',
+          '../acp-bridge/src/channel/ndJsonStream.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/processRegistry',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/process-registry.ts',
+          '../acp-bridge/src/channel/process-registry.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/spawnChannel',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/spawnChannel.ts',
+          '../acp-bridge/src/channel/spawnChannel.ts',
         ),
       },
       {
@@ -191,7 +191,7 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/transcriptReplay',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/transcript-replay.ts',
+          '../acp-bridge/src/replay/transcript-replay.ts',
         ),
       },
     ],
@@ -222,6 +222,10 @@ export default defineConfig({
         'src/support/commands/autofix-pr/status.ts',
         'src/support/commands/autofix-pr/watch-profile.ts',
         'src/support/commands/autofix-pr/worktree.ts',
+        'src/support/commands/channel/channel-cwd.ts',
+        'src/support/commands/channel/channel-registry.ts',
+        'src/support/commands/channel/config-utils.ts',
+        'src/support/commands/channel/observed-contact-store.ts',
         'src/support/commands/review/lib/gh-auth-error.ts',
         'src/support/commands/review/lib/gh-hostname.ts',
         'src/support/commands/review/lib/gh-owner-repo.ts',
