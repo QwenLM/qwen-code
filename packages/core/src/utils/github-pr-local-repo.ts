@@ -271,14 +271,13 @@ async function resolveGitConfigPath(
     commonDir = path.resolve(gitDir, trimmed);
   }
 
-  if (commonDir !== gitDir) {
-    try {
-      await fsPromises.lstat(path.join(gitDir, 'config.worktree'));
-      // Per-worktree config can override remotes; defer to `gh`.
-      return undefined;
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
-    }
+  // Per-worktree config can override remotes (including in the main worktree
+  // when extensions.worktreeConfig is enabled); defer to `gh`.
+  try {
+    await fsPromises.lstat(path.join(gitDir, 'config.worktree'));
+    return undefined;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return undefined;
   }
 
   return path.join(commonDir, 'config');

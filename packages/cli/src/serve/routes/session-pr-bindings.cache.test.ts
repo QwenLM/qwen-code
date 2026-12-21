@@ -283,4 +283,71 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(await scanWorkspaceBindings(runtime, secondOut)).toBe(false);
     expect(secondOut[0]!.prs.map((p) => p.number)).toEqual([102]);
   });
+
+  it('does not let an older concurrent scan overwrite a newer cached transcript snapshot', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const runtime = makeRuntime(workspaceCwd);
+    const oldMtime = new Date('2026-01-02T03:04:05.000Z');
+    await fsp.utimes(transcriptPath, oldMtime, oldMtime);
+
+    const baseNow = Date.now();
+    const fakeNow = baseNow + 10_000;
+    vi.spyOn(Date, 'now').mockReturnValue(fakeNow);
+
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const original = SessionService.prototype.getSessionListItem;
+    let calls = 0;
+    vi.spyOn(SessionService.prototype, 'getSessionListItem').mockImplementation(
+      function (
+        this: SessionService,
+        ...args: Parameters<SessionService['getSessionListItem']>
+      ) {
+        calls += 1;
+        if (calls === 1) {
+          const pending = original.apply(this, args);
+          return pending.then(async (item) => {
+            await firstGate;
+            return item;
+          });
+        }
+        return original.apply(this, args);
+      },
+    );
+
+    const scanA = scanWorkspaceBindings(runtime, []);
+    await vi.waitFor(() => expect(calls).toBe(1));
+
+    const newMtime = new Date('2026-06-07T08:09:10.000Z');
+    await fsp.appendFile(
+      transcriptPath,
+      `${JSON.stringify({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        sessionId: SESSION_A,
+        timestamp: '2026-06-07T08:09:10.000Z',
+        type: 'user',
+        cwd: workspaceCwd,
+        version: '0.30.9',
+        message: { role: 'user', parts: [{ text: 'updated' }] },
+      })}\n`,
+      'utf8',
+    );
+    await fsp.utimes(transcriptPath, newMtime, newMtime);
+
+    const outB: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    expect(outB[0]!.updatedAt).toBe(newMtime.toISOString());
+
+    releaseFirst();
+    expect(await scanA).toBe(false);
+
+    const outC: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, outC)).toBe(false);
+    expect(outC[0]!.updatedAt).toBe(newMtime.toISOString());
+    // Scan C must be served from the newer cached transcript without rereading.
+    expect(calls).toBe(2);
+  });
 });

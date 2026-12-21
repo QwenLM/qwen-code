@@ -119,6 +119,7 @@ type CachedSidecarSnapshot =
 
 interface CachedBindingSessionEntry {
   transcriptStamp?: string;
+  transcriptSeq?: number;
   belongsToProject?: boolean;
   transcript?: CachedTranscriptSnapshot;
   archivedStamp?: string;
@@ -138,6 +139,12 @@ const warnedScanFailuresByWorkspace = new Map<
   string,
   ScanFailureWarningState
 >();
+let bindingCacheSeq = 0;
+
+function nextBindingCacheSeq(): number {
+  bindingCacheSeq += 1;
+  return bindingCacheSeq;
+}
 
 interface FileFingerprint {
   stamp: string;
@@ -179,7 +186,6 @@ function isStatRacy(
 
 async function probeFileFingerprint(
   filePath: string,
-  nowMs: number,
 ): Promise<FileFingerprint> {
   let lst: Awaited<ReturnType<typeof lstat>>;
   try {
@@ -190,14 +196,14 @@ async function probeFileFingerprint(
     }
     throw err;
   }
-  const linkRacy = isStatRacy(lst, nowMs);
+  const linkRacy = isStatRacy(lst, Date.now());
   if (lst.isSymbolicLink()) {
     const linkStamp = formatStatStamp(lst);
     try {
       const target = await stat(filePath, { bigint: true });
       return {
         stamp: `l:${linkStamp}|${statKindTag(target)}:${formatStatStamp(target)}`,
-        racy: linkRacy || isStatRacy(target, nowMs),
+        racy: linkRacy || isStatRacy(target, Date.now()),
         absent: false,
       };
     } catch (err) {
@@ -289,6 +295,7 @@ function emitScanFailuresWarningIfDue(
 export function resetBindingsScanCacheForTesting(): void {
   bindingScanCache.clear();
   warnedScanFailuresByWorkspace.clear();
+  bindingCacheSeq = 0;
 }
 
 function warnWatchDetectionUnavailableOnce(workspaceCwd: string): void {
@@ -442,10 +449,14 @@ async function resolveAttribution(
   liveSummary: BridgeSessionSummary | undefined,
   cacheEntry: CachedBindingSessionEntry,
   transcriptProbe: FileFingerprint,
-  nowMs: number,
+  transcriptSeq: number,
 ): Promise<Attribution> {
+  const transcriptCacheCurrent = (): boolean =>
+    !transcriptProbe.racy &&
+    cacheEntry.transcriptSeq === transcriptSeq &&
+    cacheEntry.transcriptStamp === transcriptProbe.stamp;
   let snapshot: CachedTranscriptSnapshot;
-  if (!transcriptProbe.racy && cacheEntry.transcript !== undefined) {
+  if (transcriptCacheCurrent() && cacheEntry.transcript !== undefined) {
     snapshot = cacheEntry.transcript;
   } else {
     const transcriptPath = join(dirname(prPath), `${sessionId}.jsonl`);
@@ -455,9 +466,9 @@ async function resolveAttribution(
       transcriptPath,
       transcriptProbe,
     );
-    if (!transcriptProbe.racy) {
+    if (transcriptCacheCurrent()) {
       cacheEntry.transcript = snapshot;
-    } else {
+    } else if (cacheEntry.transcriptSeq === transcriptSeq) {
       cacheEntry.transcript = undefined;
     }
   }
@@ -482,12 +493,17 @@ async function resolveAttribution(
       ),
       `${sessionId}.jsonl`,
     );
-    const archivedProbe = await probeFileFingerprint(archivedPath, nowMs);
+    const archivedProbe = await probeFileFingerprint(archivedPath);
+    const transcriptStillCurrent =
+      cacheEntry.transcriptSeq === transcriptSeq &&
+      cacheEntry.transcriptStamp === transcriptProbe.stamp;
     let archivedExists: boolean;
     if (archivedProbe.absent) {
       archivedExists = false;
-      cacheEntry.archivedStamp = archivedProbe.stamp;
-      cacheEntry.archivedExists = false;
+      if (transcriptStillCurrent) {
+        cacheEntry.archivedStamp = archivedProbe.stamp;
+        cacheEntry.archivedExists = false;
+      }
     } else if (
       !archivedProbe.racy &&
       cacheEntry.archivedStamp === archivedProbe.stamp &&
@@ -498,10 +514,15 @@ async function resolveAttribution(
       archivedExists =
         (await sessionService.getSessionListItem(sessionId, 'archived')) !==
         undefined;
-      if (!archivedProbe.racy) {
+      if (
+        !transcriptProbe.racy &&
+        cacheEntry.transcriptSeq === transcriptSeq &&
+        cacheEntry.transcriptStamp === transcriptProbe.stamp &&
+        !archivedProbe.racy
+      ) {
         cacheEntry.archivedStamp = archivedProbe.stamp;
         cacheEntry.archivedExists = archivedExists;
-      } else {
+      } else if (cacheEntry.transcriptSeq === transcriptSeq) {
         cacheEntry.archivedStamp = undefined;
         cacheEntry.archivedExists = undefined;
       }
@@ -590,12 +611,13 @@ export async function scanWorkspaceBindings(
   ): Promise<{
     cacheEntry: CachedBindingSessionEntry;
     transcriptProbe: FileFingerprint;
+    transcriptSeq: number;
   }> => {
     const cacheKey = `${runtime.workspaceCwd}\u0000${prPath}`;
     seenCacheKeys.add(cacheKey);
     const cacheEntry = getOrCreateBindingCacheEntry(cacheKey);
     const transcriptPath = join(dirname(prPath), `${sessionId}.jsonl`);
-    const transcriptProbe = await probeFileFingerprint(transcriptPath, nowMs);
+    const transcriptProbe = await probeFileFingerprint(transcriptPath);
     if (
       transcriptProbe.racy ||
       cacheEntry.transcriptStamp !== transcriptProbe.stamp
@@ -603,10 +625,20 @@ export async function scanWorkspaceBindings(
       cacheEntry.transcriptStamp = transcriptProbe.racy
         ? undefined
         : transcriptProbe.stamp;
+      cacheEntry.transcriptSeq = nextBindingCacheSeq();
       cacheEntry.belongsToProject = undefined;
       cacheEntry.transcript = undefined;
+      cacheEntry.archivedStamp = undefined;
+      cacheEntry.archivedExists = undefined;
     }
-    return { cacheEntry, transcriptProbe };
+    if (cacheEntry.transcriptSeq === undefined) {
+      cacheEntry.transcriptSeq = nextBindingCacheSeq();
+    }
+    return {
+      cacheEntry,
+      transcriptProbe,
+      transcriptSeq: cacheEntry.transcriptSeq,
+    };
   };
 
   for (const sessionId of sessionIds) {
@@ -615,24 +647,35 @@ export async function scanWorkspaceBindings(
         sessionId,
         'active',
       );
-      const { cacheEntry, transcriptProbe } = await prepareSessionCacheEntry(
-        sessionId,
-        prPath,
-      );
+      const { cacheEntry, transcriptProbe, transcriptSeq } =
+        await prepareSessionCacheEntry(sessionId, prPath);
       // The sidecar enumeration also sees sessions of other projects whose
       // sanitized cwds collide onto this chats dir.
+      const transcriptCacheCurrent =
+        !transcriptProbe.racy &&
+        cacheEntry.transcriptSeq === transcriptSeq &&
+        cacheEntry.transcriptStamp === transcriptProbe.stamp;
       let belongs: boolean;
-      if (!transcriptProbe.racy && cacheEntry.belongsToProject !== undefined) {
+      if (transcriptCacheCurrent && cacheEntry.belongsToProject !== undefined) {
         belongs = cacheEntry.belongsToProject;
       } else if (transcriptProbe.absent) {
         belongs = true;
-        cacheEntry.belongsToProject = true;
+        if (
+          cacheEntry.transcriptSeq === transcriptSeq &&
+          cacheEntry.transcriptStamp === transcriptProbe.stamp
+        ) {
+          cacheEntry.belongsToProject = true;
+        }
       } else {
         belongs = await sessionService.sessionPrSidecarBelongsToCurrentProject(
           sessionId,
           'active',
         );
-        if (!transcriptProbe.racy) {
+        if (
+          !transcriptProbe.racy &&
+          cacheEntry.transcriptSeq === transcriptSeq &&
+          cacheEntry.transcriptStamp === transcriptProbe.stamp
+        ) {
           cacheEntry.belongsToProject = belongs;
         }
       }
@@ -649,7 +692,7 @@ export async function scanWorkspaceBindings(
         live.get(sessionId),
         cacheEntry,
         transcriptProbe,
-        nowMs,
+        transcriptSeq,
       );
       if (attribution.kind === 'hidden' || attribution.kind === 'archived') {
         continue;
@@ -660,7 +703,7 @@ export async function scanWorkspaceBindings(
         continue;
       }
 
-      const prProbe = await probeFileFingerprint(prPath, nowMs);
+      const prProbe = await probeFileFingerprint(prPath);
       if (prProbe.absent) {
         // Absent: unbound or archived between the listing and the read.
         cacheEntry.sidecarStamp = prProbe.stamp;
@@ -788,10 +831,8 @@ export async function scanWorkspaceBindings(
         sessionId,
         'active',
       );
-      const { cacheEntry, transcriptProbe } = await prepareSessionCacheEntry(
-        sessionId,
-        prPath,
-      );
+      const { cacheEntry, transcriptProbe, transcriptSeq } =
+        await prepareSessionCacheEntry(sessionId, prPath);
       // Same attribution as a sidecar row: the persisted record decides
       // ownership first (a restored agent task session carries no
       // sourceType on its bridge entry), and an unreadable transcript makes
@@ -803,7 +844,7 @@ export async function scanWorkspaceBindings(
         summary,
         cacheEntry,
         transcriptProbe,
-        nowMs,
+        transcriptSeq,
       );
       if (attribution.kind === 'hidden' || attribution.kind === 'archived') {
         continue;

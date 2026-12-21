@@ -267,6 +267,25 @@ describe('fetchWorkspaceGitHubPullRequestDecision direct GraphQL & local git con
     }
   });
 
+  it('defers to gh when a main worktree carries config.worktree overrides', async () => {
+    writeGitConfig(
+      tmpDir,
+      `[remote "origin"]\n\turl = https://github.com/QwenLM/qwen-code.git\n`,
+    );
+    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toEqual({
+      host: 'github.com',
+      owner: 'QwenLM',
+      repo: 'qwen-code',
+      explicitlyResolved: false,
+    });
+    fs.writeFileSync(
+      path.join(tmpDir, '.git', 'config.worktree'),
+      `[remote "origin"]\n\turl = https://github.com/Other/repo.git\n`,
+      'utf8',
+    );
+    expect(await resolveLocalGitHubRepoFromConfig(tmpDir, {})).toBeUndefined();
+  });
+
   it('falls back to gh pr view when config has include/url rewrite or direct GraphQL returns not_found or ambiguous fork', async () => {
     // 1. Config with [include] defers to gh pr view.
     writeGitConfig(

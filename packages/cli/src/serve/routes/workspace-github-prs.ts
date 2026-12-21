@@ -226,7 +226,8 @@ export function sanitizeGitHubPrErrorMessage(
 export function envFingerprintForGh(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
-  const source = env ?? {};
+  if (env === undefined) return 'inherit-process-env';
+  const source = env;
   return createHash('sha256')
     .update(
       JSON.stringify([
