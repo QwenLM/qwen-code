@@ -6,7 +6,12 @@
 
 import type { Application, Request, Response } from 'express';
 import { parseSessionSource } from '@qwen-code/acp-bridge';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionSearchStreamRequest,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
+import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { isWorkspaceSession } from '@qwen-code/serve/support/runtime/live-session-source.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { checkSseAdmission, countSseStream } from '../sse-occupancy.js';
 import type { SseAdmissionCaps } from '../daemon-status.js';
@@ -18,10 +23,11 @@ import {
   searchWorkspaceSessionsForResponse,
 } from '../server/session-list.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
-import type {
-  WorkspaceEntry,
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  canSearchSessionReferences,
+  type WorkspaceEntry,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
   captureWorkspaceEntryCurrency,
@@ -59,6 +65,11 @@ interface SearchTarget {
   runtime: WorkspaceRuntime;
   isCurrent: () => boolean;
   displayName?: string;
+  referenceSearch?: {
+    needle: string;
+    sessionIds: Set<string>;
+    hits: DaemonSessionSummary[];
+  };
 }
 
 type TargetResolution =
@@ -78,13 +89,21 @@ const WORKSPACE_UNAVAILABLE_ERROR = {
 export function sessionMatchesMetadata(
   session: DaemonSessionSummary,
   needle: string,
+  referencesOnly = false,
 ): boolean {
-  if (
+  const titleOrId =
     session.displayName?.toLowerCase().includes(needle) ||
-    session.sessionId.toLowerCase().includes(needle)
-  ) {
-    return true;
+    session.sessionId.toLowerCase().includes(needle);
+  if (referencesOnly) {
+    return (
+      titleOrId &&
+      !session.isArchived &&
+      !!session.lastUserPromptAt &&
+      isWorkspaceSession(session) &&
+      parseCallerSuppliedSessionId(session.sessionId).kind === 'valid'
+    );
   }
+  if (titleOrId) return true;
   const matchesNumber = (value: number): boolean =>
     needle === String(value) || needle === `#${value}`;
   for (const pr of session.prs ?? []) {
@@ -106,6 +125,7 @@ export function sessionMatchesMetadata(
 function classifyEntry(
   registry: WorkspaceRegistry,
   entry: WorkspaceEntry | undefined,
+  referencesOnly: boolean,
 ): TargetResolution {
   if (!entry || entry.internal) {
     return {
@@ -138,11 +158,19 @@ function classifyEntry(
       message: 'Workspace is not trusted.',
     };
   }
+  const eligible = () => !referencesOnly || canSearchSessionReferences(entry);
+  if (!eligible()) {
+    return {
+      kind: 'error',
+      selector: entry.workspaceCwd,
+      ...WORKSPACE_UNAVAILABLE_ERROR,
+    };
+  }
   return {
     kind: 'ok',
     target: {
       runtime,
-      isCurrent,
+      isCurrent: () => isCurrent() && eligible(),
       ...(entry.displayName !== undefined
         ? { displayName: entry.displayName }
         : {}),
@@ -153,13 +181,14 @@ function classifyEntry(
 async function resolveTargets(
   registry: WorkspaceRegistry,
   requested: readonly string[] | undefined,
+  referencesOnly: boolean,
   isClosed?: () => boolean,
 ): Promise<TargetResolution[]> {
   if (requested === undefined) {
     return registry
       .listAllEntries()
       .filter((entry) => !entry.internal && entry.state === 'active')
-      .map((entry) => classifyEntry(registry, entry));
+      .map((entry) => classifyEntry(registry, entry, referencesOnly));
   }
   const seenWorkspaceIds = new Set<string>();
   const seenErrorSelectors = new Set<string>();
@@ -171,7 +200,7 @@ async function resolveTargets(
       registry,
       selector,
     );
-    const resolved = classifyEntry(registry, entry);
+    const resolved = classifyEntry(registry, entry, referencesOnly);
     if (resolved.kind === 'ok') {
       if (seenWorkspaceIds.has(resolved.target.runtime.workspaceId)) continue;
       seenWorkspaceIds.add(resolved.target.runtime.workspaceId);
@@ -186,32 +215,34 @@ async function resolveTargets(
   return resolutions;
 }
 
-interface StreamRequestBody {
-  q?: unknown;
-  workspaces?: unknown;
-  maxResults?: unknown;
-  sourceType?: unknown;
-}
+type StreamRequestBody = Partial<
+  Record<keyof DaemonSessionSearchStreamRequest, unknown>
+>;
 
 function parseBody(
   rawBody: unknown,
   res: Response,
-):
-  | {
-      q: string;
-      workspaces?: string[];
-      maxResults?: number;
-      sourceType?: string;
-    }
-  | undefined {
+): DaemonSessionSearchStreamRequest | undefined {
   const body: StreamRequestBody =
     typeof rawBody === 'object' && rawBody !== null && !Array.isArray(rawBody)
       ? (rawBody as StreamRequestBody)
       : {};
-  const q = typeof body.q === 'string' ? body.q.trim() : '';
-  if (q.length === 0 || q.length > QUERY_MAX_LENGTH) {
+  const { referencesOnly } = body;
+  if (referencesOnly !== undefined && typeof referencesOnly !== 'boolean') {
     res.status(400).json({
-      error: `\`q\` must be a non-empty string of at most ${QUERY_MAX_LENGTH} characters`,
+      error: '`referencesOnly` must be a boolean',
+      code: 'invalid_search_references_only',
+    });
+    return undefined;
+  }
+  const q = typeof body.q === 'string' ? body.q.trim() : undefined;
+  if (
+    q === undefined ||
+    (!referencesOnly && !q) ||
+    q.length > QUERY_MAX_LENGTH
+  ) {
+    res.status(400).json({
+      error: `\`q\` must be a ${referencesOnly ? '' : 'non-empty '}string of at most ${QUERY_MAX_LENGTH} characters`,
       code: 'invalid_search_query',
     });
     return undefined;
@@ -268,6 +299,7 @@ function parseBody(
   }
   return {
     q,
+    referencesOnly,
     ...(workspaces ? { workspaces } : {}),
     ...(maxResults !== undefined ? { maxResults } : {}),
     ...(sourceType !== undefined ? { sourceType } : {}),
@@ -294,6 +326,7 @@ export function registerSessionSearchStreamRoutes(
     const parsed = parseBody(req.body, res);
     if (!parsed) return;
     const needle = parsed.q.toLowerCase();
+    const referencesOnly = parsed.referencesOnly === true;
     // Admission precedes selector resolution: a shed or immediately closed
     // client must not pay up to MAX_REQUESTED_WORKSPACES realpath syscalls.
     if (
@@ -311,12 +344,17 @@ export function registerSessionSearchStreamRoutes(
     const resolutions = await resolveTargets(
       workspaceRegistry,
       parsed.workspaces,
+      referencesOnly,
       () => req.aborted || res.destroyed,
     );
     if (req.aborted || res.destroyed) return;
     const targets: SearchTarget[] = resolutions.flatMap((resolution) =>
       resolution.kind === 'ok' ? [resolution.target] : [],
     );
+    const receiver =
+      parsed.workspaces && resolutions[0]?.kind === 'ok'
+        ? resolutions[0].target
+        : undefined;
 
     const controller = new AbortController();
     const stream = new ArtifactLibraryStream(res);
@@ -397,10 +435,18 @@ export function registerSessionSearchStreamRoutes(
             return;
           }
           await reportProgress('metadata', cwd);
+          if (referencesOnly) {
+            target.referenceSearch = {
+              needle,
+              sessionIds: new Set(),
+              hits: [],
+            };
+          }
           try {
             let cursor: string | undefined;
             const seenCursors = new Set<string>();
             do {
+              if (referencesOnly && !isCurrent()) return;
               const page = await runWithWorkspaceRuntimeStorage(runtime, () =>
                 listWorkspaceSessionsForResponse(
                   runtime.bridge,
@@ -414,7 +460,10 @@ export function registerSessionSearchStreamRoutes(
                       : {}),
                     ...(cursor ? { cursor } : {}),
                   },
-                  readOptionsFor(runtime),
+                  {
+                    ...readOptionsFor(runtime),
+                    referenceSearch: target.referenceSearch,
+                  },
                 ),
               );
               if (controller.signal.aborted || stream.closed) return;
@@ -435,12 +484,22 @@ export function registerSessionSearchStreamRoutes(
               }
               for (const session of page.sessions) {
                 if (metadataHits >= maxMetadataHits) break;
-                if (!sessionMatchesMetadata(session, needle)) continue;
+                if (!sessionMatchesMetadata(session, needle, referencesOnly)) {
+                  continue;
+                }
+                if (target.referenceSearch) {
+                  if (
+                    isBridgeSessionRetirementFenced(
+                      runtime.bridge,
+                      session.sessionId,
+                    )
+                  )
+                    continue;
+                  target.referenceSearch.hits.push(session);
+                } else {
+                  await send('metadata_hits', { workspaceCwd: cwd, session });
+                }
                 metadataHits++;
-                await send('metadata_hits', {
-                  workspaceCwd: cwd,
-                  session,
-                });
               }
               cursor = page.nextCursor;
               if (
@@ -466,9 +525,8 @@ export function registerSessionSearchStreamRoutes(
         { signal: controller.signal, shouldStop: () => stream.closed },
       );
 
-      // Phase B: transcript content search, bounded across workspaces and
-      // bounded again inside each native helper. Emits strictly one terminal
-      // `workspace_done` frame per target.
+      // Phase B: release reference hits after resolving ownership, or run
+      // bounded transcript search. Emit one workspace_done per target.
       await runWithConcurrency(
         targets,
         WORKSPACE_CONCURRENCY,
@@ -479,11 +537,50 @@ export function registerSessionSearchStreamRoutes(
             if (controller.signal.aborted || stream.closed) return;
             await send('workspace_done', { workspaceCwd: cwd, ...payload });
             completedWorkspaces++;
-            await reportProgress('content');
+            await reportProgress(referencesOnly ? 'metadata' : 'content');
           };
 
           if (unavailableTargets.has(cwd) || !isCurrent()) {
             await finishTarget({ error: WORKSPACE_UNAVAILABLE_ERROR });
+            return;
+          }
+
+          const metadataError = phaseAErrors.get(cwd);
+          if (referencesOnly) {
+            // A tag carries just the UUID. Another owner may have a different
+            // title or be outside the result limit, so check the full catalog.
+            for (const { sessionId, displayName, lastUserPromptAt } of target
+              .referenceSearch?.hits ?? []) {
+              if (controller.signal.aborted || stream.closed) return;
+              if (!isCurrent() || (receiver && !receiver.isCurrent())) {
+                await finishTarget({ error: WORKSPACE_UNAVAILABLE_ERROR });
+                return;
+              }
+              if (isBridgeSessionRetirementFenced(runtime.bridge, sessionId))
+                continue;
+              const id = sessionId.toLowerCase();
+              if (
+                target !== receiver &&
+                ((receiver &&
+                  phaseAErrors.has(receiver.runtime.workspaceCwd)) ||
+                  targets.some(
+                    (other) =>
+                      other !== target &&
+                      other.referenceSearch?.sessionIds.has(id),
+                  ))
+              )
+                continue;
+              await send('metadata_hits', {
+                workspaceCwd: cwd,
+                session: {
+                  sessionId,
+                  workspaceCwd: cwd,
+                  displayName,
+                  lastUserPromptAt,
+                },
+              });
+            }
+            await finishTarget({ error: metadataError });
             return;
           }
 
@@ -550,7 +647,6 @@ export function registerSessionSearchStreamRoutes(
             await finishTarget({ error: errPayload });
             return;
           }
-          const metadataError = phaseAErrors.get(cwd);
           await finishTarget({
             ...(timedOut ? { timedOut: true } : {}),
             ...(truncated ? { truncated: true } : {}),

@@ -3,6 +3,7 @@ import type { components } from './generated/managed-agent-api';
 import {
   isJavaAgentResyncRequired,
   JavaManagedAgentClient,
+  JavaManagedAgentHttpError,
   type JavaAgentAction,
   type JavaAgentSession,
   type JavaManagedAgentClientOptions,
@@ -197,6 +198,7 @@ export function createJavaManagedAgentProvider(
       );
     return { sessionId: result.sessionId };
   }
+  let contentSearchUnsupported = false;
   return {
     sideQueries: {
       context: (sessionId, options) =>
@@ -286,6 +288,7 @@ export function createJavaManagedAgentProvider(
     },
     canCancel: true,
     titleSearch: true,
+    contentSearch: true,
     recovery: {
       query: (sessionId, request) =>
         client.getRecovery(sessionId, request.signal),
@@ -1113,6 +1116,123 @@ export function createJavaManagedAgentProvider(
         sessions: page.data.map(toSessionSummary),
         nextCursor: page.nextCursor ?? undefined,
       };
+    },
+    async searchSessions(request) {
+      const fallbackToTitleList = async () => {
+        const limit = request.limit ?? 20;
+        const scoped = Boolean(request.unassignedOnly || request.workspaceId);
+        const maxPages = scoped ? 5 : 1;
+        const matchesScope = (row: JavaAgentSession) =>
+          request.unassignedOnly
+            ? !row.workspace?.workspaceId
+            : request.workspaceId
+              ? row.workspace?.workspaceId === request.workspaceId
+              : true;
+
+        const filtered: JavaAgentSession[] = [];
+        const seenIds = new Set<string>();
+        const seenCursors = new Set<string>();
+        let cursor: string | undefined;
+        let pagesFetched = 0;
+        let hasMoreUnscanned = false;
+
+        while (pagesFetched < maxPages) {
+          const page = await client.listSessions(
+            {
+              cursor,
+              limit,
+              archiveState: request.archiveState,
+              titleQuery: request.query,
+            },
+            request.signal,
+          );
+          pagesFetched += 1;
+          let overflowedLimit = false;
+          for (const row of page.data) {
+            if (!matchesScope(row) || seenIds.has(row.sessionId)) continue;
+            if (filtered.length >= limit) {
+              overflowedLimit = true;
+              break;
+            }
+            seenIds.add(row.sessionId);
+            filtered.push(row);
+          }
+          const nextCursor = page.nextCursor ?? undefined;
+          if (overflowedLimit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          if (!nextCursor) {
+            hasMoreUnscanned = false;
+            break;
+          }
+          if (seenCursors.has(nextCursor) || filtered.length >= limit) {
+            hasMoreUnscanned = true;
+            break;
+          }
+          seenCursors.add(nextCursor);
+          cursor = nextCursor;
+          hasMoreUnscanned = true;
+        }
+
+        return {
+          hits: filtered.map((row) => ({
+            session: toSessionSummary(row),
+            match: { field: 'title' as const },
+          })),
+          truncated: hasMoreUnscanned,
+        };
+      };
+      if (contentSearchUnsupported) return fallbackToTitleList();
+      try {
+        const response = await client.searchSessions(
+          {
+            query: request.query,
+            ...(request.archiveState !== undefined
+              ? { archiveState: request.archiveState }
+              : {}),
+            ...(request.unassignedOnly
+              ? { unassignedOnly: true }
+              : request.workspaceId
+                ? { workspaceId: request.workspaceId }
+                : {}),
+            ...(request.limit !== undefined ? { limit: request.limit } : {}),
+          },
+          request.signal,
+        );
+        return {
+          hits: response.data.map((hit) => ({
+            session: toSessionSummary(hit.session),
+            match: {
+              field: hit.match.field,
+              ...(typeof hit.match.snippet === 'string'
+                ? { snippet: hit.match.snippet }
+                : {}),
+              ...(typeof hit.match.matchStart === 'number'
+                ? { matchStart: hit.match.matchStart }
+                : {}),
+              ...(typeof hit.match.matchEnd === 'number'
+                ? { matchEnd: hit.match.matchEnd }
+                : {}),
+              ...(hit.match.role === 'user' || hit.match.role === 'assistant'
+                ? { role: hit.match.role }
+                : {}),
+            },
+          })),
+          truncated: response.truncated,
+        };
+      } catch (failure) {
+        if (
+          failure instanceof JavaManagedAgentHttpError &&
+          (failure.status === 404 ||
+            failure.status === 405 ||
+            failure.status === 501)
+        ) {
+          contentSearchUnsupported = true;
+          return fallbackToTitleList();
+        }
+        throw failure;
+      }
     },
     async getSession(sessionId, request) {
       return toSessionSummary(
