@@ -255,6 +255,12 @@ export function markWorkspaceSnapshotConsumerHistoryUnavailable(
   snapshotHistoryUnavailable.add(registry);
 }
 
+export function isWorkspaceSnapshotConsumerHistoryUnavailable(
+  registry: WorkspaceRegistry,
+): boolean {
+  return snapshotHistoryUnavailable.has(registry);
+}
+
 async function withSnapshotMembership<T>(
   registry: WorkspaceRegistry,
   repoDir: string,

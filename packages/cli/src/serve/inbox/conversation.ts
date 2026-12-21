@@ -13,6 +13,7 @@ import { z } from 'zod';
 import {
   complete,
   inboxRoutes,
+  promptText,
   type InboxModelConfig,
   text,
 } from './conversation-model.js';
@@ -29,7 +30,7 @@ const ttl = 30 * 60 * 1000;
 const snapshot = z.object({
   binding: z.string(),
   started: z.number().int(),
-  turns: z.array(z.tuple([text, text])).max(maxTurns),
+  turns: z.array(z.tuple([promptText, text])).max(maxTurns),
 });
 
 function restore(file: string, binding: string, now: number) {
@@ -109,7 +110,7 @@ export function createInboxConversation({
     }): Promise<string> {
       if (active) throw new Error('Inbox conversation busy');
       signal.throwIfAborted();
-      if (!modelServiceId || !text.safeParse(prompt).success)
+      if (!modelServiceId || !promptText.safeParse(prompt).success)
         throw new Error('Invalid inbox request');
       active = new AbortController();
       const combined = AbortSignal.any([

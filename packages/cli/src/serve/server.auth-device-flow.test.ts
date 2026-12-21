@@ -17,7 +17,8 @@ import { promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import { AuthType, ProviderInstallError } from '@qwen-code/qwen-code-core';
+import { ProviderInstallError } from '@qwen-code/qwen-code-core/providers/install.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { type ServeOptions } from './types.js';
 import type { DaemonWorkspaceService } from './workspace-service/types.js';
 import {

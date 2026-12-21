@@ -58,7 +58,7 @@ it('shows the command and description without assignment values or argument tail
     'npm run build',
   );
   expect(button.outerHTML).not.toMatch(/secret|token=hidden/);
-  expect(button.querySelector('time')?.textContent).toBe('0:09');
+  expect(button.querySelector('time')?.textContent).toBe('9s');
   act(() => button.click());
   expect(button.getAttribute('aria-expanded')).toBe('true');
   expect(button.querySelector('time')).toBeNull();
@@ -66,11 +66,23 @@ it('shows the command and description without assignment values or argument tail
   expect(button.querySelector('time')).not.toBeNull();
 });
 
+it('replaces the icon and visible running label only while collapsed', () => {
+  const button = render(shell);
+  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  expect(button.querySelector('.sr-only')?.textContent).toBe('Running');
+  act(() => {
+    vi.advanceTimersByTime(74000);
+  });
+  expect(button.querySelector('time')?.textContent).toBe('1m 23s');
+  act(() => button.click());
+  expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+});
+
 it('shares a clock, keeps Waiting at zero and removes rows only on status updates', () => {
   const button = render(shell, wait);
   const times = () =>
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
-  expect(times()).toEqual(['0:09', '0:04']);
+  expect(times()).toEqual(['9s', '4s']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('sleep 6');
@@ -80,12 +92,12 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   act(() => {
     vi.advanceTimersByTime(3000);
   });
-  expect(times()).toEqual(['0:12', '0:07']);
+  expect(times()).toEqual(['12s', '7s']);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('0:00 left');
   const done = { ...wait, status: 'completed' as const };
   expect(render(shell, done).textContent).not.toContain('Waiting');
-  expect(times()).toEqual(['0:12']);
+  expect(times()).toEqual(['12s']);
   expect(
     render({ ...shell, status: 'failed' }, done).querySelector('time'),
   ).toBeNull();
@@ -117,23 +129,76 @@ it('accepts a single trailing line terminator on a literal sleep', () => {
     const button = render({ ...wait, args: { command } });
     expect(button.textContent).toContain('Waiting');
     expect(button.textContent).toContain('0:01 left');
-    expect(button.querySelector('time')?.textContent).toBe('0:04');
+    expect(button.querySelector('time')?.textContent).toBe('4s');
   }
 });
 
 it('caps the command prefix scan at 256 characters', () => {
-  const button = render({
+  const withoutDescription = render({
+    ...shell,
+    args: {
+      command: `${' '.repeat(300)}npm run build --secret`,
+    },
+  });
+  expect(withoutDescription.querySelectorAll('code')).toHaveLength(1);
+  expect(withoutDescription.querySelector('code')?.textContent).toBe('Shell');
+  expect(withoutDescription.outerHTML).not.toContain('secret');
+
+  const withDescription = render({
     ...shell,
     args: {
       ...shell.args,
       command: `${' '.repeat(300)}npm run build --secret`,
     },
   });
-  expect(button.querySelector('code')?.textContent).toBe('Shell');
-  expect(button.outerHTML).not.toContain('secret');
+  expect(withDescription.textContent).toContain('Build project');
+  expect(withDescription.querySelectorAll('code')).toHaveLength(0);
+  expect(withDescription.outerHTML).not.toContain('secret');
+});
+
+it('omits the redundant generic Shell second row when a description exists and inlines commands without descriptions', () => {
+  const describedGeneric = render({
+    ...shell,
+    args: {
+      description: 'Search bundle for disk warnings',
+      command: 'TOKEN="private" rg disk dist/',
+    },
+  });
+  expect(describedGeneric.textContent).toContain(
+    'Search bundle for disk warnings',
+  );
+  expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
+  expect(describedGeneric.querySelector('time')?.textContent).toBe('9s');
+
+  const undescribed = render({
+    ...shell,
+    args: { command: 'git diff --stat' },
+  });
+  const undescribedCodes = undescribed.querySelectorAll('code');
+  expect(undescribedCodes).toHaveLength(1);
+  expect(undescribedCodes[0]?.textContent).toBe('git diff');
+  expect(undescribedCodes[0]?.parentElement?.textContent).toContain('Running');
 });
 
 it.each([
+  [
+    'cd packages/cli && npx vitest run private.test.ts > log; tail log',
+    'vitest run',
+  ],
+  ['cd packages/core && npm run build', 'npm run build'],
+  ['npm run build'.padStart(256) + ':private', 'npm'],
+  ['npm run build'.padStart(256), 'npm run build'],
+  ['JAVA_HOME=/private mvn test', 'mvn test'],
+  ['timeout 120 git fetch origin main', 'git fetch'],
+  ['corepack pnpm install --frozen-lockfile', 'pnpm install'],
+  ['gh pr view 21519 --json private', 'gh pr view'],
+  ['gh pr checks 21519', 'gh pr checks'],
+  ['git status --short && git diff', 'git status +1'],
+  ['git status --short && git diff && git push', 'git status'],
+  ['cd "dir && private" && npm test', 'Shell'],
+  ['cd dir && private arg', 'Shell'],
+  ['timeout 10 private arg', 'Shell'],
+  ['npx private run', 'Shell'],
   ['git status --short', 'git status'],
   ['git diff --private', 'git diff'],
   ['git; diff private', 'git'],
@@ -147,6 +212,7 @@ it.each([
   ['TOKEN="private text" yarn build', 'Shell'],
 ])('limits the core of %s to %s', (command, core) => {
   const button = render({ ...shell, args: { command } });
+  expect(button.querySelectorAll('code')).toHaveLength(1);
   expect(button.querySelector('code')?.textContent).toBe(core);
   expect(button.outerHTML).not.toContain('private');
 });
@@ -270,7 +336,7 @@ it('refuses unsafe or oversized sleep values', () => {
 
 it('clamps a future start to zero elapsed and scales hour and day units', () => {
   const future = render({ ...wait, startTime: 12000 });
-  expect(future.querySelector('time')?.textContent).toBe('0:00');
+  expect(future.querySelector('time')?.textContent).toBe('0s');
   expect(container.textContent).toContain('0:06 left');
   expect(
     render({ ...wait, args: { command: 'sleep 2h' } }).textContent,

@@ -1,5 +1,8 @@
 import { ManagedUserMessageQueue } from './ManagedUserMessageQueue';
-import { useManagedUserMessages } from './use-managed-user-messages';
+import {
+  useManagedUserMessages,
+  valuesEqual,
+} from './use-managed-user-messages';
 import { useManagedSideQueries } from './use-managed-side-queries';
 import { ManagedSideQueryPanel } from './ManagedSideQueryPanel';
 import { AutoRecapHint } from '../composer/AutoRecapHint';
@@ -21,12 +24,18 @@ import { useManagedRecoveryText } from './managed-recovery-messages';
 import shellStyles from '../../App.module.css';
 import pageStyles from './ManagedSessionsPage.module.css';
 import type { Message } from '../../adapters/types';
+import type { MessageListHandle } from '../MessageList';
+import {
+  managedTrajectoryOwnerKey,
+  useManagedTrajectoryNavigation,
+} from '../../trajectory/use-managed-trajectory-navigation';
 import {
   ToolDetailsContext,
   type ToolDetailsLoader,
 } from '../messages/tools/ToolDetailsContext';
 import { managedToolDetailsLoader } from './managed-tool-details';
 import { ChatSurface } from '../../chat-core/ChatSurface';
+import { ManagedConversationSearch } from './ManagedConversationSearch';
 import type { WorkspaceSelectorOption } from '../WorkspaceSelector';
 import { WelcomeHeader } from '../WelcomeHeader';
 import { useWebShellCustomization } from '../../customization';
@@ -44,6 +53,7 @@ import {
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import { Input } from '../ui/input';
+import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import { createManagedMessageProjector } from './managed-session-messages';
 import {
   getManagedClientId,
@@ -60,6 +70,7 @@ import {
   ManagedSessionActions,
   ManagedLifecycleConfirmation,
 } from './ManagedSessionActions';
+import { ManagedSessionHooksDialog } from './ManagedSessionHooksDialog';
 import { useManagedSessionLifecycle } from './use-managed-session-lifecycle';
 import { downloadManagedSession } from './managed-session-export';
 import { JavaManagedAgentHttpError } from './java-managed-agent-client';
@@ -93,7 +104,16 @@ import {
   ManagedStandaloneSidebar,
 } from './ManagedStandaloneSidebar';
 import {
+  EMPTY_MANAGED_SEARCH_STATE,
+  fetchManagedSessionCatalogOrSearch,
+  managedSearchTargetKey,
+  planManagedSessionListFetch,
+  replaceManagedSessionCatalog,
+  resolveManagedSearchTarget,
+  syncManagedSessionSummary,
   useManagedSidebarBridge,
+  type ManagedNavigationSearchScope,
+  type ManagedSessionListScope,
   type ManagedSidebarHostFilters,
   type ManagedSidebarSnapshot,
 } from './managed-sidebar-bridge';
@@ -117,6 +137,7 @@ import {
   useManagedTerminalRegistry,
 } from './use-managed-right-panel-layout';
 import { useIsLargeScreen } from '../../hooks/useIsLargeScreen';
+import { RIGHT_PANEL_DRAWER_WIDTH_CLASSES } from '../right-panel/RightPanelShell';
 import { useIsTouchComposer } from '../../hooks/useIsTouchComposer';
 import {
   hasOpenBlockingModal,
@@ -128,6 +149,11 @@ import {
 } from './managed-turn-retry';
 import { ManagedPendingActionsHeader } from './ManagedPendingActionsHeader';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
+import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
+import { useManagedDeliverables } from './use-managed-deliverables';
+import { getArtifactsByTurn } from '../artifacts/turnOutputSelectors';
+import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
+import type { WebShellSessionArtifact } from '../artifacts/session-artifact-contract';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedUpgrade } from './ManagedUpgrade';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
@@ -166,6 +192,48 @@ import {
   hasReconciledManagedOptimisticMessage,
   type OptimisticManagedMessage,
 } from './optimistic-managed-messages';
+
+const EMPTY_TURN_ARTIFACTS: ReadonlyMap<
+  string,
+  readonly WebShellSessionArtifact[]
+> = new Map();
+
+function sameArtifactList(
+  left: readonly WebShellSessionArtifact[] | undefined,
+  right: readonly WebShellSessionArtifact[],
+): boolean {
+  if (!left || left.length !== right.length) return false;
+  for (let i = 0; i < right.length; i += 1) {
+    if (left[i] !== right[i]) return false;
+  }
+  return true;
+}
+
+function stabilizeTurnArtifacts(
+  previous: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
+  next: ReadonlyMap<string, readonly WebShellSessionArtifact[]>,
+): ReadonlyMap<string, readonly WebShellSessionArtifact[]> {
+  if (next.size === 0) return EMPTY_TURN_ARTIFACTS;
+  if (previous.size === next.size) {
+    let unchanged = true;
+    for (const [turnId, items] of next) {
+      if (!sameArtifactList(previous.get(turnId), items)) {
+        unchanged = false;
+        break;
+      }
+    }
+    if (unchanged) return previous;
+  }
+  const stabilized = new Map<string, readonly WebShellSessionArtifact[]>();
+  for (const [turnId, items] of next) {
+    const prevItems = previous.get(turnId);
+    stabilized.set(
+      turnId,
+      sameArtifactList(prevItems, items) ? prevItems! : items,
+    );
+  }
+  return stabilized;
+}
 
 interface PendingPrompt {
   idempotencyKey: string;
@@ -275,8 +343,10 @@ export function ManagedSessionsPage({
   creationSkills,
   navigationActive = interactive,
   navigationSearch = '',
+  onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -310,8 +380,10 @@ export function ManagedSessionsPage({
   creationSkills?: ManagedCreationSkillsSource;
   navigationActive?: boolean;
   navigationSearch?: string;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t } = useI18n();
   if (managedAgentProvider) {
@@ -344,8 +416,10 @@ export function ManagedSessionsPage({
         creationSkills={creationSkills}
         navigationActive={navigationActive}
         navigationSearch={navigationSearch}
+        onRightPanelOpen={onRightPanelOpen}
         sidebarHostFilters={sidebarHostFilters}
         onSidebarSnapshotChange={onSidebarSnapshotChange}
+        buildTraceUrl={buildTraceUrl}
       />
     );
   }
@@ -456,8 +530,10 @@ function ManagedSessionsContent({
   creationSkills,
   navigationActive,
   navigationSearch,
+  onRightPanelOpen,
   sidebarHostFilters,
   onSidebarSnapshotChange,
+  buildTraceUrl,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -490,8 +566,10 @@ function ManagedSessionsContent({
   creationSkills?: ManagedCreationSkillsSource;
   navigationActive: boolean;
   navigationSearch: string;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
   sidebarHostFilters?: ManagedSidebarHostFilters;
   onSidebarSnapshotChange?: (snapshot: ManagedSidebarSnapshot) => void;
+  buildTraceUrl?: (traceId: string) => string | undefined;
 }) {
   const { t, language } = useI18n();
   // 宿主定制（欢迎头等）经 WebShellCustomizationProvider 已传入；此前 Managed 页未消费，
@@ -505,18 +583,87 @@ function ManagedSessionsContent({
     showManagedSessionHeader = true,
     alignManagedChatWithHost = false,
     composerPlaceholders,
+    artifactsProvider,
   } = useWebShellCustomization();
   const diagnosticsText = useManagedDiagnosticsText();
   const recoveryText = useManagedRecoveryText();
   const home = hostSessionOnly || navigationTarget !== undefined;
   const gateway = useContext(ManagedGatewayContext) && !home;
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [conversationSearchOpen, setConversationSearchOpen] = useState(false);
   const clientId = useMemo(
     () => getManagedClientId(provider.storageKey),
     [provider.storageKey],
   );
   const detail = useManagedSession(provider, clientId, sessionId);
   const summary = detail.summary;
+  const deliverablesState = useManagedDeliverables({
+    sessionId,
+    clientId,
+    deliverables: provider.deliverables,
+    artifactsProvider,
+    version: detail.deliverablesVersion,
+    interactive,
+  });
+  const [deliverablePanelState, setDeliverablePanelState] = useState<
+    { sessionId: string; selectedArtifactId?: string } | undefined
+  >(undefined);
+  const deliverablePanelOpen =
+    Boolean(sessionId) && deliverablePanelState?.sessionId === sessionId;
+  const toggleDeliverablePanel = useCallback(
+    (targetSessionId: string | undefined) => {
+      if (!targetSessionId) return;
+      if (!deliverablePanelOpen) {
+        setTaskPanelSession(undefined);
+        setOutputTarget(undefined);
+      }
+      setDeliverablePanelState(
+        deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
+      );
+    },
+    [deliverablePanelOpen],
+  );
+  const handleTurnOutputOpen = useCallback(
+    (request: TurnOutputOpenRequest) => {
+      const normalized =
+        sessionId && !request.sourceSessionId
+          ? { ...request, sourceSessionId: sessionId }
+          : request;
+      if (onRightPanelOpen && onRightPanelOpen(normalized) !== false) {
+        return;
+      }
+      if (normalized.kind === 'artifact' && sessionId) {
+        setTaskPanelSession(undefined);
+        setOutputTarget(undefined);
+        setDeliverablePanelState({
+          sessionId,
+          selectedArtifactId: normalized.artifactId,
+        });
+      }
+    },
+    [onRightPanelOpen, sessionId],
+  );
+  useEffect(() => {
+    const selectedId = deliverablePanelState?.selectedArtifactId;
+    if (
+      !deliverablePanelOpen ||
+      !selectedId ||
+      deliverablesState.loading ||
+      deliverablesState.artifacts.some((item) => item.id === selectedId)
+    ) {
+      return;
+    }
+    setDeliverablePanelState((current) =>
+      current && current.selectedArtifactId === selectedId
+        ? { sessionId: current.sessionId }
+        : current,
+    );
+  }, [
+    deliverablePanelOpen,
+    deliverablePanelState?.selectedArtifactId,
+    deliverablesState.artifacts,
+    deliverablesState.loading,
+  ]);
   const worktreeReady =
     !summary?.worktree || summary.worktree.state === 'ready';
   const active = summary && isManagedSessionRunning(summary.phase);
@@ -666,6 +813,7 @@ function ManagedSessionsContent({
     // instance; without re-running here the observer never attaches.
   }, [sessionId, hostSessionOnly]);
   useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
+  useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   const [sessions, setSessions] = useState<ManagedAgentSessionSummary[]>([]);
   const [unfilteredSessions, setUnfilteredSessions] = useState<
     ManagedAgentSessionSummary[]
@@ -682,6 +830,11 @@ function ManagedSessionsContent({
     session: ManagedAgentSessionSummary;
     action: ManagedLifecycleAction;
   }>();
+  const [hooksOwner, setHooksOwner] = useState<{
+    provider: ManagedAgentProvider;
+    session: ManagedAgentSessionSummary;
+  }>();
+  useEffect(() => setHooksOwner(undefined), [provider, sessionId]);
   const [exporting, setExporting] = useState<Record<string, boolean>>({});
   const exports = useRef(new Map<string, AbortController>());
   useEffect(() => {
@@ -817,14 +970,14 @@ function ManagedSessionsContent({
     kind?: string;
     requestId: number;
   }>();
-  const openRightPanel = (target: {
-    sessionId: string;
-    itemId?: string;
-    kind?: string;
-  }) => {
-    captureOutputTrigger();
-    setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
-  };
+  const openRightPanel = useCallback(
+    (target: { sessionId: string; itemId?: string; kind?: string }) => {
+      captureOutputTrigger();
+      setDeliverablePanelState(undefined);
+      setOutputTarget({ ...target, requestId: ++outputRequestSeq.current });
+    },
+    [captureOutputTrigger],
+  );
   const hasAnyRightPanelSurface = hasAnyManagedRightPanelSurface(provider);
   const restoredPanelRef = useRef<{
     provider: ManagedAgentProvider;
@@ -854,6 +1007,9 @@ function ManagedSessionsContent({
     const persisted = readPersistedManagedPanelSession(
       `${provider.storageKey}:${sessionId}`,
     );
+    if (persisted?.open) {
+      setDeliverablePanelState(undefined);
+    }
     setOutputTarget(
       persisted?.open
         ? { sessionId, requestId: ++outputRequestSeq.current }
@@ -909,6 +1065,7 @@ function ManagedSessionsContent({
   // than squeezing the chat column, mirroring the daemon split-view choice.
   const rightPanelFloating = taskPanelOpen && wideTasks;
   const rightPanelDocked = outputPanelVisible && canDockRightPanel;
+  const deliverablePanelDocked = deliverablePanelOpen && canDockRightPanel;
   const rightPanelLayout = useManagedRightPanelLayout({
     containerRef: contentGridRef,
     interactive,
@@ -936,6 +1093,7 @@ function ManagedSessionsContent({
     (itemId: string) => {
       if (!sessionId) return;
       captureOutputTrigger();
+      setDeliverablePanelState(undefined);
       setOutputTarget({
         sessionId,
         itemId,
@@ -1083,6 +1241,9 @@ function ManagedSessionsContent({
         sidebar && rename.canRename(session)
           ? () => rename.open(session)
           : undefined
+      }
+      onHooks={
+        provider.hooks ? () => setHooksOwner({ provider, session }) : undefined
       }
       onExport={
         provider.exportSnapshot
@@ -1255,6 +1416,32 @@ function ManagedSessionsContent({
     recoveryNotice,
     sessionId,
   ]);
+  const deliverablesByTurnRef =
+    useRef<ReadonlyMap<string, readonly WebShellSessionArtifact[]>>(
+      EMPTY_TURN_ARTIFACTS,
+    );
+  const deliverablesByTurn = useMemo(() => {
+    if (deliverablesState.artifacts.length === 0) {
+      return EMPTY_TURN_ARTIFACTS;
+    }
+    return stabilizeTurnArtifacts(
+      deliverablesByTurnRef.current,
+      getArtifactsByTurn(baseMessages, deliverablesState.artifacts),
+    );
+  }, [baseMessages, deliverablesState.artifacts]);
+  useEffect(() => {
+    deliverablesByTurnRef.current = deliverablesByTurn;
+  }, [deliverablesByTurn]);
+  const handleTranscriptError = useCallback(
+    (failure: unknown, fallback: string) => {
+      setError(
+        failure instanceof Error && failure.message
+          ? failure.message
+          : fallback,
+      );
+    },
+    [setError],
+  );
   const latestSuccessfulTodos = useMemo(
     () => getLatestSuccessfulTodos(baseMessages),
     [baseMessages],
@@ -1388,6 +1575,55 @@ function ManagedSessionsContent({
       ),
     [baseMessages, retryableTurnTarget?.errorMessageId],
   );
+  const messageListRef = useRef<MessageListHandle | null>(null);
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const trajectoryOwnerRef = useRef<string | undefined>(undefined);
+  trajectoryOwnerRef.current = managedTrajectoryOwnerKey(
+    provider.storageKey,
+    sessionId,
+  );
+  const setRightPanelFullscreen = rightPanelLayout.setFullscreen;
+  const closeRightPanelForLocate = useCallback(() => {
+    if (sessionId) {
+      markManagedPanelClosed(`${provider.storageKey}:${sessionId}`);
+    }
+    setRightPanelFullscreen(false);
+    setOutputTarget(undefined);
+  }, [provider.storageKey, sessionId, setRightPanelFullscreen]);
+  const restoreRightPanelForLocate = useCallback(
+    () => setRightPanelFullscreen(false),
+    [setRightPanelFullscreen],
+  );
+  const openTrajectoryFromChat = useCallback(
+    (targetSessionId: string) =>
+      openRightPanel({ sessionId: targetSessionId, kind: 'trajectory' }),
+    [openRightPanel],
+  );
+  const currentTrajectoryOwner = useCallback(
+    () => trajectoryOwnerRef.current,
+    [],
+  );
+  const currentTrajectoryMessages = useCallback(() => messagesRef.current, []);
+  const currentTrajectoryTranscript = useCallback(
+    () => messageListRef.current,
+    [],
+  );
+  const { trajectorySessionId, openFromChat, trajectoryNavigation } =
+    useManagedTrajectoryNavigation({
+      providerKey: provider.storageKey,
+      sessionId,
+      canOpenTrajectory: typeof provider.getTranscript === 'function',
+      interactive,
+      open: outputPanelVisible,
+      currentOwner: currentTrajectoryOwner,
+      messages: currentTrajectoryMessages,
+      transcript: currentTrajectoryTranscript,
+      floating: !canDockRightPanel || rightPanelFloating,
+      onClosePanel: closeRightPanelForLocate,
+      onRestoreLayout: restoreRightPanelForLocate,
+      onOpenTrajectory: openTrajectoryFromChat,
+    });
   const chatController = useManagedChatControllerFromState({
     provider,
     clientId,
@@ -1610,60 +1846,143 @@ function ManagedSessionsContent({
     // disablement by delivering a new summary without touching the record.
   }, [pending, sessionId, detail.summary, interactive]);
 
-  const listTitleQuery = provider.titleSearch
-    ? home
-      ? navigationSearch
-      : (titleQuery ?? '')
-    : '';
+  const supportsContentSearch = typeof provider.searchSessions === 'function';
+  const rawListQuery =
+    provider.titleSearch || supportsContentSearch
+      ? (home ? navigationSearch : (titleQuery ?? '')).trim()
+      : '';
+  const [settledListQuery, setSettledListQuery] = useState('');
+  const [searchState, setSearchState] = useState(EMPTY_MANAGED_SEARCH_STATE);
+  const [navSearchScope, setNavSearchScope] =
+    useState<ManagedNavigationSearchScope>('all');
+  const activeManagedWorkspaceId =
+    sessionWorkspaceId === null
+      ? undefined
+      : (sessionWorkspaceId ?? workspaceId);
+  const searchTarget = resolveManagedSearchTarget({
+    home,
+    navigationActive,
+    query: rawListQuery,
+    supportsContentSearch,
+    scope: navSearchScope,
+    activeWorkspaceId: activeManagedWorkspaceId,
+  });
+  const searchTargetKey = managedSearchTargetKey(searchTarget);
+  const searchSuppressed = searchTarget.mode === 'suppressed';
+  const searchWorkspaceId =
+    searchTarget.mode === 'workspace' ? searchTarget.workspaceId : undefined;
+  const searchUnassignedOnly = searchTarget.mode === 'unassigned';
+  const listTitleQuery = searchSuppressed ? '' : rawListQuery;
   const searching = gateway && Boolean(listTitleQuery);
+  const prevListScope = useRef<ManagedSessionListScope | undefined>(undefined);
   useEffect(() => {
-    if (hostSessionOnly) return;
+    if (hostSessionOnly) {
+      prevListScope.current = undefined;
+      return;
+    }
+    const scope = {
+      provider,
+      clientId,
+      archiveState,
+      listRevision,
+      searchTargetKey,
+      titleQuery: rawListQuery,
+    };
+    if (searchSuppressed) {
+      prevListScope.current = scope;
+      setListLoading(false);
+      return;
+    }
+    const searchTargetChanged =
+      prevListScope.current !== undefined &&
+      prevListScope.current.searchTargetKey !== searchTargetKey;
+    const { catalogChanged, preserveSessions, delayMs } =
+      planManagedSessionListFetch(prevListScope.current, scope, {
+        gateway,
+        home,
+        titleQuery: listTitleQuery,
+      });
+    prevListScope.current = scope;
     const abort = new AbortController();
     listLifetime.current = abort;
     listBusy.current = false;
-    setSessions([]);
+    if (!preserveSessions) {
+      setSessions([]);
+      if (catalogChanged) setUnfilteredSessions([]);
+      setSettledListQuery('');
+      setSearchState(EMPTY_MANAGED_SEARCH_STATE);
+      setListLoaded(false);
+    } else if (!listTitleQuery || searchTargetChanged) {
+      setSearchState(EMPTY_MANAGED_SEARCH_STATE);
+    }
     setNextCursor(undefined);
-    setListLoaded(false);
     setListError(undefined);
     setListLoading(true);
-    void provider
-      .listSessions({
+    const runFetch = () => {
+      void fetchManagedSessionCatalogOrSearch(provider, {
         clientId,
-        ...(provider.lifecycle ? { archiveState } : {}),
-        ...(listTitleQuery ? { titleQuery: listTitleQuery } : {}),
+        archiveState,
+        query: listTitleQuery,
+        useContentSearch: home || gateway,
+        ...(searchWorkspaceId ? { workspaceId: searchWorkspaceId } : {}),
+        ...(searchUnassignedOnly ? { unassignedOnly: true } : {}),
         limit: 50,
         signal: abort.signal,
       })
-      .then((page) => {
-        if (abort.signal.aborted) return;
-        setSessions((current) =>
-          mergeManagedSessionCatalog(current, page.sessions),
-        );
-        if (!listTitleQuery) {
-          setUnfilteredSessions(page.sessions);
-        }
-        setNextCursor(page.nextCursor);
-        setListLoaded(true);
-      })
-      .catch((failure: unknown) => {
-        if (!abort.signal.aborted)
-          setListError({
-            ...(failure instanceof JavaManagedAgentHttpError
-              ? { httpError: failure }
-              : {}),
+        .then((page) => {
+          if (abort.signal.aborted) return;
+          setSessions((current) =>
+            preserveSessions
+              ? replaceManagedSessionCatalog(current, page.sessions)
+              : mergeManagedSessionCatalog(current, page.sessions),
+          );
+          if (!listTitleQuery) setUnfilteredSessions(page.sessions);
+          setSearchState({
+            matches: page.searchMatches,
+            truncated: page.truncated,
           });
-      })
-      .finally(() => {
-        if (!abort.signal.aborted) setListLoading(false);
-      });
-    return () => abort.abort();
+          setSettledListQuery(listTitleQuery);
+          setNextCursor(page.nextCursor);
+          setListLoaded(true);
+        })
+        .catch((failure: unknown) => {
+          if (!abort.signal.aborted) {
+            if (preserveSessions) {
+              setSessions([]);
+              setSettledListQuery('');
+              setSearchState(EMPTY_MANAGED_SEARCH_STATE);
+            }
+            setListError({
+              ...(failure instanceof JavaManagedAgentHttpError
+                ? { httpError: failure }
+                : {}),
+            });
+          }
+        })
+        .finally(() => {
+          if (!abort.signal.aborted) setListLoading(false);
+        });
+    };
+    const timer = delayMs ? setTimeout(runFetch, delayMs) : undefined;
+    if (!delayMs) runFetch();
+    return () => {
+      if (timer !== undefined) clearTimeout(timer);
+      abort.abort();
+    };
   }, [
+    gateway,
     provider,
     clientId,
     listRevision,
     archiveState,
+    rawListQuery,
     listTitleQuery,
+    searchTargetKey,
+    searchSuppressed,
+    searchWorkspaceId,
+    searchUnassignedOnly,
     hostSessionOnly,
+    home,
   ]);
 
   useEffect(() => {
@@ -1676,15 +1995,10 @@ function ManagedSessionsContent({
           (archiveState === 'archived'))
     )
       return;
-    setSessions((rows) => {
-      const previous = rows.find((row) => row.sessionId === current.sessionId);
-      if (previous === current || (searching && !previous)) return rows;
-      return previous
-        ? rows.map((row) =>
-            row.sessionId === current.sessionId ? current : row,
-          )
-        : [...rows, current];
-    });
+    setSessions((rows) => syncManagedSessionSummary(rows, current, !searching));
+    setUnfilteredSessions((rows) =>
+      syncManagedSessionSummary(rows, current, true),
+    );
   }, [
     detail.summary,
     sessionId,
@@ -1707,35 +2021,85 @@ function ManagedSessionsContent({
     const ids = JSON.parse(backgroundSessionIds) as string[];
     if (!ids.length) return;
     const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
-    const poll = async () => {
-      const results = await Promise.allSettled(
-        ids.map((id) =>
-          provider.getSession(id, { clientId, signal: abort.signal }),
-        ),
-      );
-      if (abort.signal.aborted) return;
-      const updates = new Map<string, ManagedAgentSessionSummary>();
-      results.forEach((result, index) => {
-        if (
-          result.status === 'fulfilled' &&
-          result.value.sessionId === ids[index]
-        ) {
-          updates.set(result.value.sessionId, result.value);
-        }
-      });
-      setSessions((rows) =>
-        rows.map((row) => {
-          const update = updates.get(row.sessionId);
-          return update && update.updatedAt >= row.updatedAt ? update : row;
-        }),
-      );
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let running = false;
+    const isHidden = () =>
+      typeof document !== 'undefined' &&
+      (document.hidden || document.visibilityState === 'hidden');
+    const clearTimer = () => {
+      clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      clearTimer();
+      if (abort.signal.aborted || running || isHidden()) return;
       timer = setTimeout(() => void poll(), 3000);
     };
-    timer = setTimeout(() => void poll(), 3000);
+    const poll = async () => {
+      if (abort.signal.aborted || running || isHidden()) return;
+      clearTimer();
+      running = true;
+      try {
+        const results = await Promise.allSettled(
+          ids.map((id) =>
+            provider.getSession(id, { clientId, signal: abort.signal }),
+          ),
+        );
+        if (abort.signal.aborted) return;
+        const updates = new Map<string, ManagedAgentSessionSummary>();
+        results.forEach((result, index) => {
+          if (
+            result.status === 'fulfilled' &&
+            result.value.sessionId === ids[index]
+          ) {
+            updates.set(result.value.sessionId, result.value);
+          }
+        });
+        if (updates.size > 0) {
+          const applyUpdates = (rows: ManagedAgentSessionSummary[]) => {
+            let changed = false;
+            const next = rows.map((row) => {
+              const update = updates.get(row.sessionId);
+              if (
+                update &&
+                (update.updatedAt > row.updatedAt ||
+                  (update.updatedAt === row.updatedAt &&
+                    !valuesEqual(row, update)))
+              ) {
+                changed = true;
+                return update;
+              }
+              return row;
+            });
+            return changed ? next : rows;
+          };
+          setSessions(applyUpdates);
+          setUnfilteredSessions(applyUpdates);
+        }
+      } finally {
+        running = false;
+        schedule();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (abort.signal.aborted) return;
+      if (isHidden()) {
+        clearTimer();
+      } else {
+        clearTimer();
+        void poll();
+      }
+    };
+    schedule();
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
     return () => {
       abort.abort();
-      clearTimeout(timer);
+      clearTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [provider, clientId, backgroundSessionIds, listRevision]);
 
@@ -2375,7 +2739,8 @@ function ManagedSessionsContent({
           rename.editor ||
           diagnosticsOwner ||
           childView ||
-          sidebarOpen,
+          sidebarOpen ||
+          conversationSearchOpen,
       ),
     sessionKey: `${provider.storageKey}:${sessionId ?? ''}`,
     pageRef,
@@ -2487,7 +2852,10 @@ function ManagedSessionsContent({
     setError(undefined);
   }
 
-  const grouped = (home || gateway) && !searching && provider.workspaceBinding;
+  const retrySearch = useCallback(() => {
+    setListRevision((current) => current + 1);
+  }, []);
+  const grouped = (home || gateway) && provider.workspaceBinding;
   const {
     navigationSessions,
     workspaceLabelMap,
@@ -2503,6 +2871,13 @@ function ManagedSessionsContent({
     onWorkspacesChange,
     onSidebarSnapshotChange,
     onSelectSession: openSession,
+    searchLoading: listLoading,
+    searchFailed: Boolean(listError),
+    searchTruncated: searchState.truncated,
+    searchMatches: searchState.matches,
+    onRetrySearch: retrySearch,
+    onSearchScopeChange: setNavSearchScope,
+    activeWorkspaceId: activeManagedWorkspaceId,
   });
 
   const navigation = (
@@ -2661,7 +3036,10 @@ function ManagedSessionsContent({
         <ManagedWorkspaceNavigation
           provider={provider}
           clientId={clientId}
-          sessions={navigationSessions.filter(
+          sessions={(gateway || onSidebarSnapshotChange
+            ? unfilteredSessions
+            : navigationSessions
+          ).filter(
             (session) =>
               !provider.lifecycle ||
               (archiveState === 'archived'
@@ -2673,7 +3051,7 @@ function ManagedSessionsContent({
           workspaceId={workspaceId}
           workspaceFilterId={home ? managedWorkspaceFilterId : undefined}
           active={navigationActive}
-          search={home ? navigationSearch : (titleQuery ?? '')}
+          search={home && !onSidebarSnapshotChange ? navigationSearch : ''}
           revision={workspaceRevision}
           onSelectWorkspace={onSelectWorkspace}
           onSelectSession={openSession}
@@ -2686,7 +3064,7 @@ function ManagedSessionsContent({
           }
         />
       ) : (
-        sessions
+        (gateway ? unfilteredSessions : sessions)
           .filter((session) =>
             `${summary?.sessionId === session.sessionId ? summary.title : session.title} ${session.sessionId}`
               .toLocaleLowerCase()
@@ -2756,11 +3134,11 @@ function ManagedSessionsContent({
       )}
       {listLoaded &&
         !listError &&
-        !sessions.length &&
+        !(gateway ? unfilteredSessions : sessions).length &&
         !listLoading &&
         !grouped && (
           <p className="p-2 text-sm text-muted-foreground">
-            {t(searching ? 'sidebar.searchEmpty' : 'managed.empty')}
+            {t('managed.empty')}
           </p>
         )}
       {listLoading && (
@@ -2865,6 +3243,26 @@ function ManagedSessionsContent({
         </div>
       </div>
     ) : null;
+  const deliverablePanel =
+    deliverablePanelOpen && sessionId ? (
+      <ManagedDeliverablePanel
+        artifacts={deliverablesState.artifacts}
+        selectedArtifactId={deliverablePanelState?.selectedArtifactId}
+        loading={deliverablesState.loading}
+        error={deliverablesState.error}
+        truncated={deliverablesState.truncated}
+        onSelectArtifact={(artifactId) =>
+          setDeliverablePanelState({
+            sessionId,
+            selectedArtifactId: artifactId,
+          })
+        }
+        onRefresh={deliverablesState.refresh}
+        onDownload={deliverablesState.downloadArtifact}
+        onReadContent={deliverablesState.readArtifactContent}
+        onClose={() => setDeliverablePanelState(undefined)}
+      />
+    ) : null;
   const page = (
     <div
       ref={pageRef}
@@ -2926,6 +3324,15 @@ function ManagedSessionsContent({
             lifecycle.start(confirmation.session, confirmation.action);
             setConfirmation(undefined);
           }}
+        />
+      )}
+      {hooksOwner?.provider === provider && provider.hooks && (
+        <ManagedSessionHooksDialog
+          key={hooksOwner.session.sessionId}
+          reader={provider.hooks}
+          session={hooksOwner.session}
+          clientId={clientId}
+          onClose={() => setHooksOwner(undefined)}
         />
       )}
       {rename.editor && (
@@ -2990,7 +3397,7 @@ function ManagedSessionsContent({
         ref={contentGridRef}
         className={`grid min-h-0 flex-1 gap-4 ${home || gateway ? 'grid-cols-1' : `grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)] ${pageStyles.standaloneGrid}`}`}
         style={
-          rightPanelFloating
+          rightPanelFloating || deliverablePanelDocked
             ? {
                 gridTemplateColumns:
                   home || gateway
@@ -3092,10 +3499,13 @@ function ManagedSessionsContent({
                     (summary.capabilities.tasks ||
                       taskCancel.pendingTaskIds.length),
                 )}
-                onToggleEnvironment={() =>
-                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                }
-                rightPanelOpen={Boolean(outputTarget)}
+                onToggleEnvironment={() => {
+                  if (!taskPanelOpen) {
+                    setDeliverablePanelState(undefined);
+                  }
+                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId);
+                }}
+                rightPanelOpen={Boolean(outputTarget) || deliverablePanelOpen}
                 rightPanelAvailable={rightPanelAvailable}
                 onToggleRightPanel={() => {
                   if (outputTarget) {
@@ -3109,8 +3519,19 @@ function ManagedSessionsContent({
                       restoreOutputFocus();
                     return;
                   }
+                  if (deliverablePanelOpen) {
+                    setDeliverablePanelState(undefined);
+                    return;
+                  }
                   openRightPanel({ sessionId: summary.sessionId });
                 }}
+                artifactCount={deliverablesState.artifacts.length}
+                artifactsTabActive={deliverablePanelOpen}
+                onOpenArtifacts={
+                  deliverablesState.artifacts.length > 0 || deliverablePanelOpen
+                    ? () => toggleDeliverablePanel(summary.sessionId)
+                    : undefined
+                }
               />
             </div>
           )}
@@ -3147,11 +3568,14 @@ function ManagedSessionsContent({
                         variant="outline"
                         size="sm"
                         aria-expanded={taskPanelOpen}
-                        onClick={() =>
+                        onClick={() => {
+                          if (!taskPanelOpen) {
+                            setDeliverablePanelState(undefined);
+                          }
                           setTaskPanelSession(
                             taskPanelOpen ? undefined : sessionId,
-                          )
-                        }
+                          );
+                        }}
                       >
                         {t(
                           summary.capabilities.tasks === true
@@ -3180,6 +3604,19 @@ function ManagedSessionsContent({
                           summary.capabilities,
                         ),
                       )}
+                    </Button>
+                  )}
+                  {(deliverablesState.artifacts.length > 0 ||
+                    deliverablePanelOpen) && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      aria-expanded={deliverablePanelOpen}
+                      data-testid="managed-deliverables-trigger"
+                      onClick={() => toggleDeliverablePanel(sessionId)}
+                    >
+                      {t('environment.artifacts')} (
+                      {deliverablesState.artifacts.length})
                     </Button>
                   )}
                   {gateway && showUpgrade && (
@@ -3338,8 +3775,27 @@ function ManagedSessionsContent({
               <ChatSurface
                 controller={chatController}
                 className={pageStyles.chatSurface}
+                header={
+                  <ManagedConversationSearch
+                    active={interactive}
+                    sessionId={sessionId}
+                    provider={provider}
+                    clientId={clientId}
+                    messages={messages}
+                    olderCursor={detail.olderCursor}
+                    loadingOlder={detail.loadingOlder}
+                    loadOlder={detail.loadOlder}
+                    truncatedLabel={truncatedLabel}
+                    messageListRef={messageListRef}
+                    triggerClassName={pageStyles.conversationSearchTrigger}
+                    onOpenChange={setConversationSearchOpen}
+                  />
+                }
+                transcriptRef={messageListRef}
                 transcriptClassName={`${shellStyles.content} ${pageStyles.chatTranscript}`}
                 transcriptProps={{
+                  trajectorySessionId,
+                  trajectoryOpenFromChat: openFromChat,
                   userShellActions,
                   showRetryHint:
                     (Boolean(pendingHere) ||
@@ -3354,6 +3810,20 @@ function ManagedSessionsContent({
                     summary?.capabilities.artifacts && provider.toolResults
                       ? openResult
                       : undefined,
+                  turnArtifacts:
+                    deliverablesByTurn.size > 0
+                      ? deliverablesByTurn
+                      : undefined,
+                  sourceSessionId: sessionId,
+                  onTurnOutputOpen:
+                    deliverablesByTurn.size > 0
+                      ? handleTurnOutputOpen
+                      : undefined,
+                  onDownloadArtifact:
+                    deliverablesByTurn.size > 0
+                      ? deliverablesState.downloadArtifact
+                      : undefined,
+                  onError: handleTranscriptError,
                   activeTurnStartedAt: active ? summary?.admittedAt : undefined,
                   hideSessionTimeline: true,
                   welcomeHeader:
@@ -3823,7 +4293,7 @@ function ManagedSessionsContent({
                     compression.blocked ||
                     modelChange.busy ||
                     approvalChange.busy,
-                  dialogOpen: !interactive,
+                  dialogOpen: !interactive || conversationSearchOpen,
                   disabled: composerDisabled,
                   placeholderText: t(
                     alignManagedChatWithHost
@@ -4135,6 +4605,36 @@ function ManagedSessionsContent({
               />
             )}
         </section>
+        {deliverablePanel &&
+          (deliverablePanelDocked ? (
+            deliverablePanel
+          ) : (
+            <Drawer
+              open={interactive}
+              direction={
+                languageDirection(language) === 'rtl' ? 'left' : 'right'
+              }
+              shouldScaleBackground={false}
+              onOpenChange={(open) => {
+                if (!open) setDeliverablePanelState(undefined);
+              }}
+            >
+              <DrawerContent
+                overlayProps={{ className: 'bg-black/35 backdrop-blur-[1px]' }}
+                className={RIGHT_PANEL_DRAWER_WIDTH_CLASSES}
+                onEscapeKeyDown={(event) => {
+                  if (event.isComposing || event.keyCode === 229) {
+                    event.preventDefault();
+                  }
+                }}
+              >
+                <DrawerTitle className="sr-only">
+                  {t('environment.artifacts')}
+                </DrawerTitle>
+                <div className="flex min-h-0 flex-1">{deliverablePanel}</div>
+              </DrawerContent>
+            </Drawer>
+          ))}
         {interactive && taskPanelOpen && sessionId && provider.tasks && (
           <ManagedTaskPanel
             key={`${provider.storageKey}:${sessionId}`}
@@ -4191,6 +4691,7 @@ function ManagedSessionsContent({
               currentModel={selectedModel ?? modelContext?.modelId ?? undefined}
               compression={compression.controls}
               contextRevision={contextUsageRevision}
+              trajectoryNavigation={trajectoryNavigation}
               initialItemId={outputTarget.itemId}
               openRequestId={outputTarget.requestId}
               initialKind={outputTarget.kind}
@@ -4203,6 +4704,7 @@ function ManagedSessionsContent({
               ensureTerminalId={ensureTerminalId}
               onTerminalReleased={clearTerminalId}
               restoreFocus={restoreOutputFocus}
+              buildTraceUrl={buildTraceUrl}
             />
           )}
         {provider.sideQueries && (
@@ -4276,10 +4778,26 @@ function ManagedSessionsContent({
       onNew={newSession}
       onRefresh={refresh}
       query={titleQuery}
-      onSearch={provider.titleSearch ? setTitleQuery : undefined}
+      onSearch={
+        provider.titleSearch || supportsContentSearch
+          ? setTitleQuery
+          : undefined
+      }
       loading={listLoading}
       open={sidebarOpen}
       onOpenChange={setSidebarOpen}
+      searchSessions={sessions}
+      unfilteredSessions={unfilteredSessions}
+      settledSearchQuery={settledListQuery}
+      searchMatches={searchState.matches}
+      searchTruncated={searchState.truncated}
+      contentSearch={Boolean(provider.contentSearch || supportsContentSearch)}
+      workspaceLabelMap={workspaceLabelMap}
+      archiveState={provider.lifecycle ? archiveState : undefined}
+      onArchiveStateChange={provider.lifecycle ? setArchiveState : undefined}
+      searchError={listError}
+      onRetrySearch={retrySearch}
+      onSelectSession={openSession}
     >
       {page}
     </ManagedStandaloneSidebar>

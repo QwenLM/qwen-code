@@ -14,8 +14,8 @@ import {
   type BridgeClientDeferredArtifactBatch,
 } from './bridgeClient.js';
 import type { MidTurnQueueEntry } from './bridgeTypes.js';
-import { SessionArtifactStore } from './sessionArtifacts.js';
-import { createTranscriptReplayMachine } from './transcript-replay.js';
+import { SessionArtifactStore } from './session/sessionArtifacts.js';
+import { createTranscriptReplayMachine } from './replay/transcript-replay.js';
 
 const noPermissionFlow = () => {
   throw new Error('unexpected permission request');

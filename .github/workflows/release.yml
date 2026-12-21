@@ -389,7 +389,7 @@ jobs:
         run: 'npm run typecheck'
 
   workspace_tests:
-    name: 'Workspace Tests (${{ matrix.shard }}/3)'
+    name: "Workspace Tests (${{ matrix.group }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})"
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     # Retunable for contention on the dedicated runner.
     timeout-minutes: "${{ fromJSON(vars.QWEN_RELEASE_WORKSPACE_TIMEOUT_MINUTES || '45') }}"
@@ -401,7 +401,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        include:
+          - group: 'cli'
+            shard: '1/4'
+          - group: 'cli'
+            shard: '2/4'
+          - group: 'cli'
+            shard: '3/4'
+          - group: 'cli'
+            shard: '4/4'
+          - group: 'core'
+            shard: '1/2'
+          - group: 'core'
+            shard: '2/2'
+          - group: 'web-shell'
+            shard: '1/2'
+          - group: 'web-shell'
+            shard: '2/2'
+          - group: 'other'
+            shard: ''
     permissions:
       contents: 'read'
 
@@ -429,7 +447,7 @@ jobs:
           # Same fleet predicate as ci.yml's unit lane (#10870): millisecond
           # budgets measure the neighbours on this pool, not the code.
           QWEN_SKIP_LATENCY_BUDGETS: "${{ startsWith(runner.name, 'ecs-qwen-') && '1' || '' }}"
-        run: '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.shard }}"'
+        run: '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.group }}" "${{ matrix.shard }}"'
 
   quality_scripts:
     name: 'Quality Checks (Scripts)'
@@ -607,14 +625,25 @@ jobs:
       - *checkout_release_workflow_scripts
 
       - name: 'Run Docker Integration Tests'
+        id: 'docker_tests'
         env:
           QWEN_SANDBOX: 'docker'
           BUILD_SANDBOX_FLAGS: '--label org.qwen-code.ci.sandbox=true'
           RELEASE_CONTAINER_OWNER: '${{ github.run_id }}-${{ github.run_attempt }}-release'
+          RELEASE_DOCKER_DISK_SAMPLES: '${{ runner.temp }}/release-docker-disk-samples-${{ github.run_id }}-${{ github.run_attempt }}.log'
           SANDBOX_FLAGS: '--label org.qwen-code.ci.owner=${RELEASE_CONTAINER_OWNER}'
           RUNNER_ENVIRONMENT: '${{ runner.environment }}'
           VITEST_MAX_FORKS: "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}"
         run: '.release-workflow/.github/scripts/run-release-docker-integration.sh'
+
+      - name: 'Upload release Docker disk samples'
+        if: "${{ failure() && steps.docker_tests.outcome == 'failure' }}"
+        uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
+        with:
+          name: 'release-docker-disk-samples-${{ github.run_attempt }}'
+          path: '${{ runner.temp }}/release-docker-disk-samples-${{ github.run_id }}-${{ github.run_attempt }}.log'
+          if-no-files-found: 'ignore'
+          retention-days: 3
 
       - name: 'Remove job-owned release containers'
         # The helper script is checked out by a later step, so a failed build

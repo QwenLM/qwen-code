@@ -484,6 +484,7 @@ describe('github-prs watch fingerprints & workflow supplements', () => {
         },
       ],
       approvalLookupFailed: false,
+      unfinishedLookupFailed: false,
     };
     expect(
       mergeWorkflowRunSupplements(runKeyedBase, runKeyedSupplements),

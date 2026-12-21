@@ -4,17 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { setTimeout as delay } from 'node:timers/promises';
 import {
   fitInboundText,
-  MANAGED_OUTBOUND_LIMIT,
+  isManagedRegistrationRefusal,
+  isManagedSenderAllowed,
+  isValidManagedCredential,
+  ManagedChannelDriver,
+  managedPersistErrorText,
   resolvePrivatePolicy,
   sanitizePromptText,
 } from '@qwen-code/channel-base';
 import type {
   ManagedChannelPolicy,
   ManagedInboundEvent,
-  ManagedClaimedDelivery,
   ManagedChannelControlPlane,
 } from '@qwen-code/channel-base';
 import {
@@ -28,15 +30,17 @@ import {
 } from './managed-state.js';
 import type {
   ManagedGithubCiAggregate,
+  ManagedGithubOutboundSegment,
+  ManagedGithubPendingEvent,
   ManagedGithubPrTransition,
   ManagedGithubPrWatchEntry,
   ManagedGithubState,
-  ManagedReceipt,
 } from './managed-state.js';
 import {
-  isDefinitiveGithubReadFailure,
-  isRateLimitAnswer,
-} from './managed-github-deps.js';
+  isWatchPassAbortError,
+  REPOSITORY_FULL_NAME_RE,
+} from './github-protocol.js';
+import { isDefinitiveGithubReadFailure } from './managed-github-deps.js';
 import { testBotMention } from './mention.js';
 
 export type { ManagedReceipt } from './managed-state.js';
@@ -232,7 +236,6 @@ export interface ManagedGithubAdapterOptions {
   readonly pollLoop?: boolean;
 }
 
-const CLAIM_BATCH = 16;
 // The retired channel watch's per-pass cap (prWatchLimit default) and the
 // daemon's per-sweep view cap: both bound the pulls.get fan-out at 30.
 const PR_WATCH_LIMIT = 30;
@@ -240,14 +243,6 @@ const DEFAULT_POLL_INTERVAL = 60_000;
 const MIN_POLL_INTERVAL = 1_000;
 const MAX_POLL_INTERVAL = 86_400_000;
 const GITHUB_EVENT_PREFIX = 'github:';
-const INSTANCE_SCOPED_REFUSALS = new Set([
-  'workspace_not_found',
-  'workspace_forbidden',
-  'actor_scope_mismatch',
-  'workspace_unavailable',
-]);
-const INSTANCE_REFUSAL_DROP_LIMIT = 1;
-const CHANNEL_NOT_FOUND = 'channel_not_found';
 // The wire's subject bound (InboundEventRequest.subject @Size(max = 200)).
 const MAX_SUBJECT_CHARS = 200;
 
@@ -262,7 +257,7 @@ export function githubSettings(
     );
   }
   const token = config['token'];
-  if (!validCredential(token))
+  if (!isValidManagedCredential(token))
     throw new Error('GitHub channel requires a token.');
   const rawBaseUrl = config['baseUrl'];
   const baseUrlRaw =
@@ -353,17 +348,6 @@ export function githubSettings(
   };
 }
 
-// Mirror the email/DingTalk credential rule: a copy-paste trailing newline or
-// an embedded CR/LF/NUL must be rejected, not passed through to the API where
-// it surfaces as an auth error pointing at the credential.
-function validCredential(value: unknown): value is string {
-  return typeof value === 'string' && !!value.trim() && !/[\r\n\0]/.test(value);
-}
-
-// The Legacy repository full-name shape (GithubAdapter.ts
-// REPOSITORY_FULL_NAME_RE): owner/repo, no whitespace or path separators.
-const REPOSITORY_FULL_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-
 interface SubjectTarget {
   chatId: string;
   threadId: string;
@@ -398,6 +382,10 @@ export class ManagedGithubAdapter {
   private readonly deps: ManagedGithubAdapterDeps;
   private readonly log: (line: string) => void;
   private readonly pollLoop: boolean;
+  private readonly driver: ManagedChannelDriver<
+    ManagedGithubPendingEvent,
+    ManagedGithubOutboundSegment
+  >;
   private state?: ManagedGithubState;
   private client?: ManagedGithubClient;
   private accountId?: string;
@@ -407,10 +395,7 @@ export class ManagedGithubAdapter {
   private ownershipLost = false;
   private loop?: Promise<void>;
   private abort?: AbortController;
-  private registeredGeneration?: number;
-  private instanceStalled = false;
   private loggedNoClaimSlot = false;
-  private loggedSettleFailure = false;
 
   constructor(options: ManagedGithubAdapterOptions) {
     this.settings = githubSettings(options.config);
@@ -501,6 +486,30 @@ export class ManagedGithubAdapter {
       );
     }
     this.pollLoop = options.pollLoop ?? true;
+    this.driver = new ManagedChannelDriver({
+      label: 'GitHub',
+      controlPlane: this.controlPlane,
+      policy: this.policy,
+      log: this.log,
+      isRunning: () => this.running,
+      persist: () => this.persist(),
+      itemNoun: 'comment',
+      // Re-check both the sender policy and the repository allowlist before
+      // re-driving a persisted claim: a claim staged under a wider filter must
+      // not post into a repo the operator has since excluded.
+      isPendingAllowed: (event) =>
+        isManagedSenderAllowed(this.policy, event.senderId) &&
+        this.repoAllowed(event.chatId),
+      policyDropReason: 'the current sender policy or repo allowlist',
+      recordSettledEvent: (eventId) => {
+        const state = this.state!;
+        const previousDispatched = state.cursor.dispatchedComments;
+        this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
+        return () => {
+          state.cursor.dispatchedComments = previousDispatched;
+        };
+      },
+    });
   }
 
   get stateFile(): string {
@@ -509,6 +518,18 @@ export class ManagedGithubAdapter {
 
   get generation(): number | undefined {
     return this.state?.generation;
+  }
+
+  private get registeredGeneration(): number | undefined {
+    return this.driver.registeredGeneration;
+  }
+
+  private set registeredGeneration(value: number | undefined) {
+    this.driver.registeredGeneration = value;
+  }
+
+  private get instanceStalled(): boolean {
+    return this.driver.instanceStalled;
   }
 
   async connect(): Promise<void> {
@@ -676,18 +697,12 @@ export class ManagedGithubAdapter {
         }
         this.state.watch = { ...watch, episodes };
       }
-      if (this.state.pending.some((entry) => entry.held)) {
-        this.instanceStalled = true;
-        this.state.instanceRefusals = Math.max(
-          this.state.instanceRefusals ?? 0,
-          INSTANCE_REFUSAL_DROP_LIMIT + 1,
-        );
-      }
+      this.driver.rearmStallIfHeld(this.state);
       this.persist();
       this.abort = new AbortController();
       this.running = true;
       this.loggedNoClaimSlot = false;
-      this.registeredGeneration = undefined;
+      this.driver.resetSessionState();
       this.client = await this.deps.createClient(this.settings);
       // The first identity failure must surface: a bad token creates no
       // usable client, and swallowing it would report a healthy start that
@@ -695,8 +710,12 @@ export class ManagedGithubAdapter {
       this.accountId = await this.client.resolveIdentity();
       if (!this.running)
         throw new Error('Managed GitHub adapter stopped during connection.');
-      await this.ensureRegistered(this.state);
-      await this.reportOrphanedOutbound();
+      await this.driver.ensureRegistered(
+        'github',
+        this.accountId,
+        this.state.generation,
+      );
+      await this.driver.reportOrphanedOutbound(this.state);
       // A lock compromise can land during the awaits above. Re-check so
       // connect() rejects rather than resolving a healthy-looking start for
       // a stopped, deaf adapter the CLI would then park on.
@@ -726,7 +745,18 @@ export class ManagedGithubAdapter {
       }
       // The first window starts at connect time: no historical backlog.
       this.startedAt = new Date((this.deps.now ?? Date.now)()).toISOString();
-      if (this.pollLoop) this.loop = this.runLoop();
+      if (this.pollLoop) {
+        this.loop = this.driver.runPollLoop({
+          tick: () => this.tick(),
+          getIntervalMs: () =>
+            Math.max(
+              this.settings.pollInterval,
+              this.client?.pollIntervalFloorMs() ?? 0,
+            ),
+          signal: this.abort.signal,
+          onFinally: () => this.stop(),
+        });
+      }
     } catch (error) {
       this.stop();
       await this.release();
@@ -743,46 +773,19 @@ export class ManagedGithubAdapter {
 
   /** One admission re-drive, one inbound poll, one outbox pull, one PR watch. */
   async tick(): Promise<void> {
-    await this.ensureRegistered(this.state!);
-    await this.resubmitPending();
+    await this.driver.ensureRegistered(
+      'github',
+      this.accountId!,
+      this.state!.generation,
+    );
+    await this.driver.resubmitPending(this.state);
     await this.pollInbound();
     // The user-visible reply lane runs before the watch pass: the watch is not
     // admission-critical and can spend dozens of sequential GitHub round-trips,
     // which must not delay claiming deliveries and posting comment replies.
-    await this.reportOrphanedOutbound();
+    await this.driver.reportOrphanedOutbound(this.state);
     await this.pullOutbox();
     await this.watchPrs();
-  }
-
-  private async runLoop(): Promise<void> {
-    try {
-      while (this.running) {
-        try {
-          await this.tick();
-        } catch (error) {
-          this.log(`Managed GitHub tick failed: ${String(error)}`);
-        }
-        if (this.running) {
-          const floor = this.client?.pollIntervalFloorMs() ?? 0;
-          await delay(Math.max(this.settings.pollInterval, floor), undefined, {
-            signal: this.abort!.signal,
-          }).catch(() => {});
-        }
-      }
-    } finally {
-      this.stop();
-    }
-  }
-
-  private senderAllowed(sender: string): boolean {
-    switch (this.policy.senderPolicy) {
-      case 'disabled':
-        return false;
-      case 'open':
-        return true;
-      default:
-        return this.policy.allowedSenders.includes(sender);
-    }
   }
 
   private repoAllowed(chatId: string): boolean {
@@ -887,7 +890,7 @@ export class ManagedGithubAdapter {
           continue;
         }
         const senderId = login.toLowerCase();
-        if (!this.senderAllowed(senderId)) {
+        if (!isManagedSenderAllowed(this.policy, senderId)) {
           this.log(
             `Managed GitHub sender ${senderId} is not allowed; comment ${key} skipped.`,
           );
@@ -899,7 +902,7 @@ export class ManagedGithubAdapter {
             // restart re-lists the comment and skips it again. Never abort the
             // poll over the failed write.
             this.log(
-              `Managed GitHub could not persist the sender skip of ${key}: ${persistErrorText(error)}; a restart re-lists and skips it again.`,
+              `Managed GitHub could not persist the sender skip of ${key}: ${managedPersistErrorText(error)}; a restart re-lists and skips it again.`,
             );
           }
           continue;
@@ -946,7 +949,7 @@ export class ManagedGithubAdapter {
       // read would consume notifications whose mentions were never staged.
       if (!capped) processedThreads.add(notification.id);
     }
-    await this.resubmitPending();
+    await this.driver.resubmitPending(this.state);
     // Mark a thread read only after every event it produced has left pending
     // (admitted, replayed or visibly dropped). A thread still holding a claim
     // keeps the window frozen so the next poll re-drives it.
@@ -1032,7 +1035,7 @@ export class ManagedGithubAdapter {
     try {
       bindings = await plane.listPrWatchBindings();
     } catch (error) {
-      if (this.isRegistrationRefusal(error)) {
+      if (isManagedRegistrationRefusal(error)) {
         this.registeredGeneration = 0;
         return;
       }
@@ -1108,7 +1111,7 @@ export class ManagedGithubAdapter {
         this.persist();
       } catch (error) {
         this.log(
-          `Managed GitHub could not persist the PR watch prune: ${persistErrorText(error)}; it retries on the next tick.`,
+          `Managed GitHub could not persist the PR watch prune: ${managedPersistErrorText(error)}; it retries on the next tick.`,
         );
       }
     }
@@ -1128,11 +1131,11 @@ export class ManagedGithubAdapter {
       try {
         await this.observePr(key, binding);
       } catch (error) {
-        if (this.isRegistrationRefusal(error)) {
+        if (isManagedRegistrationRefusal(error)) {
           this.registeredGeneration = 0;
           return;
         }
-        if (isWatchPassAbort(error)) {
+        if (isWatchPassAbortError(error)) {
           // A shared credential/rate-limit failure condemns the whole pass:
           // walking the rest would issue one doomed request per watched PR.
           this.log(
@@ -1164,7 +1167,7 @@ export class ManagedGithubAdapter {
         this.persist();
       } catch (error) {
         this.log(
-          `Managed GitHub could not persist the PR watch sweep offset: ${persistErrorText(error)}; it retries on the next tick.`,
+          `Managed GitHub could not persist the PR watch sweep offset: ${managedPersistErrorText(error)}; it retries on the next tick.`,
         );
       }
     }
@@ -1233,7 +1236,7 @@ export class ManagedGithubAdapter {
       try {
         ci = await client.getCiStatus(binding.owner, binding.repo, pr.headSha);
       } catch (error) {
-        if (isWatchPassAbort(error)) throw error;
+        if (isWatchPassAbortError(error)) throw error;
         // CI is a refinement of the pulls.get baseline, not a dependency: a
         // persistent Checks-endpoint failure must not suppress head_change /
         // merge_conflict, whose data already arrived. Keep the stored ci.
@@ -1426,7 +1429,7 @@ export class ManagedGithubAdapter {
             prNumber: binding.prNumber,
           });
         } catch (error) {
-          if (this.isRegistrationRefusal(error)) {
+          if (isManagedRegistrationRefusal(error)) {
             this.registeredGeneration = 0;
             return;
           }
@@ -1478,7 +1481,7 @@ export class ManagedGithubAdapter {
             episode: pending.episode,
           });
         } catch (error) {
-          if (this.isRegistrationRefusal(error)) {
+          if (isManagedRegistrationRefusal(error)) {
             this.registeredGeneration = 0;
             return;
           }
@@ -1509,7 +1512,7 @@ export class ManagedGithubAdapter {
                   prNumber: pending.prNumber,
                 });
               } catch (retireError) {
-                if (this.isRegistrationRefusal(retireError)) {
+                if (isManagedRegistrationRefusal(retireError)) {
                   this.registeredGeneration = 0;
                   return;
                 }
@@ -1523,7 +1526,7 @@ export class ManagedGithubAdapter {
               this.persist();
             } catch (persistError) {
               this.log(
-                `Managed GitHub could not persist the refused PR event drop of ${pending.key}: ${persistErrorText(persistError)}; a restart re-drives it into the same refusal.`,
+                `Managed GitHub could not persist the refused PR event drop of ${pending.key}: ${managedPersistErrorText(persistError)}; a restart re-drives it into the same refusal.`,
               );
             }
             continue;
@@ -1554,7 +1557,7 @@ export class ManagedGithubAdapter {
           entry.pending = previousPending;
           entry.fired = previousFired;
           this.log(
-            `Managed GitHub could not persist the fired PR event ${pending.key}: ${persistErrorText(error)}; it re-drives on the next tick.`,
+            `Managed GitHub could not persist the fired PR event ${pending.key}: ${managedPersistErrorText(error)}; it re-drives on the next tick.`,
           );
           return;
         }
@@ -1572,417 +1575,66 @@ export class ManagedGithubAdapter {
     }
   }
 
-  private async submit(
-    eventId: string,
-    event: ManagedInboundEvent,
-  ): Promise<void> {
-    const state = this.state!;
-    try {
-      const admitted = await this.controlPlane.submitInbound(event);
-      const wasHeld = state.pending.some(
-        (entry) => entry.eventId === eventId && entry.held === true,
-      );
-      const previousPending = state.pending;
-      const previousDispatched = state.cursor.dispatchedComments;
-      const previousRefusals = state.instanceRefusals;
-      const previousStalled = this.instanceStalled;
-      state.pending = state.pending.filter(
-        (entry) => entry.eventId !== eventId,
-      );
-      this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
-      if (!admitted.replayed && wasHeld) {
-        state.instanceRefusals = 0;
-        this.instanceStalled = false;
-      } else {
-        this.liftStallWhenNothingHeld();
-      }
-      try {
-        this.persist();
-        this.loggedSettleFailure = false;
-      } catch (error) {
-        // The admission answer arrived but the settle never reached disk.
-        // Roll back everything the settle touched so the next tick re-drives
-        // the identical event into the idempotent replayed answer; a
-        // half-settled memory state would drop the claim from this process's
-        // re-drive while disk still holds it (the DingTalk discipline).
-        state.pending = previousPending;
-        state.cursor.dispatchedComments = previousDispatched;
-        state.instanceRefusals = previousRefusals;
-        this.instanceStalled = previousStalled;
-        // Latched: the rollback keeps the claim pending, so every tick
-        // re-drives it and an unlatched line would re-log per claim per tick.
-        if (!this.loggedSettleFailure) {
-          this.loggedSettleFailure = true;
-          this.log(
-            `Managed GitHub could not persist the admission of ${eventId}: ${persistErrorText(error)}; it re-drives on the next tick.`,
-          );
-        }
-        return;
-      }
-    } catch (error) {
-      const status = (error as { status?: unknown }).status;
-      const code = (error as { code?: unknown }).code;
-      if (this.isRegistrationRefusal(error)) {
-        this.registeredGeneration = 0;
-        return;
-      }
-      if (
-        typeof status === 'number' &&
-        (status === 400 ||
-          status === 403 ||
-          status === 409 ||
-          (status === 404 && INSTANCE_SCOPED_REFUSALS.has(String(code))))
-      ) {
-        if (INSTANCE_SCOPED_REFUSALS.has(String(code))) {
-          state.instanceRefusals = (state.instanceRefusals ?? 0) + 1;
-          const entry = state.pending.find((p) => p.eventId === eventId);
-          if (
-            entry?.held ||
-            state.instanceRefusals > INSTANCE_REFUSAL_DROP_LIMIT
-          ) {
-            if (!entry?.held) {
-              state.pending = state.pending.map((p) =>
-                p.eventId === eventId ? { ...p, held: true } : p,
-              );
-              try {
-                this.persist();
-              } catch (error) {
-                // The hold stays armed in memory for this process; a restart
-                // before the write lands re-arms it after one refusal, which
-                // is the bounded first-occurrence tradeoff, never a loss.
-                this.log(
-                  `Managed GitHub could not persist the held claim ${eventId}: ${persistErrorText(error)}; the stall stays armed in memory.`,
-                );
-              }
-            }
-            if (!this.instanceStalled) {
-              this.instanceStalled = true;
-              this.log(
-                `Managed GitHub stopped admitting: every comment is refused with ${status} ${String(code)}; check the instance's --workspace and --actor flags.`,
-              );
-            }
-            return;
-          }
-        }
-        this.log(
-          `Managed GitHub admission of ${eventId} was refused (${status}); the comment is skipped.`,
-        );
-        state.pending = state.pending.filter((p) => p.eventId !== eventId);
-        this.recordDispatched(eventId.slice(GITHUB_EVENT_PREFIX.length));
-        this.liftStallWhenNothingHeld();
-        try {
-          this.persist();
-        } catch (error) {
-          // The drop is already applied in memory; disk keeps the claim, so a
-          // restart re-drives it into the same deterministic refusal and drops
-          // it again. Never abort the batch over the failed write.
-          this.log(
-            `Managed GitHub could not persist the refused admission of ${eventId}: ${persistErrorText(error)}; a restart re-drives it into the same refusal.`,
-          );
-        }
-        return;
-      }
-      // A lost answer or a transient refusal: the claim, with its persisted
-      // event, stays in pending so the next tick re-drives the identical
-      // event, never a rebuilt one.
-    }
-  }
-
-  /**
-   * The stall exists to be lifted by the held claim's probe: when the last
-   * held claim leaves without proving the binding, no probe remains, and a
-   * flag kept armed would gate every later tick. The refusal streak is NOT
-   * reset here: only the held claim's fresh admission proves the binding.
-   */
-  private liftStallWhenNothingHeld(): void {
-    if (
-      this.instanceStalled &&
-      !this.state!.pending.some((entry) => entry.held === true)
-    ) {
-      this.instanceStalled = false;
-      this.log(
-        'Managed GitHub admission resumed; no claim remains held, and the refusal streak still stands for the next instance-scoped refusal.',
-      );
-    }
-  }
-
-  private async resubmitPending(): Promise<void> {
-    const state = this.state;
-    if (!state) return;
-    // Probe held claims first: the stall lifts only on a held claim's fresh
-    // admission, and push order lets an earlier claim whose answer never
-    // comes shadow the one probe per tick. The sort is stable.
-    const ordered = [...state.pending].sort(
-      (a, b) => Number(b.held === true) - Number(a.held === true),
-    );
-    for (const entry of ordered) {
-      if (!this.running) return;
-      if (
-        !this.senderAllowed(entry.event.senderId) ||
-        !this.repoAllowed(entry.event.chatId)
-      ) {
-        // The policy moved on since the claim: the persisted event drops
-        // visibly rather than drive a Session the current policy forbids.
-        // The repo allowlist gets the same re-check as the sender policy —
-        // a claim staged under a wider filter must not post into a repo the
-        // operator has since excluded.
-        this.log(
-          `Managed GitHub event ${entry.eventId} is refused by the current sender policy or repo allowlist; its claim drops.`,
-        );
-        state.pending = state.pending.filter(
-          (p) => p.eventId !== entry.eventId,
-        );
-        this.recordDispatched(entry.eventId.slice(GITHUB_EVENT_PREFIX.length));
-        this.liftStallWhenNothingHeld();
-        try {
-          this.persist();
-        } catch (error) {
-          // Same shape as the refusal drop: memory applied, disk keeps the
-          // claim, a restart re-drives it into the same policy refusal.
-          this.log(
-            `Managed GitHub could not persist the policy drop of ${entry.eventId}: ${persistErrorText(error)}; a restart re-drives it into the same refusal.`,
-          );
-        }
-        continue;
-      }
-      await this.submit(entry.eventId, entry.event);
-      if (this.registeredGeneration === 0 || this.instanceStalled) return;
-    }
-  }
-
-  private isRegistrationRefusal(error: unknown): boolean {
-    const status = (error as { status?: unknown }).status;
-    const code = (error as { code?: unknown }).code;
-    return (
-      (status === 404 && String(code) === CHANNEL_NOT_FOUND) ||
-      (status === 409 &&
-        (code === 'channel_generation_unregistered' ||
-          code === 'channel_disconnected'))
-    );
-  }
-
-  private async ensureRegistered(state: ManagedGithubState): Promise<void> {
-    if (this.registeredGeneration === state.generation) return;
-    try {
-      await this.controlPlane.register({
-        platform: 'github',
-        accountId: this.accountId!,
-        accountGeneration: state.generation,
-        policy: this.policy,
-      });
-      this.registeredGeneration = state.generation;
-    } catch (error) {
-      this.registeredGeneration = 0;
-      throw error;
-    }
-  }
-
   private async pullOutbox(): Promise<void> {
-    // Guard before the claim, not in the per-delivery loop: the claim itself
-    // moves up to CLAIM_BATCH deliveries to sending server-side, so a stop
-    // that lands mid-tick must not claim a batch it would then abandon.
-    if (!this.running || !this.state) return;
-    let claimed: ManagedClaimedDelivery[];
-    try {
-      claimed = await this.controlPlane.claimDeliveries(CLAIM_BATCH);
-    } catch (error) {
-      if (this.isRegistrationRefusal(error)) {
-        this.registeredGeneration = 0;
-        return;
-      }
-      throw error;
-    }
-    for (const delivery of claimed) {
-      if (!this.running) return;
-      await this.send(delivery);
-    }
-  }
-
-  private async send(delivery: ManagedClaimedDelivery): Promise<void> {
-    const state = this.state!;
-    const context = delivery.replyContext as Partial<GithubReplyContext> | null;
-    const owner = context?.owner;
-    const repo = context?.repo;
-    const issueNumber = context?.issueNumber;
-    const chatId =
-      typeof owner === 'string' && typeof repo === 'string'
-        ? `${owner}/${repo}`.toLowerCase()
-        : '';
-    if (
-      typeof owner !== 'string' ||
-      !owner ||
-      typeof repo !== 'string' ||
-      !repo ||
-      !Number.isSafeInteger(issueNumber) ||
-      (issueNumber as number) < 1 ||
-      // Re-check the current policy before posting, mirroring the DingTalk /
-      // email send-time re-check: a sender or repo the operator has since
-      // excluded must not receive the reply even though it was admitted.
-      !this.senderAllowed(context?.senderId ?? '') ||
-      !this.repoAllowed(chatId)
-    ) {
-      // One delivery's unreportable rejection receipt must never abort the
-      // claimed batch: the deliveries behind it were already moved to sending
-      // server-side and would settle unknown (lost) if the tick escaped here.
-      try {
-        await this.controlPlane.receipt(delivery.deliveryId, {
-          outcome: 'rejected',
-        });
-      } catch (error) {
-        if (this.isRegistrationRefusal(error)) {
-          this.registeredGeneration = 0;
-          return;
-        }
-        this.log(
-          `Managed GitHub rejection receipt for ${delivery.deliveryId} could not be reported (${String(error)}); the rest of the batch still sends.`,
-        );
-      }
-      return;
-    }
-    for (const segment of delivery.segments) {
-      if (!this.running) return;
-      const previousOutbound = state.outbound;
-      state.outbound = [
-        ...state.outbound,
-        { deliveryId: delivery.deliveryId, ordinal: segment.ordinal },
-      ].slice(-MANAGED_OUTBOUND_LIMIT);
-      try {
-        this.persist();
-      } catch (error) {
-        // The ledger entry is the double-send guard: without it on disk, a
-        // crash after the comment post would re-send on restart. Roll back
-        // and abandon this delivery before the side effect; the lease
-        // reconciler settles it unknown (the DingTalk discipline).
-        state.outbound = previousOutbound;
-        this.log(
-          `Managed GitHub could not persist the outbound ledger for ${delivery.deliveryId}: ${persistErrorText(error)}; the send is abandoned and the lease reconciler settles it.`,
-        );
-        return;
-      }
-      let outcome: ManagedReceipt;
-      try {
-        // One ledger segment is one comment: the producer's 48 KiB UTF-8
-        // segment cap is below GitHub's 65,536-character body cap, so no
-        // provider-side chunking exists here.
-        const posted = await this.client!.postComment(
-          owner,
-          repo,
-          issueNumber as number,
-          segment.text,
-        );
-        outcome = {
-          outcome: 'accepted',
-          ordinal: segment.ordinal,
-          providerMessageId: String(posted.id),
-          acceptedAt: (this.deps.now ?? Date.now)(),
-        };
-      } catch (error) {
-        const definitive = (error as GithubSendFailure).definitive;
-        outcome = definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
-      }
-      const entry = state.outbound.find(
-        (candidate) =>
-          candidate.deliveryId === delivery.deliveryId &&
-          candidate.ordinal === segment.ordinal,
-      );
-      if (entry) entry.receipt = outcome;
-      try {
-        this.persist();
-      } catch (error) {
-        // The send already happened: report the outcome to the control plane
-        // even if the local write failed — the server-side settle is the
-        // durable record, and the orphan re-drive replays the in-memory
-        // receipt until the local write lands (the DingTalk discipline).
-        this.log(
-          `Managed GitHub could not persist the receipt for ${delivery.deliveryId}: ${persistErrorText(error)}; it is still reported and re-driven locally.`,
-        );
-      }
-      try {
-        await this.controlPlane.receipt(delivery.deliveryId, outcome);
-      } catch (error) {
-        // One delivery's unreportable receipt never aborts the claimed
-        // batch: the entry stays outbound with the outcome persisted, so
-        // every later tick re-drives exactly this receipt — never the send.
-        this.log(
-          `Managed GitHub receipt for ${delivery.deliveryId} could not be reported (${String(error)}); it re-drives on the next tick.`,
-        );
-        return;
-      }
-      state.outbound = state.outbound.filter(
-        (candidate) =>
-          !(
-            candidate.deliveryId === delivery.deliveryId &&
-            candidate.ordinal === segment.ordinal
-          ),
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // The receipt is already reported; disk keeps the entry, so the next
-        // tick's orphan re-drive replays the receipt and removes it again.
-        this.log(
-          `Managed GitHub could not persist the settled segment of ${delivery.deliveryId}: ${persistErrorText(error)}; the orphan re-drive removes it on the next tick.`,
-        );
-      }
-      if (outcome.outcome !== 'accepted') return;
-    }
-  }
-
-  private async reportOrphanedOutbound(): Promise<void> {
-    const state = this.state;
-    if (!state) return;
-    for (const entry of [...state.outbound]) {
-      if (!this.running) return;
-      // A segment whose send produced a persisted receipt replays that
-      // receipt — the control plane may already hold it (its answer was
-      // lost) and settles idempotently. Only a segment whose send never
-      // produced an outcome settles unknown.
-      try {
-        await this.controlPlane.receipt(
-          entry.deliveryId,
-          entry.receipt ?? { outcome: 'unknown' },
-        );
-      } catch (error) {
-        const status = (error as { status?: unknown }).status;
-        const code = (error as { code?: unknown }).code;
-        if (this.isRegistrationRefusal(error)) {
-          this.registeredGeneration = 0;
-          this.log(
-            `Managed GitHub receipt for ${entry.deliveryId} was refused as not registered (${String(status)} ${String(code)}); it re-drives after the next tick re-registers.`,
-          );
-          return;
-        }
-        // A deterministic refusal never converges on re-drive, and a held
-        // entry runs before every outbox pull: it would stall every later
-        // delivery. Drop it visibly; the lease reconciler records the
-        // delivery unknown.
+    await this.driver.pullOutbox<{
+      readonly owner: string;
+      readonly repo: string;
+      readonly issueNumber: number;
+    }>(this.state, {
+      resolveTarget: (delivery) => {
+        const context =
+          delivery.replyContext as Partial<GithubReplyContext> | null;
+        const owner = context?.owner;
+        const repo = context?.repo;
+        const issueNumber = context?.issueNumber;
+        const chatId =
+          typeof owner === 'string' && typeof repo === 'string'
+            ? `${owner}/${repo}`.toLowerCase()
+            : '';
         if (
-          !(
-            status === 400 ||
-            status === 403 ||
-            status === 409 ||
-            (status === 404 && code === 'delivery_not_found')
-          )
+          typeof owner !== 'string' ||
+          !owner ||
+          typeof repo !== 'string' ||
+          !repo ||
+          !Number.isSafeInteger(issueNumber) ||
+          (issueNumber as number) < 1 ||
+          // Re-check the current policy before posting, mirroring the DingTalk /
+          // email send-time re-check: a sender or repo the operator has since
+          // excluded must not receive the reply even though it was admitted.
+          !isManagedSenderAllowed(this.policy, context?.senderId ?? '') ||
+          !this.repoAllowed(chatId)
         ) {
-          throw error;
+          return { ok: false };
         }
-        this.log(
-          `Managed GitHub receipt for ${entry.deliveryId} was refused (${String(status)}); it is dropped.`,
-        );
-      }
-      state.outbound = state.outbound.filter(
-        (candidate) => candidate !== entry,
-      );
-      try {
-        this.persist();
-      } catch (error) {
-        // Disk keeps the entry; the next tick replays the same idempotent
-        // receipt and retries the removal. Never abort the remaining orphans.
-        this.log(
-          `Managed GitHub could not persist the orphan removal of ${entry.deliveryId}: ${persistErrorText(error)}; it re-drives on the next tick.`,
-        );
-      }
-    }
+        return {
+          ok: true,
+          target: { owner, repo, issueNumber: issueNumber as number },
+        };
+      },
+      prepareSegment: () => ({}),
+      sendSegment: async (_delivery, segment, target) => {
+        try {
+          // One ledger segment is one comment: the producer's 48 KiB UTF-8
+          // segment cap is below GitHub's 65,536-character body cap, so no
+          // provider-side chunking exists here.
+          const posted = await this.client!.postComment(
+            target.owner,
+            target.repo,
+            target.issueNumber,
+            segment.text,
+          );
+          return {
+            outcome: 'accepted',
+            ordinal: segment.ordinal,
+            providerMessageId: String(posted.id),
+            acceptedAt: (this.deps.now ?? Date.now)(),
+          };
+        } catch (error) {
+          const definitive = (error as GithubSendFailure).definitive;
+          return definitive ? { outcome: 'rejected' } : { outcome: 'unknown' };
+        }
+      },
+    });
   }
 
   private persist(): void {
@@ -2009,31 +1661,10 @@ export class ManagedGithubAdapter {
   }
 }
 
-// The store rethrows a fixed sentence (the state file may hold platform data)
-// but preserves the fs error on `cause`. Log the cause so ENOSPC, EACCES and a
-// read-only directory are diagnosable instead of hidden behind the sentence.
-// Mirrors the DingTalk adapter's persistErrorText.
-function persistErrorText(error: unknown): string {
-  return String((error as Error).cause ?? error);
-}
-
 // One baseline per PR, lowercased like the Legacy group id so two spellings
 // of one repository share one watch.
 function prWatchKey(owner: string, repo: string, prNumber: number): string {
   return `${owner}/${repo}#${prNumber}`.toLowerCase();
-}
-
-// Fail-fast statuses that condemn the WHOLE watch pass, not just one PR: a
-// bad credential or an exhausted rate budget is shared by every watched PR
-// (the retired watch's isWatchPassAbortError). A bare permission 403 stays
-// per-PR so it cannot starve the other watched PRs.
-function isWatchPassAbort(error: unknown): boolean {
-  const status = (error as { status?: unknown }).status;
-  return (
-    status === 401 ||
-    status === 429 ||
-    (status === 403 && isRateLimitAnswer(error))
-  );
 }
 
 function fitSubject(title: string | undefined): string | null {

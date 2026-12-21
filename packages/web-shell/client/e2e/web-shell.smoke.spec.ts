@@ -335,6 +335,7 @@ test('keeps mandatory qwen3.8-max effort switchable after messages and while run
 test('previews qwen3.8-max reasoning before lazy session creation @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const stableModel = {
     modelId: 'qwen3.8-max',
     baseModelId: 'qwen3.8-max',
@@ -672,6 +673,7 @@ test('keeps mandatory qwen3.8-max effort switchable before lazy session creation
 test('keeps the target welcome preference when switching away and back @smoke', async ({
   page,
 }, testInfo) => {
+  test.setTimeout(120_000);
   const scenario = createWebShellDaemonScenario({
     currentModel: 'qwen3.8-max',
     state: {

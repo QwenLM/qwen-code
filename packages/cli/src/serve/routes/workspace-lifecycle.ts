@@ -9,16 +9,23 @@ import type { SendBridgeError } from '../server/error-response.js';
 import {
   createBuildWorkspaceCtx,
   parseAndValidateWorkspaceClientId,
+  parseClientIdHeader,
 } from '../server/request-helpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/index.js';
 import {
   requireTrustedWorkspaceRuntime,
+  resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
+  sendWorkspaceRuntimeUnavailable,
   sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceEntry,
+  WorkspaceRegistry,
+} from '../workspace-registry.js';
 
 interface RegisterWorkspaceLifecycleRoutesDeps {
+  workspaceRegistry: WorkspaceRegistry;
   boundWorkspace: string;
   workspace: DaemonWorkspaceService;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
@@ -33,6 +40,83 @@ interface RegisterWorkspaceLifecycleRoutesDeps {
   captureGenerationAssertion?: () => (() => void) | undefined;
 }
 
+// Bound the HTTP wait without cancelling a shared monitor drain.
+const RELOAD_RECONCILE_TIMEOUT_MS = 5_000;
+
+async function waitForTrustReconcile(req: Request): Promise<boolean> {
+  const { requestTrustReconcile } = req.app.locals as {
+    requestTrustReconcile?: () => Promise<void>;
+  };
+  if (!requestTrustReconcile) return true;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      requestTrustReconcile().then(() => true),
+      new Promise<boolean>((resolve) => {
+        timer = setTimeout(() => resolve(false), RELOAD_RECONCILE_TIMEOUT_MS);
+      }),
+    ]);
+  } catch {
+    // The monitor reports errors separately. Only an active, trusted
+    // generation may still serve the request.
+    return true;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function reloadWorkspace(
+  req: Request,
+  res: Response,
+  entry: WorkspaceEntry,
+  route: string,
+  deps: Pick<
+    RegisterWorkspaceLifecycleRoutesDeps,
+    | 'workspaceRegistry'
+    | 'sendBridgeError'
+    | 'invalidateServeFeaturesCache'
+    | 'isWorkspaceTrusted'
+  >,
+): Promise<void> {
+  if (parseClientIdHeader(req, res) === null) return;
+  const settled = await waitForTrustReconcile(req);
+  if (res.destroyed || res.writableEnded) return;
+
+  // Reconciliation can replace the generation. Never reuse its old bridge
+  // or follow a removed workspace into a new registration with the same id.
+  const generation = entry.state === 'active' ? entry.current : undefined;
+  if (
+    !settled ||
+    !generation ||
+    deps.workspaceRegistry.getManagedEntryByWorkspaceId(entry.workspaceId) !==
+      entry
+  ) {
+    sendWorkspaceRuntimeUnavailable(res, entry);
+    return;
+  }
+  const { runtime, guard } = generation;
+  if (!(deps.isWorkspaceTrusted?.() ?? runtime.trusted)) {
+    sendUntrustedWorkspaceResponse(res);
+    return;
+  }
+  try {
+    guard.assertOpen();
+    const clientId = parseAndValidateWorkspaceClientId(
+      req,
+      res,
+      runtime.bridge,
+    );
+    if (clientId === null) return;
+    const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(route, clientId);
+    const result = await runtime.workspaceService.reload(ctx);
+    guard.assertOpen();
+    deps.invalidateServeFeaturesCache();
+    res.status(200).json(result);
+  } catch (err) {
+    deps.sendBridgeError(res, err, { route });
+  }
+}
+
 export function registerWorkspaceLifecycleRoutes(
   app: Application,
   deps: RegisterWorkspaceLifecycleRoutesDeps,
@@ -43,7 +127,6 @@ export function registerWorkspaceLifecycleRoutes(
     mutate,
     safeBody,
     sendBridgeError,
-    invalidateServeFeaturesCache,
     parseAndValidateClientId,
   } = deps;
   const buildWorkspaceCtx = createBuildWorkspaceCtx(boundWorkspace);
@@ -83,23 +166,15 @@ export function registerWorkspaceLifecycleRoutes(
     }
   });
 
-  app.post('/workspace/reload', mutate({ strict: true }), async (req, res) => {
-    void (req.app.locals as { requestTrustReconcile?: () => Promise<void> })
-      .requestTrustReconcile?.()
-      .catch(() => {
-        // The policy monitor reports reconciliation failures separately.
-      });
-    const clientId = parseAndValidateClientId(req, res);
-    if (clientId === null) return;
-    try {
-      const ctx = buildWorkspaceCtx('POST /workspace/reload', clientId);
-      const result = await workspace.reload(ctx);
-      invalidateServeFeaturesCache();
-      res.status(200).json(result);
-    } catch (err) {
-      sendBridgeError(res, err, { route: 'POST /workspace/reload' });
-    }
-  });
+  app.post('/workspace/reload', mutate({ strict: true }), (req, res) =>
+    reloadWorkspace(
+      req,
+      res,
+      deps.workspaceRegistry.primaryEntry,
+      'POST /workspace/reload',
+      deps,
+    ),
+  );
 }
 
 export function registerWorkspaceQualifiedLifecycleRoutes(
@@ -201,35 +276,19 @@ export function registerWorkspaceQualifiedLifecycleRoutes(
     '/workspaces/:workspace/reload',
     deps.mutate({ strict: true }),
     async (req, res) => {
-      void (req.app.locals as { requestTrustReconcile?: () => Promise<void> })
-        .requestTrustReconcile?.()
-        .catch(() => {
-          // The policy monitor reports reconciliation failures separately.
-        });
-      const runtime = resolveWorkspaceRuntimeFromParam(
+      const entry = resolveWorkspaceEntryFromParam(
         deps.workspaceRegistry,
         req,
         res,
       );
-      if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-      const clientId = parseAndValidateWorkspaceClientId(
+      if (!entry) return;
+      await reloadWorkspace(
         req,
         res,
-        runtime.bridge,
+        entry,
+        'POST /workspaces/:workspace/reload',
+        deps,
       );
-      if (clientId === null) return;
-      const route = 'POST /workspaces/:workspace/reload';
-      try {
-        const ctx = createBuildWorkspaceCtx(runtime.workspaceCwd)(
-          route,
-          clientId,
-        );
-        const result = await runtime.workspaceService.reload(ctx);
-        deps.invalidateServeFeaturesCache();
-        res.status(200).json(result);
-      } catch (err) {
-        deps.sendBridgeError(res, err, { route });
-      }
     },
   );
 }

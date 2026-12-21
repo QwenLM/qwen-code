@@ -268,12 +268,14 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private JdbcJournalPacks packs;
+    private ToolPublicationObjectStore objects;
     private WriterCredentialPolicy credentials = WriterCredentialPolicy.unbound();
 
     @Autowired(required = false)
     void setSessionResources(ManagedAgentSettings settings, ObjectProvider<ToolPublicationObjectStore> objects) {
+        this.objects = objects == null ? null : objects.getIfAvailable();
         if (settings != null) {
-            this.packs = new JdbcJournalPacks(jdbc, objects.getIfAvailable(), settings);
+            this.packs = new JdbcJournalPacks(jdbc, this.objects, settings);
             this.credentials = new WriterCredentialPolicy(settings);
         }
     }
@@ -330,7 +332,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     @Override
-    @Transactional(transactionManager = "managedAgentTransactionManager", readOnly = true)
+    @Transactional(transactionManager = "managedAgentTransactionManager", propagation = Propagation.NOT_SUPPORTED)
     public StoredResource resource(String tenant, String session, String id, Claim claim, String resourceId) {
         Row row = checked(tenant, session, id, claim, true, false);
         boolean own = !jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id=? AND session_id=?"
@@ -689,21 +691,7 @@ public class ManagedSideQueryStore implements ManagedSideQueries {
     }
 
     private StoredResource loadResource(String tenant, String session, String id, boolean shareLock) {
-        var rows = jdbc.query("SELECT kind,schema_version,byte_length,sha256,inline_bytes,storage_kind,state"
-                        + " FROM ma_resource WHERE tenant_id=? AND session_id=? AND resource_id=?"
-                        + (shareLock ? JdbcLockClauses.share(jdbc) : ""),
-                (row, index) -> {
-                    byte[] bytes = row.getBytes(5);
-                    if (!"MYSQL_INLINE".equals(row.getString(6)) || !"REFERENCED".equals(row.getString(7))
-                            || bytes == null || bytes.length != row.getLong(3) || !JournalStoreRows.sha256(bytes).equals(row.getString(4))) {
-                        throw error(409, "side_query_resource_unavailable");
-                    }
-                    return new StoredResource(id, row.getString(1), row.getInt(2), row.getLong(3), row.getString(4), bytes);
-                }, tenant, session, id);
-        if (rows.size() != 1) {
-            throw error(404, "side_query_resource_not_found");
-        }
-        return rows.getFirst();
+        return SessionResourceObjectReader.loadSideQueryResource(jdbc, objects, tenant, session, id, shareLock);
     }
 
     private Row read(String tenant, String session, String id, boolean lock) {

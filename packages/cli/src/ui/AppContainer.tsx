@@ -34,7 +34,7 @@ import {
   type HistoryItemWithoutId,
 } from './types.js';
 import type { RestoreOption } from './components/RewindSelector.js';
-import { MessageType, StreamingState } from './types.js';
+import { AuthState, MessageType, StreamingState } from './types.js';
 import {
   type EditorType,
   type Config,
@@ -1995,8 +1995,12 @@ export const AppContainer = (props: AppContainerProps) => {
     // Chain with existing callback (e.g., Session's ACP notification)
     const existingCallback = chatRecordingService.getTitleRecordedCallback();
     chatRecordingService.setTitleRecordedCallback(
-      (customTitle, source, sessionId) => {
-        existingCallback?.(customTitle, source, sessionId);
+      (customTitle, source, sessionId, explicitRename) => {
+        if (explicitRename === undefined) {
+          existingCallback?.(customTitle, source, sessionId);
+        } else {
+          existingCallback?.(customTitle, source, sessionId, explicitRename);
+        }
         if (sessionId === config.getSessionId()) {
           setSessionName(customTitle);
         }
@@ -2362,6 +2366,15 @@ export const AppContainer = (props: AppContainerProps) => {
       config,
     ],
   );
+
+  useEffect(() => {
+    if (
+      process.env['QWEN_ACP_TERMINAL_AUTH'] === '1' &&
+      auth.authState === AuthState.Authenticated
+    ) {
+      slashCommandActions.quit([]);
+    }
+  }, [auth.authState, slashCommandActions]);
 
   const {
     handleSlashCommand,
@@ -3871,9 +3884,9 @@ export const AppContainer = (props: AppContainerProps) => {
       //     loading text).
       //   - Queue was empty (popped === null): if the user queued more input,
       //     they've moved on — don't undo their previous prompt.
-      //   - No pending stream item carries meaningful content. `tool_group` is
-      //     non-synthetic regardless of status (executing/canceled/done), so
-      //     this also covers the tool-execution cancel case.
+      //   - No pending foreground tool work, even before a row appears.
+      //     A tool_group counts as output even after completion or cancellation.
+      //   - No pending stream item carries meaningful content.
       //   - Items committed AFTER the last user prompt are all synthetic
       //     (info/error/warning/cancel notice).
       //
@@ -3881,9 +3894,7 @@ export const AppContainer = (props: AppContainerProps) => {
       // history, including any INFO/pending item just appended by
       // cancelOngoingRequest, and slices them all off together with the user
       // item. No flicker because React batches with the same render pass.
-      // Each bail-out below is silent in production; toggle DEBUG=1 to
-      // diagnose "ESC pressed but my prompt didn't return to the input box"
-      // by reading which guard fired.
+      // Use DEBUG=1 to see which guard prevented auto-restore.
       if (!draftWasEmpty) {
         debugLogger.debug('auto-restore bail: buffer was non-empty');
         return;
@@ -3936,9 +3947,12 @@ export const AppContainer = (props: AppContainerProps) => {
         buffer.setText(draft.text);
       };
 
-      if (pendingHistoryItems.some((item) => item.type === 'tool_group')) {
+      if (
+        info?.hasPendingToolWork ||
+        pendingHistoryItems.some((item) => item.type === 'tool_group')
+      ) {
         debugLogger.debug(
-          'auto-restore bail: tool execution is pending or committed',
+          'auto-restore bail: tool work is preparing, executing, or committed',
         );
         return;
       }

@@ -3,6 +3,7 @@ import { ManagedSheetContext } from './ManagedStandaloneSidebar';
 import { useI18n } from '../../i18n';
 import { formatDateTime } from '../../utils/formatDateTime';
 import { SessionDetailsTooltip } from '../sidebar/SessionDetailsTooltip';
+import { SessionStatusIcon } from '../sidebar/SessionStatusIcon';
 import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { SessionActionsSlot } from '../../sidebar-core/SessionActions';
 import styles from '../sidebar/WebShellSidebar.module.css';
@@ -66,12 +67,11 @@ export function ManagedSessionNavigationRow({
         data-managed-session-id={session.sessionId}
         status={
           running && (
-            <span
-              className={`${styles.sessionStatusDot} ${styles.sessionStatusDotRunning}`}
-              data-web-shell-session-running
-              role="img"
-              aria-label={t('sidebar.running')}
-              title={t('sidebar.running')}
+            <SessionStatusIcon
+              kind="running"
+              label={t('sidebar.running')}
+              rowHooks
+              hasActivePrompt
             />
           )
         }

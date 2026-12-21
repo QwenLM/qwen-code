@@ -11,8 +11,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import type { ReactNode } from 'react';
+import type { EditorHandle } from '../hooks/useComposerCore';
 import {
   FollowupSuggestions,
+  useFillFollowup,
   useFollowupTranscriptTail,
 } from './FollowupSuggestions';
 
@@ -22,27 +24,62 @@ import {
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
+let matchMediaSpy: { mockRestore: () => void } | null = null;
+
+function mockCoarsePointer() {
+  matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+    (query: string) =>
+      ({
+        matches: query === '(pointer: coarse)',
+        media: query,
+        onchange: null,
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }) as MediaQueryList,
+  );
+}
 
 function renderSuggestions(props: {
-  suggestions: readonly string[];
+  suggestions: readonly string[] | readonly { label: string; prompt: string }[];
+  groupSource?: readonly string[];
+  primaryHidden?: boolean;
   disabled?: boolean;
-  onSelect?: (text: string) => void;
+  onSelect?: (text: string, edited?: string) => boolean | void;
 }) {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => {
-    root!.render(
-      <I18nProvider language="en">
-        <FollowupSuggestions
-          suggestions={props.suggestions}
-          disabled={props.disabled}
-          onSelect={props.onSelect ?? vi.fn()}
-        />
-      </I18nProvider>,
-    );
+  const draw = (
+    suggestions:
+      | readonly string[]
+      | readonly { label: string; prompt: string }[],
+    groupSource = props.groupSource,
+  ) =>
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <FollowupSuggestions
+            suggestions={suggestions}
+            groupSource={groupSource}
+            primaryHidden={props.primaryHidden}
+            disabled={props.disabled}
+            onSelect={props.onSelect ?? vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+  draw(props.suggestions);
+  return Object.assign(container, {
+    rerender(
+      suggestions: typeof props.suggestions,
+      groupSource = props.groupSource,
+    ) {
+      draw(suggestions, groupSource);
+    },
   });
-  return container;
 }
 
 afterEach(() => {
@@ -52,6 +89,8 @@ afterEach(() => {
   }
   container?.remove();
   container = null;
+  matchMediaSpy?.mockRestore();
+  matchMediaSpy = null;
 });
 
 describe('FollowupSuggestions', () => {
@@ -156,15 +195,111 @@ describe('FollowupSuggestions', () => {
     expect(onSelect).toHaveBeenCalledTimes(2);
   });
 
-  it('shows only the suggestion and a trailing arrow that mirrors in RTL', () => {
+  it('shows a leading speech bubble and no trailing controls', () => {
     const el = renderSuggestions({ suggestions: ['Show totals'] });
     expect(el.textContent).toBe('Show totals');
+    expect(el.querySelectorAll('button')).toHaveLength(1);
     const chip = el.querySelector('[data-web-shell-followup-chip]')!;
     expect(chip.querySelectorAll('svg')).toHaveLength(1);
-    const arrow = chip.querySelector('svg');
-    expect(arrow).toBe(chip.lastElementChild);
-    expect(arrow?.getAttribute('aria-hidden')).toBe('true');
-    expect(arrow?.classList.contains('rtl:-scale-x-100')).toBe(true);
+    expect(chip.firstElementChild).toBe(chip.querySelector('svg'));
+    expect(chip.firstElementChild?.getAttribute('aria-hidden')).toBe('true');
+    expect(chip.lastElementChild?.textContent).toBe('Show totals');
+  });
+
+  it('collapses multiple model suggestions on touch and expands them together', () => {
+    mockCoarsePointer();
+    const onSelect = vi.fn();
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second', 'Third'],
+      onSelect,
+    });
+    const chips = () =>
+      el.querySelectorAll<HTMLButtonElement>('[data-web-shell-followup-chip]');
+    const expand = () =>
+      el.querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!;
+    expect(chips()).toHaveLength(1);
+    expect(expand().getAttribute('aria-expanded')).toBe('false');
+    act(() => expand().click());
+    expect(Array.from(chips(), (chip) => chip.textContent)).toEqual([
+      'First',
+      'Second',
+      'Third',
+    ]);
+    expect(expand().getAttribute('aria-expanded')).toBe('true');
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('resets touch expansion when the suggestions array is replaced', () => {
+    mockCoarsePointer();
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second'],
+    });
+    const chips = () => el.querySelectorAll('[data-web-shell-followup-chip]');
+    act(() =>
+      el
+        .querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!
+        .click(),
+    );
+    expect(chips()).toHaveLength(2);
+    act(() => el.rerender(['First', 'Second']));
+    expect(chips()).toHaveLength(1);
+  });
+
+  it('keeps touch expansion while groupSource is unchanged and collapses when groupSource changes', () => {
+    mockCoarsePointer();
+    const groupSource = ['First', 'Second', 'Third'];
+    const el = renderSuggestions({
+      suggestions: ['First', 'Second', 'Third'],
+      groupSource,
+    });
+    const chips = () =>
+      el.querySelectorAll<HTMLButtonElement>('[data-web-shell-followup-chip]');
+    const expand = () =>
+      el.querySelector<HTMLButtonElement>('[data-web-shell-followup-expand]')!;
+    expect(chips()).toHaveLength(1);
+    act(() => expand().click());
+    expect(chips()).toHaveLength(3);
+    act(() => el.rerender(['First', 'Second', 'Third'], groupSource));
+    expect(chips()).toHaveLength(3);
+    expect(expand().getAttribute('aria-expanded')).toBe('true');
+    act(() =>
+      el.rerender(['First', 'Second', 'Third'], ['First', 'Second', 'Third']),
+    );
+    expect(chips()).toHaveLength(1);
+    expect(expand().getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('keeps alternatives expanded when the desktop ghost already hides the primary', () => {
+    mockCoarsePointer();
+    const groupSource = ['First', 'Second', 'Third'];
+    const el = renderSuggestions({
+      suggestions: ['Second', 'Third'],
+      groupSource,
+      primaryHidden: true,
+    });
+    expect(el.querySelectorAll('[data-web-shell-followup-chip]')).toHaveLength(
+      2,
+    );
+    expect(el.querySelector('[data-web-shell-followup-expand]')).toBeNull();
+  });
+
+  it('keeps PR action suggestions fully visible on touch', () => {
+    mockCoarsePointer();
+    const onSelect = vi.fn();
+    const el = renderSuggestions({
+      suggestions: [
+        { label: 'PR #1: Fix CI', prompt: 'Investigate failing CI' },
+        { label: 'PR #1: Analyze', prompt: 'Analyze the pull request' },
+      ],
+      onSelect,
+    });
+    const chips = el.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-followup-chip]',
+    );
+    expect(chips).toHaveLength(2);
+    expect(el.querySelector('[data-web-shell-followup-expand]')).toBeNull();
+    act(() => chips[1]!.click());
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('PR #1: Analyze');
   });
 });
 
@@ -172,10 +307,14 @@ describe('useFollowupTranscriptTail', () => {
   type TailResult = ReturnType<typeof useFollowupTranscriptTail>;
   let result: TailResult;
   const editor = {
-    selectFollowupChip: vi.fn(() => true),
+    selectFollowupChip: vi.fn(),
     focus: vi.fn(),
+    insertText: vi.fn(),
+    getText: vi.fn(() => ''),
+    isShellMode: vi.fn(() => false),
   };
-  const editorRef = { current: editor as never };
+  const editorRef: { current: EditorHandle | null } = { current: null };
+  const expand = vi.fn();
   const commit = vi.fn();
 
   function Harness(props: {
@@ -191,15 +330,18 @@ describe('useFollowupTranscriptTail', () => {
       suggestions: props.suggestions,
       hidden: props.hidden,
       disabled: props.disabled,
-      editorRef,
+      onFill: useFillFollowup(editorRef, expand),
       onCommitFollowup: commit,
     });
     return <I18nProvider language="en">{result.tailContent}</I18nProvider>;
   }
 
   function mount(props: Parameters<typeof Harness>[0]) {
-    editor.selectFollowupChip.mockClear();
+    editorRef.current = editor as unknown as EditorHandle;
+    expand.mockClear();
     editor.focus.mockClear();
+    editor.selectFollowupChip.mockClear();
+    editor.insertText.mockClear();
     commit.mockClear();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -252,110 +394,54 @@ describe('useFollowupTranscriptTail', () => {
     )!;
     expect(chip.disabled).toBe(true);
     act(() => chip.click());
+    expect(editor.insertText).not.toHaveBeenCalled();
     expect(editor.selectFollowupChip).not.toHaveBeenCalled();
   });
 
-  it('does not refocus the composer on an unfocused pointer click', () => {
+  it.each([
+    ['', 'A'],
+    ['draft', '\nA'],
+    ['draft\n', 'A'],
+  ])('appends to %j without submitting', (draft, text) => {
     mount({ suggestions: ['A'] });
+    editor.getText.mockReturnValueOnce(draft);
     const chip = container!.querySelector<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
     )!;
     act(() => chip.click());
-    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
-    expect(editor.focus).not.toHaveBeenCalled();
-  });
-
-  it('submits through the editor and restores keyboard focus to it', () => {
-    mount({ suggestions: ['A'] });
-    const chip = container!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-followup-chip]',
-    )!;
-    chip.focus();
-    act(() => chip.click());
-    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
-    expect(editor.focus).toHaveBeenCalledOnce();
-  });
-
-  it('does not refocus the editor when keyboard activation is refused by submit guards', () => {
-    editor.selectFollowupChip.mockReturnValueOnce(false);
-    mount({ suggestions: ['A'] });
-    const chip = container!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-followup-chip]',
-    )!;
-    chip.focus();
-    act(() => chip.click());
-    expect(editor.selectFollowupChip).toHaveBeenCalledWith('A', commit);
-    expect(editor.focus).not.toHaveBeenCalled();
-  });
-
-  it('edits the full prompt separately, rejects blank input and retries a guarded send', async () => {
-    const prompt = 'First line\n' + 'Long detail '.repeat(50);
-    const suggestions = [prompt, 'B'];
-    const rerender = mount({ suggestions });
-    const trigger = container!.querySelector<HTMLButtonElement>(
-      '[data-web-shell-followup-edit]',
-    )!;
-    expect(trigger.closest('button button')).toBeNull();
-    act(() => trigger.click());
-    const area = document.querySelector('textarea')!;
-    expect(area.value).toBe(prompt);
-    const send = Array.from(document.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Send',
-    )!;
-    const type = (value: string) =>
-      act(() => {
-        Object.getOwnPropertyDescriptor(
-          HTMLTextAreaElement.prototype,
-          'value',
-        )!.set!.call(area, value);
-        area.dispatchEvent(new Event('input', { bubbles: true }));
-      });
-    type('  \n ');
-    expect(send.disabled).toBe(true);
-    act(() => send.click());
-    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
-    type('改写\n第二行');
-    rerender({ suggestions, unrelated: 1 });
-    editor.selectFollowupChip.mockReturnValueOnce(false);
-    await act(async () => send.click());
-    rerender({ suggestions, disabled: true });
-    expect(send.disabled).toBe(true);
-    expect(area.readOnly).toBe(true);
-    rerender({ suggestions });
-    expect(area.isConnected).toBe(true);
-    expect(area.value).toBe('改写\n第二行');
-    expect(commit).not.toHaveBeenCalled();
-    act(() => {
-      send.click();
-      send.click();
+    expect(expand).toHaveBeenCalledBefore(editor.insertText);
+    expect(editor.insertText).toHaveBeenCalledExactlyOnceWith(text, {
+      position: 'end',
     });
-    expect(editor.selectFollowupChip).toHaveBeenCalledTimes(2);
-    expect(editor.selectFollowupChip).toHaveBeenLastCalledWith(
-      '改写\n第二行',
-      commit,
-    );
-    expect(area.isConnected).toBe(false);
+    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+    expect(commit).toHaveBeenCalledOnce();
   });
 
-  it('discards an edit on replacement even for identical text or removal', () => {
-    const suggestions = ['A', 'B'];
-    const rerender = mount({ suggestions });
-    for (const next of [
-      { suggestions: [...suggestions] },
-      { suggestions, hidden: true },
-    ]) {
-      rerender({ suggestions });
-      act(() =>
-        container!
-          .querySelector<HTMLButtonElement>('[data-web-shell-followup-edit]')!
-          .click(),
-      );
-      expect(document.querySelector('textarea')).not.toBeNull();
-      rerender(next);
-      expect(document.querySelector('textarea')).toBeNull();
-    }
-    expect(editor.selectFollowupChip).not.toHaveBeenCalled();
-  });
+  it.each(['!test', '  !test', '/help', '  /help', 'shell', 'missing'])(
+    'does not expand or consume a suggestion for %s',
+    (draft) => {
+      mount({ suggestions: ['A'] });
+      if (draft === 'missing') editorRef.current = null;
+      else if (draft === 'shell') editor.isShellMode.mockReturnValueOnce(true);
+      else editor.getText.mockReturnValueOnce(draft);
+      act(() => container!.querySelector('button')!.click());
+      expect(expand).not.toHaveBeenCalled();
+      expect(editor.insertText).not.toHaveBeenCalled();
+      expect(editor.selectFollowupChip).not.toHaveBeenCalled();
+      expect(commit).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['A', 'draft\nA'])(
+    'refocuses an unchanged suggestion in %j',
+    (draft) => {
+      mount({ suggestions: ['A'] });
+      editor.getText.mockReturnValueOnce(draft);
+      act(() => container!.querySelector('button')!.click());
+      expect(editor.focus).toHaveBeenCalled();
+      expect(editor.insertText).not.toHaveBeenCalled();
+    },
+  );
 
   it('updates tailContent when only leadingTail or only suggestions changes', () => {
     const leadV1 = <div data-lead="v1" />;

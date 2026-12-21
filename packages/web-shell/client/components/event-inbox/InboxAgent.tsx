@@ -4,8 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
-import { ArrowLeftIcon } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { ArrowLeftIcon, ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import {
   createDaemonTranscriptState,
   normalizeDaemonEvent,
@@ -13,15 +13,84 @@ import {
   type DaemonClient,
   type DaemonInboxAgentState,
   type DaemonInboxAnalysis,
+  type DaemonInboxAuditEntry,
+  type DaemonInboxAuditStatus,
+  type DaemonInboxAutopilotStatus,
   type DaemonInboxEvent,
+  type DaemonInboxProposedAction,
   type DaemonTranscriptBlock,
   type DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useTheme } from '../../themeContext';
+import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
+import { InboxAutopilotControl } from './InboxAutopilotControl';
+
+function isExecutableAction(action: DaemonInboxProposedAction): boolean {
+  return (
+    action.executable &&
+    (action.kind === 'archive_session' || action.kind === 'dispatch_playbook')
+  );
+}
+
+function isActionSettled(status?: DaemonInboxAuditStatus): boolean {
+  return status === 'succeeded' || status === 'undone';
+}
+
+function resolveDefaultModelId(
+  state: Pick<DaemonInboxAgentState, 'models' | 'defaultModelId'>,
+): string {
+  if (
+    state.defaultModelId &&
+    state.models.some((m) => m.id === state.defaultModelId)
+  ) {
+    return state.defaultModelId;
+  }
+  return '';
+}
+
+function defaultSelectedActionIds(
+  actions?: readonly DaemonInboxProposedAction[],
+): Set<string> {
+  const next = new Set<string>();
+  if (!actions) return next;
+  for (const action of actions) {
+    if (isExecutableAction(action) && action.risk === 'low') {
+      next.add(action.actionId);
+    }
+  }
+  return next;
+}
+
+function mergeAuditEntries(
+  existing: readonly DaemonInboxAuditEntry[],
+  incoming: readonly DaemonInboxAuditEntry[],
+): DaemonInboxAuditEntry[] {
+  const byId = new Map<string, DaemonInboxAuditEntry>();
+  for (const entry of incoming) byId.set(entry.executionId, entry);
+  for (const entry of existing) {
+    if (!byId.has(entry.executionId)) byId.set(entry.executionId, entry);
+  }
+  return [...byId.values()].sort((a, b) => b.executedAt - a.executedAt);
+}
+
+function auditStatusBadgeVariant(
+  status: DaemonInboxAuditStatus,
+): 'destructive' | 'secondary' | 'outline' {
+  if (status === 'failed') return 'destructive';
+  if (status === 'succeeded') return 'secondary';
+  return 'outline';
+}
+
+function riskBadgeVariant(
+  risk: DaemonInboxProposedAction['risk'],
+): 'secondary' | 'outline' {
+  return risk === 'low' ? 'secondary' : 'outline';
+}
 
 export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   const [state, setState] = useState<{
@@ -29,12 +98,19 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
     client: DaemonClient;
     data: DaemonInboxAgentState;
   }>();
+  const latestRef = useRef({ client, scope });
+  latestRef.current = { client, scope };
+  const refreshGenRef = useRef(0);
+  const invalidateRefresh = () => {
+    refreshGenRef.current += 1;
+  };
   useEffect(() => {
+    invalidateRefresh();
     const controller = new AbortController();
     void client
       .getInboxAgent?.(controller.signal)
       .then((data) => {
-        if (!controller.signal.aborted && data.models.length)
+        if (!controller.signal.aborted && data)
           setState({ scope, client, data });
       })
       .catch(() => {
@@ -47,24 +123,132 @@ export function useInboxAgent(client: DaemonClient, scope: string | undefined) {
   return {
     ...state.data,
     append(messages: DaemonInboxAgentState['messages']) {
-      setState({
-        scope,
-        client,
-        data: {
-          ...state.data,
-          messages: [...state.data.messages.slice(-10), ...messages],
-        },
-      });
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                messages: [...prev.data.messages.slice(-10), ...messages],
+              },
+            }
+          : prev,
+      );
     },
     replace(messages: DaemonInboxAgentState['messages']) {
-      setState({
-        scope,
-        client,
-        data: { ...state.data, messages: messages.slice(-12) },
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? {
+              ...prev,
+              data: { ...prev.data, messages: messages.slice(-12) },
+            }
+          : prev,
+      );
+    },
+    mergeAudit(entries: readonly DaemonInboxAuditEntry[]) {
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? {
+              ...prev,
+              data: {
+                ...prev.data,
+                audit: mergeAuditEntries(prev.data.audit ?? [], entries),
+              },
+            }
+          : prev,
+      );
+    },
+    applyUndo(entry: DaemonInboxAuditEntry) {
+      invalidateRefresh();
+      setState((prev) => {
+        if (!prev || prev.client !== client || prev.scope !== scope) {
+          return prev;
+        }
+        const previous = prev.data.audit?.find(
+          (item) => item.executionId === entry.executionId,
+        );
+        const audit = mergeAuditEntries(prev.data.audit ?? [], [entry]);
+        const autopilot = prev.data.autopilot;
+        const shouldDecrement =
+          entry.kind === 'archive_session' &&
+          entry.source === 'autopilot' &&
+          entry.status === 'undone' &&
+          previous?.status !== 'undone';
+        return {
+          ...prev,
+          data: {
+            ...prev.data,
+            audit,
+            ...(autopilot && shouldDecrement
+              ? {
+                  autopilot: {
+                    ...autopilot,
+                    autoArchivedCount: Math.max(
+                      0,
+                      autopilot.autoArchivedCount - 1,
+                    ),
+                  },
+                }
+              : {}),
+          },
+        };
       });
+    },
+    async refresh(): Promise<void> {
+      const gen = ++refreshGenRef.current;
+      const requestClient = client;
+      const requestScope = scope;
+      try {
+        const data = await client.getInboxAgent?.();
+        if (!data) return;
+        if (
+          gen !== refreshGenRef.current ||
+          latestRef.current.client !== requestClient ||
+          latestRef.current.scope !== requestScope
+        ) {
+          return;
+        }
+        setState((prev) =>
+          prev && prev.client === requestClient && prev.scope === requestScope
+            ? {
+                ...prev,
+                data: { ...data, messages: prev.data.messages },
+              }
+            : prev,
+        );
+      } catch {
+        // Keep last known state when refresh fails.
+      }
+    },
+    setAutopilot(autopilot: DaemonInboxAutopilotStatus) {
+      invalidateRefresh();
+      setState((prev) =>
+        prev && prev.client === client && prev.scope === scope
+          ? { ...prev, data: { ...prev.data, autopilot } }
+          : prev,
+      );
     },
   };
 }
+
+type InboxAgentInitial = Omit<
+  NonNullable<ReturnType<typeof useInboxAgent>>,
+  'mergeAudit' | 'applyUndo' | 'refresh' | 'setAutopilot'
+> & {
+  mergeAudit?: (entries: readonly DaemonInboxAuditEntry[]) => void;
+  applyUndo?: (entry: DaemonInboxAuditEntry) => void;
+  refresh?: () => Promise<void>;
+  setAutopilot?: (autopilot: DaemonInboxAutopilotStatus) => void;
+};
+
+const DEFAULT_VISIBLE_ACTIONS = 20;
+const AUTO_COLLAPSE_THRESHOLD = 10;
+const DEFAULT_VISIBLE_GROUP_EVENTS = 10;
+const LOAD_MORE_STEP = 20;
+const MAX_EXECUTE_BATCH = 100;
 
 export function InboxAgent({
   client,
@@ -74,26 +258,80 @@ export function InboxAgent({
   onClose,
 }: {
   client: DaemonClient;
-  initial: NonNullable<ReturnType<typeof useInboxAgent>>;
+  initial: InboxAgentInitial;
   workspaces?: readonly DaemonWorkspaceCapability[];
   narrow: boolean;
   onClose: () => void;
 }) {
   const { t } = useI18n();
-  const [model, setModel] = useState('');
+  const actionIdPrefix = useId();
+  const [model, setModel] = useState(() => resolveDefaultModelId(initial));
+  const userSelectedModel = useRef(false);
   const [question, setQuestion] = useState('');
   const { messages } = initial;
   const [result, setResult] = useState<DaemonInboxAnalysis>();
   const [source, setSource] = useState<DaemonInboxEvent>();
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [selectedActionIds, setSelectedActionIds] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [actionOutcomes, setActionOutcomes] = useState<
+    Readonly<Record<string, DaemonInboxAuditEntry>>
+  >({});
+  const [executing, setExecuting] = useState(false);
+  const [executeError, setExecuteError] = useState(false);
+  const [localAudit, setLocalAudit] = useState<
+    readonly DaemonInboxAuditEntry[]
+  >([]);
+  const [auditExpanded, setAuditExpanded] = useState(true);
+  const [escalationsExpanded, setEscalationsExpanded] = useState(true);
+  const [deferredExpanded, setDeferredExpanded] = useState(true);
+  const [groupsExpanded, setGroupsExpanded] = useState(true);
+  const [executableLimit, setExecutableLimit] = useState(
+    DEFAULT_VISIBLE_ACTIONS,
+  );
+  const [escalationLimit, setEscalationLimit] = useState(
+    DEFAULT_VISIBLE_ACTIONS,
+  );
+  const [deferredLimit, setDeferredLimit] = useState(DEFAULT_VISIBLE_ACTIONS);
+  const [expandedGroupKeys, setExpandedGroupKeys] = useState<
+    ReadonlySet<string>
+  >(() => new Set());
+  const [undoingIds, setUndoingIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const [undoErrorIds, setUndoErrorIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+
   const pending = useRef<AbortController | null>(null);
+  const executingRef = useRef<AbortController | null>(null);
+  const undoingRefs = useRef<Map<string, AbortController>>(new Map());
+  const planGenRef = useRef(0);
   const list = useRef<HTMLDivElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (userSelectedModel.current || model) return;
+    const next = resolveDefaultModelId(initial);
+    if (next) setModel(next);
+  }, [initial, model]);
+
   useEffect(() => {
     if (!source) backButton.current?.focus();
   }, [source]);
-  useEffect(() => () => pending.current?.abort(), []);
+
+  useEffect(() => {
+    const undoMap = undoingRefs.current;
+    return () => {
+      pending.current?.abort();
+      executingRef.current?.abort();
+      for (const controller of undoMap.values()) controller.abort();
+      undoMap.clear();
+    };
+  }, []);
+
   useEffect(() => {
     if (list.current) {
       list.current.scrollTop = list.current.scrollHeight;
@@ -101,8 +339,50 @@ export function InboxAgent({
     }
   }, [messages]);
 
+  const canExecute = typeof client.executeInboxActions === 'function';
+  const canUndoRpc = typeof client.undoInboxAction === 'function';
+
+  const audit = useMemo(
+    () => mergeAuditEntries(initial.audit ?? [], localAudit),
+    [initial.audit, localAudit],
+  );
+
+  const proposedActions = useMemo(() => result?.actions ?? [], [result]);
+  const executableActions = useMemo(
+    () => proposedActions.filter(isExecutableAction),
+    [proposedActions],
+  );
+  const escalationActions = useMemo(
+    () => proposedActions.filter((a) => a.kind === 'escalate_human'),
+    [proposedActions],
+  );
+  const deferredActions = useMemo(
+    () =>
+      proposedActions.filter(
+        (a) => !isExecutableAction(a) && a.kind !== 'escalate_human',
+      ),
+    [proposedActions],
+  );
+
+  const runnableExecutableIds = useMemo(
+    () =>
+      executableActions
+        .filter((a) => !isActionSettled(actionOutcomes[a.actionId]?.status))
+        .map((a) => a.actionId),
+    [executableActions, actionOutcomes],
+  );
+
+  const selectedExecutableIds = useMemo(
+    () => runnableExecutableIds.filter((id) => selectedActionIds.has(id)),
+    [runnableExecutableIds, selectedActionIds],
+  );
+
+  const allRunnableSelected =
+    runnableExecutableIds.length > 0 &&
+    selectedExecutableIds.length === runnableExecutableIds.length;
+
   async function submit() {
-    if (!model || pending.current) return;
+    if (!model || pending.current || executingRef.current) return;
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
@@ -120,14 +400,158 @@ export function InboxAgent({
       ];
       if (reply.reset) initial.replace(turn);
       else initial.append(turn);
+      planGenRef.current += 1;
+      const nextActions = reply.actions ?? [];
+      const nextEscalationCount = nextActions.filter(
+        (a) => a.kind === 'escalate_human',
+      ).length;
+      const nextDeferredCount = nextActions.filter(
+        (a) => !isExecutableAction(a) && a.kind !== 'escalate_human',
+      ).length;
+      const knownEventIds = new Set(reply.events.map((event) => event.id));
+      const nextGroupEventCount = reply.groups.reduce(
+        (sum, group) =>
+          sum +
+          [...new Set(group.eventIds)].filter((id) => knownEventIds.has(id))
+            .length,
+        0,
+      );
       setQuestion('');
       setSource(undefined);
       setResult(reply);
+      setSelectedActionIds(defaultSelectedActionIds(reply.actions));
+      setActionOutcomes({});
+      setExecuteError(false);
+      setExecutableLimit(DEFAULT_VISIBLE_ACTIONS);
+      setEscalationLimit(DEFAULT_VISIBLE_ACTIONS);
+      setDeferredLimit(DEFAULT_VISIBLE_ACTIONS);
+      setEscalationsExpanded(nextEscalationCount <= AUTO_COLLAPSE_THRESHOLD);
+      setDeferredExpanded(nextDeferredCount <= AUTO_COLLAPSE_THRESHOLD);
+      setGroupsExpanded(
+        nextActions.length === 0 ||
+          nextGroupEventCount <= AUTO_COLLAPSE_THRESHOLD,
+      );
+      setExpandedGroupKeys(new Set());
     } catch {
       if (!controller.signal.aborted) setFailed(true);
     } finally {
       pending.current = null;
       if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+
+  function toggleAction(actionId: string, checked: boolean) {
+    setSelectedActionIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(actionId);
+      else next.delete(actionId);
+      return next;
+    });
+  }
+
+  async function handleExecute() {
+    if (
+      !canExecute ||
+      pending.current ||
+      executingRef.current ||
+      selectedExecutableIds.length === 0
+    ) {
+      return;
+    }
+    const actionIds = [...selectedExecutableIds];
+    const planGen = planGenRef.current;
+    const controller = new AbortController();
+    executingRef.current = controller;
+    setExecuting(true);
+    setExecuteError(false);
+    try {
+      for (let i = 0; i < actionIds.length; i += MAX_EXECUTE_BATCH) {
+        const chunk = actionIds.slice(i, i + MAX_EXECUTE_BATCH);
+        const response = await client.executeInboxActions(
+          { actionIds: chunk, confirmed: true },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        if (response.results.length > 0) {
+          setLocalAudit((prev) => mergeAuditEntries(prev, response.results));
+          initial.mergeAudit?.(response.results);
+          setAuditExpanded(true);
+        }
+        if (planGenRef.current === planGen) {
+          setActionOutcomes((prev) => {
+            const next = { ...prev };
+            for (const entry of response.results) {
+              next[entry.actionId] = entry;
+            }
+            return next;
+          });
+          const executedSet = new Set(chunk);
+          for (const entry of response.results) executedSet.add(entry.actionId);
+          setSelectedActionIds((prev) => {
+            const next = new Set(prev);
+            for (const id of executedSet) next.delete(id);
+            return next;
+          });
+        }
+      }
+    } catch {
+      if (!controller.signal.aborted) setExecuteError(true);
+    } finally {
+      executingRef.current = null;
+      if (!controller.signal.aborted) setExecuting(false);
+    }
+  }
+
+  async function handleUndo(executionId: string) {
+    if (!canUndoRpc || undoingRefs.current.has(executionId)) return;
+    const controller = new AbortController();
+    undoingRefs.current.set(executionId, controller);
+    setUndoingIds((prev) => {
+      const next = new Set(prev);
+      next.add(executionId);
+      return next;
+    });
+    setUndoErrorIds((prev) => {
+      if (!prev.has(executionId)) return prev;
+      const next = new Set(prev);
+      next.delete(executionId);
+      return next;
+    });
+    try {
+      const response = await client.undoInboxAction(
+        { executionId },
+        controller.signal,
+      );
+      if (controller.signal.aborted) return;
+      const updated = response.entry;
+      setLocalAudit((prev) => mergeAuditEntries(prev, [updated]));
+      if (initial.applyUndo) initial.applyUndo(updated);
+      else initial.mergeAudit?.([updated]);
+      setActionOutcomes((prev) => {
+        const current = prev[updated.actionId];
+        if (!current || current.executionId !== updated.executionId) {
+          return prev;
+        }
+        return { ...prev, [updated.actionId]: updated };
+      });
+    } catch {
+      if (!controller.signal.aborted) {
+        setUndoErrorIds((prev) => {
+          const next = new Set(prev);
+          next.add(executionId);
+          return next;
+        });
+      }
+    } finally {
+      undoingRefs.current.delete(executionId);
+      if (!controller.signal.aborted) {
+        setUndoingIds((prev) => {
+          if (!prev.has(executionId)) return prev;
+          const next = new Set(prev);
+          next.delete(executionId);
+          return next;
+        });
+      }
     }
   }
 
@@ -154,6 +578,7 @@ export function InboxAgent({
     setSource(undefined);
     onClose();
   }
+  const hasActionPlan = proposedActions.length > 0;
   return (
     <section
       className="absolute inset-0 z-30 flex bg-background text-sm"
@@ -169,7 +594,7 @@ export function InboxAgent({
       <div
         className={`${narrow && inspecting ? 'hidden' : 'flex'} min-h-0 min-w-0 flex-1 flex-col gap-3 p-3`}
       >
-        <header className="flex items-center gap-2">
+        <header className="flex flex-wrap items-center gap-2">
           <Button
             variant="ghost"
             size="icon-sm"
@@ -180,6 +605,12 @@ export function InboxAgent({
             <ArrowLeftIcon size={16} />
           </Button>
           <strong>{t('eventInbox.agent.title')}</strong>
+          <InboxAutopilotControl
+            client={client}
+            initialStatus={initial.autopilot}
+            audit={audit}
+            onUpdated={initial.setAutopilot}
+          />
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
           <div
@@ -201,92 +632,686 @@ export function InboxAgent({
               </p>
             ))}
           </div>
-          {(['human', 'watch', 'info'] as const).map((disposition) => {
-            const groups = result?.groups.filter(
-              (g) => g.disposition === disposition,
-            );
-            if (!groups?.length) return null;
-            return (
-              <section key={disposition} className="mt-4 border-t pt-2">
-                <h3 className="font-semibold">
-                  {t(`eventInbox.agent.${disposition}`)}
-                </h3>
-                {groups.map((group, i) => (
-                  <div key={i} className="mt-2 rounded-md bg-muted p-3">
-                    <strong>{group.title}</strong>
-                    <p className="text-muted-foreground">{group.reason}</p>
-                    {[...new Set(group.eventIds)].map((id) => {
-                      const event = events.get(id);
-                      if (!event) return null;
-                      return (
-                        <Button
-                          key={id}
-                          variant="outline"
-                          className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
-                          disabled={!canInspect(event)}
-                          onClick={() => setSource(event)}
-                        >
-                          <span className="min-w-0">
-                            {event.summary} ·{' '}
-                            {new Date(event.occurredAt).toLocaleString()}
-                          </span>
-                        </Button>
-                      );
-                    })}
+          {result?.stats && (
+            <p
+              className="mt-2 text-xs text-muted-foreground"
+              data-testid="inbox-agent-stats"
+            >
+              {[
+                t('eventInbox.agent.statsTotal', {
+                  count: result.stats.totalEvents,
+                }),
+                t('eventInbox.agent.statsClustered', {
+                  count: result.stats.clusteredCount,
+                }),
+                t('eventInbox.agent.statsAutoClean', {
+                  count: result.stats.autoCleanCandidates,
+                }),
+                t('eventInbox.agent.statsSuppressed', {
+                  count: result.stats.suppressedActiveCount,
+                }),
+              ].join(' · ')}
+            </p>
+          )}
+          {hasActionPlan && (
+            <section
+              className="mt-4 border-t pt-3"
+              data-testid="inbox-agent-action-plan"
+            >
+              {executableActions.length > 0 && (
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="font-semibold">
+                      {t('eventInbox.agent.actionPlanTitle')}
+                    </h3>
+                    <div className="ms-auto flex items-center gap-1">
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={
+                          !canExecute ||
+                          executing ||
+                          runnableExecutableIds.length === 0 ||
+                          allRunnableSelected
+                        }
+                        onClick={() =>
+                          setSelectedActionIds(new Set(runnableExecutableIds))
+                        }
+                      >
+                        {t('eventInbox.agent.selectAll')}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        disabled={
+                          !canExecute ||
+                          executing ||
+                          selectedExecutableIds.length === 0
+                        }
+                        onClick={() => setSelectedActionIds(new Set())}
+                      >
+                        {t('eventInbox.agent.clearSelection')}
+                      </Button>
+                    </div>
                   </div>
-                ))}
-              </section>
-            );
-          })}
+                  <div className="mt-2 space-y-2">
+                    {executableActions
+                      .slice(0, executableLimit)
+                      .map((action) => {
+                        const outcome = actionOutcomes[action.actionId];
+                        const isDone = isActionSettled(outcome?.status);
+                        const checked =
+                          !isDone && selectedActionIds.has(action.actionId);
+                        const sourceEvent = events.get(action.eventId);
+                        const checkboxId = `${actionIdPrefix}-${action.actionId}`;
+                        const disabled = !canExecute || executing || isDone;
+                        return (
+                          <div
+                            key={action.actionId}
+                            className="rounded-md bg-muted p-2.5"
+                            data-testid={`inbox-action-item-${action.actionId}`}
+                          >
+                            <div className="flex items-start gap-2">
+                              <Checkbox
+                                id={checkboxId}
+                                className="mt-0.5"
+                                checked={checked}
+                                disabled={disabled}
+                                aria-label={action.title}
+                                data-testid={`inbox-action-checkbox-${action.actionId}`}
+                                onCheckedChange={(value) =>
+                                  toggleAction(action.actionId, value === true)
+                                }
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <label
+                                    htmlFor={checkboxId}
+                                    className={`font-medium ${disabled ? 'text-muted-foreground' : 'cursor-pointer'}`}
+                                  >
+                                    {action.title}
+                                  </label>
+                                  <Badge variant="secondary">
+                                    {t(`eventInbox.agent.kind.${action.kind}`)}
+                                  </Badge>
+                                  <Badge
+                                    variant={riskBadgeVariant(action.risk)}
+                                  >
+                                    {t(`eventInbox.agent.risk.${action.risk}`)}
+                                  </Badge>
+                                  {outcome && (
+                                    <Badge
+                                      variant={auditStatusBadgeVariant(
+                                        outcome.status,
+                                      )}
+                                      data-testid={`inbox-action-outcome-${action.actionId}`}
+                                    >
+                                      {t(
+                                        `eventInbox.agent.status.${outcome.status}`,
+                                      )}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <p className="mt-1 text-xs text-muted-foreground">
+                                  {action.reason}
+                                </p>
+                                {action.kind === 'dispatch_playbook' &&
+                                  action.promptPreview && (
+                                    <div className="mt-1.5 rounded border border-border/60 bg-background/70 px-2 py-1.5">
+                                      <div className="text-[11px] font-medium text-muted-foreground">
+                                        {t(
+                                          'eventInbox.agent.promptPreviewLabel',
+                                        )}
+                                      </div>
+                                      <pre
+                                        className="mt-0.5 whitespace-pre-wrap break-words font-mono text-xs text-muted-foreground"
+                                        data-testid={`inbox-action-prompt-${action.actionId}`}
+                                      >
+                                        {action.promptPreview}
+                                      </pre>
+                                    </div>
+                                  )}
+                                {outcome?.detail && (
+                                  <p
+                                    className={`mt-1 text-xs ${outcome.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+                                  >
+                                    {outcome.detail}
+                                  </p>
+                                )}
+                                {sourceEvent && canInspect(sourceEvent) && (
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="xs"
+                                    className="mt-1.5"
+                                    onClick={() => setSource(sourceEvent)}
+                                  >
+                                    {t('eventInbox.agent.inspectSource')}
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                  </div>
+                  {executableActions.length > executableLimit && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="mt-2"
+                      data-testid="inbox-agent-executable-more"
+                      onClick={() =>
+                        setExecutableLimit((prev) => prev + LOAD_MORE_STEP)
+                      }
+                    >
+                      {t('eventInbox.agent.showMore', {
+                        count: Math.min(
+                          executableActions.length - executableLimit,
+                          LOAD_MORE_STEP,
+                        ),
+                      })}
+                    </Button>
+                  )}
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <Button
+                      type="button"
+                      size="sm"
+                      disabled={
+                        !canExecute ||
+                        busy ||
+                        executing ||
+                        selectedExecutableIds.length === 0
+                      }
+                      data-testid="inbox-agent-approve-run"
+                      onClick={() => void handleExecute()}
+                    >
+                      {executing
+                        ? t('eventInbox.agent.executing')
+                        : t('eventInbox.agent.approveAndRun', {
+                            count: selectedExecutableIds.length,
+                          })}
+                    </Button>
+                    {!canExecute && (
+                      <span className="text-xs text-muted-foreground">
+                        {t('eventInbox.agent.executionUnavailable')}
+                      </span>
+                    )}
+                  </div>
+                  {executeError && (
+                    <p role="alert" className="mt-1.5 text-xs text-destructive">
+                      {t('eventInbox.agent.executeFailed')}
+                    </p>
+                  )}
+                </div>
+              )}
+              {escalationActions.length > 0 && (
+                <div
+                  className={executableActions.length > 0 ? 'mt-3' : ''}
+                  data-testid="inbox-agent-escalations"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={escalationsExpanded}
+                    data-testid="inbox-agent-escalations-toggle"
+                    onClick={() => setEscalationsExpanded((prev) => !prev)}
+                  >
+                    {escalationsExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.escalationsTitle')} (
+                      {escalationActions.length})
+                    </span>
+                  </Button>
+                  {escalationsExpanded && (
+                    <div className="mt-2 space-y-2">
+                      {escalationActions
+                        .slice(0, escalationLimit)
+                        .map((action) => {
+                          const sourceEvent = events.get(action.eventId);
+                          return (
+                            <div
+                              key={action.actionId}
+                              className="rounded-md bg-muted p-2.5"
+                              data-testid={`inbox-escalation-item-${action.actionId}`}
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <strong className="font-medium">
+                                  {action.title}
+                                </strong>
+                                <Badge variant="outline">
+                                  {t('eventInbox.agent.readOnlyBadge')}
+                                </Badge>
+                                <Badge variant={riskBadgeVariant(action.risk)}>
+                                  {t(`eventInbox.agent.risk.${action.risk}`)}
+                                </Badge>
+                              </div>
+                              <p className="mt-1 text-xs text-muted-foreground">
+                                {action.reason}
+                              </p>
+                              {sourceEvent && (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-1.5 text-start text-xs"
+                                  disabled={!canInspect(sourceEvent)}
+                                  onClick={() => setSource(sourceEvent)}
+                                >
+                                  <span className="min-w-0">
+                                    {sourceEvent.summary} ·{' '}
+                                    {new Date(
+                                      sourceEvent.occurredAt,
+                                    ).toLocaleString()}
+                                  </span>
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      {escalationActions.length > escalationLimit && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          data-testid="inbox-agent-escalations-more"
+                          onClick={() =>
+                            setEscalationLimit((prev) => prev + LOAD_MORE_STEP)
+                          }
+                        >
+                          {t('eventInbox.agent.showMore', {
+                            count: Math.min(
+                              escalationActions.length - escalationLimit,
+                              LOAD_MORE_STEP,
+                            ),
+                          })}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+              {deferredActions.length > 0 && (
+                <div
+                  className={
+                    executableActions.length > 0 || escalationActions.length > 0
+                      ? 'mt-3'
+                      : ''
+                  }
+                  data-testid="inbox-agent-deferred"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={deferredExpanded}
+                    data-testid="inbox-agent-deferred-toggle"
+                    onClick={() => setDeferredExpanded((prev) => !prev)}
+                  >
+                    {deferredExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.deferredTitle')} (
+                      {deferredActions.length})
+                    </span>
+                  </Button>
+                  {deferredExpanded && (
+                    <div className="mt-2 space-y-2">
+                      {deferredActions.slice(0, deferredLimit).map((action) => {
+                        const sourceEvent = events.get(action.eventId);
+                        return (
+                          <div
+                            key={action.actionId}
+                            className="rounded-md bg-muted p-2.5"
+                            data-testid={`inbox-deferred-item-${action.actionId}`}
+                          >
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <strong className="font-medium">
+                                {action.title}
+                              </strong>
+                              <Badge variant="outline">
+                                {t(`eventInbox.agent.kind.${action.kind}`)}
+                              </Badge>
+                            </div>
+                            <p className="mt-1 text-xs text-muted-foreground">
+                              {action.reason}
+                            </p>
+                            {sourceEvent && canInspect(sourceEvent) && (
+                              <Button
+                                type="button"
+                                variant="outline"
+                                size="xs"
+                                className="mt-1.5"
+                                onClick={() => setSource(sourceEvent)}
+                              >
+                                {t('eventInbox.agent.inspectSource')}
+                              </Button>
+                            )}
+                          </div>
+                        );
+                      })}
+                      {deferredActions.length > deferredLimit && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          data-testid="inbox-agent-deferred-more"
+                          onClick={() =>
+                            setDeferredLimit((prev) => prev + LOAD_MORE_STEP)
+                          }
+                        >
+                          {t('eventInbox.agent.showMore', {
+                            count: Math.min(
+                              deferredActions.length - deferredLimit,
+                              LOAD_MORE_STEP,
+                            ),
+                          })}
+                        </Button>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </section>
+          )}
+          {audit.length > 0 && (
+            <section
+              className="mt-4 border-t pt-2"
+              data-testid="inbox-agent-audit"
+            >
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                className="h-auto px-1 py-1 font-semibold"
+                aria-expanded={auditExpanded}
+                data-testid="inbox-agent-audit-toggle"
+                onClick={() => setAuditExpanded((prev) => !prev)}
+              >
+                {auditExpanded ? (
+                  <ChevronDownIcon size={14} aria-hidden="true" />
+                ) : (
+                  <ChevronRightIcon size={14} aria-hidden="true" />
+                )}
+                <span>
+                  {t('eventInbox.agent.auditTitle', { count: audit.length })}
+                </span>
+              </Button>
+              {auditExpanded && (
+                <div className="mt-2 max-h-48 space-y-2 overflow-y-auto">
+                  {audit.map((entry) => {
+                    const showUndo =
+                      entry.canUndo === true &&
+                      entry.status === 'succeeded' &&
+                      canUndoRpc;
+                    const isUndoing = undoingIds.has(entry.executionId);
+                    const hasUndoError = undoErrorIds.has(entry.executionId);
+                    return (
+                      <div
+                        key={entry.executionId}
+                        className="rounded-md bg-muted p-2.5"
+                        data-testid={`inbox-audit-entry-${entry.executionId}`}
+                      >
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-medium">{entry.title}</span>
+                          {entry.source === 'autopilot' && (
+                            <Badge
+                              variant="outline"
+                              data-testid={`inbox-audit-source-${entry.executionId}`}
+                            >
+                              {t('eventInbox.agent.autopilotBadge')}
+                            </Badge>
+                          )}
+                          <Badge
+                            variant={auditStatusBadgeVariant(entry.status)}
+                            data-testid={`inbox-audit-status-${entry.executionId}`}
+                          >
+                            {t(`eventInbox.agent.status.${entry.status}`)}
+                          </Badge>
+                          {showUndo && (
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="xs"
+                              className="ms-auto"
+                              disabled={isUndoing}
+                              data-testid={`inbox-audit-undo-${entry.executionId}`}
+                              onClick={() => void handleUndo(entry.executionId)}
+                            >
+                              {isUndoing
+                                ? t('common.loading')
+                                : t('eventInbox.agent.undo')}
+                            </Button>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {t(`eventInbox.agent.kind.${entry.kind}`)} ·{' '}
+                          {new Date(entry.executedAt).toLocaleString()}
+                          {entry.source === 'autopilot' && (
+                            <span
+                              data-testid={`inbox-audit-target-${entry.executionId}`}
+                            >
+                              {' · '}
+                              {entry.workspaceId}/{entry.sessionId}
+                            </span>
+                          )}
+                        </p>
+                        {entry.detail && (
+                          <p
+                            className={`mt-1 text-xs ${entry.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}`}
+                          >
+                            {entry.detail}
+                          </p>
+                        )}
+                        {hasUndoError && (
+                          <p
+                            role="alert"
+                            className="mt-1 text-xs text-destructive"
+                          >
+                            {t('eventInbox.agent.undoFailed')}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
+          {(result?.groups.length ?? 0) > 0 &&
+            (() => {
+              const renderGroups = (asSections: boolean) =>
+                (['human', 'watch', 'info'] as const).map((disposition) => {
+                  const groups = result?.groups.filter(
+                    (g) => g.disposition === disposition,
+                  );
+                  if (!groups?.length) return null;
+                  const content = (
+                    <>
+                      <h3 className="font-semibold">
+                        {t(`eventInbox.agent.${disposition}`)}
+                      </h3>
+                      {groups.map((group, i) => {
+                        const groupKey = `${disposition}:${i}`;
+                        const uniqueIds = [...new Set(group.eventIds)].filter(
+                          (id) => events.has(id),
+                        );
+                        const expanded = expandedGroupKeys.has(groupKey);
+                        const visibleIds = expanded
+                          ? uniqueIds
+                          : uniqueIds.slice(0, DEFAULT_VISIBLE_GROUP_EVENTS);
+                        return (
+                          <div key={i} className="mt-2 rounded-md bg-muted p-3">
+                            <strong>{group.title}</strong>
+                            <p className="text-muted-foreground">
+                              {group.reason}
+                            </p>
+                            {visibleIds.map((id) => {
+                              const event = events.get(id);
+                              if (!event) return null;
+                              return (
+                                <Button
+                                  key={id}
+                                  variant="outline"
+                                  className="mt-2 h-auto w-full justify-start whitespace-normal py-2 text-start"
+                                  disabled={!canInspect(event)}
+                                  onClick={() => setSource(event)}
+                                >
+                                  <span className="min-w-0">
+                                    {event.summary} ·{' '}
+                                    {new Date(
+                                      event.occurredAt,
+                                    ).toLocaleString()}
+                                  </span>
+                                </Button>
+                              );
+                            })}
+                            {!expanded &&
+                              uniqueIds.length >
+                                DEFAULT_VISIBLE_GROUP_EVENTS && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="xs"
+                                  className="mt-2"
+                                  data-testid={`inbox-group-more-${disposition}-${i}`}
+                                  onClick={() =>
+                                    setExpandedGroupKeys((prev) => {
+                                      const next = new Set(prev);
+                                      next.add(groupKey);
+                                      return next;
+                                    })
+                                  }
+                                >
+                                  {t('eventInbox.agent.showMore', {
+                                    count:
+                                      uniqueIds.length -
+                                      DEFAULT_VISIBLE_GROUP_EVENTS,
+                                  })}
+                                </Button>
+                              )}
+                          </div>
+                        );
+                      })}
+                    </>
+                  );
+                  return asSections ? (
+                    <section key={disposition} className="mt-4 border-t pt-2">
+                      {content}
+                    </section>
+                  ) : (
+                    <div key={disposition} className="mt-3">
+                      {content}
+                    </div>
+                  );
+                });
+              return hasActionPlan ? (
+                <section
+                  className="mt-4 border-t pt-2"
+                  data-testid="inbox-agent-groups"
+                >
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-auto px-1 py-1 font-semibold"
+                    aria-expanded={groupsExpanded}
+                    data-testid="inbox-agent-groups-toggle"
+                    onClick={() => setGroupsExpanded((prev) => !prev)}
+                  >
+                    {groupsExpanded ? (
+                      <ChevronDownIcon size={14} aria-hidden="true" />
+                    ) : (
+                      <ChevronRightIcon size={14} aria-hidden="true" />
+                    )}
+                    <span>
+                      {t('eventInbox.agent.groupsTitle', {
+                        count: result?.groups.length ?? 0,
+                      })}
+                    </span>
+                  </Button>
+                  {groupsExpanded && renderGroups(false)}
+                </section>
+              ) : (
+                renderGroups(true)
+              );
+            })()}
         </div>
         <p className="text-xs text-muted-foreground">
-          {t('eventInbox.agent.notice')}
+          {hasActionPlan
+            ? t('eventInbox.agent.noticeCopilot')
+            : t('eventInbox.agent.notice')}
         </p>
-        {failed && <p role="alert">{t('eventInbox.agent.failed')}</p>}
-        <select
-          className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
-          aria-label={t('eventInbox.agent.model')}
-          value={model}
-          disabled={busy}
-          onChange={(event) => {
-            setResult(undefined);
-            setSource(undefined);
-            setFailed(false);
-            setModel(event.target.value);
-          }}
-        >
-          <option value="" disabled>
-            {t('eventInbox.agent.model')}
-          </option>
-          {initial.models.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label}
-            </option>
-          ))}
-        </select>
-        <form
-          className="flex gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <Input
-            className="min-w-0"
-            placeholder={t('eventInbox.agent.question')}
-            aria-label={t('eventInbox.agent.question')}
-            disabled={busy}
-            value={question}
-            onChange={(event) => setQuestion(event.target.value)}
-          />
-          <Button type="submit" disabled={!model || busy}>
-            {busy
-              ? t('common.loading')
-              : question.trim()
-                ? t('eventInbox.agent.ask')
-                : t('eventInbox.agent.analyze')}
-          </Button>
-        </form>
+        {failed && (
+          <p role="alert" className="text-xs text-destructive">
+            {t('eventInbox.agent.failed')}
+          </p>
+        )}
+        {initial.models.length > 0 && (
+          <>
+            <select
+              className="h-9 w-full rounded-md border bg-background px-2 text-foreground"
+              aria-label={t('eventInbox.agent.model')}
+              value={model}
+              disabled={busy || executing}
+              onChange={(event) => {
+                userSelectedModel.current = true;
+                planGenRef.current += 1;
+                setResult(undefined);
+                setSource(undefined);
+                setFailed(false);
+                setSelectedActionIds(new Set());
+                setActionOutcomes({});
+                setExecuteError(false);
+                setModel(event.target.value);
+              }}
+            >
+              <option value="" disabled>
+                {t('eventInbox.agent.model')}
+              </option>
+              {initial.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+            <form
+              className="flex gap-2"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void submit();
+              }}
+            >
+              <Input
+                className="min-w-0"
+                placeholder={t('eventInbox.agent.question')}
+                aria-label={t('eventInbox.agent.question')}
+                disabled={busy || executing}
+                value={question}
+                onChange={(event) => setQuestion(event.target.value)}
+              />
+              <Button type="submit" disabled={!model || busy || executing}>
+                {busy
+                  ? t('common.loading')
+                  : question.trim()
+                    ? t('eventInbox.agent.ask')
+                    : t('eventInbox.agent.analyze')}
+              </Button>
+            </form>
+          </>
+        )}
       </div>
       {inspecting && (
         <SourcePreview

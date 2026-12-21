@@ -751,8 +751,15 @@ describe('BranchPickerPopover mobile bottom sheet', () => {
         decl.startsWith('font-size:'),
       );
       expect(fontSizeDecl).toBeDefined();
-      expect(fontSizeDecl).toContain('16px');
-      expect(fontSizeDecl).toContain('--web-shell-font-scale');
+      const normalizedFontSize = fontSizeDecl!
+        .replace(/\s*\(\s*/g, '(')
+        .replace(/\s*\)\s*/g, ')')
+        .replace(/\s*,\s*/g, ', ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      expect(normalizedFontSize).toBe(
+        'font-size: max(16px, var(--web-shell-text-lg, calc(16px * var(--web-shell-font-scale, 1))))',
+      );
       expect(rule?.decls).toContain('min-height: 44px');
     }
     // Every touch target the sheet renders, anchored at the selector's end so

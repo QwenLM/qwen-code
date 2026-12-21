@@ -114,6 +114,26 @@ describe('daemon-issue-navigation', () => {
     }
   });
 
+  it('routes managed local ops issues to the overview managed-local card', () => {
+    for (const code of [
+      'managed_local_java_unhealthy',
+      'managed_local_java_degraded',
+      'managed_local_harness_unavailable',
+      'managed_local_harness_degraded',
+      'managed_local_harness_draining',
+      'managed_local_storage_unavailable',
+      'managed_local_workers_unavailable',
+      'managed_local_stale_workers',
+      'managed_local_takeover_settling',
+      'managed_local_ops_fetch_failed',
+    ]) {
+      expect(resolveDaemonIssueNavigation({ code })).toEqual({
+        target: { tab: 'overview', section: 'managed-local' },
+        actionKey: 'managedLocalOps.issue.inspect',
+      });
+    }
+  });
+
   it('leaves channel recovery codes to the existing retry action and ignores unknown codes', () => {
     for (const code of [
       'channel_worker_exited',

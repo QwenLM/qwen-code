@@ -23,7 +23,7 @@ export function ModelShortcutRow({
   const label = `${t(pinned ? 'model.unpin' : 'model.pin')}: ${name}`;
   return (
     <>
-      {previous?.section !== item.section && (
+      {!item.flat && previous?.section !== item.section && (
         <div className={styles.modelSectionTitle}>{t(item.section)}</div>
       )}
       <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] items-center">

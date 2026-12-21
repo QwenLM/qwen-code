@@ -125,7 +125,7 @@ describe('sub-session-fleet-model', () => {
       cancelled: 1,
       inProgress: 3,
       attention: 2,
-      shouldShowBanner: true,
+      shouldShowFleetChip: true,
     });
 
     expect(
@@ -156,12 +156,12 @@ describe('sub-session-fleet-model', () => {
       makeTask('d1', { status: 'completed' }),
       makeTask('d2', { status: 'completed' }),
     ]);
-    expect(summarizeSubSessionFleet(allDone).shouldShowBanner).toBe(false);
+    expect(summarizeSubSessionFleet(allDone).shouldShowFleetChip).toBe(false);
 
     const singleRunning = buildSubSessionFleetEntries([
       makeTask('r1', { status: 'running' }),
     ]);
-    expect(summarizeSubSessionFleet(singleRunning).shouldShowBanner).toBe(
+    expect(summarizeSubSessionFleet(singleRunning).shouldShowFleetChip).toBe(
       false,
     );
   });

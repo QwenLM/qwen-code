@@ -70,7 +70,7 @@ import {
   hashProjectHooks,
   loadHookApprovals,
   summarizeProjectHooks,
-} from '../../config/hook-approvals.js';
+} from '@qwen-code/serve/support/config/hook-approvals.js';
 import {
   evaluateDaemonWorkspaceTrust,
   readDaemonTrustPolicySnapshot,

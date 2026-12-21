@@ -29,6 +29,7 @@ function makeTree(files) {
   temporaryDirectories.push(root);
   const all = {
     'packages/cli/package.json': JSON.stringify({ name: '@qwen-code/cli-x' }),
+    'packages/serve/package.json': '{}',
     ...files,
   };
   for (const [path, content] of Object.entries(all)) {
@@ -121,7 +122,7 @@ describe('collectCrossings', () => {
     ]);
   });
 
-  it('scans packages/serve once it exists, where any import of the CLI crosses', () => {
+  it('scans packages/serve, where any import of the CLI crosses', () => {
     const root = makeTree({
       'packages/cli/src/serve/x.ts': '',
       'packages/cli/src/utils/a.ts': '',
@@ -156,12 +157,11 @@ describe('collectCrossings', () => {
     ]);
   });
 
-  it('fails when the serve directory is missing', () => {
+  it('fails when the serve package is missing, and not when the CLI directory is', () => {
     const root = makeTree({});
+    rmSync(join(root, 'packages/serve'), { recursive: true });
 
-    expect(collectCrossings(root).errors).toEqual([
-      'packages/cli/src/serve not found',
-    ]);
+    expect(collectCrossings(root).errors).toEqual(['packages/serve not found']);
   });
 });
 

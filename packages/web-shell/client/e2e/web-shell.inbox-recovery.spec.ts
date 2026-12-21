@@ -106,7 +106,7 @@ test('Inbox reviews watches and settles only confirmed restart targets @smoke', 
   );
   await page.goto('/');
   await expect(page.getByTestId('restart-recovery-panel')).toBeVisible();
-  const nav = page.getByRole('button', { name: 'Event Inbox', exact: true });
+  const nav = page.getByRole('button', { name: /^Event Inbox/ });
   if (!(await nav.isVisible()))
     await page.getByRole('button', { name: 'More', exact: true }).click();
   await nav.click();

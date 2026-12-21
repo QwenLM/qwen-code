@@ -271,6 +271,63 @@ describe('WebShellSidebar PR badge touch routing', () => {
     expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
   });
 
+  it('opens the desktop PR badge in the in-app decision console', async () => {
+    const onOpenPrConsole = vi.fn(() => true);
+    renderSidebar({ onOpenPrConsole });
+    await flushSidebar();
+
+    const badgeButton = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-pr-open-console]',
+    );
+    expect(badgeButton).not.toBeNull();
+    act(() => {
+      click(badgeButton!);
+    });
+    expect(onOpenPrConsole).toHaveBeenCalledTimes(1);
+    expect(onOpenPrConsole).toHaveBeenCalledWith(
+      expect.objectContaining({
+        number: 19802,
+        url: 'https://github.com/o/r/pull/19802',
+        workspaceCwd: '/tmp/project',
+      }),
+    );
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the mobile ActionSheet route and opens the console from its PR row', async () => {
+    setTouchMedia(true);
+    const onOpenPrConsole = vi.fn(() => true);
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+      onOpenPrConsole,
+    });
+    await flushSidebar();
+
+    const badgeButton = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-pr-badge]',
+    );
+    expect(badgeButton).not.toBeNull();
+    act(() => {
+      click(badgeButton!);
+    });
+    await flushSidebar();
+    expect(onOpenPrConsole).not.toHaveBeenCalled();
+    const sheet = actionSheet();
+    expect(sheet).not.toBeNull();
+    const rowLink = sheet!.querySelector<HTMLAnchorElement>(
+      '[data-web-shell-session-pr-open-console="19802"]',
+    );
+    expect(rowLink).not.toBeNull();
+    act(() => {
+      click(rowLink!);
+    });
+    expect(onOpenPrConsole).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 19802 }),
+    );
+  });
+
   it('applies icon-only watch styling to both active and archived sidebar rows', async () => {
     archived.sessions = [
       makeSession('beta-archived', {

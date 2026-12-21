@@ -14,7 +14,6 @@ import {
   mockClient,
   mockConfig,
   mockToolRegistry,
-  pinLegacyLoop,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
@@ -23,7 +22,6 @@ describe('Session PostToolUse updatedToolOutput', () => {
   setupSessionTests();
 
   it('sends the replacement to the model and drops the saved output file', async () => {
-    pinLegacyLoop();
     mockConfig.getMessageBus = vi.fn().mockReturnValue({
       request: vi.fn(async (request: { eventName: string }) => ({
         success: true,

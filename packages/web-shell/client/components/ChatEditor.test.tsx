@@ -544,7 +544,6 @@ interface ChatEditorRenderProps
     | 'contextUsageAlwaysVisible'
     | 'contextUsageControls'
     | 'onOpenContextUsage'
-    | 'onOpenCompactionSettings'
     | 'workflowMode'
     | 'workflowModeStatus'
     | 'workflowModePending'
@@ -976,6 +975,32 @@ describe('ChatEditor simple composer', () => {
     expect(container.textContent).toContain('Host start action');
     expect(container.textContent).toContain('Host end action');
     expect(container.textContent).toContain('Host right action');
+  });
+
+  it('exposes the context ring in simple mode only at high watermark or while compressing', () => {
+    const base: ChatEditorRenderProps = {
+      customization: simple,
+      visibleToolbarActions: ['contextUsage'],
+      tokenCount: 79_000,
+      contextWindow: 100_000,
+      contextUsageKnown: true,
+      onShowContextUsage: vi.fn(),
+    };
+    const container = renderChatEditor(base);
+    const ring = () =>
+      container.querySelector('[data-web-shell-context-usage]');
+    expect(ring()).toBeNull();
+    rerenderChatEditor(container, { ...base, tokenCount: 84_200 });
+    expect(ring()?.getAttribute('aria-label')).toBe('84.2% context used');
+    const compress = vi.fn().mockResolvedValue(undefined);
+    rerenderChatEditor(container, {
+      ...base,
+      tokenCount: 0,
+      contextWindow: 0,
+      contextUsageKnown: false,
+      contextUsageControls: { canCompress: false, compressing: true, compress },
+    });
+    expect(ring()?.getAttribute('data-compressing')).toBe('true');
   });
 
   it('keeps excluded optional actions out of the simple input and menu', async () => {
@@ -1907,25 +1932,6 @@ describe('ChatEditor context usage ring', () => {
     expect(onOpenContextUsage).toHaveBeenCalledOnce();
     expect(onShowContextUsage).not.toHaveBeenCalled();
     expect(getContextUsage).not.toHaveBeenCalled();
-  });
-
-  it('opens compaction settings from the usage popover', async () => {
-    const onOpenContextUsage = vi.fn();
-    const onOpenCompactionSettings = vi.fn();
-    const container = renderChatEditor({
-      contextUsageAlwaysVisible: true,
-      onOpenContextUsage,
-      onOpenCompactionSettings,
-    });
-    await act(async () => ring(container)!.focus());
-    const popover = document.querySelector('[data-web-shell-context-popover]')!;
-    const settings = Array.from(popover.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Compaction settings',
-    );
-    expect(settings).toBeDefined();
-    await act(async () => settings!.click());
-    expect(onOpenCompactionSettings).toHaveBeenCalledOnce();
-    expect(onOpenContextUsage).not.toHaveBeenCalled();
   });
 
   it('opens the popover on a ring click and reaches the details panel from its button', async () => {

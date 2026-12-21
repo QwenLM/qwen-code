@@ -37,6 +37,46 @@ import {
 } from '../serve/create-sub-session.js';
 
 describe('SettingsSchema', () => {
+  it('bounds dialog numeric settings that previously lacked schema limits', () => {
+    const schema = getSettingsSchema();
+    expect(schema.review.properties.reverseAuditRounds).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.review.properties.reverseAuditRounds).not.toHaveProperty(
+      'maximum',
+    );
+    expect(schema.review.properties.approachRounds).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.review.properties.approachRounds).not.toHaveProperty(
+      'maximum',
+    );
+    expect(schema.ui.properties.shellOutputMaxLines).toMatchObject({
+      type: 'number',
+      default: 5,
+      minimum: 0,
+      showInDialog: true,
+    });
+    expect(schema.ui.properties.shellOutputMaxLines).not.toHaveProperty(
+      'maximum',
+    );
+    expect(
+      schema.tools.properties.toolSearch.properties.threshold,
+    ).toMatchObject({
+      type: 'number',
+      default: 0,
+      minimum: 0,
+      maximum: 100,
+      showInDialog: true,
+    });
+  });
+
   it('defaults regular subagents to background execution and requires a restart', () => {
     expect(
       getSettingsSchema().agents.properties.defaultBackground,
@@ -1062,6 +1102,18 @@ describe('SettingsSchema', () => {
       expect(audit.auditTimeoutMs.default).toBe(900_000);
       expect(audit.auditTimeoutMs.minimum).toBe(60_000);
       expect(audit.auditTimeoutMs.maximum).toBe(3_600_000);
+      const repair = serve.autofixPr.properties.repair.properties;
+      expect(repair.modelServiceId.default).toBe('');
+      expect(repair.fallbackModelServiceIds.jsonSchemaOverride.maxItems).toBe(
+        8,
+      );
+      expect(repair.escalationModelServiceId.default).toBe('');
+      expect(repair.escalateAfterConsecutiveFailures.default).toBe(2);
+      expect(repair.escalateAfterConsecutiveFailures.minimum).toBe(1);
+      expect(repair.escalateAfterConsecutiveFailures.maximum).toBe(10);
+      expect(repair.cooldownMs.default).toBe(120_000);
+      expect(repair.cooldownMs.minimum).toBe(5_000);
+      expect(repair.cooldownMs.maximum).toBe(3_600_000);
     });
 
     it('should infer Settings type correctly', () => {

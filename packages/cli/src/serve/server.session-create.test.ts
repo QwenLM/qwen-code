@@ -23,14 +23,15 @@ import { type AddressInfo } from 'node:net';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
 import { WebSocket } from 'ws';
-import { SessionService, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { BridgeTimeoutError } from '@qwen-code/acp-bridge/status';
 import {
   SessionNotFoundError,
   WorkspaceMismatchError,
   type BridgeSession,
 } from './acp-session-bridge.js';
-import { isValidSessionId } from '../config/config.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/config.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
