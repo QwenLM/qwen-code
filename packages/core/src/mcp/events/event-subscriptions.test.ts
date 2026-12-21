@@ -18,6 +18,7 @@ import {
   MAX_EVENT_SUBSCRIPTIONS,
   MAX_READ_EVENTS,
   MAX_SUBSCRIPTION_NOTICES,
+  MAX_UNREAD_BYTES,
   MAX_UNREAD_EVENTS,
   McpEventSubscriptions,
   UNREAD_NOTICE_INTERVAL_MS,
@@ -225,6 +226,38 @@ describe('McpEventSubscriptions', () => {
     expect(subscriptions.read().remaining).toBe(
       MAX_UNREAD_EVENTS + 20 - 2 * MAX_READ_EVENTS,
     );
+  });
+
+  it('stops taking events when the unread bytes reach the cap and goes on after a read', async () => {
+    await subscriptions.subscribe(request(), never);
+    const large = 'x'.repeat(10 * 1024);
+    for (let n = 1; n <= 40; n++) streams[0].push(n, large);
+    await settle();
+
+    const before = streams[0].taken;
+    expect(before).toBeLessThan(40);
+    expect(before * large.length).toBeGreaterThanOrEqual(
+      MAX_UNREAD_BYTES - large.length,
+    );
+
+    const { groups } = subscriptions.read();
+    expect(groups[0].events.length).toBeGreaterThan(1);
+    await settle();
+    expect(streams[0].taken).toBe(before + groups[0].events.length);
+  });
+
+  it('starts each read at the next subscription, so a busy one cannot starve another', async () => {
+    const busy = await subscriptions.subscribe(request(), never);
+    const quiet = await subscriptions.subscribe(
+      request({ description: 'quiet' }),
+      never,
+    );
+    for (let n = 1; n <= 2 * MAX_READ_EVENTS; n++) streams[0].push(n);
+    streams[1].push(1);
+    await settle();
+
+    expect(subscriptions.read().groups.map((g) => g.id)).toEqual([busy]);
+    expect(subscriptions.read().groups.map((g) => g.id)).toEqual([quiet, busy]);
   });
 
   it('reports a gap once, with the next read', async () => {
@@ -509,6 +542,7 @@ describe('McpEventSubscriptions', () => {
       error: 'Max events reached',
     });
     expect(streams[0].cancel).toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it('cancels the SDK subscription when the task is stopped', async () => {
