@@ -372,6 +372,7 @@ describe('managed-local MySQL database configuration', () => {
         password: 'from-settings-env',
         displayTarget: 'mysql://127.0.0.1:3306/settings_db',
         passwordEnvName: 'MY_LOCAL_MYSQL_PASS',
+        passwordSourceConfigured: true,
       });
       expect(
         isManagedLocalDatabaseSecretEnv(
@@ -421,6 +422,7 @@ describe('managed-local MySQL database configuration', () => {
         password: 'env-pass',
         displayTarget: 'mysql://127.0.0.1:3306/env_db',
         passwordEnvName: 'UNSET_SHOULD_NOT_BE_READ',
+        passwordSourceConfigured: true,
       });
       expect(
         isManagedLocalDatabaseSecretEnv(
@@ -486,6 +488,7 @@ describe('managed-local MySQL database configuration', () => {
         username: 'cli_user',
         password: 'cli-pass',
         displayTarget: 'mysql://db.example.com:3306/cli_db',
+        passwordSourceConfigured: true,
       });
 
       // Explicit empty CLI password overrides env/settings password
@@ -500,7 +503,97 @@ describe('managed-local MySQL database configuration', () => {
           }),
         },
       );
-      expect(emptyCliPass).toMatchObject({ engine: 'mysql', password: '' });
+      expect(emptyCliPass).toMatchObject({
+        engine: 'mysql',
+        password: '',
+        passwordSourceConfigured: true,
+      });
+    });
+
+    it('rejects NUL bytes in the resolved password and distinguishes explicit empty sources from omitted ones', async () => {
+      const base = {
+        url: 'jdbc:mysql://127.0.0.1:3306/app',
+        username: 'qwen',
+      };
+      const utf16File = path.join(tempDir, 'utf16.pw');
+      await writeFile(utf16File, Buffer.from('secret-pw\n', 'utf16le'), {
+        mode: 0o600,
+      });
+      await chmod(utf16File, 0o600);
+
+      const fromFile = await resolveManagedLocalDatabaseConfig(
+        {
+          databaseUrl: base.url,
+          databaseUsername: base.username,
+          databasePasswordFile: utf16File,
+        },
+        { env: {}, readSettings: () => undefined },
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(fromFile).toBeInstanceOf(Error);
+      expect((fromFile as Error).message).toMatch(
+        /must not contain NUL bytes/u,
+      );
+      expect((fromFile as Error).message).not.toContain('secret-pw');
+
+      const fromSettings = await resolveManagedLocalDatabaseConfig(
+        {},
+        {
+          env: {},
+          readSettings: () => ({ ...base, password: 'bad\0secret' }),
+        },
+      ).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      expect(fromSettings).toBeInstanceOf(Error);
+      expect((fromSettings as Error).message).toMatch(
+        /must not contain NUL bytes/u,
+      );
+      expect((fromSettings as Error).message).not.toContain('bad');
+
+      await expect(
+        resolveManagedLocalDatabaseConfig(
+          {},
+          {
+            env: {
+              [MANAGED_LOCAL_DB_URL_ENV]: base.url,
+              [MANAGED_LOCAL_DB_USERNAME_ENV]: base.username,
+              [MANAGED_LOCAL_DB_PASSWORD_ENV]: 'env\0secret',
+            },
+            readSettings: () => undefined,
+          },
+        ),
+      ).rejects.toThrow(/must not contain NUL bytes/u);
+
+      const explicitEmpty = await resolveManagedLocalDatabaseConfig(
+        {},
+        {
+          env: {
+            [MANAGED_LOCAL_DB_URL_ENV]: base.url,
+            [MANAGED_LOCAL_DB_USERNAME_ENV]: base.username,
+            [MANAGED_LOCAL_DB_PASSWORD_ENV]: '',
+          },
+          readSettings: () => undefined,
+        },
+      );
+      expect(explicitEmpty).toMatchObject({
+        engine: 'mysql',
+        password: '',
+        passwordSourceConfigured: true,
+      });
+
+      const omitted = await resolveManagedLocalDatabaseConfig(
+        {},
+        { env: {}, readSettings: () => base },
+      );
+      expect(omitted).toMatchObject({
+        engine: 'mysql',
+        password: '',
+        passwordSourceConfigured: false,
+      });
     });
 
     it('rejects unset passwordEnv, conflicting password sources, missing username, and malformed settings', async () => {

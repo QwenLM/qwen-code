@@ -235,7 +235,7 @@ qwen daemon restart --port 4170
   `QWEN_MANAGED_LOCAL_DB_*` 继续保留传递给后台子进程，同时剥离父会话与私有归属环境变量。
 - **安全守卫**：发现记录仅保存非敏感的 `databaseEngine`、脱敏 `databaseTarget` 与是否设置过密码的非敏感布尔标志，绝不写入
   token、signingKey 或数据库凭据；`daemon start --managed` 在启动子进程前预校验 MySQL 配置，并提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 在停机前校验
-  MySQL 配置、目标一致性、密码保护状态以及只读存储元数据/目录兼容性（缺少配置、目标不匹配、用空密码替换受密码保护的实例、记录元数据损坏或属于 H2 时绝不先停掉健康运行中的实例），同时保持 HTTPS
+  MySQL 配置、目标一致性、密码保护状态以及只读存储元数据/目录兼容性（缺少配置、目标不匹配、用空密码替换受密码保护的实例、升级前记录仅从磁盘推断出 MySQL 却遗漏密码且未显式选择空密码、记录的数据目录为软链接或非目录、解析出的密码含 NUL 字节、记录元数据损坏或属于 H2 时绝不先停掉健康运行中的实例），同时保持 HTTPS
   拒绝与 `hostedBy` 防自杀重启守卫；`daemon logs --source server|harness` 严格校验目录归属并拒绝软链接。
 
 ## Workspace 与持久数据

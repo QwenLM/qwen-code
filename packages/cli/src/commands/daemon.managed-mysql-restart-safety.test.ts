@@ -96,6 +96,7 @@ describe('managed-local MySQL restart safety guards', () => {
   function restartDeps(
     record: DaemonDiscoveryRecord,
     run: ReturnType<typeof vi.fn>,
+    settings?: unknown,
   ): DaemonRestartDeps {
     return {
       run,
@@ -106,7 +107,7 @@ describe('managed-local MySQL restart safety guards', () => {
       validateManagedDatabase: (target, plan) =>
         validateManagedLocalRestartDatabase(target, plan, {
           env: plan.env ?? {},
-          readSettings: () => undefined,
+          readSettings: () => settings,
         }),
     };
   }
@@ -355,5 +356,195 @@ describe('managed-local MySQL restart safety guards', () => {
     expect(spawnArgs).toContain('--managed-db-username=-ops');
     expect(spawnArgs).not.toContain('-ops');
     expect(result.stderr).not.toContain('Not enough arguments following');
+  });
+
+  it('refuses disk-only legacy MySQL restart with an omitted password and allows an explicit empty password source', async () => {
+    const dataDir = await makeTempDir('qwen-restart-legacy-');
+    await fsp.writeFile(
+      path.join(dataDir, 'storage-meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        databaseEngine: 'mysql',
+        databaseTarget: MYSQL_TARGET,
+      }),
+    );
+    const legacyRecord = makeManagedRecord({
+      port: 4196,
+      managedLocal: {
+        enabled: true,
+        dataDirectory: dataDir,
+        approvalMode: 'default',
+      },
+    });
+    const settings = { url: MYSQL_URL, username: 'qwen_managed' };
+    const omittedPlan = buildDaemonRestartPlan(legacyRecord, {}, ENTRY, [], {});
+    expect(omittedPlan.error).toBeUndefined();
+    const run = vi.fn(() => ({ status: 0 }));
+    const stderr = captureStderr();
+    try {
+      await expect(
+        runDaemonRestart(
+          legacyRecord,
+          omittedPlan,
+          restartDeps(legacyRecord, run, settings),
+        ),
+      ).resolves.toBe(1);
+      expect(run).not.toHaveBeenCalled();
+      expect(stderr.text()).toContain('only on disk');
+      expect(stderr.text()).toContain('explicit empty password source');
+    } finally {
+      stderr.restore();
+    }
+
+    const explicitEmptyPlan = buildDaemonRestartPlan(
+      legacyRecord,
+      {
+        'managed-db-url': MYSQL_URL,
+        'managed-db-username': 'qwen_managed',
+        'managed-db-password': '',
+      },
+      ENTRY,
+      [],
+      {},
+    );
+    expect(explicitEmptyPlan.error).toBeUndefined();
+    const okRun = vi.fn(() => ({ status: 0 }));
+    const restartedLegacy = { ...legacyRecord, pid: legacyRecord.pid + 1 };
+    await expect(
+      runDaemonRestart(
+        legacyRecord,
+        explicitEmptyPlan,
+        restartDeps(restartedLegacy, okRun, settings),
+      ),
+    ).resolves.toBe(0);
+    expect(okRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses restart before stop when the recorded data directory is a symlink or regular file', async () => {
+    const root = await makeTempDir('qwen-restart-baddir-');
+    const dataDir = path.join(root, 'moved-data');
+    await fsp.mkdir(dataDir, { recursive: true });
+    await fsp.writeFile(
+      path.join(dataDir, 'storage-meta.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        databaseEngine: 'mysql',
+        databaseTarget: MYSQL_TARGET,
+      }),
+    );
+    const cases: Array<{ name: string; dir: string }> = [];
+    const linkPath = path.join(root, 'original-data');
+    try {
+      await fsp.symlink(dataDir, linkPath);
+      cases.push({ name: 'symlink', dir: linkPath });
+    } catch {
+      // Symbolic link creation may be unavailable on Windows without privileges.
+    }
+    const filePath = path.join(root, 'file-data');
+    await fsp.writeFile(filePath, 'not a directory');
+    cases.push({ name: 'regular file', dir: filePath });
+
+    for (const { dir } of cases) {
+      const record = makeManagedRecord({
+        port: 4197,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: dir,
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+      });
+      const plan = buildDaemonRestartPlan(
+        record,
+        {
+          'managed-db-url': MYSQL_URL,
+          'managed-db-username': 'qwen_managed',
+          'managed-db-password': 'pw',
+        },
+        ENTRY,
+        [],
+        {},
+      );
+      expect(plan.error).toBeUndefined();
+      const run = vi.fn(() => ({ status: 0 }));
+      const stderr = captureStderr();
+      try {
+        await expect(
+          runDaemonRestart(record, plan, restartDeps(record, run)),
+        ).resolves.toBe(1);
+        expect(run).not.toHaveBeenCalled();
+        expect(stderr.text()).toContain('non-symlink directory');
+      } finally {
+        stderr.restore();
+      }
+    }
+  });
+
+  it('rejects UTF-16LE password files with NUL bytes before stopping or spawning', async () => {
+    const root = await makeTempDir('qwen-restart-utf16-');
+    const utf16File = path.join(root, 'utf16.pw');
+    await fsp.writeFile(utf16File, Buffer.from('utf16-secret\n', 'utf16le'), {
+      mode: 0o600,
+    });
+    if (process.platform !== 'win32') {
+      await fsp.chmod(utf16File, 0o600);
+    }
+    const dataDir = await makeTempDir('qwen-restart-utf16-data-');
+    const record = makeManagedRecord({
+      port: 4198,
+      managedLocal: {
+        enabled: true,
+        dataDirectory: dataDir,
+        approvalMode: 'default',
+        databaseEngine: 'mysql',
+        databaseTarget: MYSQL_TARGET,
+        databasePasswordProtected: true,
+      },
+    });
+    const plan = buildDaemonRestartPlan(
+      record,
+      {
+        'managed-db-url': MYSQL_URL,
+        'managed-db-username': 'qwen_managed',
+        'managed-db-password-file': utf16File,
+      },
+      ENTRY,
+      [],
+      {},
+    );
+    expect(plan.error).toBeUndefined();
+    const run = vi.fn(() => ({ status: 0 }));
+    const stderr = captureStderr();
+    try {
+      await expect(
+        runDaemonRestart(record, plan, restartDeps(record, run)),
+      ).resolves.toBe(1);
+      expect(run).not.toHaveBeenCalled();
+      expect(stderr.text()).toContain('must not contain NUL bytes');
+      expect(stderr.text()).not.toContain('utf16-secret');
+    } finally {
+      stderr.restore();
+    }
+
+    vi.stubEnv('QWEN_HOME', path.join(root, 'qwen-home'));
+    vi.stubEnv('QWEN_RUNTIME_DIR', path.join(root, 'runtime'));
+    vi.stubEnv('QWEN_SERVER_TOKEN', '');
+    const startRes = await runDaemonCli([
+      'start',
+      '--managed',
+      '--managed-db-url',
+      MYSQL_URL,
+      '--managed-db-username',
+      'qwen_managed',
+      '--managed-db-password-file',
+      utf16File,
+      '--workspace',
+      root,
+    ]);
+    expect(startRes.exitCode).toBe(1);
+    expect(startRes.stderr).toContain('must not contain NUL bytes');
+    expect(startRes.stderr).not.toContain('utf16-secret');
+    expect(spawn).not.toHaveBeenCalled();
   });
 });

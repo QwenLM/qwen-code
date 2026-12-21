@@ -31,6 +31,7 @@ import { isLoopbackBind } from '../serve/loopback-binds.js';
 import {
   STORAGE_META_FILE,
   checkManagedLocalMySqlRestartCompatibility,
+  inspectManagedLocalDataDirectory,
   parseManagedLocalStorageMeta,
 } from '../serve/managed-local-storage-doctor.js';
 import {
@@ -983,36 +984,9 @@ interface ExpectedManagedDatabaseBinding {
   passwordProtected?: boolean;
 }
 
-async function isExistingDataDirectory(
-  dataDir: string | undefined,
-): Promise<boolean> {
-  if (!dataDir || dataDir.includes('\0') || !isFullyQualifiedPath(dataDir)) {
-    return false;
-  }
-  try {
-    const info = await fsp.lstat(dataDir);
-    return !info.isSymbolicLink() && info.isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 async function readExpectedDatabaseBindingFromDataDir(
-  dataDir: string,
+  realDataDir: string,
 ): Promise<ExpectedManagedDatabaseBinding | undefined> {
-  if (!dataDir || dataDir.includes('\0') || !isFullyQualifiedPath(dataDir)) {
-    return undefined;
-  }
-  let realDataDir: string;
-  try {
-    const dirStat = await fsp.lstat(dataDir);
-    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
-      return undefined;
-    }
-    realDataDir = await fsp.realpath(dataDir);
-  } catch {
-    return undefined;
-  }
   const metaPath = path.join(realDataDir, STORAGE_META_FILE);
   let metaCorrupt = false;
   try {
@@ -1096,9 +1070,27 @@ export async function validateManagedLocalRestartDatabase(
             : {}),
         }
       : undefined;
-  const diskExpected = managedLocal.dataDirectory
-    ? await readExpectedDatabaseBindingFromDataDir(managedLocal.dataDirectory)
-    : undefined;
+  const dataDirectory = managedLocal.dataDirectory;
+  let canonicalDataDirectory: string | undefined;
+  let diskExpected: ExpectedManagedDatabaseBinding | undefined;
+  if (dataDirectory !== undefined) {
+    if (
+      !dataDirectory ||
+      dataDirectory.includes('\0') ||
+      !isFullyQualifiedPath(dataDirectory)
+    ) {
+      throw new Error(
+        `managed-local daemon on port ${record.port} records an invalid data directory ${JSON.stringify(dataDirectory)}; inspect the daemon discovery record before restarting.`,
+      );
+    }
+    canonicalDataDirectory =
+      await inspectManagedLocalDataDirectory(dataDirectory);
+    if (canonicalDataDirectory) {
+      diskExpected = await readExpectedDatabaseBindingFromDataDir(
+        canonicalDataDirectory,
+      );
+    }
+  }
   if (liveExpected && diskExpected) {
     if (liveExpected.engine !== diskExpected.engine) {
       throw new Error(
@@ -1119,6 +1111,8 @@ export async function validateManagedLocalRestartDatabase(
     }
   }
   const expected = liveExpected ?? diskExpected;
+  const mysqlInferredOnlyFromDisk =
+    liveExpected === undefined && diskExpected?.engine === 'mysql';
 
   const cli = plan.managedDatabaseCli ?? {};
   const hasCli = Object.keys(cli).length > 0;
@@ -1158,9 +1152,18 @@ export async function validateManagedLocalRestartDatabase(
         `managed-local daemon on port ${record.port} is password-protected; restarting requires a non-empty MySQL password via --managed-db-password, --managed-db-password-file, ${MANAGED_LOCAL_DB_PASSWORD_ENV}, ${MANAGED_LOCAL_DB_PASSWORD_FILE_ENV}, or managed.database settings.`,
       );
     }
-    if (await isExistingDataDirectory(managedLocal.dataDirectory)) {
+    if (
+      mysqlInferredOnlyFromDisk &&
+      resolved.password.length === 0 &&
+      !resolved.passwordSourceConfigured
+    ) {
+      throw new Error(
+        `managed-local daemon on port ${record.port} is recorded as MySQL-backed (${expected.target}) only on disk, with no record of whether it used a password, and no MySQL password was configured for this restart. Provide the password via --managed-db-password, --managed-db-password-file, ${MANAGED_LOCAL_DB_PASSWORD_ENV}, ${MANAGED_LOCAL_DB_PASSWORD_FILE_ENV}, or managed.database settings; if the MySQL account intentionally has no password, pass an explicit empty password source such as --managed-db-password "" or ${MANAGED_LOCAL_DB_PASSWORD_ENV}="".`,
+      );
+    }
+    if (canonicalDataDirectory) {
       await checkManagedLocalMySqlRestartCompatibility(
-        managedLocal.dataDirectory!,
+        canonicalDataDirectory,
         expected.target,
       );
     }

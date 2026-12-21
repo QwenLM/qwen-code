@@ -288,11 +288,14 @@ qwen daemon restart --port 4170
   protection, and read-only storage metadata/directory compatibility before
   stopping the live daemon (so a MySQL daemon is never stopped when replacement
   credentials are missing, point to a different catalog, an empty password would
-  replace a password-protected instance, or its recorded storage metadata is
-  corrupt or belongs to H2), refuses HTTPS instances, and refuses
-  self-terminating restarts invoked from inside a shell hosted by that daemon.
-  `daemon logs --source server|harness` rejects symlinked directories or log
-  files.
+  replace a password-protected instance, a pre-upgrade record whose MySQL
+  binding is only on disk would restart with an omitted password rather than an
+  explicit empty password source, the recorded data directory is a symlink or
+  non-directory, the resolved password contains NUL bytes, or its recorded
+  storage metadata is corrupt or belongs to H2), refuses HTTPS instances, and
+  refuses self-terminating restarts invoked from inside a shell hosted by that
+  daemon. `daemon logs --source server|harness` rejects symlinked directories
+  or log files.
 
 ## Workspaces and persistent data
 

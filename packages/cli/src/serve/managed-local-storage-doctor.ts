@@ -320,17 +320,42 @@ async function ensurePrivateDirectory(directoryPath: string): Promise<void> {
   await chmod(directoryPath, OWNER_DIRECTORY);
 }
 
-async function resolveSafeDataDirectory(
+/**
+ * Read-only inspection for a recorded managed-local data directory. Returns
+ * undefined only when the path does not exist; symlinks, non-directories, and
+ * inspection errors are rejected.
+ */
+export async function inspectManagedLocalDataDirectory(
   dataDirectory: string,
-): Promise<string> {
+): Promise<string | undefined> {
   const resolved = path.resolve(dataDirectory);
-  const info = await lstat(resolved);
+  let info;
+  try {
+    info = await lstat(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(
       `Managed local data directory must be a non-symlink directory: ${resolved}`,
     );
   }
   return realpath(resolved);
+}
+
+async function resolveSafeDataDirectory(
+  dataDirectory: string,
+): Promise<string> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) {
+    throw new Error(
+      `Managed local data directory does not exist: ${path.resolve(dataDirectory)}`,
+    );
+  }
+  return canonical;
 }
 
 async function measureAndHashFile(
