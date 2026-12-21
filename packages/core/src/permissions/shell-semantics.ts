@@ -2250,6 +2250,7 @@ const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
     ]),
   ],
   ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
+  ['exec', new Set(['-a'])],
 ]);
 
 /**
@@ -2272,7 +2273,25 @@ const PREFIX_COMMANDS = new Set([
   'timeout',
   'unbuffer',
   'stdbuf',
+  'command',
+  'exec',
 ]);
+
+/**
+ * Normalize a command executable token to its bare command name so
+ * path-qualified invocations such as `/usr/bin/cat`, `/bin/curl`, or
+ * `C:\Windows\System32\curl.exe` match the command table identically.
+ */
+function normalizeCommandName(rawName: string): string {
+  const slashIdx = Math.max(
+    rawName.lastIndexOf('/'),
+    rawName.lastIndexOf('\\'),
+  );
+  const base = slashIdx >= 0 ? rawName.slice(slashIdx + 1) : rawName;
+  return base.toLowerCase().endsWith('.exe')
+    ? base.slice(0, -4).toLowerCase()
+    : base;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Main entry point
@@ -2314,8 +2333,8 @@ export function extractShellOperations(
     tokens.shift();
   }
 
-  const cmdName = tokens[0];
-  if (!cmdName) {
+  const rawCmdName = tokens[0];
+  if (!rawCmdName) {
     // Only assignments and/or redirections were present.
     return toRedirectOperations({
       readFiles: redirectReads,
@@ -2323,6 +2342,7 @@ export function extractShellOperations(
     });
   }
 
+  const cmdName = normalizeCommandName(rawCmdName);
   const ops: ShellOperation[] = [];
 
   // ── Transparent prefix commands ───────────────────────────────────────────
@@ -2332,9 +2352,17 @@ export function extractShellOperations(
     // variable assignments).  For example:
     //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
     let startIdx = 1;
+    let isLookupOnly = false;
     while (startIdx < tokens.length) {
       const t = tokens[startIdx]!;
+      if (t === '--') {
+        startIdx++;
+        break;
+      }
       if (t.startsWith('-')) {
+        if (cmdName === 'command' && /[vV]/.test(t.slice(1))) {
+          isLookupOnly = true;
+        }
         // Skip the flag itself
         startIdx++;
         // If this flag takes a separate value argument, skip that too
@@ -2361,7 +2389,7 @@ export function extractShellOperations(
     ) {
       startIdx++;
     }
-    if (startIdx < tokens.length) {
+    if (!isLookupOnly && startIdx < tokens.length) {
       // Reconstruct the inner command and recurse
       const innerCommand = tokens.slice(startIdx).join(' ');
       ops.push(...extractShellOperations(innerCommand, cwd));
@@ -2386,7 +2414,10 @@ export function extractShellArgumentOperations(
   args: string[],
   cwd: string,
 ): ShellOperation[] {
-  return Object.hasOwn(COMMANDS, name) ? COMMANDS[name]!(args, cwd) : [];
+  const normalizedName = normalizeCommandName(name);
+  return Object.hasOwn(COMMANDS, normalizedName)
+    ? COMMANDS[normalizedName]!(args, cwd)
+    : [];
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

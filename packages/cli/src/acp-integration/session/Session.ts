@@ -496,7 +496,10 @@ import {
   CommandKind,
   type NonInteractiveSlashCommandPolicy,
 } from '../../ui/commands/types.js';
-import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
+import {
+  extractAtPathCommands,
+  isAtReadDenied,
+} from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
@@ -18939,6 +18942,9 @@ export class Session implements SessionContext {
           continue;
         }
         const stats = statSync(textPath);
+        if (await isAtReadDenied(this.config, textPath, stats.isDirectory())) {
+          continue;
+        }
         revalidatedTextPaths.push(textPath);
         displayPaths.set(textPath, displayPath);
         acceptedFileUris.add(displayPath);

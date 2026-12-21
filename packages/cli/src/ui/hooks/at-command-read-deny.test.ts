@@ -1,0 +1,168 @@
+/**
+ * @license
+ * Copyright 2025 Qwen
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fsPromises from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { PermissionManager } from '@qwen-code/qwen-code-core/permissions/permission-manager.js';
+import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
+import { StandardFileSystemService } from '@qwen-code/qwen-code-core/services/fileSystemService.js';
+import { COMMON_IGNORE_PATTERNS } from '@qwen-code/qwen-code-core/utils/ignorePatterns.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { handleAtCommand, isAtReadDenied } from './atCommandProcessor.js';
+
+describe('handleAtCommand read permission deny enforcement', () => {
+  let testRootDir: string;
+  let mockConfig: Config;
+  let abortController: AbortController;
+  const mockOnDebugMessage = vi.fn<(message: string) => void>();
+
+  beforeEach(async () => {
+    vi.resetAllMocks();
+    const rawTmpDir = await fsPromises.mkdtemp(
+      path.join(os.tmpdir(), 'at-read-deny-test-'),
+    );
+    testRootDir = await fsPromises.realpath(rawTmpDir);
+    abortController = new AbortController();
+
+    await fsPromises.mkdir(path.join(testRootDir, 'private'), {
+      recursive: true,
+    });
+    await fsPromises.mkdir(path.join(testRootDir, 'public'), {
+      recursive: true,
+    });
+    await fsPromises.writeFile(
+      path.join(testRootDir, 'private', 'secret.txt'),
+      'TOP-SECRET-VALUE',
+    );
+    await fsPromises.writeFile(
+      path.join(testRootDir, 'public', 'readme.txt'),
+      'PUBLIC-CONTENT',
+    );
+
+    const permissionManager = new PermissionManager({
+      getProjectRoot: () => testRootDir,
+      getCwd: () => testRootDir,
+      getPermissionsAllow: () => [],
+      getPermissionsAsk: () => [],
+      getPermissionsDeny: () => ['Read(./private/**)'],
+    });
+    permissionManager.initialize();
+
+    mockConfig = {
+      getTargetDir: () => testRootDir,
+      getProjectRoot: () => testRootDir,
+      getSessionId: () => 'test-session',
+      isTrustedFolder: () => true,
+      isSandboxed: () => false,
+      getPermissionManager: () => permissionManager,
+      getFileService: () => new FileDiscoveryService(testRootDir),
+      getFileFilteringOptions: () => ({
+        respectGitIgnore: true,
+        respectQwenIgnore: true,
+      }),
+      getFileSystemService: () => new StandardFileSystemService(),
+      getEnableRecursiveFileSearch: vi.fn(() => true),
+      getWorkspaceContext: () => ({
+        isPathWithinWorkspace: (p: string) => {
+          const resolved = path.resolve(testRootDir, p);
+          return (
+            resolved === testRootDir ||
+            resolved.startsWith(testRootDir + path.sep)
+          );
+        },
+        getDirectories: () => [testRootDir],
+      }),
+      getMcpServers: () => ({}),
+      getActiveExtensions: () => [],
+      getToolRegistry: () => ({}),
+      getDebugMode: () => false,
+      getFileExclusions: () => ({
+        getCoreIgnorePatterns: () => COMMON_IGNORE_PATTERNS,
+        getReadManyFilesExcludes: () => [],
+      }),
+    } as unknown as Config;
+  });
+
+  afterEach(async () => {
+    abortController.abort();
+    await fsPromises.rm(testRootDir, { recursive: true, force: true });
+  });
+
+  it('skips files denied by Read(...) rules while still reading allowed files', async () => {
+    const result = await handleAtCommand({
+      query: 'Inspect @private/secret.txt and @public/readme.txt',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 1,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    const serialized = JSON.stringify(result.processedQuery);
+    expect(serialized).not.toContain('TOP-SECRET-VALUE');
+    expect(serialized).toContain('PUBLIC-CONTENT');
+    expect(mockOnDebugMessage).toHaveBeenCalledWith(
+      expect.stringContaining('denied by read permission rules'),
+    );
+  });
+
+  it('blocks symlinks inside the workspace pointing to a Read-denied file', async () => {
+    await fsPromises.symlink(
+      path.join(testRootDir, 'private', 'secret.txt'),
+      path.join(testRootDir, 'public', 'alias.txt'),
+    );
+
+    const result = await handleAtCommand({
+      query: 'Inspect @public/alias.txt',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 2,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    expect(JSON.stringify(result.processedQuery)).not.toContain(
+      'TOP-SECRET-VALUE',
+    );
+  });
+
+  it('blocks directory @-references when the directory subtree is Read-denied', async () => {
+    expect(
+      await isAtReadDenied(mockConfig, path.join(testRootDir, 'private'), true),
+    ).toBe(true);
+    expect(
+      await isAtReadDenied(mockConfig, path.join(testRootDir, 'public'), true),
+    ).toBe(false);
+
+    const result = await handleAtCommand({
+      query: 'List @private',
+      config: mockConfig,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 3,
+      signal: abortController.signal,
+    });
+
+    expect(result.shouldProceed).toBe(true);
+    expect(JSON.stringify(result.processedQuery)).not.toContain('secret.txt');
+  });
+
+  it('allows reads when PermissionManager is absent', async () => {
+    const configWithoutPm = {
+      ...mockConfig,
+      getPermissionManager: undefined,
+    } as unknown as Config;
+
+    expect(
+      await isAtReadDenied(
+        configWithoutPm,
+        path.join(testRootDir, 'private', 'secret.txt'),
+        false,
+      ),
+    ).toBe(false);
+  });
+});

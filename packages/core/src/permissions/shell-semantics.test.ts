@@ -300,6 +300,41 @@ describe('extractShellOperations', () => {
       [read('/etc/hosts')],
     ],
     [
+      'path-qualified cat: normalizes executable path',
+      '/usr/bin/cat /work/private/secret.txt',
+      [read('/work/private/secret.txt')],
+    ],
+    [
+      'path-qualified curl: normalizes executable path',
+      '/bin/curl http://poc.test/data',
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified Windows curl.exe: normalizes executable path and .exe',
+      String.raw`C:\Windows\System32\curl.exe https://poc.test/data`,
+      [web('poc.test')],
+    ],
+    [
+      'path-qualified prefix wrapper + inner path-qualified command',
+      '/usr/bin/sudo -u root /usr/bin/cat /etc/shadow',
+      [read('/etc/shadow')],
+    ],
+    [
+      'command builtin: transparent wrapper skips -p and --',
+      'command -p -- /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
+      'command -v: lookup-only does not execute inner command',
+      'command -v cat',
+      [],
+    ],
+    [
+      'exec builtin: transparent wrapper skips -a arg0',
+      'exec -a fake /usr/bin/cat /etc/passwd',
+      [read('/etc/passwd')],
+    ],
+    [
       'timeout cmd: transparent wrapper',
       'timeout 30 wget https://example.com',
       [web('example.com')],

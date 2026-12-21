@@ -16,6 +16,7 @@ import {
   summarizeMcpResource,
 } from '@qwen-code/qwen-code-core/tools/mcp-resource-content.js';
 import { readManyFiles } from '@qwen-code/qwen-code-core/tools/readManyFiles.js';
+import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   getErrorMessage,
   isNodeError,
@@ -86,6 +87,34 @@ export interface AtCommandRecording {
 
 export interface ResolveAtCommandResult extends HandleAtCommandResult {
   recording?: AtCommandRecording;
+}
+
+/**
+ * Returns true when an explicit read permission deny rule forbids reading
+ * `targetPath` (used by `@`-reference expansion across CLI and ACP sessions
+ * so prompt-level file references cannot bypass user or enterprise deny rules).
+ */
+export async function isAtReadDenied(
+  config: Config,
+  targetPath: string,
+  isDirectory: boolean,
+): Promise<boolean> {
+  const pm = config.getPermissionManager?.();
+  if (!pm) return false;
+  const toolName = isDirectory ? ToolNames.LS : ToolNames.READ_FILE;
+  if ((await pm.evaluate({ toolName, filePath: targetPath })) === 'deny') {
+    return true;
+  }
+  if (
+    isDirectory &&
+    (await pm.evaluate({
+      toolName: ToolNames.READ_FILE,
+      filePath: path.join(targetPath, '__dir_probe__'),
+    })) === 'deny'
+  ) {
+    return true;
+  }
+  return false;
 }
 
 interface AtCommandPart {
@@ -530,6 +559,12 @@ export async function resolveAtCommandQuery({
           );
           continue;
         }
+        if (await isAtReadDenied(config, canonicalPath, stats.isDirectory())) {
+          onDebugMessage(
+            `Path ${pathName} is denied by read permission rules and will be skipped.`,
+          );
+          continue;
+        }
         if (stats.isDirectory()) {
           onDebugMessage(`Path ${pathName} resolved to directory.`);
         } else {
@@ -572,10 +607,14 @@ export async function resolveAtCommandQuery({
           '@qwen-code/qwen-code-core/omni'
         );
         for (const dir of config.getWorkspaceContext().getDirectories()) {
-          const anchor = await reanchorRememberedMedia(
-            config,
-            path.resolve(dir, pathName),
-          );
+          const candidatePath = path.resolve(dir, pathName);
+          if (await isAtReadDenied(config, candidatePath, false)) {
+            onDebugMessage(
+              `Path ${pathName} is denied by read permission rules and will be skipped.`,
+            );
+            continue;
+          }
+          const anchor = await reanchorRememberedMedia(config, candidatePath);
           if (!anchor) continue;
           rememberedMediaRefs.push({
             originalAtPath,
@@ -1111,7 +1150,8 @@ export async function resolveAtCommandQuery({
         (isSubpath(configuredProjectTempDir, currentPath) ||
           isSubpath(projectTempDir, currentPath) ||
           config.getWorkspaceContext().isPathWithinWorkspace(currentPath)) &&
-        getIgnoreReason(currentPath) === undefined
+        getIgnoreReason(currentPath) === undefined &&
+        !(await isAtReadDenied(config, currentPath, stats.isDirectory()))
       ) {
         revalidatedPathSpecs.push(currentPath);
         const displayPath = displayPaths.get(approvedPath);
