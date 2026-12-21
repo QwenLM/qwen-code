@@ -79,12 +79,6 @@ jobs:
           RUNNER_GID="$(id -g)"
           if [ "$RUNNER_UID" != "0" ]; then
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-            # The docker leg's host-side locks live in the runner's home: a
-            # root-owned leftover under ~/.cache/qwen-code-ci fails every
-            # `exec 9>` against them with EACCES before a test runs (#11990).
-            if [ -d "${HOME}/.cache/qwen-code-ci" ]; then
-              chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" || echo "::warning::could not restore CI cache ownership; docker sandbox locks may stay unreadable"
-            fi
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
 
@@ -311,12 +305,6 @@ jobs:
           RUNNER_GID="$(id -g)"
           if [ "$RUNNER_UID" != "0" ]; then
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-            # The docker leg's host-side locks live in the runner's home: a
-            # root-owned leftover under ~/.cache/qwen-code-ci fails every
-            # `exec 9>` against them with EACCES before a test runs (#11990).
-            if [ -d "${HOME}/.cache/qwen-code-ci" ]; then
-              chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" || echo "::warning::could not restore CI cache ownership; docker sandbox locks may stay unreadable"
-            fi
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
 
@@ -461,6 +449,11 @@ jobs:
           username: '${{ secrets.DOCKERHUB_USERNAME }}'
           password: '${{ secrets.DOCKERHUB_TOKEN }}'
 
+      - name: 'Restore shared CI lock cache'
+        id: 'ci_lock_cache'
+        if: "${{ runner.environment == 'self-hosted' && matrix.sandbox == 'sandbox:docker' }}"
+        run: 'python3 .github/scripts/restore-ci-lock-cache.py e2e "${GITHUB_SHA}"'
+
       - name: 'Run E2E tests'
         env:
           QWEN_E2E_TIMINGS: '${{ runner.temp }}/e2e-${{ github.run_id }}-${{ github.run_attempt }}-${{ strategy.job-index }}.jsonl'
@@ -511,7 +504,7 @@ jobs:
       # finishing early cannot queue a writer ahead of another shard's reader.
       - name: 'Prune dangling docker images'
         if: |-
-          ${{ always() && matrix.sandbox == 'sandbox:docker' && runner.environment == 'self-hosted' }}
+          ${{ always() && steps.ci_lock_cache.outcome == 'success' && matrix.sandbox == 'sandbox:docker' && runner.environment == 'self-hosted' }}
         run: |-
           mkdir -p "${HOME}/.cache/qwen-code-ci"
           exec 9>"${HOME}/.cache/qwen-code-ci/docker-sandbox-daemon.lock"
@@ -668,12 +661,6 @@ jobs:
           RUNNER_GID="$(id -g)"
           if [ "$RUNNER_UID" != "0" ]; then
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
-            # The docker leg's host-side locks live in the runner's home: a
-            # root-owned leftover under ~/.cache/qwen-code-ci fails every
-            # `exec 9>` against them with EACCES before a test runs (#11990).
-            if [ -d "${HOME}/.cache/qwen-code-ci" ]; then
-              chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "${HOME}/.cache/qwen-code-ci" || echo "::warning::could not restore CI cache ownership; docker sandbox locks may stay unreadable"
-            fi
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
 

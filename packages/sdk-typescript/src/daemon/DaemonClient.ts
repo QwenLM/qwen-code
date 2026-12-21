@@ -944,6 +944,9 @@ export interface SubscribeOptions {
   onSseStreamAccepted?: (streamId: string | undefined) => void;
   /** Called when the subscription is ready to receive session events. */
   onEventStreamReady?: () => void;
+  sseReadIdleTimeoutMs?: number;
+  onActivity?: () => void;
+  minStreamActivityAt?: number;
 }
 
 function buildWorkspaceVoiceQuery(options?: {
@@ -8169,6 +8172,9 @@ export class DaemonClient {
       onEventStreamReady: opts.onEventStreamReady,
       signal: opts.signal,
       connectTimeoutMs: this.fetchTimeoutMs || undefined,
+      sseReadIdleTimeoutMs: opts.sseReadIdleTimeoutMs,
+      onActivity: opts.onActivity,
+      minStreamActivityAt: opts.minStreamActivityAt,
     });
   }
 
