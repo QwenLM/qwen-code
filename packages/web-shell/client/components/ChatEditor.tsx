@@ -3813,7 +3813,10 @@ export const ChatEditor = memo(
       observeCustomToolbarContent();
       const mutationObserver = new MutationObserver(() => {
         observeCustomToolbarContent();
-        update();
+        // A host can change scrollWidth without resizing its slot. Request a
+        // fresh measurement after layout instead of forcing one per mutation.
+        resizeObserver.unobserve(toolbar);
+        resizeObserver.observe(toolbar);
       });
       for (const root of customToolbarRoots) {
         mutationObserver.observe(root, {
@@ -3831,14 +3834,11 @@ export const ChatEditor = memo(
       ToolbarEnd,
       ToolbarRight,
       ToolbarStart,
-      disabled,
       gitBranch,
       gitChipInToolbar,
       gitModeIntent,
       gitWorktreeRoot,
       gitStatus,
-      isRunning,
-      core.hasContent,
       voiceActive,
       mobileVoiceActive,
       voiceBridge.liveVoiceSupported,
