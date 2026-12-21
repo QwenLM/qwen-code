@@ -19,10 +19,15 @@ import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorizat
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
 
-vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('@qwen-code/serve/support/commands/channel/runtime.js')>()),
-  loadChannelsFromExtensions: async () => 0,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/runtime.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/channel/runtime.js')
+    >()),
+    loadChannelsFromExtensions: async () => 0,
+  }),
+);
 
 afterEach(() => {
   vi.unstubAllEnvs();
