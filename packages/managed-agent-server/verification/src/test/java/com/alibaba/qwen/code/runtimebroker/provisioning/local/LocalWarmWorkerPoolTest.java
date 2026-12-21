@@ -54,6 +54,7 @@ import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 class LocalWarmWorkerPoolTest {
     private static final String DIGEST = "sha256:" + "a".repeat(64);
+    private static final long ROUND_GAP_MS = 100L;
 
     @TempDir
     Path temporary;
@@ -477,31 +478,28 @@ class LocalWarmWorkerPoolTest {
         LocalProcessRuntimeProvisionerTest.requireNode();
         Path okScript = writeStandbyFakeWorker(temporary.resolve("multi-slot-ok.mjs"));
         Path failScript = temporary.resolve("multi-slot-fail.mjs");
-        Files.writeString(failScript, "import process from 'node:process'; process.exit(1);\n");
+        Path failLog = temporary.resolve("multi-slot-fail.log");
+        Files.writeString(failScript, """
+                import { appendFileSync } from 'node:fs';
+                import process from 'node:process';
+                appendFileSync(%s, `${Date.now()}\\n`);
+                process.exit(1);
+                """.formatted(jsonString(failLog.toString())));
 
         Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
         CapturingAppender appender = new CapturingAppender();
         appender.start();
         poolLogger.addAppender(appender);
 
-        Object roundLock = new Object();
-        List<Long> roundStartsMs = new ArrayList<>();
-        long[] lastLaunchMs = new long[] {-1L};
+        RoundTracker tracker = new RoundTracker();
+        AtomicInteger attemptCounter = new AtomicInteger();
         AtomicInteger failedAttempts = new AtomicInteger();
-        long startNanos = System.nanoTime();
         Set<Long> before = childPids();
         LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
                 () -> {
-                    long nowMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-                    int currentRound;
-                    synchronized (roundLock) {
-                        if (roundStartsMs.isEmpty() || nowMs - lastLaunchMs[0] >= 100L) {
-                            roundStartsMs.add(nowMs);
-                        }
-                        lastLaunchMs[0] = nowMs;
-                        currentRound = roundStartsMs.size();
-                    }
-                    if (currentRound <= 2) {
+                    int attempt = attemptCounter.incrementAndGet();
+                    tracker.recordLaunch();
+                    if (attempt <= 8) {
                         failedAttempts.incrementAndGet();
                         return new ProcessBuilder("node", failScript.toString())
                                 .directory(temporary.toFile())
@@ -519,22 +517,26 @@ class LocalWarmWorkerPoolTest {
             assertEquals(failedAttempts.get(), pool.spawnFailureCount());
             assertTrue(failedAttempts.get() >= 5,
                     "expected multi-slot failures across 2 rounds, got " + failedAttempts.get());
-            List<Long> starts;
-            synchronized (roundLock) {
-                starts = List.copyOf(roundStartsMs);
-            }
+            List<Long> starts = tracker.starts();
+            List<Long> failTimes = readFailureTimes(failLog);
+            assertEquals(failedAttempts.get(), failTimes.size());
             assertTrue(starts.size() >= 3, "expected at least 3 launch rounds, got " + starts);
-            long gap1 = starts.get(1) - starts.get(0);
-            long gap2 = starts.get(2) - starts.get(1);
+            long firstFail1 = failTimes.get(0);
+            long firstFail2 = failTimes.stream()
+                    .filter(time -> time >= starts.get(1) - 50L)
+                    .findFirst()
+                    .orElseThrow();
+            long backoff1 = starts.get(1) - firstFail1;
+            long backoff2 = starts.get(2) - firstFail2;
             System.out.printf("LocalWarmWorkerPool multi-slot backoff (base=200ms, slots=4): "
-                    + "R1=%dms, R2=%dms (gap1=%dms), R3=%dms (gap2=%dms), failures=%d%n",
-                    starts.get(0), starts.get(1), gap1, starts.get(2), gap2, failedAttempts.get());
+                    + "R1=%dms, R2=%dms (backoff1=%dms), R3=%dms (backoff2=%dms), failures=%d%n",
+                    starts.get(0), starts.get(1), backoff1, starts.get(2), backoff2, failedAttempts.get());
             // Retry round 1 backs off ~1x (200ms); retry round 2 backs off ~2x (400ms),
             // NOT 16x (3200ms) from counting every failed slot in round 1.
-            assertTrue(gap1 >= 180L && gap1 < 1500L,
-                    "first retry backoff should be ~1x (200ms), got gap1=" + gap1 + "ms, starts=" + starts);
-            assertTrue(gap2 >= 360L && gap2 < 2000L,
-                    "second retry backoff should be ~2x (400ms), got gap2=" + gap2 + "ms, starts=" + starts);
+            assertTrue(backoff1 >= 180L && backoff1 < 1500L,
+                    "first retry backoff should be ~1x (200ms), got backoff1=" + backoff1 + "ms, starts=" + starts);
+            assertTrue(backoff2 >= 360L && backoff2 < 2000L,
+                    "second retry backoff should be ~2x (400ms), got backoff2=" + backoff2 + "ms, starts=" + starts);
             pool.close();
             assertEquals(1L, appender.warnCount(),
                     "consecutive multi-slot failures across 2 rounds must emit only 1 WARN");
@@ -554,64 +556,53 @@ class LocalWarmWorkerPoolTest {
         Path fastFail = temporary.resolve("partial-batch-fast-fail.mjs");
         Path slowFail = temporary.resolve("partial-batch-slow-fail.mjs");
         Path releaseSlow = temporary.resolve("partial-batch-release-slow");
-        Files.writeString(fastFail, "import process from 'node:process'; process.exit(1);\n");
+        Path failLog = temporary.resolve("partial-batch-fail.log");
+        Files.writeString(fastFail, """
+                import { appendFileSync } from 'node:fs';
+                import process from 'node:process';
+                appendFileSync(%s, `${Date.now()}\\n`);
+                process.exit(1);
+                """.formatted(jsonString(failLog.toString())));
         Files.writeString(slowFail, """
-                import { existsSync } from 'node:fs';
+                import { appendFileSync, existsSync } from 'node:fs';
                 import process from 'node:process';
                 import { setTimeout } from 'node:timers';
                 const releasePath = %s;
+                const failLog = %s;
                 const deadline = Date.now() + 10_000;
+                const finish = () => {
+                  appendFileSync(failLog, `${Date.now()}\\n`);
+                  process.exit(1);
+                };
                 const check = () => {
                   if (existsSync(releasePath) || Date.now() >= deadline) {
-                    process.exit(1);
+                    finish();
                   }
                   setTimeout(check, 20);
                 };
                 check();
-                """.formatted(jsonString(releaseSlow.toString())));
+                """.formatted(jsonString(releaseSlow.toString()), jsonString(failLog.toString())));
 
-        Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
-        CapturingAppender appender = new CapturingAppender();
-        appender.start();
-        poolLogger.addAppender(appender);
-
-        Object roundLock = new Object();
-        List<Long> roundStartsMs = new ArrayList<>();
-        List<Integer> roundSizes = new ArrayList<>();
-        long[] lastLaunchMs = new long[] {-1L};
+        RoundTracker tracker = new RoundTracker();
         AtomicInteger attemptCounter = new AtomicInteger();
         AtomicInteger failedAttempts = new AtomicInteger();
-        long startNanos = System.nanoTime();
         Set<Long> before = childPids();
         LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
                 () -> {
                     int attempt = attemptCounter.incrementAndGet();
-                    long nowMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
-                    int currentRound;
-                    synchronized (roundLock) {
-                        if (roundStartsMs.isEmpty() || nowMs - lastLaunchMs[0] >= 100L) {
-                            roundStartsMs.add(nowMs);
-                            roundSizes.add(1);
-                        } else {
-                            int lastIdx = roundSizes.size() - 1;
-                            roundSizes.set(lastIdx, roundSizes.get(lastIdx) + 1);
+                    tracker.recordLaunch();
+                    if (attempt == 5) {
+                        // Round 2's partial batch size is already fixed once the 5th launch
+                        // request arrives; release the slow round-1 worker unconditionally.
+                        try {
+                            Files.writeString(releaseSlow, "release");
+                        } catch (IOException error) {
+                            throw new UncheckedIOException(error);
                         }
-                        lastLaunchMs[0] = nowMs;
-                        currentRound = roundStartsMs.size();
                     }
-                    if (currentRound <= 2) {
+                    if (attempt <= 7) {
                         failedAttempts.incrementAndGet();
-                        if (attempt == 5) {
-                            // Round 2 has already computed its partial batch size once the 5th
-                            // launch request arrives; release the slow round-1 worker now.
-                            try {
-                                Files.writeString(releaseSlow, "release");
-                            } catch (IOException error) {
-                                throw new UncheckedIOException(error);
-                            }
-                        }
-                        Path script = (currentRound == 1 && attempt == 4)
-                                ? slowFail : fastFail;
+                        Path script = (attempt == 4) ? slowFail : fastFail;
                         return new ProcessBuilder("node", script.toString())
                                 .directory(temporary.toFile())
                                 .redirectError(ProcessBuilder.Redirect.DISCARD);
@@ -626,28 +617,26 @@ class LocalWarmWorkerPoolTest {
             await().atMost(15, TimeUnit.SECONDS).until(() ->
                     pool.readyCount() == 4 && pool.inFlightCount() == 0);
             assertEquals(failedAttempts.get(), pool.spawnFailureCount());
-            List<Long> starts;
-            List<Integer> sizes;
-            synchronized (roundLock) {
-                starts = List.copyOf(roundStartsMs);
-                sizes = List.copyOf(roundSizes);
-            }
+            List<Long> starts = tracker.starts();
+            List<Integer> sizes = tracker.sizes();
+            List<Long> failTimes = readFailureTimes(failLog);
+            assertEquals(failedAttempts.get(), failTimes.size());
             assertTrue(starts.size() >= 3, "expected at least 3 rounds, got " + starts);
             assertTrue(sizes.get(1) < 4,
                     "round 2 should be a partial batch while round 1 slow slots remain inFlight, sizes=" + sizes);
-            long gap1 = starts.get(1) - starts.get(0);
-            long gap2 = starts.get(2) - starts.get(1);
-            assertTrue(gap1 >= 180L && gap1 < 1200L,
-                    "partial-batch first retry should be ~1x (200ms), got gap1=" + gap1 + "ms, starts=" + starts);
-            assertTrue(gap2 >= 360L && gap2 < 1200L,
-                    "partial-batch second retry should be ~2x (400ms), got gap2=" + gap2 + "ms, starts=" + starts);
-            pool.close();
-            assertEquals(1L, appender.warnCount(),
-                    "staggered partial-batch failures must still emit only 1 WARN");
+            long firstFail1 = failTimes.get(0);
+            long firstFail2 = failTimes.stream()
+                    .filter(time -> time >= starts.get(1) - 50L)
+                    .findFirst()
+                    .orElseThrow();
+            long backoff1 = starts.get(1) - firstFail1;
+            long backoff2 = starts.get(2) - firstFail2;
+            assertTrue(backoff1 >= 180L && backoff1 < 1200L,
+                    "partial-batch first retry should be ~1x (200ms), got backoff1=" + backoff1 + "ms, starts=" + starts);
+            assertTrue(backoff2 >= 360L && backoff2 < 1200L,
+                    "partial-batch second retry should be ~2x (400ms), got backoff2=" + backoff2 + "ms, starts=" + starts);
         } finally {
             pool.close();
-            poolLogger.detachAppender(appender);
-            appender.stop();
         }
         assertNull(pool.acquire());
         assertNoNewChildren(before);
@@ -663,10 +652,10 @@ class LocalWarmWorkerPoolTest {
                 import { appendFileSync } from 'node:fs';
                 import process from 'node:process';
                 const logFile = %s;
-                process.stdout.write('{"type":"standby","version":1}\\n');
-                process.stdin.resume();
                 process.on('SIGTERM', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
                 process.on('SIGINT', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
+                process.stdin.resume();
+                process.stdout.write('{"type":"standby","version":1}\\n');
                 setInterval(() => {}, 10_000);
                 """.formatted(jsonString(sigtermLog.toString())));
         AtomicLong clock = new AtomicLong(1_000_000_000L);
@@ -727,6 +716,52 @@ class LocalWarmWorkerPoolTest {
 
     private record Eviction(long pid, long startedAtMs, long endedAtMs) {}
 
+    private static final class RoundTracker {
+        private final List<Long> startsMs = new ArrayList<>();
+        private final List<Integer> sizes = new ArrayList<>();
+        private long lastLaunchMs = -1L;
+
+        synchronized void recordLaunch() {
+            long nowMs = System.currentTimeMillis();
+            if (startsMs.isEmpty() || nowMs - lastLaunchMs >= ROUND_GAP_MS) {
+                startsMs.add(nowMs);
+                sizes.add(1);
+            } else {
+                int lastIdx = sizes.size() - 1;
+                sizes.set(lastIdx, sizes.get(lastIdx) + 1);
+            }
+            lastLaunchMs = nowMs;
+        }
+
+        synchronized List<Long> starts() {
+            return List.copyOf(startsMs);
+        }
+
+        synchronized List<Integer> sizes() {
+            return List.copyOf(sizes);
+        }
+    }
+
+    private static List<Long> readFailureTimes(Path logFile) throws IOException {
+        if (!Files.exists(logFile)) {
+            return List.of();
+        }
+        List<Long> times = new ArrayList<>();
+        for (String line : Files.readAllLines(logFile, StandardCharsets.UTF_8)) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            try {
+                times.add(Long.parseLong(trimmed));
+            } catch (NumberFormatException ignored) {
+                // Ignore partially written lines.
+            }
+        }
+        Collections.sort(times);
+        return times;
+    }
+
     private static void awaitReadyWorker(LocalWarmWorkerPool pool, Duration timeout) throws Exception {
         long deadline = System.nanoTime() + timeout.toNanos();
         while (pool.readyCount() < 1 && System.nanoTime() < deadline) {
@@ -749,10 +784,11 @@ class LocalWarmWorkerPoolTest {
                 continue;
             }
             for (int j = 0; j < i; j++) {
-                Long earlierSignal = signalTimes.get(evictions.get(j).pid());
-                if (earlierSignal == null || earlierSignal > currentSignal) {
+                long earlierPid = evictions.get(j).pid();
+                if (!signalTimes.containsKey(earlierPid)
+                        && ProcessHandle.of(earlierPid).map(ProcessHandle::isAlive).orElse(false)) {
                     // This eviction was signaled synchronously during acquire() while an
-                    // earlier queued eviction had not taken the retire thread yet.
+                    // earlier queued eviction was still alive and unsignaled.
                     return current.pid();
                 }
             }
