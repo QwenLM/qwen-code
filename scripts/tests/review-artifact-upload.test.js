@@ -421,10 +421,10 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       const runnerTemp = mkdtempSync(join(tmpdir(), 'review-stage-temp-'));
       const cwd = mkdtempSync(join(tmpdir(), 'review-stage-cwd-'));
       const scratch = mkdtempSync(join(tmpdir(), 'review-stage-scratch-'));
-      // The local replay supplies only the host-specific Linux utilities.
-      // Both stubs RECORD the call they stand in for, so a stage step that
-      // reads the draft as a plain runner-side `cat` (no bounded read, no
-      // privilege drop) fails here instead of staging silently (R4-14).
+      // The local replay supplies only the host-specific Linux `timeout`
+      // utility. The stub RECORDS the call it stands in for, so a stage step
+      // that reads the draft as a plain unbounded `cat` fails here instead of
+      // staging silently (R4-14).
       const stubDir = join(runnerTemp, 'bounded-stubs');
       mkdirSync(stubDir, { recursive: true });
       const markerFile = join(runnerTemp, 'stub-calls');
@@ -434,23 +434,14 @@ describe('review artifact upload — the stage step, extracted and run', () => {
         '#!/bin/bash\nprintf "timeout %s\\n" "$*" >> "$STUB_MARKER"\nshift\nexec "$@"\n',
         { mode: 0o755 },
       );
-      writeFileSync(
-        join(stubDir, 'runuser'),
-        [
-          '#!/bin/bash',
-          'printf "runuser %s\\n" "$*" >> "$STUB_MARKER"',
-          'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done',
-          '[ "$#" -gt 0 ] || exit 1',
-          'shift',
-          'exec "$@"',
-        ].join('\n') + '\n',
-        { mode: 0o755 },
-      );
-      const pinnedLaunch = 'timeout 5s /usr/sbin/runuser -u review-agent --';
+      const pinnedGuard =
+        'if [ -L "$REVIEW_SCRATCH/review.json" ] || [ ! -f "$REVIEW_SCRATCH/review.json" ] ||';
+      const pinnedLaunch = 'timeout 5s /usr/bin/head -c 8388609 --';
+      expect(stageStep.run).toContain(pinnedGuard);
       expect(stageStep.run).toContain(pinnedLaunch);
       const replay = stageStep.run.replace(
         pinnedLaunch,
-        '"$STUB_PATH/timeout" 5s "$STUB_PATH/runuser" -u review-agent --',
+        '"$STUB_PATH/timeout" 5s /usr/bin/head -c 8388609 --',
       );
       const stage = () => {
         const githubOutput = join(runnerTemp, 'gho');
@@ -485,11 +476,10 @@ describe('review artifact upload — the stage step, extracted and run', () => {
       };
       try {
         // The publisher reads exactly qwen-review-pr-<n>-review.json from
-        // this directory (review-publish-comment.mjs). The draft is written
-        // by the unprivileged review-agent, so the step copies it through a
-        // bounded read — and nothing else in the untrusted tree rides along:
-        // a find over the same tree would publish the agent's other files as
-        // this run's record (R3-18).
+        // this directory (review-publish-comment.mjs). On the disposable
+        // unprivileged container lane, the step rejects symlinks / non-regular
+        // files and copies only the draft through a bounded read — nothing
+        // else in the untrusted tree rides along (R3-18).
         writeFileSync(
           join(scratch, 'review.json'),
           JSON.stringify({ commit_id: 'a'.repeat(40), comments: [] }),
@@ -508,13 +498,19 @@ describe('review artifact upload — the stage step, extracted and run', () => {
         );
         expect(readdirSync(stage())).toEqual(['qwen-review-pr-42-review.json']);
         expect(readFileSync(markerFile, 'utf8')).toMatch(
-          /^runuser -u review-agent -- \/usr\/bin\/head -c 8388609 -- .*review\.json$/m,
+          /^timeout 5s \/usr\/bin\/head -c 8388609 -- .*review\.json$/m,
         );
         const cap = 8 * 1024 * 1024 + 1;
         writeFileSync(join(scratch, 'review.json'), Buffer.alloc(cap + 1));
         expect(
           statSync(join(stage(), 'qwen-review-pr-42-review.json')).size,
         ).toBe(cap);
+        // A planted symlink at review.json must be rejected instead of copied.
+        rmSync(join(scratch, 'review.json'));
+        const secretTarget = join(runnerTemp, 'outside-target.json');
+        writeFileSync(secretTarget, '{"secret":true}');
+        symlinkSync(secretTarget, join(scratch, 'review.json'));
+        expect(readdirSync(stage())).toEqual([]);
         // A draft that vanished before staging leaves an empty directory the
         // upload publishes as nothing, not a stale copy.
         rmSync(join(scratch, 'review.json'));

@@ -214,6 +214,22 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
+  it('caps ephemeral fork review and hosted fallback timeouts', () => {
+    const jobs = parse(workflow).jobs;
+    const reviewJob = jobs['review-pr'];
+    const runStep = reviewJob.steps.find((s) => s.name === 'Run review');
+
+    expect(String(reviewJob['timeout-minutes'])).toBe(
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && (needs.review-trust.outputs.untrusted == 'true' && 120 || fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES)) || 90 }}",
+    );
+    expect(runStep.run).toContain('if [ "${UNTRUSTED_PR:-false}" = \'true\' ]');
+    expect(runStep.run).toContain('EFFECTIVE_TIMEOUT_MINUTES=105');
+    expect(runStep.run).toContain(
+      'elif [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
+    );
+    expect(runStep.run).toContain('EFFECTIVE_TIMEOUT_MINUTES=75');
+  });
+
   it('publishes the review identity without publishing the credential', () => {
     const jobs = parse(workflow).jobs;
     // `GET /user` answers 403 to the read-only job token, so the fork lane can
@@ -6139,6 +6155,9 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(skipped.posted).not.toContain('did not complete successfully');
     expect(skipped.posted).not.toContain('The review pipeline failed');
     expect(skipped.posted).toContain('actions/runs/12345)');
+    // The ephemeral untrusted lane queues a fresh review automatically on push.
+    expect(skipped.posted).toContain('retried automatically after a new push');
+    expect(skipped.posted).toContain('`@qwen-code /review`');
 
     // A publisher crash (result == failure, published unset) must NOT claim
     // the PR moved or closed — it must land on the generic failure body (R8-1).
@@ -6185,6 +6204,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
         expect(r.status).toBe(0);
         expect(r.posted.startsWith(`${marker}\n\n`)).toBe(true);
         expect(r.posted).toContain('never started');
+        expect(r.posted).not.toContain('qwen-review-runner-schedule.yml');
         expect(r.posted).not.toContain('24-hour queue limit');
         expect(r.posted).toContain('cannot determine the cause');
         expect(r.summary).not.toContain('queue expired');
