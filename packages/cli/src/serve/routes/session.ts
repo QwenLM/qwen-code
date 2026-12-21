@@ -254,6 +254,7 @@ import {
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
+import { readWorkspaceSessionContext } from '../server/workspace-session-context.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -349,6 +350,7 @@ import {
   resolveWorkspaceEntryFromParam,
   resolveWorkspaceRuntimeFromParam,
   resolveWorkspaceRuntimeFromParamAsync,
+  resolveWorkspaceRuntimeWithLiveCompatibilityFromParam,
   sendUntrustedWorkspaceResponse,
   sendWorkspaceRuntimeUnavailable,
 } from '../workspace-route-runtime.js';
@@ -1207,13 +1209,12 @@ export function registerSessionRoutes(
     req: Request,
     res: Response,
     route: string,
+    allowLiveCompatibility = false,
   ): WorkspaceRuntime | null => {
-    const runtime = resolveWorkspaceRuntimeFromParam(
-      workspaceRegistry,
-      req,
-      res,
-      'workspace',
-    );
+    const resolveRuntime = allowLiveCompatibility
+      ? resolveWorkspaceRuntimeWithLiveCompatibilityFromParam
+      : resolveWorkspaceRuntimeFromParam;
+    const runtime = resolveRuntime(workspaceRegistry, req, res, 'workspace');
     if (runtime === null) return null;
     if (!runtime.trusted) {
       logSessionRoutingFailure(route, 'untrusted_workspace', {
@@ -5225,10 +5226,10 @@ export function registerSessionRoutes(
       'GET /session/:id/status',
       async (_req, res, sessionId, runtime) => {
         const service = createWorkspaceRuntimeSessionService(runtime);
-        // Bridge entries are re-created without prs on daemon restart/reload,
-        // so hydrate the persisted binding history before reading the summary;
-        // seedSessionPrs no-ops when bindings already exist, so live state is
-        // never clobbered. Best-effort: an unreadable sidecar omits bindings.
+        // Bridge entries re-created on restart/reload carry no prs; reconcile
+        // the persisted sidecar before reading so fresher snapshots and empty
+        // tombstones update live state without regressing newer in-memory
+        // writes. Best-effort: an unreadable sidecar omits bindings.
         const prsUnreadable = await hydrateSessionPrsForStatus(
           service.getPrSessionPathForArchiveState(sessionId, 'active'),
           sessionId,
@@ -6162,14 +6163,19 @@ export function registerSessionRoutes(
 
   // Persisted workspace management neither borrows a session client identity
   // nor loads cold sessions.
-  for (const operation of ['read', 'remove'] as const) {
+  for (const operation of ['read', 'remove', 'context'] as const) {
     const route =
-      '/workspaces/:workspace/session/:id/artifact-library' +
-      (operation === 'remove' ? '/:artifactId' : '');
+      '/workspaces/:workspace/session/:id' +
+      (operation === 'context'
+        ? '/context'
+        : '/artifact-library' + (operation === 'remove' ? '/:artifactId' : ''));
     const handler: RequestHandler = async (req, res) => {
       const sessionId = requireSessionId(req, res);
       if (sessionId === null) return;
-      if (deps.sessionArtifactsPersistenceAvailable === false) {
+      if (
+        operation !== 'context' &&
+        deps.sessionArtifactsPersistenceAvailable === false
+      ) {
         res.status(409).json({
           code: 'artifact_library_unavailable',
           error: 'Artifact persistence is unavailable',
@@ -6215,33 +6221,45 @@ export function registerSessionRoutes(
           }
           if (operation === 'remove')
             workspaceArtifactCaches.get(runtime)?.invalidate(sessionId);
-          const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
-            operation === 'read'
-              ? artifactCache(runtime).read(sessionId)
-              : removeWorkspaceLibraryArtifact(
+          const result = await runWithWorkspaceRuntimeStorage(
+            runtime,
+            async () => {
+              if (operation === 'read')
+                return artifactCache(runtime).read(sessionId);
+              if (operation === 'remove') {
+                return removeWorkspaceLibraryArtifact(
                   runtime,
                   sessionId,
                   req.params['artifactId']!,
                   () => assertOpen?.(),
-                ),
+                );
+              }
+              return readWorkspaceSessionContext(
+                runtime,
+                sessionId,
+                liveOwner.kind === 'found',
+              );
+            },
           );
           assertOpen?.();
           return result;
         };
         const result = await runOwnerRuntimeActivity(runtime, () =>
-          operation === 'read'
-            ? archiveCoordinator.runSharedMany([sessionId], run)
-            : archiveCoordinator.runExclusiveMany([sessionId], run),
+          operation === 'remove'
+            ? archiveCoordinator.runExclusiveMany([sessionId], run)
+            : archiveCoordinator.runSharedMany([sessionId], run),
         );
         if (result)
           res.status(200).set('Cache-Control', 'no-store').json(result);
       } catch (error) {
-        if (sendArtifactValidationError(res, error)) return;
+        if (operation !== 'context' && sendArtifactValidationError(res, error))
+          return;
         sendBridgeError(res, error, { route, sessionId });
       }
     };
-    if (operation === 'read') app.get(route, handler);
-    else app.delete(route, mutate({ strict: true }), handler);
+    if (operation === 'remove')
+      app.delete(route, mutate({ strict: true }), handler);
+    else app.get(route, handler);
   }
 
   app.get(
@@ -9136,8 +9154,15 @@ export function registerSessionRoutes(
   app.get('/workspaces/:workspace/sessions/live-state', async (req, res) => {
     const route = 'GET /workspaces/:workspace/sessions/live-state';
     // Strict trust gate: live state is never read from an untrusted
-    // runtime, and an unknown selector never falls back to primary.
-    const runtime = requireTrustedRuntimeForWorkspaceRoute(req, res, route);
+    // runtime, and an unknown selector never falls back to primary. Exact
+    // live-conversation selectors are allowed so Live workspaces can report
+    // their background-task state.
+    const runtime = requireTrustedRuntimeForWorkspaceRoute(
+      req,
+      res,
+      route,
+      true,
+    );
     if (runtime === null) return;
     try {
       res.setHeader('Cache-Control', 'no-store');
@@ -9167,10 +9192,10 @@ export function registerSessionRoutes(
     }
 
     const readMember = async (workspace: string) => {
-      const entry = resolveWorkspaceEntryBySelector(
-        workspaceRegistry,
-        workspace,
-      );
+      const entry =
+        resolveWorkspaceEntryBySelector(workspaceRegistry, workspace) ??
+        workspaceRegistry.getManagedEntryByWorkspaceId(workspace) ??
+        workspaceRegistry.getManagedEntryByWorkspaceCwd(workspace);
       if (!entry) {
         return failedBatchMember(
           workspace,

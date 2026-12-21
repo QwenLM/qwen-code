@@ -490,6 +490,14 @@ export const TRANSCRIPT_STUBS = new Map(
       './client/components/sidebar/workspace-pagination-messages.transcript-stub.ts',
     ],
     [
+      './client/components/background-status-messages.ts',
+      './client/components/background-status-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/messages/BackgroundShellCard.tsx',
+      './client/components/messages/BackgroundShellCard.transcript-stub.tsx',
+    ],
+    [
       './client/components/dialogs/daemon-status-controls-messages.ts',
       './client/components/dialogs/daemon-status-controls-messages.transcript-stub.ts',
     ],
@@ -556,6 +564,14 @@ export const TRANSCRIPT_STUBS = new Map(
     [
       './client/components/dialogs/workspace-prs-s4-messages.ts',
       './client/components/dialogs/workspace-prs-s4-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-panel-messages.ts',
+      './client/components/pr-panel/pr-panel-messages.transcript-stub.ts',
+    ],
+    [
+      './client/components/pr-panel/pr-link.ts',
+      './client/components/pr-panel/pr-link.transcript-stub.ts',
     ],
     [
       './client/components/autofixPr/watch-fleet-messages.ts',

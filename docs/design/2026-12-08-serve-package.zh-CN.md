@@ -54,8 +54,9 @@
 
 `scripts/check-serve-boundary.mjs`（`npm run check:serve-boundary`）收集 serve 引用的
 CLI 包模块：源码和测试文件中的静态 import、仅类型 import、动态 import、re-export、
-`require()` 和 `vi.mock` 一族。serve 指 `packages/cli/src/serve`，以及将来建立的
-`packages/serve`。相对路径解析到 `packages/cli` 内、且不在引用方所在的 serve 目录里时计入
+`require()` 和 `vi.mock` 一族。serve 指 `packages/serve`，以及块 M 把 daemon 搬走之前的
+`packages/cli/src/serve`；`packages/serve` 不存在时检查失败。相对路径解析到 `packages/cli`
+内、且不在引用方所在的 serve 目录里时计入
 （从 `packages/serve` 出发，`packages/cli` 里的任何文件都算）；裸 specifier 写的是 CLI
 包名时计入。
 
@@ -154,7 +155,9 @@ settings：serve 的 `tsconfig.json` 照抄 CLI 的 settings 条目，serve 的�
   运行时，解释器在新旧两处都是 `process.execPath`。读最近的 `package.json` 的模块，例如
   `utils/package.ts`，会读到新包的 manifest，所以不能原样搬。要搬的模块原先从那里读的值改由
   宿主提供：宿主接口提供版本号和默认容器镜像，CLI 在入口处装上自己的宿主，bundle 在构建时
-  为 serve 的默认宿主定义这两个值。`i18n/index.ts` 在自己旁边
+  为 serve 的默认宿主定义这两个值。managed npm update 模块留在 CLI，因为它建在 CLI 的安装信息
+  和 npm 运行时模块之上：daemon 通过宿主的自更新接口持有当前运行版本的租约、清理旧版本；
+  没有自更新的宿主没有需要持有或清理的受管版本。`i18n/index.ts` 在自己旁边
   找内置语言包，它和语言包一起原样搬：包构建把语言包拷到 serve 编译产物旁边，bundle 和
   npm 包从新路径取。
 - `packages/serve/src/support` 下不设汇总入口，这样 serve 快速启动路径的静态闭包不会变大。

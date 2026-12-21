@@ -642,6 +642,104 @@ describe('Hosted Harness per-turn performance invariants', () => {
       expect(projectModelSpy).not.toHaveBeenCalled();
       expect(projectTurnSpy).toHaveBeenCalledTimes(1);
       expect(seedSpy).toHaveBeenCalledWith(1234, 42, false);
+
+      // After a compaction commits, the next turn skips reading pre-compaction
+      // message bodies while still chaining parentUuid to the last message.
+      const preCompactionMessages = await managed.sink.project();
+      const lastPreCompactionUuid = preCompactionMessages.at(-1)!.uuid;
+      const preCompactionResourceIds = new Set(
+        managed.authority
+          .eventsInSequenceRange(1, managed.authority.committedSequence)
+          .filter((event) => event.kind === 'message.committed')
+          .map(
+            (event) =>
+              (event.payload['contentRef'] as { resourceId: string })
+                .resourceId,
+          ),
+      );
+      expect(preCompactionResourceIds.size).toBeGreaterThanOrEqual(4);
+      await managed.sink.write({
+        uuid: randomUUID(),
+        parentUuid: null,
+        sessionId,
+        timestamp: '2026-12-20T00:00:00.000Z',
+        type: 'system',
+        subtype: 'chat_compression',
+        cwd: root,
+        version: 'hosted-harness/1',
+        systemPayload: {
+          info: {
+            originalTokenCount: 2000,
+            newTokenCount: 300,
+            compressionStatus: 1,
+          },
+          compressedHistory: [
+            { role: 'user', parts: [{ text: 'compacted summary' }] },
+            { role: 'model', parts: [{ text: 'Understood.' }] },
+          ],
+          summaryPrefixLength: 2,
+          promptIds: [null, null],
+        },
+      });
+      // Reopen cold so the body cache starts empty and any pre-compaction
+      // body read would hit the underlying resource store.
+      await managed.close();
+      const reopened = await openManagedSession({
+        runtimeBaseDir,
+        sessionId,
+        transcriptPath,
+        sessionKey,
+        cwd: root,
+        version: 'hosted-harness/1',
+        workerId: 'worker-perf-2',
+        activationLeaseDurationMs: 60_000,
+      });
+      try {
+        session.managed = reopened;
+        const readSpy = vi.spyOn(reopened.resources, 'read');
+        const reopenedTurnSpy = vi.spyOn(reopened.sink, 'projectTurnRecords');
+        const promptId3 = randomUUID();
+        await executeHostedTurn(
+          session,
+          sessionId,
+          root,
+          promptId3,
+          'hello after compaction',
+          new AbortController(),
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          undefined,
+          {
+            input: {
+              text: 'hello after compaction',
+              parts: [{ text: 'hello after compaction' }],
+              attachments: [],
+            },
+          },
+        );
+        expect(reopenedTurnSpy).toHaveBeenCalledTimes(1);
+        const turnProjection = await reopenedTurnSpy.mock.results[0]!.value;
+        expect(turnProjection.records).toEqual([]);
+        expect(turnProjection.modelRecords).toHaveLength(1);
+        expect(turnProjection.modelRecords[0]?.subtype).toBe(
+          'chat_compression',
+        );
+        const readIds = readSpy.mock.calls.map(([ref]) => ref.resourceId);
+        for (const oldId of preCompactionResourceIds) {
+          expect(readIds).not.toContain(oldId);
+        }
+        const afterCompactionUser = (await reopened.sink.project()).find(
+          (entry) =>
+            entry.daemonPromptId === promptId3 && entry.type === 'user',
+        );
+        expect(afterCompactionUser?.parentUuid).toBe(lastPreCompactionUuid);
+      } finally {
+        await reopened.close();
+      }
     } finally {
       await managed.close();
     }

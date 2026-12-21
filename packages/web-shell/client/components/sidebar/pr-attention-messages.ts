@@ -129,6 +129,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'Commit description (optional)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Optional extended commit message…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Preview truncated at 4,000 characters; leave unchanged to use GitHub’s full default message.',
   'sidebar.sessionPrMergeNow': 'Merge now',
   'sidebar.sessionPrMerging': 'Merging…',
   'sidebar.sessionPrMergeSucceeded': 'Pull request merged.',
@@ -318,6 +320,8 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空则使用 GitHub 默认标题',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交说明（可选）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '可选的详细提交说明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '预览已在 4,000 字符处截断；保持未修改将使用 GitHub 完整默认说明。',
   'sidebar.sessionPrMergeNow': '立即合并',
   'sidebar.sessionPrMerging': '正在合并…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合并。',
@@ -509,6 +513,8 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'Описание коммита (необязательно)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Дополнительное описание коммита…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Предпросмотр обрезан на 4 000 символах; оставьте без изменений, чтобы использовать полное сообщение GitHub по умолчанию.',
   'sidebar.sessionPrMergeNow': 'Слить сейчас',
   'sidebar.sessionPrMerging': 'Слияние…',
   'sidebar.sessionPrMergeSucceeded': 'PR успешно слит.',

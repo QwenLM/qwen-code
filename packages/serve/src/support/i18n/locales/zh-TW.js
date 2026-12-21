@@ -296,6 +296,8 @@ export default {
   'toolDisplayName.ExitWorktree': '退出 Worktree',
   'toolDisplayName.Workflow': '工作流程',
   'toolDisplayName.ReadMcpResource': '讀取 MCP 資源',
+  'toolDisplayName.McpEvents': '查看 MCP 事件',
+  'toolDisplayName.SubscribeMcpEvent': '訂閱 MCP 事件',
   'toolDisplayName.ImageGen': '圖像生成',
   'toolDisplayName.DownsampleImage': '降採樣圖像',
   'toolDisplayName.DownscaleVideo': '降採樣影片',
@@ -484,6 +486,8 @@ export default {
     '無法回退到已被壓縮的輪次，請嘗試更近一些的輪次。',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     '無法將對話回退到該輪次：它已無法與模型歷史對應（例如經過重試）。請嘗試更近一些的輪次。',
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    '無法安全還原 {{files}}。檔案已變更或歷史記錄不完整。',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     '該輪次無法還原檔案（沒有擷取到檔案變更，或該輪次屬於本次會話之前）。',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':

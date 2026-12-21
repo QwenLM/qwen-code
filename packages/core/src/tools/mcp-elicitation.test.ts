@@ -136,6 +136,7 @@ describe('MCP elicitation (#17316)', () => {
       'elicitation-test',
       { url: 'http://localhost:3000/mcp' },
       undefined,
+      undefined,
       { declareElicitation: true },
     );
     const transport = new ScriptedElicitationTransport();
@@ -158,6 +159,7 @@ describe('MCP elicitation (#17316)', () => {
     const client = createMcpClient(
       'elicitation-test',
       { url: 'http://localhost:3000/mcp' },
+      undefined,
       undefined,
       { declareElicitation: true },
     );
@@ -219,6 +221,7 @@ describe('MCP elicitation (#17316)', () => {
       const client = createMcpClient(
         'elicitation-test',
         { url: 'http://localhost:3000/mcp' },
+        undefined,
         undefined,
         options,
       );

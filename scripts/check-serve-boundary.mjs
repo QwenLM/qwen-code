@@ -49,11 +49,12 @@ import {
 
 const ALLOWLIST = 'scripts/serve-boundary-allowlist.json';
 const CLI_PACKAGE = 'packages/cli';
-// Serve today, and the package it moves to. The package directory also holds
-// its install and build output, which is not scanned.
+// Serve's package, and the CLI directory the daemon leaves with block M of
+// #19476. The package directory also holds its install and build output,
+// which is not scanned.
 const SERVE_ROOTS = [
-  { path: 'packages/cli/src/serve', required: true, output: [] },
-  { path: 'packages/serve', required: false, output: ['node_modules', 'dist'] },
+  { path: 'packages/cli/src/serve', required: false, output: [] },
+  { path: 'packages/serve', required: true, output: ['node_modules', 'dist'] },
 ];
 // Where a module moved from `packages/cli/src` lives, and the specifier its
 // old path re-exports.
