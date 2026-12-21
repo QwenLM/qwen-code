@@ -504,7 +504,7 @@ describe('qwen resolve workflow', () => {
     const runStep = step(reviewJob, 'Run review');
 
     expect(reviewJob).toContain(
-      "timeout-minutes: \"${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && needs.review-trust.outputs.untrusted != 'true') && fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) || 90 }}\"",
+      "timeout-minutes: \"${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && (needs.review-trust.outputs.untrusted == 'true' && 120 || fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES)) || 90 }}\"",
     );
     expect(contextStep).toContain('DEFAULT_TIMEOUT_MINUTES=180');
     expect(contextStep).toContain('case "$token" in');
