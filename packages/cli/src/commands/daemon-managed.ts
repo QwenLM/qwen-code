@@ -1069,13 +1069,17 @@ export async function validateManagedLocalRestartDatabase(
   });
 
   if (expected?.engine === 'mysql') {
-    if (resolved.engine !== 'mysql') {
-      const targetSuffix = expected.target ? ` (${expected.target})` : '';
+    if (!expected.target) {
       throw new Error(
-        `restarting MySQL-backed managed-local daemon on port ${record.port}${targetSuffix} requires MySQL configuration via --managed-db-url, ${MANAGED_LOCAL_DB_URL_ENV}, or managed.database settings.`,
+        `managed-local storage metadata for port ${record.port} records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
       );
     }
-    if (expected.target && resolved.displayTarget !== expected.target) {
+    if (resolved.engine !== 'mysql') {
+      throw new Error(
+        `restarting MySQL-backed managed-local daemon on port ${record.port} (${expected.target}) requires MySQL configuration via --managed-db-url, ${MANAGED_LOCAL_DB_URL_ENV}, or managed.database settings.`,
+      );
+    }
+    if (resolved.displayTarget !== expected.target) {
       throw new Error(
         `configured MySQL target "${resolved.displayTarget}" does not match port ${record.port}'s bound target "${expected.target}".`,
       );
