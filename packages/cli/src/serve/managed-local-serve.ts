@@ -82,6 +82,7 @@ import {
   ensureManagedLocalAssetManifestPaths,
   readManagedLocalAssetManifestActivity,
 } from './managed-local-assets-bridge.js';
+import { shouldEnableManagedLocalAot } from './managed-local-aot.js';
 
 export type { ManagedLocalApprovalMode, ManagedLocalServeOptions };
 
@@ -774,6 +775,13 @@ export async function runManagedLocalServe(
       assetManifestPaths,
       database,
     );
+    const aotEnabled = shouldEnableManagedLocalAot(
+      runtime.serverJar,
+      javaEnv,
+      launcherBaseEnv,
+    );
+    const withManagedLocalAotFlag = (args: string[]): string[] =>
+      aotEnabled ? ['-Dspring.aot.enabled=true', ...args] : args;
     const waitForJavaReadiness = () =>
       waitFor('Java control plane', async () => {
         const response = await fetch(`${javaUrl}/actuator/health/readiness`, {
@@ -808,10 +816,11 @@ export async function runManagedLocalServe(
     let serverLogOffset = await captureLogOffset(serverLogPath);
     if (closing) throw new Error('Managed startup interrupted.');
     if (harnessStartupFailure) throw harnessStartupFailure;
+    const serverLaunchArgs = withManagedLocalAotFlag(javaLaunch.args);
     let activeServer = start(
       'server',
       runtime.java,
-      javaLaunch.args,
+      serverLaunchArgs,
       javaEnv,
       false,
     );
@@ -881,7 +890,7 @@ export async function runManagedLocalServe(
       activeServer = start(
         'server',
         runtime.java,
-        javaLaunch.args,
+        withManagedLocalAotFlag(javaLaunch.args),
         javaEnv,
         false,
       );
@@ -1094,6 +1103,7 @@ export async function runManagedLocalServe(
         dataDirectory: directory,
         plan: javaLaunch,
         env: launcherBaseEnv,
+        aotEnabled,
       });
     }
     if (options.managedOnly) {

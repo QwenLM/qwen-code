@@ -38,6 +38,7 @@ import {
 } from '../utils/promptIdContext.js';
 import {
   sessionIdContext,
+  sessionProjectDirContext,
   getSessionProjectDir,
   getSessionModel,
   getSessionModelIdentity,
@@ -136,6 +137,7 @@ export function getShellContextEnvVars(): Record<string, string> {
   // slot holds whichever session booted first, and in daemon mode every later one
   // would hand its subprocesses another session's directory.
   const projectDir =
+    sessionProjectDirContext.getStore() ??
     (sessionId ? getSessionProjectDir(sessionId) : undefined) ??
     process.env['QWEN_CODE_PROJECT_DIR'];
   if (projectDir) {

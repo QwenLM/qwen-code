@@ -61,6 +61,7 @@ public class JdbcManagedSessionStore
     private final JournalCommit commits;
     private final JdbcJournalPacks journalPacks;
     private final TransactionTemplate writerTransactions;
+    private final TransactionTemplate commitTransactions;
 
     public JdbcManagedSessionStore(JdbcTemplate jdbc) {
         this(jdbc, new JdbcManagedExtensionRecordStore(jdbc));
@@ -111,6 +112,11 @@ public class JdbcManagedSessionStore
         this.writerTransactions = new TransactionTemplate(manager);
         this.writerTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
         this.writerTransactions.setTimeout(30);
+        this.commitTransactions = new TransactionTemplate(manager);
+        this.commitTransactions.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        if (publicationObjects != null && extensionRecords != null) {
+            extensionRecords.setObjectStore(publicationObjects);
+        }
         ToolPublicationRetentionStore outputRetention = new ToolPublicationRetentionStore(jdbc, manager);
         this.journalPacks = sessionResourceSettings == null ? null
                 : new JdbcJournalPacks(jdbc, publicationObjects, sessionResourceSettings);
@@ -299,17 +305,27 @@ public class JdbcManagedSessionStore
     // Each commit locks its Session root and head rows first, serializing writes
     // for that Session while READ COMMITTED drops InnoDB gap locks across
     // adjacent Sessions on ma_resource, ma_resource_ref, ma_session_record and
-    // ma_user_message (#18793).
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    // ma_user_message (#18793). External diagnostic message bodies are prefetched
+    // before entering the commit transaction so OSS I/O never runs under the
+    // Session lock.
     public CommitReceipt commit(String tenantId, String sessionId,
             String writerToken, CommitTransactionRequest request) {
-        return commits.commit(tenantId, sessionId, writerToken, request, null);
+        return commit(tenantId, sessionId, writerToken, request, null);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
     public CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
-        return commits.commit(tenantId, sessionId, writerToken, request, authority);
+        Map<String, byte[]> prefetched = Map.of();
+        if (publicationObjects != null && request != null
+                && SessionResourceObjectReader.hasExternalManagedMessageCandidate(request)) {
+            JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
+            fencing.requireCredential(tenantId, request.workspaceId(), sessionId, writerToken);
+            prefetched = SessionResourceObjectReader.prefetchDiagnosticMessages(
+                    jdbc, publicationObjects, tenantId, request.workspaceId(), sessionId, request);
+        }
+        Map<String, byte[]> externalBodies = prefetched;
+        return commitTransactions.execute(status -> commits.commit(
+                tenantId, sessionId, writerToken, request, authority, externalBodies));
     }
 
     @Transactional(readOnly = true)

@@ -311,6 +311,8 @@ export interface ListWorkspaceSessionsReadOptions {
   isSessionRetirementFenced?: (sessionId: string) => boolean;
   /** Internal observer for ETag memoization without re-querying the bridge. */
   onLiveSessionsObserved?: (sessions: readonly BridgeSessionSummary[]) => void;
+  /** Reference searches need all owner IDs but only matching timeline rows. */
+  referenceSearch?: { needle: string; sessionIds: Set<string> };
   /** Internal observer capturing the exact persisted snapshot versions rendered. */
   onCatalogVersionsObserved?: (
     versions: { contentVersion: number; sidecarVersion: number } | undefined,
@@ -318,6 +320,7 @@ export interface ListWorkspaceSessionsReadOptions {
 }
 
 interface ResolvedListWorkspaceSessionsReadOptions {
+  referenceSearch?: ListWorkspaceSessionsReadOptions['referenceSearch'];
   mergeLive?: boolean;
   allowSidecarWrite?: boolean;
   paginateMerged?: boolean;
@@ -3788,8 +3791,16 @@ async function listWorkspaceSessionsByMetadataForResponse(
     }
   }
 
+  const reference = readOptions.referenceSearch;
+  if (reference && !options.cursor) {
+    for (const id of bySessionId.keys())
+      reference.sessionIds.add(id.toLowerCase());
+  }
   const matches = [...bySessionId.values()].filter(
     (session) =>
+      (!reference ||
+        session.displayName?.toLowerCase().includes(reference.needle) ||
+        session.sessionId.toLowerCase().includes(reference.needle)) &&
       !isHiddenCatalogSource(session.sourceType) &&
       (filter.parentSessionId === undefined ||
         session.parentSessionId === filter.parentSessionId) &&
@@ -3963,6 +3974,7 @@ export async function listWorkspaceSessionsForResponse(
     runtimeBaseDir,
     () =>
       listWorkspaceSessionsForResponseInRuntime(bridge, workspaceCwd, options, {
+        referenceSearch: readOptions.referenceSearch,
         ...(readOptions.mergeLive !== undefined
           ? { mergeLive: readOptions.mergeLive }
           : {}),
