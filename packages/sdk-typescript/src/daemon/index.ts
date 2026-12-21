@@ -827,6 +827,7 @@ export type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,
