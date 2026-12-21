@@ -26,6 +26,8 @@ class ManagedStoreDecompositionTest {
             AgentEventJournal.class,
             AgentSessionQueries.class,
             AgentMessageProjection.class,
+            MessageHandoffReader.class,
+            MessageHandoffRewind.class,
             AgentSessionPolicies.class,
             AgentSessionCommands.class,
             AgentLifecycleOperations.class,
@@ -143,6 +145,7 @@ class ManagedStoreDecompositionTest {
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
                 findEvents/4:- findEventTails/1:- findLatestEnvironmentEvents/2:- findControlEvents/3:-
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
+                findMessageHandoffPage/4:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
                 deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
