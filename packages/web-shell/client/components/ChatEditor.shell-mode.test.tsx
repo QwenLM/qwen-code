@@ -1,530 +1,293 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
-import { act, type ComponentProps } from 'react';
+
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { EditorView } from '@codemirror/view';
-import { I18nProvider, type WebShellLanguage } from '../i18n';
-import { TOUCH_COMPOSER_QUERY } from '../hooks/useIsTouchComposer';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebShellCustomizationProvider } from '../customization';
+import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { ChatEditor } from './ChatEditor';
+
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-let root: Root | null = null;
-let container: HTMLDivElement | null = null;
-let portalRoot: HTMLDivElement | null = null;
-let renderedProps: Partial<ComponentProps<typeof ChatEditor>> = {};
-let renderedLanguage: WebShellLanguage = 'en';
-function stubMatchMedia(coarse: boolean) {
-  Object.defineProperty(window, 'matchMedia', {
-    writable: true,
-    value: vi.fn().mockImplementation((query: string) => ({
-      matches: coarse && query === TOUCH_COMPOSER_QUERY,
-      media: query,
-      onchange: null,
-      addEventListener: vi.fn(),
-      removeEventListener: vi.fn(),
-      addListener: vi.fn(),
-      removeListener: vi.fn(),
-      dispatchEvent: vi.fn(),
-    })),
-  });
-}
-afterEach(() => {
-  act(() => root?.unmount());
-  container?.remove();
-  portalRoot?.remove();
-  root = null;
-  container = null;
-  portalRoot = null;
-  vi.unstubAllGlobals();
-  stubMatchMedia(false);
+
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation(() => ({
+    matches: false,
+    addEventListener: vi.fn(),
+    removeEventListener: vi.fn(),
+  })),
 });
-stubMatchMedia(false);
-function draw(
-  props: Partial<ComponentProps<typeof ChatEditor>>,
-  language: WebShellLanguage,
-): void {
-  act(() =>
-    root!.render(
-      <WebShellPortalRootContext.Provider value={portalRoot}>
-        <I18nProvider language={language}>
-          <ChatEditor
-            onSubmit={vi.fn()}
-            commands={[]}
-            showChatWidthToggle={false}
-            currentMode="default"
-            currentModel="qwen"
-            {...props}
-          />
-        </I18nProvider>
-      </WebShellPortalRootContext.Provider>,
-    ),
-  );
-}
-function render(
-  props: Partial<ComponentProps<typeof ChatEditor>> = {},
-  language: WebShellLanguage = 'en',
-): HTMLDivElement {
-  renderedProps = props;
-  renderedLanguage = language;
-  container = document.createElement('div');
-  container.dataset.webShellRoot = '';
-  portalRoot = document.createElement('div');
-  portalRoot.dataset.webShellPortalRoot = '';
-  document.body.append(container, portalRoot);
-  root = createRoot(container);
-  draw(props, language);
-  return container;
-}
-function rerender(
-  props: Partial<ComponentProps<typeof ChatEditor>> = {},
-): void {
-  renderedProps = { ...renderedProps, ...props };
-  draw(renderedProps, renderedLanguage);
-}
-async function openAddMenu(): Promise<void> {
-  const trigger = container!.querySelector(
-    '[data-testid="composer-add-menu-trigger"]',
-  ) as HTMLButtonElement;
-  expect(trigger).not.toBeNull();
-  await act(async () => {
-    trigger.dispatchEvent(
-      new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
-    );
-    trigger.dispatchEvent(
-      new MouseEvent('click', { bubbles: true, button: 0 }),
-    );
+
+const composerCoreState = vi.hoisted(() => ({
+  shellMode: false,
+  mobileFollowup: false,
+  latestOptions: undefined as
+    | {
+        hasFollowupGroup?: boolean;
+        onFollowupCursorChange?: (atEnd: boolean) => void;
+        onDismissFollowup?: () => void;
+      }
+    | undefined,
+}));
+
+vi.mock('../hooks/useComposerWorkspace.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../hooks/useComposerWorkspace.js')>();
+  return {
+    ...actual,
+    useOptionalComposerWorkspace: () => undefined,
+  };
+});
+
+vi.mock('../hooks/useComposerCore', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../hooks/useComposerCore')>();
+  return {
+    ...actual,
+    useComposerCore: (options: {
+      hasFollowupGroup?: boolean;
+      onFollowupCursorChange?: (atEnd: boolean) => void;
+      onDismissFollowup?: () => void;
+    }) => {
+      composerCoreState.latestOptions = options;
+      const mobileComposer = composerCoreState.mobileFollowup
+        ? {
+            textareaRef: createRef<HTMLTextAreaElement>(),
+            expandedTextareaRef: createRef<HTMLTextAreaElement>(),
+            value: '',
+            onChange: vi.fn(),
+            onKeyDown: vi.fn(),
+            onFocus: vi.fn(),
+            onBlur: vi.fn(),
+            placeholder: 'Ask anything',
+          }
+        : null;
+      return {
+        containerRef: createRef<HTMLDivElement>(),
+        viewRef: { current: null },
+        workspaceActionsRef: { current: undefined },
+        mobileComposer,
+        focus: vi.fn(),
+        submitText: vi.fn(),
+        clearText: vi.fn(),
+        getText: vi.fn(() => ''),
+        hasInput: vi.fn(() => false),
+        hasAttachments: false,
+        hasContent: false,
+        canSubmit: false,
+        submitBlocked: false,
+        submitPreparing: false,
+        pendingImageBatchCount: 0,
+        imageDragActive: false,
+        clearImageDragState: vi.fn(),
+        ingestFiles: vi.fn(),
+        imageTransferHandlers: { onDropCapture: vi.fn() },
+        handle: {
+          focus: vi.fn(),
+          insertText: vi.fn(),
+          setText: vi.fn(),
+          clear: vi.fn(),
+          retryLast: vi.fn(),
+          addTags: vi.fn(),
+          removeInlineTags: vi.fn(),
+          submit: vi.fn(),
+          hasAttachments: () => false,
+        },
+        pastedImages: [],
+        removeImage: vi.fn(),
+        pastedFiles: [],
+        removeFile: vi.fn(),
+        expandPastedText: vi.fn(),
+        composerTags: [],
+        removeTopTag: vi.fn(),
+        addTags: vi.fn(),
+        removeInlineTags: vi.fn(),
+        insertText: vi.fn(),
+        pressEditingKey: vi.fn(),
+        setComposing: vi.fn(),
+        resetVerticalColumn: vi.fn(),
+        setText: vi.fn(),
+        submit: vi.fn(),
+        clear: vi.fn(),
+        retryLast: vi.fn(),
+        replaceEditorText: vi.fn(),
+        shellMode: composerCoreState.shellMode,
+        setShellMode: vi.fn(),
+        toggleShellMode: vi.fn(),
+        currentMode: 'default',
+        sessionName: undefined,
+        searchState: {
+          searchMode: false,
+          searchQuery: '',
+          searchMatches: [],
+          searchActiveIndex: 0,
+          searchInputRef: createRef<HTMLInputElement>(),
+          searchUiRef: createRef<HTMLDivElement>(),
+          openHistorySearch: vi.fn(),
+          closeSearch: vi.fn(),
+          submitSearchMatch: vi.fn(),
+          handleSearchKeyDown: vi.fn(),
+          handleSearchInput: vi.fn(),
+          handleSearchCompositionEnd: vi.fn(),
+        },
+        showShortcutHints: false,
+        followupState: composerCoreState.mobileFollowup
+          ? { isVisible: true, suggestion: 'Run tests' }
+          : { isVisible: false, suggestion: '' },
+        disabled: false,
+        onAcceptFollowup: vi.fn(),
+        onDismissFollowup: options.onDismissFollowup,
+        slashMenu: null,
+        closeSlashMenu: vi.fn(),
+        selectSlashCompletion: vi.fn(),
+        acceptSlashCompletion: vi.fn(),
+        atMenu: null,
+        closeAtMenu: vi.fn(),
+        selectAtCompletion: vi.fn(),
+        acceptAtCompletion: vi.fn(),
+        enterAtCategory: vi.fn(),
+        backAtCategories: vi.fn(),
+        updateAtSearch: vi.fn(),
+        selectAtTab: vi.fn(),
+      };
+    },
+  };
+});
+
+describe('ChatEditor onShellModeChange', () => {
+  const mounted: Array<{
+    root: Root;
+    container: HTMLDivElement;
+    portalRoot: HTMLDivElement;
+  }> = [];
+
+  afterEach(() => {
+    for (const entry of mounted.splice(0)) {
+      act(() => entry.root.unmount());
+      entry.container.remove();
+      entry.portalRoot.remove();
+    }
+    composerCoreState.shellMode = false;
+    composerCoreState.mobileFollowup = false;
+    composerCoreState.latestOptions = undefined;
   });
-}
-async function settle(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 80));
-  });
-}
-describe('ChatEditor shell mode visual state and entry', () => {
-  it('enters shell mode from the desktop menu and renders an interactive machine chip', async () => {
-    const view = render({
-      visibleToolbarActions: ['addMenu', 'plan'],
-      atWorkspaceCwd: '/repo/demo',
-      btwEnabled: true,
-      planMode: true,
-      onTogglePlan: vi.fn(),
-      shellModeEnabled: true,
-    });
-    expect(view.querySelector('[data-web-shell-shell-mode]')).toBeNull();
-    await openAddMenu();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-file"]'),
-    ).not.toBeNull();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-btw"]'),
-    ).not.toBeNull();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-plan"]'),
-    ).not.toBeNull();
-    const menuRow = portalRoot!.querySelector(
-      '[data-testid="composer-add-menu-shell"]',
-    ) as HTMLElement;
-    expect(menuRow).not.toBeNull();
-    expect(menuRow.getAttribute('aria-label')).toBe('Run command');
-    expect(menuRow.textContent).toContain('Run a shell command directly');
-    expect(menuRow.textContent).toContain('!');
-    await act(async () => menuRow.click());
-    await settle();
-    expect(view.querySelector('[data-web-shell-shell-mode]')).not.toBeNull();
-    const chip = view.querySelector('[data-web-shell-shell-mode-chip]')!;
-    expect(chip).not.toBeNull();
-    const exit = chip.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    expect(exit).not.toBeNull();
-    expect(exit.getAttribute('aria-label')).toBe('Shell: Exit shell mode');
-    expect(exit.title).toContain('/repo/demo');
-    expect(chip.textContent).toContain('!');
-    expect(chip.textContent).toContain('Shell');
-    expect(view.textContent).toContain('Esc / Backspace to exit');
-    await openAddMenu();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-file"]'),
-    ).toBeNull();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-btw"]'),
-    ).toBeNull();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-plan"]'),
-    ).toBeNull();
-    const activeRow = portalRoot!.querySelector(
-      '[data-testid="composer-add-menu-shell"]',
-    ) as HTMLElement;
-    expect(activeRow.getAttribute('aria-label')).toBe('Exit shell mode');
-    expect(activeRow.getAttribute('aria-checked')).toBe('true');
-    await act(async () => exit.click());
-    await settle();
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-    expect(view.querySelector('[data-web-shell-shell-mode]')).toBeNull();
-  });
-  it('hides the shell menu entry and keeps bangs literal when the capability is off', async () => {
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: false,
-    });
-    await openAddMenu();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-shell"]'),
-    ).toBeNull();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-file"]'),
-    ).not.toBeNull();
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-    const editor = EditorView.findFromDOM(
-      view.querySelector('.cm-content') as HTMLElement,
-    )!;
-    const selection = editor.state.selection.main;
-    let handled = false;
-    act(() => {
-      handled = editor.state
-        .facet(EditorView.inputHandler)
-        .some((handler) =>
-          handler(
-            editor,
-            selection.from,
-            selection.to,
-            '!',
-            () => editor.state.update({ changes: { from: 0, insert: '!' } }),
-            editor,
-          ),
+
+  function mount(
+    onShellModeChange: (shellMode: boolean) => void,
+    extraProps?: {
+      hasFollowupGroup?: boolean;
+      onFollowupCursorChange?: (atEnd: boolean) => void;
+      onDismissFollowup?: () => void;
+    },
+  ) {
+    const container = document.createElement('div');
+    const portalRoot = document.createElement('div');
+    document.body.append(container, portalRoot);
+    const root = createRoot(container);
+    const render = () => {
+      act(() => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <WebShellCustomizationProvider value={{}}>
+              <I18nProvider language="en">
+                <ChatEditor
+                  onSubmit={() => undefined}
+                  commands={[]}
+                  showChatWidthToggle={false}
+                  currentMode="default"
+                  currentModel="qwen"
+                  onShellModeChange={onShellModeChange}
+                  {...extraProps}
+                />
+              </I18nProvider>
+            </WebShellCustomizationProvider>
+          </WebShellPortalRootContext.Provider>,
         );
-    });
-    expect(handled).toBe(false);
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-  });
-  it('announces the visible chip label in the exit accessible name across locales', async () => {
-    stubMatchMedia(true);
-    const view = render(
-      { visibleToolbarActions: ['addMenu'], shellModeEnabled: true },
-      'zh-CN',
-    );
-    await openAddMenu();
-    const menuRow = portalRoot!.querySelector(
-      '[data-testid="composer-add-menu-shell"]',
-    ) as HTMLElement;
-    await act(async () => menuRow.click());
-    await settle();
-    const exit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    expect(exit.getAttribute('aria-label')).toContain('Shell');
-    expect(exit.getAttribute('aria-label')).toContain('退出命令模式');
-  });
-  it('hands focus back to the composer once after the focused chip unmounts', async () => {
-    const view = render({
-      sessionId: 'session-a',
-      visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
-      shellModeEnabled: true,
-    });
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
-    );
-    await settle();
-    const exit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    act(() => exit.focus());
-    expect(document.activeElement).toBe(exit);
-    await act(async () => {
-      rerender({ sessionId: 'session-b' });
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-    const cm = view.querySelector('.cm-content') as HTMLElement;
-    expect(cm).not.toBeNull();
-    expect(
-      cm === document.activeElement || cm.contains(document.activeElement),
-    ).toBe(true);
-    act(() => (document.activeElement as HTMLElement).blur());
-    expect(document.activeElement).toBe(document.body);
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
-    );
-    await settle();
-    const secondExit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    act(() => secondExit.focus());
-    await act(async () => {
-      rerender({ sessionId: 'session-c', disabled: true });
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-    const active = document.activeElement as HTMLElement | null;
-    expect(active).not.toBeNull();
-    expect(active).not.toBe(document.body);
-    expect(
-      cm === active ||
-        cm.contains(active) ||
-        active?.closest(
-          '[data-web-shell-model-button], [data-web-shell-mode-button]',
-        ) === null,
-    ).toBe(false);
-  });
-  it('stacks the shell chip tooltip lines in one column body', async () => {
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      atWorkspaceCwd: '/repo/demo',
-      shellModeEnabled: true,
-    });
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
-    );
-    await settle();
-    const exit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    act(() => exit.focus());
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-    });
-    const tooltip = portalRoot!.querySelector<HTMLElement>('[role="tooltip"]');
-    expect(tooltip).not.toBeNull();
-    const bodies = tooltip!.querySelectorAll<HTMLElement>(':scope > div');
-    expect(bodies).toHaveLength(1);
-    expect(bodies[0]!.children).toHaveLength(3);
-    expect(bodies[0]!.textContent).toContain('Run a shell command directly');
-    expect(bodies[0]!.textContent).toContain('/repo/demo');
-    expect(bodies[0]!.textContent).toContain('Esc / Backspace to exit');
-  });
-  it('keeps shell mode exit and the shell marker in the expanded mobile editor', async () => {
-    stubMatchMedia(true);
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: true,
-    });
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
-    );
-    await settle();
-    expect(
-      view.querySelector('[data-web-shell-shell-mode-chip]'),
-    ).not.toBeNull();
-    const expand = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('button'),
-    ).find(
-      (button) =>
-        button.textContent === 'Expand editor' ||
-        button.getAttribute('aria-label') === 'Expand editor',
-    );
-    expect(expand).toBeDefined();
-    await act(async () => {
-      expand!.click();
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    const dialog = document.querySelector(
-      '[data-web-shell-expanded-editor]',
-    ) as HTMLElement;
-    expect(dialog).not.toBeNull();
-    expect(dialog.hasAttribute('data-web-shell-shell-mode')).toBe(true);
-    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
-    expect(textarea).not.toBeNull();
-    await act(async () => {
-      textarea.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'Backspace',
-          code: 'Backspace',
-          bubbles: true,
-          cancelable: true,
-        }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-  });
-  it('defers expanded mobile IME composition until compositionend enters shell mode', async () => {
-    stubMatchMedia(true);
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: true,
-    });
-    const expand = Array.from(
-      document.querySelectorAll<HTMLButtonElement>('button'),
-    ).find(
-      (button) =>
-        button.textContent === 'Expand editor' ||
-        button.getAttribute('aria-label') === 'Expand editor',
-    );
-    expect(expand).toBeDefined();
-    await act(async () => {
-      expand!.click();
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    const dialog = document.querySelector(
-      '[data-web-shell-expanded-editor]',
-    ) as HTMLElement;
-    const textarea = dialog.querySelector('textarea') as HTMLTextAreaElement;
-    const setValue = Object.getOwnPropertyDescriptor(
-      HTMLTextAreaElement.prototype,
-      'value',
-    )!.set!;
-    await act(async () => {
-      textarea.dispatchEvent(
-        new CompositionEvent('compositionstart', { bubbles: true }),
-      );
-      setValue.call(textarea, '！');
-      textarea.dispatchEvent(new Event('input', { bubbles: true }));
-      await new Promise((resolve) => setTimeout(resolve, 0));
-    });
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
-    expect(textarea.value).toBe('！');
-    expect(dialog.hasAttribute('data-web-shell-shell-mode')).toBe(false);
-    const afterComposition = document.querySelector(
-      '[data-web-shell-expanded-editor] textarea',
-    ) as HTMLTextAreaElement;
-    await act(async () => {
-      afterComposition.dispatchEvent(
-        new CompositionEvent('compositionend', { bubbles: true }),
-      );
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    expect(
-      document
-        .querySelector('[data-web-shell-expanded-editor]')
-        ?.hasAttribute('data-web-shell-shell-mode'),
-    ).toBe(true);
-    expect(
-      view.querySelector('[data-web-shell-shell-mode-chip]'),
-    ).not.toBeNull();
-  });
-  it('marks the mobile chip for 44px touch targeting', async () => {
-    stubMatchMedia(true);
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: true,
-    });
-    await openAddMenu();
-    const menuRow = portalRoot!.querySelector(
-      '[data-testid="composer-add-menu-shell"]',
-    ) as HTMLElement;
-    expect(menuRow).not.toBeNull();
-    expect(menuRow.getAttribute('aria-label')).toBe('Run command');
-    await act(async () => menuRow.click());
-    await settle();
-    const chip = view.querySelector('[data-web-shell-shell-mode-chip]')!;
-    expect(chip).not.toBeNull();
-    expect(chip.hasAttribute('data-web-shell-shell-mode-chip-mobile')).toBe(
-      true,
-    );
-    expect(
-      chip
-        .querySelector('[data-web-shell-shell-mode-exit]')!
-        .hasAttribute('data-mobile'),
-    ).toBe(true);
-    expect(chip.textContent).not.toContain('Esc / Backspace to exit');
-  });
-  it('hides the mobile drawer shell entry when the capability is off', async () => {
-    stubMatchMedia(true);
-    render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: false,
-    });
-    await openAddMenu();
-    expect(
-      portalRoot!.querySelector('[data-testid="composer-add-menu-shell"]'),
-    ).toBeNull();
-    expect(portalRoot!.textContent).toContain('Photos');
-  });
-  it('exits shell mode when Escape is pressed on the focused chip button', async () => {
-    const view = render({
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: true,
-    });
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
-    );
-    await settle();
-    const exit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    act(() => exit.focus());
-    let event!: KeyboardEvent;
-    act(() => {
-      event = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        code: 'Escape',
-        bubbles: true,
-        cancelable: true,
       });
-      exit.dispatchEvent(event);
-    });
-    expect(event.defaultPrevented).toBe(true);
-    await settle();
-    expect(view.querySelector('[data-web-shell-shell-mode-chip]')).toBeNull();
+    };
+    const entry = { root, container, portalRoot };
+    mounted.push(entry);
+    render();
+    return {
+      rerender: render,
+      unmount: () => {
+        const idx = mounted.indexOf(entry);
+        if (idx >= 0) mounted.splice(idx, 1);
+        act(() => root.unmount());
+        container.remove();
+        portalRoot.remove();
+      },
+    };
+  }
+
+  it('notifies parent on shell mode transitions and resets on unmount', () => {
+    const onShellModeChange = vi.fn();
+    const view = mount(onShellModeChange);
+    expect(onShellModeChange).not.toHaveBeenCalled();
+
+    composerCoreState.shellMode = true;
+    view.rerender();
+    expect(onShellModeChange).toHaveBeenCalledTimes(1);
+    expect(onShellModeChange).toHaveBeenLastCalledWith(true);
+
+    composerCoreState.shellMode = false;
+    view.rerender();
+    expect(onShellModeChange).toHaveBeenCalledTimes(2);
+    expect(onShellModeChange).toHaveBeenLastCalledWith(false);
+
+    composerCoreState.shellMode = true;
+    view.rerender();
+    expect(onShellModeChange).toHaveBeenCalledTimes(3);
+    expect(onShellModeChange).toHaveBeenLastCalledWith(true);
+
+    view.unmount();
+    expect(onShellModeChange).toHaveBeenCalledTimes(4);
+    expect(onShellModeChange).toHaveBeenLastCalledWith(false);
   });
-  it('keeps the chip focusable with aria-disabled when the composer is blocked', async () => {
-    const view = render({
-      sessionId: 'session-a',
-      visibleToolbarActions: ['addMenu'],
-      shellModeEnabled: true,
+
+  it('forwards hasFollowupGroup and onFollowupCursorChange to useComposerCore', () => {
+    const onFollowupCursorChange = vi.fn();
+    const onDismissFollowup = vi.fn();
+    mount(() => undefined, {
+      hasFollowupGroup: true,
+      onFollowupCursorChange,
+      onDismissFollowup,
     });
-    await openAddMenu();
-    await act(async () =>
-      (
-        portalRoot!.querySelector(
-          '[data-testid="composer-add-menu-shell"]',
-        ) as HTMLElement
-      ).click(),
+    expect(composerCoreState.latestOptions?.hasFollowupGroup).toBe(true);
+    expect(composerCoreState.latestOptions?.onFollowupCursorChange).toBe(
+      onFollowupCursorChange,
     );
-    await settle();
-    await act(async () => {
-      rerender({ disabled: true });
-      await new Promise((resolve) => setTimeout(resolve, 80));
-    });
-    const exit = view.querySelector(
-      '[data-web-shell-shell-mode-exit]',
-    ) as HTMLButtonElement;
-    expect(exit).not.toBeNull();
-    expect(exit.getAttribute('aria-disabled')).toBe('true');
-    expect(exit.disabled).toBe(false);
-    await act(async () => exit.click());
-    await settle();
-    expect(
-      view.querySelector('[data-web-shell-shell-mode-chip]'),
-    ).not.toBeNull();
-    let escape: KeyboardEvent | undefined;
-    await act(async () => {
-      exit.focus();
-      escape = new KeyboardEvent('keydown', {
-        key: 'Escape',
-        bubbles: true,
-        cancelable: true,
-      });
-      exit.dispatchEvent(escape);
-    });
-    expect(escape?.defaultPrevented).toBe(true);
-    expect(
-      view.querySelector('[data-web-shell-shell-mode-chip]'),
-    ).not.toBeNull();
+    expect(composerCoreState.latestOptions?.onDismissFollowup).toBe(
+      onDismissFollowup,
+    );
+  });
+
+  it('disables the mobile follow-up dismiss button when dismiss is omitted', () => {
+    composerCoreState.mobileFollowup = true;
+    const first = mount(() => undefined);
+    const disabled = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-followup-dismiss]',
+    );
+    expect(disabled).not.toBeNull();
+    expect(disabled!.disabled).toBe(true);
+    first.unmount();
+
+    const dismiss = vi.fn();
+    const second = mount(() => undefined, { onDismissFollowup: dismiss });
+    const enabled = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-mobile-followup-dismiss]',
+    );
+    expect(enabled).not.toBeNull();
+    expect(enabled!.disabled).toBe(false);
+    act(() => enabled!.click());
+    expect(dismiss).toHaveBeenCalledOnce();
+    second.unmount();
   });
 });

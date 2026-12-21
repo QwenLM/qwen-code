@@ -78,6 +78,8 @@ export type ComposerHarnessProps = {
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
   /** Reports the value of the composer textarea on every blur. */
   onBlurObserved?: (valueAtBlur: string) => void;
   /** Receives the hook result of every render. */
@@ -112,6 +114,8 @@ export function ComposerHarness({
   attachmentsEnabled,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
 }: ComposerHarnessProps) {
   const composer = useComposerCore({
     onSubmit,
@@ -134,6 +138,8 @@ export function ComposerHarness({
     attachmentsEnabled,
     followupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
   });
   onComposer?.(composer);
 
