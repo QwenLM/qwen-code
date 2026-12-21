@@ -60,6 +60,7 @@ import {
 } from './managed-local-runtime-cache.js';
 import {
   openManagedLocalState,
+  resetManagedLocalStorageBeforeStartup,
   type ManagedLocalState,
 } from './managed-local-state.js';
 import { captureLogOffset } from './managed-local-storage-doctor.js';
@@ -374,10 +375,37 @@ export async function runManagedLocalServe(
     databasePassword: options.databasePassword,
     databasePasswordFile: options.databasePasswordFile,
   });
+  if (options.resetLocalStorage && database.engine === 'mysql') {
+    throw new Error(
+      '--reset-local-storage only applies to the embedded local H2 database and cannot reset an external MySQL database.',
+    );
+  }
   const runtime = await resolveManagedLocalRuntime();
   const webShellDir = resolveWebShellDir();
   if (!webShellDir)
     throw new Error('The Managed distribution requires built WebShell assets.');
+  if (options.resetLocalStorage) {
+    const resetResult = await resetManagedLocalStorageBeforeStartup(
+      validated.dataDirectory,
+    );
+    if (resetResult.archivePath) {
+      const archivedParts = [
+        ...(resetResult.databaseReset ? ['database'] : []),
+        ...(resetResult.workspacesReset ? ['workspaces'] : []),
+      ];
+      const archivedLabel =
+        archivedParts.length > 0
+          ? archivedParts.join(' and ')
+          : 'storage metadata';
+      writeStdoutLine(
+        `Archived local ${archivedLabel} to ${resetResult.archivePath} (preserved state.json); initializing fresh local storage.`,
+      );
+    } else {
+      writeStdoutLine(
+        `No existing local database or workspaces found under ${resetResult.directory}; initializing fresh local storage.`,
+      );
+    }
+  }
   const databaseSecrets =
     database.engine === 'mysql' && database.password.length > 0
       ? [database.password]
