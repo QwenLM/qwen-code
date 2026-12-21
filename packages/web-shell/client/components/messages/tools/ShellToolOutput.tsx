@@ -119,6 +119,9 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
     !!result?.error ||
     !!result?.signal;
   const cancelled = tool.wasCancelled || result?.outcome === 'cancelled';
+  // A sticky cancellation marker can outlive an active status, and such a card
+  // already labels itself Cancelled, so it keeps the settled spacing.
+  const waiting = active && !cancelled && !output;
   const StatusIcon =
     active && !cancelled
       ? LoaderCircleIcon
@@ -199,7 +202,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
       </div>
       <div
         className={`${styles.expandedCardBody} ${styles.shellBody}${
-          active && !output ? ` ${styles.shellBodyWaiting}` : ''
+          waiting ? ` ${styles.shellBodyWaiting}` : ''
         }`}
       >
         {!command && getToolDescription(tool) && (
@@ -251,7 +254,7 @@ export function ShellToolOutput({ tool }: { tool: ACPToolCall }) {
                 following.current =
                   el.scrollHeight - el.scrollTop - el.clientHeight < 24;
               }}
-              className={`${styles.expandedOutput} ${output || !active ? styles.shellOutput : styles.shellWaiting}`}
+              className={`${styles.expandedOutput} ${waiting ? styles.shellWaiting : styles.shellOutput}`}
               dir={output ? 'ltr' : undefined}
             >
               {output

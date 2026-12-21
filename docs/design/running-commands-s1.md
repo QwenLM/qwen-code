@@ -28,9 +28,12 @@ metric. Two independent reasons:
 Output remains available in the expanded card.
 
 The expanded Shell card uses tighter section gaps and a compact waiting
-placeholder **only while it is active with no output**. Completed, failed and
-cancelled cards keep their existing spacing, including cards that finished with
-no output. The shared tool-group padding is untouched.
+placeholder **only while it is active, not cancelled, and has no output**.
+Completed, failed and cancelled cards keep their existing spacing, including
+cards that finished with no output. Cancellation is checked explicitly because
+the marker is sticky in the transcript merge and can outlive an active status;
+such a card already labels itself Cancelled. The shared tool-group padding is
+untouched.
 
 A collapsed group whose summary is a live Shell row dims its expansion chevron
 slightly, so the affordance is visible without competing with the row content.

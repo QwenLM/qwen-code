@@ -217,6 +217,22 @@ describe('shell result presentation', () => {
       container.querySelector('[class*="shellBody"]')?.className,
     ).not.toContain('shellBodyWaiting');
   });
+  it('keeps settled spacing when a sticky cancellation outlives the active status', () => {
+    render(
+      tool('', {
+        content: undefined,
+        status: 'in_progress',
+        wasCancelled: true,
+      }),
+    );
+    expect(container.textContent).toContain('Cancelled');
+    const pre = container.querySelector('[class*="shellDetails"] > pre');
+    expect(pre?.className).toContain('shellOutput');
+    expect(pre?.className).not.toContain('shellWaiting');
+    expect(
+      container.querySelector('[class*="shellBody"]')?.className,
+    ).not.toContain('shellBodyWaiting');
+  });
   it.each([
     ['cancelled', null],
     ['timed_out', null],
