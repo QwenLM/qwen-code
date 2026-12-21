@@ -79,12 +79,12 @@ public final class ManagedSchema {
         Objects.requireNonNull(expectedTables, "expectedTables");
         try (Connection connection = source.getConnection()) {
             var parsed = parseScripts(ordered);
-            var tables = ManagedSchemaCatalog.tables(connection);
-            if (!tables.isEmpty()) {
-                validateCatalog(connection, ordered, parsed, expectedTables);
+            var catalog = ManagedSchemaCatalog.catalogTables(connection);
+            if (!catalog.tables().isEmpty()) {
+                validateCatalog(connection, ordered, parsed, expectedTables, catalog);
                 return;
             }
-            if (ManagedSchemaCatalog.hasHistory(connection)) {
+            if (catalog.hasHistory()) {
                 throw new SQLException("A history-only catalog is not a fresh Managed database");
             }
             for (MigrationScript script : ordered) {
@@ -123,7 +123,12 @@ public final class ManagedSchema {
         Objects.requireNonNull(connection, "connection");
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Objects.requireNonNull(expectedTables, "expectedTables");
-        validateCatalog(connection, ordered, parseScripts(ordered), expectedTables);
+        validateCatalog(
+                connection,
+                ordered,
+                parseScripts(ordered),
+                expectedTables,
+                ManagedSchemaCatalog.catalogTables(connection));
     }
 
     /**
@@ -278,17 +283,19 @@ public final class ManagedSchema {
             Connection connection,
             List<MigrationScript> ordered,
             ManagedSchemaDdlParser.ParsedDdl parsed,
-            Set<String> expectedTables)
+            Set<String> expectedTables,
+            ManagedSchemaCatalog.CatalogTables catalog)
             throws SQLException {
-        // Exact validation first keeps the usual path free of history lookups.
-        try {
-            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
-        } catch (SQLException exact) {
-            String latest = latestVersion(ordered);
-            if (!ManagedSchemaCatalog.newerMigrationsCompatible(connection, latest)) {
-                throw exact;
-            }
-            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, true);
+        String latest = latestVersion(ordered);
+        var future = catalog.hasHistory()
+                ? ManagedSchemaCatalog.inspectFutureHistory(connection, latest)
+                : ManagedSchemaCatalog.FutureHistory.NONE;
+        if (future.incompatible()) {
+            throw new SQLException(future.message());
+        }
+        ManagedSchemaCatalog.validate(
+                connection, parsed, expectedTables, future.compatible(), catalog.tables());
+        if (future.compatible()) {
             LOG.warn("Managed schema has compatible migrations newer than {}; validated only the"
                     + " schema this distribution ships", latest);
         }

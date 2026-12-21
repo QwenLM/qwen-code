@@ -101,7 +101,22 @@ final class ManagedSchemaCatalog {
                 || version != null && lower(version).contains("mariadb");
     }
 
+    record CatalogTables(Map<String, String> tables, boolean hasHistory) {}
+
+    record FutureHistory(boolean compatible, boolean incompatible, String message) {
+        static final FutureHistory NONE = new FutureHistory(false, false, null);
+        static final FutureHistory COMPATIBLE = new FutureHistory(true, false, null);
+
+        static FutureHistory incompatible(String message) {
+            return new FutureHistory(false, true, message);
+        }
+    }
+
     static Map<String, String> tables(Connection connection) throws SQLException {
+        return catalogTables(connection).tables();
+    }
+
+    static CatalogTables catalogTables(Connection connection) throws SQLException {
         requireApplicationCatalog(connection);
         Map<String, String> tables = new LinkedHashMap<>();
         try (var result =
@@ -120,7 +135,7 @@ final class ManagedSchemaCatalog {
         if (history != null && history.toUpperCase(Locale.ROOT).contains("VIEW")) {
             throw new SQLException("Flyway history must be a table");
         }
-        return tables;
+        return new CatalogTables(tables, history != null);
     }
 
     static boolean hasHistory(Connection connection) throws SQLException {
@@ -160,35 +175,55 @@ final class ManagedSchemaCatalog {
 
     static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
             throws SQLException {
-        if (!hasHistory(connection)) {
-            return false;
-        }
+        return hasHistory(connection) && inspectFutureHistory(connection, latestVersion).compatible();
+    }
+
+    static FutureHistory inspectFutureHistory(Connection connection, String latestVersion)
+            throws SQLException {
         boolean newer = false;
         try (var statement =
                         connection.prepareStatement(
                                 "SELECT version, description, success FROM flyway_schema_history"
-                                        + " WHERE version IS NOT NULL");
+                                        + " WHERE version IS NOT NULL ORDER BY installed_rank");
                 var rows = statement.executeQuery()) {
             while (rows.next()) {
+                String rawVersion = rows.getString(1);
+                String normalized;
                 int order;
                 try {
-                    order = ManagedSchema.compareVersionStrings(rows.getString(1), latestVersion);
+                    normalized = ManagedSchema.normalizeVersion(rawVersion);
+                    order = ManagedSchema.compareVersionStrings(normalized, latestVersion);
                 } catch (IllegalArgumentException invalid) {
-                    return false;
+                    return FutureHistory.incompatible(
+                            "Managed schema history contains invalid version: " + rawVersion);
                 }
                 if (order <= 0) {
                     continue;
                 }
                 String description = rows.getString(2);
-                if (!rows.getBoolean(3)
-                        || description == null
-                        || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
-                    return false;
+                if (!rows.getBoolean(3)) {
+                    return FutureHistory.incompatible(
+                            "Database schema version "
+                                    + normalized
+                                    + " failed and cannot be served by this distribution"
+                                    + " (latest supported: "
+                                    + latestVersion
+                                    + ")");
+                }
+                if (description == null || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    return FutureHistory.incompatible(
+                            "Database schema version "
+                                    + normalized
+                                    + " is newer than or unsupported by this server distribution"
+                                    + " (latest supported: "
+                                    + latestVersion
+                                    + "); an older distribution starts only when every newer"
+                                    + " migration is marked compatible");
                 }
                 newer = true;
             }
         }
-        return newer;
+        return newer ? FutureHistory.COMPATIBLE : FutureHistory.NONE;
     }
 
     static boolean validatePreMigrationCatalog(
@@ -197,7 +232,8 @@ final class ManagedSchemaCatalog {
             Set<String> knownVersions,
             String latestVersion)
             throws SQLException {
-        Map<String, String> actual = tables(connection);
+        CatalogTables catalog = catalogTables(connection);
+        Map<String, String> actual = catalog.tables();
         if (actual.isEmpty()) {
             throw new SQLException("A history-only catalog is not a fresh Managed database");
         }
@@ -216,12 +252,47 @@ final class ManagedSchemaCatalog {
             throw new SQLException(
                     "Managed schema contains unexpected tables before migration: " + unexpected);
         }
-        List<String> applied = appliedHistoryVersions(connection);
+        if (!catalog.hasHistory()) {
+            throw new SQLException(
+                    "Managed schema history has no successfully applied migration version");
+        }
+        List<String> applied = new ArrayList<>();
+        boolean hasNewer = false;
+        boolean allNewerCompatible = true;
+        try (var statement =
+                        connection.prepareStatement(
+                                "SELECT version, description, success FROM flyway_schema_history"
+                                        + " WHERE version IS NOT NULL ORDER BY installed_rank");
+                var rows = statement.executeQuery()) {
+            while (rows.next()) {
+                String rawVersion = rows.getString(1);
+                String description = rows.getString(2);
+                boolean success = rows.getBoolean(3);
+                if (rawVersion != null && !rawVersion.isBlank() && success) {
+                    applied.add(rawVersion.trim());
+                }
+                int order;
+                try {
+                    order = ManagedSchema.compareVersionStrings(rawVersion, latestVersion);
+                } catch (IllegalArgumentException invalid) {
+                    allNewerCompatible = false;
+                    continue;
+                }
+                if (order <= 0) {
+                    continue;
+                }
+                if (!success || description == null || !description.startsWith(COMPATIBLE_DESCRIPTION)) {
+                    allNewerCompatible = false;
+                } else {
+                    hasNewer = true;
+                }
+            }
+        }
         if (applied.isEmpty()) {
             throw new SQLException(
                     "Managed schema history has no successfully applied migration version");
         }
-        boolean compatibleNewer = newerMigrationsCompatible(connection, latestVersion);
+        boolean compatibleNewer = hasNewer && allNewerCompatible;
         for (String rawVersion : applied) {
             String normalized;
             try {
@@ -262,7 +333,16 @@ final class ManagedSchemaCatalog {
     static void validate(
             Connection connection, ParsedDdl parsed, Set<String> expectedTables, boolean allowNewer)
             throws SQLException {
-        Map<String, String> actual = tables(connection);
+        validate(connection, parsed, expectedTables, allowNewer, catalogTables(connection).tables());
+    }
+
+    static void validate(
+            Connection connection,
+            ParsedDdl parsed,
+            Set<String> expectedTables,
+            boolean allowNewer,
+            Map<String, String> actual)
+            throws SQLException {
         boolean views = actual.values().stream()
                 .anyMatch(type -> type.toUpperCase(Locale.ROOT).contains("VIEW"));
         if (allowNewer) {

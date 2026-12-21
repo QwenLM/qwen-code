@@ -12,8 +12,10 @@ import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.FlywayException;
 import org.flywaydb.core.api.MigrationVersion;
+import org.flywaydb.core.api.output.ValidateResult;
 import org.springframework.boot.ApplicationContextFactory;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
@@ -29,6 +31,7 @@ import org.springframework.core.env.PropertySource;
 import org.springframework.core.io.ByteArrayResource;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.core.io.Resource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.yaml.snakeyaml.nodes.MappingNode;
 import org.yaml.snakeyaml.nodes.Node;
 import org.yaml.snakeyaml.nodes.NodeTuple;
@@ -1990,7 +1993,27 @@ public final class ManagedAgentPreflight {
             newerCompatible = false;
         }
         return schemaCheck(schemaVersion(connection), expected, newerCompatible,
-                () -> ManagedSchema.validate(connection));
+                () -> validateSchema(connection));
+    }
+
+    private static void validateSchema(Connection connection) throws SQLException {
+        ValidateResult validation;
+        try {
+            validation = Flyway.configure()
+                    .dataSource(new SingleConnectionDataSource(connection, true))
+                    .locations(ManagedSchema.FLYWAY_LOCATION)
+                    .ignoreMigrationPatterns("*:future")
+                    .load()
+                    .validateWithResult();
+        } catch (FlywayException error) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + error.getMessage(), error);
+        }
+        if (!validation.validationSuccessful) {
+            throw new SQLException(
+                    "Flyway migration validation failed: " + validation.getAllErrorMessages());
+        }
+        ManagedSchema.validate(connection);
     }
 
     private static String schemaVersion(Connection connection) {

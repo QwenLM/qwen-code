@@ -9,10 +9,13 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.COMPATIBLE_V8;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_SQL;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.LITERAL_NULL_DEFAULT_V8;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.REQUIRED_COLUMN_V8;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.V8_SQL;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.applyNewer;
+import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertLiteralNullDefaultAdmitted;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertRequiredColumnRefused;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.assertWritesStillSucceed;
 import static com.alibaba.qwen.code.managedagent.config.ManagedSchemaCompatibleMigrationTest.history;
@@ -43,6 +46,19 @@ class ManagedSchemaCompatibleMigrationMySqlIT {
             applyNewer(database.source(), tempDir, Map.of(REQUIRED_COLUMN_V8, REQUIRED_COLUMN_SQL));
 
             assertRequiredColumnRefused(database.source());
+        }
+    }
+
+    @Test
+    void admitsACompatibleMigrationWithLiteralStringNullDefault(@TempDir Path tempDir)
+            throws Exception {
+        try (var database = new IsolatedManagedSchemaMySqlTestDatabase()) {
+            applyNewer(
+                    database.source(),
+                    tempDir,
+                    Map.of(LITERAL_NULL_DEFAULT_V8, LITERAL_NULL_DEFAULT_SQL));
+
+            assertLiteralNullDefaultAdmitted(database.source());
         }
     }
 }

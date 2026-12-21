@@ -58,7 +58,7 @@ Flyway 从文件名得到描述 `compat add turn note` 并存入 `flyway_schema_
 - 其中至少记录了一个比本发行版最新迁移更新的版本；
 - 每一条这样的记录都执行成功，且描述以 `compat ` 开头。
 
-只要有一条失败记录、baseline 记录、无法解析的版本，或一个未标记的迁移，结果就是 false。
+只要有一条更新的失败记录、更新的 baseline 记录、未标记的更新迁移，或 history 中存在无法解析的版本，结果就是 false；无版本行以及不高于本发行版最新版本的 baseline 记录会被忽略。
 
 | 构建看到的库状态                 | 结果                                         |
 | -------------------------------- | -------------------------------------------- |
@@ -72,7 +72,7 @@ Flyway 从文件名得到描述 `compat add turn note` 并存入 `flyway_schema_
 规则放行更新的库时，结构校验对构建认识的表、列、键、索引、生成列和 CHECK 约束保留全部检查，只容忍：
 
 - 名字以 `ma_` 开头的多余表（视图和其他名字仍然失败）；
-- 已知表上多出的列，但必须可空或有默认值，保证旧构建的 INSERT 仍能成功。多出 `NOT NULL` 且无默认值的列会以
+- 已知表上多出的列，但必须可空或有可用默认值，保证旧构建的 INSERT 仍能成功。多出 `NOT NULL` 且无可用默认值（包括 H2 上显式的 `DEFAULT NULL`，但仍放行字符串常量 `DEFAULT 'NULL'`）的列会以
   `Managed schema column added by a newer migration must be nullable or have a default` 失败。
 
 多余的索引和 CHECK 约束本来就被容忍。
@@ -82,11 +82,13 @@ Flyway 从文件名得到描述 `compat add turn note` 并存入 `flyway_schema_
 - `ManagedSchemaCatalog.validatePreMigrationCatalog` 放行带标记的更新版本及其新增的 `ma_` 表，并返回是否放行。
 - `ManagedSchemaConfiguration.requireSupportedAppliedVersions` 在放行时跳过 `FUTURE_SUCCESS` 记录。
   Flyway 默认的 `ignoreMigrationPatterns`（`*:future`）已经让 `migrate()` 不执行任何东西即可通过。
-- `ManagedSchema.validate` 和 `ManagedSchema.initialize` 先做完全一致校验，常规路径不读 history。
-  只有完全一致校验失败、且规则放行这个库时，才改用超集校验重做一次，并打一条 WARN。
+- `ManagedSchema.validate` 和 `ManagedSchema.initialize` 复用枚举表时得到的 history 存在信息：
+  无 history 的库不读 history，直接做完全一致校验；有 `flyway_schema_history` 的库会独立检查未来版本，
+  即使结构校验能通过（例如仅新增索引的未标记迁移或失败的未来迁移）也一律拒绝；
+  当所有更新迁移均带标记且执行成功时，直接按超集校验一次并打一条 WARN。
   Flyway 路径迁移后的校验也经过 `ManagedSchema.validate`。
-- `ManagedAgentPreflight.schemaCheck` 遇到更新版本全部带标记的库时，在 server 同款校验通过后报 WARN，
-  其余情况仍报 FAIL。
+- `ManagedAgentPreflight.schemaCheck` 遇到更新版本全部带标记的库时，在只读 Flyway 校验（忽略 `*:future`）与
+  `ManagedSchema.validate` 均通过后报 WARN，其余情况仍报 FAIL。
 
 ### 作者规则
 
@@ -111,10 +113,13 @@ Flyway 从文件名得到描述 `compat add turn note` 并存入 `flyway_schema_
   - 同一个 `V8` 去掉标记后被拒；
   - 执行失败的带标记 `V8` 被拒；
   - 带标记的 `V8` 之后跟一个未标记的 `V9` 被拒；
-  - 带标记但新增 `NOT NULL` 无默认值列的 `V8` 被拒；
+  - 带标记但新增 `NOT NULL` 无默认值列（以及 H2 上的 `NOT NULL DEFAULT NULL`）的 `V8` 被拒，
+    同时 `NOT NULL DEFAULT 'NULL'` 字符串常量被放行；
+  - 带标记但新增非 `ma_` 表的 `V8` 被拒；
+  - 未标记且仅新增普通索引或 `UNIQUE` 索引的 `V8` 在嵌入式 `ManagedSchema.initialize` / `validate` 路径同样被拒；
   - 同一个带标记的 `V8` 在没有 Flyway history 的情况下应用，被拒。
 - 契约测试：用 Flyway 逐个应用发布链中带标记的迁移，并用它之前的前缀做校验。
-- `ManagedAgentPreflightTest` 覆盖 WARN 和 FAIL 两种结果。
+- `ManagedAgentPreflightTest` 覆盖 WARN 和 FAIL 两种结果，包括兼容 `V8` 库上已发布迁移 checksum 被篡改的 FAIL 场景。
 - `ManagedSchemaCompatibleMigrationMySqlIT` 在 MySQL 8.4 上重复放行与拒绝，列默认值来自 Connector/J 元数据。
 
 ## 验收标准

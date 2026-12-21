@@ -42,6 +42,9 @@ class ManagedSchemaCompatibleMigrationTest {
     static final String REQUIRED_COLUMN_V8 = "V8__compat_add_required_note.sql";
     static final String REQUIRED_COLUMN_SQL =
             "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL;\n";
+    static final String LITERAL_NULL_DEFAULT_V8 = "V8__compat_add_literal_null_note.sql";
+    static final String LITERAL_NULL_DEFAULT_SQL =
+            "ALTER TABLE ma_turn ADD COLUMN literal_note VARCHAR(64) NOT NULL DEFAULT 'NULL';\n";
 
     @Test
     void shippedDistributionStartsOnACompatibleNewerSchemaWithoutMigrating(@TempDir Path tempDir)
@@ -107,6 +110,103 @@ class ManagedSchemaCompatibleMigrationTest {
         applyNewer(source, tempDir, Map.of(REQUIRED_COLUMN_V8, REQUIRED_COLUMN_SQL));
 
         assertRequiredColumnRefused(source);
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatAddsARequiredColumnWithSqlNullDefault(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(
+                source,
+                tempDir,
+                Map.of(
+                        REQUIRED_COLUMN_V8,
+                        "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL DEFAULT NULL;\n"));
+
+        assertRequiredColumnRefused(source);
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasRootCauseMessage(
+                        "Managed schema column added by a newer migration must be nullable or have"
+                                + " a default: ma_turn.required_note");
+    }
+
+    @Test
+    void admitsACompatibleMigrationWithLiteralStringNullDefault(@TempDir Path tempDir)
+            throws Exception {
+        DataSource source = source();
+        applyNewer(source, tempDir, Map.of(LITERAL_NULL_DEFAULT_V8, LITERAL_NULL_DEFAULT_SQL));
+
+        assertLiteralNullDefaultAdmitted(source);
+    }
+
+    @Test
+    void refusesAnUnmarkedIndexOnlyNewerMigrationOnEmbeddedPaths(@TempDir Path tempDir)
+            throws Exception {
+        for (String[] ddlCase :
+                new String[][] {
+                    {"non-unique", "CREATE INDEX idx_ma_turn_only_status ON ma_turn (status);\n"},
+                    {
+                        "unique",
+                        "CREATE UNIQUE INDEX uk_ma_turn_only_prompt ON ma_turn (tenant_id, prompt_id);\n"
+                    }
+                }) {
+            DataSource source = source();
+            applyNewer(
+                    source,
+                    tempDir.resolve(ddlCase[0]),
+                    Map.of("V8__add_turn_index.sql", ddlCase[1]));
+
+            assertThatThrownBy(() -> startShipped(source))
+                    .as(ddlCase[0] + " flyway")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("Database schema version 8 is newer than or unsupported");
+            assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                    .as(ddlCase[0] + " initialize")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage(
+                            "Database schema version 8 is newer than or unsupported by this server"
+                                    + " distribution (latest supported: "
+                                    + ManagedSchema.latestVersion()
+                                    + "); an older distribution starts only when every newer"
+                                    + " migration is marked compatible");
+            assertThatThrownBy(() -> ManagedSchema.validate(source))
+                    .as(ddlCase[0] + " validate")
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasRootCauseMessage(
+                            "Database schema version 8 is newer than or unsupported by this server"
+                                    + " distribution (latest supported: "
+                                    + ManagedSchema.latestVersion()
+                                    + "); an older distribution starts only when every newer"
+                                    + " migration is marked compatible");
+        }
+    }
+
+    @Test
+    void refusesACompatibleMigrationThatAddsANonManagedTable(@TempDir Path tempDir) throws Exception {
+        DataSource source = source();
+        String rogueTableSql =
+                """
+                CREATE TABLE rogue_turn_note (
+                    note_id VARCHAR(64) NOT NULL,
+                    PRIMARY KEY (note_id)
+                ) ENGINE=InnoDB;
+                """;
+        applyNewer(source, tempDir, Map.of("V8__compat_add_rogue_table.sql", rogueTableSql));
+
+        assertThatThrownBy(() -> startShipped(source))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Managed schema validation failed");
+        assertThatThrownBy(() -> ManagedSchema.initialize(source))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("only newer ma_ tables")
+                .hasMessageContaining("rogue_turn_note");
+        assertThatThrownBy(() -> ManagedSchema.validate(source))
+                .isInstanceOf(IllegalStateException.class)
+                .rootCause()
+                .hasMessageContaining("only newer ma_ tables")
+                .hasMessageContaining("rogue_turn_note");
     }
 
     @Test
@@ -177,6 +277,23 @@ class ManagedSchemaCompatibleMigrationTest {
         assertThat(jdbc.queryForMap("SELECT turn_note, note_revision FROM ma_turn"))
                 .containsEntry("turn_note", null)
                 .containsEntry("note_revision", 0L);
+    }
+
+    static void assertLiteralNullDefaultAdmitted(DataSource source) {
+        startShipped(source);
+        ManagedSchema.initialize(source);
+        ManagedSchema.validate(source);
+
+        JdbcTemplate jdbc = new JdbcTemplate(source);
+        jdbc.update(
+                "INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json,"
+                        + " payload_digest, status, gmt_create, gmt_modified)"
+                        + " VALUES ('local', 'sess-null', 'turn-null', 'prompt-null', '[]',"
+                        + " 'digest-null', 'COMPLETED', 1000, 1000)");
+        assertThat(jdbc.queryForObject(
+                        "SELECT literal_note FROM ma_turn WHERE turn_id = 'turn-null'",
+                        String.class))
+                .isEqualTo("NULL");
     }
 
     static void assertRequiredColumnRefused(DataSource source) {

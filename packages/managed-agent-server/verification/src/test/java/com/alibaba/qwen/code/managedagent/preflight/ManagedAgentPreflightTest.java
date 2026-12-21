@@ -1606,6 +1606,57 @@ class ManagedAgentPreflightTest {
     }
 
     @Test
+    void failsPreflightWhenShippedMigrationChecksumMismatchesUnderCompatibleNewerSchema()
+            throws Exception {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:preflight-compatible-checksum-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        Flyway.configure().dataSource(source)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+        String latest = ManagedSchema.latestVersion();
+        try (Connection connection = source.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute("ALTER TABLE ma_turn ADD COLUMN turn_note VARCHAR(64) NULL");
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (999, '999', 'compat add turn note', 'SQL',"
+                    + " 'V999__compat_add_turn_note.sql', 0, 'test', 0, TRUE)");
+            assertEquals(ManagedAgentPreflight.Status.WARN,
+                    ManagedAgentPreflight.schemaCheck(connection, latest).status());
+
+            statement.execute("UPDATE flyway_schema_history"
+                    + " SET checksum = checksum + 1 WHERE version = '" + latest + "'");
+            ManagedAgentPreflight.Check mismatched =
+                    ManagedAgentPreflight.schemaCheck(connection, latest);
+            assertEquals(ManagedAgentPreflight.Status.FAIL, mismatched.status());
+            assertTrue(mismatched.detail().contains("checksum mismatch"), mismatched.detail());
+        }
+    }
+
+    @Test
+    void failsPreflightWhenCompatibleNewerMigrationAddsRequiredSqlNullDefaultOnH2()
+            throws Exception {
+        JdbcDataSource source = new JdbcDataSource();
+        source.setURL("jdbc:h2:mem:preflight-compatible-null-def-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        Flyway.configure().dataSource(source)
+                .locations(ManagedSchema.FLYWAY_LOCATION).load().migrate();
+        try (Connection connection = source.getConnection();
+                Statement statement = connection.createStatement()) {
+            statement.execute(
+                    "ALTER TABLE ma_turn ADD COLUMN required_note VARCHAR(64) NOT NULL DEFAULT NULL");
+            statement.execute("INSERT INTO flyway_schema_history (installed_rank, version,"
+                    + " description, type, script, checksum, installed_by, execution_time,"
+                    + " success) VALUES (999, '999', 'compat add required note', 'SQL',"
+                    + " 'V999__compat_add_required_note.sql', 0, 'test', 0, TRUE)");
+            ManagedAgentPreflight.Check check =
+                    ManagedAgentPreflight.schemaCheck(connection, ManagedSchema.latestVersion());
+            assertEquals(ManagedAgentPreflight.Status.FAIL, check.status());
+            assertTrue(check.detail().contains("ma_turn.required_note"), check.detail());
+        }
+    }
+
+    @Test
     void rejectsOpenModeOnANonLoopbackBind() {
         MockEnvironment environment = new MockEnvironment();
         environment.setProperty("server.address", "0.0.0.0");

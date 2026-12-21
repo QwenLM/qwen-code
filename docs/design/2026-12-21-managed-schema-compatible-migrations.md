@@ -79,8 +79,9 @@ true only when:
   migration, and
 - every such row succeeded and has a description starting with `compat `.
 
-A failed row, a baseline row, an unparsable version, or one unmarked migration
-makes it false.
+Any newer row that failed, is a baseline, or lacks the marker — or any
+unparsable version in history — makes it false. Versionless rows and baseline
+rows at or below the distribution's latest version are ignored.
 
 | Database state seen by a build            | Result                                                            |
 | ----------------------------------------- | ----------------------------------------------------------------- |
@@ -98,7 +99,8 @@ the build knows, and tolerates only:
 - extra tables whose names start with `ma_` (views and other names still fail);
 - extra columns on known tables that are nullable or have a default, so the
   older build's inserts keep working. An extra `NOT NULL` column without a
-  default fails with
+  usable default (including an explicit `DEFAULT NULL` on H2, while preserving
+  a string literal such as `DEFAULT 'NULL'`) fails with
   `Managed schema column added by a newer migration must be nullable or have a default`.
 
 Extra indexes and CHECK constraints were already tolerated.
@@ -111,14 +113,19 @@ Extra indexes and CHECK constraints were already tolerated.
   `FUTURE_SUCCESS` rows when that report is true. Flyway's default
   `ignoreMigrationPatterns` (`*:future`) already lets `migrate()` pass without
   running anything.
-- `ManagedSchema.validate` and `ManagedSchema.initialize` validate exactly
-  first, so the usual path reads no history. Only when exact validation fails
-  and the rule admits the database do they repeat it as a superset and log one
-  WARN. The post-migration validation in the Flyway path goes through
+- `ManagedSchema.validate` and `ManagedSchema.initialize` reuse the
+  history-table presence observed while enumerating tables: history-free
+  catalogs read no history and run exact validation, while catalogs with
+  `flyway_schema_history` inspect future versions independently so unmarked or
+  failed migrations (including index-only changes) are refused even when exact
+  structural validation would pass. When all newer migrations are marked and
+  succeeded, they validate once as a superset and log one WARN. The
+  post-migration validation in the Flyway path goes through
   `ManagedSchema.validate`.
 - `ManagedAgentPreflight.schemaCheck` reports a newer database whose newer
-  migrations are all marked as WARN after the server's validation passes, and
-  keeps FAIL otherwise.
+  migrations are all marked as WARN after both read-only Flyway validation
+  (ignoring `*:future`) and `ManagedSchema.validate` pass, and keeps FAIL
+  otherwise.
 
 ### Rules for Authors
 
@@ -153,11 +160,16 @@ A migration may be marked only when all of these hold:
   - the same `V8` without the marker is refused;
   - a failed marked `V8` is refused;
   - a marked `V8` followed by an unmarked `V9` is refused;
-  - a marked `V8` adding a `NOT NULL` column without a default is refused;
+  - a marked `V8` adding a `NOT NULL` column without a default (or with
+    `DEFAULT NULL` on H2) is refused, while `DEFAULT 'NULL'` is admitted;
+  - a marked `V8` adding a non-`ma_` table is refused;
+  - an unmarked index-only (or `UNIQUE`-index-only) `V8` is refused on the
+    embedded `ManagedSchema.initialize` / `validate` paths as well;
   - the same marked `V8` applied without Flyway history is refused.
 - A contract test applies each shipped marked migration with Flyway and validates
   the previous prefix against it.
-- `ManagedAgentPreflightTest` covers the WARN and FAIL outcomes.
+- `ManagedAgentPreflightTest` covers the WARN and FAIL outcomes, including a
+  compatible `V8` database whose shipped migration checksum was altered.
 - `ManagedSchemaCompatibleMigrationMySqlIT` repeats the admission and refusal on
   MySQL 8.4, where column defaults come from Connector/J metadata.
 

@@ -105,7 +105,8 @@ final class ManagedSchemaCatalogSnapshot {
             boolean mariaDb)
             throws SQLException {
         boolean nativeDatabase = "MySQL".equals(product) || mariaDb;
-        Map<String, Map<String, ColumnMeta>> columns = loadColumns(connection, expectedTables);
+        boolean mysql = "MySQL".equals(product) && !mariaDb;
+        Map<String, Map<String, ColumnMeta>> columns = loadColumns(connection, expectedTables, mysql);
         Map<String, Map<String, Boolean>> unsignedColumns = new HashMap<>();
         Map<String, Map<String, String>> columnCollations = new HashMap<>();
         Map<String, Map<String, String>> generatedExpressions = new HashMap<>();
@@ -159,7 +160,7 @@ final class ManagedSchemaCatalogSnapshot {
     }
 
     private static Map<String, Map<String, ColumnMeta>> loadColumns(
-            Connection connection, Set<String> expectedTables) throws SQLException {
+            Connection connection, Set<String> expectedTables, boolean mysql) throws SQLException {
         Map<String, Map<String, ColumnMeta>> result = new HashMap<>();
         try (var rows = connection.getMetaData().getColumns(
                 connection.getCatalog(), connection.getSchema(), "%", "%")) {
@@ -180,11 +181,20 @@ final class ManagedSchemaCatalogSnapshot {
                         rows.getString("TYPE_NAME"),
                         rows.getInt("NULLABLE") == DatabaseMetaData.columnNoNulls,
                         "YES".equals(rows.getString("IS_AUTOINCREMENT")),
-                        rows.getString("COLUMN_DEF") != null);
+                        hasUsableDefault(rows.getString("COLUMN_DEF"), mysql));
                 result.computeIfAbsent(table, ignored -> new HashMap<>()).put(column, meta);
             }
         }
         return result;
+    }
+
+    private static boolean hasUsableDefault(String columnDef, boolean mysql) {
+        if (columnDef == null) {
+            return false;
+        }
+        // MySQL stores string defaults unquoted (DEFAULT 'NULL' -> "NULL") and rejects NOT NULL DEFAULT NULL;
+        // H2 returns SQL expressions (DEFAULT NULL -> "NULL", DEFAULT 'NULL' -> "'NULL'").
+        return mysql || !"NULL".equalsIgnoreCase(columnDef.trim());
     }
 
     private static void loadInformationSchemaColumns(
