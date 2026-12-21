@@ -103,6 +103,57 @@ describe('model-setting-target compactionModel helpers', () => {
     expect(result.compactionUserScopeSet).toBe(false);
   });
 
+  it('reads fastModel and compactionModel from targetedWorkspaceSettings over workspaceSettings', () => {
+    const workspaceSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:primary-fast',
+        workspace: 'openai:primary-fast',
+      }),
+      makeSetting('compactionModel', {
+        effective: 'openai:primary-compact',
+        workspace: 'openai:primary-compact',
+      }),
+    ];
+    const targetedWorkspaceSettings = [
+      makeSetting('fastModel', {
+        effective: 'openai:secondary-fast',
+        workspace: 'openai:secondary-fast',
+      }),
+      makeSetting('compactionModel', {
+        effective: 'openai:secondary-compact',
+        workspace: 'openai:secondary-compact',
+      }),
+    ];
+    const providers = [
+      {
+        authType: 'openai',
+        models: [
+          { modelId: 'primary-fast(openai)', baseModelId: 'primary-fast' },
+          { modelId: 'secondary-fast(openai)', baseModelId: 'secondary-fast' },
+          {
+            modelId: 'primary-compact(openai)',
+            baseModelId: 'primary-compact',
+          },
+          {
+            modelId: 'secondary-compact(openai)',
+            baseModelId: 'secondary-compact',
+          },
+        ],
+      },
+    ];
+    const result = readCurrentModelSettings({
+      scope: 'workspace',
+      modelSettingWorkspaceCwd: undefined,
+      secondarySnapshot: undefined,
+      workspaceSettings,
+      targetedWorkspaceSettings,
+      providers,
+      connectionModels: [],
+    });
+    expect(result.currentFastModel).toBe('secondary-fast(openai)');
+    expect(result.currentCompactionModel).toBe('secondary-compact(openai)');
+  });
+
   it('builds compaction picker rows with conditional Use main model, filtered runtimes, and pinned stale entries', () => {
     const withUseMain = buildCompactionPickerModels({
       baseModels: [{ id: 'qwen-plus(openai)', authType: 'openai' }],

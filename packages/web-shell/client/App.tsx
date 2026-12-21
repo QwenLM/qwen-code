@@ -23427,7 +23427,10 @@ export function App({
               auxSlashAction?.kind === 'set' ||
               auxSlashAction?.kind === 'unset'
             ) {
-              if (!projectFeaturesAvailable) {
+              if (
+                !projectFeaturesAvailable &&
+                auxSlashAction.scope === 'workspace'
+              ) {
                 pushToast('info', t('session.workspaceActionUnavailable'));
                 return true;
               }
@@ -25850,12 +25853,20 @@ export function App({
       const pickerModels =
         kind === 'fast' ? fastPickerModels : compactionPickerModels;
       if (
-        !projectFeaturesAvailable ||
+        (!projectFeaturesAvailable && modelSettingScope === 'workspace') ||
         ((kind === 'compaction' || scopedCatalogActive) &&
           pickerModels.some((m) => m.id === modelId && m.disabled))
       )
         return;
       const owner = sessionOwnerGuard.capture();
+      const write = (
+        scope: 'workspace' | 'user',
+        _key: string,
+        value: unknown,
+      ) =>
+        mainVoiceTarget?.route === 'workspace-qualified'
+          ? writeModelSetting(scope, settingKey, value)
+          : setWorkspaceSetting(scope, settingKey, value);
       runAuxModelSettingWrite({
         mode: kind,
         write:
@@ -25867,7 +25878,7 @@ export function App({
                 targetWorkspaceCwd: modelSettingWorkspaceCwd,
                 fallbackUnset: unsetTargetedSettingValue,
               })
-            : writeScopedModelSetting(settingKey, modelId),
+            : writeScopedModelSetting(settingKey, modelId, write),
         isOwnerCurrent: () => owner.isCurrent(),
         onRequiresRestart: () =>
           store.dispatch([
@@ -25879,7 +25890,7 @@ export function App({
           ]),
         reload: () =>
           Promise.all([
-            reloadAfterModelWrite(),
+            reloadAfterModelWrite(reloadTargetedWorkspaceSettings),
             ...(kind === 'fast'
               ? [
                   (scopedCatalogActive
@@ -25900,19 +25911,23 @@ export function App({
     [
       compactionPickerModels,
       fastPickerModels,
+      mainVoiceTarget?.route,
       modelSettingScope,
       modelSettingWorkspaceCwd,
       projectFeaturesAvailable,
       reloadAfterModelWrite,
       reloadProviders,
+      reloadTargetedWorkspaceSettings,
       reportError,
       scopedCatalogActive,
       sessionOwnerGuard,
+      setWorkspaceSetting,
       settingsCatalogProviders.reload,
       store,
       t,
       unsetTargetedSettingValue,
       workspace.client,
+      writeModelSetting,
       writeScopedModelSetting,
     ],
   );

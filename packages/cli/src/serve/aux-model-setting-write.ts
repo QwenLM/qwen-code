@@ -58,6 +58,59 @@ function isEligibleAuxCommandModel(
   return true;
 }
 
+function readPersistedAuxModelSetting(
+  settings: LoadedSettings,
+  scope: SettingScope,
+  key: AuxCommandModelKey,
+): unknown {
+  const file = settings.forScope(scope) as unknown as {
+    settings?: Record<string, unknown>;
+    originalSettings?: Record<string, unknown>;
+  };
+  const scoped = file.originalSettings?.[key] ?? file.settings?.[key];
+  if (scoped !== undefined) return scoped;
+  return (settings.merged as unknown as Record<string, unknown>)[key];
+}
+
+function resolvePinnedAuxModelSelection(
+  persisted: unknown,
+  selector: { authType?: AuthType; modelId: string },
+): { baseUrl: string; authType?: AuthType } | undefined {
+  if (typeof persisted !== 'string' || !persisted.includes('\0')) {
+    return undefined;
+  }
+  const [selectorPart = '', baseUrl = ''] = persisted.trim().split('\0');
+  if (!selectorPart) return undefined;
+  try {
+    const pinned = resolveModelId(selectorPart);
+    if (
+      pinned?.modelId === selector.modelId &&
+      (!selector.authType ||
+        !pinned.authType ||
+        pinned.authType === selector.authType)
+    ) {
+      return {
+        baseUrl,
+        ...(pinned.authType ? { authType: pinned.authType } : {}),
+      };
+    }
+  } catch {
+    // An unparseable pin is not preserved.
+  }
+  return undefined;
+}
+
+function preservePinnedAuxModelSetting(
+  persisted: unknown,
+  requested: string,
+  selector: { authType?: AuthType; modelId: string },
+): string {
+  if (requested.includes('\0')) return requested;
+  return resolvePinnedAuxModelSelection(persisted, selector)
+    ? (persisted as string)
+    : requested;
+}
+
 type CompanionSettingsWriteFactory = (
   settings: LoadedSettings,
 ) => WorkspaceSettingsWrite[];
@@ -109,10 +162,6 @@ export function resolveAuxModelSettingWrites(params: {
   const isSubscriptionSelector =
     parsedSelector?.authType === AuthType.QWEN_SUBSCRIPTION;
 
-  if (!isAcpOption && !isSubscriptionSelector && selectorPart.includes(':')) {
-    return { persistedValue: value };
-  }
-
   const loaded = loadSettings(workspace, {
     skipLoadEnvironment: true,
     skipWorkspaceSettings: !workspaceTrusted,
@@ -125,17 +174,43 @@ export function resolveAuxModelSettingWrites(params: {
   const allModels = models.getAllConfiguredModels();
 
   if (!isAcpOption && !isSubscriptionSelector) {
-    const bareMatches = allModels.filter(
-      (candidate) => candidate.id === selectorPart,
-    );
-    if (bareMatches.length !== 1) {
+    if (!parsedSelector) {
       throw new Error(
         key === 'compactionModel'
           ? 'Compaction model is unavailable'
           : 'Fast model is unavailable',
       );
     }
-    const matched = bareMatches[0]!;
+    const persisted = readPersistedAuxModelSetting(loaded, scope, key);
+    let matches = allModels.filter(
+      (candidate) =>
+        candidate.id === parsedSelector.modelId &&
+        (!parsedSelector.authType ||
+          candidate.authType === parsedSelector.authType) &&
+        (!explicitBaseUrl ||
+          candidate.registryBaseUrl === explicitBaseUrl ||
+          candidate.baseUrl === explicitBaseUrl),
+    );
+    if (!explicitBaseUrl && matches.length > 1) {
+      const pinned = resolvePinnedAuxModelSelection(persisted, parsedSelector);
+      if (pinned?.baseUrl) {
+        const pinnedMatches = matches.filter(
+          (candidate) =>
+            (!pinned.authType || candidate.authType === pinned.authType) &&
+            (candidate.registryBaseUrl === pinned.baseUrl ||
+              candidate.baseUrl === pinned.baseUrl),
+        );
+        if (pinnedMatches.length === 1) matches = pinnedMatches;
+      }
+    }
+    if (matches.length !== 1) {
+      throw new Error(
+        key === 'compactionModel'
+          ? 'Compaction model is unavailable'
+          : 'Fast model is unavailable',
+      );
+    }
+    const matched = matches[0]!;
     if (!isEligibleAuxCommandModel(matched, key)) {
       throw new Error(
         key === 'compactionModel'
@@ -150,7 +225,7 @@ export function resolveAuxModelSettingWrites(params: {
     const persistedValue =
       matched.authType === AuthType.QWEN_SUBSCRIPTION
         ? `${matched.authType}:${matched.id}\0${matched.registryBaseUrl ?? ''}`
-        : trimmed;
+        : preservePinnedAuxModelSetting(persisted, trimmed, parsedSelector);
     return {
       persistedValue,
       ...(companionWriteFactory ? { companionWriteFactory } : {}),

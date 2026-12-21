@@ -1938,21 +1938,6 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         return;
       }
 
-      deps.invalidateServeFeaturesCache();
-      for (const { key, value } of writes) {
-        runtime.bridge.publishWorkspaceEvent({
-          type: 'settings_changed',
-          data: {
-            key,
-            value:
-              key === 'visionModel' && typeof value === 'string'
-                ? publicAuxModelSelectorValue(value)
-                : value,
-            scope: 'workspace',
-          },
-          ...(clientId ? { originatorClientId: clientId } : {}),
-        });
-      }
       let visionSyncFailed = false;
       try {
         visionSyncFailed =
@@ -1972,6 +1957,22 @@ export function registerWorkspaceQualifiedSettingsRoutes(
       } catch (error) {
         if (sendGenerationClosedError(res, error)) return;
         throw error;
+      }
+
+      deps.invalidateServeFeaturesCache();
+      for (const { key, value } of writes) {
+        runtime.bridge.publishWorkspaceEvent({
+          type: 'settings_changed',
+          data: {
+            key,
+            value:
+              key === 'visionModel' && typeof value === 'string'
+                ? publicAuxModelSelectorValue(value)
+                : value,
+            scope: 'workspace',
+          },
+          ...(clientId ? { originatorClientId: clientId } : {}),
+        });
       }
       res.status(200).json({
         key: 'visionBridgeTimeoutMs',

@@ -79,7 +79,17 @@ describe('aux-model-setting-write', () => {
     expect(LIVE_RELOAD_AUX_MODEL_KEYS.has('voiceModel')).toBe(false);
   });
 
-  it('passes through non-aux keys, empty values, and plain non-subscription selectors', () => {
+  it('passes through non-aux keys and empty values without loading settings', () => {
+    expect(
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'visionModel',
+        value: 'openai:qwen-vl',
+        workspaceTrusted: true,
+      }),
+    ).toEqual({ persistedValue: 'openai:qwen-vl' });
+
     expect(
       resolveAuxModelSettingWrites({
         workspace: '/ws',
@@ -89,6 +99,33 @@ describe('aux-model-setting-write', () => {
         workspaceTrusted: true,
       }),
     ).toEqual({ persistedValue: '' });
+
+    expect(loadSettings).not.toHaveBeenCalled();
+  });
+
+  it('validates plain and colon selectors and preserves a matching persisted endpoint pin', () => {
+    const modelProviders = {
+      [AuthType.USE_OPENAI]: [
+        {
+          id: 'qwen-turbo',
+          name: 'Qwen Turbo',
+          baseUrl: 'https://a.example/v1',
+        },
+        {
+          id: 'fast-only-model',
+          name: 'Fast Only',
+          baseUrl: 'https://fast.example/v1',
+          fastOnly: true,
+        },
+        {
+          id: 'vision-only-model',
+          name: 'Vision Only',
+          baseUrl: 'https://vision.example/v1',
+          visionOnly: true,
+        },
+      ],
+    };
+    mockLoadedSettings({ modelProviders });
 
     expect(
       resolveAuxModelSettingWrites({
@@ -100,7 +137,190 @@ describe('aux-model-setting-write', () => {
       }),
     ).toEqual({ persistedValue: 'openai:qwen-turbo' });
 
-    expect(loadSettings).not.toHaveBeenCalled();
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'compactionModel',
+        value: 'openai:fast-only-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Compaction model is not eligible for compaction');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'openai:vision-only-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model is not eligible for fast tasks');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'not-a-model',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model is unavailable');
+
+    mockLoadedSettings({
+      modelProviders: {
+        [AuthType.USE_OPENAI]: [
+          {
+            id: 'qwen-turbo',
+            name: 'Qwen Turbo A',
+            baseUrl: 'https://a.example/v1',
+          },
+          {
+            id: 'qwen-turbo',
+            name: 'Qwen Turbo B',
+            baseUrl: 'https://b.example/v1',
+          },
+        ],
+      },
+      fastModel: 'openai:qwen-turbo\0https://a.example/v1',
+    });
+    expect(
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'qwen-turbo',
+        workspaceTrusted: true,
+      }),
+    ).toEqual({
+      persistedValue: 'openai:qwen-turbo\0https://a.example/v1',
+    });
+
+    const spy = vi
+      .spyOn(ModelsConfig.prototype, 'getAllConfiguredModels')
+      .mockReturnValueOnce([
+        {
+          id: 'shared-id',
+          label: 'OpenAI Shared',
+          authType: AuthType.USE_OPENAI,
+          registryBaseUrl: 'https://proxy.example/v1',
+        } as never,
+        {
+          id: 'shared-id',
+          label: 'OAuth Shared',
+          authType: AuthType.QWEN_OAUTH,
+          registryBaseUrl: 'https://proxy.example/v1',
+        } as never,
+      ]);
+    mockLoadedSettings({
+      fastModel: 'openai:shared-id\0https://proxy.example/v1',
+    });
+    try {
+      expect(
+        resolveAuxModelSettingWrites({
+          workspace: '/ws',
+          scope: SettingScope.Workspace,
+          key: 'fastModel',
+          value: 'shared-id',
+          workspaceTrusted: true,
+        }),
+      ).toEqual({
+        persistedValue: 'openai:shared-id\0https://proxy.example/v1',
+      });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('rejects non-chat and runtime models and applies the scene-less subscription fallback', () => {
+    const modelProviders = {
+      [AuthType.USE_OPENAI]: [
+        { id: 'voice-only-model', name: 'Voice Only', voiceOnly: true },
+        { id: 'image-only-model', name: 'Image Only', imageOnly: true },
+      ],
+      [AuthType.QWEN_SUBSCRIPTION]: [
+        {
+          id: 'sub-chat-no-scenes',
+          name: 'Sub Chat',
+          subscriptionChatModel: true,
+        },
+        {
+          id: 'sub-nonchat-no-scenes',
+          name: 'Sub NonChat',
+          subscriptionChatModel: false,
+        },
+      ],
+    };
+    mockLoadedSettings({ modelProviders });
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'voice-only-model(openai)',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model ACP route is unavailable');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'image-only-model(openai)',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model ACP route is unavailable');
+
+    const chatResult = resolveAuxModelSettingWrites({
+      workspace: '/ws',
+      scope: SettingScope.Workspace,
+      key: 'fastModel',
+      value: 'sub-chat-no-scenes(qwen-subscription)',
+      workspaceTrusted: true,
+    });
+    expect(chatResult.persistedValue).toBe(
+      `qwen-subscription:sub-chat-no-scenes\0${QWEN_SUBSCRIPTION_BASE_URL}`,
+    );
+    expect(typeof chatResult.companionWriteFactory).toBe('function');
+
+    expect(() =>
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'sub-nonchat-no-scenes(qwen-subscription)',
+        workspaceTrusted: true,
+      }),
+    ).toThrow('Fast model ACP route is unavailable');
+  });
+
+  it('rejects runtime snapshot models even when a direct ACP selector matches', () => {
+    mockLoadedSettings({});
+    const spy = vi
+      .spyOn(ModelsConfig.prototype, 'getAllConfiguredModels')
+      .mockReturnValueOnce([
+        {
+          id: 'runtime-model',
+          label: 'Runtime Model',
+          authType: AuthType.USE_OPENAI,
+          isRuntimeModel: true,
+        } as never,
+      ]);
+    try {
+      expect(() =>
+        resolveAuxModelSettingWrites({
+          workspace: '/ws',
+          scope: SettingScope.Workspace,
+          key: 'fastModel',
+          value: 'runtime-model(openai)',
+          workspaceTrusted: true,
+        }),
+      ).toThrow('Fast model ACP route is unavailable');
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('allows fastOnly models for fastModel and rejects them for compactionModel', () => {

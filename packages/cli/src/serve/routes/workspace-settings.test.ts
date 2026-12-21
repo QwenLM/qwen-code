@@ -1632,6 +1632,14 @@ it.each(['failed', 'deferred', 'rejected', 'closed'] as const)(
 );
 
 describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)', () => {
+  const auxModelProviders = {
+    openai: [
+      { id: 'qwen-turbo', name: 'Qwen Turbo' },
+      { id: 'qwen-plus', name: 'Qwen Plus' },
+      { id: 'qwen-vl', name: 'Qwen VL' },
+    ],
+  };
+
   it.each([
     ['fastModel', 'user', 'openai:qwen-turbo'],
     ['fastModel', 'workspace', 'openai:qwen-turbo'],
@@ -1642,7 +1650,9 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
   ] as const)(
     'syncs %s (%s scope) on POST /workspace/settings after persistence',
     async (key, scope, value) => {
-      const { app, persistSetting, syncAuxModel } = makeApp();
+      const { app, persistSetting, syncAuxModel } = makeApp({
+        userSettings: { modelProviders: auxModelProviders },
+      });
       const response = await request(app)
         .post('/workspace/settings')
         .send({ scope, key, value });
@@ -1662,7 +1672,10 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
   it.each(['fastModel', 'compactionModel', 'visionModel'] as const)(
     'marks requiresRestart=true when primary sync fails for %s',
     async (key) => {
-      const { app } = makeApp({ imageSyncStatus: 'failed' });
+      const { app } = makeApp({
+        imageSyncStatus: 'failed',
+        userSettings: { modelProviders: auxModelProviders },
+      });
       const response = await request(app)
         .post('/workspace/settings')
         .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });
@@ -1677,6 +1690,9 @@ describe('live-reload auxiliary models (fastModel, compactionModel, visionModel)
       const { app, reloadModelProviders } = makeQualifiedApp({
         workspaceCwd: '/selected-workspace',
       });
+      vi.mocked(loadSettings).mockReturnValue(
+        makeLoadedSnapshot({ modelProviders: auxModelProviders }),
+      );
       const response = await request(app)
         .post('/workspaces/primary/settings')
         .send({ scope: 'workspace', key, value: 'openai:qwen-turbo' });

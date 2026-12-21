@@ -241,6 +241,7 @@ export function makeQualifiedApp(
       method: string,
       params: Record<string, unknown>,
     ) => Promise<unknown>;
+    generationGuard?: { assertOpen: () => void };
   } = {},
 ) {
   const app = express();
@@ -278,7 +279,7 @@ export function makeQualifiedApp(
           setUserLanguage,
         },
         workspaceService: { reloadModelProviders },
-        generationGuard: undefined,
+        generationGuard: overrides.generationGuard,
       },
     },
   });
