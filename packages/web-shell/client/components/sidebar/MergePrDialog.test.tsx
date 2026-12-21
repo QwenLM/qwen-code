@@ -408,6 +408,137 @@ describe('MergePrDialog', () => {
     ).toBe(true);
   });
 
+  it('keeps Enable auto-merge available on merge queue branches and suppresses unstable hint when auto-merge is already enabled', async () => {
+    for (const status of ['clean', 'has_hooks'] as const) {
+      const queueReady = renderDialog({
+        mergeInfo: makeMergeInfo({
+          mergeStateStatus: status,
+          isMergeQueueEnabled: true,
+        }),
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      const enableAuto = queueReady.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      );
+      expect(enableAuto).not.toBeNull();
+      expect(enableAuto?.disabled).toBe(false);
+      expect(
+        queueReady.portalRoot.querySelector(
+          '[data-web-shell-merge-pr-unstable-hint]',
+        ),
+      ).toBeNull();
+    }
+
+    const queueClean = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'clean',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await act(async () => {
+      queueClean.portalRoot
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-merge-pr-enable-auto]',
+        )!
+        .click();
+      await Promise.resolve();
+    });
+    expect(queueClean.handlers.enableAutoMerge).toHaveBeenCalledWith(
+      expect.objectContaining({ number: 42 }),
+      { method: 'squash', expectedHeadSha: headSha },
+    );
+
+    const queueUnstable = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const queueUnstableBtn =
+      queueUnstable.portalRoot.querySelector<HTMLButtonElement>(
+        '[data-web-shell-merge-pr-enable-auto]',
+      );
+    expect(queueUnstableBtn).not.toBeNull();
+    expect(queueUnstableBtn?.disabled).toBe(false);
+    const queueUnstableHint = queueUnstable.portalRoot.querySelector(
+      '[data-web-shell-merge-pr-unstable-hint]',
+    );
+    expect(queueUnstableHint?.textContent).toContain('merge queue');
+    expect(
+      queueUnstable.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-blocked-hint]',
+      ),
+    ).toBeNull();
+
+    const queueUnstableZh = renderDialog({
+      language: 'zh-CN',
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      queueUnstableZh.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      )?.textContent,
+    ).toContain('合并队列');
+
+    // P3: With auto-merge already enabled, the unstable hint must not say
+    // "Auto-merge is unavailable in this state".
+    const alreadyEnabled = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        autoMergeRequest: {
+          enabledAt: '2026-12-20T00:00:00Z',
+          mergeMethod: 'squash',
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      alreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-auto-active]',
+      ),
+    ).not.toBeNull();
+    expect(
+      alreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      ),
+    ).toBeNull();
+
+    const queueAlreadyEnabled = renderDialog({
+      mergeInfo: makeMergeInfo({
+        mergeStateStatus: 'unstable',
+        isMergeQueueEnabled: true,
+        autoMergeRequest: {
+          enabledAt: '2026-12-20T00:00:00Z',
+          mergeMethod: 'squash',
+        },
+      }),
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(
+      queueAlreadyEnabled.portalRoot.querySelector(
+        '[data-web-shell-merge-pr-unstable-hint]',
+      ),
+    ).toBeNull();
+  });
+
   it('pre-fills GitHub default commit title and description, switches on method change until edited, omits untouched defaults, and sends empty commitMessage when cleared', async () => {
     const defaultCommitMessages = {
       squash: {

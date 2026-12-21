@@ -2767,6 +2767,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'لم تكتمل قواعد الدمج أو الفحوصات بعد. قد يرفض GitHub الدمج المباشر؛ يمكنك تفعيل الدمج التلقائي بدلاً من ذلك.',
   'sidebar.sessionPrMergeUnstableHint':
     'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. لا يتوفر الدمج التلقائي في هذه الحالة — يمكنك الدمج الآن أو الانتظار حتى تكتمل هذه الفحوصات.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'تم استيفاء قواعد الدمج المطلوبة، لكن بعض الفحوصات غير المطلوبة لا تزال قيد التشغيل أو فشلت. فعّل الدمج التلقائي لإضافة طلب السحب هذا إلى قائمة انتظار الدمج للفرع الأساسي.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `الالتزام ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'عنوان الالتزام (اختياري)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':

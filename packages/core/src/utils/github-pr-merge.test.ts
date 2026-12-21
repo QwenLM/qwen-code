@@ -56,6 +56,7 @@ function makeMergeInfoGraphqlPayload(overrides?: {
   headRefOid?: string;
   mergeable?: string;
   mergeStateStatus?: string;
+  isMergeQueueEnabled?: boolean;
   autoMergeAllowed?: boolean;
   squashMergeAllowed?: boolean;
   mergeCommitAllowed?: boolean;
@@ -88,6 +89,9 @@ function makeMergeInfoGraphqlPayload(overrides?: {
           baseRefName: 'main',
           mergeable: overrides?.mergeable ?? 'MERGEABLE',
           mergeStateStatus: overrides?.mergeStateStatus ?? 'CLEAN',
+          ...(overrides?.isMergeQueueEnabled !== undefined
+            ? { isMergeQueueEnabled: overrides.isMergeQueueEnabled }
+            : {}),
           viewerCanMergeAsAdmin: true,
           ...(overrides?.squashMergeHeadline !== undefined
             ? { squashMergeHeadline: overrides.squashMergeHeadline }
@@ -448,6 +452,216 @@ describe('github-pr-merge', () => {
       reason: 'unprocessable',
     });
     expect(execFile).toHaveBeenCalledTimes(7);
+  });
+
+  it('allows queue-bound CLEAN/UNSTABLE/HAS_HOOKS merge states to issue enablePullRequestAutoMerge for merge queue branches', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({
+        mergeStateStatus: 'CLEAN',
+        isMergeQueueEnabled: true,
+      }),
+    });
+    const infoRes = await fetchGitHubPullRequestMergeInfo(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(infoRes.kind).toBe('ok');
+    if (infoRes.kind === 'ok') {
+      expect(infoRes.isMergeQueueEnabled).toBe(true);
+    }
+    vi.mocked(execFile).mockClear();
+
+    for (const status of ['CLEAN', 'UNSTABLE', 'HAS_HOOKS'] as const) {
+      mockExecOnce({
+        stdout: makeMergeInfoGraphqlPayload({
+          mergeStateStatus: status,
+          isMergeQueueEnabled: true,
+        }),
+      });
+      mockExecOnce({
+        stdout: JSON.stringify({
+          data: {
+            enablePullRequestAutoMerge: {
+              pullRequest: {
+                autoMergeRequest: {
+                  enabledAt: '2026-12-15T12:34:56Z',
+                  mergeMethod: 'SQUASH',
+                },
+              },
+            },
+          },
+        }),
+      });
+      const enabled = await enableGitHubPullRequestAutoMerge(
+        'https://github.com/QwenLM/qwen-code/pull/42',
+        tmpDir,
+        { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+      );
+      expect(enabled).toEqual({
+        kind: 'ok',
+        autoMergeEnabled: true,
+        method: 'squash',
+        enabledAt: '2026-12-15T12:34:56Z',
+      });
+    }
+    expect(execFile).toHaveBeenCalledTimes(6);
+    const allArgs = vi
+      .mocked(execFile)
+      .mock.calls.map((call) => call[1] as string[]);
+    const queuePrechecks = allArgs.filter((args) => {
+      const q = args.find((a) => a.startsWith('query='));
+      return q?.includes('pullRequest(number: $number)');
+    });
+    expect(queuePrechecks).toHaveLength(3);
+    for (const args of queuePrechecks) {
+      const queryArg = args.find((arg) => arg.startsWith('query='));
+      expect(queryArg).toContain('isMergeQueueEnabled');
+    }
+    const mutationCalls = allArgs.filter((args) => {
+      const q = args.find((a) => a.startsWith('query='));
+      return q?.includes('enablePullRequestAutoMerge');
+    });
+    expect(mutationCalls).toHaveLength(3);
+    for (const args of mutationCalls) {
+      expect(args).toContain('pullRequestId=PR_kwDO_test_42');
+      expect(args).toContain(`expectedHeadOid=${'a'.repeat(40)}`);
+    }
+  });
+
+  it('preserves a more specific error reason when GraphQL payload also includes a merge-state message', async () => {
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          { message: 'Expected head SHA did not match' },
+          { message: 'Pull request is in clean status' },
+        ],
+      }),
+      stderr:
+        'gh: Expected head SHA did not match; Pull request is in clean status',
+    });
+
+    const res = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(res).toMatchObject({
+      kind: 'error',
+      reason: 'head_mismatch',
+    });
+    expect(res.kind === 'error' && res.message).toContain(
+      'Expected head SHA did not match',
+    );
+    expect(res.kind === 'error' && res.message).not.toContain(
+      'Merge the pull request directly',
+    );
+
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          { message: 'Expected head SHA did not match' },
+          { message: 'Pull request is in clean status' },
+        ],
+      }),
+    });
+
+    const res200 = await enableGitHubPullRequestAutoMerge(
+      'https://github.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(res200).toMatchObject({
+      kind: 'error',
+      reason: 'head_mismatch',
+    });
+  });
+
+  it('falls back when GHES lacks the isMergeQueueEnabled GraphQL field', async () => {
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+      stderr:
+        "gh: Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+    });
+    mockExecOnce({ stdout: makeMergeInfoGraphqlPayload() });
+
+    const res = await fetchGitHubPullRequestMergeInfo(
+      'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+    );
+    expect(res.kind).toBe('ok');
+    if (res.kind === 'ok') {
+      expect(res.isMergeQueueEnabled).toBeUndefined();
+    }
+    expect(execFile).toHaveBeenCalledTimes(2);
+    const firstQuery = (
+      vi.mocked(execFile).mock.calls[0]?.[1] as string[]
+    ).find((arg) => arg.startsWith('query='));
+    const secondQuery = (
+      vi.mocked(execFile).mock.calls[1]?.[1] as string[]
+    ).find((arg) => arg.startsWith('query='));
+    expect(firstQuery).toContain('isMergeQueueEnabled');
+    expect(secondQuery).not.toContain('isMergeQueueEnabled');
+    expect(secondQuery).toContain('viewerMergeHeadlineText');
+
+    // Auto-merge pre-check (legacy/default-free query) also falls back cleanly.
+    vi.mocked(execFile).mockClear();
+    mockExecOnce({
+      error: new Error('exit 1'),
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message:
+              "Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+          },
+        ],
+      }),
+      stderr:
+        "gh: Field 'isMergeQueueEnabled' doesn't exist on type 'PullRequest'",
+    });
+    mockExecOnce({
+      stdout: makeMergeInfoGraphqlPayload({ mergeStateStatus: 'BLOCKED' }),
+    });
+    mockExecOnce({
+      stdout: JSON.stringify({
+        data: {
+          enablePullRequestAutoMerge: {
+            pullRequest: {
+              autoMergeRequest: {
+                enabledAt: '2026-12-15T12:34:56Z',
+                mergeMethod: 'SQUASH',
+              },
+            },
+          },
+        },
+      }),
+    });
+    const enabled = await enableGitHubPullRequestAutoMerge(
+      'https://ghe.example.com/QwenLM/qwen-code/pull/42',
+      tmpDir,
+      { method: 'squash', expectedHeadSha: 'a'.repeat(40) },
+    );
+    expect(enabled.kind).toBe('ok');
+    expect(execFile).toHaveBeenCalledTimes(3);
+    const precheckRetryQuery = (
+      vi.mocked(execFile).mock.calls[1]?.[1] as string[]
+    ).find((arg) => arg.startsWith('query='));
+    expect(precheckRetryQuery).not.toContain('isMergeQueueEnabled');
+    expect(precheckRetryQuery).not.toContain('viewerMergeHeadlineText');
   });
 
   it('disables auto-merge via GraphQL only when currently enabled', async () => {

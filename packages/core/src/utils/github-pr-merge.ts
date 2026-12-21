@@ -66,6 +66,8 @@ export interface GitHubPullRequestMergeInfo {
   baseRefName?: string;
   mergeable?: GitHubPullRequestMergeableState;
   mergeStateStatus?: SessionPrMergeStateStatus;
+  /** True when the base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
   allowedMergeMethods: GitHubPullRequestMergeMethod[];
   autoMergeAllowed: boolean;
   autoMergeRequest: GitHubPullRequestAutoMergeRequest | null;
@@ -152,58 +154,38 @@ export type DisableGitHubPullRequestAutoMergeResult =
       binary?: string;
     };
 
-const MERGE_INFO_GRAPHQL_LEGACY_QUERY = `
-query($owner: String!, $repo: String!, $number: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $repo) {
-    mergeCommitAllowed
-    squashMergeAllowed
-    rebaseMergeAllowed
-    autoMergeAllowed
-    pullRequest(number: $number) {
-      id
-      state
-      isDraft
-      title
-      headRefOid
-      headRefName
-      baseRefName
-      mergeable
-      mergeStateStatus
-      viewerCanMergeAsAdmin
-      autoMergeRequest {
-        enabledAt
-        mergeMethod
-        enabledBy { login }
-      }
-    }
-  }
-}
-`.trim();
-
-const MERGE_INFO_GRAPHQL_QUERY = `
-query($owner: String!, $repo: String!, $number: Int!) {
-  viewer { login }
-  repository(owner: $owner, name: $repo) {
-    mergeCommitAllowed
-    squashMergeAllowed
-    rebaseMergeAllowed
-    autoMergeAllowed
-    pullRequest(number: $number) {
-      id
-      state
-      isDraft
-      title
-      headRefOid
-      headRefName
-      baseRefName
-      mergeable
-      mergeStateStatus
-      viewerCanMergeAsAdmin
+function buildMergeInfoGraphqlQuery(options: {
+  includeDefaultCommitMessages: boolean;
+  includeMergeQueue: boolean;
+}): string {
+  const mergeQueueField = options.includeMergeQueue
+    ? '\n      isMergeQueueEnabled'
+    : '';
+  const defaultCommitFields = options.includeDefaultCommitMessages
+    ? `
       squashMergeHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
       squashMergeBody: viewerMergeBodyText(mergeType: SQUASH)
       mergeCommitHeadline: viewerMergeHeadlineText(mergeType: MERGE)
-      mergeCommitBody: viewerMergeBodyText(mergeType: MERGE)
+      mergeCommitBody: viewerMergeBodyText(mergeType: MERGE)`
+    : '';
+  return `query($owner: String!, $repo: String!, $number: Int!) {
+  viewer { login }
+  repository(owner: $owner, name: $repo) {
+    mergeCommitAllowed
+    squashMergeAllowed
+    rebaseMergeAllowed
+    autoMergeAllowed
+    pullRequest(number: $number) {
+      id
+      state
+      isDraft
+      title
+      headRefOid
+      headRefName
+      baseRefName
+      mergeable
+      mergeStateStatus${mergeQueueField}
+      viewerCanMergeAsAdmin${defaultCommitFields}
       autoMergeRequest {
         enabledAt
         mergeMethod
@@ -211,8 +193,8 @@ query($owner: String!, $repo: String!, $number: Int!) {
       }
     }
   }
+}`;
 }
-`.trim();
 
 const ENABLE_AUTO_MERGE_GRAPHQL_MUTATION = `
 mutation($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!, $expectedHeadOid: GitObjectID!, $commitHeadline: String, $commitBody: String) {
@@ -473,6 +455,9 @@ function formatAutoMergeUnavailableStateError(
 function normalizeAutoMergeMutationError(
   error: Extract<EnableGitHubPullRequestAutoMergeResult, { kind: 'error' }>,
 ): Extract<EnableGitHubPullRequestAutoMergeResult, { kind: 'error' }> {
+  if (error.reason !== 'unprocessable' && error.reason !== 'failed') {
+    return error;
+  }
   if (/pull request\b.*\bunstable status\b/i.test(error.message)) {
     return {
       ...error,
@@ -556,11 +541,25 @@ function buildDefaultCommitEntry(
   };
 }
 
-function isMissingViewerMergeTextFieldError(message: string): boolean {
+function isMissingGraphqlFieldError(
+  message: string,
+  fieldPattern: RegExp,
+): boolean {
   return (
-    /viewerMerge(?:Headline|Body)Text/i.test(message) &&
+    fieldPattern.test(message) &&
     /doesn't exist|cannot query field|unknown field/i.test(message)
   );
+}
+
+function isMissingViewerMergeTextFieldError(message: string): boolean {
+  return isMissingGraphqlFieldError(
+    message,
+    /viewerMerge(?:Headline|Body)Text/i,
+  );
+}
+
+function isMissingMergeQueueFieldError(message: string): boolean {
+  return isMissingGraphqlFieldError(message, /isMergeQueueEnabled/i);
 }
 
 function headShaMatches(
@@ -628,15 +627,31 @@ async function fetchMergeInfoInternal(
       options?.signal,
     );
 
-  const includeDefaults = options?.includeDefaultCommitMessages === true;
-  let usedLegacyFallback = false;
+  let includeDefaultCommitMessages =
+    options?.includeDefaultCommitMessages === true;
+  let includeMergeQueue = true;
+  const dropUnsupportedSchemaFields = (message: string): boolean => {
+    let changed = false;
+    if (includeMergeQueue && isMissingMergeQueueFieldError(message)) {
+      includeMergeQueue = false;
+      changed = true;
+    }
+    if (
+      includeDefaultCommitMessages &&
+      isMissingViewerMergeTextFieldError(message)
+    ) {
+      includeDefaultCommitMessages = false;
+      changed = true;
+    }
+    return changed;
+  };
   let parsed: unknown;
 
   for (;;) {
-    const query =
-      includeDefaults && !usedLegacyFallback
-        ? MERGE_INFO_GRAPHQL_QUERY
-        : MERGE_INFO_GRAPHQL_LEGACY_QUERY;
+    const query = buildMergeInfoGraphqlQuery({
+      includeDefaultCommitMessages,
+      includeMergeQueue,
+    });
     const raw = await runMergeInfoQuery(query);
     if (raw.error) {
       let gqlErr: { message: string; isNotFound: boolean } | undefined;
@@ -649,12 +664,7 @@ async function fetchMergeInfoInternal(
         }
       }
       const schemaErrorSource = gqlErr?.message ?? raw.stderr;
-      if (
-        includeDefaults &&
-        !usedLegacyFallback &&
-        isMissingViewerMergeTextFieldError(schemaErrorSource)
-      ) {
-        usedLegacyFallback = true;
+      if (dropUnsupportedSchemaFields(schemaErrorSource)) {
         continue;
       }
       if (gqlErr) {
@@ -688,12 +698,7 @@ async function fetchMergeInfoInternal(
 
     const gqlErr = extractGraphqlError(parsed);
     if (gqlErr) {
-      if (
-        includeDefaults &&
-        !usedLegacyFallback &&
-        isMissingViewerMergeTextFieldError(gqlErr.message)
-      ) {
-        usedLegacyFallback = true;
+      if (dropUnsupportedSchemaFields(gqlErr.message)) {
         continue;
       }
       return classifyGraphqlPayloadError(
@@ -725,6 +730,7 @@ async function fetchMergeInfoInternal(
             baseRefName?: unknown;
             mergeable?: unknown;
             mergeStateStatus?: unknown;
+            isMergeQueueEnabled?: unknown;
             viewerCanMergeAsAdmin?: unknown;
             squashMergeHeadline?: unknown;
             squashMergeBody?: unknown;
@@ -785,6 +791,10 @@ async function fetchMergeInfoInternal(
   const baseRefName = normalizeRefName(pr.baseRefName);
   const mergeable = parseMergeable(pr.mergeable);
   const mergeStateStatus = parseMergeStateStatus(pr.mergeStateStatus);
+  const isMergeQueueEnabled =
+    typeof pr.isMergeQueueEnabled === 'boolean'
+      ? pr.isMergeQueueEnabled
+      : undefined;
   const viewerLogin = normalizeLogin(data?.viewer?.login);
   const autoMergeAllowed = repo.autoMergeAllowed === true;
 
@@ -838,6 +848,7 @@ async function fetchMergeInfoInternal(
       ...(baseRefName ? { baseRefName } : {}),
       ...(mergeable ? { mergeable } : {}),
       ...(mergeStateStatus ? { mergeStateStatus } : {}),
+      ...(isMergeQueueEnabled !== undefined ? { isMergeQueueEnabled } : {}),
       allowedMergeMethods,
       autoMergeAllowed,
       autoMergeRequest,
@@ -1142,7 +1153,7 @@ export async function enableGitHubPullRequestAutoMerge(
     };
   }
   const unavailableStateError =
-    info.mergeable !== 'conflicting'
+    info.mergeable !== 'conflicting' && info.isMergeQueueEnabled !== true
       ? formatAutoMergeUnavailableStateError(info.mergeStateStatus)
       : undefined;
   if (unavailableStateError) {

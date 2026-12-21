@@ -242,12 +242,15 @@ export function MergePrDialog({
     !hasConflict &&
     (data?.mergeStateStatus === 'blocked' ||
       data?.mergeStateStatus === 'behind');
+  const isMergeQueueBranch = data?.isMergeQueueEnabled === true;
   const autoMergeUnsupportedByState =
     !isDraft &&
     !hasConflict &&
+    !isMergeQueueBranch &&
     (data?.mergeStateStatus === 'clean' ||
       data?.mergeStateStatus === 'has_hooks' ||
       data?.mergeStateStatus === 'unstable');
+  const showUnstableHint = isUnstable && data?.autoMergeRequest === null;
 
   // A successful merge-info read can still lag the refreshed panel, so compare
   // the two known heads instead of trusting merge info alone.
@@ -617,12 +620,16 @@ export function MergePrDialog({
               </div>
             )}
 
-            {isUnstable && (
+            {showUnstableHint && (
               <div
                 className="rounded-lg border border-amber-500/40 bg-amber-500/10 p-2.5 text-xs text-amber-800 dark:text-amber-300"
                 data-web-shell-merge-pr-unstable-hint=""
               >
-                {t('sidebar.sessionPrMergeUnstableHint')}
+                {t(
+                  isMergeQueueBranch
+                    ? 'sidebar.sessionPrMergeUnstableQueueHint'
+                    : 'sidebar.sessionPrMergeUnstableHint',
+                )}
               </div>
             )}
 
