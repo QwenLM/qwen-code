@@ -3488,6 +3488,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     !canonicalizeStandaloneIds &&
     !options.groupByParent &&
     !persisted.truncated &&
+    !readOptions.referenceSearch &&
     persisted.persistedVersions !== undefined;
   if (canUseMetadataBaseline) {
     const persistedById: ReadonlyMap<
@@ -4387,6 +4388,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
 
   if (
     readOptions.paginateMerged ||
+    readOptions.referenceSearch !== undefined ||
     options?.groupByParent ||
     (options?.sortBy ?? 'updatedAt') !== 'updatedAt' ||
     options?.parentSessionId !== undefined ||

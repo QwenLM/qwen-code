@@ -578,4 +578,131 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       readFileSpy.mockRestore();
     }
   });
+
+  it('bypasses metadata baseline for referenceSearch to populate all lowercase owner sessionIds, filter by needle across persisted/live/live-only rows, paginate cleanly, and leave baseline intact', async () => {
+    const sidPersistedMatch = '550e8400-e29b-41d4-a716-446655444001';
+    const sidPersistedUnmatched = '550e8400-e29b-41d4-a716-446655444002';
+    const sidLiveRenamed = '550e8400-e29b-41d4-a716-446655444003';
+    const sidLiveOnly = '550E8400-E29B-41D4-A716-4466554440AA';
+
+    await writeTranscript(chatsDir, workspaceCwd, sidPersistedMatch, {
+      text: 'AlphaTarget persisted prompt',
+      timestamp: '2026-06-01T00:01:00.000Z',
+    });
+    await writeTranscript(chatsDir, workspaceCwd, sidPersistedUnmatched, {
+      text: 'unrelated work item',
+      timestamp: '2026-06-01T00:02:00.000Z',
+    });
+    await writeTranscript(chatsDir, workspaceCwd, sidLiveRenamed, {
+      text: 'original persisted title',
+      timestamp: '2026-06-01T00:03:00.000Z',
+    });
+
+    liveSessions = [
+      {
+        sessionId: sidLiveRenamed,
+        cwd: workspaceCwd,
+        title: 'original persisted title',
+        displayName: 'Renamed AlphaTarget Live',
+        createdAt: '2026-06-01T00:03:00.000Z',
+        updatedAt: '2026-06-01T00:05:00.000Z',
+        recencyAt: '2026-06-01T00:05:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: true,
+      } as unknown as BridgeSessionSummary,
+      {
+        sessionId: sidLiveOnly,
+        cwd: workspaceCwd,
+        title: 'ephemeral live session',
+        displayName: 'AlphaTarget LiveOnly',
+        createdAt: '2026-06-01T00:04:00.000Z',
+        updatedAt: '2026-06-01T00:06:00.000Z',
+        recencyAt: '2026-06-01T00:06:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: true,
+      } as unknown as BridgeSessionSummary,
+    ];
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Prime persisted metadata baseline cache with a normal recencyAt query first.
+    const primed = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 50, archiveState: 'active', sortBy: 'recencyAt' },
+      { runtimeBaseDir },
+    );
+    expect(primed.sessions).toHaveLength(4);
+
+    // Page 1 of referenceSearch: must bypass metadata baseline, collect ALL 4 lowercase
+    // owner sessionIds (including unmatched and live-only), and return only needle hits.
+    const ownerIds = new Set<string>();
+    const page1 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 2, archiveState: 'active', sortBy: 'recencyAt' },
+      {
+        runtimeBaseDir,
+        referenceSearch: { needle: 'alphatarget', sessionIds: ownerIds },
+      },
+    );
+    expect(ownerIds).toEqual(
+      new Set([
+        sidPersistedMatch.toLowerCase(),
+        sidPersistedUnmatched.toLowerCase(),
+        sidLiveRenamed.toLowerCase(),
+        sidLiveOnly.toLowerCase(),
+      ]),
+    );
+    expect(page1.sessions.map((s) => s.sessionId)).toEqual([
+      sidLiveOnly,
+      sidLiveRenamed,
+    ]);
+    expect(page1.nextCursor).toBeTruthy();
+
+    // Page 2 with cursor must not re-populate sessionIds and must return the remaining match.
+    const page2OwnerIds = new Set<string>();
+    const page2 = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      {
+        size: 2,
+        archiveState: 'active',
+        sortBy: 'recencyAt',
+        cursor: page1.nextCursor,
+      },
+      {
+        runtimeBaseDir,
+        referenceSearch: { needle: 'alphatarget', sessionIds: page2OwnerIds },
+      },
+    );
+    expect(page2OwnerIds.size).toBe(0);
+    expect(page2.sessions.map((s) => s.sessionId)).toEqual([sidPersistedMatch]);
+    expect(page2.nextCursor).toBeUndefined();
+
+    // Default sortBy (omitted) with referenceSearch still routes through referenceSearch filtering.
+    const defaultSortOwnerIds = new Set<string>();
+    const byIdMatch = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 10, archiveState: 'active' },
+      {
+        runtimeBaseDir,
+        referenceSearch: {
+          needle: '4466554440aa',
+          sessionIds: defaultSortOwnerIds,
+        },
+      },
+    );
+    expect(defaultSortOwnerIds).toEqual(ownerIds);
+    expect(byIdMatch.sessions.map((s) => s.sessionId)).toEqual([sidLiveOnly]);
+
+    // Subsequent normal listing still hits baseline and returns all 4 unfiltered rows.
+    const afterRef = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      { size: 50, archiveState: 'active', sortBy: 'recencyAt' },
+      { runtimeBaseDir },
+    );
+    expect(afterRef.sessions).toHaveLength(4);
+  });
 });
