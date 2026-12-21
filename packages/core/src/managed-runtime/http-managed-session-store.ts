@@ -136,12 +136,20 @@ import {
   readBoundedBody,
   readBoundedStoreJson,
   readHttpError,
+  isBootLapsed,
+  isUncertainStoreFailure,
   safeCounter,
   sha256,
   string,
   type RestoreHead,
   type WriterGrant,
 } from './http-managed-session-store-wire.js';
+import {
+  CommitBatcher,
+  type CommitResource,
+  type PendingAppend,
+  type TransactionDescriptor,
+} from './http-managed-session-store-commit-batch.js';
 
 export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
   tenantHeader: 'X-Qwen-Tenant-Id',
@@ -545,31 +553,6 @@ function parseAutomationPage(
     hasMore: record['has_more'],
     nextCursor: typeof next === 'string' ? next : null,
   };
-}
-
-/**
- * Failures that leave the commit's outcome unknown: the request may have
- * reached the store. A retry is safe only against a proved head, which the
- * writer re-establishes after its lease lapses.
- */
-/** The Store refused this writer only because its boot's lease lapsed. */
-function isBootLapsed(error: unknown): boolean {
-  return (
-    error instanceof ManagedSessionStoreHttpError &&
-    error.status === 409 &&
-    error.remoteCode === 'managed_session_writer_boot_lapsed'
-  );
-}
-
-function isUncertainStoreFailure(error: unknown): boolean {
-  return (
-    (error instanceof ManagedSessionStoreHttpError &&
-      (error.status === 429 || error.status >= 500)) ||
-    error instanceof ManagedSessionStoreTransportError ||
-    error instanceof TypeError ||
-    (error instanceof DOMException &&
-      ['AbortError', 'TimeoutError'].includes(error.name))
-  );
 }
 
 /**
@@ -1353,61 +1336,6 @@ interface NativeSnapshotManifest {
   readonly lastPageDigest: string;
 }
 
-interface CommitResource {
-  readonly resourceId: string;
-  readonly kind: string;
-  readonly schemaVersion: number;
-  readonly byteLength: number;
-  readonly digest: string;
-  readonly bytesBase64?: string;
-}
-
-interface TransactionDescriptor {
-  readonly transactionId: string;
-  readonly operation: string;
-  readonly commandId: string;
-  readonly contentDigest: string;
-  readonly firstSequence: number;
-  readonly lastSequence: number;
-  readonly eventCount: number;
-  readonly eventsDigest: string | null;
-  readonly previousCommitDigest: string | null;
-  readonly commitDigest: string | null;
-  readonly activationEpoch: number;
-  readonly latestCheckpointResourceId: string | null;
-  readonly refs: ManagedSessionDurableRef[];
-}
-
-/**
- * Commits the Store accepts in `transactions:commit-batch`: they take no lock
- * beyond the Session root (design 2026-12-21-hosted-journal-commit-batching).
- */
-const BATCHABLE_OPERATIONS: ReadonlySet<string> = new Set([
-  'commitMessage',
-  'hostedModelAttempt',
-  'hostedBatchPlan',
-]);
-const MAX_BATCH_TRANSACTIONS = 8;
-
-/** A commit the client holds until it can send it with the next one. */
-interface HeldCommit {
-  readonly body: {
-    readonly recordBytes: Buffer;
-    readonly descriptor: TransactionDescriptor;
-    readonly commitResources: readonly CommitResource[];
-    readonly commitBody: Readonly<Record<string, unknown>>;
-  };
-  readonly records: readonly unknown[];
-  readonly parsed?: ManagedSessionParsedTransaction;
-}
-
-function heldBytes(entry: HeldCommit): number {
-  return entry.body.commitResources.reduce(
-    (sum, resource) => sum + (resource.bytesBase64?.length ?? 0),
-    entry.body.recordBytes.length,
-  );
-}
-
 class ManagedSessionStoreHttpClient {
   supportsExecutionDiagnostics(): boolean {
     return true;
@@ -1452,9 +1380,9 @@ class ManagedSessionStoreHttpClient {
   readonly writerId: string;
   private readonly writerToken: string;
   private readonly leaseDurationMs: number;
-  private readonly requestTimeoutMs: number;
+  readonly requestTimeoutMs: number;
   private readonly fetchFn: typeof fetch;
-  private grant: WriterGrant | undefined;
+  grant: WriterGrant | undefined;
   private renewPromise: Promise<void> | undefined;
   private ownershipRelease?: {
     request: HostedHarnessReleaseRequest;
@@ -1497,30 +1425,8 @@ class ManagedSessionStoreHttpClient {
   private uncertainSeal?: Error;
   private locallyStopped = false;
   private lifecycleAuthority?: ManagedSessionLifecycleAuthority;
-  /** Commits already applied by the authority and not yet sent. */
-  private heldCommits: HeldCommit[] = [];
-  /** The batch on its way to the Store; nothing else may overtake it. */
-  private heldFlush: Promise<void> | undefined;
-  /** A refused batch: the authority is ahead of the log, so appends stop. */
-  private batchFailure: Error | undefined;
-  /**
-   * The commit whose outcome the store could not observe. Its record digest
-   * and the revision it was submitted against are kept so the next attempt
-   * can ask the durable head whether it landed instead of assuming the log is
-   * dead; a lapsed writer lease is re-acquirable, so the answer is knowable.
-   */
-  private pendingAppend:
-    | {
-        readonly recordDigest: string;
-        readonly baseRevision: number;
-        readonly commitResources?: readonly CommitResource[];
-        readonly descriptor?: TransactionDescriptor;
-        /** Every commit of an unacknowledged batch, last one included. */
-        readonly batch?: readonly HeldCommit[];
-        /** The batch's last commit is the authority's own, resubmitted by it. */
-        readonly batchCarriesAppend?: boolean;
-      }
-    | undefined;
+  private readonly batches = new CommitBatcher(this);
+  pendingAppend: PendingAppend | undefined;
 
   get writerSealed(): boolean {
     return this.sealed;
@@ -1892,16 +1798,13 @@ class ManagedSessionStoreHttpClient {
   }
   private readonly publicationAdmissions = new Map<string, string>();
   private readonly recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'];
-  private images: RecoveryImageTracker | undefined;
+  images: RecoveryImageTracker | undefined;
   private readonly revisionAnchors: Array<{
     readonly firstSequence: number;
     readonly journalRevision: number;
   }> = [];
 
-  private recordRevisionAnchor(
-    firstSequence: number,
-    journalRevision: number,
-  ): void {
+  recordRevisionAnchor(firstSequence: number, journalRevision: number): void {
     if (firstSequence < 1 || journalRevision < 1) return;
     const last = this.revisionAnchors.at(-1);
     if (
@@ -1934,7 +1837,7 @@ class ManagedSessionStoreHttpClient {
 
   constructor(
     options: HttpManagedSessionStoreOptions,
-    private readonly resources: HttpManagedSessionResourceStore,
+    readonly resources: HttpManagedSessionResourceStore,
   ) {
     this.sessionKey = options.sessionKey;
     this.writerId = assertManagedSessionStableId(options.writerId, 'writerId');
@@ -2711,7 +2614,7 @@ class ManagedSessionStoreHttpClient {
     parsed?: ManagedSessionParsedTransaction,
     options?: ManagedSessionAppendOptions,
   ): Promise<void> {
-    if (this.batchFailure !== undefined) throw this.batchFailure;
+    this.batches.throwIfFailed();
     if (this.pendingAppend !== undefined) await this.settleAppend();
     try {
       await this.ensureWriter();
@@ -2732,8 +2635,9 @@ class ManagedSessionStoreHttpClient {
       }
       throw error;
     }
-    while (this.heldFlush !== undefined) await this.heldFlush;
-    const grant = this.projectedGrant();
+    while (this.batches.pendingFlush !== undefined)
+      await this.batches.pendingFlush;
+    const grant = this.batches.projectedGrant();
     const body = await this.commitBody(records, grant, parsed);
     const {
       recordBytes,
@@ -2743,33 +2647,12 @@ class ManagedSessionStoreHttpClient {
       commitBody,
       needsVersionTwo,
     } = body;
-    // commitResources() awaited: a Store request may have sent the held
-    // commits meanwhile, and this commit must not overtake that batch.
-    while (this.heldFlush !== undefined) await this.heldFlush;
-    const entry: HeldCommit = { body, records, parsed };
-    const batchable =
-      this.grant?.commitBatches === true &&
-      publicationId === undefined &&
-      this.lifecycleAuthority === undefined &&
-      BATCHABLE_OPERATIONS.has(descriptor.operation) &&
-      this.heldCommits.reduce((sum, held) => sum + heldBytes(held), 0) +
-        heldBytes(entry) <=
-        MANAGED_SESSION_LIMITS.maxTransactionBytes;
-    if (
-      options?.batchWithNext === true &&
-      batchable &&
-      this.heldCommits.length < MAX_BATCH_TRANSACTIONS - 1
-    ) {
-      this.heldCommits.push(entry);
-      return;
-    }
-    if (this.heldCommits.length > 0) {
-      if (batchable && this.heldCommits.length < MAX_BATCH_TRANSACTIONS) {
-        await this.sendHeld(entry);
-        return;
-      }
-      await this.sendHeldCommits();
-    }
+    const offered = this.batches.offer(
+      { body, records, parsed },
+      publicationId !== undefined || this.lifecycleAuthority !== undefined,
+      options,
+    );
+    if (typeof offered === 'boolean' ? offered : await offered) return;
     let committed: unknown;
     // One contention budget shared by the whole commit: the guard retries
     // inside json() and publicationRequest() stop at this deadline and each
@@ -2961,164 +2844,8 @@ class ManagedSessionStoreHttpClient {
       this.publicationAdmissions.delete(ref.resourceId);
   }
 
-  /** The head the held commits will leave; the next commit extends it. */
-  private projectedGrant(): WriterGrant {
-    const grant = this.requireGrant();
-    const last = this.heldCommits.at(-1);
-    if (last === undefined) return grant;
-    return {
-      ...grant,
-      journalRevision: grant.journalRevision + this.heldCommits.length,
-      committedSequence: last.body.descriptor.lastSequence,
-      lastCommitDigest: last.body.descriptor.commitDigest,
-      activationEpoch: last.body.descriptor.activationEpoch,
-    };
-  }
-
-  /** The commit of a queued user message is what marks it consumed. */
-  private holdsQueuedInput(): boolean {
-    return this.heldCommits.some((entry) =>
-      entry.parsed?.events.some(
-        (event) =>
-          event.kind === 'message.committed' &&
-          event.payload['role'] === 'user' &&
-          String(event.payload['messageId']).startsWith('umsg_'),
-      ),
-    );
-  }
-
-  /** Sends the held commits, if any, and waits for a batch already on its way. */
-  async sendHeldCommits(): Promise<void> {
-    while (this.heldFlush !== undefined) await this.heldFlush;
-    if (this.heldCommits.length > 0) await this.sendHeld();
-  }
-
-  private async sendHeld(last?: HeldCommit): Promise<void> {
-    while (this.heldFlush !== undefined) await this.heldFlush;
-    if (this.pendingAppend !== undefined) await this.settleAppend();
-    const entries =
-      last === undefined ? this.heldCommits : [...this.heldCommits, last];
-    this.heldCommits = [];
-    const sent = this.sendBatch(entries, last !== undefined);
-    const tracked = sent.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.heldFlush = tracked;
-    try {
-      await sent;
-    } finally {
-      if (this.heldFlush === tracked) this.heldFlush = undefined;
-    }
-  }
-
-  /**
-   * Sends commits the Store applies in order in one transaction. The
-   * authority has already applied every held one, so a definite refusal
-   * stops this writer's appends and the Session recovers from the durable
-   * log; an unknown outcome is settled from the head like a single commit.
-   */
-  private async sendBatch(
-    entries: readonly HeldCommit[],
-    carriesAppend: boolean,
-  ): Promise<void> {
-    const grant = this.requireGrant();
-    const body = {
-      transactions: entries.map((entry) => entry.body.commitBody),
-    };
-    const contentionDeadline = Date.now() + this.requestTimeoutMs;
-    let committed: unknown;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        committed = await this.json(
-          '/transactions:commit-batch',
-          'POST',
-          body,
-          contentionDeadline,
-        );
-        break;
-      } catch (error) {
-        // No head probe here (annotateWriterRefusal): it is a Store request,
-        // and Store requests wait for this very batch.
-        if (isUncertainStoreFailure(error) && attempt < 2) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          continue;
-        }
-        if (
-          isUncertainStoreFailure(error) ||
-          ((grant.leaseUntil <= Date.now() || isBootLapsed(error)) &&
-            error instanceof ManagedSessionStoreHttpError &&
-            error.status === 409)
-        ) {
-          const last = entries.at(-1)!.body;
-          this.pendingAppend = {
-            recordDigest: sha256(last.recordBytes),
-            baseRevision: grant.journalRevision,
-            commitResources: last.commitResources,
-            descriptor: last.descriptor,
-            batch: entries,
-            batchCarriesAppend: carriesAppend,
-          };
-          throw new ManagedSessionAppendUnsettledError(asError(error));
-        }
-        this.batchFailure = new ManagedSessionRecordError(
-          `the Store refused a commit batch: ${asError(error).message}${
-            error instanceof ManagedSessionStoreHttpError
-              ? ` (${error.remoteCode})`
-              : ''
-          }`,
-        );
-        throw this.batchFailure;
-      }
-    }
-    const receipts = asArray(committed, 'commit batch receipts');
-    if (receipts.length !== entries.length)
-      throw corrupt('commit batch receipts do not match the batch.');
-    for (const [index, entry] of entries.entries()) {
-      const { descriptor } = entry.body;
-      const receipt = asRecord(receipts[index], 'commit receipt');
-      const revision = safeCounter(
-        receipt['journalRevision'],
-        'journalRevision',
-      );
-      if (
-        revision !== this.requireGrant().journalRevision + 1 ||
-        string(receipt['transactionId'], 'transactionId') !==
-          descriptor.transactionId ||
-        string(receipt['commandId'], 'commandId') !== descriptor.commandId ||
-        string(receipt['operation'], 'operation') !== descriptor.operation ||
-        safeCounter(receipt['firstSequence'], 'firstSequence') !==
-          descriptor.firstSequence ||
-        safeCounter(receipt['lastSequence'], 'lastSequence') !==
-          descriptor.lastSequence ||
-        safeCounter(receipt['committedSequence'], 'committedSequence') !==
-          descriptor.lastSequence ||
-        nullableDigest(receipt['commitDigest'], 'commitDigest') !==
-          descriptor.commitDigest
-      )
-        throw corrupt('commit receipt does not match the submitted batch.');
-      this.acceptBatchCommit(entry, revision);
-    }
-  }
-
-  private acceptBatchCommit(entry: HeldCommit, revision: number): void {
-    const { descriptor, recordBytes, commitResources } = entry.body;
-    this.grant = {
-      ...this.requireGrant(),
-      journalRevision: revision,
-      committedSequence: descriptor.lastSequence,
-      lastCommitDigest: descriptor.commitDigest,
-      activationEpoch: descriptor.activationEpoch,
-    };
-    this.recordRevisionAnchor(descriptor.firstSequence, revision);
-    this.images?.append(
-      entry.records,
-      recordBytes,
-      descriptor,
-      revision,
-      entry.parsed,
-    );
-    this.resources.releaseCommitted(commitResources);
+  sendHeldCommits(): Promise<void> {
+    return this.batches.sendHeld();
   }
 
   /** Publishes a recovery image of the head just before the writer seals. */
@@ -3153,52 +2880,6 @@ class ManagedSessionStoreHttpClient {
     );
   }
 
-  /** A batch lands whole or not at all; each of its commits must be stored. */
-  private async settleLandedBatch(
-    batch: readonly HeldCommit[],
-    baseRevision: number,
-    head: RestoreHead,
-  ): Promise<'landed'> {
-    if (head.journalRevision !== baseRevision + batch.length) {
-      throw new ManagedSessionJournalFencedError(
-        `the journal advanced to revision ${head.journalRevision} past this writer's ${baseRevision} while its batch outcome was unknown; the Session needs a takeover.`,
-      );
-    }
-    const page = asRecord(
-      await this.json(
-        `/transactions?workspaceId=${encodeURIComponent(this.sessionKey.workspaceId)}&afterRevision=${baseRevision}&limit=${batch.length}`,
-        'GET',
-      ),
-      'transaction page',
-    );
-    const rows = asArray(page['transactions'], 'transactions');
-    if (
-      rows.length !== batch.length ||
-      batch.some((entry, index) => {
-        const stored = parseStoredTransaction(rows[index]);
-        return (
-          stored.journalRevision !== baseRevision + index + 1 ||
-          stored.recordDigest !== sha256(entry.body.recordBytes)
-        );
-      })
-    ) {
-      throw new ManagedSessionJournalFencedError(
-        'the journal holds different transactions at this batch position; the Session needs a takeover.',
-      );
-    }
-    for (const [index, entry] of batch.entries()) {
-      this.resources.releaseCommitted(entry.body.commitResources);
-      this.recordRevisionAnchor(
-        entry.body.descriptor.firstSequence,
-        baseRevision + index + 1,
-      );
-    }
-    this.images = undefined;
-    this.pendingAppend = undefined;
-    this.adoptHead(head);
-    return 'landed';
-  }
-
   /**
    * Asks the durable head whether the commit whose acknowledgement was lost
    * landed. A lapsed writer lease is re-acquired first, which is what lets a
@@ -3228,22 +2909,15 @@ class ManagedSessionStoreHttpClient {
         if (head.journalRevision === pending.baseRevision) {
           this.pendingAppend = undefined;
           this.adoptHead(head);
-          // The batch did not land: hold its commits again, ahead of any
-          // held since. The authority resubmits its own last one.
-          if (pending.batch !== undefined)
-            this.heldCommits = [
-              ...(pending.batchCarriesAppend
-                ? pending.batch.slice(0, -1)
-                : pending.batch),
-              ...this.heldCommits,
-            ];
+          this.batches.restore(pending);
           return 'absent';
         }
         if (pending.batch !== undefined)
-          return this.settleLandedBatch(
+          return this.batches.settleLanded(
             pending.batch,
             pending.baseRevision,
             head,
+            parseStoredTransaction,
           );
         if (
           pending.descriptor === undefined ||
@@ -3313,7 +2987,7 @@ class ManagedSessionStoreHttpClient {
    * already match (the caller checked), so only the log position and the
    * activation epoch move.
    */
-  private adoptHead(head: RestoreHead): void {
+  adoptHead(head: RestoreHead): void {
     this.grant = {
       ...this.requireGrant(),
       journalRevision: head.journalRevision,
@@ -4680,7 +4354,7 @@ class ManagedSessionStoreHttpClient {
     }
   }
 
-  private requireGrant(): WriterGrant {
+  requireGrant(): WriterGrant {
     if (this.grant === undefined || this.sealed || this.locallyStopped) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session writer is not active.',
@@ -4884,18 +4558,8 @@ class ManagedSessionStoreHttpClient {
   ): Promise<Response> {
     if (this.ownershipRelease && path !== '/writers:release-ownership')
       throw corrupt('ownership release has fenced this writer.');
-    // Held commits reach the Store before any request that could read what
-    // they write. Memory queries, claims and renewals read no journal state;
-    // a claim still waits for a held queued message, whose commit consumes it.
-    if (
-      (this.heldCommits.length > 0 || this.heldFlush !== undefined) &&
-      this.pendingAppend === undefined &&
-      !path.startsWith('/transactions:commit') &&
-      path !== '/memory:query' &&
-      path !== '/writers:renew' &&
-      !(path === '/user-messages:claim' && !this.holdsQueuedInput())
-    )
-      await this.sendHeldCommits();
+    const flush = this.batches.beforeRequest(path);
+    if (flush !== undefined) await flush;
     if (this.locallyStopped) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session writer is locally stopped.',
