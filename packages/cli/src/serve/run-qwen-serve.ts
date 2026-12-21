@@ -5144,6 +5144,7 @@ async function runQwenServeImpl(
         opts.profile !== 'hosted-harness' &&
         !opts.experimentalPairedEngines,
       opts.hostname,
+      daemonRuntimeBaseEnv,
       () => app,
       () => runtimeApp,
     );

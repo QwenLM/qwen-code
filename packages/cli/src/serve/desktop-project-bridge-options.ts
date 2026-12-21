@@ -15,13 +15,12 @@ import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 export function createDesktopProjectBridgeOptions(
   enabled: boolean,
   hostname: string,
+  env: Readonly<NodeJS.ProcessEnv>,
   getApp: () => Application,
   getActiveApp: () => Application | undefined,
 ) {
   const available =
-    enabled &&
-    process.env[QWEN_CODE_DESKTOP_ENV] === '1' &&
-    isLoopbackBind(hostname);
+    enabled && env[QWEN_CODE_DESKTOP_ENV] === '1' && isLoopbackBind(hostname);
   return (
     cwd: string,
     generation: WorkspaceGenerationGuard,

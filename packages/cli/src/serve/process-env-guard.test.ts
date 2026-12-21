@@ -295,14 +295,6 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
-    'packages/cli/src/serve/desktop-project-bridge-options.ts',
-    {
-      reason:
-        'The Desktop project preview capability is gated on the launcher marker the desktop shell stamps into the daemon it starts, so it is a process-scoped deployment identity read once when the bridge options are built rather than a per-workspace setting.',
-      accesses: { 'computed:QWEN_CODE_DESKTOP_ENV': 1 },
-    },
-  ],
-  [
     'packages/cli/src/serve/env-snapshot.ts',
     {
       reason:
