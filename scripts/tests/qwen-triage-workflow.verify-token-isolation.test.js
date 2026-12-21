@@ -5,7 +5,13 @@
  */
 
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -17,6 +23,17 @@ const triageWorkflow = parse(
 const preflightWorkflow = parse(
   readFileSync('.github/workflows/qwen-verify-preflight.yml', 'utf8'),
 );
+
+// The restore script reads `date +%s` itself, so an authorization age computed
+// against this process's clock straddles a second tick and turns the exact
+// 1800s boundary case into a spurious refusal. Pin the script's clock instead.
+const pinnedNow = Math.floor(Date.now() / 1000);
+const clockDir = mkdtempSync(join(tmpdir(), 'verify-clock-'));
+writeFileSync(
+  join(clockDir, 'date'),
+  ['#!/usr/bin/env bash', `printf '%s' '${pinnedNow}'`].join('\n'),
+);
+chmodSync(join(clockDir, 'date'), 0o755);
 
 // Runs the executor's real restore step against a stubbed verify-context, so a
 // refusal is witnessed from the production script rather than restated here.
@@ -33,6 +50,7 @@ const driveRestore = (env) => {
     encoding: 'utf8',
     env: {
       ...process.env,
+      PATH: `${clockDir}:${process.env.PATH}`,
       RUNNER_TEMP: dir,
       GITHUB_OUTPUT: outputs,
       PR_NUMBER: '7999',
@@ -44,7 +62,7 @@ const driveRestore = (env) => {
       HISTORY_SINCE: '',
       AUTHORIZED_ATTEMPT: '1',
       RUN_ATTEMPT: '1',
-      AUTHORIZED_AT: String(Math.floor(Date.now() / 1000)),
+      AUTHORIZED_AT: String(pinnedNow),
       AUTHZ_MAX_AGE_SECONDS: '1800',
       ...env,
     },
@@ -277,8 +295,7 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
     );
     expect(restoreStep.env.AUTHZ_MAX_AGE_SECONDS).toBe('1800');
 
-    const now = Math.floor(Date.now() / 1000);
-    const stale = driveRestore({ AUTHORIZED_AT: String(now - 1801) });
+    const stale = driveRestore({ AUTHORIZED_AT: String(pinnedNow - 1801) });
     expect(stale.status).toBe(1);
     expect(stale.log).toContain('predates this runner allocation');
     // Same routing as the attempt refusal: an operator condition, not a verdict.
@@ -286,7 +303,7 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
 
     // Inside the bound runs, including the slowest wait measured on the pool.
     for (const age of [1800, 536, 4, 0]) {
-      const allowed = driveRestore({ AUTHORIZED_AT: String(now - age) });
+      const allowed = driveRestore({ AUTHORIZED_AT: String(pinnedNow - age) });
       expect(allowed.status).toBe(0);
       expect(allowed.outputs).toContain('decision=run');
     }
