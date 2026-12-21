@@ -12,7 +12,7 @@ import type { FSWatcher } from 'chokidar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
 import { getSharedSkillWatcherCountForTesting } from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
-import { LoadedSettings } from '../config/settings.js';
+import { LoadedSettings } from '../../config/settings.js';
 import { AcpWorkspaceSessionCache } from './workspace-session-cache.js';
 
 function createFakeWatcher(): FSWatcher & {

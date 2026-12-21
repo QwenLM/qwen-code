@@ -21,17 +21,17 @@ import {
   type SkillWatcherAcquirer,
 } from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { findEnvFiles } from '../config/environment.js';
-import { isGeneratedUiSettingEnabled } from '../config/generated-ui-settings.js';
-import { applyHooksReload } from '../config/hot-reload.js';
-import { LoadedSettings, SettingScope } from '../config/settings.js';
+import { findEnvFiles } from '../../config/environment.js';
+import { isGeneratedUiSettingEnabled } from '../../config/generated-ui-settings.js';
+import { applyHooksReload } from '../../config/hot-reload.js';
+import { LoadedSettings, SettingScope } from '../../config/settings.js';
 import {
   canonicalWorkspacePath,
   isDaemonOwnWorkspace,
   loadRequestSettings,
   reloadWorkspaceEnvironment,
   sessionWorkspaceRoot,
-} from './workspace-settings.js';
+} from '../workspace-settings.js';
 
 const debugLogger = createDebugLogger('ACP_AGENT');
 
