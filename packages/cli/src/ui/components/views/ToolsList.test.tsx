@@ -67,7 +67,10 @@ describe('<ToolsList />', () => {
     const frame = lastFrame() ?? '';
     const text = frame.replace(/\s+/g, ' ');
     expect(text).toContain('direct mode uses tool_search then tool_call');
-    expect(text).toContain('Code mode uses tool_search then exec');
+    expect(text).toContain(
+      'Code mode discovers deferred tools through ALL_TOOLS inside exec',
+    );
+    expect(text).not.toContain('Code mode uses tool_search');
     expect(text).toContain('permissions.deny');
     expect(text).toContain('--exclude-tools');
     expect(text).toContain('Restart Qwen Code');

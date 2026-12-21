@@ -67,7 +67,7 @@ export const ToolsList: React.FC<ToolsListProps> = ({
         <Text color={theme.text.secondary}>
           {'  '}
           {t(
-            'For tools marked "(on demand)", direct mode uses tool_search then tool_call. Code mode uses tool_search then exec. If a direct-mode bridge tool is missing, check tools.toolSearch.enabled, tools.disabled, permissions.deny, and --exclude-tools. Restart Qwen Code after changing these settings or flags. To send schemas upfront, use tools.eager for eager-by-default tools or tools.visible for on-demand tools.',
+            'For tools marked "(on demand)", direct mode uses tool_search then tool_call. Code mode discovers deferred tools through ALL_TOOLS inside exec. If a bridge tool is missing, check tools.toolSearch.enabled (direct mode), tools.disabled, permissions.deny, and --exclude-tools. Restart Qwen Code after changing these settings or flags. To send schemas upfront, use tools.eager for eager-by-default tools or tools.visible for on-demand tools.',
           )}
         </Text>
       </>
