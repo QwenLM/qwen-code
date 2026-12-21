@@ -4387,6 +4387,9 @@ function ManagedSessionsContent({
                         events={detail.events}
                         selection={modelChange.selection}
                         models={modelChange.options?.models}
+                        softDisabled={
+                          modelChange.busy || modelChange.optionsLoading
+                        }
                         disabled={
                           modelControlsDisabled ||
                           modelChange.optionsLoading ||

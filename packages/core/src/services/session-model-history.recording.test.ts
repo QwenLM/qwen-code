@@ -305,4 +305,96 @@ describe('session model history recording', () => {
       'model-b',
     ]);
   });
+
+  it('re-anchors history when the live predecessor differs from the recorded tail', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    await recorder.recordSessionModel({
+      modelId: 'model-a',
+      authType: 'openai',
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-b',
+      authType: 'openai',
+    });
+    await recorder.recordSessionModel(
+      { modelId: 'model-c', authType: 'openai' },
+      { modelId: 'model-a', authType: 'openai' },
+    );
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-b',
+      'model-a',
+      'model-c',
+    ]);
+    const records = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    expect(
+      records.filter((record) => record.subtype === 'session_model').at(-1)
+        ?.previousSessionModel,
+    ).toEqual({ modelId: 'model-a', authType: 'openai' });
+  });
+
+  it('re-anchors when the live predecessor differs and the recorded tail already equals the target', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    await recorder.recordSessionModel({
+      modelId: 'model-a',
+      authType: 'openai',
+    });
+    await recorder.recordSessionModel({
+      modelId: 'model-b',
+      authType: 'openai',
+    });
+    await recorder.recordSessionModel(
+      { modelId: 'model-b', authType: 'openai' },
+      { modelId: 'model-a', authType: 'openai' },
+    );
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+      'model-b',
+      'model-a',
+      'model-b',
+    ]);
+    const records = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    expect(
+      records.filter((record) => record.subtype === 'session_model').at(-1)
+        ?.previousSessionModel,
+    ).toEqual({ modelId: 'model-a', authType: 'openai' });
+  });
+
+  it('does not persist a self-referential previous binding', async () => {
+    const config = makeConfig();
+    const recorder = new ChatRecordingService(config, undefined, false);
+    const transcriptPath = path.join(chatsDir, `${SESSION_ID}.jsonl`);
+    await recorder.recordSessionModel(
+      { modelId: 'model-a', authType: 'openai' },
+      { modelId: 'model-a', authType: 'openai' },
+    );
+    await recorder.flush();
+    expect(recorder.getModelHistory().map((row) => row.modelId)).toEqual([
+      'model-a',
+    ]);
+    expect(recorder.getModelHistory()[0]?.at).toBeTypeOf('string');
+    const records = fs
+      .readFileSync(transcriptPath, 'utf8')
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line) as ChatRecord);
+    expect(
+      records.filter((record) => record.subtype === 'session_model').at(-1)
+        ?.previousSessionModel,
+    ).toBeUndefined();
+  });
 });

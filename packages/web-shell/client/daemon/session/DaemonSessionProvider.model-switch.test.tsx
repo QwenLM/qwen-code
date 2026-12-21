@@ -553,4 +553,68 @@ describe('DaemonSessionProvider model switch history refresh', () => {
       'only the signed-out model refresh may read context',
     ).toBe(1);
   });
+
+  it('refreshes model history after a session rewind event', async () => {
+    const rewound = createDeferred<void>();
+    let afterRewind = false;
+    const context = vi.fn(async () => {
+      const base = modelContextHistory(false);
+      if (!afterRewind) return base;
+      return {
+        ...base,
+        state: {
+          models: {
+            currentModelId: 'alpha',
+            availableModels: [{ modelId: 'alpha' }, { modelId: 'previous' }],
+            _meta: {
+              modelHistory: [
+                { id: 'previous', name: 'previous' },
+                { id: 'alpha', name: 'alpha' },
+              ],
+            },
+          },
+        },
+      };
+    });
+    sdkMocks.sessions.push(
+      makeMockSession({
+        context,
+        async *events(options = {}) {
+          options.onEpoch?.();
+          await rewound.promise;
+          yield {
+            v: 1,
+            id: 2,
+            type: 'session_rewound',
+            originatorClientId: 'client-local',
+            data: { sessionId },
+          } as DaemonEvent;
+          await waitForAbort(options.signal);
+          yield* [];
+        },
+      }),
+    );
+    let connection: DaemonConnectionState | undefined;
+    function Harness() {
+      connection = useDaemonConnection();
+      return null;
+    }
+    const history = () =>
+      (
+        connection?.context?.state.models as
+          | { _meta?: { modelHistory?: unknown[] } }
+          | undefined
+      )?._meta?.modelHistory;
+    await renderProvider(<Harness />);
+    await vi.waitFor(() => expect(connection?.currentModel).toBe('alpha'));
+    const reads = context.mock.calls.length;
+    afterRewind = true;
+    await act(async () => {
+      rewound.resolve();
+      await flushPromises();
+    });
+    await vi.waitFor(() => expect(history()).toHaveLength(2));
+    expect(context.mock.calls.length).toBeGreaterThan(reads);
+    expect(connection?.currentModel).toBe('alpha');
+  });
 });

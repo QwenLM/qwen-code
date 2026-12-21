@@ -427,4 +427,75 @@ describe('model catalog refresh races', () => {
     await setPromise;
     expect(h.getConnection().workflowModeStatus).toBe('ready');
   });
+
+  it('reconciles model history after a rewind', async () => {
+    const h = createModelRefreshHarness();
+    const models = {
+      currentModelId: 'old-model',
+      availableModels: [{ modelId: 'previous' }, { modelId: 'old-model' }],
+      _meta: {
+        modelHistory: [{ id: 'previous' }, { id: 'old-model' }],
+      },
+    };
+    h.session.rewind.mockResolvedValueOnce({
+      rewound: true,
+      targetTurnIndex: 1,
+      filesChanged: [],
+      filesFailed: [],
+    });
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models },
+    });
+    await h.actions.rewindSession('prompt-1', { rewindFiles: false });
+    await vi.waitFor(() =>
+      expect(h.getConnection().context?.state.models).toEqual(models),
+    );
+  });
+
+  it('does not let a delayed rewind context overwrite a newer model switch', async () => {
+    const h = createModelRefreshHarness();
+    const rewindContext = createDeferred<DaemonSessionContextStatus>();
+    const setContext = createDeferred<DaemonSessionContextStatus>();
+    h.session.context
+      .mockReturnValueOnce(rewindContext.promise)
+      .mockReturnValueOnce(setContext.promise);
+    h.session.rewind.mockResolvedValueOnce({
+      rewound: true,
+      targetTurnIndex: 1,
+      filesChanged: [],
+      filesFailed: [],
+    });
+    await h.actions.rewindSession('prompt-1', { rewindFiles: false });
+    await vi.waitFor(() => expect(h.session.context).toHaveBeenCalledTimes(1));
+    const setPromise = h.actions.setModel('new-model');
+    await vi.waitFor(() =>
+      expect(h.getConnection().currentModel).toBe('new-model'),
+    );
+    rewindContext.resolve({
+      ...h.context,
+      state: {
+        ...h.context.state,
+        models: {
+          currentModelId: 'old-model',
+          availableModels: [{ modelId: 'old-model' }],
+          _meta: { modelHistory: [{ id: 'old-model' }] },
+        },
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(h.getConnection().currentModel).toBe('new-model');
+    const setModels = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model' }],
+      _meta: { modelHistory: [{ id: 'old-model' }, { id: 'new-model' }] },
+    };
+    setContext.resolve({
+      ...h.context,
+      state: { ...h.context.state, models: setModels },
+    });
+    await setPromise;
+    expect(h.getConnection().currentModel).toBe('new-model');
+    expect(h.getConnection().context?.state.models).toEqual(setModels);
+  });
 });

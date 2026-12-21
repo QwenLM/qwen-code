@@ -16,10 +16,12 @@ function SessionModelHistory({
   rows,
   models,
   disabled,
+  softDisabled = false,
   onBack,
 }: Controls & {
   rows: Entry[];
   models: readonly { id: string; label?: string }[];
+  softDisabled?: boolean;
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
@@ -31,6 +33,7 @@ function SessionModelHistory({
     target &&
     target !== current.id &&
     models.filter((model) => model.id === target).length === 1;
+  const backBlocked = Boolean(disabled) || !available;
   const names = rows.map(({ id }) => {
     const matches = id
       ? models.filter((model) => model.id === id)
@@ -56,13 +59,13 @@ function SessionModelHistory({
           type="button"
           size="sm"
           variant="ghost"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-w-0"
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 min-w-0 shrink"
           aria-label={`${t('model.history')}: ${summary}`}
           aria-expanded={open}
           onClick={() => setOpen(!open)}
         >
           <HistoryIcon aria-hidden="true" />
-          <bdi dir="ltr" className="truncate">
+          <bdi dir="ltr" className="min-w-0 truncate">
             {summary}
           </bdi>
         </Button>
@@ -70,10 +73,14 @@ function SessionModelHistory({
           type="button"
           variant="ghost"
           size="sm"
-          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0"
-          disabled={disabled || !available}
+          className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 aria-disabled:opacity-50"
+          disabled={backBlocked && !softDisabled}
+          aria-disabled={backBlocked || undefined}
           title={t('model.backHint')}
-          onClick={() => target && onBack(target)}
+          onClick={() => {
+            if (backBlocked) return;
+            if (target) onBack(target);
+          }}
         >
           {available ? t('model.back') : t('model.historyUnavailable')}
         </Button>
@@ -108,10 +115,12 @@ function SessionModelHistory({
 export function DaemonModelHistory({
   connection,
   models,
+  keepStaleTail = false,
   ...controls
 }: Controls & {
   connection: DaemonConnectionState;
   models: readonly { id: string; label?: string }[];
+  keepStaleTail?: boolean;
 }) {
   const { context, sessionId, currentModel } = connection;
   if (
@@ -135,8 +144,17 @@ export function DaemonModelHistory({
       at: typeof at === 'string' ? Date.parse(at) : undefined,
     });
   }
-  if (rows[rows.length - 1]?.id !== currentModel) return null;
-  return <SessionModelHistory {...controls} models={models} rows={rows} />;
+  const tailMatches = rows[rows.length - 1]?.id === currentModel;
+  if (!tailMatches && !keepStaleTail) return null;
+  return (
+    <SessionModelHistory
+      {...controls}
+      disabled={Boolean(controls.disabled) || !tailMatches}
+      softDisabled={keepStaleTail}
+      models={models}
+      rows={rows}
+    />
+  );
 }
 
 export function ManagedModelHistory({
@@ -144,12 +162,14 @@ export function ManagedModelHistory({
   events,
   selection,
   models,
+  softDisabled = false,
   ...controls
 }: Controls & {
   sessionId: string;
   events: readonly ManagedAgentSessionEvent[];
   selection?: ManagedModelSelection;
   models?: readonly { modelId: string; label: string }[];
+  softDisabled?: boolean;
 }) {
   const [observed, setObserved] = useState<ManagedModelSelection[]>([]);
   useEffect(() => {
@@ -180,6 +200,9 @@ export function ManagedModelHistory({
       )
         result.set(revision, { id, at: event.at });
     }
+    if (selection?.modelId && !result.has(selection.revision)) {
+      result.set(selection.revision, { id: selection.modelId });
+    }
     return result;
   }, [sessionId, observed, events, selection]);
   if (
@@ -197,6 +220,7 @@ export function ManagedModelHistory({
   return (
     <SessionModelHistory
       {...controls}
+      softDisabled={softDisabled}
       rows={rows}
       models={models.map(({ modelId, label }) => ({ id: modelId, label }))}
     />

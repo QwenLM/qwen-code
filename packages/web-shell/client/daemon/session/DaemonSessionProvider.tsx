@@ -4495,6 +4495,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               if (event.type === 'session_rewound') {
                 invalidateGeneratedUi(activeSession, 'rewound');
                 clearSidechannelFollowupSuggestion(followupScope);
+                if (!replayingEvents) refreshConfig();
               }
 
               const followupSuggestion =

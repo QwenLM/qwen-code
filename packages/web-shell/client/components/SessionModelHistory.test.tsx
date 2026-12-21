@@ -28,6 +28,7 @@ function daemon(
     { id: a.id, name: 'same' },
     { id: b.id, name: 'same' },
   ],
+  keepStaleTail = false,
 ) {
   render(
     <DaemonModelHistory
@@ -49,6 +50,7 @@ function daemon(
       models={models}
       onBack={onBack}
       disabled={disabled}
+      keepStaleTail={keepStaleTail}
     />,
   );
 }
@@ -56,6 +58,7 @@ function daemon(
 it('returns only to the exact previous selector and never displays a URL', () => {
   daemon([a, b]);
   expect(toggle().className).toContain('pointer-coarse:min-h-11');
+  expect(toggle().className).toContain('shrink');
   expect(back().className).toContain('pointer-coarse:min-h-11');
   expect(toggle().textContent).toContain('same #1 → same #2');
   act(() => toggle().click());
@@ -74,6 +77,13 @@ it('returns only to the exact previous selector and never displays a URL', () =>
   expect(toggle()).toBeNull();
   daemon([a, b], 's', a.id);
   expect(toggle()).toBeNull();
+  daemon([a, b], 's', a.id, false, undefined, true);
+  expect(toggle()).not.toBeNull();
+  expect(back().disabled).toBe(false);
+  expect(back().getAttribute('aria-disabled')).toBe('true');
+  onBack.mockClear();
+  act(() => back().click());
+  expect(onBack).not.toHaveBeenCalled();
 });
 
 it('shows only unique catalog labels and never renders address-like names', () => {
@@ -109,6 +119,9 @@ it('shows only unique catalog labels and never renders address-like names', () =
     { id: 'fullwidth-http', label: 'ｈｔｔｐ：／／registry／v1' },
     { id: 'ideographic-host', label: 'secret。example。com' },
     { id: 'sftp-latest', label: 'sftp:latest' },
+    { id: 'trailing-dot-ip', label: '10.0.0.1.' },
+    { id: 'bracket-short-ip', label: '[127.1] qwen' },
+    { id: 'embedded-ip', label: 'model.10.0.0.1' },
   ];
   const missingRows = [
     { id: 'missing-route', name: 'https://stored.example/v1' },

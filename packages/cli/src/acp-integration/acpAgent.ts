@@ -19278,32 +19278,35 @@ class QwenAgent implements Agent {
     );
 
     const currentBaseUrl = config.getContentGeneratorConfig?.()?.baseUrl;
-    const mappedAvailableModels = filterModelEntriesForDisplay(
-      modelOptions,
-    ).map(({ model, modelId }) => ({
-      modelId,
-      name: model.label,
-      description: model.description ?? null,
-      _meta: {
-        contextLimit:
-          model.contextWindowSize ??
-          tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
-        authType: model.authType,
-        baseModelId: model.id,
-        ...(model.modalities !== undefined
-          ? { modalities: model.modalities }
-          : {}),
-        ...baseUrlLayers.meta(model, modelId, currentModelId, currentBaseUrl),
-        ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
-        isRuntime: model.isRuntimeModel === true,
-      },
-    }));
+    const offeredModelOptions = filterModelEntriesForDisplay(modelOptions);
+    const mappedAvailableModels = offeredModelOptions.map(
+      ({ model, modelId }) => ({
+        modelId,
+        name: model.label,
+        description: model.description ?? null,
+        _meta: {
+          contextLimit:
+            model.contextWindowSize ??
+            tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
+          authType: model.authType,
+          baseModelId: model.id,
+          ...(model.modalities !== undefined
+            ? { modalities: model.modalities }
+            : {}),
+          ...baseUrlLayers.meta(model, modelId, currentModelId, currentBaseUrl),
+          ...(model.envKey !== undefined ? { envKey: model.envKey } : {}),
+          isRuntime: model.isRuntimeModel === true,
+        },
+      }),
+    );
 
     const history = config.getChatRecordingService?.()?.getModelHistory?.();
     return {
       ...(history?.length
         ? {
-            _meta: { modelHistory: projectModelHistory(history, modelOptions) },
+            _meta: {
+              modelHistory: projectModelHistory(history, offeredModelOptions),
+            },
           }
         : {}),
       currentModelId,

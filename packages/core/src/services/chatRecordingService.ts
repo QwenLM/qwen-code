@@ -5693,10 +5693,21 @@ export class ChatRecordingService {
       return false;
     }
     const normalized = normalizeSessionModelPayload(payload);
-    if (
-      this.currentSessionModel &&
-      sessionModelPayloadsEqual(this.currentSessionModel, normalized)
-    ) {
+    const normalizedBefore =
+      before && isValidSessionModelPayload(before)
+        ? normalizeSessionModelPayload(before)
+        : undefined;
+    const previousSessionModel =
+      normalizedBefore &&
+      !sessionModelPayloadsEqual(normalizedBefore, normalized) &&
+      (!this.currentSessionModel ||
+        !sessionModelPayloadsEqual(this.currentSessionModel, normalizedBefore))
+        ? normalizedBefore
+        : undefined;
+    const matchesCurrent =
+      this.currentSessionModel !== undefined &&
+      sessionModelPayloadsEqual(this.currentSessionModel, normalized);
+    if (matchesCurrent && !previousSessionModel) {
       return true;
     }
     try {
@@ -5704,9 +5715,7 @@ export class ChatRecordingService {
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'session_model',
-        ...(before && !this.currentSessionModel
-          ? { previousSessionModel: normalizeSessionModelPayload(before) }
-          : {}),
+        ...(previousSessionModel ? { previousSessionModel } : {}),
         modelHistoryTurnCount: this.turnParentUuids.length,
         systemPayload: normalized,
       };
@@ -5718,13 +5727,19 @@ export class ChatRecordingService {
       const previous = this.currentSessionModel;
       this.currentSessionModel = normalized;
       const history = this.modelHistory;
-      this.modelHistory = history.slice();
-      appendModelHistory(this.modelHistory, record);
+      const nextHistory = history.slice();
+      this.modelHistory = nextHistory;
+      appendModelHistory(nextHistory, record);
       try {
         await this.appendRecordStrict(record);
       } catch (error) {
-        this.modelHistory = history;
-        this.currentSessionModel = previous;
+        if (
+          this.currentSessionModel === normalized &&
+          this.modelHistory === nextHistory
+        ) {
+          this.modelHistory = history;
+          this.currentSessionModel = previous;
+        }
         throw error;
       }
       return true;

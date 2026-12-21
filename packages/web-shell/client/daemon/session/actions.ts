@@ -3955,12 +3955,50 @@ export function createDaemonSessionActions({
         'Rewind session failed',
         'rewind_session',
       );
+      const isOwner = captureConfigOwner(session);
       try {
         const result = await withActionTimeout(
           session.rewind(promptId, opts),
           'Rewind session timed out',
         );
         onGeneratedUiInvalidated?.(session, 'rewound');
+        if (
+          sessionRef.current === session &&
+          getConnection().sessionId === session.sessionId
+        ) {
+          const configState = getSessionConfigSync(
+            sessionConfigGeneration,
+            session,
+          );
+          const configGeneration = configState.generation;
+          const modelReadOrder = beginModelStateRead();
+          const modelMutation = modelMutationGeneration;
+          void withActionTimeout(
+            session.context(),
+            'Refresh model context timed out',
+          )
+            .then((context) => {
+              if (context.sessionId !== session.sessionId) return;
+              setConnection((current) =>
+                isOwner(current) &&
+                getSessionConfigSync(sessionConfigGeneration, session) ===
+                  configState &&
+                configState.generation === configGeneration &&
+                configState.pendingWrites === 0 &&
+                modelMutation === modelMutationGeneration &&
+                sessionRef.current === session &&
+                current.sessionId === session.sessionId
+                  ? applySessionConfigContext(
+                      current,
+                      context,
+                      current.models,
+                      modelReadOrder,
+                    )
+                  : current,
+              );
+            })
+            .catch(() => undefined);
+        }
         return result;
       } catch (error) {
         if (opts?.silent) throw error;

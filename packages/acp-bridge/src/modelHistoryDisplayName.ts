@@ -127,10 +127,10 @@ const BRACKET_PREFIX = /^\[[A-Za-z0-9][A-Za-z0-9 ._-]*\] /;
 const PAREN_SUFFIX = /^([^()]+) \(([^()]+)\)$/;
 const NUMERIC_SEGMENT = '(?:0[xX][0-9a-fA-F]+|\\d+)';
 const WHOLE_DOTTED = new RegExp(
-  `^${NUMERIC_SEGMENT}(?:\\.${NUMERIC_SEGMENT})+$`,
+  `^${NUMERIC_SEGMENT}(?:\\.${NUMERIC_SEGMENT})+\\.?$`,
 );
 const FOUR_DOTTED = new RegExp(
-  `(?:^|[^A-Za-z0-9.])${NUMERIC_SEGMENT}(?:\\.${NUMERIC_SEGMENT}){3}(?:[^A-Za-z0-9.]|$)`,
+  `${NUMERIC_SEGMENT}(?:\\.${NUMERIC_SEGMENT}){3}`,
 );
 const LOCALHOST = /(?:^|[^a-z0-9-])localhost(?:$|[^a-z0-9-])/i;
 
@@ -155,6 +155,7 @@ function hasAddressShape(label: string): boolean {
 
 function isSafeLabelContent(label: string): boolean {
   if (!label || label !== label.trim()) return false;
+  if (label.includes('..') || label.endsWith('.')) return false;
   if (hasAddressShape(label)) return false;
   if (label.includes('(') || label.includes(')')) {
     const paren = PAREN_SUFFIX.exec(label);
@@ -168,7 +169,13 @@ function isSafeLabelContent(label: string): boolean {
   if (slashParts.length > 2) return false;
   if (slashParts.length === 2) {
     const [provider, model] = slashParts;
-    if (!provider || !model || !hasModelFamily(provider)) return false;
+    if (
+      !provider ||
+      !model ||
+      !hasModelFamily(provider) ||
+      WHOLE_DOTTED.test(model)
+    )
+      return false;
   }
   const colon = label.indexOf(':');
   if (colon !== -1) {
@@ -177,6 +184,7 @@ function isSafeLabelContent(label: string): boolean {
     if (
       !TAG_TOKEN.test(suffix) ||
       /^\d+$/.test(suffix) ||
+      (WHOLE_DOTTED.test(suffix) && !/^\d\.\d{1,2}$/.test(suffix)) ||
       !hasModelFamily(prefix)
     ) {
       return false;
@@ -193,7 +201,11 @@ export function isSafeModelHistoryName(name: string): boolean {
   if (name.includes('[') || name.includes(']')) {
     const match = BRACKET_PREFIX.exec(name);
     if (!match || hasAddressShape(name)) return false;
-    return isSafeLabelContent(name.slice(match[0].length));
+    const provider = name.slice(1, match[0].length - 2).trim();
+    return (
+      isSafeLabelContent(provider) &&
+      isSafeLabelContent(name.slice(match[0].length))
+    );
   }
   return isSafeLabelContent(name);
 }
