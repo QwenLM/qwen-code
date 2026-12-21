@@ -85,13 +85,12 @@ hygiene findings.
   - Correct: every export has a consumer, every protocol field matches its
     wire form, every retry classifies its errors.
 
-- **extensions** — IDE host integrations (`packages/vscode-ide-companion/`,
-  `packages/chrome-extension/`, `packages/zed-extension/`).
+- **extensions** — editor and browser integrations (`packages/vscode-ide-companion/`,
+  `packages/chrome-extension/`).
   - `vscode-ide-companion`: VS Code extension entry, host API surface,
     `schemas/settings.schema.json` (generated from cli/config).
   - `chrome-extension`: Chrome extension with manifest + background/content
     scripts.
-  - `zed-extension`: Zed extension with its host API.
   - Correct: each extension uses its host's API surface correctly, manifest
     versions match host requirements, generated artifacts are not stale.
 

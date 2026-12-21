@@ -11,7 +11,7 @@ repeatable.
   integration, and feature semantics.
 - `packages/sdk-typescript/**` and `packages/sdk-java/**` Inspect SDK setup,
   usage, and examples that may affect developer docs.
-- `packages/vscode-ide-companion/**`, `packages/zed-extension/**`, and related
+- `packages/vscode-ide-companion/**`, `packages/cli/src/acp-integration/**`, and related
   integration packages Inspect IDE and extension behavior that should be
   reflected in user docs.
 - `docs/**/_meta.ts` Inspect navigation completeness after creating or moving

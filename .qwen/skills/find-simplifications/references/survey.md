@@ -151,9 +151,9 @@ everything under `packages/sdk-*` and `packages/acp-bridge`:
 `release-sdk-java.yml:206` deploys the Java SDK to Maven, and SDK consumers
 import from the registry, never from this repo.
 
-Reachability is not only an import. `packages/vscode-ide-companion`,
-`packages/chrome-extension` and `packages/zed-extension` are consumed as
-store-shipped manifests, and `.github/` is consumed GitHub-side — event
+Reachability is not only an import. Stores consume the manifests from
+`packages/vscode-ide-companion` and `packages/chrome-extension`,
+and GitHub consumes `.github/` — event
 triggers, branch-protection required checks, cross-repo `uses:`. Even the
 in-repo half of `uses:` hides from a careless pattern: reusable-workflow
 references are quoted YAML — `uses: './.github/workflows/…'` — so the
@@ -248,7 +248,7 @@ Run the rows that apply to the candidate's shape; record their ids.
 | `build-graph` | Is the file reached only by a build script? `esbuild.config.js`, `scripts/copy_bundle_assets.js`, `patches/`, and package `exports`/`files` entries reach code no import mentions                                                 |
 | `generated`   | Does a committed artifact mirror it? `packages/vscode-ide-companion/schemas/settings.schema.json` is generated from `settingsSchema.ts` and CI fails when it is stale — a failure invisible to build, typecheck, lint, and vitest |
 | `vi-mock`     | `"$RG" -n '<Symbol>' -g '*.test.*'` — a `vi.mock` factory referencing a symbol is a consumer that breaks loudly and confusingly                                                                                                   |
-| `mirrors`     | Do `packages/sdk-python`, `sdk-java`, `acp-bridge`, or the VS Code / Zed / Chrome extensions hand-mirror this shape? They consume over a protocol, not by import                                                                  |
+| `mirrors`     | Do `packages/sdk-python`, `sdk-java`, `acp-bridge`, or the VS Code / Chrome extensions hand-mirror this shape? They consume over a protocol, not by import                                                                        |
 | `dyn-import`  | Dynamic `import()`, `Object.entries`-driven dispatch, glob-based discovery, resolver aliases in `vitest.config.ts` / `tsconfig.json`                                                                                              |
 | `cli-flags`   | `packages/cli/src/config/config.ts` calls `.strict()`, so deleting even an inert flag turns a silent no-op into a hard "Unknown argument" failure for anyone whose script still passes it                                         |
 | `assets`      | Files shipped by path rather than imported — `packages/core/src/skills/bundled/**`, prompts, templates, vendored binaries                                                                                                         |
