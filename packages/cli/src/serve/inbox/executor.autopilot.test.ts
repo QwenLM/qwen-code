@@ -919,7 +919,10 @@ describe('createInboxActionExecutor autopilot guards', () => {
     const failingCommit = createInboxActionExecutor(
       mkDeps({
         auditFilePath: fp,
-        maxAuditEntries: 5,
+        // Cap 1 trims reloaded normal history down to just `new-1`, so the two
+        // assertions below can only pass when the trimmed tombstone and the
+        // prior session lift are both restored by the failed-commit rollback.
+        maxAuditEntries: 1,
         maxSuppressionEntries: 1,
         now: () => ++clock,
         unarchiveSession: vi.fn(async () => {
@@ -1055,6 +1058,27 @@ describe('createInboxActionExecutor autopilot guards', () => {
     const [e2] = await ex.execute({ actionIds: ['a2'], confirmed: true });
     expect(ex.isAutopilotSuppressed(t1)).toBe(true);
     expect(ex.isAutopilotSuppressed(t2)).toBe(false);
+
+    // Same-timestamp tie-break: reload a compatibility snapshot without `lifts`
+    // so the lifted short-circuit is gone and only the newest-entry ordering
+    // decides. With equal executedAt, the earlier `succeeded` (a2, newest entry)
+    // must win over the older `undone` record for a fresh event version.
+    const snapshot = JSON.parse(fs.readFileSync(fp, 'utf8'));
+    delete snapshot.lifts;
+    const legacyFp = join(dir, 'audit-legacy.json');
+    fs.writeFileSync(legacyFp, JSON.stringify(snapshot));
+    fs.chmodSync(legacyFp, 0o600);
+    const legacy = createInboxActionExecutor(
+      mkDeps({ auditFilePath: legacyFp, now: () => 5000 }),
+    );
+    expect(legacy.isAutopilotSuppressed(t1)).toBe(true);
+    expect(
+      legacy.isAutopilotSuppressed({
+        ...t1,
+        eventId: 'evt-3',
+        eventVersion: 'v3',
+      }),
+    ).toBe(false);
 
     // Re-undoing at the same timestamp restores session-level suppression.
     await ex.undo(e2.executionId);

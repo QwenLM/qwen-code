@@ -1052,23 +1052,28 @@ describe('createInboxAutopilot', () => {
       archiveSession,
       now: () => nowMs,
     });
-    const attemptedTicks: Record<string, number[]> = {
+    const failedTicks: Record<string, number[]> = {
       's-a': [],
       's-b': [],
-      's-c': [],
     };
+    let healthySucceeded = false;
     for (let tick = 0; tick < 20; tick++) {
       const results = await autopilot.runTick();
       for (const r of results) {
-        attemptedTicks[r.sessionId]?.push(tick);
+        if (r.sessionId === 's-c' && r.status === 'succeeded') {
+          healthySucceeded = true;
+        }
+        if (r.status === 'failed' && failedTicks[r.sessionId]) {
+          failedTicks[r.sessionId]!.push(tick);
+        }
       }
       nowMs += 60_000;
     }
-    expect(attemptedTicks['s-c']!.length).toBeGreaterThan(0);
+    expect(healthySucceeded).toBe(true);
     const gaps = (ticks: number[]) =>
       ticks.slice(1).map((t, idx) => t - ticks[idx]!);
-    const aGaps = gaps(attemptedTicks['s-a']!);
-    const bGaps = gaps(attemptedTicks['s-b']!);
+    const aGaps = gaps(failedTicks['s-a']!);
+    const bGaps = gaps(failedTicks['s-b']!);
     expect(aGaps.length).toBeGreaterThanOrEqual(3);
     expect(bGaps.length).toBeGreaterThanOrEqual(3);
     // Consecutive failures must strictly widen retry intervals (not constant 1-tick backoff).

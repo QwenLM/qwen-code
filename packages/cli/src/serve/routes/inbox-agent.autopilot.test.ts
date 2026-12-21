@@ -374,7 +374,8 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     expect(controlResults).toHaveLength(1);
     expect(controlResults[0]?.status).toBe('succeeded');
     expect(control.archiveSession).toHaveBeenCalledTimes(1);
-    // 1 tick config read + 2 validator reads (entry enabled+settleMs, post-inspect enabled) + 1 scheduleNext read = 4.
-    expect(readConfig.mock.calls.length).toBeLessThanOrEqual(4);
+    // 1 tick config read + 2 validator reads (entry enabled+settleMs, post-inspect enabled);
+    // start() already armed the timer, so runTick's finally does not reschedule/read again.
+    expect(readConfig).toHaveBeenCalledTimes(3);
   });
 });
