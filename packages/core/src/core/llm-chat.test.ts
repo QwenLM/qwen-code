@@ -64,6 +64,7 @@ import {
   type StreamEvent,
 } from './llm-chat.js';
 import { ModelAvailabilityService } from './model-availability-service.js';
+import { startModelInvocationObservation } from '../telemetry/model-observation.js';
 import { CodeModeSession } from '../code-mode/session.js';
 import {
   findLatestPermissionContext,
@@ -735,6 +736,33 @@ describe('LlmChat', async () => {
     await vi.advanceTimersByTimeAsync(advanceByMs);
     return collecting;
   }
+
+  it('records a channel failure when stream setup rejects', async () => {
+    (mockConfig as unknown as Record<string, unknown>)[
+      'getAllConfiguredModels'
+    ] = () => [{ authType: AuthType.USE_GEMINI, id: 'test-model' }];
+    const onChannelSample = vi.fn();
+    const error = new Error('refused');
+    streamMock().mockImplementationOnce(async () => {
+      startModelInvocationObservation({
+        sessionId: 'test-session-id',
+        executionId: 'setup-failed',
+        model: 'test-model',
+        startedAt: Date.now(),
+        retryAttempt: 1,
+      })?.finish('error', error);
+      throw error;
+    });
+    const stream = await chat.sendMessageStream(
+      'test-model',
+      { message: 'hi' },
+      'p-setup',
+      undefined,
+      { isSessionTurn: true, onChannelSample },
+    );
+    await expect(drain(stream)).rejects.toThrow('refused');
+    expect(onChannelSample.mock.calls[0]?.[0]?.success).toBe(false);
+  });
 
   it('sends the REPL resume notice on the first live request only, outside stored history', async () => {
     const repl = new CodeModeSession();

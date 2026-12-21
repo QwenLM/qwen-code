@@ -40,6 +40,7 @@ const SETTING_KEYS = {
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
   'setting:model-health': 'ui.showModelHealth',
+  'setting:model-channels': 'ui.showModelChannels',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:new-session-model': 'serve.newSessionModel',
   'setting:sub-session-model': 'serve.subSessionModel',
