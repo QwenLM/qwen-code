@@ -566,3 +566,117 @@ test('run-with-openai-proxy.sh fails closed when the bridge gateway is empty', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('falls back to native NODE_USE_ENV_PROXY when bundled undici is absent', async (t) => {
+  if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+    t.skip('Node version does not support --use-env-proxy');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-env-'));
+  const portFile = join(dir, 'port');
+  const keyFile = join(dir, 'key');
+  writeFileSync(keyFile, 'file-upstream-key');
+  const proxyHits = [];
+  const upstreamHits = [];
+  const upstream = createServer((req, res) => {
+    upstreamHits.push({
+      method: req.method,
+      url: req.url,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  const forwardProxy = createServer((req, res) => {
+    proxyHits.push(`HTTP ${req.method} ${req.url}`);
+    upstreamHits.push({
+      method: req.method,
+      url: new URL(req.url).pathname,
+      authorization: req.headers.authorization,
+    });
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{"ok":true}');
+  });
+  let child;
+  try {
+    upstream.listen(0, '127.0.0.1');
+    await once(upstream, 'listening');
+    const upstreamPort = upstream.address().port;
+    forwardProxy.on('connect', (req, clientSocket, head) => {
+      proxyHits.push(`CONNECT ${req.url}`);
+      const target = connect(upstreamPort, '127.0.0.1', () => {
+        clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+        if (head.length > 0) target.write(head);
+        target.pipe(clientSocket);
+        clientSocket.pipe(target);
+      });
+      target.on('error', () => clientSocket.destroy());
+      clientSocket.on('error', () => target.destroy());
+    });
+    forwardProxy.listen(0, '127.0.0.1');
+    await once(forwardProxy, 'listening');
+    const forwardPort = forwardProxy.address().port;
+    const childEnv = {
+      ...process.env,
+      HTTP_PROXY: `http://127.0.0.1:${forwardPort}`,
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+      NODE_USE_ENV_PROXY: '1',
+      UNDICI_MODULE: join(dir, 'missing-undici'),
+      PROXY_TOKEN: 'short-run-token',
+      UPSTREAM_API_KEY_FILE: keyFile,
+      UPSTREAM_BASE_URL: 'http://upstream.invalid/v1',
+      OPENAI_PROXY_PORT: '0',
+      OPENAI_PROXY_PORT_FILE: portFile,
+    };
+    delete childEnv.http_proxy;
+    delete childEnv.https_proxy;
+    delete childEnv.HTTPS_PROXY;
+    delete childEnv.all_proxy;
+    delete childEnv.ALL_PROXY;
+    child = spawn(process.execPath, [proxy], {
+      env: childEnv,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (
+      let attempt = 0;
+      attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+      attempt++
+    ) {
+      await sleep(20);
+    }
+    const port = Number(readFileSync(portFile, 'utf8'));
+    assert.ok(port > 0);
+    const health = await fetch(`http://127.0.0.1:${port}/__health`);
+    assert.equal(health.status, 200);
+    assert.equal(await health.text(), 'ok');
+    const upstreamRes = await fetch(
+      `http://127.0.0.1:${port}/chat/completions`,
+      {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer short-run-token',
+          'content-type': 'application/json',
+        },
+        body: '{}',
+      },
+    );
+    assert.equal(upstreamRes.status, 200);
+    assert.equal(await upstreamRes.text(), '{"ok":true}');
+    assert.equal(proxyHits.length, 1);
+    assert.match(proxyHits[0], /upstream\.invalid/);
+    assert.deepEqual(upstreamHits, [
+      {
+        method: 'POST',
+        url: '/v1/chat/completions',
+        authorization: 'Bearer file-upstream-key',
+      },
+    ]);
+  } finally {
+    child?.kill();
+    if (child && child.exitCode === null) await once(child, 'exit');
+    forwardProxy.close();
+    upstream.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

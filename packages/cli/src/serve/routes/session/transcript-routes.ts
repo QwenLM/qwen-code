@@ -221,6 +221,40 @@ export function registerSessionTranscriptRoutes(
     return codec;
   };
 
+  const assertWorkspaceTranscript = async (
+    runtime: WorkspaceRuntime,
+    sessionId: string,
+    continuing = false,
+  ): Promise<void> => {
+    if (!continuing) {
+      const location = await assertSessionLoadable(
+        runtime.workspaceCwd,
+        sessionId,
+        runtime.sessionRuntimeBaseDir,
+        {
+          allowActiveConflict: true,
+          worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+        },
+      );
+      if (location === 'active') return;
+    }
+    // A missing location also covers a live session before its first flush.
+    // A cursor can outlive a move that changed only the shared file's owner.
+    const service = createWorkspaceRuntimeSessionService(runtime);
+    const owned = await service.readSessionHeadOwnership(sessionId, 'active');
+    if (owned) return;
+    if (owned === undefined) {
+      const stamp = await readTranscriptFileStamp(
+        service.getSessionTranscriptPath(sessionId),
+      );
+      if (stamp === null || stamp?.size === '0') return;
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    if (continuing)
+      throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    throw new SessionNotFoundError(sessionId);
+  };
+
   const transcriptResponseCache = new TranscriptResponseCache();
   const MAX_VALIDATED_TRANSCRIPT_ETAGS = 2048;
   const validatedTranscriptEtags = new Set<string>();
@@ -633,15 +667,11 @@ export function registerSessionTranscriptRoutes(
       // ENOENT mapping below still distinguishes archived/conflict/missing, so
       // the redundant re-check is skipped. The workspace route's resolution
       // does not gate loadability, so it keeps the re-check.
-      if (recheckLoadable && cursor === undefined) {
-        await assertSessionLoadable(
-          runtime.workspaceCwd,
+      if (recheckLoadable) {
+        await assertWorkspaceTranscript(
+          runtime,
           sessionId,
-          runtime.sessionRuntimeBaseDir,
-          {
-            allowActiveConflict: true,
-            worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-          },
+          cursor !== undefined || opts.snapshot !== undefined,
         );
         signal?.throwIfAborted();
       }
@@ -758,15 +788,11 @@ export function registerSessionTranscriptRoutes(
             assertRuntimeGenerationOpen?.();
             return runWithWorkspaceRuntimeStorage(runtime, async () => {
               signal.throwIfAborted();
-              if (recheckLoadable && cursor === undefined) {
-                await assertSessionLoadable(
-                  runtime.workspaceCwd,
+              if (recheckLoadable) {
+                await assertWorkspaceTranscript(
+                  runtime,
                   sessionId,
-                  runtime.sessionRuntimeBaseDir,
-                  {
-                    allowActiveConflict: true,
-                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  },
+                  cursor !== undefined || snapshot !== undefined,
                 );
                 signal.throwIfAborted();
               }
@@ -1003,7 +1029,7 @@ export function registerSessionTranscriptRoutes(
         runtime: WorkspaceRuntime,
       ) => Promise<SessionTranscriptCursorCodec | undefined>;
       flushLive: boolean;
-      recheckLoadableWhenSnapshotless: boolean;
+      recheckLoadable: boolean;
     },
   ): Promise<void> => {
     const {
@@ -1018,7 +1044,7 @@ export function registerSessionTranscriptRoutes(
       resolveRuntime,
       resolveReaderCodec,
       flushLive,
-      recheckLoadableWhenSnapshotless,
+      recheckLoadable,
     } = options;
     try {
       const payload = await withRequestAbortSignal(req, res, (signal) =>
@@ -1059,15 +1085,11 @@ export function registerSessionTranscriptRoutes(
                   signal.throwIfAborted();
                 }
               }
-              if (recheckLoadableWhenSnapshotless && snapshot === undefined) {
-                await assertSessionLoadable(
-                  runtime.workspaceCwd,
+              if (recheckLoadable) {
+                await assertWorkspaceTranscript(
+                  runtime,
                   sessionId,
-                  runtime.sessionRuntimeBaseDir,
-                  {
-                    allowActiveConflict: true,
-                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                  },
+                  snapshot !== undefined,
                 );
                 signal.throwIfAborted();
               }
@@ -1618,15 +1640,7 @@ export function registerSessionTranscriptRoutes(
             assertRuntimeGenerationOpen?.();
             return runWithWorkspaceRuntimeStorage(runtime, async () => {
               signal.throwIfAborted();
-              await assertSessionLoadable(
-                runtime.workspaceCwd,
-                sessionId,
-                runtime.sessionRuntimeBaseDir,
-                {
-                  allowActiveConflict: true,
-                  worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                },
-              );
+              await assertWorkspaceTranscript(runtime, sessionId);
               signal.throwIfAborted();
               try {
                 runtime.bridge.getSessionSummary(sessionId);
@@ -1791,17 +1805,15 @@ export function registerSessionTranscriptRoutes(
               assertOpen?.();
               return runWithWorkspaceRuntimeStorage(runtime, async () => {
                 signal.throwIfAborted();
-                if (snapshot === undefined) {
-                  await assertSessionLoadable(
-                    runtime.workspaceCwd,
+                if (qualified || snapshot === undefined) {
+                  await assertWorkspaceTranscript(
+                    runtime,
                     sessionId,
-                    runtime.sessionRuntimeBaseDir,
-                    {
-                      allowActiveConflict: true,
-                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                    },
+                    snapshot !== undefined,
                   );
                   signal.throwIfAborted();
+                }
+                if (snapshot === undefined) {
                   try {
                     runtime.bridge.getSessionSummary(sessionId);
                     signal.throwIfAborted();
@@ -1925,7 +1937,7 @@ export function registerSessionTranscriptRoutes(
         ),
       resolveReaderCodec: async () => undefined,
       flushLive: true,
-      recheckLoadableWhenSnapshotless: false,
+      recheckLoadable: false,
     });
   });
 
@@ -1989,7 +2001,7 @@ export function registerSessionTranscriptRoutes(
         )),
       resolveReaderCodec: (runtime) => getTranscriptCursorCodec(runtime),
       flushLive: false,
-      recheckLoadableWhenSnapshotless: true,
+      recheckLoadable: true,
     });
   });
 
@@ -2043,15 +2055,7 @@ export function registerSessionTranscriptRoutes(
                 signal.throwIfAborted();
                 assertRuntimeGenerationOpen?.();
                 if (workspaceQualified) {
-                  await assertSessionLoadable(
-                    runtime.workspaceCwd,
-                    sessionId,
-                    runtime.sessionRuntimeBaseDir,
-                    {
-                      allowActiveConflict: true,
-                      worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
-                    },
-                  );
+                  await assertWorkspaceTranscript(runtime, sessionId);
                   signal.throwIfAborted();
                 }
                 let live = false;

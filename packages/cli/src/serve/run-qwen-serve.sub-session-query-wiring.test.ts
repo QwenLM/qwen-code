@@ -206,7 +206,10 @@ describe('runQwenServe onQuerySubSessions wiring', () => {
         await options.onSessionReference!(request);
         expect(readReference).toHaveBeenLastCalledWith(
           expect.anything(),
-          expect.objectContaining({ workspaceCwd: options.boundWorkspace }),
+          expect.objectContaining({
+            workspaceCwd: options.boundWorkspace,
+            crossWorkspaceSessionReferences: true,
+          }),
           request,
         );
       }
