@@ -230,7 +230,8 @@ qwen daemon restart --port 4170
 - **数据库配置与凭据卫生**：`qwen daemon start --managed` 与 `qwen daemon restart` 均支持
   `--managed-db-url`、`--managed-db-username`、`--managed-db-password` 与
   `--managed-db-password-file`（相对路径密码文件按调用方工作目录提前解析；CLI 传入的
-  `--managed-db-password` 会通过子进程环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递而不会落入后台子进程命令行，同时在 stderr 给出进程列表可见性警告）。宿主环境中的
+  `--managed-db-password` 会通过子进程环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递而不会落入后台子进程命令行，同时在 stderr 给出进程列表可见性警告）。settings 中相对的
+  `managed.database.passwordFile` 按后台实例工作目录解析（双轨为主 `--workspace`，`--managed-only` 为调用目录），建议使用绝对路径。宿主环境中的
   `QWEN_MANAGED_LOCAL_DB_*` 继续保留传递给后台子进程，同时剥离父会话与私有归属环境变量。
 - **安全守卫**：发现记录仅保存非敏感的 `databaseEngine` 与脱敏 `databaseTarget`，绝不写入
   token、signingKey 或数据库凭据；`daemon start --managed` 在启动子进程前预校验 MySQL 配置，并提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 在停机前校验

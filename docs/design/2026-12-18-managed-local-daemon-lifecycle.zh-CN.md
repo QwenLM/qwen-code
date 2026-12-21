@@ -94,7 +94,7 @@ export interface DaemonDiscoveryManagedLocal {
 
 其他 spawn 前守卫：
 
-- **spawn 前数据库配置预校验：** `--managed` 模式下，`handleStart` 在派生后台子进程前即解析有效数据库配置（`CLI > QWEN_MANAGED_LOCAL_DB_* > managed.database`），对缺 URL 的部分凭据、缺用户名、不可读/权限过宽的密码文件或未设置的 `passwordEnv` 立即快速失败，避免白白拉起后台进程。
+- **spawn 前数据库配置预校验：** `--managed` 模式下，`handleStart` 在派生后台子进程前即解析有效数据库配置（`CLI > QWEN_MANAGED_LOCAL_DB_* > managed.database`），对缺 URL 的部分凭据、缺用户名、不可读/权限过宽的密码文件或未设置的 `passwordEnv` 立即快速失败，避免白白拉起后台进程。相对的 `managed.database.passwordFile` 路径在该预校验与重启守卫中均按后台实例的工作目录解析（双轨为主 `--workspace`，`--managed-only` 为调用目录），与子进程行为一致。
 - **重复 `dataDirectory` 冲突检测：** `--managed` 模式下解析目标数据目录（显式 `--managed-data-dir` 或默认 `<Qwen home>/managed-local`），通过现有祖先前缀 `realpath` 规范化后，与全部存活的本机 `managedLocal` 记录比对。只要已有存活实例占用同一规范化数据目录，**无论是否传了 `--port`** 都立即拒绝并提示冲突端口，避免白白拉起子进程去撞 `.launcher.lock` / H2 独占锁。
 - **重复主工作区检测：** 双轨 `--managed`（`!managedOnly`）在未传 `--port` 时保留常规主工作区冲突检查；`--managed-only` 不挂载本地工作区，因此跳过工作区规范化与主工作区冲突检查。
 - **子进程参数构造（`buildDaemonStartArgs`）：** `managed: true` 时生成 `serve --managed --port <port> --hostname <hostname> --no-token-qr`，按需附带 `--managed-data-dir`、`--managed-approval-mode`、`--managed-db-url`、`--managed-db-username`、`--managed-db-password-file`（绝不附带 `--managed-db-password`），以及 `--managed-only` 或 `--conversations-dir` + `--workspace ...`。绝不附带 `--no-web` 或多余的 `--require-auth`。每个生成的双轨参数均与 `SUPPORTED_MANAGED_LOCAL_FLAGS` 对齐。

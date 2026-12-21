@@ -404,6 +404,7 @@ export async function prepareManagedStartChildEnv(
   env: NodeJS.ProcessEnv,
   managedConfig: Extract<ManagedStartOptionValidation, { managed: true }>,
   token: string | undefined,
+  childCwd: string = process.cwd(),
   deps: ResolveManagedLocalDatabaseDeps = {},
 ): Promise<void> {
   if (token === undefined) {
@@ -413,7 +414,11 @@ export async function prepareManagedStartChildEnv(
     delete env['QWEN_SERVER_TOKEN'];
   }
   applyManagedDatabaseChildEnv(env, managedConfig);
-  await resolveManagedLocalDatabaseConfig(managedConfig, { ...deps, env });
+  await resolveManagedLocalDatabaseConfig(managedConfig, {
+    ...deps,
+    env,
+    cwd: childCwd,
+  });
 }
 
 export function validateManagedStartOptions(
@@ -1063,9 +1068,14 @@ export async function validateManagedLocalRestartDatabase(
     return;
   }
 
+  const childCwd =
+    managedLocal.managedOnly === true
+      ? process.cwd()
+      : (plan.workspaces?.[0] ?? process.cwd());
   const resolved = await resolveManagedLocalDatabaseConfig(cli, {
     ...deps,
     env,
+    cwd: childCwd,
   });
 
   if (expected?.engine === 'mysql') {

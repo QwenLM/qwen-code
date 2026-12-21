@@ -59,6 +59,7 @@ import {
   fetchManagedLocalOpsDetail,
   formatManagedLocalOpsDetail,
   formatManagedStartSummary,
+  prepareManagedStartChildEnv,
   validateManagedLocalRestartDatabase,
   validateManagedStartOptions,
 } from './daemon-managed.js';
@@ -477,6 +478,60 @@ describe('qwen daemon managed-local MySQL parity', () => {
       ).toBeUndefined();
       expect(res.stderr).toContain(MANAGED_DB_PASSWORD_ARGV_WARNING);
       expect(res.stderr).not.toContain(secret);
+    });
+
+    it('resolves relative managed.database.passwordFile against the detached child cwd', async () => {
+      const root = await makeTempDir('qwen-daemon-mysql-cwd-');
+      const callerCwd = path.join(root, 'caller');
+      const workspace = path.join(root, 'workspace');
+      await fsp.mkdir(callerCwd, { recursive: true });
+      await fsp.mkdir(workspace, { recursive: true });
+      await writePasswordFile(workspace, 'mysql.pw', 'settings-file-secret');
+      const settings = {
+        url: MYSQL_URL,
+        username: 'qwen_managed',
+        passwordFile: 'mysql.pw',
+      };
+      const managedConfig = validateManagedStartOptions(
+        { managed: true, web: true },
+        {},
+        callerCwd,
+      );
+      if (!('managed' in managedConfig) || !managedConfig.managed) {
+        throw new Error('expected validated managed options');
+      }
+      const env = buildDaemonStartEnv(
+        { PATH: '/usr/bin', QWEN_SERVER_TOKEN: '   ' },
+        undefined,
+        callerCwd,
+      );
+      await expect(
+        prepareManagedStartChildEnv(env, managedConfig, undefined, workspace, {
+          readSettings: () => settings,
+        }),
+      ).resolves.toBeUndefined();
+      expect(env['QWEN_SERVER_TOKEN']).toBeUndefined();
+
+      const record = makeManagedRecord({
+        port: 4186,
+        workspaces: [workspace],
+        startupWorkspaces: [workspace],
+        primaryWorkspace: workspace,
+        managedLocal: {
+          enabled: true,
+          dataDirectory: path.join(root, 'data'),
+          approvalMode: 'default',
+          databaseEngine: 'mysql',
+          databaseTarget: MYSQL_TARGET,
+        },
+      });
+      await expect(
+        validateManagedLocalRestartDatabase(
+          record,
+          { workspaces: [workspace], env: {} },
+          { env: {}, readSettings: () => settings },
+        ),
+      ).resolves.toBeUndefined();
     });
 
     it('prints db=mysql(...) and db=h2 in formatManagedStartSummary', () => {

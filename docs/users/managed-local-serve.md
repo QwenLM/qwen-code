@@ -273,7 +273,10 @@ qwen daemon restart --port 4170
   file paths are resolved against the caller's working directory, and CLI
   `--managed-db-password` is forwarded to the detached child via
   `QWEN_MANAGED_LOCAL_DB_PASSWORD` instead of child `argv` while emitting a
-  process-list warning). Host `QWEN_MANAGED_LOCAL_DB_*` variables are preserved
+  process-list warning). A relative `managed.database.passwordFile` in settings
+  resolves against the detached instance's working directory (the primary
+  `--workspace` for dual-track, or the caller directory for `--managed-only`);
+  prefer absolute paths. Host `QWEN_MANAGED_LOCAL_DB_*` variables are preserved
   into the detached Managed process, while parent session and private
   attribution markers are stripped.
 - **Safety guards**: Discovery records store only non-secret database metadata

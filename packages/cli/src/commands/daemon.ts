@@ -969,7 +969,7 @@ async function handleStart(argv: StartArgs): Promise<void> {
   const env = buildDaemonStartEnv(process.env, token);
   if (managedConfig.managed) {
     try {
-      await prepareManagedStartChildEnv(env, managedConfig, token);
+      await prepareManagedStartChildEnv(env, managedConfig, token, spawnCwd);
     } catch (error) {
       writeStderrLine(
         `qwen daemon: ${error instanceof Error ? error.message : String(error)}`,

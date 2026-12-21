@@ -147,6 +147,7 @@ export interface ResolveManagedLocalDatabaseDeps {
   readSettings?: () => unknown;
   homeDir?: string;
   platform?: NodeJS.Platform;
+  cwd?: string;
 }
 
 function containsControlOrWhitespace(value: string): boolean {
@@ -317,7 +318,11 @@ function expandHomePrefix(rawPath: string, homeDir: string): string {
 
 export async function readManagedLocalPasswordFile(
   rawPath: string,
-  options: { homeDir?: string; platform?: NodeJS.Platform } = {},
+  options: {
+    homeDir?: string;
+    platform?: NodeJS.Platform;
+    cwd?: string;
+  } = {},
 ): Promise<string> {
   const trimmed = rawPath.trim();
   if (!trimmed) {
@@ -327,7 +332,10 @@ export async function readManagedLocalPasswordFile(
   }
   const homeDir = options.homeDir ?? os.homedir();
   const platform = options.platform ?? process.platform;
-  const resolved = path.resolve(expandHomePrefix(trimmed, homeDir));
+  const resolved = path.resolve(
+    options.cwd ?? process.cwd(),
+    expandHomePrefix(trimmed, homeDir),
+  );
   const openFlags =
     fsConstants.O_RDONLY |
     (typeof fsConstants.O_NOFOLLOW === 'number' ? fsConstants.O_NOFOLLOW : 0);
@@ -437,6 +445,7 @@ export async function resolveManagedLocalDatabaseConfig(
   const env = deps.env ?? process.env;
   const homeDir = deps.homeDir ?? os.homedir();
   const platform = deps.platform ?? process.platform;
+  const cwd = deps.cwd ?? process.cwd();
   const settings = parseManagedDatabaseSettings(
     (deps.readSettings ?? readConfiguredManagedDatabaseSettings)(),
   );
@@ -523,6 +532,7 @@ export async function resolveManagedLocalDatabaseConfig(
     password = await readManagedLocalPasswordFile(cli.databasePasswordFile, {
       homeDir,
       platform,
+      cwd,
     });
   } else {
     const envPassword = env[MANAGED_LOCAL_DB_PASSWORD_ENV];
@@ -542,6 +552,7 @@ export async function resolveManagedLocalDatabaseConfig(
       password = await readManagedLocalPasswordFile(envPasswordFile, {
         homeDir,
         platform,
+        cwd,
       });
     } else if (envPassword !== undefined) {
       password = envPassword;
@@ -578,6 +589,7 @@ export async function resolveManagedLocalDatabaseConfig(
         password = await readManagedLocalPasswordFile(settingsPasswordFile, {
           homeDir,
           platform,
+          cwd,
         });
       }
     }
