@@ -443,9 +443,13 @@ describe('qwen pr review runner routing', () => {
       expect(forkEnvNames).not.toContain(name);
     }
 
+    // The fork lane has no separate agent uid on the dedicated ephemeral
+    // pool, so no mode may claim to gate the agent through group bits: the
+    // markers stay owner-only, and a forged marker is caught at the decision
+    // point (the live-head re-read), not by these permissions.
     expect(review.run).not.toContain('runuser -u review-agent');
     expect(review.run).not.toContain('chown review-agent');
-    expect(review.run).toContain('chmod 0750 "$SALVAGE_DIR"');
+    expect(review.run).not.toContain('chmod 0750 "$SALVAGE_DIR"');
 
     // Every step in this job that hands out the bot PAT must refuse the fork
     // lane, whichever step a later round adds. Enumerating names asserted the
@@ -7745,12 +7749,14 @@ describe('review supersede salvage (#10110)', () => {
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
-    'group-reads the fork lane markers and leaves the trusted lane alone (replayed write_signal)',
+    'keeps fork lane markers owner-only on every lane (replayed write_signal)',
     () => {
       // The agent re-anchors by READING this marker (guarded_pr_write), and
-      // the root-umask temp is 0600. Only this branch's chgrp/chmod makes it
-      // readable, so the branch itself is the subject — the string pins
-      // beside SALVAGE_DIR's own chmod pin a different pair of lines.
+      // the root-umask temp is 0600. On the dedicated ephemeral pool the fork
+      // agent runs as this same uid, so 0600 already grants it read: no
+      // lane-dependent mode may widen the marker, because group bits would
+      // expose it further without gating the agent at all. The chgrp canary
+      // pins that no group grant is reintroduced.
       const script = writeSignalSource();
       const writeSignal = (untrusted) => {
         const dir = mkdtempSync(join(tmpdir(), 'review-signal-'));
@@ -7789,15 +7795,10 @@ describe('review supersede salvage (#10110)', () => {
         }
       };
 
-      // The marker the agent reads is 0640 on the untrusted lane without
-      // requiring a separate review-agent group (the disposable container runs
-      // as unprivileged node).
-      expect(writeSignal('true')).toEqual({ mode: '640', chgrpRan: false });
-
-      // The trusted lanes share the job and have no review-agent user: the
-      // same write must not touch the marker's group at all ("false" and a
-      // deleted UNTRUSTED_PR both mean trusted).
-      for (const lane of ['false', null]) {
+      // Every lane leaves the marker owner-only: "false" and a deleted
+      // UNTRUSTED_PR both mean a trusted lane, and the fork lane no longer
+      // has a separate agent uid to hand group read to.
+      for (const lane of ['true', 'false', null]) {
         expect(writeSignal(lane), `${lane}`).toEqual({
           mode: '600',
           chgrpRan: false,

@@ -2703,12 +2703,11 @@ jobs:
             local tmp
             tmp="$("${QWEN_CI_REAL_MKTEMP:-mktemp}" "${SALVAGE_DIR}/.sig.XXXXXX")" || return 1
             # The fork lane's `env -i` agent must READ the marker to re-anchor
-            # instead of abandoning (R3-2); group-read, never group-write — a
-            # cede the agent could forge suppresses this review with the job
-            # green. Fork-only: the trusted lanes have no review-agent user.
-            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              chmod 0640 "$tmp" 2>/dev/null || true
-            fi
+            # instead of abandoning (R3-2). It runs as this same uid on the
+            # dedicated ephemeral pool, so mktemp's 0600 already grants it
+            # read: no mode here gates the agent. A marker it forges is caught
+            # at the decision point instead, which cedes only on a live-head
+            # move read through QWEN_CI_REAL_GH.
             printf '%s' "$2" > "$tmp" && "${QWEN_CI_REAL_MV:-mv}" -f "$tmp" "$1" && return 0
             "${QWEN_CI_REAL_RM:-rm}" -f "$tmp"
             return 1
@@ -2964,14 +2963,10 @@ jobs:
             # explicit run arms no watcher, so the signal is absent there
             # and the restart rule stands (R32-2).
             export QWEN_REVIEW_SALVAGE_POST=1
-            # The unprivileged agent cannot read `mktemp -d`'s 0700 dir, so
-            # the fork lane hands it group-READ on the directory; each signal
-            # is group-read as it is written (write_signal). Never fatal, and
-            # fork-only: the trusted lanes share this job and have no
-            # review-agent user (R3-2).
-            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              chmod 0750 "$SALVAGE_DIR" 2>/dev/null || true
-            fi
+            # The fork agent runs as this same uid on the dedicated ephemeral
+            # pool, so `mktemp -d`'s 0700 SALVAGE_DIR is already readable to
+            # it and no mode here gates it (R3-2). Signal forgeability is
+            # handled at the decision point below, not by these permissions.
             supersede_watcher &
             WATCHER_PID=$!
           fi
