@@ -16,7 +16,7 @@ import type {
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import type { LoadedSettings } from '../config/settings.js';
 
-export type DisplayTranslationTarget = 'zh-CN' | 'en' | 'ru';
+export type DisplayTranslationTarget = 'zh-CN' | 'en' | 'ru' | 'ja';
 
 const logger = createDebugLogger('MODS');
 const SITES: readonly ModRenderSite[] = ['AssistantMessage', 'Thinking'];
@@ -24,6 +24,7 @@ const LANGUAGES = {
   'zh-CN': 'Simplified Chinese',
   en: 'English',
   ru: 'Russian',
+  ja: 'Japanese',
 };
 const END = '\n[QWEN_DISPLAY_END]';
 const TRUNCATED = '\n[... truncated for Mods ...]\n';
@@ -34,7 +35,7 @@ export function displayTranslationTarget(
   settings: LoadedSettings,
 ): DisplayTranslationTarget | undefined {
   const value = settings.merged.general?.displayLanguage;
-  return value === 'zh-CN' || value === 'en' || value === 'ru'
+  return value === 'zh-CN' || value === 'en' || value === 'ru' || value === 'ja'
     ? value
     : undefined;
 }
@@ -226,6 +227,9 @@ async function needsTranslation(
       return true;
     const cyrillic = prose.match(/\p{Script=Cyrillic}/gu)?.length ?? 0;
     return !(cyrillic >= latinWords && cyrillic >= han && cyrillic > 0);
+  }
+  if (target === 'ja') {
+    return !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(prose);
   }
   if (/[^\p{Script=Han}\p{Script=Latin}\P{Letter}]/u.test(prose)) return true;
   const chinese = han >= latinWords;
