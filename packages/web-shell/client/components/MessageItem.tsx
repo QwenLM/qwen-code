@@ -41,7 +41,10 @@ import type { TurnOutputOpenRequest } from './artifacts/TurnOutputs';
 import { isSummaryRunId } from './summaryRunId';
 import { PlanMessage } from './messages/PlanMessage';
 import { BtwMessage } from './messages/BtwMessage';
-import { UserShellMessage } from './messages/UserShellMessage';
+import {
+  UserShellMessage,
+  type UserShellMessageActions,
+} from './messages/UserShellMessage';
 import { InsightProgress } from './InsightProgress';
 import { InsightReady } from './InsightReady';
 import type {
@@ -49,6 +52,7 @@ import type {
   DaemonAssistantMessage,
 } from '../adapters/messageTypes';
 import { isTurnCallsPrompt, useOpenTurnCalls } from '../turnCallsContext';
+import { useMessageBookmarkAction } from './MessageBookmarkButton';
 import { HookStatistics } from './messages/HookStatistics';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
 
@@ -72,6 +76,7 @@ interface MessageItemProps {
   onTurnOutputOpen?: (request: TurnOutputOpenRequest) => void;
   onToolResultOpen?: (itemId: string) => void;
   onInsightReportOpen?: (path: string) => void;
+  userShellActions?: UserShellMessageActions;
   workspaceCwd?: string;
   showRetryHint?: boolean;
   onRetryClick?: () => void;
@@ -127,6 +132,7 @@ export const MessageItem = memo(function MessageItem({
   onTurnOutputOpen,
   onToolResultOpen,
   onInsightReportOpen,
+  userShellActions,
   workspaceCwd,
   showRetryHint = false,
   onRetryClick,
@@ -221,6 +227,10 @@ export const MessageItem = memo(function MessageItem({
     (message.role === 'system' &&
       message.source === 'mid_turn_message_injected');
   const openTurnCalls = useOpenTurnCalls();
+  const bookmarkAction = useMessageBookmarkAction(
+    message,
+    !sendFailed && !editingUserMessage,
+  );
   const body = ((): ReactElement | null => {
     switch (message.role) {
       case 'user':
@@ -253,6 +263,7 @@ export const MessageItem = memo(function MessageItem({
             messageId={message.id}
             sessionKey={sessionKey}
             sourceRecordIds={message.sourceRecordIds}
+            segmentId={message.segmentId}
             hookTurn={hookTurn}
             content={message.content}
             author={message.author}
@@ -345,7 +356,22 @@ export const MessageItem = memo(function MessageItem({
         );
       case 'user_shell':
         return (
-          <UserShellMessage command={message.command} output={message.output} />
+          <UserShellMessage
+            command={message.command}
+            output={message.output}
+            status={message.status}
+            exitCode={message.exitCode}
+            signal={message.signal}
+            aborted={message.aborted}
+            timedOut={message.timedOut}
+            truncated={message.truncated}
+            durationMs={message.durationMs}
+            cwd={message.cwd}
+            originatorClientId={message.originatorClientId}
+            executionId={message.executionId}
+            error={message.error}
+            actions={userShellActions}
+          />
         );
       case 'btw':
         return (
@@ -480,6 +506,7 @@ export const MessageItem = memo(function MessageItem({
           : undefined
       }
       turnCallsTitle={t('turnCalls.open')}
+      trailingAction={bookmarkAction}
     >
       {selectableSafeBody}
     </MessageTimestamp>
@@ -526,6 +553,7 @@ function areMessageItemPropsEqual(
   if (prev.onAttachmentPreview !== next.onAttachmentPreview) return false;
   if (prev.onTurnOutputOpen !== next.onTurnOutputOpen) return false;
   if (prev.onToolResultOpen !== next.onToolResultOpen) return false;
+  if (prev.userShellActions !== next.userShellActions) return false;
   if (prev.workspaceCwd !== next.workspaceCwd) return false;
   if (prev.showRetryHint !== next.showRetryHint) return false;
   if (prev.onRetryClick !== next.onRetryClick) return false;
@@ -682,7 +710,17 @@ function areMessagesEqual(prev: Message, next: Message): boolean {
         next.role === 'user_shell' &&
         prev.command === next.command &&
         prev.output === next.output &&
-        prev.cwd === next.cwd
+        prev.cwd === next.cwd &&
+        prev.status === next.status &&
+        prev.exitCode === next.exitCode &&
+        prev.signal === next.signal &&
+        prev.aborted === next.aborted &&
+        prev.timedOut === next.timedOut &&
+        prev.truncated === next.truncated &&
+        prev.durationMs === next.durationMs &&
+        prev.originatorClientId === next.originatorClientId &&
+        prev.executionId === next.executionId &&
+        prev.error === next.error
       );
     case 'btw':
       return (

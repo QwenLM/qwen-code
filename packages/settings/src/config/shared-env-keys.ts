@@ -25,6 +25,14 @@ export const DEFAULT_EXCLUDED_ENV_VARS = ['DEBUG', 'DEBUG_MODE'];
 export const ENV_CORRUPTED_PATH = 'QWEN_CODE_SETTINGS_CORRUPTED_PATH';
 export const ENV_WAS_RECOVERED = 'QWEN_CODE_SETTINGS_WAS_RECOVERED';
 
+// Retired switches nothing reads. Loading one from any `.env` file, the
+// home-level ones included, or from `settings.env` would only relaunch the
+// CLI.
+const RETIRED_ENV_KEYS = [
+  'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+];
+
 // QWEN_HOME and QWEN_RUNTIME_DIR control where global state (settings, OAuth
 // credentials, installation IDs, etc.) is written. A project `.env` must never
 // redirect these — that would split global state between the real home and a
@@ -89,12 +97,11 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // must not be able to turn them on, nor to unset an operator's kill switch.
   'QWEN_CODE_ENABLE_LSP',
   'QWEN_CODE_DISABLE_LSP',
-  // The agent-loop rollout switches are the same class of opt-in experiment:
-  // a project `.env` must not force the shared loop or the event-bus kernel on
-  // (or off) ahead of the operator's explicit setting. The operator's launch
-  // environment and the parity suites' spawned child env are unaffected.
-  'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
-  'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  ...RETIRED_ENV_KEYS,
+  // The streaming tool dispatch switch is the same class of opt-in
+  // experiment: a project `.env` must not turn it on (or off) ahead of the
+  // operator's explicit setting. The operator's launch environment is
+  // unaffected.
   'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   // The name-only lock is a deployment policy. A project that wants it sets
   // tools.workflowNameOnly, which a workspace may only turn on; a project
@@ -403,6 +410,15 @@ export function isHardcodedProjectEnvExclusion(key: string): boolean {
       pattern.test(lowerKey),
     )
   );
+}
+
+const RETIRED_ENV_KEY_SET: ReadonlySet<string> = new Set(
+  RETIRED_ENV_KEYS.map((key) => key.toLowerCase()),
+);
+
+/** Whether `key` is a retired switch, skipped at every scope. */
+export function isRetiredEnvKey(key: string): boolean {
+  return RETIRED_ENV_KEY_SET.has(key.toLowerCase());
 }
 
 // Launcher→child provenance markers. Unlike the private ACP capability

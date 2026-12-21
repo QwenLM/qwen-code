@@ -13,6 +13,8 @@ import type { GitHubPullRequest } from '@qwen-code/qwen-code-core/utils/github-p
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
+import { PR_WATCH_NO_CHECKS_MS } from './pr-watch-evaluator.js';
+import { detectPrTransitions } from './pr-watch-observation.js';
 import * as prWatchStore from './pr-watch-store.js';
 import {
   PR_WATCH_SUPPRESS_ALL,
@@ -158,6 +160,22 @@ afterEach(async () => {
 });
 
 describe('recordListedPrStates terminal write skipping', () => {
+  it('feeds the checked active sidecar and committed change without another listing', async () => {
+    const { runtime } = await createFixture([{ number: 42 }]);
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'merged')],
+    });
+    const observePrs = vi.fn();
+    await refreshWorkspaceSessionPrStates(runtime, undefined, { observePrs });
+    expect(observePrs).toHaveBeenNthCalledWith(1, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'open' }),
+    ]);
+    expect(observePrs).toHaveBeenNthCalledWith(2, runtime, SESSION_ID, [
+      expect.objectContaining({ state: 'merged' }),
+    ]);
+    expect(githubMocks.fetchGitHubPullRequests).toHaveBeenCalledTimes(1);
+  });
   it('skips rewrites for already-merged and already-closed PRs while still writing open PRs and reporting listedKeys', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'merged' },
@@ -265,6 +283,135 @@ describe('recordListedPrStates terminal write skipping', () => {
     );
   });
 
+  it('re-seeds the reopened watch clock when the listing sees a closed PR reopen before a full view', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'closed' },
+    ]);
+    const headSha = 'a'.repeat(40);
+    const endedWatch = {
+      startedAt: T0,
+      headSha,
+      failedChecks: [],
+      passed: true,
+      passedChecks: ['checks'],
+      checksPending: false,
+      checksAwaitedSince: null,
+      conflicting: false,
+    };
+    await writePrWatchState(watchDir, prIdentity(42), {
+      pr: prIdentity(42),
+      state: 'closed',
+      observedAt: T0,
+      headSha,
+      checks: 'none',
+      evalState: endedWatch,
+      endedWatch,
+    });
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+      },
+      now: () => Date.parse(T1),
+    });
+    const reopened = await readPrWatchState(watchDir, prIdentity(42));
+    expect(reopened.kind).toBe('state');
+    if (reopened.kind === 'state') {
+      expect(reopened.state.state).toBe('open');
+      expect(reopened.state.evalState?.checksAwaitedSince).toBe(T1);
+      expect(reopened.state.evalState?.headSha).toBe(headSha);
+      expect(reopened.state.evalState?.passed).toBe(true);
+    }
+  });
+
+  it('re-seeds the reopened watch clock from evalState when a listing-observed close carries no endedWatch', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'open' },
+    ]);
+    const headSha = 'b'.repeat(40);
+    const id = prIdentity(42);
+    const openView = detectPrTransitions(
+      id,
+      undefined,
+      {
+        state: 'open',
+        headSha,
+        checks: 'passing',
+        checkEntries: [{ name: 'checks', status: 'success' }],
+      },
+      T0,
+    );
+    expect(openView.state.endedWatch).toBeUndefined();
+    expect(openView.state.evalState?.checksAwaitedSince).toBeNull();
+    expect(openView.state.evalState?.passed).toBe(true);
+    await writePrWatchState(watchDir, id, openView.state);
+
+    // Tick 1: slim listing observes the close — preserves evalState with no endedWatch.
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'closed')],
+    });
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+      },
+      now: () => Date.parse(T1),
+    });
+    const closed = await readPrWatchState(watchDir, id);
+    expect(closed.kind).toBe('state');
+    if (closed.kind !== 'state') throw new Error('unreachable');
+    expect(closed.state.state).toBe('closed');
+    expect(closed.state.endedWatch).toBeUndefined();
+    expect(closed.state.evalState?.checksAwaitedSince).toBeNull();
+    expect(closed.state.evalState?.passed).toBe(true);
+
+    // Tick 2: slim listing observes the reopen — falls back to evalState and re-seeds the clock.
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+      },
+      now: () => Date.parse(T2),
+    });
+    const reopened = await readPrWatchState(watchDir, id);
+    expect(reopened.kind).toBe('state');
+    if (reopened.kind !== 'state') throw new Error('unreachable');
+    expect(reopened.state.state).toBe('open');
+    expect(reopened.state.evalState?.checksAwaitedSince).toBe(T2);
+    expect(reopened.state.evalState?.headSha).toBe(headSha);
+    expect(reopened.state.evalState?.passed).toBe(true);
+    expect(reopened.state.evalState?.passedChecks).toEqual(['checks']);
+    expect(reopened.state.evalState?.awaitingBaseline).toBeUndefined();
+
+    // Subsequent full view 16m later sees no checks and fires `no_checks`.
+    const afterTimeout = detectPrTransitions(
+      id,
+      reopened.state,
+      {
+        state: 'open',
+        headSha,
+        checks: 'none',
+        checkEntries: [],
+        checksAlwaysReport: true,
+      },
+      new Date(Date.parse(T2) + PR_WATCH_NO_CHECKS_MS + 60_000).toISOString(),
+      new Set(['no_checks']),
+    );
+    expect(afterTimeout.transitions.map((t) => t.type)).toEqual(['no_checks']);
+  });
+
   it('writes once to backfill missing observedAt on a terminal file, then skips subsequent ticks', async () => {
     const { runtime, watchDir } = await createFixture([
       { number: 42, state: 'open' },
@@ -303,6 +450,49 @@ describe('recordListedPrStates terminal write skipping', () => {
       now: () => Date.parse(T2),
     });
     expect(writeSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not queue evaluator events from an open-PR listing refresh', async () => {
+    const { runtime, watchDir } = await createFixture([
+      { number: 42, state: 'open' },
+    ]);
+    const sha = 'a'.repeat(40);
+    await writePrWatchState(watchDir, prIdentity(42), {
+      pr: prIdentity(42),
+      state: 'open',
+      observedAt: T0,
+      headSha: sha,
+      checks: 'none',
+      evalState: {
+        startedAt: T0,
+        headSha: sha,
+        failedChecks: [],
+        passed: false,
+        passedChecks: [],
+        checksPending: true,
+        checksAwaitedSince: T0,
+        conflicting: false,
+      },
+    });
+    githubMocks.fetchGitHubPullRequests.mockResolvedValue({
+      kind: 'ok',
+      pullRequests: [listedPr(42, 'open')],
+    });
+
+    await refreshWorkspaceSessionPrStates(runtime, undefined, {
+      prWatch: {
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: ALLOWED_HOSTS,
+        events: new Set(['no_checks', 'checks_passed']),
+      },
+      now: () => Date.parse(T2),
+    });
+    const after = await readPrWatchState(watchDir, prIdentity(42));
+    expect(after.kind).toBe('state');
+    if (after.kind !== 'state') throw new Error('unreachable');
+    expect(after.state.pending).toBeUndefined();
+    expect(after.state.evalState?.checksAwaitedSince).toBe(T0);
   });
 
   it('retires an explicit slim-only suppression stem once, but ignores wildcard suppression on unchanged terminal files', async () => {

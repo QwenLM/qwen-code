@@ -388,6 +388,67 @@ describe('sent drain lifecycle', () => {
     launcher.stop();
   });
 
+  it('ignores a budget callback that fires while waiting for input', async () => {
+    const { fake, streams } = controlledBridge({ pendingPermissionIds: [] });
+    const nativeSetTimeout = globalThis.setTimeout;
+    let budgetCallback: (() => void) | undefined;
+    const timeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+      callback: (...args: unknown[]) => void,
+      delay?: number,
+      ...args: unknown[]
+    ) => {
+      if (delay === 4321) {
+        budgetCallback = () => callback(...args);
+      }
+      return nativeSetTimeout(callback, delay, ...args);
+    }) as typeof setTimeout);
+    const launcher = createSubSessionLauncher({
+      getBridge: () => fake.bridge,
+      boundWorkspace: WS,
+      sentModeDrainTimeoutMs: 4321,
+    });
+    try {
+      await launcher.launch({
+        prompt: 'waits for input',
+        completion: 'sent',
+        callerSessionId: 'caller-1',
+      });
+      await waitUntil(() => budgetCallback !== undefined);
+      const promptId = fake.prompts[0]!.promptId ?? '';
+      streams[0]!.push({
+        v: 1,
+        type: 'permission_request',
+        data: { requestId: 'p-callback' },
+      });
+      await waitUntil(
+        () => launcher.listOutgoing('caller-1')[0]?.waitingForInput === true,
+      );
+      budgetCallback!();
+      expect(
+        launcher.listOutgoing('caller-1')[0]?.trackingStatus,
+      ).toBeUndefined();
+      expect(stderrLines.some((line) => /made no progress/i.test(line))).toBe(
+        false,
+      );
+      streams[0]!.push({
+        v: 1,
+        type: 'permission_resolved',
+        data: { requestId: 'p-callback' },
+      });
+      await waitUntil(
+        () => launcher.listOutgoing('caller-1')[0]?.waitingForInput === false,
+      );
+      streams[0]!.push(chunk('finished'));
+      streams[0]!.push(turnComplete(promptId));
+      await waitUntil(
+        () => launcher.listOutgoing('caller-1')[0]?.status === 'completed',
+      );
+    } finally {
+      timeoutSpy.mockRestore();
+      launcher.stop();
+    }
+  });
+
   it('resumes with the remaining budget after waiting for input', async () => {
     const { fake, streams } = controlledBridge({ pendingPermissionIds: [] });
     const launcher = createSubSessionLauncher({

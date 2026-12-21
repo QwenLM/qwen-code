@@ -197,6 +197,10 @@ const BUILTIN_COMMAND_DESCRIPTION_KEYS: Record<string, string> = {
   workflows: 'local.workflows',
 };
 
+const BUILTIN_COMMAND_ARGUMENT_HINT_KEYS: Record<string, string> = {
+  compress: 'local.compressArgumentHint',
+};
+
 /**
  * Skills whose author-written descriptions ship in English — the Qwen Code
  * bundled skills plus this repo's `.qwen/skills` project skills. We re-localize
@@ -257,11 +261,20 @@ export function skillDescriptionKey(name: string): string | undefined {
 export function localizeBuiltinDescriptions(
   commands: CommandInfo[],
   t: Translate,
+  options: { allowCompressInstructions?: boolean } = {},
 ): CommandInfo[] {
+  const allowCompressInstructions = options.allowCompressInstructions ?? true;
   return commands.map((command) => {
     const key = BUILTIN_COMMAND_DESCRIPTION_KEYS[command.name];
     if (!key) return command;
     if (command.source && command.source !== 'builtin-command') return command;
-    return { ...command, description: t(key) };
+    const hintKey = allowCompressInstructions
+      ? BUILTIN_COMMAND_ARGUMENT_HINT_KEYS[command.name]
+      : undefined;
+    return {
+      ...command,
+      description: t(key),
+      ...(hintKey ? { argumentHint: t(hintKey), autoSubmit: false } : {}),
+    };
   });
 }

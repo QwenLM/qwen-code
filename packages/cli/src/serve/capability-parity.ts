@@ -110,6 +110,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
     'no question-time sorting in Managed',
   ),
   session_recency_sort: LEGACY_ONLY('no turn-recency sorting in Managed'),
+  session_parent_activity_sort: LEGACY_ONLY(
+    'no parent activity sort in Managed',
+  ),
   session_created_at_sort: LEGACY_ONLY('no creation-time sorting in Managed'),
   session_archived_at_sort: LEGACY_ONLY(
     'no archived-time or alphabetical sorting in Managed',
@@ -130,6 +133,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_references: LEGACY_ONLY('references local persisted sessions'),
   session_retire_if_idle: NO_MANAGED_EQUIVALENT(
     'source-native retirement is available only on trusted local daemon sessions',
+  ),
+  session_transcript_compact: LEGACY_ONLY(
+    'Managed journals are authority-owned; only legacy transcripts are compacted',
   ),
   turn_skill_session_effects_check: NO_MANAGED_EQUIVALENT(
     'Checks the captured native skill files before prompt enqueue',
@@ -464,6 +470,15 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_github_pr_resolve: NO_MANAGED_EQUIVALENT(
     'no Managed GitHub PR resolve route',
   ),
+  workspace_github_pr_decision: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR decision route',
+  ),
+  workspace_github_pr_actions: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR maintainer actions route',
+  ),
+  workspace_github_pr_discussion: NO_MANAGED_EQUIVALENT(
+    'no Managed GitHub PR discussion route',
+  ),
   workspace_git_log_exclude_refs: NO_MANAGED_EQUIVALENT(
     'no Managed git log exclude-refs route',
   ),
@@ -668,6 +683,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   restart_recovery: NO_MANAGED_EQUIVALENT(
     'no Managed restart recovery surface',
   ),
+  restart_recovery_dismiss: NO_MANAGED_EQUIVALENT(
+    'no Managed restart recovery surface',
+  ),
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
@@ -679,6 +697,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   ),
   session_pr_merge: NO_MANAGED_EQUIVALENT(
     'Managed sessions do not expose daemon-local pull request merge or auto-merge actions',
+  ),
+  session_pr_unbind: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request unbinding',
   ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
@@ -742,6 +763,7 @@ export interface CapabilityParityMatrix {
 export const MANAGED_ONLY_NOT_A_GAP = new Set([
   // Covered by a legacy tag the row maps at a different granularity.
   'SESSION_GET',
+  'SESSION_SEARCH',
   'SESSION_RENAME',
   'SESSION_DELETE',
   'SESSION_OPERATION_GET',
@@ -750,6 +772,11 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'SESSION_OPTIONS',
   'ITEM_LIST',
   'TOOL_RESULT_GET',
+  'DELIVERABLE_LIST',
+  'DELIVERABLE_GET',
+  'DELIVERABLE_CREATE',
+  'DELIVERABLE_DELETE',
+  'DELIVERABLE_CONTENT',
   'TURN_LIST',
   'TASK_GET',
   'TASK_CANCEL',
@@ -791,6 +818,9 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'HARNESS_WORK_POLL',
   'HARNESS_WORK_REPLY',
   'HARNESS_WORK_ABANDON',
+  // Internal control-plane status probe the local daemon diagnostics read with
+  // the harness token, never a client capability.
+  'MANAGED_OPS_STATUS',
   // Internal writer and publication routes: between the control plane and its
   // own stores, behind writer credentials, never a client capability.
   'PUB_ADMISSION_PREPARE',
@@ -821,6 +851,8 @@ export const MANAGED_ONLY_NOT_A_GAP = new Set([
   'STORE_RESOURCE_ALLOCATE',
   'STORE_RESOURCE_UPLOAD',
   'STORE_RESOURCE_FINALIZE',
+  'STORE_DELIVERABLE_RECORD',
+  'STORE_DELIVERABLE_UPLOAD',
   'STORE_RESTORE',
   'STORE_SIDE_QUERY',
   'STORE_SNAPSHOT_GET',
@@ -886,9 +918,12 @@ export const MANAGED_ONLY_REPORTED: readonly string[] = [
   'RUNTIME_SKILL_IMPORT',
   'SESSION_ACTIVITY',
   'SESSION_ACTIVITY_STATS',
+  'SESSION_COMPONENT_TIMINGS',
   'SESSION_CONTEXT_COMPRESSION',
   'SESSION_RECOVERY_QUERY',
   'SESSION_RECOVERY_RECHECK',
+  'SESSION_TURN_TIMELINE',
+  'SESSION_TURN_TIMINGS',
   'SESSION_WORKTREE',
   'SIDE_QUERY_CANCEL',
   'SIDE_QUERY_CONTEXT',

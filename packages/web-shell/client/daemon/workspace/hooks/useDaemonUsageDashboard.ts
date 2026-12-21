@@ -13,6 +13,7 @@ import { useDaemonResource } from './useDaemonResource.js';
 export interface DaemonUsageDashboardOptions extends DaemonResourceOptions {
   /** Summary window: `today` (default) / `week` (7D) / `month` (30D). */
   range?: DaemonUsageRange;
+  date?: string;
   /** Trailing days for the heatmap; the server default (~6 months) is used
    * when omitted. Clamped server-side to 1..366. */
   heatmapDays?: number;
@@ -37,7 +38,7 @@ export interface UsageDashboardReloadOptions {
 export function useDaemonUsageDashboard(
   options: DaemonUsageDashboardOptions = {},
 ) {
-  const { range, heatmapDays, ...resourceOptions } = options;
+  const { range, date, heatmapDays, ...resourceOptions } = options;
   const workspaceActions = useDaemonWorkspaceActions();
   const forceRefreshRef = useRef(false);
   const load = useCallback(() => {
@@ -45,10 +46,11 @@ export function useDaemonUsageDashboard(
     forceRefreshRef.current = false;
     return workspaceActions.loadUsageDashboard({
       range,
+      ...(date !== undefined && { date }),
       heatmapDays,
       ...(refresh ? { refresh: true } : {}),
     });
-  }, [workspaceActions, range, heatmapDays]);
+  }, [workspaceActions, range, date, heatmapDays]);
   const {
     reload: baseReload,
     reloadWithOutcome: baseReloadWithOutcome,

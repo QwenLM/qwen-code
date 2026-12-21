@@ -70,6 +70,12 @@ import {
   toPermissionOptions,
   type PermissionPersistencePolicy,
 } from './permissionUtils.js';
+import {
+  createElicitationWithAbort,
+  type ElicitationRequester,
+  shouldUseFormElicitationForAskUser,
+  tryAskUserQuestionViaElicitation,
+} from './ask-user-elicitation.js';
 import { SubAgentTracker } from './SubAgentTracker.js';
 import type { SessionContext } from './types.js';
 
@@ -124,6 +130,8 @@ export interface AcpToolBatchHost {
     params: RequestPermissionRequest,
     signal: AbortSignal,
   ): Promise<RequestPermissionResponse>;
+  /** `elicitation/create`, serialized with permissions when supported. */
+  requestElicitation?: ElicitationRequester;
   readonly permissionPersistencePolicy?: PermissionPersistencePolicy;
   sendModeUpdate(): Promise<void>;
   /** A tool entered plan mode. */
@@ -327,6 +335,8 @@ export async function runAcpToolBatch(
       stopBatch,
       (params, requestSignal) => host.requestPermission(params, requestSignal),
       host.permissionPersistencePolicy,
+      undefined,
+      host.requestElicitation,
     );
     const cleanups = tracker.setup(eventEmitter, tools.signal);
     state.cleanupTracker = () => cleanups.forEach((cleanup) => cleanup());
@@ -336,9 +346,13 @@ export async function runAcpToolBatch(
     state: CallState,
     details: ToolCallConfirmationDetails,
     cancelMessage: string,
+    cancelReason: ToolConfirmationPayload['cancelReason'],
   ) => {
     state.cancelMessage = cancelMessage;
-    return details.onConfirm(ToolConfirmationOutcome.Cancel, { cancelMessage });
+    return details.onConfirm(ToolConfirmationOutcome.Cancel, {
+      cancelMessage,
+      ...(cancelReason && { cancelReason }),
+    });
   };
 
   const approve = async (call: WaitingToolCall, state: CallState) => {
@@ -389,14 +403,44 @@ export async function runAcpToolBatch(
       },
     };
 
-    let output: RequestPermissionResponse & {
-      answers?: Record<string, string>;
-      expectedPlanExecutionMode?: string;
-    };
     let outcome: ToolConfirmationOutcome;
+    let resolvedAnswers: Record<string, string> | undefined;
+    let expectedPlanExecutionMode: string | undefined;
+    let responseMeta: Record<string, unknown> | null | undefined;
     try {
-      output = await host.requestPermission(params, tools.signal);
-      outcome = resolvePermissionOutcome(output, offeredOptions);
+      const elicitationResult =
+        details.type === 'ask_user_question' &&
+        shouldUseFormElicitationForAskUser(host.ctx.clientCapabilities)
+          ? await tryAskUserQuestionViaElicitation({
+              sessionId: host.ctx.sessionId,
+              toolCallId: request.callId,
+              details,
+              signal: tools.signal,
+              requestElicitation:
+                host.requestElicitation ??
+                ((req, sig) =>
+                  createElicitationWithAbort(host.client, req, sig)),
+              logWarn: (message, error) => debugLogger.warn(message, error),
+            })
+          : undefined;
+
+      if (elicitationResult) {
+        outcome = elicitationResult.outcome;
+        resolvedAnswers = elicitationResult.answers;
+        responseMeta = elicitationResult._meta;
+      } else {
+        const output = (await host.requestPermission(
+          params,
+          tools.signal,
+        )) as RequestPermissionResponse & {
+          answers?: Record<string, string>;
+          expectedPlanExecutionMode?: string;
+        };
+        outcome = resolvePermissionOutcome(output, offeredOptions);
+        resolvedAnswers = output.answers;
+        expectedPlanExecutionMode = output.expectedPlanExecutionMode;
+        responseMeta = output._meta;
+      }
     } catch (error) {
       // An aborted batch cancels the call itself.
       if (tools.signal.aborted) return;
@@ -414,19 +458,20 @@ export async function runAcpToolBatch(
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
             }`,
+        'error',
       );
       return;
     }
     if (tools.signal.aborted) return;
     if (todoPlanApproval && host.isTodoPlanApprovalStale(todoPlanApproval)) {
       stopBatch();
-      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE);
+      await cancel(state, details, STALE_PLAN_APPROVAL_MESSAGE, 'aborted');
       return;
     }
     if (outcome === ToolConfirmationOutcome.Cancel) {
       // Retain the user's decision before later awaits can race application exit.
       const cancelReason =
-        output._meta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
+        responseMeta?.[DAEMON_PERMISSION_CANCEL_REASON_META_KEY];
       if (
         details.type === 'ask_user_question' &&
         cancelReason === 'session_closed'
@@ -445,14 +490,19 @@ export async function runAcpToolBatch(
         state,
         details,
         `Tool "${request.name}" was canceled by the user.`,
+        cancelReason === 'timeout'
+          ? 'expired'
+          : cancelReason === 'session_closed'
+            ? 'aborted'
+            : undefined,
       );
       return;
     }
     state.todoPlanApproval = todoPlanApproval;
     const payload: ToolConfirmationPayload = {
-      answers: output.answers,
-      ...(output.expectedPlanExecutionMode !== undefined
-        ? { expectedPlanExecutionMode: output.expectedPlanExecutionMode }
+      answers: resolvedAnswers,
+      ...(expectedPlanExecutionMode !== undefined
+        ? { expectedPlanExecutionMode }
         : {}),
     };
     if (outcome === ToolConfirmationOutcome.ProceedOnceAndSwitchToDefault) {
@@ -750,6 +800,7 @@ export async function runAcpToolBatch(
         ...(host.readOnlyRefusalMessage !== undefined && {
           readOnlyRefusalMessage: host.readOnlyRefusalMessage,
         }),
+        confirmationSource: 'user',
         shouldEmitPermissionPromptTerminalSequence: () => !closed,
       }),
       beforeToolLaunch: (request) => {
@@ -865,12 +916,7 @@ export async function runAcpToolBatch(
         results: kept,
       };
     }
-    if (
-      !signal.aborted ||
-      config.isEventBusAgentLoopEnabled?.('acp') !== true
-    ) {
-      await Promise.all(approvals);
-    }
+    if (!signal.aborted) await Promise.all(approvals);
     await emissions;
     const preserved = preservedQuestionCallIds([...results.values()]);
     for (const response of batch.responses ?? []) {
@@ -964,8 +1010,8 @@ function emitDuplicate(
 
 /**
  * Start a model round on the shared agent loop for an ACP session, configuring
- * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
- * settlement policy for local vs managed runtimes.
+ * streaming read-only tool dispatch and the cancellation settlement policy for
+ * local vs managed runtimes.
  */
 export function startAcpSharedLoopRound(options: {
   config: Config;
@@ -982,7 +1028,6 @@ export function startAcpSharedLoopRound(options: {
     // Cancellation intent must settle before ACP decides whether an
     // interrupted question batch belongs in the durable transcript.
     deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
-    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
     streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
     // The next prompt waits for this one, so a cancelled batch's
     // tools must stop first; a Managed session waits for its Runtime.

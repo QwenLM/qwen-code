@@ -67,6 +67,7 @@ const NATIVE_TOOLS = new Set([
   'edit',
   'glob',
   'todo_write',
+  'record_artifact',
   'web_fetch',
   'ask_user_question',
 ]);

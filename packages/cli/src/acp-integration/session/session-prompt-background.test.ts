@@ -23,7 +23,8 @@ import {
   mockToolRegistry,
   mockWorkflowRunRegistry,
   setTestSession,
-  pinLegacyLoop,
+  hookBus,
+  allowOutput,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -36,6 +37,7 @@ import {
   MAX_BACKGROUND_NOTIFICATION_QUEUE,
 } from '@qwen-code/qwen-code-core';
 import * as core from '@qwen-code/qwen-code-core';
+import * as autoMode from '@qwen-code/qwen-code-core/permissions/autoMode.js';
 
 import {
   getCurrentAgentId,
@@ -423,73 +425,6 @@ describe('Session', () => {
         },
       );
 
-      it('preserves a same-turn result when cancelled while displaying its consumption', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi.fn().mockImplementation(async () => {
-          notification()('worker complete', 'RESULT_DURING_CANCEL', {
-            agentId: 'same-worker',
-            status: 'completed',
-            sourceTurnId: core.promptIdContext.getStore(),
-          });
-          return completedText('Initial answer');
-        });
-        vi.mocked(mockClient.sessionUpdate).mockImplementation(
-          async ({ update }) => {
-            if (update._meta?.['source'] === 'background_notification')
-              await session.cancelPendingPrompt();
-          },
-        );
-        const result = await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(result.stopReason).toBe('cancelled');
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
-        expect(mockChat.addHistory).toHaveBeenCalledWith({
-          role: 'user',
-          parts: [{ text: 'RESULT_DURING_CANCEL' }],
-        });
-      });
-
-      it('preserves steering cancelled after the automatic final-boundary drain', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementation(async () => completedText('answer'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-          if (method === '_qwencode/start_turn') return { accepted: true };
-          if (method === 'craft/drainMidTurnQueue') {
-            await session.cancelPendingPrompt();
-            return {
-              messages: ['STEERING_DURING_CANCEL'],
-              hasQueuedPrompt: false,
-            };
-          }
-          return {};
-        });
-        notification()('worker complete', 'RESULT', {
-          agentId: 'worker',
-          status: 'completed',
-        });
-        await vi.waitFor(() =>
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            '_qwencode/end_turn',
-            expect.objectContaining({
-              source: 'background_notification',
-              reason: 'cancelled',
-            }),
-          ),
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          JSON.stringify(vi.mocked(mockChat.addHistory).mock.calls),
-        ).toContain('STEERING_DURING_CANCEL');
-      });
-
       it('falls back for legacy hosts returning a raw ACP method-not-found error', async () => {
         mockChat.sendMessageStream = vi
           .fn()
@@ -517,206 +452,6 @@ describe('Session', () => {
         expect(
           vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
         ).toEqual(expect.arrayContaining([{ text: 'LEGACY_RESULT' }]));
-      });
-
-      it.each(['delivered', 'cancelled', 'display failed'])(
-        'preserves the same-turn overflow summary when %s',
-        async (mode) => {
-          pinLegacyLoop();
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockImplementationOnce(async () => {
-              for (let index = 0; index < 21; index++) {
-                notification()('worker complete', `<result-${index} />`, {
-                  agentId: `worker-${index}`,
-                  status: 'completed',
-                  sourceTurnId: core.promptIdContext.getStore(),
-                });
-              }
-              return completedText('Initial response');
-            })
-            .mockResolvedValue(completedText('Results incorporated'));
-          vi.mocked(mockClient.sessionUpdate).mockImplementation(
-            async ({ update }) => {
-              if (update._meta?.backgroundTask?.kind !== 'queue') return;
-              if (mode === 'cancelled') await session.cancelPendingPrompt();
-              if (mode === 'display failed') throw new Error('display failed');
-            },
-          );
-
-          const result = await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'start' }],
-          });
-          const calls = vi.mocked(mockChat.sendMessageStream).mock.calls;
-          expect(calls).toHaveLength(mode === 'cancelled' ? 1 : 2);
-          expect(result.stopReason).toBe(
-            mode === 'cancelled' ? 'cancelled' : 'end_turn',
-          );
-          const parts = (
-            mode === 'cancelled'
-              ? vi.mocked(mockChat.addHistory).mock.calls.at(-1)?.[0].parts
-              : calls[1][1].message
-          ) as Array<{ text: string }>;
-          expect(parts).toHaveLength(21);
-          expect(parts[0].text).toContain('<kind>queue</kind>');
-          expect(parts[0].text).toContain('worker-0');
-          expect(parts.slice(1)).toEqual(
-            Array.from({ length: 20 }, (_, index) => ({
-              text: `<result-${index + 1} />`,
-            })),
-          );
-          expect(
-            mockChatRecordingService.recordNotification.mock.calls[0][0],
-          ).toEqual([parts[0]]);
-          expect(mockClient.sessionUpdate).toHaveBeenCalledWith(
-            expect.objectContaining({
-              update: expect.objectContaining({
-                _meta: expect.objectContaining({
-                  source: 'background_notification',
-                  backgroundTask: expect.objectContaining({
-                    taskId: 'worker-1',
-                  }),
-                }),
-              }),
-            }),
-          );
-          const internals = session as unknown as {
-            notificationQueue: unknown[];
-            droppedNotifications: { count: number };
-          };
-          expect(internals.notificationQueue).toHaveLength(0);
-          expect(internals.droppedNotifications.count).toBe(0);
-          expect(mockClient.extMethod).not.toHaveBeenCalledWith(
-            '_qwencode/start_turn',
-            expect.anything(),
-          );
-        },
-      );
-
-      it('consumes a same-turn result before final completion without automatic rerun', async () => {
-        pinLegacyLoop();
-        const notify = notification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            notify('worker complete', 'SAME_TURN_RESULT', {
-              agentId: 'same-worker',
-              status: 'completed',
-              sourceTurnId: core.promptIdContext.getStore(),
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Result incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(expect.arrayContaining([{ text: 'SAME_TURN_RESULT' }]));
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-        expect(
-          session
-            .collectActiveWorkHolds()
-            .some((hold) => hold.id === 'same-worker'),
-        ).toBe(false);
-      });
-
-      it('consumes same-turn monitor and workflow results before final completion', async () => {
-        pinLegacyLoop();
-        const notifyMonitor = monitorNotification();
-        const notifyWorkflow = workflowNotification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            const sourceTurnId = core.promptIdContext.getStore();
-            notifyMonitor('monitor complete', 'SAME_TURN_MONITOR', {
-              monitorId: 'same-monitor',
-              status: 'completed',
-              eventCount: 1,
-              sourceTurnId,
-            });
-            notifyWorkflow('workflow complete', 'SAME_TURN_WORKFLOW', {
-              runId: 'same-workflow',
-              status: 'completed',
-              sourceTurnId,
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Results incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(
-          expect.arrayContaining([
-            { text: 'SAME_TURN_MONITOR' },
-            { text: 'SAME_TURN_WORKFLOW' },
-          ]),
-        );
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-      });
-
-      it('consumes same-turn monitor and workflow results under a bridge invocation context', async () => {
-        pinLegacyLoop();
-        const notifyMonitor = monitorNotification();
-        const notifyWorkflow = workflowNotification();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            const sourceTurnId = 'bridge-turn';
-            notifyMonitor('monitor complete', 'BRIDGE_TURN_MONITOR', {
-              monitorId: 'bridge-monitor',
-              status: 'completed',
-              eventCount: 1,
-              sourceTurnId,
-            });
-            notifyWorkflow('workflow complete', 'BRIDGE_TURN_WORKFLOW', {
-              runId: 'bridge-workflow',
-              status: 'completed',
-              sourceTurnId,
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Results incorporated'));
-        await session.prompt(
-          {
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'start' }],
-          },
-          {
-            version: 1,
-            sessionId: 'test-session-id',
-            promptId: 'bridge-turn',
-          },
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(
-          expect.arrayContaining([
-            { text: 'BRIDGE_TURN_MONITOR' },
-            { text: 'BRIDGE_TURN_WORKFLOW' },
-          ]),
-        );
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
       });
 
       it.each([
@@ -860,49 +595,6 @@ describe('Session', () => {
           ).toHaveLength(1);
         },
       );
-
-      it('consumes a same-turn shell result without an automatic rerun', async () => {
-        pinLegacyLoop();
-        const notifyShell = mockBackgroundShellRegistry.setNotificationCallback
-          .mock.calls[0][0] as (
-          display: string,
-          model: string,
-          meta: {
-            shellId: string;
-            status: string;
-            sourceTurnId?: string;
-          },
-        ) => void;
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockImplementationOnce(async () => {
-            notifyShell('shell complete', 'SAME_TURN_SHELL_RESULT', {
-              shellId: 'same-shell',
-              status: 'completed',
-              sourceTurnId: core.promptIdContext.getStore(),
-            });
-            return completedText('Initial response');
-          })
-          .mockResolvedValue(completedText('Shell result incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        expect(
-          session
-            .collectActiveWorkHolds()
-            .some((hold) => hold.category === 'shell'),
-        ).toBe(false);
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-        expect(
-          vi.mocked(mockChat.sendMessageStream).mock.calls[1][1].message,
-        ).toEqual(expect.arrayContaining([{ text: 'SAME_TURN_SHELL_RESULT' }]));
-        expect(
-          vi
-            .mocked(mockClient.extMethod)
-            .mock.calls.some(([method]) => method === '_qwencode/start_turn'),
-        ).toBe(false);
-      });
 
       it.each([
         {
@@ -1049,65 +741,6 @@ describe('Session', () => {
         );
       });
 
-      it('consumes steering at a tool-free final boundary before emitting the terminal', async () => {
-        pinLegacyLoop();
-        mockChat.sendMessageStream = vi
-          .fn()
-          .mockResolvedValueOnce(createEmptyStream())
-          .mockResolvedValueOnce(completedText('First automatic answer'))
-          .mockResolvedValue(completedText('Steering incorporated'));
-        await session.prompt({
-          sessionId: 'test-session-id',
-          prompt: [{ type: 'text', text: 'start' }],
-        });
-        let steered = false;
-        vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
-          if (method === '_qwencode/start_turn') return { accepted: true };
-          if (method === 'craft/drainMidTurnQueue' && !steered) {
-            steered = true;
-            return { messages: ['USER_STEERING'], hasQueuedPrompt: false };
-          }
-          return { messages: [], hasQueuedPrompt: false };
-        });
-        notification()('worker complete', 'RESULT', {
-          agentId: 'worker',
-          status: 'completed',
-        });
-        await vi.waitFor(() =>
-          expect(mockClient.extNotification).toHaveBeenCalledWith(
-            '_qwencode/end_turn',
-            expect.objectContaining({ source: 'background_notification' }),
-          ),
-        );
-        const start = vi
-          .mocked(mockClient.extMethod)
-          .mock.calls.find(([method]) => method === '_qwencode/start_turn')!;
-        expect(mockClient.extMethod).toHaveBeenCalledWith(
-          'craft/drainMidTurnQueue',
-          expect.objectContaining({ promptId: start[1]['turnId'] }),
-        );
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
-        expect(
-          JSON.stringify(
-            vi.mocked(mockChat.sendMessageStream).mock.calls[2][1].message,
-          ),
-        ).toContain('USER_STEERING');
-        const responses = vi
-          .mocked(mockClient.sessionUpdate)
-          .mock.calls.map(([call]) => call.update)
-          .filter(
-            (update) =>
-              update._meta?.['source'] === 'background_notification_response',
-          );
-        expect(
-          responses.map(
-            (update) =>
-              (update._meta?.['backgroundTask'] as { turnComplete: boolean })
-                .turnComplete,
-          ),
-        ).toEqual([false, false, true]);
-      });
-
       it('retains waiting results on explicit stop and resumes only after user input', async () => {
         let automaticSignal: AbortSignal | undefined;
         mockChat.sendMessageStream = vi
@@ -1153,7 +786,6 @@ describe('Session', () => {
     });
 
     it('drains background task notifications through ACP after the prompt is idle', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -1222,7 +854,6 @@ describe('Session', () => {
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
         {
-          isSessionTurn: false,
           retractToolCallsOnRetry: true,
           deliveredNotificationTurn: true,
         },
@@ -1309,7 +940,6 @@ describe('Session', () => {
     });
 
     it('emits one terminal marker after all background notification response segments', async () => {
-      pinLegacyLoop();
       mockToolRegistry.getTool.mockReturnValue({
         name: 'read_file',
         kind: core.Kind.Read,
@@ -1413,8 +1043,8 @@ describe('Session', () => {
       expect(responseTurnIds[1]).toBe(responseTurnIds[0]);
       expect(responseTurnIds[2]).toBe(responseTurnIds[0]);
       // The notification and its tool-result continuation both stay out of the
-      // foreground ledger (P2): every notification send carries isSessionTurn
-      // false, so a fallback the notification exhausts cannot skip a recovered
+      // foreground ledger (P2): no notification send is marked isSessionTurn,
+      // so a fallback the notification exhausts cannot skip a recovered
       // fallback for the live turn. Call 0 is the user prompt; the rest are the
       // notification's own sends.
       const notificationSends = (
@@ -1423,7 +1053,7 @@ describe('Session', () => {
       expect(notificationSends.length).toBeGreaterThanOrEqual(2);
       expect(mockChatRecordingService.recordTurnStarted).toHaveBeenCalledOnce();
       for (const send of notificationSends) {
-        expect(send[4]).toMatchObject({ isSessionTurn: false });
+        expect(send[4]).not.toMatchObject({ isSessionTurn: true });
       }
       expect(responses).toEqual([
         expect.objectContaining({
@@ -2884,36 +2514,23 @@ describe('Session', () => {
     });
 
     it('cancels an in-flight background notification prompt', async () => {
-      pinLegacyLoop();
-      const notificationCompression = {
-        signal: undefined as AbortSignal | undefined,
-      };
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockResolvedValueOnce({
-          originalTokenCount: 0,
-          newTokenCount: 0,
-          compressionStatus: core.CompressionStatus.NOOP,
-        })
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationCompression.signal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return {
-              originalTokenCount: 0,
-              newTokenCount: 0,
-              compressionStatus: core.CompressionStatus.NOOP,
-            };
-          },
-        );
+      let notificationSignal: AbortSignal | undefined;
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
-        .mockResolvedValueOnce(createEmptyStream());
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        );
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -2933,12 +2550,12 @@ describe('Session', () => {
       });
 
       await vi.waitFor(() => {
-        expect(mockLlmClient.tryCompressChat).toHaveBeenCalledTimes(2);
+        expect(notificationSignal).toBeDefined();
       });
 
       await session.cancelPendingPrompt();
 
-      expect(notificationCompression.signal?.aborted).toBe(true);
+      expect(notificationSignal?.aborted).toBe(true);
       await vi.waitFor(() => {
         expect(mockClient.extNotification).toHaveBeenCalledWith(
           '_qwencode/end_turn',
@@ -2955,30 +2572,23 @@ describe('Session', () => {
     });
 
     it('aborts an in-flight background notification before accepting a user prompt', async () => {
-      pinLegacyLoop();
-      const noopCompression = {
-        originalTokenCount: 0,
-        newTokenCount: 0,
-        compressionStatus: core.CompressionStatus.NOOP,
-      };
       let notificationSignal: AbortSignal | undefined;
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockResolvedValueOnce(noopCompression)
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationSignal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return noopCompression;
-          },
-        )
-        .mockResolvedValue(noopCompression);
       mockChat.sendMessageStream = vi
         .fn()
+        .mockResolvedValueOnce(createEmptyStream())
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        )
         .mockResolvedValue(createEmptyStream());
 
       await session.prompt({
@@ -3013,29 +2623,22 @@ describe('Session', () => {
     });
 
     it('persists an accepted daemon completion before a user prompt can abort its turn', async () => {
-      pinLegacyLoop();
-      const noopCompression = {
-        originalTokenCount: 0,
-        newTokenCount: 0,
-        compressionStatus: core.CompressionStatus.NOOP,
-      };
       let notificationSignal: AbortSignal | undefined;
-      mockLlmClient.tryCompressChat = vi
-        .fn()
-        .mockImplementationOnce(
-          async (_promptId: string, _force: boolean, signal: AbortSignal) => {
-            notificationSignal = signal;
-            await new Promise<void>((resolve) => {
-              signal.addEventListener('abort', () => resolve(), {
-                once: true,
-              });
-            });
-            return noopCompression;
-          },
-        )
-        .mockResolvedValue(noopCompression);
       mockChat.sendMessageStream = vi
         .fn()
+        .mockImplementationOnce(
+          (
+            _model: string,
+            request: { config: { abortSignal: AbortSignal } },
+          ) => {
+            notificationSignal = request.config.abortSignal;
+            return new Promise((_resolve, reject) => {
+              request.config.abortSignal.addEventListener('abort', () =>
+                reject(new DOMException('aborted', 'AbortError')),
+              );
+            });
+          },
+        )
         .mockResolvedValue(createEmptyStream());
 
       await expect(
@@ -3065,57 +2668,51 @@ describe('Session', () => {
       ).not.toHaveBeenCalled();
     });
 
-    it.each([false, true])(
-      'records a daemon completion kept in history after cancellation (shared=%s)',
-      async (shared) => {
-        if (!shared) pinLegacyLoop();
-        let markDisplayStarted!: () => void;
-        const displayStarted = new Promise<void>((resolve) => {
-          markDisplayStarted = resolve;
-        });
-        let finishDisplay!: () => void;
-        const displayDone = new Promise<void>((resolve) => {
-          finishDisplay = resolve;
-        });
-        const modelText = 'The background picnic plan is ready.';
-        vi.mocked(mockClient.sessionUpdate).mockImplementation(
-          async (params) => {
-            if (params.update._meta?.['source'] === 'background_notification') {
-              markDisplayStarted();
-              await displayDone;
-            }
-          },
-        );
-
-        await expect(
-          session.enqueueBackgroundNotification({
-            displayText: 'Worker completed.',
-            modelText,
-            taskId: 'worker-kept',
-            status: 'completed',
-            kind: 'agent',
-          }),
-        ).resolves.toEqual({ accepted: true });
-        try {
-          await displayStarted;
-          await session.cancelPendingPrompt();
-        } finally {
-          finishDisplay();
+    it('records a daemon completion kept in history after cancellation', async () => {
+      let markDisplayStarted!: () => void;
+      const displayStarted = new Promise<void>((resolve) => {
+        markDisplayStarted = resolve;
+      });
+      let finishDisplay!: () => void;
+      const displayDone = new Promise<void>((resolve) => {
+        finishDisplay = resolve;
+      });
+      const modelText = 'The background picnic plan is ready.';
+      vi.mocked(mockClient.sessionUpdate).mockImplementation(async (params) => {
+        if (params.update._meta?.['source'] === 'background_notification') {
+          markDisplayStarted();
+          await displayDone;
         }
-        await session.waitForActiveTurnsToSettle();
+      });
 
-        expect(mockChat.addHistory).toHaveBeenCalledWith(
-          expect.objectContaining({
-            role: 'user',
-            parts: expect.arrayContaining([{ text: modelText }]),
-          }),
-        );
-        expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        expect(
-          mockChatRecordingService.recordBackgroundNotificationDelivery,
-        ).toHaveBeenCalledExactlyOnceWith('worker-kept');
-      },
-    );
+      await expect(
+        session.enqueueBackgroundNotification({
+          displayText: 'Worker completed.',
+          modelText,
+          taskId: 'worker-kept',
+          status: 'completed',
+          kind: 'agent',
+        }),
+      ).resolves.toEqual({ accepted: true });
+      try {
+        await displayStarted;
+        await session.cancelPendingPrompt();
+      } finally {
+        finishDisplay();
+      }
+      await session.waitForActiveTurnsToSettle();
+
+      expect(mockChat.addHistory).toHaveBeenCalledWith(
+        expect.objectContaining({
+          role: 'user',
+          parts: expect.arrayContaining([{ text: modelText }]),
+        }),
+      );
+      expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+      expect(
+        mockChatRecordingService.recordBackgroundNotificationDelivery,
+      ).toHaveBeenCalledExactlyOnceWith('worker-kept');
+    });
 
     it('preserves Todo Stop Guard lineage for a sent sub-session completion', async () => {
       (
@@ -3424,7 +3021,6 @@ describe('Session', () => {
         askRule,
         noAllow = false,
       }) => {
-        pinLegacyLoop();
         const workspace = selector ?? 'repo-b-id';
         const workspaceGeneration = sameWorkspace
           ? 'generation-a'
@@ -3457,7 +3053,6 @@ describe('Session', () => {
           () => resolveWorkspace,
         );
         mockConfig.getDisableAllHooks = vi.fn(() => false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
           consecutiveBlock: 0,
@@ -3486,12 +3081,7 @@ describe('Session', () => {
             .fn()
             .mockReturnValue({ generateJson });
         }
-        vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-          shouldProceed: true,
-        });
-        const permissionHook = vi
-          .spyOn(core, 'firePermissionRequestHook')
-          .mockResolvedValue({ hasDecision: true, shouldAllow: true });
+        const hooks = hookBus({ PermissionRequest: allowOutput() });
         mockToolRegistry.getTool.mockReturnValue(
           new core.CreateSubSessionTool(mockConfig),
         );
@@ -3539,7 +3129,7 @@ describe('Session', () => {
             ).toBe(true);
           }
         }
-        expect(permissionHook).toHaveBeenCalledTimes(asks ? 1 : 0);
+        expect(hooks.inputs('PermissionRequest')).toHaveLength(asks ? 1 : 0);
         expect(request).toHaveBeenCalledTimes(asks ? 1 : 0);
         if (deny && deny !== workspace) {
           expect(resolveWorkspace).toHaveBeenCalledExactlyOnceWith(
@@ -3613,11 +3203,12 @@ describe('Session', () => {
         modeAfterDestination: ApprovalMode.YOLO,
       },
       {
-        label: 'replacement YOLO callback overrides an older DEFAULT snapshot',
+        label:
+          'replacement keeps an older DEFAULT snapshot after a YOLO switch',
         replacement: true,
         initialMode: ApprovalMode.DEFAULT,
         shouldBlock: false,
-        launches: true,
+        launches: false,
         modeAfterPermissionSnapshot: ApprovalMode.YOLO,
       },
 
@@ -3728,7 +3319,6 @@ describe('Session', () => {
         changeBeforeExecution,
         addAskAfterClassification,
       }) => {
-        pinLegacyLoop();
         const toolName = core.ToolNames.CREATE_SUB_SESSION;
         const args = {
           prompt: 'summarize',
@@ -3764,7 +3354,6 @@ describe('Session', () => {
           () => resolveWorkspace,
         );
         mockConfig.getDisableAllHooks = vi.fn(() => false);
-        mockConfig.getMessageBus = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
         mockConfig.getAutoModeDenialState = vi.fn().mockReturnValue({
           consecutiveBlock: 0,
@@ -3782,7 +3371,7 @@ describe('Session', () => {
           finishClassification = resolve;
         });
         const classify = vi
-          .spyOn(core, 'evaluateAutoMode')
+          .spyOn(autoMode, 'evaluateAutoMode')
           .mockImplementation(async () => {
             if (modeAfterClassification) await classificationGate;
             if (addAskAfterClassification) {
@@ -3811,13 +3400,8 @@ describe('Session', () => {
             })
           : undefined;
         mockConfig.getToolInvocationGuard = vi.fn(() => invocationGuard);
-        vi.spyOn(core, 'firePreToolUseHook').mockResolvedValue({
-          shouldProceed: true,
-        });
-        vi.spyOn(core, 'firePermissionRequestHook').mockResolvedValue({
-          hasDecision: true,
-          shouldAllow: true,
-          ...(replacement ? { updatedInput } : {}),
+        hookBus({
+          PermissionRequest: allowOutput(replacement ? { updatedInput } : {}),
         });
         const realTool = new core.CreateSubSessionTool(mockConfig);
         const automaticConfirmation = vi.fn();
@@ -3943,7 +3527,7 @@ describe('Session', () => {
           (!replacement && modeAfterClassification === ApprovalMode.YOLO);
         const expectedClassifierCalls = expectsYoloWaiver ? 0 : 1;
 
-        if (replacement && launches) {
+        if (replacement && launches && !expectsYoloWaiver) {
           expect(automaticConfirmation).toHaveBeenCalledExactlyOnceWith(
             approvalMode,
           );
@@ -3967,6 +3551,13 @@ describe('Session', () => {
           });
         } else {
           expect(spawn).not.toHaveBeenCalled();
+          if (modeAfterPermissionSnapshot === ApprovalMode.YOLO) {
+            expect(
+              JSON.stringify(
+                mockChatRecordingService.recordToolResult.mock.calls,
+              ),
+            ).toContain('A named workspace requires one-time approval.');
+          }
           if (addAskAfterClassification) {
             expect(
               mockChatRecordingService.recordToolResult,
@@ -4457,7 +4048,6 @@ describe('Session', () => {
       ['missing from history', false],
       ['already in history', true],
     ])('relays a send receipt %s', async (_scenario, receiptInHistory) => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -4503,7 +4093,7 @@ describe('Session', () => {
           expect.any(String),
           undefined,
           // Background notifications opt out of the foreground ledger (P2).
-          expect.objectContaining({ isSessionTurn: false }),
+          expect.not.objectContaining({ isSessionTurn: true }),
         );
       });
       expect(
@@ -4729,7 +4319,6 @@ describe('Session', () => {
     });
 
     it('drains background shell notifications through ACP after the prompt is idle', async () => {
-      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -4789,7 +4378,6 @@ describe('Session', () => {
         expect.stringMatching(/^test-session-id########notification[\w-]+$/),
         undefined,
         {
-          isSessionTurn: false,
           retractToolCallsOnRetry: true,
           deliveredNotificationTurn: true,
         },

@@ -1021,12 +1021,14 @@ describe('workspace trust reconciler', () => {
       ).mockRejectedValue(new Error('snapshot history write refused'));
       const buildRuntime =
         vi.fn<WorkspaceTrustReconcilerOptions['buildRuntime']>();
+      const onHistoryIncomplete = vi.fn();
       const reconciler = createWorkspaceTrustReconciler({
         registry,
         readLatestSnapshot: async () => nextPolicy,
         buildRuntime,
         drainRuntime: async () => undefined,
         disposeRuntime: async () => undefined,
+        onHistoryIncomplete,
       });
 
       await reconciler.reconcile(nextPolicy);
@@ -1034,6 +1036,7 @@ describe('workspace trust reconciler', () => {
       expect(registry.primaryEntry.current?.runtime).toBe(initial);
       expect(registry.primaryEntry.state).toBe('active');
       expect(buildRuntime).not.toHaveBeenCalled();
+      expect(onHistoryIncomplete).not.toHaveBeenCalled();
     } finally {
       vi.restoreAllMocks();
       fs.rmSync(root, { recursive: true, force: true });

@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from 'react';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId } from '../../themeContext';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import {
   warnClipboardWriteFailure,
@@ -44,7 +44,13 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
 import { isSessionHref, useSessionLinkOpener } from './session-link';
+import {
+  parseGitHubPrUrl,
+  shouldInterceptPrLinkClick,
+  usePrLinkOpener,
+} from '../pr-panel/pr-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
@@ -613,6 +619,7 @@ function CodeBlock({
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
 
@@ -664,13 +671,19 @@ function CodeBlock({
 
     // Already-highlighted exact code/lang/theme (settled re-render, or a block
     // that re-mounted): return it synchronously without needing the highlighter.
-    const cached = getCachedHtml(code, resolvedLang, shikiTheme);
+    const cached = getCachedHtml(code, resolvedLang, shikiTheme, presetId);
     if (cached !== null) {
       setHtml(cached);
       return;
     }
 
-    const warmHtml = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+    const warmHtml = highlightToHtmlSync(
+      code,
+      resolvedLang,
+      shikiTheme,
+      true,
+      presetId,
+    );
     if (warmHtml !== null) {
       setHtml(warmHtml);
       return;
@@ -687,7 +700,13 @@ function CodeBlock({
     getCodeHighlighter(resolvedLang)
       .then(() => {
         if (cancelled) return;
-        const cold = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+        const cold = highlightToHtmlSync(
+          code,
+          resolvedLang,
+          shikiTheme,
+          true,
+          presetId,
+        );
         if (cold !== null) setHtml(cold);
       })
       .catch((err) => {
@@ -709,6 +728,7 @@ function CodeBlock({
     highlightTarget,
     readyTarget,
     resolvedLang,
+    presetId,
     shikiTheme,
   ]);
 
@@ -960,6 +980,7 @@ function MarkdownLink({
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
   const openSessionHref = useSessionLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -1015,13 +1036,35 @@ function MarkdownLink({
     );
   }
   const safeHref = isSafeHref(href) ? href : undefined;
+  const parsedPr =
+    renderMode === 'interactive' && safeHref && openPrLink
+      ? parseGitHubPrUrl(safeHref)
+      : null;
   return (
     <a
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className={styles.link}
-      onClick={(event) => openExternalLink(event, safeHref)}
+      onClick={(event) => {
+        if (
+          parsedPr &&
+          openPrLink &&
+          shouldInterceptPrLinkClick(event) &&
+          openPrLink({
+            prNumber: parsedPr.number,
+            prUrl: parsedPr.url,
+            repo: parsedPr.repoSlug,
+            section: parsedPr.section,
+            ...(parsedPr.fragment ? { fragment: parsedPr.fragment } : {}),
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        openExternalLink(event, safeHref);
+      }}
     >
       {children}
     </a>
@@ -1381,11 +1424,12 @@ export const Markdown = memo(function Markdown({
     return sourceMarkdown?.remarkPlugins
       ? [
           remarkGfm,
+          remarkCjkAutolinkBoundary,
           remarkMath,
           remarkCjkFriendly,
           ...sourceMarkdown.remarkPlugins,
         ]
-      : [remarkGfm, remarkMath, remarkCjkFriendly];
+      : [remarkGfm, remarkCjkAutolinkBoundary, remarkMath, remarkCjkFriendly];
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {

@@ -325,14 +325,15 @@ async function pollOperation(
   operationId: string,
   operationBasePath = '/extensions/operations',
 ) {
-  for (let i = 0; i < 100; i++) {
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
     const response = await auth(
       request(app).get(
         `${operationBasePath}/${encodeURIComponent(operationId)}`,
       ),
     );
+    expect(response.status).toBe(200);
     if (
-      response.status === 200 &&
       response.body.status !== 'queued' &&
       response.body.status !== 'running'
     ) {
@@ -1049,6 +1050,7 @@ describe('extension management v2 REST versioned installs', () => {
     const qwenHome = path.join(h.scratch, 'qwen-home');
     await fsp.mkdir(qwenHome, { recursive: true });
     vi.stubEnv('QWEN_HOME', qwenHome);
+    vi.stubEnv('QWEN_CODE_FORCE_FILE_STORAGE', 'true');
     try {
       const makeLocalSource = async (
         dirName: string,

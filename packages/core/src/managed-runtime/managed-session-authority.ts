@@ -16,7 +16,6 @@ import {
 } from './managed-config-install.js';
 import { assertManagedSessionDomainRecordContent } from './managed-skill-activation.js';
 import type { SessionWriterLease } from '../services/session-writer-lease.js';
-import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
 import { acquireLocalManagedSessionWriter } from './local-managed-session-writer.js';
 import {
@@ -75,13 +74,14 @@ import {
   assertManagedSessionTransaction,
   boundedString,
   createManagedSessionEventInterner,
-  managedSessionEventsDigest,
   managedSessionKeysEqual,
   managedSessionReaderFacingBody,
   parseManagedSessionCommitMarker,
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  parsedManagedSessionCommitDigest,
+  parsedManagedSessionEventsDigest,
   validateManagedReaderFacingRecord,
   type ManagedSessionActorClass,
   type ManagedSessionDomain,
@@ -3664,7 +3664,7 @@ export class LocalManagedSessionAuthority {
       refs = [
         maintenance.requestRef,
         maintenance.candidateRef,
-        ...(maintenance.schemaVersion === 2 ? [maintenance.modelStatsRef] : []),
+        ...(maintenance.schemaVersion === 1 ? [] : [maintenance.modelStatsRef]),
       ];
     } else if (domain === 'team_task') {
       const task = parseTeamTask(record);
@@ -4958,7 +4958,7 @@ export class LocalManagedSessionAuthority {
       firstSequence: events[0].sequence,
       lastSequence: events[events.length - 1].sequence,
       eventCount: events.length,
-      eventsDigest: managedSessionEventsDigest(events),
+      eventsDigest: parsedManagedSessionEventsDigest(events),
       previousCommitDigest: this.lastMarkerDigest,
     });
     const markerLine = JSON.stringify(marker);
@@ -4971,10 +4971,7 @@ export class LocalManagedSessionAuthority {
       );
     }
 
-    const commitDigest = managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    );
+    const commitDigest = parsedManagedSessionCommitDigest(marker);
 
     const records: unknown[] = [];
     let lastRecordUuid = this.lastRecordUuid;

@@ -51,7 +51,7 @@ import {
   writePrWatchState,
   PR_WATCH_PENDING_CAP,
 } from './pr-watch-store.js';
-import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
+import { readPidfileProcessToken } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import {
   installSessionPrRefreshLocals,
   refreshWorkspaceSessionPrStates,

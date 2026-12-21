@@ -254,14 +254,39 @@ describe('workspace git worktree routes', () => {
     );
     expect(response.status).toBe(200);
     expect(listMock).toHaveBeenCalledWith(ROOT, {});
+    const emptySummary = {
+      totalCount: 0,
+      activeCount: 0,
+      archivedCount: 0,
+      runningCount: 0,
+    };
     expect(response.body).toEqual({
       v: 1,
       workspaceCwd: ROOT,
       available: true,
       worktrees: [
-        { ...MAIN, isWorkspace: true },
-        { ...LINKED, isWorkspace: false, slug: 'swift-fox' },
-        { ...OUTSIDE, isWorkspace: false },
+        {
+          ...MAIN,
+          isWorkspace: true,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+        },
+        {
+          ...LINKED,
+          isWorkspace: false,
+          ownerWorkspaceCwd: ROOT,
+          sessionSummary: emptySummary,
+          slug: 'swift-fox',
+          hasNodeModules: false,
+          hasDist: false,
+        },
+        {
+          ...OUTSIDE,
+          isWorkspace: false,
+          sessionSummary: emptySummary,
+          hasNodeModules: false,
+          hasDist: false,
+        },
       ],
     });
   });
@@ -478,34 +503,6 @@ describe('workspace git worktree routes', () => {
       { force: true },
       {},
     );
-  });
-
-  it('refuses a worktree with live sessions until force is given', async () => {
-    const app = mount([
-      runtime('primary', ROOT, true, [
-        { sessionId: 's1', worktree: { path: LINKED.path } },
-        {
-          sessionId: 's2',
-          worktree: { path: '/work/main/.qwen/worktrees/other' },
-        },
-        { sessionId: 's3' },
-      ]),
-    ]);
-    const refused = await request(app)
-      .post('/workspaces/primary/git/worktrees/remove')
-      .send({ path: LINKED.path });
-    expect(refused.status).toBe(409);
-    expect(refused.body).toMatchObject({
-      code: 'worktree_in_use',
-      sessions: 1,
-    });
-    // Clean, so there is nothing else to warn about.
-    expect(refused.body.changes).toBeUndefined();
-
-    const forced = await request(app)
-      .post('/workspaces/primary/git/worktrees/remove')
-      .send({ path: LINKED.path, force: true });
-    expect(forced.status).toBe(200);
   });
 
   it('counts a session that belongs to another registered workspace', async () => {
