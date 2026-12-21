@@ -202,6 +202,7 @@ describe('DaemonModelPerformanceSection', () => {
     const faultText = rows[2]?.textContent ?? '';
     expect(faultText).toContain('本机故障');
     expect(faultText).toContain('403');
+    expect(faultText).toContain('无权限/额度');
     expect(faultText).toContain('100% / 0%');
 
     // Manual refresh passes refresh: true.
@@ -346,5 +347,38 @@ describe('DaemonModelPerformanceSection', () => {
     const alert = errorHost.querySelector('[role="alert"]');
     expect(alert?.textContent).toContain('載入模型路由效能資料失敗');
     expect(alert?.textContent).toContain('daemon unreachable');
+    act(() => root?.unmount());
+    root = null;
+    errorHost.remove();
+
+    // Malformed 200 payload -> shows alert rather than a fabricated empty snapshot.
+    const malformedHost = mount(
+      {
+        daemonModelHealth: vi.fn(
+          async () =>
+            ({
+              v: 1,
+              generatedAt: NOW,
+              windowMs: 0,
+              activeSessionWindowMs: 0,
+              routes: 'broken',
+            }) as unknown as DaemonModelHealthResponse,
+        ),
+      },
+      'en',
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const malformedAlert = malformedHost.querySelector('[role="alert"]');
+    expect(malformedAlert?.textContent).toContain(
+      'Failed to load model route performance',
+    );
+    expect(malformedAlert?.textContent).toContain(
+      'Invalid daemon model health snapshot',
+    );
+    expect(malformedHost.textContent).not.toContain(
+      'No model routes recorded yet',
+    );
   });
 });

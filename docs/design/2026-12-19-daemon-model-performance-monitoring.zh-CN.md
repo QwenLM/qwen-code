@@ -57,9 +57,9 @@
   - **严格脱敏 Schema（`v: 1`）**：最多保留 `MAX_TRACKED_ROUTES`（256）条路由的 24h 小时桶（含 `hourStart`、`requests`、`errors`、`retries`、`effectiveTokens`、`effectiveDurationMs`、`genTokens`、`genDurationMs`、`promptTokens`、`cachedTokens`、`cacheObserved`、`sampleCount`，以及每路由确定性抽样上限 60 个整数 `ttfts` 样本）。绝不落盘原始 `baseUrl`、API Key、`sessionId` 或原始错误正文。
   - **文件体积硬上限（`MAX_BASELINE_FILE_BYTES = 256 KiB`）**：`serializeBounded()` 先裁剪过期小时桶，若仍超 256 KiB 则分阶段压缩每路由 TTFT 样本上限（`16 -> 8 -> 4 -> 0`），仍超则按 `updatedAt` 淘汰最旧路由直至严格不超过 256 KiB。
   - **安全读盘与原子落盘**：
-    - 启动同步读取 `loadSync()` 使用 `O_NOFOLLOW`（Windows 使用 `lstat` 检查 symlink），校验普通文件与 `size <= 256 KiB` 并严格清洗字段；对文件不存在、JSON 损坏、版本不匹配、超大文件或符号链接均静默忽略，绝不阻塞 Daemon 启动。
-    - 事件驱动防抖异步落盘（默认 `5_000 ms`，计时器调用 `.unref()` 避免拖住进程退出），经 `atomicWriteFile(..., { mode: 0o600, forceMode: true, noFollow: true, flush: true })` 单飞串行写入。
-    - Daemon 退出路径通过显式 `flush()` 等待进行中的写盘并落盘脏数据。
+    - 启动同步读取 `loadSync()` 使用 `O_NOFOLLOW`（Windows 使用 `lstat` 检查 symlink），校验普通文件与 `size <= 256 KiB` 并严格清洗字段（钳制计数、合并重复小时桶、归一化整数时间戳）；对文件不存在、JSON 损坏、版本不匹配、超大文件或符号链接均静默忽略，绝不阻塞 Daemon 启动。
+    - 事件驱动防抖异步落盘（默认 `5_000 ms`，计时器调用 `.unref()` 避免拖住进程退出），经 `atomicWriteFile(..., { mode: 0o600, forceMode: true, noFollow: true, flush: true })` 单飞串行写入；写入失败时保留脏标记以便后续 flush 重试。
+    - Daemon 退出路径与运行时重建替换 tracker 之前均通过显式 `flush()` 等待进行中的写盘并落盘脏数据。
 
 ### 3.3 聚合器计算与实时/基线融合（`packages/cli/src/serve/model-route-health.ts`）
 
@@ -67,7 +67,7 @@
 - `snapshot()` 输出「15 分钟活跃本地路由 ∪ 未过期 Provider 路由 ∪ 24 小时基线路由」的融合视图：
   - 有实时 Provider 或实时本地观测的路由保持既有优先级与 `localFaultOverride` 保护，并在基线存在时附带 `baseline` 字段。
   - 仅剩 24 小时基线的路由输出顶层 `source: 'local'`、`status: 'unknown'`、不填充顶层实时速度/TTFT/错误率，历史参考数据完整置于 `baseline` 子对象中。
-- `run-qwen-serve.ts` 仅做最小接线（传入 `baselineStorePath` 并在退出清理调用 `flushBaseline()` + `dispose()`），严守文件体积门禁。
+- `run-qwen-serve.ts` 仅做最小接线（传入 `baselineStorePath`，运行时重建替换 tracker 前先等待 `flushBaseline()` + `dispose()`，退出清理同样落盘并释放），严守文件体积门禁。
 
 ### 3.4 Web Shell 选择器指标与 Daemon Status 横向对比总览（`packages/web-shell`）
 
@@ -78,7 +78,7 @@
 - **Daemon Status 横向对比总览（`DaemonModelPerformanceSection.tsx`、`.module.css`、`daemon-model-performance-messages.ts`）**：
   - 仅挂载于 `DaemonStatusDialog.tsx` 的 `activeTab === 'metrics'` 分支内，不被 `managed-host` 静态可达；页签激活时按需调用一次 `client.daemonModelHealth()`（无后台死循环轮询），且不依赖 `ui.showModelHealth`。
   - 表格包裹在 `overflow-x: auto` 容器内一行展示一条模型路由，包含 7 列：模型 / 端点主机（`modelId` + 脱敏 `endpointHost` + `Provider` / `本地` / `24h 基线` / `本机故障` 徽章）、状态（含最近错误码/原因提示）、速度（`tok/s`）、`TTFT P50 / P95`、`错误 / 重试率`、`缓存命中`、`活跃会话`。
-  - 支持按「状态与速度」（默认）、「速度」、「首字延迟」、「错误率」、「活跃会话」切换排序与手动刷新（`refresh: true`），内置三语文案（`en` / `zh-CN` / `zh-TW`），全部字号使用 `--web-shell-text-*` 变量（0 条 raw `px` 字号）。
+  - 支持按「状态与速度」（默认）、「速度」、「首字延迟」、「错误率」、「活跃会话」切换排序与手动刷新（`refresh: true`），内置三语文案（`en` / `zh-CN` / `zh-TW`），全部字号使用 `--web-shell-text-*` 变量（0 条 raw `px` 字号）。状态排序、TPS 取整与本地化错误提示复用 `model-health.ts` 共享助手；返回但结构非法的 Daemon 响应展示加载失败告警，仅合法且零路由的快照才展示空态提示。
 
 ## 4. 约束、风险与缓解
 

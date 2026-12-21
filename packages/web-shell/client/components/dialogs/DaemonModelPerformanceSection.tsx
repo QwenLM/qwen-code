@@ -11,7 +11,12 @@ import type {
   DaemonModelRouteHealthStatus,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
-import { isBaselineOnlyModelHealth } from '../model-health';
+import {
+  formatModelHealthErrorHint,
+  formatModelHealthTps,
+  isBaselineOnlyModelHealth,
+  MODEL_HEALTH_STATUS_RANK,
+} from '../model-health';
 import { getModelHealthMessages } from '../model-health-messages';
 import {
   getDaemonModelPerformanceMessages,
@@ -34,13 +39,6 @@ const SORT_KEYS: readonly ModelPerfSortKey[] = [
   'errorRate',
   'activeSessions',
 ];
-
-const STATUS_RANK: Record<DaemonModelRouteHealthStatus, number> = {
-  healthy: 0,
-  degraded: 1,
-  unknown: 2,
-  unhealthy: 3,
-};
 
 function effectiveSpeed(route: DaemonModelRouteHealth): number | undefined {
   if (route.outputTokensPerSec !== undefined && route.outputTokensPerSec > 0) {
@@ -147,7 +145,8 @@ export function sortDaemonModelPerformanceRoutes(
       const rankErrA = errA ?? -1;
       const rankErrB = errB ?? -1;
       if (rankErrA !== rankErrB) return rankErrB - rankErrA;
-      const statusDiff = STATUS_RANK[b.status] - STATUS_RANK[a.status];
+      const statusDiff =
+        MODEL_HEALTH_STATUS_RANK[b.status] - MODEL_HEALTH_STATUS_RANK[a.status];
       if (statusDiff !== 0) return statusDiff;
       return a.routeKey.localeCompare(b.routeKey);
     }
@@ -162,7 +161,8 @@ export function sortDaemonModelPerformanceRoutes(
 
     // Default: status tier (healthy -> degraded -> unknown -> unhealthy),
     // then higher speed, then lower TTFT, then lower error rate.
-    const rankDiff = STATUS_RANK[a.status] - STATUS_RANK[b.status];
+    const rankDiff =
+      MODEL_HEALTH_STATUS_RANK[a.status] - MODEL_HEALTH_STATUS_RANK[b.status];
     if (rankDiff !== 0) return rankDiff;
     if (speedA !== speedB) return speedB - speedA;
     if (ttftA !== ttftB) return ttftA - ttftB;
@@ -174,13 +174,26 @@ export function sortDaemonModelPerformanceRoutes(
 }
 
 function formatTps(value: number): string {
-  const rounded = value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
-  return `${rounded} tok/s`;
+  return `${formatModelHealthTps(value)} tok/s`;
 }
 
 function formatLatencyMs(ms: number): string {
   if (ms < 1000) return `${Math.round(ms)}ms`;
   return `${(Math.round((ms / 1000) * 10) / 10).toFixed(1)}s`;
+}
+
+function isDaemonModelHealthResponse(
+  value: unknown,
+): value is DaemonModelHealthResponse {
+  if (!value || typeof value !== 'object') return false;
+  const snapshot = value as Partial<DaemonModelHealthResponse>;
+  return (
+    snapshot.v === 1 &&
+    typeof snapshot.generatedAt === 'number' &&
+    typeof snapshot.windowMs === 'number' &&
+    typeof snapshot.activeSessionWindowMs === 'number' &&
+    Array.isArray(snapshot.routes)
+  );
 }
 
 function formatPct(rate: number): string {
@@ -196,17 +209,10 @@ function formatLastErrorHint(
     route.lastError ??
     (route.localFaultOverride ? route.local?.lastError : undefined);
   if (!err) return undefined;
-  const hm = getModelHealthMessages(language);
-  const parts: string[] = [];
-  if (err.statusCode !== undefined) parts.push(String(err.statusCode));
-  if (err.failureReason) {
-    parts.push(hm.reasonLabels[err.failureReason] ?? err.failureReason);
-  } else if (err.errorType) {
-    parts.push(err.errorType);
-  } else if (err.message) {
-    parts.push(err.message);
-  }
-  return parts.join(' · ') || undefined;
+  return (
+    formatModelHealthErrorHint(err, getModelHealthMessages(language)) ||
+    undefined
+  );
 }
 
 function statusDotClass(status: DaemonModelRouteHealthStatus): string {
@@ -314,17 +320,10 @@ export function DaemonModelPerformanceSection({
           signal: controller.signal,
         });
         if (!mountedRef.current || reqId !== requestIdRef.current) return;
-        setSnapshot(
-          next && Array.isArray(next.routes)
-            ? next
-            : {
-                v: 1,
-                generatedAt: Date.now(),
-                windowMs: 0,
-                activeSessionWindowMs: 0,
-                routes: [],
-              },
-        );
+        if (!isDaemonModelHealthResponse(next)) {
+          throw new Error('Invalid daemon model health snapshot');
+        }
+        setSnapshot(next);
       } catch (err) {
         if (
           !mountedRef.current ||

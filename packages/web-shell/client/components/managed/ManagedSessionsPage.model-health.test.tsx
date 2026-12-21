@@ -156,6 +156,25 @@ describe('ManagedSessionsPage model health wiring', () => {
     });
   });
 
+  it('scopes the model health query to the bound workspace', async () => {
+    const query = vi.fn().mockResolvedValue(SAMPLE_SNAPSHOT);
+    const provider = createProvider(query);
+
+    await renderPage(true, provider, { workspaceId: 'ws-bound' });
+    const initialProps = capturedEditorProps.at(-1);
+    expect(initialProps?.onRefreshModelHealth).toBeTypeOf('function');
+
+    await act(async () => {
+      await initialProps?.onRefreshModelHealth?.();
+    });
+
+    expect(query).toHaveBeenCalledTimes(1);
+    expect(query).toHaveBeenCalledWith(
+      { workspaceId: 'ws-bound' },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
+
   it('forwards modelHealthById and onRefreshModelHealth through WorkspaceBindingCreator for new sessions', async () => {
     const query = vi.fn().mockResolvedValue(SAMPLE_SNAPSHOT);
     const provider: ManagedAgentProvider = {

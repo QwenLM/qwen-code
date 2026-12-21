@@ -18,6 +18,8 @@ import {
   ModelRouteHealthBaselineStore,
   computePercentileNearestRank,
   defaultModelRouteHealthBaselinePath,
+  trimRouteTtftSamples,
+  type PersistedBaselineHourBucket,
 } from './model-route-health-store.js';
 
 function makeEvent(
@@ -272,6 +274,283 @@ describe('ModelRouteHealthBaselineStore', () => {
     }
   });
 
+  it('sanitizes persisted v1 baseline records and buckets on load', async () => {
+    const dir = await makeTempDir();
+    const now = 1_700_000_000_000;
+    const hourStart = Math.floor(now / 3_600_000) * 3_600_000;
+    const filePath = path.join(dir, 'sanitize.json');
+    const bucket = (overrides: Record<string, unknown>) => ({
+      hourStart,
+      requests: 1,
+      errors: 0,
+      retries: 0,
+      effectiveTokens: 0,
+      effectiveDurationMs: 0,
+      genTokens: 0,
+      genDurationMs: 0,
+      promptTokens: 0,
+      cachedTokens: 0,
+      sampleCount: 1,
+      ttfts: [],
+      ...overrides,
+    });
+    const route = (overrides: Record<string, unknown>) => ({
+      routeKey: 'openai/sanitized',
+      authType: 'openai',
+      modelId: 'sanitized',
+      updatedAt: now - 1_000,
+      buckets: [bucket({ requests: 1 })],
+      ...overrides,
+    });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify({
+        v: 1,
+        savedAt: now,
+        windowMs: DEFAULT_MODEL_HEALTH_BASELINE_WINDOW_MS,
+        routes: [
+          route({
+            buckets: [
+              bucket({
+                requests: 5,
+                errors: 9,
+                retries: 7,
+                promptTokens: 100,
+                cachedTokens: 150,
+                cacheObserved: true,
+                sampleCount: 12,
+                ttfts: [
+                  ...Array.from({ length: 50 }, (_, i) => i + 1),
+                  1_000_000_000,
+                  -5,
+                  'bad',
+                ],
+              }),
+              bucket({
+                requests: 3,
+                errors: 2,
+                retries: 4,
+                promptTokens: 50,
+                cachedTokens: 40,
+                sampleCount: 9,
+                ttfts: Array.from({ length: 25 }, (_, i) => i + 101),
+              }),
+              bucket({ hourStart: hourStart - 25 * 3_600_000, requests: 10 }),
+              bucket({ hourStart: hourStart + 25 * 3_600_000, requests: 10 }),
+              bucket({ hourStart: hourStart + 1_000, requests: 10 }),
+            ],
+          }),
+          route({
+            routeKey: 'openai/overlong-endpoint',
+            endpointHost: 'h'.repeat(257),
+            updatedAt: now - 2_000,
+          }),
+          route({
+            routeKey: 'openai/overlong-model',
+            modelId: 'm'.repeat(257),
+          }),
+          route({
+            routeKey: 'openai/old-updated',
+            updatedAt: now - 25 * 3_600_000,
+          }),
+          route({
+            routeKey: 'openai/future-updated',
+            updatedAt: now + 25 * 3_600_000,
+          }),
+          route({
+            routeKey: 'openai/fractional-updated',
+            updatedAt: now - 0.5,
+          }),
+        ],
+      }),
+      'utf8',
+    );
+
+    const store = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+    });
+    try {
+      expect([...store.keys()]).toEqual([
+        'openai/sanitized',
+        'openai/overlong-endpoint',
+      ]);
+      const sanitized = store.getRouteRecord('openai/sanitized')!;
+      expect(sanitized.buckets).toHaveLength(1);
+      expect(sanitized.buckets[0]).toMatchObject({
+        hourStart,
+        requests: 8,
+        errors: 7,
+        retries: 8,
+        promptTokens: 150,
+        cachedTokens: 140,
+        cacheObserved: true,
+        sampleCount: 8,
+      });
+      expect(sanitized.buckets[0]?.ttfts).toHaveLength(60);
+      expect(sanitized.buckets[0]?.ttfts[0]).toBe(16);
+      expect(sanitized.buckets[0]?.ttfts.at(-1)).toBe(125);
+      expect(
+        sanitized.buckets[0]?.ttfts.every((value) => value <= 86_400_000),
+      ).toBe(true);
+      expect(store.summarizeRoute('openai/sanitized', now)).toMatchObject({
+        requests: 8,
+        errorRate: 0.875,
+        retryRate: 1,
+        cacheReadRate: 0.933,
+        sampleCount: 8,
+      });
+      const overlongEndpoint = store.getRouteRecord(
+        'openai/overlong-endpoint',
+      )!;
+      expect(overlongEndpoint.endpointHost).toBeUndefined();
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('retains dirty state after a failed save and persists on the next flush', async () => {
+    const dir = await makeTempDir();
+    const filePath = path.join(dir, 'blocked.json');
+    const now = 1_700_000_000_000;
+    await fs.mkdir(filePath);
+    const store = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+      debounceMs: 60_000,
+    });
+    try {
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey: 'openai/retry-save',
+          modelId: 'retry-save',
+          timestamp: now,
+          outputTokens: 40,
+        }),
+        now,
+      );
+      await store.flush();
+      expect((await fs.stat(filePath)).isDirectory()).toBe(true);
+
+      await fs.rm(filePath, { recursive: true, force: true });
+      await store.flush();
+
+      const reloaded = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      try {
+        expect(
+          reloaded.summarizeRoute('openai/retry-save', now)?.requests,
+        ).toBe(1);
+      } finally {
+        reloaded.dispose();
+      }
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('normalizes fractional event timestamps so persisted updatedAt reloads intact', async () => {
+    const dir = await makeTempDir();
+    const filePath = path.join(dir, 'fractional.json');
+    const now = 1_700_000_000_000;
+    const routeKey = 'openai/fractional';
+    const store = new ModelRouteHealthBaselineStore({
+      filePath,
+      now: () => now,
+      debounceMs: 60_000,
+    });
+    try {
+      store.recordEvent(
+        makeEvent({
+          kind: 'success',
+          routeKey,
+          modelId: 'fractional',
+          timestamp: now - 4_999.4,
+          outputTokens: 40,
+        }),
+        now - 4_999.4,
+      );
+      expect(store.summarizeRoute(routeKey, now)?.updatedAt).toBe(now - 4_999);
+      await store.flush();
+
+      const reloaded = new ModelRouteHealthBaselineStore({
+        filePath,
+        now: () => now,
+      });
+      try {
+        expect(reloaded.summarizeRoute(routeKey, now)).toMatchObject({
+          updatedAt: now - 4_999,
+          requests: 1,
+        });
+      } finally {
+        reloaded.dispose();
+      }
+    } finally {
+      store.dispose();
+    }
+  });
+
+  it('deterministically distributes TTFT samples across buckets at intermediate downsampling limits', () => {
+    const makeBuckets = (): PersistedBaselineHourBucket[] => [
+      {
+        hourStart: 0,
+        requests: 30,
+        errors: 0,
+        retries: 0,
+        effectiveTokens: 0,
+        effectiveDurationMs: 0,
+        genTokens: 0,
+        genDurationMs: 0,
+        promptTokens: 0,
+        cachedTokens: 0,
+        sampleCount: 0,
+        ttfts: Array.from({ length: 30 }, (_, i) => i + 1),
+      },
+      {
+        hourStart: 3_600_000,
+        requests: 30,
+        errors: 0,
+        retries: 0,
+        effectiveTokens: 0,
+        effectiveDurationMs: 0,
+        genTokens: 0,
+        genDurationMs: 0,
+        promptTokens: 0,
+        cachedTokens: 0,
+        sampleCount: 0,
+        ttfts: Array.from({ length: 30 }, (_, i) => i + 101),
+      },
+    ];
+
+    const buckets16 = makeBuckets();
+    trimRouteTtftSamples(buckets16, 16);
+    expect(buckets16.map((bucket) => bucket.ttfts)).toEqual([
+      [15, 17, 19, 21, 24, 26, 28, 30],
+      [115, 117, 119, 121, 124, 126, 128, 130],
+    ]);
+
+    const buckets8 = makeBuckets();
+    trimRouteTtftSamples(buckets8, 8);
+    expect(buckets8.map((bucket) => bucket.ttfts)).toEqual([
+      [23, 25, 28, 30],
+      [123, 125, 128, 130],
+    ]);
+
+    const buckets4 = makeBuckets();
+    trimRouteTtftSamples(buckets4, 4);
+    expect(buckets4.map((bucket) => bucket.ttfts)).toEqual([
+      [27, 30],
+      [127, 130],
+    ]);
+
+    const buckets0 = makeBuckets();
+    trimRouteTtftSamples(buckets0, 0);
+    expect(buckets0.map((bucket) => bucket.ttfts)).toEqual([[], []]);
+  });
+
   it('enforces the 256 KiB persisted file size cap even at 256 routes with 24 hourly buckets each', () => {
     const now = 1_700_000_000_000;
     const store = new ModelRouteHealthBaselineStore({
@@ -290,7 +569,7 @@ describe('ModelRouteHealthBaselineStore', () => {
               routeKey,
               modelId: `model-${r}`,
               endpointHost: `host-${r}.provider.example.com`,
-              timestamp: ts + s * 1000,
+              timestamp: ts + s * 1000 + r * 100,
               durationMs: 1200,
               ttftMs: 200 + s * 50,
               generationMs: 900,
@@ -298,7 +577,7 @@ describe('ModelRouteHealthBaselineStore', () => {
               promptTokens: 500,
               cachedTokens: 300,
             }),
-            ts + s * 1000,
+            ts + s * 1000 + r * 100,
           );
         }
       }
@@ -322,9 +601,21 @@ describe('ModelRouteHealthBaselineStore', () => {
     expect(Buffer.byteLength(serialized, 'utf8')).toBeLessThanOrEqual(
       MAX_BASELINE_FILE_BYTES,
     );
-    const parsed = JSON.parse(serialized) as { v: number; routes: unknown[] };
+    const parsed = JSON.parse(serialized) as {
+      v: number;
+      routes: Array<{ routeKey: string; updatedAt: number }>;
+    };
     expect(parsed.v).toBe(1);
     expect(parsed.routes.length).toBeGreaterThan(0);
+    const keptUpdatedAt = parsed.routes.map((route) => route.updatedAt);
+    expect(keptUpdatedAt).toEqual([...keptUpdatedAt].sort((a, b) => b - a));
+    expect(
+      parsed.routes.map((route) =>
+        Number(/hash(\d+)$/.exec(route.routeKey)?.[1]),
+      ),
+    ).toEqual(
+      Array.from({ length: parsed.routes.length }, (_, index) => 255 - index),
+    );
     store.dispose();
   });
 

@@ -5455,7 +5455,12 @@ async function runQwenServeImpl(
     const metricsRing = new DaemonMetricsRing({
       capacity: DAEMON_METRICS_CAPACITY,
     });
-    activeModelRouteHealthTracker?.dispose();
+    if (activeModelRouteHealthTracker) {
+      await activeModelRouteHealthTracker
+        .flushBaseline()
+        .catch(() => undefined);
+      activeModelRouteHealthTracker.dispose();
+    }
     const modelRouteHealthTracker = new ModelRouteHealthTracker({
       baselineStorePath: defaultModelRouteHealthBaselinePath(
         core.Storage.getGlobalQwenDir(),

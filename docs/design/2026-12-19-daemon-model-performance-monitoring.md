@@ -57,9 +57,9 @@
   - **Sanitized schema (`v: 1`)**: stores at most `MAX_TRACKED_ROUTES` (256) routes with 24-hour hourly buckets (`hourStart`, counters for `requests`, `errors`, `retries`, `effectiveTokens`, `effectiveDurationMs`, `genTokens`, `genDurationMs`, `promptTokens`, `cachedTokens`, `cacheObserved`, `sampleCount`, and bounded integer `ttfts` capped at 60 samples per route via deterministic downsampling). Raw `baseUrl`, API keys, `sessionId`, and raw error bodies are never persisted.
   - **Hard file size cap (`MAX_BASELINE_FILE_BYTES = 256 KiB`)**: `serializeBounded()` prunes expired buckets first, then progressively reduces per-route TTFT sample counts (`16 -> 8 -> 4 -> 0`) and finally evicts oldest routes if needed so serialized output never exceeds 256 KiB.
   - **Safe read & atomic write**:
-    - Synchronous startup load (`loadSync()`) opens with `O_NOFOLLOW` (or `lstat` symlink check on Windows), verifies regular file and `size <= 256 KiB`, validates schema/bounds, and silently ignores missing, malformed, oversized, or symlinked files.
-    - Debounced asynchronous persistence (default `5_000 ms`, timer `.unref()` so it never pins Node process exit) writes via `atomicWriteFile(..., { mode: 0o600, forceMode: true, noFollow: true, flush: true })` with single-flight serialization.
-    - Explicit `flush()` awaits in-flight writes and flushes dirty state during daemon shutdown in `run-qwen-serve.ts`.
+    - Synchronous startup load (`loadSync()`) opens with `O_NOFOLLOW` (or `lstat` symlink check on Windows), verifies regular file and `size <= 256 KiB`, validates schema/bounds (clamping counters, merging duplicate hourly buckets, normalizing integer timestamps), and silently ignores missing, malformed, oversized, or symlinked files.
+    - Debounced asynchronous persistence (default `5_000 ms`, timer `.unref()` so it never pins Node process exit) writes via `atomicWriteFile(..., { mode: 0o600, forceMode: true, noFollow: true, flush: true })` with single-flight serialization; failed writes keep the store dirty so a later flush can retry.
+    - Explicit `flush()` awaits in-flight writes and flushes dirty state during daemon shutdown and before replacing the tracker on runtime re-init in `run-qwen-serve.ts`.
 
 ### 3.3 Tracker aggregation and live-vs-baseline fusion (`packages/cli/src/serve/model-route-health.ts`)
 
@@ -67,7 +67,7 @@
 - `snapshot()` merges the union of 15-minute live local routes, unexpired provider routes, and 24-hour baseline routes:
   - Routes with live provider or live local data keep existing precedence (including `localFaultOverride`) and attach `baseline` when present.
   - Routes with only 24-hour baseline data emit top-level `source: 'local'`, `status: 'unknown'`, `activeSessions: 0` (unless an active session exists), no top-level live speed/TTFT/error fields, and the historical summary under `baseline`.
-- `run-qwen-serve.ts` wires `baselineStorePath` on tracker construction and calls `flushBaseline()` + `dispose()` in shutdown cleanup (minimal diff within file-size ratchet limits).
+- `run-qwen-serve.ts` wires `baselineStorePath` on tracker construction, awaits `flushBaseline()` + `dispose()` before replacing the tracker on runtime re-init, and flushes + disposes in shutdown cleanup (minimal diff within file-size ratchet limits).
 
 ### 3.4 Web Shell picker indicators and Daemon Status comparison panel (`packages/web-shell`)
 
@@ -78,7 +78,7 @@
 - **Daemon Status comparison panel (`DaemonModelPerformanceSection.tsx`, `.module.css`, `daemon-model-performance-messages.ts`)**:
   - Mounted exclusively inside the `activeTab === 'metrics'` branch of `DaemonStatusDialog.tsx` so it is never imported by `managed-host`, fetches once on demand via `client.daemonModelHealth()` when the tab activates (no background polling loop), and does not depend on `ui.showModelHealth`.
   - Displays one row per route inside an `overflow-x: auto` container with 7 columns: Model / Endpoint (with sanitized `endpointHost` and `Provider` / `Local` / `24h baseline` / `Local fault` badges), Status (with recent error hint), Speed (`tok/s`), `TTFT P50 / P95`, `Error / Retry`, `Cache hit`, and `Active` sessions.
-  - Supports sorting by `Status & speed` (default), `Speed`, `TTFT`, `Error rate`, and `Active sessions`, plus a manual `Refresh` button (`refresh: true`), trilingual copy (`en` / `zh-CN` / `zh-TW`), and scaled typography tokens (0 raw `px` font-size declarations).
+  - Supports sorting by `Status & speed` (default), `Speed`, `TTFT`, `Error rate`, and `Active sessions`, plus a manual `Refresh` button (`refresh: true`), trilingual copy (`en` / `zh-CN` / `zh-TW`), and scaled typography tokens (0 raw `px` font-size declarations). Status ranking, TPS rounding, and localized error hints reuse shared helpers from `model-health.ts`; a present-but-invalid daemon payload renders the load-failed alert while only a valid zero-route snapshot renders the empty hint.
 
 ## 4. Constraints, risks, and mitigations
 

@@ -95,7 +95,7 @@ SQL 查询封装在 `persistence` 模块新增的独立类 `ManagedModelHealthQu
   - 开启时：挂载阶段保持被动，仅在模型选择器展开触发 `refreshModelHealth`（`onRefreshModelHealth`）时按需拉取；支持并发去重、关闭/卸载/切换工作区时 `AbortController` 中止与清状态，且捕获传输异常以绝不打断模型切换。
   - 将 `routes` 按规范化 `modelId` 映射到 `WebShellModelRouteHealth`，完整透传 `ttftP95Ms`、`retryRate`、`cacheReadRate` 与 `baseline`，使 Managed 与 Daemon 选择器复用同一套详情浮层与 24h 基线提示。
   - 零 daemon 模块导入，严格维持 `dist-managed-host` 零 daemon 依赖不变量。
-- `ManagedSessionsPage` 以极低净增行数将 `useManagedModelHealth` 同时接入活跃会话 `ChatSurface`（`editorProps`）与新建会话 `WorkspaceBindingCreator` 的 `ChatEditor`。
+- `ManagedSessionsPage` 以极低净增行数将 `useManagedModelHealth` 同时接入活跃会话 `ChatSurface`（`editorProps`）与新建会话 `WorkspaceBindingCreator` 的 `ChatEditor`，并传入会话所属工作区 ID（缺省回退到页面 `workspaceId`），使工作区范围查询在生产入口真正生效；`JavaManagedAgentProvider` 将查询请求原样交给负责 `workspaceId` 请求体塑形的 `JavaManagedAgentClient`。
 
 ## 4. 约束与风险
 

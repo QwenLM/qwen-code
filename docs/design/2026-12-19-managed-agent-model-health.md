@@ -95,7 +95,7 @@ Both return `Cache-Control: no-store, private` and are passive persisted reads t
   - When enabled: stays passive on mount; only fetches when `refreshModelHealth` is triggered by model picker open (`onRefreshModelHealth`), deduplicates concurrent in-flight requests, aborts and clears stale state on disable/unmount/workspace switch, and swallows transport errors so model selection is never disrupted.
   - Maps `routes` by trimmed `modelId` to `WebShellModelRouteHealth`, including `ttftP95Ms`, `retryRate`, `cacheReadRate`, and `baseline` so Managed and Daemon pickers render the same detail popover and 24h baseline cues.
   - Imports zero daemon modules, preserving the `dist-managed-host` zero-daemon invariant.
-- `ManagedSessionsPage` wires `useManagedModelHealth` into both the active session `ChatSurface` (`editorProps`) and the new-session `WorkspaceBindingCreator` composer with minimal net line growth.
+- `ManagedSessionsPage` wires `useManagedModelHealth` into both the active session `ChatSurface` (`editorProps`) and the new-session `WorkspaceBindingCreator` composer with minimal net line growth, passing the session workspace ID (falling back to the page `workspaceId`) so workspace-scoped queries are active in production; `JavaManagedAgentProvider` forwards query requests unchanged to `JavaManagedAgentClient`, which owns `workspaceId` body shaping.
 
 ## 4. Constraints & Risks
 

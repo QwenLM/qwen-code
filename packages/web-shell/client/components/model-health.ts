@@ -92,7 +92,7 @@ function formatSeconds1(ms: number): number {
   return Math.round((ms / 1000) * 10) / 10;
 }
 
-function formatTps(value: number): number {
+export function formatModelHealthTps(value: number): number {
   return value >= 10 ? Math.round(value) : Math.round(value * 10) / 10;
 }
 
@@ -122,19 +122,36 @@ function formatErrorTag(
   return error.failureReason ?? error.errorType ?? 'err';
 }
 
-function formatErrorLong(
+function formatErrorParts(
   error: WebShellModelRouteHealthError,
   m: ModelHealthMessages,
-): string {
+): string[] {
   const parts: string[] = [];
-  if (error.statusCode !== undefined) parts.push(`HTTP ${error.statusCode}`);
+  if (error.statusCode !== undefined) parts.push(String(error.statusCode));
   if (error.failureReason) {
     parts.push(m.reasonLabels[error.failureReason] ?? error.failureReason);
   } else if (error.errorType) {
     parts.push(error.errorType);
-  }
-  if (error.message && parts.length === 0) {
+  } else if (error.message) {
     parts.push(error.message);
+  }
+  return parts;
+}
+
+export function formatModelHealthErrorHint(
+  error: WebShellModelRouteHealthError,
+  m: ModelHealthMessages,
+): string {
+  return formatErrorParts(error, m).join(' · ');
+}
+
+function formatErrorLong(
+  error: WebShellModelRouteHealthError,
+  m: ModelHealthMessages,
+): string {
+  const parts = formatErrorParts(error, m);
+  if (parts.length > 0 && error.statusCode !== undefined) {
+    parts[0] = `HTTP ${parts[0]}`;
   }
   return parts.join(' · ') || 'error';
 }
@@ -173,7 +190,7 @@ export function formatModelHealthMetric(
     health.outputTokensPerSec !== undefined &&
     health.outputTokensPerSec > 0
   )
-    return m.tokPerSec(formatTps(health.outputTokensPerSec));
+    return m.tokPerSec(formatModelHealthTps(health.outputTokensPerSec));
   if (health.lastError && health.status !== 'healthy') {
     const count = health.localFaultOverride
       ? health.local?.errors
@@ -189,7 +206,7 @@ export function formatModelHealthMetric(
       health.baseline.outputTokensPerSec !== undefined &&
       health.baseline.outputTokensPerSec > 0
     ) {
-      return `~${m.tokPerSec(formatTps(health.baseline.outputTokensPerSec))}`;
+      return `~${m.tokPerSec(formatModelHealthTps(health.baseline.outputTokensPerSec))}`;
     }
     if (health.baseline.ttftP50Ms !== undefined) {
       return `~${m.secondsShort(formatSeconds1(health.baseline.ttftP50Ms))}`;
@@ -242,7 +259,7 @@ export function formatModelHealthCompact(
       health.outputTokensPerSec !== undefined &&
       health.outputTokensPerSec > 0
     ) {
-      parts.push(m.tokPerSec(formatTps(health.outputTokensPerSec)));
+      parts.push(m.tokPerSec(formatModelHealthTps(health.outputTokensPerSec)));
     }
     if (health.ttftP50Ms !== undefined) {
       parts.push(m.secondsShort(formatSeconds1(health.ttftP50Ms)));
@@ -278,7 +295,9 @@ export function formatModelHealthTooltip(
     lines.push(m.baselineOnlyDetail);
     const speedParts: string[] = [];
     if (base.outputTokensPerSec !== undefined && base.outputTokensPerSec > 0) {
-      speedParts.push(m.tokPerSec(formatTps(base.outputTokensPerSec)));
+      speedParts.push(
+        m.tokPerSec(formatModelHealthTps(base.outputTokensPerSec)),
+      );
     }
     const ttftDetail = formatTtftDetail(
       base.ttftP50Ms,
@@ -291,7 +310,9 @@ export function formatModelHealthTooltip(
       base.generationTokensPerSec !== undefined &&
       base.generationTokensPerSec > 0
     ) {
-      speedParts.push(m.genSpeedLabel(formatTps(base.generationTokensPerSec)));
+      speedParts.push(
+        m.genSpeedLabel(formatModelHealthTps(base.generationTokensPerSec)),
+      );
     }
     if (speedParts.length > 0) {
       lines.push(speedParts.join(' · '));
@@ -320,7 +341,9 @@ export function formatModelHealthTooltip(
     health.outputTokensPerSec !== undefined &&
     health.outputTokensPerSec > 0
   ) {
-    speedParts.push(m.tokPerSec(formatTps(health.outputTokensPerSec)));
+    speedParts.push(
+      m.tokPerSec(formatModelHealthTps(health.outputTokensPerSec)),
+    );
   }
   const ttftDetail = formatTtftDetail(
     health.ttftP50Ms,
@@ -335,7 +358,9 @@ export function formatModelHealthTooltip(
     health.generationTokensPerSec !== undefined &&
     health.generationTokensPerSec > 0
   ) {
-    speedParts.push(m.genSpeedLabel(formatTps(health.generationTokensPerSec)));
+    speedParts.push(
+      m.genSpeedLabel(formatModelHealthTps(health.generationTokensPerSec)),
+    );
   }
   if (speedParts.length > 0) {
     lines.push(speedParts.join(' · '));
@@ -395,7 +420,10 @@ export function formatModelHealthTooltip(
   return lines.join('\n');
 }
 
-const STATUS_RANK: Record<WebShellModelRouteHealthStatus, number> = {
+export const MODEL_HEALTH_STATUS_RANK: Record<
+  WebShellModelRouteHealthStatus,
+  number
+> = {
   healthy: 0,
   degraded: 1,
   unknown: 2,
@@ -436,8 +464,12 @@ export function compareModelsByHealth<
 
       const healthA = healthById.get(a.item.id);
       const healthB = healthById.get(b.item.id);
-      const rankA = healthA ? STATUS_RANK[healthA.status] : STATUS_RANK.unknown;
-      const rankB = healthB ? STATUS_RANK[healthB.status] : STATUS_RANK.unknown;
+      const rankA = healthA
+        ? MODEL_HEALTH_STATUS_RANK[healthA.status]
+        : MODEL_HEALTH_STATUS_RANK.unknown;
+      const rankB = healthB
+        ? MODEL_HEALTH_STATUS_RANK[healthB.status]
+        : MODEL_HEALTH_STATUS_RANK.unknown;
       if (rankA !== rankB) return rankA - rankB;
 
       // Within the same health tier, prefer higher effective speed, then lower

@@ -127,7 +127,7 @@ function downsampleDeterministic(
   return result;
 }
 
-function trimRouteTtftSamples(
+export function trimRouteTtftSamples(
   buckets: PersistedBaselineHourBucket[],
   maxSamples: number,
 ): void {
@@ -444,10 +444,9 @@ export class ModelRouteHealthBaselineStore {
 
   recordEvent(event: ModelRouteHealthEvent, timestamp: number): void {
     const currentNow = this.now();
-    if (
-      !Number.isFinite(timestamp) ||
-      timestamp > currentNow + MAX_FUTURE_CLOCK_SKEW_MS
-    ) {
+    if (!Number.isFinite(timestamp)) return;
+    const eventTimestamp = Math.round(timestamp);
+    if (eventTimestamp > currentNow + MAX_FUTURE_CLOCK_SKEW_MS) {
       return;
     }
     const routeKey = readBoundedString(event.routeKey, MAX_ROUTE_KEY_LENGTH);
@@ -461,7 +460,7 @@ export class ModelRouteHealthBaselineStore {
       MAX_ENDPOINT_HOST_LENGTH,
     );
     const cutoffMs = currentNow - this.windowMs;
-    const hourStart = floorToHour(timestamp);
+    const hourStart = floorToHour(eventTimestamp);
     if (hourStart + BASELINE_HOUR_BUCKET_MS <= cutoffMs) {
       return;
     }
@@ -474,12 +473,12 @@ export class ModelRouteHealthBaselineStore {
         authType,
         modelId,
         ...(endpointHost ? { endpointHost } : {}),
-        updatedAt: timestamp,
+        updatedAt: eventTimestamp,
         buckets: [],
       };
       this.routes.set(routeKey, record);
     } else {
-      record.updatedAt = Math.max(record.updatedAt, timestamp);
+      record.updatedAt = Math.max(record.updatedAt, eventTimestamp);
       if (endpointHost) {
         record.endpointHost = endpointHost;
       }
@@ -754,7 +753,9 @@ export class ModelRouteHealthBaselineStore {
             flush: true,
           });
         } catch {
-          // Best-effort telemetry persistence must never crash the daemon.
+          // Best-effort telemetry persistence must never crash the daemon;
+          // keep dirty so a later flush can retry.
+          this.dirty = true;
           break;
         }
       }

@@ -1510,8 +1510,13 @@ function ManagedSessionsContent({
     detail.refreshSummary,
     interactive,
   );
-  const { healthByModelId, refreshModelHealth } =
-    useManagedModelHealth(provider);
+  const modelHealthWorkspaceId = sessionWorkspaceId ?? workspaceId;
+  const { healthByModelId, refreshModelHealth } = useManagedModelHealth(
+    provider,
+    modelHealthWorkspaceId
+      ? { workspaceId: modelHealthWorkspaceId }
+      : undefined,
+  );
   const approvalChange = useManagedApprovalChange(
     provider,
     clientId,

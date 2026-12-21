@@ -741,9 +741,7 @@ export function createJavaManagedAgentProvider(
     modelHealth: {
       async query(request, options) {
         const snapshot = await client.queryModelHealth(
-          request?.workspaceId !== undefined
-            ? { workspaceId: request.workspaceId }
-            : {},
+          request,
           options?.signal,
         );
         if (
