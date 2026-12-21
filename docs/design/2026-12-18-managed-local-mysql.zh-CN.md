@@ -129,7 +129,9 @@ CLI（`managed-local-database.ts`）与 Java（`ManagedLocalConfiguration.java`�
   空白与控制字符）。
 - authority 必须非空，且禁止包含 `userinfo@`。
 - path 必须指定非空数据库/catalog 名称，且禁止使用系统库（`mysql`、`sys`、
-  `information_schema`、`performance_schema`）。
+  `information_schema`、`performance_schema`）；percent 解码后的 catalog 同样
+  禁止包含 `/`、`?`、`#`、空白或控制字符（含 C1 区 `0x7f–0x9f`），保证脱敏
+  `databaseTarget` 不携带查询串或片断定界符。
 - 查询参数（对原始名和 percent-decoded 后的名称均按大小写不敏感检查）禁止携带
   凭据参数（`user`、`password`）以及高危 Connector/J 类加载、反序列化或本地文件
   读取参数（`autoDeserialize`、`queryInterceptors`、`statementInterceptors`、

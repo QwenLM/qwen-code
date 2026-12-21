@@ -152,7 +152,7 @@ export interface ResolveManagedLocalDatabaseDeps {
 function containsControlOrWhitespace(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code <= 0x20 || code === 0x7f) {
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
       return true;
     }
   }
@@ -264,10 +264,12 @@ export function validateAndFormatMySqlJdbcUrl(rawUrl: string): {
   if (
     !decodedCatalog ||
     decodedCatalog.includes('/') ||
+    decodedCatalog.includes('?') ||
+    decodedCatalog.includes('#') ||
     containsControlOrWhitespace(decodedCatalog)
   ) {
     throw new Error(
-      "Managed local MySQL URL database name cannot be empty or contain '/', whitespace, or control characters.",
+      "Managed local MySQL URL database name cannot be empty or contain '/', '?', '#', whitespace, or control characters.",
     );
   }
   if (SYSTEM_CATALOGS.has(decodedCatalog.toLowerCase())) {

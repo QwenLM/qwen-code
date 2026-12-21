@@ -182,6 +182,15 @@ describe('managed-local MySQL database configuration', () => {
         'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?loadBalanceExceptionChecker=com.evil.Checker',
       ],
       ['encoded slash in catalog', 'jdbc:mysql://127.0.0.1:3306/qwen%2Fother'],
+      [
+        'encoded question mark in catalog',
+        'jdbc:mysql://127.0.0.1:3306/qwen%3Fother',
+      ],
+      ['encoded hash in catalog', 'jdbc:mysql://127.0.0.1:3306/qwen%23other'],
+      [
+        'encoded C1 control in catalog',
+        'jdbc:mysql://127.0.0.1:3306/qwen%C2%9Bother',
+      ],
       ['encoded NUL in catalog', 'jdbc:mysql://127.0.0.1:3306/qwen%00null'],
       ['encoded newline in catalog', 'jdbc:mysql://127.0.0.1:3306/qwen%0Aline'],
       [

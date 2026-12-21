@@ -27,6 +27,7 @@ import {
   writeDaemonToken,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
+import { validateAndFormatMySqlJdbcUrl } from './managed-local-database.js';
 
 vi.mock('node:fs', { spy: true });
 
@@ -535,5 +536,30 @@ describe('daemon discovery records', () => {
         databaseTarget: 'mysql://127.0.0.1:3306/ignored',
       }),
     ).toEqual({ enabled: true, databaseEngine: 'h2' });
+    // Every accepted JDBC URL display target must round-trip through the
+    // discovery metadata contract instead of being silently dropped.
+    for (const rawUrl of [
+      'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      'jdbc:mysql://127.0.0.1:3306/alpha%2Bbeta',
+      'jdbc:mysql://127.0.0.1:3306/app%40db',
+      'jdbc:mysql+srv://mysql.example.internal/qwen_local?useSSL=false',
+      'jdbc:mysql://[::1]:3306/qwen_local',
+    ]) {
+      const { displayTarget } = validateAndFormatMySqlJdbcUrl(rawUrl);
+      expect({
+        rawUrl,
+        valid: isValidManagedLocalDatabaseTarget(displayTarget),
+      }).toEqual({ rawUrl, valid: true });
+      expect(
+        buildDaemonDiscoveryManagedLocal({
+          databaseEngine: 'mysql',
+          databaseTarget: displayTarget,
+        }),
+      ).toEqual({
+        enabled: true,
+        databaseEngine: 'mysql',
+        databaseTarget: displayTarget,
+      });
+    }
   });
 });
