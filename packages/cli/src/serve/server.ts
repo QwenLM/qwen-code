@@ -3203,7 +3203,7 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    registerInboxAgentRoutes(app, {
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
       events: inbox.current,
@@ -3231,7 +3231,28 @@ export function createServeApp(
           ? { repairModelRouter: deps.repairModelRouter }
           : {}),
       }),
+      autopilot: {
+        initialConfig: liveSettingsAtBoot?.serve?.inboxAutopilot,
+        getConfig: () => loadLiveSettings().serve?.inboxAutopilot,
+        ...(deps.persistSetting
+          ? {
+              persistEnabled: async (enabled: boolean) => {
+                await deps.persistSetting!(
+                  primaryBoundWorkspace,
+                  SettingScope.User,
+                  'serve.inboxAutopilot.enabled',
+                  enabled,
+                  undefined,
+                  { throwOnWriteFailure: true },
+                );
+              },
+            }
+          : {}),
+        isClosing: () => runtimeStopsClosing,
+        onLog: (message) => daemonLog?.info(message),
+      },
     });
+    serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 
   if (conversationRuntimeManager) {
