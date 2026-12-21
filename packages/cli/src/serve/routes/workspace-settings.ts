@@ -38,7 +38,7 @@ import {
 import {
   brandSettingValues,
   validateBrandSetting,
-} from '../../services/web-shell-brand.js';
+} from '@qwen-code/serve/support/services/web-shell-brand.js';
 import {
   isSessionModelPolicy,
   policyOptions,

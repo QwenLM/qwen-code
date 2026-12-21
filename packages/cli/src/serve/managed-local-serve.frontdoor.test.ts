@@ -61,6 +61,7 @@ vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync, realpathSync } = await import('node:fs');
   const path = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
     // Mirrors the real validator's boot-relevant contract (absolute path,
     // existing directory, and realpath canonicalization); sandbox translation

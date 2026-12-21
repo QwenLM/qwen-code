@@ -13,6 +13,7 @@ import { MAX_SKILL_LISTING_CHARS } from '../core/environmentContext.js';
 import {
   buildSkillLlmContent,
   renderAvailableSkillsBlock,
+  searchSkillEntries,
   type AvailableSkillEntry,
 } from '../tools/skill-utils.js';
 import { parseSkillContent } from './skill-load.js';
@@ -31,6 +32,8 @@ const bundledDir = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'bundled',
 );
+
+const projectDir = path.resolve(bundledDir, '../../../../../.qwen/skills');
 
 const skillNames = fs
   .readdirSync(bundledDir, { withFileTypes: true })
@@ -101,35 +104,55 @@ describe('bundled SKILL.md files', () => {
     }
   });
 
-  // Every model-invocable bundled skill's `description` and `when_to_use` are
-  // rendered into the session-start <available_skills> listing and charged on
-  // every request. The listing is simplified once it passes
-  // MAX_SKILL_LISTING_CHARS, but that trim keeps bundled entries verbatim, so
-  // whatever the bundled entries take is taken from the room left for the
-  // user's project, user and extension skills and model-invocable commands
-  // (#12472). At 6,742 characters for 14 entries, that room is about 1,250.
-  // A failure here means compress a bundled frontmatter, or raise this number
-  // as a decision about how much of the listing bundled skills may take.
-  const BUNDLED_LISTING_BUDGET = 6_800;
-
-  it(`renders the model-invocable bundled listing within ${BUNDLED_LISTING_BUDGET} characters`, () => {
-    const entries: AvailableSkillEntry[] = skillNames
-      .map((name) => {
-        const file = path.join(bundledDir, name, 'SKILL.md');
-        return parseSkillContent(fs.readFileSync(file, 'utf8'), file);
-      })
-      .filter((cfg) => !cfg.disableModelInvocation)
-      .map((cfg) => ({
-        name: cfg.name,
-        description: cfg.description,
-        whenToUse: cfg.whenToUse,
-        level: 'bundled' as const,
-      }));
-
+  // Measure before runtime trimming: bundled and single-line descriptions
+  // survive it verbatim. Shorten frontmatter before raising either budget.
+  it('fits both model-invocable catalogs in the startup listing', () => {
+    const entries: AvailableSkillEntry[] = [];
+    for (const [level, dir, budget] of [
+      ['bundled', bundledDir, 3_550],
+      ['project', projectDir, 4_440],
+    ] as const) {
+      const catalog: AvailableSkillEntry[] = [];
+      for (const name of fs.readdirSync(dir)) {
+        if (level === 'project' && /^(auto|learned)-skill-/.test(name)) {
+          continue;
+        }
+        const file = path.join(dir, name, 'SKILL.md');
+        if (!fs.existsSync(file)) continue;
+        const cfg = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
+        if (cfg.disableModelInvocation) continue;
+        catalog.push({
+          name: cfg.name,
+          description: cfg.description,
+          whenToUse: cfg.whenToUse,
+          level,
+        });
+      }
+      expect(catalog.length).toBeGreaterThan(0);
+      expect
+        .soft(renderAvailableSkillsBlock(catalog).length)
+        .toBeLessThanOrEqual(budget);
+      entries.push(...catalog);
+    }
     expect(renderAvailableSkillsBlock(entries).length).toBeLessThanOrEqual(
-      BUNDLED_LISTING_BUDGET,
+      MAX_SKILL_LISTING_CHARS,
     );
-    expect(BUNDLED_LISTING_BUDGET).toBeLessThan(MAX_SKILL_LISTING_CHARS);
+  });
+
+  it.each([
+    ['verify-pr', '深度验证这个 PR'],
+    ['verify-pr', '验证这个 PR'],
+    ['verify-pr', '重新验证 PR'],
+    ['codegraph', 'hotspots'],
+    ['codegraph', 'module coupling'],
+    ['codegraph', 'class diagrams'],
+  ])('keeps %s searchable by %s', (name, query) => {
+    const file = path.join(projectDir, name, 'SKILL.md');
+    const skill = parseSkillContent(fs.readFileSync(file, 'utf8'), file);
+    expect(skill.disableModelInvocation).not.toBe(true);
+    expect(searchSkillEntries([skill], query).matched).toContainEqual(
+      expect.objectContaining({ name }),
+    );
   });
 
   it('ships dataviz validator and references with the bundled skill', () => {
