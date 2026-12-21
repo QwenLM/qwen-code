@@ -31,7 +31,7 @@ if (refreshChecksums !== -1) {
 // the x64 session-scan helpers (0.30.8 declares ripgrep only there). When the
 // selected checkout carries its own matrix, let it decide which tools it must
 // ship; isolated fixtures without that module fall back to the table above.
-const sourceReleaseMatrix =
+const sourceReleaseModule =
   process.env.QWEN_CODE_ROOT &&
   fs.existsSync(path.join(sourceRoot, 'scripts', 'release-packages.mjs'))
     ? await import(
@@ -114,6 +114,8 @@ const VENDOR_TARGET_SPECS = new Map([
     },
   ],
 ]);
+
+const LATE_SESSION_SCAN_TARGETS = new Set(['darwin-x64', 'win32-x64']);
 
 const VENDOR_TOOLS = [
   {
@@ -581,12 +583,23 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
   // platform directories so Desktop carries only this target's tools.
   // When QWEN_CODE_ROOT points at an older CLI checkout (e.g. v0.29.3 before
   // session-scan existed), only require helper tools that checkout provides.
-  const declaredTools = sourceReleaseMatrix?.NATIVE_PLATFORM_SPECS?.find(
-    (entry) => entry.id === runtimeTarget,
-  )?.requiredTools;
-  const requiredTools = Array.isArray(declaredTools)
+  const declaresPlatforms = Array.isArray(
+    sourceReleaseModule?.NATIVE_PLATFORM_SPECS,
+  );
+  const declaredTools = declaresPlatforms
+    ? sourceReleaseModule.NATIVE_PLATFORM_SPECS.find(
+        (entry) => entry.id === runtimeTarget,
+      )?.requiredTools
+    : undefined;
+  const hasExplicitDeclaration = Array.isArray(declaredTools);
+  // Early releases (e.g. v0.29.4) load release-packages.mjs but predate
+  // NATIVE_PLATFORM_SPECS; their tool set is the pre-S3 table pinned here.
+  const earlyRelease = sourceReleaseModule !== null && !declaresPlatforms;
+  const requiredTools = hasExplicitDeclaration
     ? declaredTools
-    : spec.requiredTools;
+    : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
+      ? spec.requiredTools.filter((tool) => tool !== 'session-scan')
+      : spec.requiredTools;
   const splitLayout = isSplitNativeLayout(root, runtimeTarget);
   const vendorRoots = [
     path.join(root, 'dist-native', runtimeTarget, 'vendor'),
@@ -618,7 +631,10 @@ function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
             fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
           }
         }
-      } else if (toolExpectedInRoot && requiredTools.includes(tool)) {
+      } else if (
+        requiredTools.includes(tool) &&
+        (hasExplicitDeclaration || toolExpectedInRoot)
+      ) {
         throw new Error(
           `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
         );
