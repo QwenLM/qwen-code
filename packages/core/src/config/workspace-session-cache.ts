@@ -9,8 +9,11 @@ import * as path from 'node:path';
 import type { ExtensionManager } from '../extension/extensionManager.js';
 import type { ExtensionManagerCacheSnapshot } from '../extension/workspace-extension-cache.js';
 import {
+  AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
+  AUTO_MEMORY_METADATA_FILENAME,
   getAutoMemoryIndexPath,
   getAutoMemoryRoot,
+  getLegacyWorkspaceProjectMemoryRoot,
   getUserAutoMemoryIndexPath,
   type ProjectMemoryOwner,
 } from '../memory/paths.js';
@@ -94,6 +97,17 @@ export function verifyAutoMemoryPathStamps(
     }
   }
   return true;
+}
+
+function isProjectIndexRebuildPending(cursorPath: string): boolean {
+  try {
+    const raw = JSON.parse(fs.readFileSync(cursorPath, 'utf-8')) as {
+      projectIndexRebuildPending?: unknown;
+    };
+    return raw?.projectIndexRebuildPending === true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
 }
 
 export async function initializeExtensionsWithWorkspaceCache(params: {
@@ -190,17 +204,39 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
     managedAutoMemoryIndexRead !== null &&
     legacyNotice.warnings.length === 0
   ) {
-    const metaPath = path.join(projectMemoryRoot, 'meta.json');
+    const metaPath = path.join(
+      path.dirname(projectMemoryRoot),
+      AUTO_MEMORY_METADATA_FILENAME,
+    );
+    const cursorPath = path.join(
+      path.dirname(projectMemoryRoot),
+      AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
+    );
+    const legacyRoot =
+      process.env['QWEN_CODE_MEMORY_LOCAL'] === '1'
+        ? null
+        : getLegacyWorkspaceProjectMemoryRoot(
+            owner.cwd ?? projectRoot,
+            owner.memoryBaseDir,
+          );
     const projectStamps = collectAutoMemoryPathStamps([
       projectIndexPath,
       projectMemoryRoot,
       metaPath,
+      cursorPath,
+      ...(legacyRoot ? [legacyRoot] : []),
     ]);
-    const metaStamp = projectStamps?.find(
-      ([p]) => p === path.resolve(metaPath),
-    )?.[1];
+    const stampByPath = projectStamps
+      ? new Map(projectStamps.map(([target, stamp]) => [target, stamp]))
+      : undefined;
+    const metaStamp = stampByPath?.get(path.resolve(metaPath));
+    const legacyRootExists =
+      legacyRoot !== null &&
+      stampByPath?.get(path.resolve(legacyRoot)) !== 'missing';
     if (
       projectStamps &&
+      !legacyRootExists &&
+      !isProjectIndexRebuildPending(cursorPath) &&
       (process.env['QWEN_CODE_MEMORY_LOCAL'] === '1' ||
         (metaStamp !== undefined && metaStamp !== 'missing'))
     ) {

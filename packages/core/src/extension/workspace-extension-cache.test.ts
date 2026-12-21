@@ -276,11 +276,18 @@ describe('workspace extension cache & Config workspaceSessionCache integration',
     const owner = probeCfg.getProjectMemoryOwner();
     const projectMemoryRoot = getAutoMemoryRoot(workspaceA, owner);
     const projectIndexPath = getAutoMemoryIndexPath(workspaceA, owner);
+    const stateDir = path.dirname(projectMemoryRoot);
     fs.mkdirSync(projectMemoryRoot, { recursive: true });
     fs.writeFileSync(projectIndexPath, '- [Fact](fact.md) — initial\n');
+    const metaIso = new Date().toISOString();
     fs.writeFileSync(
-      path.join(projectMemoryRoot, 'meta.json'),
-      JSON.stringify({ version: 1, legacyMemoryImport: { status: 'none' } }),
+      path.join(stateDir, 'meta.json'),
+      JSON.stringify({
+        version: 1,
+        createdAt: metaIso,
+        updatedAt: metaIso,
+        legacyMemoryImport: 'empty',
+      }),
     );
 
     const extMap = new Map<string, ExtensionManagerCacheSnapshot>();
@@ -331,10 +338,13 @@ describe('workspace extension cache & Config workspaceSessionCache integration',
     expect(refreshSpy).toHaveBeenCalledTimes(1);
     expect(cfg1.getExtensions().map((e) => e.name)).toEqual(['beta']);
     expect(cfg1.getAutoMemoryContext()).toContain('initial');
+    expect(memMap.size).toBe(1);
 
-    // Second session in same cwd hydrates extensions from cache (no 2nd refreshCache).
+    // Second session in same cwd hydrates extensions from cache (no 2nd refreshCache)
+    // and hits the cached auto-memory index snapshot (no cache rewrite).
     const cfg2 = await initSession('cfg-cache-2', workspaceA);
     expect(refreshSpy).toHaveBeenCalledTimes(1);
+    expect(memMap.size).toBe(1);
     expect(cfg2.getExtensions().map((e) => e.name)).toEqual(['beta']);
     expect(cfg2.getAutoMemoryContext()).toContain('initial');
 
@@ -343,6 +353,7 @@ describe('workspace extension cache & Config workspaceSessionCache integration',
     fs.writeFileSync(projectIndexPath, '- [Fact](fact.md) — updated\n');
     const cfg3 = await initSession('cfg-cache-3', workspaceA);
     expect(cfg3.getAutoMemoryContext()).toContain('updated');
+    expect(memMap.size).toBe(1);
 
     // Different worktree cwd misses workspaceA's extension snapshot.
     await initSession('cfg-cache-b', workspaceB);
