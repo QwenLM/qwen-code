@@ -72,8 +72,10 @@ export const SYSTEM_REMINDER_CLOSE = '</system-reminder>';
  * `turn-interruption.ts` for its trust model: role-gated, emitter escaping not
  * uniform.
  */
-export const TASK_NOTIFICATION_OPEN = '<task-notification>';
-export const TASK_NOTIFICATION_CLOSE = '</task-notification>';
+export {
+  TASK_NOTIFICATION_OPEN,
+  TASK_NOTIFICATION_CLOSE,
+} from '../utils/xml.js';
 const MAX_DEFERRED_TOOL_DESC_LEN = 160;
 const COMPRESSED_PREFIX_LENGTH = Symbol('compressedPrefixLength');
 export const RETAINED_COMPACTION_TAIL_REMINDER =
