@@ -15,11 +15,7 @@ import {
   type WorkspaceFilter,
 } from './SessionSortMenu';
 import { useDaemonAvailability } from '../../daemon/availability-context.js';
-import { isSessionReferenceSource } from '../../hooks/useAtMentionSources';
-import {
-  SESSION_DRAG_TYPE,
-  SessionDragContext,
-} from '../../hooks/useComposerWorkspace.js';
+import { useSidebarSessionDrag } from './useSidebarSessionDrag';
 import {
   classifySessionBackgroundState,
   getSidebarBackgroundTagVariant,
@@ -1460,7 +1456,6 @@ export function WebShellSidebar({
   const actions = useActions();
   const workspaceActions = useWorkspaceActions();
   const workspace = useWorkspace();
-  const sessionDrag = useContext(SessionDragContext);
   const autofixPrCtx = useAutofixPrOptional();
   const prWatchSummary = useMemo(
     () =>
@@ -1856,7 +1851,6 @@ export function WebShellSidebar({
   );
   const workspaceFeatures =
     workspace.capabilities?.features ?? connection.capabilities?.features;
-  const canDragSessions = workspaceFeatures?.includes('session_references');
   const workspaceGitPrs =
     projectFeaturesEnabled &&
     (workspaceFeatures?.includes('workspace_github_prs') ||
@@ -4717,6 +4711,7 @@ export function WebShellSidebar({
         }
       } catch (err) {
         const body = (err as { body?: { code?: unknown } } | null)?.body;
+        setMoveCandidate(session);
         setMoveError(
           body?.code === 'session_busy'
             ? t('sidebar.moveRunningDisabled')
@@ -4741,6 +4736,12 @@ export function WebShellSidebar({
       t,
       workspaces,
     ],
+  );
+
+  const { sessionDragProps, workspaceDropProps } = useSidebarSessionDrag(
+    workspaceFeatures?.includes('session_references') === true,
+    getMoveTargets,
+    submitMove,
   );
 
   const owner = livePresence?.coordinator;
@@ -6979,7 +6980,7 @@ export function WebShellSidebar({
         items.push({
           id: 'move',
           label: t('sidebar.moveToWorkspace'),
-          disabled: busy || running,
+          disabled: busy || running || moveSubmitting,
           disabledTitle: running ? t('sidebar.moveRunningDisabled') : undefined,
           opensDialog: true,
           onSelect: () => {
@@ -7130,6 +7131,7 @@ export function WebShellSidebar({
       menuGroups,
       menuGroupsWorkspaceCwd,
       getMoveTargets,
+      moveSubmitting,
       canMutateSessionMetadata,
       handleBindPrFromMenu,
       buildAutofixMenuActions,
@@ -7660,24 +7662,14 @@ export function WebShellSidebar({
           scheduledTaskMarker,
           worktreeLabel,
         });
-      const draggable =
-        canDragSessions &&
-        sessionDrag &&
-        !isEditing &&
-        !detailsReadOnly &&
-        isSessionReferenceSource(session);
+      const canMove = actions.some(
+        (item) => item.id === 'move' && !item.disabled,
+      );
       return withDetails(
         <SessionRowContainer
-          draggable={draggable || undefined}
-          onDragStart={(event) => {
-            if (!draggable) return;
-            sessionDrag.current = session;
-            event.dataTransfer.effectAllowed = 'copy';
-            event.dataTransfer.setData(SESSION_DRAG_TYPE, session.sessionId);
-          }}
-          onDragEnd={() => {
-            if (sessionDrag) sessionDrag.current = null;
-          }}
+          {...(!isEditing &&
+            !detailsReadOnly &&
+            sessionDragProps(session, canMove))}
           // Always allow touch long-press on actionable rows (useLongPress
           // ignores mouse pointers) so hybrid-pointer iPads with an attached
           // trackpad still get long-press when tapped by hand.
@@ -7987,8 +7979,7 @@ export function WebShellSidebar({
     },
     [
       buildSessionActions,
-      canDragSessions,
-      sessionDrag,
+      sessionDragProps,
       editingRecent,
       selectionMode,
       refreshSelectedSession,
@@ -10898,6 +10889,11 @@ export function WebShellSidebar({
                                 : undefined
                             }
                             temporarilyCollapsed={workspaceDrag !== null}
+                            sessionDropProps={
+                              !selectionMode && !moveSubmitting
+                                ? workspaceDropProps(ws.cwd)
+                                : undefined
+                            }
                             dragHandleProps={
                               !selectionMode &&
                               !lockedWorkspaceCwd &&

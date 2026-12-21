@@ -730,6 +730,12 @@
   box-shadow: 0 2px var(--primary);
 }
 
+.sidebar [data-session-drop-active] {
+  background: var(--sidebar-accent);
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+
 .liveWorkspaceHeader {
   display: inline-flex;
   min-width: 0;

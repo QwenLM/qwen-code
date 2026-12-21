@@ -46,7 +46,8 @@ keep working from the wrong directory.
   move the session is listed and resumable only in B, its tools run in B's
   root, and its history, title, goal, PR binding and other sidecars come
   along.
-- Web Shell offers "Move to workspace…" in the session action menu.
+- Web Shell offers "Move to workspace…" in the session action menu and
+  supports dragging a sidebar session onto a workspace header.
 - The daemon exposes the operation as one route that any client can call.
 - The TUI keeps using `/cd`, which already moves the session; no new TUI
   command.
@@ -195,6 +196,14 @@ a new sidecar.
 - The session action menu (sidebar row menu and touch action sheet) gets
   "Move to workspace…", shown only when more than one eligible workspace is
   registered. It opens a picker of the other trusted, active workspaces.
+- To skip the picker, drag an eligible sidebar session onto another workspace's
+  header. Only valid destinations highlight. Dropping there submits the same
+  move as selecting the destination in the picker. Dropping on a session row
+  or cancelling leaves the session in place. A refusal opens the picker with
+  the error so the user can retry.
+- Move and reference permissions are independent. Dropping on the composer
+  still inserts a reference, and dragging a workspace header still reorders
+  workspaces. Both actions retain their existing availability rules.
 - On success the session disappears from A's list and appears in B's. If it
   was the open session, Web Shell switches to B and loads it there through
   the existing open-session path.
@@ -259,8 +268,9 @@ session transport is ACP.
   runs in B's root.
 - Title, goal, PR binding and prompt history survive the move.
 - Every refusal case leaves both workspaces' storage unchanged.
-- Web Shell can move a session from the action menu and follows it into B
-  when it was open.
+- Web Shell can move a session from the action menu or by dropping it onto
+  B's header and follows it into B when it was open. Verify that dropping
+  on A or an ineligible workspace sends no move request.
 
 ## Open questions
 
