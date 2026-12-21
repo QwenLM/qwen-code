@@ -207,8 +207,11 @@ test('slot model proxy streams SSE, rejects oversized bodies with 413, and abort
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('data: {"chunk":1}\n\n');
       if (body.includes('abort-me')) {
-        req.on('close', () => {
-          upstreamAborted = true;
+        // This branch never ends the response, so `res` closing early is the
+        // teardown signal. `req`'s own 'close' is not: Node emits it once the
+        // body has been read, so it fires with the proxy's abort removed too.
+        res.on('close', () => {
+          if (!res.writableEnded) upstreamAborted = true;
         });
         return;
       }
