@@ -341,6 +341,7 @@ describe('resolveToolName', () => {
     expect(resolveToolName('Bash')).toBe('run_shell_command');
     expect(resolveToolName('ReadFile')).toBe('read_file');
     expect(resolveToolName('ReadFileTool')).toBe('read_file');
+    expect(resolveToolName('EditFile')).toBe('edit');
     expect(resolveToolName('EditTool')).toBe('edit');
     expect(resolveToolName('NotebookEdit')).toBe('notebook_edit');
     expect(resolveToolName('NotebookEditTool')).toBe('notebook_edit');
@@ -1365,6 +1366,26 @@ describe('matchesDomainPattern', () => {
     ],
     ['is case-insensitive', 'domain:Example.COM', 'example.com', true],
     ['handles missing prefix', 'example.com', 'example.com', true],
+    [
+      'matches FQDN domain with trailing dot',
+      'domain:example.com',
+      'example.com.',
+      true,
+    ],
+    [
+      'matches FQDN subdomain with trailing dot',
+      'domain:example.com',
+      'sub.example.com.',
+      true,
+    ],
+    [
+      'matches FQDN pattern with trailing dot',
+      'domain:example.com.',
+      'example.com',
+      true,
+    ],
+    ['rejects lone root dot domain', 'domain:example.com', '.', false],
+    ['rejects lone root dot pattern', 'domain:.', 'example.com', false],
   ])('%s', async (_title, pattern, domain, expected) => {
     expect(matches(pattern, domain)).toBe(expected);
   });
