@@ -195,8 +195,10 @@ public final class ManagedSchema {
                             + FROZEN_V1_SHA256
                             + ", got "
                             + actual
-                            + ". Re-pin FROZEN_V1_SHA256 together with any V1__managed_schema.sql"
-                            + " change, and recreate catalogs created from an earlier V1.");
+                            + ". Do not edit V1__managed_schema.sql in place; add an incremental"
+                            + " V<next>__*.sql migration instead (an intentional reset requires"
+                            + " the breaking-managed-schema-reset PR label and re-pinning"
+                            + " FROZEN_V1_SHA256).");
         }
     }
 

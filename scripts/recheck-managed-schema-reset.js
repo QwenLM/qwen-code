@@ -8,14 +8,14 @@
 // after `managed-schema-reset-signal.yml` observes `breaking-managed-schema-reset`
 // added to or removed from an open PR touching `db/managed-schema/**`.
 //
-// Dependency-free (node:* builtins only) so the workflow can sparse-checkout
-// this single file from the default branch without installing packages or
-// checking out any PR code.
+// Dependency-free (node:* builtins + sibling zero-dep script utils only) so
+// the workflow can sparse-checkout these files from the default branch without
+// installing packages or checking out any PR code.
 
-import { realpathSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { BREAKING_RESET_LABEL } from './flyway-migration-utils.js';
+import { escapeWorkflowCommand, isMainModule } from './release-script-utils.js';
 
-export const BREAKING_RESET_LABEL = 'breaking-managed-schema-reset';
+export { BREAKING_RESET_LABEL };
 export const SCHEMA_PREFIX =
   'packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/';
 export const SIGNAL_WORKFLOW_PATH =
@@ -25,6 +25,7 @@ export const LINT_JOB_NAME = 'Lint & Static (ubuntu-latest, Node 22.x)';
 
 const TITLE_RE =
   /^managed-schema-reset: PR #([1-9]\d*) \((labeled|unlabeled)\)$/;
+const PR_NUMBER_RE = /^[1-9]\d*$/;
 const SHA_RE = /^[0-9a-f]{40}$/;
 const REPO_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_PAGES = 40;
@@ -195,7 +196,15 @@ export function selectLatestCiRun(runs, pr, prNumber) {
   return { status: 'matched', run: best };
 }
 
-async function fetchFreshPr(api, repo, prNumber, signalHeadSha, action, log) {
+async function fetchFreshPr(
+  api,
+  repo,
+  prNumber,
+  signalHeadSha,
+  action,
+  log,
+  { checkLabel = true } = {},
+) {
   const prRes = await api.request('GET', `/repos/${repo}/pulls/${prNumber}`);
   const pr = prRes.json;
   if (!pr || typeof pr !== 'object') {
@@ -218,26 +227,28 @@ async function fetchFreshPr(api, repo, prNumber, signalHeadSha, action, log) {
     };
   }
 
-  const hasLabel =
-    Array.isArray(pr.labels) &&
-    pr.labels.some((label) => label?.name === BREAKING_RESET_LABEL);
-  if (action === 'labeled' && !hasLabel) {
-    log(
-      `PR #${prNumber} no longer carries '${BREAKING_RESET_LABEL}'; skipping superseded labeled signal.`,
-    );
-    return {
-      fresh: false,
-      result: { actionTaken: 'noop', reason: 'label_state_changed' },
-    };
-  }
-  if (action === 'unlabeled' && hasLabel) {
-    log(
-      `PR #${prNumber} now carries '${BREAKING_RESET_LABEL}'; skipping superseded unlabeled signal.`,
-    );
-    return {
-      fresh: false,
-      result: { actionTaken: 'noop', reason: 'label_state_changed' },
-    };
+  if (checkLabel) {
+    const hasLabel =
+      Array.isArray(pr.labels) &&
+      pr.labels.some((label) => label?.name === BREAKING_RESET_LABEL);
+    if (action === 'labeled' && !hasLabel) {
+      log(
+        `PR #${prNumber} no longer carries '${BREAKING_RESET_LABEL}'; skipping superseded labeled signal.`,
+      );
+      return {
+        fresh: false,
+        result: { actionTaken: 'noop', reason: 'label_state_changed' },
+      };
+    }
+    if (action === 'unlabeled' && hasLabel) {
+      log(
+        `PR #${prNumber} now carries '${BREAKING_RESET_LABEL}'; skipping superseded unlabeled signal.`,
+      );
+      return {
+        fresh: false,
+        result: { actionTaken: 'noop', reason: 'label_state_changed' },
+      };
+    }
   }
 
   return { fresh: true, pr };
@@ -295,6 +306,9 @@ async function verifyForkSignalWorkflowUnmodified(
   );
 }
 
+const sanitizeDiagnostic = (value) =>
+  String(value ?? '').replace(/[\r\n]+/g, ' ');
+
 /**
  * Re-evaluates `Qwen Code CI`'s `Lint & Static` job on the signaled PR head SHA
  * after `breaking-managed-schema-reset` is added or removed.
@@ -303,6 +317,10 @@ export async function recheckManagedSchemaReset({
   repo,
   signalTitle,
   signalHeadSha,
+  signalWorkflowPath,
+  signalPrNumbers,
+  signalHeadRepo,
+  signalHeadBranch,
   token,
   apiBase = 'https://api.github.com',
   fetchImpl = globalThis.fetch,
@@ -316,18 +334,60 @@ export async function recheckManagedSchemaReset({
     throw new Error('GH_TOKEN is required');
   }
   if (!REPO_RE.test(String(repo ?? ''))) {
-    throw new Error(`Invalid REPO: '${repo ?? ''}'`);
+    throw new Error(`Invalid REPO: '${sanitizeDiagnostic(repo)}'`);
+  }
+  if (signalWorkflowPath !== SIGNAL_WORKFLOW_PATH) {
+    throw new Error(
+      `Refusing signal from unexpected workflow path '${sanitizeDiagnostic(signalWorkflowPath)}' (expected '${SIGNAL_WORKFLOW_PATH}')`,
+    );
   }
   const signal = parseSignalTitle(signalTitle);
   if (!signal) {
-    throw new Error(`Unexpected SIGNAL_TITLE: '${signalTitle ?? ''}'`);
+    throw new Error(
+      `Unexpected SIGNAL_TITLE: '${sanitizeDiagnostic(signalTitle)}'`,
+    );
   }
   if (!SHA_RE.test(String(signalHeadSha ?? ''))) {
-    throw new Error(`Invalid SIGNAL_HEAD_SHA: '${signalHeadSha ?? ''}'`);
+    throw new Error(
+      `Invalid SIGNAL_HEAD_SHA: '${sanitizeDiagnostic(signalHeadSha)}'`,
+    );
+  }
+  if (!REPO_RE.test(String(signalHeadRepo ?? ''))) {
+    throw new Error(
+      `Invalid SIGNAL_HEAD_REPO: '${sanitizeDiagnostic(signalHeadRepo)}'`,
+    );
+  }
+  if (typeof signalHeadBranch !== 'string' || signalHeadBranch.length === 0) {
+    throw new Error('SIGNAL_HEAD_BRANCH is required');
+  }
+
+  const rawEmitterPrs = Array.isArray(signalPrNumbers)
+    ? signalPrNumbers
+        .map((n) => String(n ?? '').trim())
+        .filter((s) => s.length > 0)
+    : String(signalPrNumbers ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+  const emitterPrNumbers = [];
+  for (const tokenPr of rawEmitterPrs) {
+    if (!PR_NUMBER_RE.test(tokenPr)) {
+      throw new Error(
+        `Invalid SIGNAL_PR_NUMBERS entry: '${sanitizeDiagnostic(tokenPr)}'`,
+      );
+    }
+    emitterPrNumbers.push(Number(tokenPr));
   }
 
   const api = createApiClient({ apiBase, token, fetchImpl });
   const { prNumber, action } = signal;
+
+  if (emitterPrNumbers.length > 0 && !emitterPrNumbers.includes(prNumber)) {
+    log(
+      `Signal emitted by PR(s) #${emitterPrNumbers.join(', #')} does not include titled PR #${prNumber}; refusing cross-PR signal.`,
+    );
+    return { actionTaken: 'noop', reason: 'emitter_pr_mismatch' };
+  }
 
   const initial = await fetchFreshPr(
     api,
@@ -340,10 +400,36 @@ export async function recheckManagedSchemaReset({
   if (!initial.fresh) return initial.result;
   const { pr } = initial;
 
-  // Fork PRs execute `pull_request` workflows from the PR tree; refuse any
-  // signal from a fork that modified the signal workflow itself.
-  const isFork =
+  // Bind the emitting workflow_run to the target PR using GitHub-owned
+  // payload metadata (never trusting display_title alone):
+  // - Same-repo pull_request runs populate workflow_run.pull_requests; require
+  //   the target PR number to appear in it and fail closed if empty.
+  // - Fork pull_request runs routinely emit pull_requests: [] (verified on
+  //   live runs #50710378005 / #50720277126), so bind both same-repo and fork
+  //   signals to exact (head_repository.full_name, head_branch, head_sha) so
+  //   an attacker fork cannot spoof another PR sharing the same commit SHA.
+  const isTargetFork =
     normalizeRepo(pr.head?.repo?.full_name) !== normalizeRepo(repo);
+  if (!isTargetFork && emitterPrNumbers.length === 0) {
+    log(
+      `Same-repo target PR #${prNumber} received a signal with empty workflow_run.pull_requests; refusing unattributed signal.`,
+    );
+    return { actionTaken: 'noop', reason: 'emitter_pr_missing' };
+  }
+  if (
+    normalizeRepo(signalHeadRepo) !== normalizeRepo(pr.head?.repo?.full_name) ||
+    signalHeadBranch !== pr.head?.ref
+  ) {
+    log(
+      `Signal emitter (${signalHeadRepo}:${signalHeadBranch}) does not match target PR #${prNumber} head (${pr.head?.repo?.full_name ?? 'unknown'}:${pr.head?.ref ?? 'unknown'}); refusing cross-PR signal.`,
+    );
+    return { actionTaken: 'noop', reason: 'emitter_head_mismatch' };
+  }
+
+  // Emitter is now bound to PR #${prNumber}. Fork PRs execute `pull_request`
+  // workflows from the PR tree, so refuse any signal from a fork that
+  // modified the signal workflow itself.
+  const isFork = isTargetFork;
   const filesPage = await api.paginate(
     `/repos/${repo}/pulls/${prNumber}/files?per_page=100`,
     (body) => body,
@@ -462,9 +548,12 @@ export async function recheckManagedSchemaReset({
       );
       currentStatus = checkRes.json?.status;
       currentConclusion = checkRes.json?.conclusion ?? null;
-      // Re-check live PR state on every poll (and right after completion) so
-      // a push to a new SHA B never has old SHA A re-enqueued into the same
-      // per-branch concurrency group, which would cancel B's CI.
+      // Re-check live PR openness and head SHA on every poll so a push to a
+      // new SHA B never has old SHA A re-enqueued into the per-branch
+      // concurrency group (which would cancel B's CI). Do NOT abort merely
+      // because the label flipped back after we already cancelled this live
+      // SHA's CI — finish waiting for cancellation and restart CI so it
+      // evaluates under the latest label state instead of staying cancelled.
       const pollFresh = await fetchFreshPr(
         api,
         repo,
@@ -472,6 +561,7 @@ export async function recheckManagedSchemaReset({
         signalHeadSha,
         action,
         log,
+        { checkLabel: false },
       );
       if (!pollFresh.fresh) return pollFresh.result;
       if (currentStatus === 'completed') break;
@@ -511,7 +601,15 @@ export async function recheckManagedSchemaReset({
   const lintJob = jobsPage.items.find((job) => job?.name === LINT_JOB_NAME);
 
   if (lintJob && lintJob.status === 'completed') {
-    if (action === 'labeled' && lintJob.conclusion === 'success') {
+    // If the parent CI run was cancelled (for example while downstream test /
+    // integration jobs were running after Lint & Static finished), never treat
+    // the run as already green — fall through to a full run rerun so cancelled
+    // required checks recover.
+    if (
+      action === 'labeled' &&
+      lintJob.conclusion === 'success' &&
+      ciRun.conclusion !== 'cancelled'
+    ) {
       log(
         `PR #${prNumber} @ ${signalHeadSha.slice(0, 12)}: ${LINT_JOB_NAME} is already green; skipping rerun.`,
       );
@@ -527,7 +625,10 @@ export async function recheckManagedSchemaReset({
       );
       return { actionTaken: 'noop', reason: 'already_red', jobId: lintJob.id };
     }
-    if (lintJob.conclusion === 'success' || lintJob.conclusion === 'failure') {
+    if (
+      ciRun.conclusion !== 'cancelled' &&
+      (lintJob.conclusion === 'success' || lintJob.conclusion === 'failure')
+    ) {
       const beforeJobRerun = await fetchFreshPr(
         api,
         repo,
@@ -564,27 +665,19 @@ export async function recheckManagedSchemaReset({
   return { actionTaken: 'rerun_run', runId: ciRun.id };
 }
 
-const isDirectExecution = () => {
-  if (!process.argv[1]) return false;
-  try {
-    return (
-      realpathSync(process.argv[1]) ===
-      realpathSync(fileURLToPath(import.meta.url))
-    );
-  } catch {
-    return false;
-  }
-};
-
-if (isDirectExecution()) {
+if (isMainModule(import.meta.url)) {
   recheckManagedSchemaReset({
     repo: process.env.REPO,
     signalTitle: process.env.SIGNAL_TITLE,
     signalHeadSha: process.env.SIGNAL_HEAD_SHA,
+    signalWorkflowPath: process.env.SIGNAL_WORKFLOW_PATH,
+    signalPrNumbers: process.env.SIGNAL_PR_NUMBERS,
+    signalHeadRepo: process.env.SIGNAL_HEAD_REPO,
+    signalHeadBranch: process.env.SIGNAL_HEAD_BRANCH,
     token: process.env.GH_TOKEN,
     apiBase: process.env.GITHUB_API_URL || 'https://api.github.com',
   }).catch((error) => {
-    console.error(`::error::${error.message}`);
+    console.error(`::error::${escapeWorkflowCommand(error.message)}`);
     process.exitCode = 1;
   });
 }

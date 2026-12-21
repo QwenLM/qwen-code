@@ -37,6 +37,7 @@ jobs:
     if: >-
       ${{ github.repository == 'QwenLM/qwen-code'
       && github.event.workflow_run.event == 'pull_request'
+      && github.event.workflow_run.path == '.github/workflows/managed-schema-reset-signal.yml'
       && github.event.workflow_run.conclusion == 'success' }}
     runs-on: 'ubuntu-latest'
     timeout-minutes: 5
@@ -47,7 +48,10 @@ jobs:
           ref: '${{ github.event.repository.default_branch }}'
           fetch-depth: 1
           persist-credentials: false
-          sparse-checkout: 'scripts/recheck-managed-schema-reset.js'
+          sparse-checkout: |
+            scripts/recheck-managed-schema-reset.js
+            scripts/release-script-utils.js
+            scripts/flyway-migration-utils.js
 
       - name: 'Re-evaluate Lint & Static on the signaled head SHA'
         env:
@@ -55,4 +59,8 @@ jobs:
           REPO: '${{ github.repository }}'
           SIGNAL_TITLE: '${{ github.event.workflow_run.display_title }}'
           SIGNAL_HEAD_SHA: '${{ github.event.workflow_run.head_sha }}'
+          SIGNAL_WORKFLOW_PATH: '${{ github.event.workflow_run.path }}'
+          SIGNAL_PR_NUMBERS: "${{ join(github.event.workflow_run.pull_requests.*.number, ',') }}"
+          SIGNAL_HEAD_REPO: '${{ github.event.workflow_run.head_repository.full_name }}'
+          SIGNAL_HEAD_BRANCH: '${{ github.event.workflow_run.head_branch }}'
         run: 'node scripts/recheck-managed-schema-reset.js'

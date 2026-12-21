@@ -19,27 +19,18 @@
 // Adding a new incremental V<next>__*.sql migration above the base max passes.
 
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import {
+  BREAKING_RESET_LABEL,
   compareMigrationVersions,
   migrationFiles,
   migrationVersion,
 } from './flyway-migration-utils.js';
-import { escapeWorkflowCommand } from './release-script-utils.js';
+import { boundWorkflowPath, isMainModule } from './release-script-utils.js';
 
 export const BASELINE_FILENAME = 'V1__managed_schema.sql';
-export const BREAKING_RESET_LABEL = 'breaking-managed-schema-reset';
-
-const boundWorkflowPath = (text) =>
-  escapeWorkflowCommand(
-    String(text).replace(
-      /[^A-Za-z0-9._/-]/g,
-      (char) =>
-        `%${char.codePointAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
-    ),
-  );
+export { BREAKING_RESET_LABEL };
 
 const toPosixRel = (rootDir, filePath) =>
   path.relative(rootDir, filePath).split(path.sep).join('/');
@@ -258,18 +249,6 @@ function runCli(argv) {
   return 1;
 }
 
-const isDirectExecution = () => {
-  if (!process.argv[1]) return false;
-  try {
-    return (
-      realpathSync(process.argv[1]) ===
-      realpathSync(fileURLToPath(import.meta.url))
-    );
-  } catch {
-    return false;
-  }
-};
-
-if (isDirectExecution()) {
+if (isMainModule(import.meta.url)) {
   process.exitCode = runCli(process.argv.slice(2));
 }

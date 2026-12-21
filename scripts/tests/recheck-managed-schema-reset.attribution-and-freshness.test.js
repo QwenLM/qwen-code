@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,11 +15,13 @@ import {
   CI_WORKFLOW_FILE,
   LINT_JOB_NAME,
   SCHEMA_PREFIX,
+  SIGNAL_WORKFLOW_PATH,
   recheckManagedSchemaReset,
   selectLatestCiRun,
 } from '../recheck-managed-schema-reset.js';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const scriptPath = join(repoRoot, 'scripts/recheck-managed-schema-reset.js');
 
 const REPO = 'QwenLM/qwen-code';
 const HEAD_SHA = 'a'.repeat(40);
@@ -64,6 +67,10 @@ function runRecheck(prNumber, action, fetchImpl, extra = {}) {
     repo: REPO,
     signalTitle: `managed-schema-reset: PR #${prNumber} (${action})`,
     signalHeadSha: HEAD_SHA,
+    signalWorkflowPath: SIGNAL_WORKFLOW_PATH,
+    signalPrNumbers: prNumber,
+    signalHeadRepo: REPO,
+    signalHeadBranch: 'fix/schema',
     token: 'tok',
     fetchImpl,
     sleep: async () => {},
@@ -155,7 +162,11 @@ describe('recheck-managed-schema-reset PR run attribution', () => {
       ),
     });
 
-    const result = await runRecheck(42, 'unlabeled', fetchImpl);
+    const result = await runRecheck(42, 'unlabeled', fetchImpl, {
+      signalPrNumbers: '',
+      signalHeadRepo: 'wenshao/qwen-code',
+      signalHeadBranch: 'feat/managed-local-channels',
+    });
     expect(result).toEqual({
       actionTaken: 'rerun_job',
       runId: 5001,
@@ -434,7 +445,11 @@ describe('recheck-managed-schema-reset real action_required shape', () => {
       }),
     });
 
-    const result = await runRecheck(42, 'unlabeled', fetchImpl);
+    const result = await runRecheck(42, 'unlabeled', fetchImpl, {
+      signalPrNumbers: '',
+      signalHeadRepo: '2SinceJuly/qwen-code',
+      signalHeadBranch: 'fix/14465-mcp-glob-enable',
+    });
     expect(result).toEqual({
       actionTaken: 'noop',
       reason: 'ci_run_action_required',
@@ -485,7 +500,11 @@ describe('recheck-managed-schema-reset real action_required shape', () => {
       }),
     });
 
-    const result = await runRecheck(42, 'unlabeled', fetchImpl);
+    const result = await runRecheck(42, 'unlabeled', fetchImpl, {
+      signalPrNumbers: '',
+      signalHeadRepo: 'first-time/qwen-code',
+      signalHeadBranch: 'fix/queued-fork',
+    });
     expect(result).toEqual({
       actionTaken: 'noop',
       reason: 'ci_run_action_required',
@@ -513,5 +532,370 @@ describe('recheck-managed-schema-reset real action_required shape', () => {
     expect(recheckDoc.concurrency.group).toContain(
       'github.event.workflow_run.head_branch',
     );
+  });
+});
+
+describe('recheck-managed-schema-reset emitter trust-boundary binding', () => {
+  it('blocks a fork PR spoofing another same-repo or fork PR sharing the same head SHA', async () => {
+    // 1. Fork attacker mirrors an in-repo victim PR's SHA and forges its PR number in display_title.
+    const { fetchImpl: victimInRepoFetch, calls: calls1 } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/42`]: jsonResponse(prFixture()),
+    });
+    expect(
+      await runRecheck(42, 'unlabeled', victimInRepoFetch, {
+        signalPrNumbers: '',
+        signalHeadRepo: 'attacker/qwen-code',
+        signalHeadBranch: 'evil-mirror',
+      }),
+    ).toEqual({ actionTaken: 'noop', reason: 'emitter_pr_missing' });
+    expect(calls1.filter((c) => c.method === 'POST')).toEqual([]);
+
+    // 2. Fork attacker mirrors another contributor's fork PR SHA and forges its PR number.
+    const { fetchImpl: victimForkFetch, calls: calls2 } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/42`]: jsonResponse(
+        prFixture({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'feat/victim-branch',
+            repo: { full_name: 'victim/qwen-code' },
+          },
+        }),
+      ),
+    });
+    expect(
+      await runRecheck(42, 'unlabeled', victimForkFetch, {
+        signalPrNumbers: '',
+        signalHeadRepo: 'attacker/qwen-code',
+        signalHeadBranch: 'evil-mirror',
+      }),
+    ).toEqual({ actionTaken: 'noop', reason: 'emitter_head_mismatch' });
+    expect(calls2.filter((c) => c.method === 'POST')).toEqual([]);
+
+    // 3. Same-repo PR #43 emitting a title naming PR #42 is rejected before any PR fetch.
+    const { fetchImpl: mismatchPrFetch, calls: calls3 } = makeMockFetch({});
+    expect(
+      await runRecheck(42, 'unlabeled', mismatchPrFetch, {
+        signalPrNumbers: '43',
+        signalHeadRepo: REPO,
+        signalHeadBranch: 'pr-43-branch',
+      }),
+    ).toEqual({ actionTaken: 'noop', reason: 'emitter_pr_mismatch' });
+    expect(calls3).toEqual([]);
+
+    // 4. Multi-PR array on same branch ('42,43') accepts PR #43 when it appears in the list.
+    const { fetchImpl: multiPrFetch } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/43`]: jsonResponse(
+        prFixture({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'shared-branch',
+            repo: { full_name: REPO },
+          },
+        }),
+      ),
+      [`GET /repos/${REPO}/pulls/43/files?per_page=100`]: jsonResponse([
+        { filename: 'README.md' },
+      ]),
+    });
+    expect(
+      await runRecheck(43, 'unlabeled', multiPrFetch, {
+        signalPrNumbers: '42,43',
+        signalHeadRepo: REPO,
+        signalHeadBranch: 'shared-branch',
+      }),
+    ).toEqual({ actionTaken: 'noop', reason: 'no_managed_schema_files' });
+  });
+
+  it('rejects signals emitted from a different workflow file path even if the workflow name matches', async () => {
+    const { fetchImpl, calls } = makeMockFetch({});
+    await expect(
+      runRecheck(42, 'unlabeled', fetchImpl, {
+        signalWorkflowPath: '.github/workflows/evil-same-name.yml',
+      }),
+    ).rejects.toThrow(/unexpected workflow path/);
+    expect(calls).toEqual([]);
+  });
+
+  it('sanitizes and escapes multi-line forged SIGNAL_TITLE so runner-decoded output cannot forge a command', () => {
+    const res = spawnSync(process.execPath, [scriptPath], {
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        GH_TOKEN: 'tok',
+        REPO,
+        SIGNAL_WORKFLOW_PATH,
+        SIGNAL_TITLE: 'bad\n::error::forged-command\r%0A::error::forged2',
+        SIGNAL_HEAD_SHA: HEAD_SHA,
+        SIGNAL_HEAD_REPO: REPO,
+        SIGNAL_HEAD_BRANCH: 'fix/schema',
+      },
+    });
+    expect(res.status).toBe(1);
+    const raw = (res.stdout + res.stderr).trim();
+    const decoded = raw
+      .replace(/%0D/g, '\r')
+      .replace(/%0A/g, '\n')
+      .replace(/%25/g, '%');
+    expect(raw.split('\n')).toHaveLength(1);
+    expect(decoded.split('\n')).toHaveLength(1);
+    expect(decoded).not.toContain('\n::error::forged-command');
+    expect(decoded).not.toContain('\n::error::forged2');
+  });
+
+  it('verifies signal workflow blob SHA against merge-base on truncated fork PRs (rejects tampered, allows unmodified)', async () => {
+    const BASE_SHA = 'c'.repeat(40);
+    const MERGE_BASE_SHA = 'd'.repeat(40);
+    const encodedPath = SIGNAL_WORKFLOW_PATH.split('/')
+      .map(encodeURIComponent)
+      .join('/');
+
+    const { fetchImpl: tamperedFetch } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/56`]: jsonResponse(
+        prFixture({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'tampered-branch',
+            repo: { full_name: 'attacker/qwen-code' },
+          },
+          base: { ref: 'main', sha: BASE_SHA },
+          changed_files: 3500,
+        }),
+      ),
+      [`GET /repos/${REPO}/pulls/56/files?per_page=100`]: jsonResponse([
+        { filename: `${SCHEMA_PREFIX}V1__managed_schema.sql` },
+      ]),
+      [`GET /repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1`]:
+        jsonResponse({ merge_base_commit: { sha: MERGE_BASE_SHA } }),
+      [`GET /repos/${REPO}/contents/${encodedPath}?ref=${MERGE_BASE_SHA}`]:
+        jsonResponse({ sha: '111111' }),
+      [`GET /repos/attacker/qwen-code/contents/${encodedPath}?ref=${HEAD_SHA}`]:
+        jsonResponse({ sha: '222222' }),
+    });
+    expect(
+      await runRecheck(56, 'unlabeled', tamperedFetch, {
+        signalPrNumbers: '',
+        signalHeadRepo: 'attacker/qwen-code',
+        signalHeadBranch: 'tampered-branch',
+      }),
+    ).toEqual({
+      actionTaken: 'noop',
+      reason: 'fork_unverified_signal_workflow',
+    });
+
+    const { fetchImpl: cleanForkFetch } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/57`]: jsonResponse(
+        prFixture({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'feat/fork-schema',
+            repo: { full_name: 'contributor/qwen-code' },
+          },
+          base: { ref: 'main', sha: BASE_SHA },
+          changed_files: 3500,
+        }),
+      ),
+      [`GET /repos/${REPO}/pulls/57/files?per_page=100`]: jsonResponse([
+        { filename: 'docs/a.md' },
+      ]),
+      [`GET /repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1`]:
+        jsonResponse({ merge_base_commit: { sha: MERGE_BASE_SHA } }),
+      [`GET /repos/${REPO}/contents/${encodedPath}?ref=${MERGE_BASE_SHA}`]:
+        jsonResponse({ sha: 'same-sha' }),
+      [`GET /repos/contributor/qwen-code/contents/${encodedPath}?ref=${HEAD_SHA}`]:
+        jsonResponse({ sha: 'same-sha' }),
+      [`GET ${RUNS_PATH}`]: jsonResponse({
+        workflow_runs: [
+          {
+            id: 5701,
+            event: 'pull_request',
+            head_sha: HEAD_SHA,
+            head_branch: 'feat/fork-schema',
+            head_repository: { full_name: 'contributor/qwen-code' },
+            pull_requests: [],
+            status: 'completed',
+          },
+        ],
+      }),
+      [`GET /repos/${REPO}/actions/runs/5701/jobs?filter=latest&per_page=100`]:
+        jsonResponse({
+          jobs: [
+            {
+              id: 5702,
+              name: LINT_JOB_NAME,
+              status: 'completed',
+              conclusion: 'success',
+            },
+          ],
+        }),
+      [`POST /repos/${REPO}/actions/jobs/5702/rerun`]: jsonResponse(
+        {},
+        { status: 201 },
+      ),
+    });
+    expect(
+      await runRecheck(57, 'unlabeled', cleanForkFetch, {
+        signalPrNumbers: '',
+        signalHeadRepo: 'contributor/qwen-code',
+        signalHeadBranch: 'feat/fork-schema',
+      }),
+    ).toEqual({
+      actionTaken: 'rerun_job',
+      runId: 5701,
+      jobId: 5702,
+    });
+
+    // Both 404 on contents, but headSha is missing from headRepo -> fail closed.
+    const { fetchImpl: missingCommitFetch } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/57`]: jsonResponse(
+        prFixture({
+          head: {
+            sha: HEAD_SHA,
+            ref: 'deleted-branch',
+            repo: { full_name: 'deleted-fork/qwen-code' },
+          },
+          base: { ref: 'main', sha: BASE_SHA },
+          changed_files: 3500,
+        }),
+      ),
+      [`GET /repos/${REPO}/pulls/57/files?per_page=100`]: jsonResponse([
+        { filename: 'docs/a.md' },
+      ]),
+      [`GET /repos/${REPO}/compare/${BASE_SHA}...${HEAD_SHA}?per_page=1`]:
+        jsonResponse({ merge_base_commit: { sha: MERGE_BASE_SHA } }),
+      [`GET /repos/${REPO}/contents/${encodedPath}?ref=${MERGE_BASE_SHA}`]:
+        jsonResponse({ message: 'Not Found' }, { status: 404 }),
+      [`GET /repos/deleted-fork/qwen-code/contents/${encodedPath}?ref=${HEAD_SHA}`]:
+        jsonResponse({ message: 'Not Found' }, { status: 404 }),
+      [`GET /repos/deleted-fork/qwen-code/commits/${HEAD_SHA}`]: jsonResponse(
+        { message: 'Not Found' },
+        { status: 404 },
+      ),
+    });
+    expect(
+      await runRecheck(57, 'unlabeled', missingCommitFetch, {
+        signalPrNumbers: '',
+        signalHeadRepo: 'deleted-fork/qwen-code',
+        signalHeadBranch: 'deleted-branch',
+      }),
+    ).toEqual({
+      actionTaken: 'noop',
+      reason: 'fork_unverified_signal_workflow',
+    });
+  });
+});
+
+describe('recheck-managed-schema-reset cancel-then-readd recovery', () => {
+  it('still recovers the cancelled CI run when the label is re-added mid-cancel-poll on the same open SHA', async () => {
+    let labels = [];
+    let polls = 0;
+
+    const { fetchImpl, calls } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/42`]: () =>
+        jsonResponse(prFixture({ labels: labels.map((name) => ({ name })) })),
+      [`GET /repos/${REPO}/pulls/42/files?per_page=100`]: jsonResponse([
+        { filename: `${SCHEMA_PREFIX}V1__managed_schema.sql` },
+      ]),
+      [`GET ${RUNS_PATH}`]: jsonResponse({
+        workflow_runs: [
+          {
+            id: 9501,
+            event: 'pull_request',
+            head_sha: HEAD_SHA,
+            head_branch: 'fix/schema',
+            head_repository: { full_name: REPO },
+            pull_requests: [{ number: 42 }],
+            status: 'in_progress',
+            conclusion: null,
+          },
+        ],
+      }),
+      [`POST /repos/${REPO}/actions/runs/9501/cancel`]: jsonResponse(
+        {},
+        { status: 202 },
+      ),
+      [`GET /repos/${REPO}/actions/runs/9501`]: () => {
+        polls += 1;
+        if (polls === 1) {
+          // Maintainer re-adds the label before cancellation settles.
+          labels = [BREAKING_RESET_LABEL];
+          return jsonResponse({
+            id: 9501,
+            status: 'in_progress',
+            conclusion: null,
+          });
+        }
+        return jsonResponse({
+          id: 9501,
+          status: 'completed',
+          conclusion: 'cancelled',
+        });
+      },
+      [`POST /repos/${REPO}/actions/runs/9501/rerun`]: jsonResponse(
+        {},
+        { status: 201 },
+      ),
+    });
+
+    const result = await runRecheck(42, 'unlabeled', fetchImpl);
+    expect(result).toEqual({
+      actionTaken: 'cancel_and_rerun_run',
+      runId: 9501,
+    });
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([
+      { method: 'POST', path: `/repos/${REPO}/actions/runs/9501/cancel` },
+      { method: 'POST', path: `/repos/${REPO}/actions/runs/9501/rerun` },
+    ]);
+  });
+
+  it('recovers a cancelled CI run on the follow-up labeled signal even when Lint & Static had already succeeded', async () => {
+    const { fetchImpl, calls } = makeMockFetch({
+      [`GET /repos/${REPO}/pulls/42`]: jsonResponse(
+        prFixture({ labels: [{ name: BREAKING_RESET_LABEL }] }),
+      ),
+      [`GET /repos/${REPO}/pulls/42/files?per_page=100`]: jsonResponse([
+        { filename: `${SCHEMA_PREFIX}V1__managed_schema.sql` },
+      ]),
+      [`GET ${RUNS_PATH}`]: jsonResponse({
+        workflow_runs: [
+          {
+            id: 9502,
+            event: 'pull_request',
+            head_sha: HEAD_SHA,
+            head_branch: 'fix/schema',
+            head_repository: { full_name: REPO },
+            pull_requests: [{ number: 42 }],
+            status: 'completed',
+            conclusion: 'cancelled',
+          },
+        ],
+      }),
+      [`GET /repos/${REPO}/actions/runs/9502/jobs?filter=latest&per_page=100`]:
+        jsonResponse({
+          jobs: [
+            {
+              id: 9510,
+              name: LINT_JOB_NAME,
+              status: 'completed',
+              conclusion: 'success',
+            },
+            {
+              id: 9511,
+              name: 'Integration Tests (no-AK, No Sandbox)',
+              status: 'completed',
+              conclusion: 'cancelled',
+            },
+          ],
+        }),
+      [`POST /repos/${REPO}/actions/runs/9502/rerun`]: jsonResponse(
+        {},
+        { status: 201 },
+      ),
+    });
+
+    const result = await runRecheck(42, 'labeled', fetchImpl);
+    expect(result).toEqual({ actionTaken: 'rerun_run', runId: 9502 });
+    expect(calls.filter((c) => c.method === 'POST')).toEqual([
+      { method: 'POST', path: `/repos/${REPO}/actions/runs/9502/rerun` },
+    ]);
   });
 });
