@@ -207,4 +207,36 @@ describe('Session per-model reasoning switch and isolation', () => {
       expect(mockSettings.setValue).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects strict reasoning persistence for standalone sessions', () => {
+    session.dispose();
+    const suffix = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    vi.mocked(mockConfig.getSessionSourceType).mockReturnValue('standalone');
+    Object.assign(mockSettings, {
+      isTrusted: true,
+      user: {
+        path: path.join(os.tmpdir(), `qwen-strict-user-${suffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
+      workspace: {
+        path: path.join(os.tmpdir(), `qwen-strict-workspace-${suffix}.json`),
+        settings: {},
+        originalSettings: {},
+      },
+      forScope: vi.fn((scope: SettingScope) =>
+        scope === SettingScope.Workspace
+          ? mockSettings.workspace
+          : mockSettings.user,
+      ),
+    });
+    setTestSession(
+      new Session('test-session-id', mockConfig, mockClient, mockSettings),
+    );
+
+    expect(() => session.persistReasoningSelection('high')).toThrow(
+      'Reasoning selection cannot be persisted for this session',
+    );
+    expect(mockSettings.setValue).not.toHaveBeenCalled();
+  });
 });
