@@ -25,6 +25,46 @@ import lockfile from 'proper-lockfile';
 import { valid } from 'semver';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
+export type ManagedLocalDownloadFailureCategory =
+  | 'unpublished'
+  | 'network'
+  | 'mixed-not-found-network'
+  | 'verification'
+  | 'filesystem';
+
+export interface InstallManagedLocalRuntimeOptions {
+  cliVersion?: string;
+  protocolVersion?: number;
+  expectedServerSha256?: string;
+  devMode?: boolean;
+}
+
+export class ManagedLocalDownloadError extends Error {
+  readonly category: ManagedLocalDownloadFailureCategory;
+  readonly runtimeVersion: string;
+  readonly target: string;
+  readonly mirrorDetails: string;
+
+  constructor(
+    message: string,
+    options: {
+      category: ManagedLocalDownloadFailureCategory;
+      runtimeVersion: string;
+      target: string;
+      mirrorDetails: string;
+    },
+  ) {
+    super(message);
+    this.name = 'ManagedLocalDownloadError';
+    this.category = options.category;
+    this.runtimeVersion = options.runtimeVersion;
+    this.target = options.target;
+    this.mirrorDetails = options.mirrorDetails;
+  }
+}
+
+const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/u;
+
 type MirrorFailureKind =
   | 'not_published'
   | 'forbidden'
@@ -32,22 +72,57 @@ type MirrorFailureKind =
   | 'integrity'
   | 'local';
 
-class ManagedDownloadError extends Error {
+class MirrorAttemptError extends Error {
   readonly kind: MirrorFailureKind;
 
   constructor(message: string, kind: MirrorFailureKind) {
     super(message);
-    this.name = 'ManagedDownloadError';
+    this.name = 'MirrorAttemptError';
     this.kind = kind;
   }
 }
 
-function toLocalError(error: unknown): ManagedDownloadError {
-  if (error instanceof ManagedDownloadError) return error;
-  return new ManagedDownloadError(
+function toLocalError(error: unknown): MirrorAttemptError {
+  if (error instanceof MirrorAttemptError) return error;
+  return new MirrorAttemptError(
     error instanceof Error ? error.message : String(error),
     'local',
   );
+}
+
+const NETWORK_OR_STREAM_ERROR_CODES = new Set([
+  'ERR_STREAM_PREMATURE_CLOSE',
+  'ECONNRESET',
+  'ECONNABORTED',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'ENOTFOUND',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ABORT_ERR',
+]);
+
+function isNetworkOrStreamAbortError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  if (
+    error instanceof TypeError ||
+    error.name === 'AbortError' ||
+    error.name === 'TimeoutError'
+  ) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException).code;
+  if (
+    typeof code === 'string' &&
+    (NETWORK_OR_STREAM_ERROR_CODES.has(code) || code.startsWith('UND_ERR_'))
+  ) {
+    return true;
+  }
+  const cause = (error as { cause?: unknown }).cause;
+  return cause !== undefined && cause !== error
+    ? isNetworkOrStreamAbortError(cause)
+    : false;
 }
 
 async function download(
@@ -55,16 +130,16 @@ async function download(
   destination: string,
   limit: number,
   signal: AbortSignal,
-  version: string,
+  userAgentVersion: string,
 ): Promise<string> {
   let response: Response;
   try {
     response = await fetch(url, {
       signal,
-      headers: { 'User-Agent': `qwen-code/${version}` },
+      headers: { 'User-Agent': `qwen-code/${userAgentVersion}` },
     });
   } catch (error) {
-    throw new ManagedDownloadError(
+    throw new MirrorAttemptError(
       error instanceof Error ? error.message : String(error),
       'network',
     );
@@ -77,20 +152,21 @@ async function download(
         : response.status === 403
           ? 'forbidden'
           : 'network';
-    throw new ManagedDownloadError(
+    throw new MirrorAttemptError(
       `Download returned HTTP ${response.status}.`,
       kind,
     );
   }
   if (Number(response.headers.get('content-length')) > limit) {
     await response.body.cancel();
-    throw new ManagedDownloadError(
+    throw new MirrorAttemptError(
       'Download exceeds the size limit.',
       'integrity',
     );
   }
   const digest = createHash('sha256');
   let received = 0;
+  let firstErrorSource: 'source' | 'destination' | undefined;
   let destinationError: unknown;
   let destinationStream: ReturnType<typeof createWriteStream>;
   try {
@@ -102,18 +178,32 @@ async function download(
     await response.body.cancel();
     throw toLocalError(error);
   }
+  const sourceStream = Readable.fromWeb(
+    response.body as ReadableStream<Uint8Array>,
+  );
+  // pipeline() propagates upstream read failures onto destinationStream.destroy(),
+  // so track which side emitted an error first to avoid misclassifying mid-body
+  // network disconnects as local filesystem errors.
+  sourceStream.on('error', () => {
+    if (firstErrorSource === undefined) {
+      firstErrorSource = 'source';
+    }
+  });
   destinationStream.on('error', (error) => {
+    if (firstErrorSource === undefined) {
+      firstErrorSource = 'destination';
+    }
     destinationError = error;
   });
   try {
     await pipeline(
-      Readable.fromWeb(response.body as ReadableStream<Uint8Array>),
+      sourceStream,
       new Transform({
         transform(chunk: Buffer, _encoding, callback) {
           received += chunk.length;
           if (received > limit) {
             callback(
-              new ManagedDownloadError(
+              new MirrorAttemptError(
                 'Download exceeds the size limit.',
                 'integrity',
               ),
@@ -127,9 +217,15 @@ async function download(
       destinationStream,
     );
   } catch (error) {
-    if (error instanceof ManagedDownloadError) throw error;
-    if (destinationError !== undefined) throw toLocalError(destinationError);
-    throw new ManagedDownloadError(
+    if (error instanceof MirrorAttemptError) throw error;
+    if (
+      firstErrorSource === 'destination' &&
+      destinationError !== undefined &&
+      !isNetworkOrStreamAbortError(destinationError)
+    ) {
+      throw toLocalError(destinationError);
+    }
+    throw new MirrorAttemptError(
       error instanceof Error ? error.message : String(error),
       'network',
     );
@@ -138,19 +234,38 @@ async function download(
 }
 
 export async function installManagedLocalRuntime(
-  version: string,
+  runtimeVersion: string,
   target: string,
   directory: string,
+  options?: InstallManagedLocalRuntimeOptions,
 ): Promise<void> {
   if (
-    version.length > 128 ||
-    valid(version) !== version ||
+    runtimeVersion.length > 128 ||
+    valid(runtimeVersion) !== runtimeVersion ||
     !/^(?:darwin|linux)-(?:arm64|x64)$/u.test(target)
   ) {
     throw new Error(
       'Managed runtime download requires a release version and supported target.',
     );
   }
+  const protocolVersion = options?.protocolVersion ?? 1;
+  if (!Number.isInteger(protocolVersion) || protocolVersion < 1) {
+    throw new Error(
+      'Managed runtime download requires a positive integer protocolVersion.',
+    );
+  }
+  const expectedServerSha256 = options?.expectedServerSha256;
+  if (
+    expectedServerSha256 !== undefined &&
+    !SHA256_HEX_PATTERN.test(expectedServerSha256)
+  ) {
+    throw new Error(
+      'Managed runtime download requires a 64-character lowercase hex SHA-256.',
+    );
+  }
+  const cliVersion = options?.cliVersion ?? runtimeVersion;
+  const devMode = options?.devMode === true;
+
   const parent = path.dirname(directory);
   await mkdir(parent, { recursive: true, mode: 0o700 });
   const release = await lockfile.lock(directory, {
@@ -171,8 +286,8 @@ export async function installManagedLocalRuntime(
         await rm(path.join(parent, entry), { recursive: true, force: true });
       }
     }
-    const tag = encodeURIComponent(`v${version}`);
-    const name = `qwen-managed-agent-server-${version}.jar`;
+    const tag = encodeURIComponent(`v${runtimeVersion}`);
+    const name = `qwen-managed-agent-server-${runtimeVersion}.jar`;
     const sources = [
       `https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/${tag}`,
       `https://github.com/QwenLM/qwen-code/releases/download/${tag}`,
@@ -194,29 +309,36 @@ export async function installManagedLocalRuntime(
           throw toLocalError(error);
         }
         writeStderrLine(
-          `Downloading Managed server ${version} from ${sourceHost}...`,
+          `Downloading Managed server ${runtimeVersion} from ${sourceHost}...`,
         );
         const signal = AbortSignal.timeout(300_000);
-        const checksumFile = path.join(temporary, 'checksum');
-        await download(
-          `${source}/${name}.sha256`,
-          checksumFile,
-          1024,
-          signal,
-          version,
-        );
-        let checksum: string;
-        try {
-          checksum = (await readFile(checksumFile, 'utf8')).trim();
-        } catch (error) {
-          throw toLocalError(error);
-        }
-        const expected = /^([a-f0-9]{64}) {2}(\S+)$/u.exec(checksum);
-        if (!expected || expected[2] !== name) {
-          throw new ManagedDownloadError(
-            'Invalid Managed server checksum file.',
-            'integrity',
+        let expectedDigest: string;
+        let checksumFile: string | undefined;
+        if (expectedServerSha256 !== undefined) {
+          expectedDigest = expectedServerSha256;
+        } else {
+          checksumFile = path.join(temporary, 'checksum');
+          await download(
+            `${source}/${name}.sha256`,
+            checksumFile,
+            1024,
+            signal,
+            cliVersion,
           );
+          let checksum: string;
+          try {
+            checksum = (await readFile(checksumFile, 'utf8')).trim();
+          } catch (error) {
+            throw toLocalError(error);
+          }
+          const expected = /^([a-f0-9]{64}) {2}(\S+)$/u.exec(checksum);
+          if (!expected || expected[2] !== name) {
+            throw new MirrorAttemptError(
+              'Invalid Managed server checksum file.',
+              'integrity',
+            );
+          }
+          expectedDigest = expected[1];
         }
         const serverJar = path.join(temporary, 'server.jar');
         const actual = await download(
@@ -224,11 +346,13 @@ export async function installManagedLocalRuntime(
           serverJar,
           256 * 1024 * 1024,
           signal,
-          version,
+          cliVersion,
         );
-        if (actual !== expected[1]) {
-          throw new ManagedDownloadError(
-            'Server checksum mismatch.',
+        if (actual !== expectedDigest) {
+          throw new MirrorAttemptError(
+            expectedServerSha256 !== undefined
+              ? 'Pinned server checksum mismatch.'
+              : 'Server checksum mismatch.',
             'integrity',
           );
         }
@@ -238,7 +362,7 @@ export async function installManagedLocalRuntime(
             const header = Buffer.alloc(4);
             await jar.read(header, 0, header.length, 0);
             if (header.toString('hex') !== '504b0304') {
-              throw new ManagedDownloadError(
+              throw new MirrorAttemptError(
                 'Managed server is not a JAR.',
                 'integrity',
               );
@@ -246,13 +370,18 @@ export async function installManagedLocalRuntime(
           } finally {
             await jar.close();
           }
-          await rm(checksumFile);
+          if (checksumFile) {
+            await rm(checksumFile);
+          }
           await writeFile(
             path.join(temporary, 'manifest.json'),
             `${JSON.stringify(
               {
                 schemaVersion: 1,
-                cliVersion: version,
+                // Keep legacy cliVersion equal to runtimeVersion so older CLIs sharing the same runtime cache directory still validate it.
+                cliVersion: runtimeVersion,
+                runtimeVersion,
+                protocolVersion,
                 target,
                 javaMajor: 21,
                 javaSource: 'system',
@@ -268,12 +397,12 @@ export async function installManagedLocalRuntime(
           throw toLocalError(error);
         }
         writeStderrLine(
-          `Managed server ${version} installed. Subsequent starts use the local cache.`,
+          `Managed server ${runtimeVersion} installed. Subsequent starts use the local cache.`,
         );
         return;
       } catch (error) {
         const kind: MirrorFailureKind =
-          error instanceof ManagedDownloadError ? error.kind : 'local';
+          error instanceof MirrorAttemptError ? error.kind : 'local';
         failures.push({
           kind,
           isOssMirror,
@@ -308,38 +437,64 @@ export async function installManagedLocalRuntime(
           (failure.isOssMirror && failure.kind === 'forbidden'),
       );
     const allNetwork = failures.every((failure) => failure.kind === 'network');
+    const header =
+      cliVersion !== runtimeVersion
+        ? `Could not install Managed runtime v${runtimeVersion} (required by CLI v${cliVersion}, ${target}) at ${directory}`
+        : `Could not install Managed runtime v${runtimeVersion} (${target}) at ${directory}`;
+    const devSuffix = devMode
+      ? ' For local development in a source checkout, run `npm run dev:managed-local` or set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally built runtime directory.'
+      : '';
+    const raise = (
+      category: ManagedLocalDownloadFailureCategory,
+      message: string,
+    ): never => {
+      throw new ManagedLocalDownloadError(`${message}${devSuffix}`, {
+        category,
+        runtimeVersion,
+        target,
+        mirrorDetails: details,
+      });
+    };
+
     if (hasLocal) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory} due to a local filesystem error (${details}). Check free disk space and directory permissions at ${directory}, or set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory.`,
+      raise(
+        'filesystem',
+        `${header} due to a local filesystem error (${details}). Check free disk space and directory permissions at ${path.dirname(directory)}, then retry.`,
       );
     }
     if (hasIntegrity) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: downloaded artifacts failed verification (${details}). Retry later or upgrade to a newer CLI release. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally verified runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
+      raise(
+        'verification',
+        `${header}: downloaded artifacts failed integrity verification (${details}). No partial runtime was installed. Retry later or reinstall Qwen Code rather than bypassing verification.`,
       );
     }
     if (allUnpublished) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: release artifacts for v${version} are not published yet on the download mirrors (${details}). Retry shortly or upgrade to a newer CLI release. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
+      raise(
+        'unpublished',
+        `${header}: release artifacts for v${runtimeVersion} are not published yet on the download mirrors (${details}). Wait a few minutes and retry, upgrade to a newer Qwen Code release, or downgrade to the previous CLI version until v${runtimeVersion} is available.`,
       );
     }
     if (allNetwork) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory} due to a network or mirror error (${details}). Check your network/proxy settings and retry, preinstall a matching managed-runtime archive for offline use, set QWEN_MANAGED_LOCAL_RUNTIME_DIR, or run \`npm run dev:managed-local\` from a source checkout.`,
+      raise(
+        'network',
+        `${header} due to a network or mirror error (${details}). Check your internet connection, proxy/firewall settings, and access to Aliyun OSS or GitHub Releases, then retry.`,
       );
     }
     if (hasForbidden && !hasNotPublished && !hasNetwork) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: download mirrors returned HTTP 403 (${details}), which typically indicates a proxy/firewall refusal, rate limit, or restricted mirror access (though the OSS mirror may also return 403 before publication). Check your network/proxy settings and retry, preinstall a matching managed-runtime archive for offline use, set QWEN_MANAGED_LOCAL_RUNTIME_DIR, or run \`npm run dev:managed-local\` from a source checkout.`,
+      raise(
+        'network',
+        `${header}: download mirrors returned HTTP 403 (${details}), which typically indicates a proxy/firewall refusal, rate limit, or restricted mirror access (though the OSS mirror may also return 403 before publication). Check your network/proxy settings and retry.`,
       );
     }
     if (hasNotPublished && hasNetwork) {
-      throw new Error(
-        `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: the release artifact for v${version} was not found on one mirror and another failed with a network error (${details}). Check your network and retry, or upgrade to a newer CLI release if v${version} has no published Managed runtime artifacts. You can also set QWEN_MANAGED_LOCAL_RUNTIME_DIR to a locally packaged runtime directory, or run \`npm run dev:managed-local\` from a source checkout.`,
+      raise(
+        'mixed-not-found-network',
+        `${header}: the release artifact for v${runtimeVersion} was not found on one mirror while another mirror failed with a network error (${details}). Check your network/proxy settings and retry, or upgrade/downgrade Qwen Code if v${runtimeVersion} has no published Managed runtime artifacts.`,
       );
     }
-    throw new Error(
-      `Could not install Managed runtime for CLI ${version}, ${target} at ${directory}: one mirror returned HTTP 403 and another failed (${details}). Check your network/proxy settings and verify whether v${version} has published Managed runtime artifacts, preinstall a matching managed-runtime archive for offline use, set QWEN_MANAGED_LOCAL_RUNTIME_DIR, or run \`npm run dev:managed-local\` from a source checkout.`,
+    raise(
+      'network',
+      `${header}: one mirror returned HTTP 403 and another failed (${details}). Check your network/proxy settings and retry, or verify whether v${runtimeVersion} has published Managed runtime artifacts.`,
     );
   } finally {
     await release();

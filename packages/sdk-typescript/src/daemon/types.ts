@@ -1552,6 +1552,8 @@ export interface DaemonSessionMoveResult {
   sessionId: string;
   /** The target workspace, which now owns the session. */
   workspaceCwd: string;
+  /** The requested session and its moved descendants. Omitted for a single move. */
+  movedSessionIds?: string[];
 }
 
 /** Branch metadata returned when a session is created with a new branch. */

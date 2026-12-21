@@ -11,8 +11,16 @@ import {
   DaemonTransportClosedError,
   type DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
-import { parseNamedSseStream } from './sse.js';
+import {
+  DaemonSseIdleTimeoutError,
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  normalizeSseReadIdleTimeoutMs,
+  parseNamedSseStream,
+  SseMultiplexUnavailableError,
+} from './sse.js';
 import type { DaemonEvent } from './types.js';
+
+export { SseMultiplexUnavailableError };
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
 const UNSUBSCRIBE_TIMEOUT_MS = 5_000;
@@ -25,10 +33,14 @@ const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
 const MUX_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
 
-export class SseMultiplexUnavailableError extends Error {}
-
 export interface RestSseMultiplexerOptions {
   idleCloseMs?: number;
+  /**
+   * Read-idle watchdog threshold in ms for the shared multiplexed SSE stream.
+   * Defaults to `DEFAULT_SSE_READ_IDLE_TIMEOUT_MS` (45,000ms). Pass `0` to
+   * disable.
+   */
+  sseReadIdleTimeoutMs?: number;
 }
 
 export interface RestSseMultiplexer {
@@ -47,6 +59,7 @@ interface MuxSub {
   readonly id: string;
   readonly maxQ: number;
   readonly buffer: DaemonEvent[];
+  readonly onActivity?: () => void;
   ended: boolean;
   error: unknown;
   waiter: (() => void) | undefined;
@@ -60,6 +73,7 @@ interface MuxStream {
   readonly retryUnsubscribe: ReturnType<typeof createUnsubscribeRetryQueue>;
   pendingPosts: number;
   closed: boolean;
+  lastActivityAt: number;
   cancelled?: boolean;
 }
 
@@ -249,8 +263,13 @@ export function createRestSseMultiplexer(
   options?: RestSseMultiplexerOptions,
 ): RestSseMultiplexer {
   const idleMs = options?.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
+  const defaultReadIdleTimeoutMs = normalizeSseReadIdleTimeoutMs(
+    options?.sseReadIdleTimeoutMs,
+    DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
+  );
   let stream: MuxStream | undefined;
   let opening: Promise<MuxStream> | undefined;
+  let openStartedAt = 0;
   let openCtrl: AbortController | undefined;
   let openWaiters = 0;
   let idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -399,9 +418,25 @@ export function createRestSseMultiplexer(
     }
   };
 
+  const replaceStaleStream = (s: MuxStream) => {
+    clearIdle();
+    if (stream === s) stream = undefined;
+    if (s.closed) return;
+    const silentMs = Math.max(0, Date.now() - s.lastActivityAt);
+    s.closed = true;
+    s.ctrl.abort();
+    const err = new DaemonSseIdleTimeoutError(
+      silentMs,
+      `Multiplexed SSE stream replaced after ${silentMs}ms without wire activity`,
+    );
+    for (const sub of s.subs.values()) finishSub(sub, err);
+    s.subs.clear();
+  };
+
   const connect = async (timeoutMs: number | undefined): Promise<MuxStream> => {
     const ctrl = new AbortController();
     openCtrl = ctrl;
+    openStartedAt = Date.now();
     // Our own connect-phase deadline aborts ctrl too, so track it separately:
     // a deadline expiry must degrade to per-session SSE, while a caller cancel
     // or dispose must propagate unchanged.
@@ -409,6 +444,7 @@ export function createRestSseMultiplexer(
     const timer = startConnectTimer(ctrl, timeoutMs, () => {
       connectTimedOut = true;
     });
+    let boundStream: MuxStream | undefined;
     let res: Response;
     try {
       res = await fetchFn(`${baseUrl}${MUX_PATH}`, {
@@ -422,14 +458,27 @@ export function createRestSseMultiplexer(
       if (!res.ok) {
         const error = await toHttpError(res, `GET ${MUX_PATH}`);
         if (res.status === 404) {
-          unavailable = true;
+          if (openCtrl === ctrl && openWaiters > 0) unavailable = true;
           throw new SseMultiplexUnavailableError();
         }
         throw error;
       }
 
       const body = await assertEventStream(res, `GET ${MUX_PATH}`);
-      const iter = parseNamedSseStream(body, ctrl.signal);
+      const iter = parseNamedSseStream(body, ctrl.signal, {
+        readIdleTimeoutMs: defaultReadIdleTimeoutMs,
+        onActivity: () => {
+          if (!boundStream || boundStream.closed) return;
+          boundStream.lastActivityAt = Date.now();
+          for (const sub of boundStream.subs.values()) {
+            try {
+              sub.onActivity?.();
+            } catch {
+              /* isolate subscriber callback errors from the shared mux stream */
+            }
+          }
+        },
+      });
       const hId = res.headers.get('x-qwen-sse-stream-id');
       let id =
         hId && SSE_STREAM_ID_RE.test(hId) ? hId.toLowerCase() : undefined;
@@ -471,7 +520,9 @@ export function createRestSseMultiplexer(
         retryUnsubscribe: createUnsubscribeRetryQueue(ctrl.signal),
         pendingPosts: 0,
         closed: false,
+        lastActivityAt: Date.now(),
       };
+      boundStream = s;
       stream = s;
       void pump(s, iter);
       scheduleIdle(s);
@@ -481,9 +532,11 @@ export function createRestSseMultiplexer(
       // daemon/intermediary cannot serve the mux endpoint right now; mark it
       // unavailable so the caller degrades instead of erroring every pane.
       if (connectTimedOut || (!ctrl.signal.aborted && e instanceof TypeError)) {
-        unavailable = true;
+        ctrl.abort();
+        if (openCtrl === ctrl && openWaiters > 0) unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
+      ctrl.abort();
       throw e;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
@@ -495,11 +548,32 @@ export function createRestSseMultiplexer(
     signal: AbortSignal | undefined,
     joinSignal: AbortSignal | undefined,
     timeoutMs: number | undefined,
+    minStreamActivityAt: number | undefined,
   ): Promise<MuxStream> => {
     clearIdle();
     if (stream && !stream.closed) {
-      stream.pendingPosts += 1;
-      return stream;
+      // Only replace a live shared stream when the caller explicitly demands
+      // fresher wire activity (e.g., foreground/online recovery). Diagnostic
+      // `sseConnectReason: 'resume'` on ordinary re-subscriptions must keep
+      // sharing the live stream and honor the configured read-idle timeout.
+      if (
+        minStreamActivityAt !== undefined &&
+        stream.lastActivityAt < minStreamActivityAt
+      ) {
+        replaceStaleStream(stream);
+      } else {
+        stream.pendingPosts += 1;
+        return stream;
+      }
+    }
+    if (
+      opening &&
+      minStreamActivityAt !== undefined &&
+      openStartedAt < minStreamActivityAt
+    ) {
+      openCtrl?.abort();
+      openCtrl = undefined;
+      opening = undefined;
     }
     const joining = opening !== undefined;
     openWaiters += 1;
@@ -518,6 +592,11 @@ export function createRestSseMultiplexer(
       return acquired;
     } finally {
       openWaiters -= 1;
+      // An orphaned connect failure must not leave the bucket latched
+      // unavailable with no waiter left to reset it on fallback.
+      if (!acquired && openWaiters === 0 && !stream && joinSignal?.aborted) {
+        unavailable = false;
+      }
       // connect() schedules idle itself on completion, so an aborted sole
       // waiter only needs to release an already-registered stream here.
       if (!acquired && stream) scheduleIdle(stream);
@@ -533,6 +612,18 @@ export function createRestSseMultiplexer(
     if (opts.signal?.aborted) {
       throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
     }
+    if (
+      opts.sseReadIdleTimeoutMs !== undefined &&
+      normalizeSseReadIdleTimeoutMs(
+        opts.sseReadIdleTimeoutMs,
+        defaultReadIdleTimeoutMs,
+      ) !== defaultReadIdleTimeoutMs
+    ) {
+      // Conflicting per-subscription watchdog policies must not override the
+      // shared stream for other subscribers; let the transport isolate this
+      // subscription on a per-session SSE stream without disabling mux.
+      throw new SseMultiplexUnavailableError();
+    }
 
     let bound: { s: MuxStream; sub: MuxSub; epoch?: string } | undefined;
     const postCtrl = new AbortController();
@@ -547,6 +638,7 @@ export function createRestSseMultiplexer(
           attempt ? joinSignal : opts.signal,
           joinSignal,
           opts.connectTimeoutMs,
+          opts.minStreamActivityAt,
         );
         if (s.cancelled) {
           s.pendingPosts -= 1;
@@ -564,6 +656,7 @@ export function createRestSseMultiplexer(
           id: subId,
           maxQ,
           buffer: [],
+          onActivity: opts.onActivity,
           ended: false,
           error: undefined,
           waiter: undefined,
