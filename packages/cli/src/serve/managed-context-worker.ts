@@ -35,6 +35,7 @@ import {
   type ManagedShellCapturePublisher,
 } from './managed-runtime-tool-executor.js';
 import {
+  createAssetKeyPruner,
   ManagedToolSetCache,
   pickManagedToolMap,
   readCurrentProcessGroupId,
@@ -457,13 +458,7 @@ export function registerManagedContextRoutes(
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const extensionAssetKeysBySession = new Map<string, Set<string>>();
   const toolSetCache = new ManagedToolSetCache({
-    onEvict: (evictedKey) => {
-      for (const [sid, keys] of extensionAssetKeysBySession) {
-        if (keys.delete(evictedKey) && keys.size === 0) {
-          extensionAssetKeysBySession.delete(sid);
-        }
-      }
-    },
+    onEvict: createAssetKeyPruner(extensionAssetKeysBySession),
   });
   const activations = new WorkspaceActivations({
     onRelease: (sessionId) => {

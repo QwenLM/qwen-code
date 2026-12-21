@@ -22,7 +22,11 @@ import {
   getSessionModel,
   getSessionProjectDir,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
-import { ManagedToolSetCache } from './managed-tool-set-cache.js';
+import * as managedToolSetCacheModule from './managed-tool-set-cache.js';
+import {
+  createAssetKeyPruner,
+  ManagedToolSetCache,
+} from './managed-tool-set-cache.js';
 import type { ManagedContextBoot } from './managed-context-envelope.js';
 import type { ManagedCsiMountReceipt } from './managed-csi-envelope.js';
 import {
@@ -379,8 +383,15 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
           cacheDirectory: cacheDir,
         },
       };
+      const prunerSpy = vi.spyOn(
+        managedToolSetCacheModule,
+        'createAssetKeyPruner',
+      );
       const worker = await startManagedRuntimeAttestationWorker(workerBoot);
       closers.push(worker.close);
+      expect(prunerSpy).toHaveBeenCalledTimes(1);
+      const trackedAssetKeys = prunerSpy.mock.calls[0]?.[0];
+      expect(trackedAssetKeys).toBeInstanceOf(Map);
       const origin = worker.ready.url;
       const headers = {
         authorization: `Bearer ${workerBoot.token}`,
@@ -523,6 +534,7 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       // Read-only extension asset reads stay lazy on the base tool set.
       expect(getSessionProjectDir(mainKey)).toBeUndefined();
       expect(getSessionProjectDir(assetKey)).toBeDefined();
+      expect(trackedAssetKeys?.get(runtimeSessionId)?.has(assetKey)).toBe(true);
 
       // Now touch the session's workspace file so mainKey is cached too.
       fs.writeFileSync(
@@ -564,6 +576,7 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       expect(getSessionModel(mainKey)).toBeUndefined();
       expect(getSessionProjectDir(assetKey)).toBeUndefined();
       expect(getSessionModel(assetKey)).toBeUndefined();
+      expect(trackedAssetKeys?.size).toBe(0);
     },
     30_000,
   );
@@ -725,9 +738,12 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
       const notesPath = path.join(ws, 'notes.txt');
       const draftPath = path.join(ws, 'draft.txt');
       const ignorePath = path.join(ws, '.qwenignore');
+      const pinnedSec = Math.floor(Date.now() / 1000) - 10;
       fs.writeFileSync(notesPath, 'notes-content\n');
       fs.writeFileSync(draftPath, 'draft-content\n');
       fs.writeFileSync(ignorePath, 'notes.txt\n');
+      fs.utimesSync(ignorePath, pinnedSec, pinnedSec);
+      const beforeIgnoreStat = fs.statSync(ignorePath, { bigint: true });
 
       const cache = mode === 'cached' ? new ManagedToolSetCache() : undefined;
       const executor = new ManagedToolExecutor(async (ref) =>
@@ -752,15 +768,16 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
           'read_file',
           { file_path: notesPath },
         );
-        // Same byte length (10B) overwrite with restored atime/mtime to pin
-        // immunity against coarse mtime-keyed caching regressions.
-        const beforeIgnoreStat = fs.statSync(ignorePath);
+        // Same byte length (10B) overwrite restoring the exact integer-second
+        // timestamp so mtimeNs/mtimeMs/size/ino stay bit-for-bit identical even
+        // on nanosecond-granularity filesystems (APFS, ext4).
         fs.writeFileSync(ignorePath, 'draft.txt\n');
-        fs.utimesSync(
-          ignorePath,
-          beforeIgnoreStat.atime,
-          beforeIgnoreStat.mtime,
-        );
+        fs.utimesSync(ignorePath, pinnedSec, pinnedSec);
+        const afterIgnoreStat = fs.statSync(ignorePath, { bigint: true });
+        expect(afterIgnoreStat.size).toBe(beforeIgnoreStat.size);
+        expect(afterIgnoreStat.ino).toBe(beforeIgnoreStat.ino);
+        expect(afterIgnoreStat.mtimeNs).toBe(beforeIgnoreStat.mtimeNs);
+        expect(afterIgnoreStat.mtimeMs).toBe(beforeIgnoreStat.mtimeMs);
         const r2Notes = await executor.execute(
           {
             sessionId: sid,
@@ -837,15 +854,12 @@ describe('Managed worker keep-alive parity & extension asset cache release', () 
 
     const evicted: string[] = [];
     const trackedBySession = new Map<string, Set<string>>();
+    const pruneTracked = createAssetKeyPruner(trackedBySession);
     const cache = new ManagedToolSetCache({
       maxEntries: 2,
       onEvict: (key) => {
         evicted.push(key);
-        for (const [sid, keys] of trackedBySession) {
-          if (keys.delete(key) && keys.size === 0) {
-            trackedBySession.delete(sid);
-          }
-        }
+        pruneTracked(key);
       },
     });
     try {
