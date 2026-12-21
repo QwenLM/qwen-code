@@ -8017,7 +8017,20 @@ it.each(['decision', 'expiry'])(
     });
     const held = commit('assistant', [{ text: 'held' }], 'model');
     await inQueue;
-    const queued = vi.spyOn(session.authority, 'resolveAction');
+    let signalQueued!: () => void;
+    const actionQueued = new Promise<void>((resolve) => {
+      signalQueued = resolve;
+    });
+    const resolveAction = session.authority.resolveAction.bind(
+      session.authority,
+    );
+    const queued = vi
+      .spyOn(session.authority, 'resolveAction')
+      .mockImplementationOnce((...args) => {
+        const result = resolveAction(...args);
+        signalQueued();
+        return result;
+      });
     const now =
       resolution === 'expiry'
         ? vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 60_000)
@@ -8033,7 +8046,8 @@ it.each(['decision', 'expiry'])(
       () => blocked,
     );
     try {
-      await vi.waitFor(() => expect(queued).toHaveBeenCalled());
+      await Promise.race([actionQueued, answering]);
+      expect(queued).toHaveBeenCalled();
       blocked = true;
     } finally {
       release();

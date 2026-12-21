@@ -1070,6 +1070,10 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     this.client = client;
   }
 
+  get supportsExternalObjects(): boolean {
+    return this.client?.supportsSessionResourceObjects() ?? false;
+  }
+
   async publish(
     kind: string,
     source: Buffer,
@@ -1419,6 +1423,10 @@ class ManagedSessionStoreHttpClient {
 
   supportsEphemeralTextDeltas(): boolean {
     return this.grant?.ephemeralTextDeltas === true;
+  }
+
+  supportsSessionResourceObjects(): boolean {
+    return this.grant?.sessionResourceObjects === true;
   }
 
   readonly sessionKey: ManagedSessionKey;
@@ -4290,6 +4298,7 @@ class ManagedSessionStoreHttpClient {
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
+        sessionResourceObjects: renewed.sessionResourceObjects,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
       this.grantedLeaseMs = leaseMillis;

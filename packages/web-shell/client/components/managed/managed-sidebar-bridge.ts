@@ -295,7 +295,10 @@ export function matchesManagedSearchQuery(
   }
   if (!candidate.snippet) return false;
   const collapsed = normalized.replace(/\s+/g, ' ');
-  return candidate.snippet.toLocaleLowerCase().includes(collapsed);
+  return candidate.snippet
+    .toLocaleLowerCase()
+    .replace(/\s+/g, ' ')
+    .includes(collapsed);
 }
 
 export function filterManagedArchivedSessions(

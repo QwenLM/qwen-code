@@ -658,6 +658,7 @@ export interface DaemonWorkspaceServiceDeps {
     key: string,
     value: unknown,
     assertGenerationOpen?: () => void,
+    options?: { throwOnWriteFailure?: boolean },
   ) => Promise<void | LoadedSettings>;
 
   persistSettings?: (
