@@ -52,6 +52,18 @@
   min-height: 19px;
 }
 
+.desktopSummaryTrigger:has(> .desktopActions) {
+  flex-wrap: nowrap;
+}
+
+.desktopActions {
+  color: color-mix(in srgb, currentColor 75%, var(--muted-foreground));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
 .desktopSummaryTrigger:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;

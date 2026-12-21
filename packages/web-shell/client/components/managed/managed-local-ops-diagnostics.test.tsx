@@ -303,6 +303,32 @@ describe('managed-local-ops-diagnostics helpers', () => {
     );
   });
 
+  it('reports the MySQL backend and hides H2 backup lines in MySQL mode exports', () => {
+    const ops = makeHealthyOps({
+      storage: {
+        ...makeHealthyOps().storage,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databaseBytes: null,
+        backupsBytes: 0,
+        backupMeta: { backupCount: 0, lastSuccessfulCliVersion: '0.30.6-test' },
+      },
+    });
+    // A non-identity redact callback pins that the export redacts databaseTarget.
+    const text = formatManagedLocalOpsExportLines(ops, null, (value) =>
+      value.replace('qwen_managed_agent', '[REDACTED-DB]'),
+    ).join('\n');
+
+    expect(text).toContain('databaseEngine=mysql');
+    expect(text).toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/[REDACTED-DB]',
+    );
+    expect(text).not.toContain(
+      'databaseTarget=mysql://127.0.0.1:3306/qwen_managed_agent',
+    );
+    expect(text).not.toContain('H2 backups:');
+  });
+
   it('derives control-plane issues and exports workload/JVM/DB pool summaries', () => {
     const ops = makeHealthyOps({
       overallStatus: 'degraded',

@@ -73,6 +73,7 @@ describe('workspace-pr-decision SDK helpers', () => {
           url: 'https://github.com/org/repo/pull/42#issuecomment-1',
           body: 'Verified.',
         },
+        verificationWindowTruncated: true,
         recentComments: [],
       },
       automationReports: [
@@ -104,6 +105,7 @@ describe('workspace-pr-decision SDK helpers', () => {
       assertionsTotal: 4,
       isStale: false,
     });
+    expect(result.decision.verificationWindowTruncated).toBe(true);
     expect(result.automationReports).toHaveLength(1);
     expect(client.workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Ftmp%2Forg%2Fmy%20repo',
@@ -156,6 +158,44 @@ describe('workspace-pr-decision SDK helpers', () => {
     });
     await expect(
       fetchWorkspaceGitHubPrDecision(invalidVerificationClient, 'primary', 42),
+    ).rejects.toThrow('invalid PR decision response');
+
+    const invalidTruncatedFlagClient = makeClient({
+      v: 1,
+      workspaceCwd: '/repo',
+      fetchedAt: 1_700_000_000_000,
+      decision: {
+        viewerPermission: 'maintain',
+        number: 42,
+        url: 'https://github.com/org/repo/pull/42',
+        title: 'Fix bug',
+        state: 'open',
+        isDraft: false,
+        author: 'alice',
+        headSha: HEAD_SHA,
+        labels: [],
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        checks: {
+          items: [],
+          overall: 'passing',
+          passingCount: 1,
+          failingCount: 0,
+          pendingCount: 0,
+          skippedCount: 0,
+          totalCount: 1,
+        },
+        approvedBy: ['bob'],
+        approvedByTotal: 1,
+        blockingReviews: [],
+        unresolvedReviewThreads: 0,
+        verificationWindowTruncated: 'yes',
+        recentComments: [],
+      },
+    });
+    await expect(
+      fetchWorkspaceGitHubPrDecision(invalidTruncatedFlagClient, 'primary', 42),
     ).rejects.toThrow('invalid PR decision response');
   });
 

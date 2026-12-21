@@ -1,9 +1,13 @@
 import type { ChannelPlugin } from '@qwen-code/channel-base';
 import { MAX_POLL_INTERVAL_MS } from '@qwen-code/channel-base';
 import { AoneChannel, validateAoneConfig } from './AoneAdapter.js';
+import { ManagedAoneAdapter } from './managed-aone-adapter.js';
+import { createManagedAoneDeps } from './managed-aone-deps.js';
 
 export { AoneChannel } from './AoneAdapter.js';
 export { validateAoneConfig } from './AoneAdapter.js';
+export { ManagedAoneAdapter, aoneSettings } from './managed-aone-adapter.js';
+export { createManagedAoneDeps } from './managed-aone-deps.js';
 
 export const plugin: ChannelPlugin = {
   channelType: 'aone',
@@ -75,4 +79,13 @@ export const plugin: ChannelPlugin = {
   },
   createChannel: (name, config, bridge, options) =>
     new AoneChannel(name, config, bridge, options),
+  createManagedAdapter: (context) =>
+    new ManagedAoneAdapter({
+      name: context.name,
+      cwd: context.cwd,
+      config: context.config,
+      rawConfig: context.rawConfig,
+      controlPlane: context.controlPlane,
+      deps: createManagedAoneDeps(),
+    }),
 };
