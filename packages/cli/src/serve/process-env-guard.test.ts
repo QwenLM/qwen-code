@@ -736,6 +736,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/cli/src/serve/routes/image-proxy.ts',
+    {
+      reason:
+        'The process-global /image-proxy route honors operator-configured outbound proxy settings (http_proxy/https_proxy/no_proxy) from the daemon process environment when callers omit deps.env.',
+      accesses: { whole: 1 },
+    },
+  ],
+  [
     'packages/cli/src/serve/routes/workspace-extensions-controller.ts',
     {
       reason:
