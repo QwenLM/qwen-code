@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -27,7 +26,6 @@ import {
 import type { CiGuardProvider } from './provider.js';
 import { autofixCiPaths, readCiState } from './state.js';
 import type { CiWorkflowRun } from './types.js';
-
 const ADD = 'export const add = (a, b) => a + b;\n';
 const SUB = 'export const add = (a, b) => a - b;\n';
 const REPO = { repo: 'acme/demo', branch: 'main' } as const;
@@ -35,18 +33,15 @@ const GITHUB_URL = 'https://github.com/acme/demo.git';
 const CALC_CHECK =
   "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
 const PASS_CMD = 'node -e "process.exit(0)"';
-
 function gitIn(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 }
-
 function writeCalc(dir: string, src: string, msg: string): string {
   writeFileSync(join(dir, 'calc.js'), src);
   gitIn(dir, 'add', 'calc.js');
   gitIn(dir, 'commit', '-m', msg);
   return gitIn(dir, 'rev-parse', 'HEAD');
 }
-
 type Repo = {
   root: string;
   cloneDir: string;
@@ -54,9 +49,7 @@ type Repo = {
   greenSha: string;
   brokenSha: string;
 };
-
 let repo: Repo;
-
 function setupRepo(): Repo {
   const root = mkdtempSync(join(tmpdir(), 'autofix-ci-r1-'));
   const bareDir = join(root, 'origin.git');
@@ -79,7 +72,6 @@ function setupRepo(): Repo {
   gitIn(cloneDir, 'config', `url.${bareDir}.insteadOf`, GITHUB_URL);
   return { root, cloneDir, bareDir, greenSha, brokenSha };
 }
-
 function makeProvider(
   brokenSha: string,
   overrides: Partial<CiGuardProvider> = {},
@@ -702,5 +694,74 @@ describe('autofix-ci R1 lifecycle regressions', () => {
       next: 'triage_only',
     });
     expect(createDraftPr).not.toHaveBeenCalled();
+  });
+  it('detects untracked files even when status.showUntrackedFiles is disabled', async () => {
+    gitIn(repo.cloneDir, 'config', 'status.showUntrackedFiles', 'no');
+    const provider = makeProvider(repo.brokenSha);
+    const first = await prepare(repo, provider);
+    writeFileSync(join(first.worktreePath, 'draft-fix.ts'), 'export {};\n');
+    const dirty = { code: 'worktree_dirty', next: 'report' };
+    await expect(publishFix(repo, provider)).rejects.toMatchObject(dirty);
+    await expect(
+      runCleanup({ cwd: repo.cloneDir, branch: 'main' }),
+    ).rejects.toMatchObject(dirty);
+    await expect(prepare(repo, provider)).rejects.toMatchObject(dirty);
+    const lintProvider = makeProvider(repo.brokenSha, {
+      listBranchRuns: async () => [{ ...oldFailure(), id: 602, name: 'Lint' }],
+      fetchJobLog: async () => 'lint\tFAIL src/other.ts > unused',
+    });
+    const second = await prepare(repo, lintProvider);
+    expect(existsSync(join(first.worktreePath, 'draft-fix.ts'))).toBe(true);
+    expect(existsSync(second.worktreePath)).toBe(true);
+  });
+  it('rejects a multiline skipped test in a zero-context publish diff', async () => {
+    const baseTest = 'test(\n  "adds",\n  () => {}\n);\n';
+    writeFileSync(join(repo.cloneDir, 'calc.test.js'), baseTest);
+    gitIn(repo.cloneDir, 'add', 'calc.test.js');
+    gitIn(repo.cloneDir, 'commit', '-m', 'add test');
+    const baseSha = gitIn(repo.cloneDir, 'rev-parse', 'HEAD');
+    gitIn(repo.cloneDir, 'push', 'origin', 'main');
+    const provider = makeProvider(baseSha);
+    const prepared = await prepare(repo, provider);
+    writeFileSync(join(prepared.worktreePath, 'calc.js'), ADD);
+    writeFileSync(
+      join(prepared.worktreePath, 'calc.test.js'),
+      'test(\n  "adds",\n  { skip: true },\n  () => {}\n);\n',
+    );
+    gitIn(prepared.worktreePath, 'add', 'calc.js', 'calc.test.js');
+    gitIn(prepared.worktreePath, 'commit', '-m', 'fix and skip');
+    const { createDraftPr, publish } = draftSetup(106);
+    await expect(publish()).rejects.toMatchObject({
+      code: 'test_skip_detected',
+    });
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
+  });
+  it('refuses publish when a verification command mutates the candidate checkout', async () => {
+    await prepareFix(repo, makeProvider(repo.brokenSha));
+    const reproCommand =
+      "node -e \"const fs=require('fs'),s=fs.readFileSync('calc.js','utf8');if(s.includes('a + b'))fs.writeFileSync('calc.js',s+'// touched\\n');process.exit(s.includes('a + b')?0:1)\"";
+    const verifyCommand =
+      "node -e \"process.exit(require('fs').readFileSync('calc.js','utf8').includes('a + b')?0:1)\"";
+    const { createDraftPr, publish } = draftSetup(105);
+    const verificationFailure = {
+      code: 'verification_failed',
+      next: 'triage_only',
+    };
+    await expect(
+      publish({ reproCommand, verifyCommand }),
+    ).rejects.toMatchObject(verificationFailure);
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
+  });
+  it('uses the SHA-specific tip listing as the source of truth for publish', async () => {
+    const listTipRuns = async () => ({ runs: [], complete: true });
+    const provider = makeProvider(repo.brokenSha, { listTipRuns });
+    await prepareFix(repo, provider);
+    const { createDraftPr, publish } = draftSetup(107, { listTipRuns });
+    const superseded = { code: 'superseded', next: 'retry' };
+    await expect(publish()).rejects.toMatchObject(superseded);
+    expect(createDraftPr).not.toHaveBeenCalled();
+    expectNoAutofixBranches(repo);
   });
 });

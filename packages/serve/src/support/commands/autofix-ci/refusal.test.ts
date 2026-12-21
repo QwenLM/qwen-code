@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   GH_NOT_AUTHENTICATED_MESSAGE,
@@ -18,12 +17,10 @@ import {
   reportCiRefusal,
   withCiRefusalHandler,
 } from './refusal.js';
-
 afterEach(() => {
   process.exitCode = undefined;
   vi.restoreAllMocks();
 });
-
 describe('autofix-ci refusal reporting', () => {
   it('bounds messages, strips controls, maps refusal codes, masks gh auth errors, and reports via exitCode', async () => {
     const capped = ciRefusalLine(
@@ -42,7 +39,6 @@ describe('autofix-ci refusal reporting', () => {
       }),
     ).toBe(false);
     expect(capped.message.length).toBeLessThanOrEqual(MAX_REFUSAL_MESSAGE);
-
     for (const code of CI_REFUSAL_CODES) {
       expect(ciNextStep(code).length).toBeGreaterThan(0);
     }
@@ -53,13 +49,11 @@ describe('autofix-ci refusal reporting', () => {
         new AutofixCiRefusal('invalid_config', 'triage', 'triage_only'),
       ).next,
     ]).toEqual(['report', 'cleanup', 'triage_only']);
-
     const err = { stderr: 'gh: Bad credentials token=ghs_secret' };
     expect(isGhAuthError(err)).toBe(true);
     const line = ciRefusalLine(err);
     expect(line.message).toBe(GH_NOT_AUTHENTICATED_MESSAGE);
     expect(line.message).not.toContain('ghs_secret');
-
     const write = vi
       .spyOn(process.stderr, 'write')
       .mockImplementation(() => true);
@@ -69,7 +63,6 @@ describe('autofix-ci refusal reporting', () => {
     reportCiRefusal(new AutofixCiRefusal('busy', 'locked'));
     expect([exit.mock.calls.length, process.exitCode]).toEqual([0, 1]);
     expect(String(write.mock.calls[0]?.[0])).toContain('"refused":"busy"');
-
     process.exitCode = undefined;
     await withCiRefusalHandler(async () => {
       throw new AutofixCiRefusal('diff_budget_exceeded', 'too big');

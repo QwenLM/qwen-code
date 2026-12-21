@@ -3,11 +3,9 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import { mapCiGuardStatusToAlert } from './use-ci-guard-inbox-alerts';
-
 const BASE_CONFIG: DaemonAutofixCiStatus['config'] = {
   enabled: true,
   branch: '',
@@ -25,7 +23,6 @@ const BASE_CONFIG: DaemonAutofixCiStatus['config'] = {
   pushRemote: 'auto',
   closeStaleDraftOnGreen: true,
 };
-
 const makeStatus = (over: Partial<DaemonAutofixCiStatus> = {}) =>
   ({
     v: 1,
@@ -37,7 +34,6 @@ const makeStatus = (over: Partial<DaemonAutofixCiStatus> = {}) =>
     recentAttempts: [],
     ...over,
   }) as DaemonAutofixCiStatus;
-
 describe('mapCiGuardStatusToAlert', () => {
   it('returns null for unavailable/disabled/healthy states and emits p0/p1 alerts on failures', () => {
     for (const status of [
@@ -57,7 +53,6 @@ describe('mapCiGuardStatusToAlert', () => {
     ]) {
       expect(mapCiGuardStatusToAlert('/repo', status)).toBeNull();
     }
-
     const base = {
       owner: 'acme',
       repo: 'app',
@@ -97,7 +92,6 @@ describe('mapCiGuardStatusToAlert', () => {
       severity: 'p0',
       runUrl: 'https://github.com/acme/app/actions/runs/10',
     });
-
     const openPr = {
       number: 77,
       url: 'https://github.com/acme/app/pull/77',

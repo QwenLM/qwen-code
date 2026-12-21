@@ -3,18 +3,15 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { parseSkillContent } from '../../skill-load.js';
-
 const SKILL_PATH = path.join(
   path.dirname(fileURLToPath(import.meta.url)),
   'SKILL.md',
 );
-
 describe('bundled autofix-ci skill', () => {
   it('parses cleanly and stays runtime-gated while granting its helpers', () => {
     const content = readFileSync(SKILL_PATH, 'utf8');

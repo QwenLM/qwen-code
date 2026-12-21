@@ -3,17 +3,13 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitHubActionsCiProvider, type GhExecRunner } from './provider.js';
-
 const BASE = { host: 'github.com', owner: 'acme', repo: 'demo' };
 const execGh = vi.fn<GhExecRunner>();
-
 beforeEach(() => {
   vi.clearAllMocks();
 });
-
 describe('GitHubActionsCiProvider', () => {
   it('lists run jobs with pagination, per_page=30, and per-call host isolation', async () => {
     execGh.mockImplementation(async (args, opts) => {
@@ -28,18 +24,15 @@ describe('GitHubActionsCiProvider', () => {
         '{"id":2,"name":"lint","status":"completed","conclusion":"success","html_url":"https://x/2","steps":[]}',
       ].join('\n');
     });
-
     const jobs = await new GitHubActionsCiProvider(execGh).listRunJobs({
       ...BASE,
       host: 'ghe.corp',
       runId: 42,
     });
-
     expect(jobs).toHaveLength(2);
     expect(jobs[0]).toMatchObject({ id: 1, name: 'unit' });
     expect(jobs[0]!.steps[0]).toMatchObject({ name: 'test' });
   });
-
   it('requests job logs with --allow-escape-sequences, strips ANSI, and falls back when unsupported', async () => {
     execGh
       .mockResolvedValueOnce(
@@ -54,7 +47,6 @@ describe('GitHubActionsCiProvider', () => {
         }),
       )
       .mockResolvedValueOnce('ok line\n');
-
     const provider = new GitHubActionsCiProvider(execGh);
     const log = await provider.fetchJobLog({
       ...BASE,
@@ -64,7 +56,6 @@ describe('GitHubActionsCiProvider', () => {
     });
     expect(log).not.toContain('\u001b');
     expect(log).toContain('FAIL src/a.test.ts');
-
     const fallback = await provider.fetchJobLog({
       ...BASE,
       jobId: 5,
@@ -77,7 +68,6 @@ describe('GitHubActionsCiProvider', () => {
       { host: 'github.com', retry: true },
     );
   });
-
   it('paginates open PRs/tip runs, fetches single runs/PRs, and never retries rerun POST', async () => {
     const mkRun = (id: number, wfId: number, concl: string) => ({
       id,
@@ -108,7 +98,6 @@ describe('GitHubActionsCiProvider', () => {
         '{"number":12,"state":"open","draft":false,"title":"fix","html_url":"https://x/12","head":{"ref":"autofix-ci/main-1","sha":"abc"},"base":{"ref":"main"},"body":"","author_association":"MEMBER","user":{"login":"alice"}}',
       )
       .mockResolvedValueOnce('');
-
     const provider = new GitHubActionsCiProvider(execGh);
     const prs = await provider.listOpenPrs({ ...BASE, baseBranch: 'main' });
     expect(prs[0]).toMatchObject({
@@ -138,7 +127,6 @@ describe('GitHubActionsCiProvider', () => {
     expect(
       await provider.getPullRequest({ ...BASE, prNumber: 12 }),
     ).toMatchObject({ number: 12, isDraft: false });
-
     await provider.rerunFailedJobs({ ...BASE, runId: 77 });
     expect(execGh).toHaveBeenLastCalledWith(
       [
@@ -149,7 +137,6 @@ describe('GitHubActionsCiProvider', () => {
       ],
       { host: 'github.com', input: '', retry: false },
     );
-
     execGh.mockResolvedValueOnce(
       JSON.stringify({
         total_count: 2,
@@ -165,7 +152,6 @@ describe('GitHubActionsCiProvider', () => {
       headSha: 'abcd1234',
     });
     expect(incomplete.complete).toBe(false);
-
     const paged = (ids: number[], total: number) =>
       JSON.stringify({
         total_count: total,

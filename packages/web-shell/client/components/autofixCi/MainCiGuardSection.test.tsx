@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   cleanup,
@@ -15,9 +14,7 @@ import {
 } from '@testing-library/react';
 import type { DaemonAutofixCiStatus } from '@qwen-code/sdk/daemon';
 import { MainCiGuardSection } from './MainCiGuardSection';
-
 afterEach(cleanup);
-
 const makePr = (
   over: Partial<NonNullable<DaemonAutofixCiStatus['openFixPrs']>[number]> = {},
 ) => ({
@@ -31,7 +28,6 @@ const makePr = (
   strategy: 'fix' as const,
   ...over,
 });
-
 function makeStatus(
   overrides: Partial<DaemonAutofixCiStatus> = {},
 ): DaemonAutofixCiStatus {
@@ -66,13 +62,11 @@ function makeStatus(
     ...overrides,
   };
 }
-
 describe('MainCiGuardSection', () => {
   const expectHealth = async (text: string) =>
     waitFor(() =>
       expect(screen.getByTestId('main-ci-guard-health').textContent).toBe(text),
     );
-
   it('renders nothing when autofix_ci_guard capability is absent and blocks non-http(s) PR links', async () => {
     const noopActions = {
       getAutofixCiStatus: vi.fn(),
@@ -84,7 +78,6 @@ describe('MainCiGuardSection', () => {
     );
     expect(container.firstChild).toBeNull();
     unmount();
-
     const poisoned = makeStatus({
       health: 'failing',
       openFixPrs: [makePr({ number: 99, url: 'javascript:alert(1)' })],
@@ -102,7 +95,6 @@ describe('MainCiGuardSection', () => {
     await expectHealth('Failing');
     expect(screen.queryByText('Draft PR #99')).toBeNull();
   });
-
   it('loads workspace status, toggles enabled state, triggers probe, and exposes compact settings', async () => {
     const initial = makeStatus({ health: 'failing', openFixPrs: [makePr()] });
     const enabledStatus = makeStatus({
@@ -129,7 +121,6 @@ describe('MainCiGuardSection', () => {
       },
       status: probedStatus,
     });
-
     render(
       <MainCiGuardSection
         enabledCapability={true}
@@ -146,7 +137,6 @@ describe('MainCiGuardSection', () => {
     expect(
       (screen.getByTestId('main-ci-guard-probe') as HTMLButtonElement).disabled,
     ).toBe(true);
-
     fireEvent.click(screen.getByTestId('main-ci-guard-toggle'));
     await waitFor(() =>
       expect(updateAutofixCiConfig).toHaveBeenCalledWith(
@@ -154,11 +144,9 @@ describe('MainCiGuardSection', () => {
         'ws-1',
       ),
     );
-
     expect(screen.queryByTestId('main-ci-guard-settings')).toBeNull();
     fireEvent.click(screen.getByTestId('main-ci-guard-expand'));
     expect(screen.getByTestId('main-ci-guard-settings')).not.toBeNull();
-
     fireEvent.click(screen.getByTestId('main-ci-guard-probe'));
     await expectHealth('Healthy');
     expect(probeAutofixCi).toHaveBeenCalledWith(

@@ -6,8 +6,15 @@
 
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+} from 'node:fs';
+import { dirname, join, resolve, sep } from 'node:path';
 import type { CommandModule } from 'yargs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
@@ -373,7 +380,13 @@ export async function runPrepare(options: {
     ) {
       const safePrevious = assertManagedWorktreePath(root, previousPath);
       if (existsSync(safePrevious) && !untrustedGitfile(safePrevious, root)) {
-        const dirty = gitOpt('-C', safePrevious, 'status', '--porcelain');
+        const dirty = gitOpt(
+          '-C',
+          safePrevious,
+          'status',
+          '--porcelain',
+          '--untracked-files=all',
+        );
         if (dirty !== null && dirty.trim().length === 0) {
           removeWorktreeSafely(root, safePrevious);
         }
@@ -400,6 +413,7 @@ export async function runPrepare(options: {
         safeDestination,
         'status',
         '--porcelain',
+        '--untracked-files=all',
       );
       if (destinationStatus === null) {
         throw new AutofixCiRefusal(
@@ -1150,7 +1164,13 @@ export async function runPublish(options: {
       throw new AutofixCiRefusal('worktree_untrusted', gitfileProblem);
     }
 
-    const statusOut = git('-C', safeWorktreePath, 'status', '--porcelain');
+    const statusOut = git(
+      '-C',
+      safeWorktreePath,
+      'status',
+      '--porcelain',
+      '--untracked-files=all',
+    );
     if (statusOut.trim().length > 0) {
       throw new AutofixCiRefusal(
         'worktree_dirty',
@@ -1238,6 +1258,26 @@ export async function runPublish(options: {
       strategy === 'revert'
         ? validateRevertCandidate(safeWorktreePath, active.baseSha, paths.slug)
         : null;
+    const readCandidateSource = (file: string): string | null => {
+      const rel = file.replace(/\\/g, '/');
+      if (!rel || rel.startsWith('/') || rel.split('/').includes('..')) {
+        return null;
+      }
+      const full = resolve(safeWorktreePath, rel);
+      if (
+        full !== safeWorktreePath &&
+        !full.startsWith(`${safeWorktreePath}${sep}`)
+      ) {
+        return null;
+      }
+      try {
+        const stat = statSync(full);
+        if (!stat.isFile() || stat.size > 2 * 1024 * 1024) return null;
+        return readFileSync(full, 'utf8');
+      } catch {
+        return null;
+      }
+    };
     const verdict = evaluateDiffGuardrails({
       files,
       additions,
@@ -1247,6 +1287,7 @@ export async function runPublish(options: {
       maxChangedFiles: config.maxChangedFiles,
       maxNetLines: config.maxNetLines,
       isRevert: revertValidation?.ok === true,
+      readSource: readCandidateSource,
     });
     if (!verdict.ok) {
       recordOrUpdateAttempt(state, {
@@ -1407,11 +1448,40 @@ export async function runPublish(options: {
         safeWorktreePath,
         'status',
         '--porcelain',
+        '--untracked-files=all',
       );
       if (statusAfter === null || statusAfter.trim().length > 0) {
         throw new AutofixCiRefusal(
           'verification_failed',
           `Candidate worktree is not clean after ${phase}; commit or clean generated files before publishing.`,
+          'triage_only',
+        );
+      }
+    };
+    const assertVerificationWorktreeClean = (
+      worktreePath: string,
+      expectedHead: string,
+      phase: string,
+    ): void => {
+      const headAfter = gitOpt('-C', worktreePath, 'rev-parse', 'HEAD');
+      if (headAfter !== expectedHead) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Verification worktree HEAD changed during ${phase}; refusing to publish stale evidence.`,
+          'triage_only',
+        );
+      }
+      const statusAfter = gitOpt(
+        '-C',
+        worktreePath,
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+      );
+      if (statusAfter === null || statusAfter.trim().length > 0) {
+        throw new AutofixCiRefusal(
+          'verification_failed',
+          `Verification worktree is not clean after ${phase}; refusing to rely on a dirty verification tree.`,
           'triage_only',
         );
       }
@@ -1512,6 +1582,11 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
+      assertVerificationWorktreeClean(
+        verificationWorktreePath,
+        active.baseSha,
+        'fail-before reproduction command',
+      );
       try {
         git(
           '-C',
@@ -1559,6 +1634,11 @@ export async function runPublish(options: {
             'triage_only',
           );
         }
+        assertVerificationWorktreeClean(
+          candidateVerifyPath,
+          candidateHead,
+          'post-fix reproduction command',
+        );
         assertCandidateClean('post-fix reproduction check');
       }
       const verifyOutcome = await executeVerificationCommand(
@@ -1577,6 +1657,11 @@ export async function runPublish(options: {
           'triage_only',
         );
       }
+      assertVerificationWorktreeClean(
+        candidateVerifyPath,
+        candidateHead,
+        'pass-after verification command',
+      );
       assertCandidateClean('verification commands');
     } catch (err) {
       recordVerificationRefusal(err);
@@ -1851,6 +1936,7 @@ export async function runReconcile(options: {
         runs,
         tipSha,
         workflowByRunId,
+        runIdLookupAvailable: Boolean(provider.getWorkflowRun),
         workflowFilter: {
           workflows: config.workflows,
           ignoreWorkflows: config.ignoreWorkflows,
@@ -1937,6 +2023,63 @@ export async function runReconcile(options: {
           number: pr.number,
           url: pr.url,
           reason: 'PR base, trust, or marker changed before closing; left open',
+        });
+        continue;
+      }
+      const freshTip = await fetchTipAndBranchRuns({
+        provider,
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+        tipSha: latestTipSha,
+        perPage: 40,
+      });
+      const freshRuns = freshTip.runs.filter((r) =>
+        matchesWorkflowFilter(r.name, config.workflows, config.ignoreWorkflows),
+      );
+      const freshByWorkflow = new Map<string, (typeof freshRuns)[number]>();
+      for (const run of freshRuns) {
+        if (run.headSha !== latestTipSha) continue;
+        const key = workflowGroupKey(run);
+        if (!freshByWorkflow.has(key)) freshByWorkflow.set(key, run);
+      }
+      const freshEntries = [...freshByWorkflow.values()];
+      const freshRecovery = evaluateDraftRecovery({
+        pr,
+        openFixPrs: persistedOpenFixPrs,
+        runs: freshRuns,
+        tipSha: latestTipSha,
+        workflowByRunId,
+        runIdLookupAvailable: Boolean(provider.getWorkflowRun),
+        workflowFilter: {
+          workflows: config.workflows,
+          ignoreWorkflows: config.ignoreWorkflows,
+        },
+      });
+      const freshGreen =
+        freshEntries.length > 0 && freshEntries.every(isSettledGreenRun);
+      const freshBlockedReason = !freshTip.tipComplete
+        ? `workflow run listing for ${branch} tip ${latestTipSha.slice(0, 12)} became incomplete before closing`
+        : freshEntries.length === 0
+          ? `no watched workflow runs found on ${branch} tip ${latestTipSha.slice(0, 12)} before closing`
+          : !freshGreen
+            ? `watched workflow(s) on ${branch} tip ${latestTipSha.slice(0, 12)} are no longer settled green before closing: ${freshEntries
+                .filter((r) => !isSettledGreenRun(r))
+                .map(
+                  (r) =>
+                    `${r.name} (${r.status === 'completed' ? (r.conclusion ?? 'unknown') : r.status})`,
+                )
+                .join(', ')}`
+            : freshRecovery.ok
+              ? null
+              : freshRecovery.reason;
+      if (freshBlockedReason) {
+        blockedDrafts.push(`#${pr.number} (${freshBlockedReason})`);
+        skippedPrs.push({
+          number: pr.number,
+          url: pr.url,
+          reason: freshBlockedReason,
         });
         continue;
       }
@@ -2195,7 +2338,13 @@ export async function runCleanup(options: {
           'report',
         );
       }
-      const statusOut = gitOpt('-C', safePath, 'status', '--porcelain');
+      const statusOut = gitOpt(
+        '-C',
+        safePath,
+        'status',
+        '--porcelain',
+        '--untracked-files=all',
+      );
       if (statusOut === null) {
         throw new AutofixCiRefusal(
           'worktree_dirty',

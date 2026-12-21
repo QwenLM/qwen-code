@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalMode } from '../config/approval-mode.js';
 import { makeFakeConfig } from '../test-utils/config.js';
@@ -15,7 +14,6 @@ import {
 } from './autofix-ci.js';
 import { ToolErrorType } from './tool-error.js';
 import { ToolNames } from './tool-names.js';
-
 const launchResult = (pid: number | undefined = 1, error?: Error) =>
   ({
     pid,
@@ -27,7 +25,6 @@ const launchResult = (pid: number | undefined = 1, error?: Error) =>
       error,
     }),
   }) as never;
-
 describe('AutofixCiTool', () => {
   it('validates allowed options per subcommand and builds deterministic CLI args', () => {
     const tool = new AutofixCiTool(makeFakeConfig());
@@ -71,7 +68,6 @@ describe('AutofixCiTool', () => {
       buildAutofixCiArgs({ command: 'ci-log', run_id: 42, lines: 120 }),
     ).toEqual(['ci-log', '42', '--lines=120']);
   });
-
   it('defaults read-only commands to allow, mutating to ask, and honors shell ask rules', async () => {
     const tool = new AutofixCiTool(makeFakeConfig());
     const signal = new AbortController().signal;
@@ -86,7 +82,6 @@ describe('AutofixCiTool', () => {
         .build({ command: 'probe', branch: 'main', apply_rerun: true })
         .getDefaultPermission(),
     ]).toEqual(['allow', 'allow', 'ask']);
-
     const publishInv = tool.build({
       command: 'publish',
       repro_cmd: 'npm test',
@@ -98,7 +93,6 @@ describe('AutofixCiTool', () => {
       rootCommand: 'qwen',
     });
     expect(AutofixCiTool.Name).toBe(ToolNames.AUTOFIX_CI);
-
     const askConfig = makeFakeConfig();
     (
       askConfig as unknown as { getPermissionManager: () => unknown }
@@ -131,7 +125,6 @@ describe('AutofixCiTool', () => {
       });
     }
   });
-
   it('streams stdout separately, handles launch errors/abort/cap, and enforces denied shell, publish, and PLAN rules', async () => {
     const tool = new AutofixCiTool(makeFakeConfig());
     const signal = new AbortController().signal;
@@ -154,21 +147,18 @@ describe('AutofixCiTool', () => {
     ]);
     expect(executeSpy.mock.calls[0]?.[5]).toEqual({ streamStdout: true });
     expect(inv.getDescription()).toContain('probe');
-
     executeSpy.mockResolvedValueOnce(
       launchResult(undefined, new Error('spawn failed')),
     );
     expect((await inv.execute(signal)).error?.message).toContain(
       'failed to launch',
     );
-
     executeSpy.mockResolvedValueOnce(launchResult());
     const quiet = await inv.execute(signal);
     expect([quiet.error, String(quiet.llmContent)]).toEqual([undefined, '{}']);
     expect(
       (await inv.execute(AbortSignal.abort() as AbortSignal)).error?.message,
     ).toContain('cancelled');
-
     const deniedConfig = makeFakeConfig({ approvalMode: ApprovalMode.DEFAULT });
     (
       deniedConfig as unknown as { getPermissionManager: () => unknown }
@@ -214,7 +204,6 @@ describe('AutofixCiTool', () => {
           .execute(signal)
       ).error?.type,
     ).toBe(ToolErrorType.EXECUTION_DENIED);
-
     const planTool = new AutofixCiTool(
       makeFakeConfig({ approvalMode: ApprovalMode.PLAN }),
     );
@@ -225,7 +214,6 @@ describe('AutofixCiTool', () => {
           .execute(signal)
       ).error?.type,
     ).toBe(ToolErrorType.EXECUTION_DENIED);
-
     executeSpy.mockImplementationOnce(async (_launch, onOutput) => {
       onOutput({
         type: 'data',

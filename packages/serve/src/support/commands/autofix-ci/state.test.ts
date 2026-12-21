@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import {
   lstatSync,
@@ -28,27 +27,22 @@ import {
   writeCiState,
 } from './state.js';
 import type { AutofixCiState } from './types.js';
-
 const tempDirs: string[] = [];
-
 function makeDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 afterEach(() => {
   vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 const writeJson = (p: string, v: unknown) => {
   mkdirSync(join(p, '..'), { recursive: true });
   writeFileSync(p, typeof v === 'string' ? v : JSON.stringify(v));
 };
-
 describe('ciGuard settings loading', () => {
   it('parses JSONC comments, BOM, and ~ in QWEN_HOME', () => {
     const home = makeDir('autofix-ci-home-');
@@ -69,7 +63,6 @@ describe('ciGuard settings loading', () => {
       infraFailurePatterns: ['TRANSIENT_ERR_503'],
     });
   });
-
   it('prevents workspace from weakening explicit user policy and supports symlinked user settings', () => {
     const home = makeDir('autofix-ci-pol-home-');
     const repo = makeDir('autofix-ci-pol-repo-');
@@ -98,7 +91,6 @@ describe('ciGuard settings loading', () => {
     vi.stubEnv('QWEN_HOME', qwen);
     expect(loadCiGuardConfig(repo)).toMatchObject(locked);
   });
-
   it('ignores workspace ciGuard for untrusted folders under folder trust', () => {
     const home = makeDir('autofix-ci-trust-home-');
     const repo = makeDir('autofix-ci-trust-repo-');
@@ -117,14 +109,12 @@ describe('ciGuard settings loading', () => {
     expect(loadCiGuardConfig(repo).enabled).toBe(false);
   });
 });
-
 describe('ciGuard state writes, locks, and URL normalization', () => {
   it('refuses symlinked ancestors/targets and handles stale vs foreign/replaced locks', async () => {
     const repo = makeDir('autofix-ci-ancestor-');
     mkdirSync(join(repo, '.qwen'), { recursive: true });
     symlinkSync(makeDir('autofix-ci-outside-'), join(repo, '.qwen', 'tmp'));
     expect(() => autofixCiPaths(repo, 'main')).toThrow(/symlinked/);
-
     const repo2 = makeDir('autofix-ci-state-');
     const paths = autofixCiPaths(repo2, 'main');
     mkdirSync(join(repo2, '.qwen', 'tmp'), { recursive: true });
@@ -147,7 +137,6 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       lstatSync(paths.statePath).isSymbolicLink(),
       lstatSync(paths.statePath).isFile(),
     ]).toEqual(['precious\n', false, true]);
-
     const lp = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
     mkdirSync(lp.tmpDir, { recursive: true });
     let ns: string | null = null;
@@ -162,7 +151,6 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
     );
     expect(await withCiGuardLock(lp, async () => 'ran')).toBe('ran');
     expect(() => lstatSync(lp.lockPath)).toThrow();
-
     const foreign = JSON.stringify({
       pid: 999_999_999,
       ns: 'pid:[foreign-namespace]',
@@ -174,7 +162,6 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       code: 'busy',
     } satisfies Partial<AutofixCiRefusal>);
     expect(readFileSync(lp.lockPath, 'utf8')).toBe(foreign);
-
     const lp2 = autofixCiPaths(makeDir('autofix-ci-lock-'), 'main');
     mkdirSync(lp2.tmpDir, { recursive: true });
     const replacement = JSON.stringify({
@@ -188,7 +175,6 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       async () => void writeFileSync(lp2.lockPath, replacement),
     );
     expect(readFileSync(lp2.lockPath, 'utf8')).toBe(replacement);
-
     const remoteDir = makeDir('autofix-ci-remote-');
     execFileSync('git', ['init', remoteDir]);
     writeFileSync(
@@ -196,7 +182,6 @@ describe('ciGuard state writes, locks, and URL normalization', () => {
       '[remote "--x=1"]\n\turl = https://github.com/acme/demo.git\n[remote "origin"]\n\turl = https://github.com/acme/demo.git\n',
     );
     expect(listGitRemotes(remoteDir)).toEqual(['origin']);
-
     for (const [url, host] of [
       ['https://github.com:443/acme/demo.git', 'github.com'],
       ['https://ghe.example.test:8443/acme/demo.git', 'ghe.example.test:8443'],

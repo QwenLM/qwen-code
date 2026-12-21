@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
@@ -28,7 +27,6 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { ProbeResult } from '@qwen-code/serve/support/commands/autofix-ci/types.js';
-
 function createGitDir(remoteUrl?: string): string {
   const dir = mkdtempSync(join(tmpdir(), 'autofix-ci-route-'));
   const git = (...args: string[]) =>
@@ -43,9 +41,7 @@ function createGitDir(remoteUrl?: string): string {
   git('commit', '-m', 'init');
   return dir;
 }
-
 const noopMutate = (): RequestHandler => (_req, _res, next) => next();
-
 function writeSettings(dir: string, content: string | object): void {
   mkdirSync(join(dir, '.qwen'), { recursive: true });
   writeFileSync(
@@ -53,14 +49,12 @@ function writeSettings(dir: string, content: string | object): void {
     typeof content === 'string' ? content : JSON.stringify(content),
   );
 }
-
 describe('autofix-ci daemon routes', () => {
   let primaryDir: string;
   let secondaryDir: string;
   let plainDir: string;
   let linkedDir: string | undefined;
   let server: Server | undefined;
-
   const request = (url: string, method: string, body?: string) =>
     fetch(url, {
       method,
@@ -70,7 +64,6 @@ describe('autofix-ci daemon routes', () => {
     });
   const jsonReq = (url: string, method: string, body: unknown) =>
     request(url, method, JSON.stringify(body));
-
   async function start(setup: (app: express.Express) => void): Promise<string> {
     const app = express();
     app.use(express.json());
@@ -81,13 +74,11 @@ describe('autofix-ci daemon routes', () => {
     if (!addr || typeof addr === 'string') throw new Error('bad address');
     return `http://127.0.0.1:${addr.port}`;
   }
-
   const closedGuard = () => {
     throw Object.assign(new Error('closed'), {
       code: 'workspace_generation_closed',
     });
   };
-
   const waitingProbe = (over: Partial<ProbeResult> = {}): ProbeResult => ({
     action: 'waiting',
     actionable: false,
@@ -101,7 +92,6 @@ describe('autofix-ci daemon routes', () => {
     reason: 'waiting',
     ...over,
   });
-
   function entry(
     workspaceId: string,
     workspaceCwd: string,
@@ -120,7 +110,6 @@ describe('autofix-ci daemon routes', () => {
       { workspaceId, workspaceCwd, state, current: { runtime: rt } },
     ];
   }
-
   function makeRegistry(
     entries: Array<[string, Record<string, unknown>]>,
   ): WorkspaceRegistry {
@@ -131,13 +120,11 @@ describe('autofix-ci daemon routes', () => {
       listEntries: () => [...map.values()],
     } as unknown as WorkspaceRegistry;
   }
-
   beforeEach(() => {
     primaryDir = createGitDir('https://github.com/acme/primary.git');
     secondaryDir = createGitDir('https://github.com/acme/secondary.git');
     plainDir = mkdtempSync(join(tmpdir(), 'autofix-ci-plain-'));
   });
-
   afterEach(async () => {
     if (server) {
       await new Promise<void>((r) => server!.close(() => r()));
@@ -149,7 +136,6 @@ describe('autofix-ci daemon routes', () => {
     linkedDir = undefined;
     vi.restoreAllMocks();
   });
-
   it('serves status, config update (preserving other settings), and probe on legacy-primary routes', async () => {
     writeSettings(primaryDir, { theme: 'dark' });
     const runProbeImpl = vi.fn(async () =>
@@ -167,7 +153,6 @@ describe('autofix-ci daemon routes', () => {
         runProbeImpl,
       }),
     );
-
     const statusRes = await fetch(`${baseUrl}/autofix-ci/status`);
     expect(statusRes.status).toBe(200);
     expect(await statusRes.json()).toMatchObject({
@@ -176,7 +161,6 @@ describe('autofix-ci daemon routes', () => {
       repo: 'primary',
       config: { enabled: false, mode: 'draft_pr' },
     });
-
     const putRes = await jsonReq(`${baseUrl}/autofix-ci/config`, 'PUT', {
       enabled: true,
       mode: 'draft_pr_and_watch',
@@ -202,7 +186,6 @@ describe('autofix-ci daemon routes', () => {
         })
       ).status,
     ).toBe(400);
-
     const probeRes = await jsonReq(`${baseUrl}/autofix-ci/probe`, 'POST', {
       branch: 'main',
       applyRerun: true,
@@ -215,7 +198,6 @@ describe('autofix-ci daemon routes', () => {
       force: undefined,
     });
   });
-
   it('keeps a trusted linked worktree config and state inside that worktree, never the primary checkout', async () => {
     linkedDir = `${primaryDir}-linked`;
     execFileSync('git', ['worktree', 'add', '-b', 'release', linkedDir], {
@@ -246,7 +228,6 @@ describe('autofix-ci daemon routes', () => {
         runProbeImpl,
       }),
     );
-
     expect(
       (await fetch(`${baseUrl}/workspaces/ws-primary/autofix-ci/status`))
         .status,
@@ -261,7 +242,6 @@ describe('autofix-ci daemon routes', () => {
       branch: 'release',
       config: { enabled: true, mode: 'draft_pr', maxChangedFiles: 7 },
     });
-
     const putRes = await jsonReq(
       `${baseUrl}/workspaces/ws-linked/autofix-ci/config`,
       'PUT',
@@ -279,7 +259,6 @@ describe('autofix-ci daemon routes', () => {
       ciGuard: { mode: 'draft_pr_and_watch', branch: 'release' },
     });
     expect(readFileSync(primarySettingsPath, 'utf8')).toBe(primarySettingsRaw);
-
     expect(
       (
         await jsonReq(
@@ -296,7 +275,6 @@ describe('autofix-ci daemon routes', () => {
       force: undefined,
     });
   });
-
   it('enforces trust, draining, and workspace isolation on workspace-qualified routes without falling back to primary', async () => {
     const baseUrl = await start((app) =>
       registerWorkspaceQualifiedAutofixCiRoutes(app, {
@@ -308,7 +286,6 @@ describe('autofix-ci daemon routes', () => {
         mutate: noopMutate,
       }),
     );
-
     const secRes = await fetch(
       `${baseUrl}/workspaces/ws-sec/autofix-ci/status`,
     );
@@ -327,7 +304,6 @@ describe('autofix-ci daemon routes', () => {
       else expect(res.status).toBe(expected);
     }
   });
-
   it('enforces trust and generation guards on workspace-qualified mutating routes and legacy routes', async () => {
     const baseUrl = await start((app) => {
       registerWorkspaceQualifiedAutofixCiRoutes(app, {
@@ -349,7 +325,6 @@ describe('autofix-ci daemon routes', () => {
         captureGenerationAssertion: () => closedGuard,
       });
     });
-
     for (const [method, suffix, body] of [
       ['POST', 'probe', '{}'],
       ['PUT', 'config', '{"enabled":true}'],
@@ -380,7 +355,6 @@ describe('autofix-ci daemon routes', () => {
       ).toBe(403);
     }
   });
-
   it('returns available:false cleanly for a non-git workspace', async () => {
     const baseUrl = await start((app) =>
       registerAutofixCiRoutes(app, {
@@ -396,7 +370,6 @@ describe('autofix-ci daemon routes', () => {
       reason: 'not-a-repository',
     });
   });
-
   it('rejects flag-like branch, ReDoS regexes, malformed settings.json overwrite, and symlinked settings.json', async () => {
     const baseUrl = await start((app) =>
       registerAutofixCiRoutes(app, {
@@ -422,7 +395,6 @@ describe('autofix-ci daemon routes', () => {
         })
       ).status,
     ).toBe(400);
-
     mkdirSync(join(primaryDir, '.qwen'), { recursive: true });
     const settingsPath = join(primaryDir, '.qwen', 'settings.json');
     writeFileSync(
@@ -439,7 +411,6 @@ describe('autofix-ci daemon routes', () => {
       theme: 'dark',
       ciGuard: { enabled: true },
     });
-
     const brokenContent = '{ "theme": ';
     writeFileSync(settingsPath, brokenContent);
     expect(
@@ -447,7 +418,6 @@ describe('autofix-ci daemon routes', () => {
         .status,
     ).toBe(422);
     expect(readFileSync(settingsPath, 'utf8')).toBe(brokenContent);
-
     const targetFile = join(plainDir, 'real-settings.json');
     writeFileSync(targetFile, '{"keep":true}\n');
     rmSync(settingsPath, { force: true });
@@ -457,7 +427,6 @@ describe('autofix-ci daemon routes', () => {
         .status,
     ).toBe(400);
     expect(readFileSync(targetFile, 'utf8')).toBe('{"keep":true}\n');
-
     const subDir = join(primaryDir, 'packages', 'sub');
     mkdirSync(subDir, { recursive: true });
     const subUrl = await start((app) =>

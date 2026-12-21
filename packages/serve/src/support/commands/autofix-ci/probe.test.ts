@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
@@ -363,7 +362,6 @@ describe('autofix-ci probe funnel', () => {
     expect(getBranchTipSha).not.toHaveBeenCalled();
     expect(getDefaultBranch).not.toHaveBeenCalled();
   });
-
   it('ignores untrusted external PRs, separates same-name workflows by workflowId, and defers incomplete tip listings', async () => {
     const tipSha = '9999999999999999999999999999999999999999';
     const runs = [
@@ -391,7 +389,6 @@ describe('autofix-ci probe funnel', () => {
       action: 'fix',
       failure: { workflowName: 'Unit' },
     });
-
     const sameNameRuns = [
       ciRun({
         id: 711,
@@ -423,7 +420,6 @@ describe('autofix-ci probe funnel', () => {
       action: 'fix',
       failure: { runId: 712, workflowId: 202 },
     });
-
     const greenRun = ciRun({ id: 713, headSha: tipSha });
     expect(
       await probe({
@@ -432,7 +428,6 @@ describe('autofix-ci probe funnel', () => {
       }),
     ).toMatchObject({ action: 'waiting', actionable: false });
   });
-
   it('reports the newest green run per workflow as lastGreenSha', async () => {
     const olderGreen = 'aaaaaaaaaaaaaaaaaaaaaaaa';
     const newerGreen = 'bbbbbbbbbbbbbbbbbbbbbbbb';
@@ -459,8 +454,20 @@ describe('autofix-ci probe funnel', () => {
       }),
     );
     expect(res).toMatchObject({ action: 'fix', lastGreenSha: newerGreen });
+    const baseline = 'dddddddddddddddddddddddd';
+    const baselineRun = ciRun({ id: 31, headSha: baseline });
+    expect(
+      await probe(makeProvider({ tipSha: baseline, runs: [baselineRun] })),
+    ).toMatchObject({ action: 'healthy', lastGreenSha: baseline });
+    const nextTip = 'eeeeeeeeeeeeeeeeeeeeeeee';
+    const nextRun = ciRun({ id: 32, headSha: nextTip });
+    expect(
+      await probe({
+        ...makeProvider({ tipSha: nextTip, runs: [nextRun] }),
+        listTipRuns: async () => ({ runs: [nextRun], complete: false }),
+      }),
+    ).toMatchObject({ action: 'waiting', lastGreenSha: baseline });
   });
-
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
     await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({
       code: 'no_failed_job',
@@ -485,7 +492,6 @@ describe('autofix-ci probe funnel', () => {
       AutofixCiRefusal,
     );
     expect(reruns).toBe(1);
-
     const logged = await ciLog(
       56,
       makeProvider({
@@ -501,7 +507,6 @@ describe('autofix-ci probe funnel', () => {
       'FAIL src/math.test.ts',
     );
   });
-
   it('honors pollIntervalMinutes and quiet gate output contract', async () => {
     expect([
       shouldEmitProbeOutput(true, false),

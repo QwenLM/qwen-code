@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { describe, expect, it } from 'vitest';
 import {
   classifyInfraFailure,
@@ -21,9 +20,7 @@ import {
   prMatchesSignature,
   stripAutofixCiMarkers,
 } from './signature.js';
-
 type GuardrailInput = Parameters<typeof evaluateDiffGuardrails>[0];
-
 const guardrails = (
   input: Partial<GuardrailInput> & Pick<GuardrailInput, 'files'>,
 ) =>
@@ -37,7 +34,6 @@ const guardrails = (
     isRevert: false,
     ...input,
   });
-
 describe('autofix-ci signature & guardrails', () => {
   it('classifies infra vs code failures and supports custom regexes', () => {
     for (const log of [
@@ -60,7 +56,6 @@ describe('autofix-ci signature & guardrails', () => {
     expect(custom.isInfra).toBe(true);
     expect(custom.matchedPatterns).toContain('custom:XYZ-99');
   });
-
   it('extracts normalized loci and computes stable signatures across languages', () => {
     const cases: Array<[string, string, string]> = [
       [
@@ -136,7 +131,6 @@ describe('autofix-ci signature & guardrails', () => {
     });
     expect([a.sig12.length, a.sig12]).toEqual([12, b.sig12]);
   });
-
   it('round-trips markers (including wf/wfid and forged stripping), falls back to branch name, and enforces PR trust', () => {
     const marker = formatAutofixCiMarker({
       branch: 'main',
@@ -159,7 +153,6 @@ describe('autofix-ci signature & guardrails', () => {
       prMatchesSignature(pr, 'abcdef012345'),
       prMatchesSignature(pr, 'ffffffffffff'),
     ]).toEqual([true, 'abcdef012345', true, false]);
-
     const noMarker = {
       headRefName: 'autofix-ci/main-123456-abcdef01-1234567',
       body: 'Manual edit removed marker',
@@ -169,7 +162,6 @@ describe('autofix-ci signature & guardrails', () => {
       extractSigFromPr(noMarker),
       prMatchesSignature(noMarker, 'abcdef012345'),
     ]).toEqual([true, 'abcdef01', true]);
-
     const markerWithWf = formatAutofixCiMarker({
       branch: 'release---2026',
       sig12: 'abcdef012345',
@@ -195,7 +187,6 @@ describe('autofix-ci signature & guardrails', () => {
     expect(
       isAutofixCiPr({ headRefName: 'feat/human', body: markerWithWf }),
     ).toBe(false);
-
     const forged = formatAutofixCiMarker({
       branch: 'spoof',
       sig12: '000000000000',
@@ -214,7 +205,6 @@ describe('autofix-ci signature & guardrails', () => {
     });
     expect(stripAutofixCiMarkers(`hello ${forged} world`)).toBe('hello  world');
   });
-
   it('matches globs in linear time and enforces diff guardrails and safe custom regexes', () => {
     for (const [p, g, expected] of [
       ['.github/workflows/ci.yml', '.github/workflows/**', true],
@@ -230,7 +220,6 @@ describe('autofix-ci signature & guardrails', () => {
       matchGlobPath(`${'a/'.repeat(60)}target.ts`, '**/**/**/**/nope.ts'),
     ).toBe(false);
     expect(performance.now() - gStart).toBeLessThan(100);
-
     for (const [input, code] of [
       [
         {
@@ -278,7 +267,6 @@ describe('autofix-ci signature & guardrails', () => {
         isRevert: true,
       }),
     ).toEqual({ ok: true });
-
     for (const bad of [
       '(a+)+$',
       '([a-z]+)*$',
@@ -312,7 +300,6 @@ describe('autofix-ci signature & guardrails', () => {
     ).toBe(false);
     expect(performance.now() - rStart).toBeLessThan(100);
   });
-
   it('detects added test skips while ignoring deletions, comments, strings, and non-test files', () => {
     const cases: Array<[string, string[]]> = [
       [
@@ -358,5 +345,19 @@ describe('autofix-ci signature & guardrails', () => {
     ]) {
       expect(detectAddedTestSkips(diff)).toEqual(['js_ts_test_skip']);
     }
+    const zeroContext = (line: string) =>
+      `diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -2,0 +3,1 @@\n+${line}`;
+    expect(
+      detectAddedTestSkips(zeroContext('  { skip: true },'), {
+        readSource: () =>
+          'test(\n  "works",\n  { skip: true },\n  () => {}\n);\n',
+      }),
+    ).toEqual(['js_ts_test_skip']);
+    expect(
+      detectAddedTestSkips(zeroContext('  retry: 1,'), {
+        readSource: () =>
+          'it("works", {\n  skip: true,\n  retry: 1,\n}, () => {});\n',
+      }),
+    ).toEqual([]);
   });
 });

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,
@@ -266,7 +265,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(gitIn(bareDir, 'branch', '--list')).toContain(published.branchName);
     expect(readFileSync(join(cloneDir, 'calc.js'), 'utf8')).toContain('a - b');
     expect(existsSync(join(cloneDir, 'UNTRACKED_USER_FILE.txt'))).toBe(true);
-
     const status = await runStatus({ cwd: cloneDir, ...REPO });
     expect(status.openFixPrs.map((p) => p.number)).toEqual([321]);
     expect(
@@ -274,11 +272,9 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     ).toBe(true);
     expect(existsSync(prepared.worktreePath)).toBe(false);
   });
-
   it('refuses publishing diffs touching protected paths or adding skipped tests', async () => {
     const provider = makeFailingProvider();
     const prepared = await prepare(provider);
-
     for (const [f, content, code] of [
       ['.github/workflows/ci.yml', 'name: bypass\n', 'protected_path_touched'],
       ['calc.test.js', 'it.skip("broken", () => {});\n', 'test_skip_detected'],
@@ -291,17 +287,14 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       await expectRefusal(publish(provider), { code });
     }
   });
-
   it('refuses publishing when target branch already recovered during fix', async () => {
     const prepared = await prepare(makeFailingProvider());
     writeCalc(prepared.worktreePath, ADD, 'fix add');
-
     await expectRefusal(
       publish(makeFailingProvider({ tipConclusion: 'success' })),
       { code: 'already_green', next: 'reconcile' },
     );
   });
-
   it('reconciles stale Draft PRs using latest run per watched workflow, preserves ready PRs, and respects ignoreWorkflows', async () => {
     const closePrSpy = vi.fn();
     const provider = makeFailingProvider({
@@ -320,7 +313,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(reconciled.closedPrs.map((p) => p.number)).toEqual([10]);
     expect(reconciled.skippedPrs.map((p) => p.number)).toEqual([11]);
     expect(closePrSpy).toHaveBeenCalledTimes(1);
-
     const closePrSpy2 = vi.fn();
     const r2 = await reconcile(
       {
@@ -343,7 +335,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     expect(r2.closedPrs.map((p) => p.number)).toEqual([55]);
     expect(closePrSpy2).toHaveBeenCalledTimes(1);
   });
-
   it('auto-detects local default branch without network and blocks protectedPaths rename bypass', async () => {
     gitIn(
       cloneDir,
@@ -363,7 +354,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     gitIn(prepared.worktreePath, 'commit', '-m', 'sneaky workflow rename');
     await expectRefusal(publish(provider), { code: 'protected_path_touched' });
   });
-
   it('enforces triage_only, operator limit clamps, and runCleanup worktree boundary', async () => {
     const provider = makeFailingProvider();
     const prepared = await prepare(provider);
@@ -389,7 +379,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     vi.stubEnv('QWEN_HOME', fakeHome);
     expect(loadCiGuardConfig(cloneDir)).toMatchObject(limits);
     vi.unstubAllEnvs();
-
     const outsideDir = join(rootDir, 'innocent-user-dir');
     writeJson(join(outsideDir, 'keep.txt'), 'precious\n');
     const paths = autofixCiPaths(cloneDir, 'main');
@@ -401,7 +390,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     });
     expect(existsSync(join(outsideDir, 'keep.txt'))).toBe(true);
   });
-
   it('does not reconcile a draft until its originating workflow has a settled green run on the tip', async () => {
     const closePrSpy = vi.fn();
     const tipSha = 'ffffffffffffffffffffffffffffffffffffffff';
@@ -426,7 +414,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       expect(probe.action).not.toBe('reconcile');
       expect(probe.staleDraftPrs).toBeUndefined();
       expect(closePrSpy).not.toHaveBeenCalled();
-
       const reconciled = await reconcile(provider);
       expect(reconciled.closedPrs).toEqual([]);
       expect(reconciled.skippedPrs).toMatchObject([
@@ -435,7 +422,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
           reason: expect.stringMatching(/originating workflow "CI"/),
         },
       ]);
-
       const ciGreen: CiWorkflowRun = {
         ...docsGreen,
         id: 103,
@@ -470,7 +456,6 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
       });
       expect(tipMovedSkip.closedPrs).toEqual([]);
       expect(closePrSpy).not.toHaveBeenCalled();
-
       const green = await reconcile({
         ...provider,
         listBranchRuns: async () => [ciFailure, docsGreen, ciGreen],
@@ -480,5 +465,77 @@ describe('autofix-ci lifecycle (prepare, publish, reconcile, cleanup)', () => {
     } finally {
       writeFileSync(settingsPath, originalSettings);
     }
+  });
+  it('uses the SHA-specific tip listing and defers when a rerun starts before closing', async () => {
+    const closePrSpy = vi.fn();
+    const staleGreen = makeFailingProvider({
+      tipConclusion: 'success',
+      closePrSpy,
+      openPrs: [fixPr(70, 101)],
+    });
+    const emptyTip = await reconcile({
+      ...staleGreen,
+      listTipRuns: async () => ({ runs: [], complete: true }),
+    });
+    expect(emptyTip.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    let runCalls = 0;
+    const rerunStarted = await reconcile({
+      ...staleGreen,
+      listBranchRuns: async () =>
+        ++runCalls === 1
+          ? [ciRun(101, { conclusion: 'success' })]
+          : [
+              ciRun(101, { conclusion: 'success' }),
+              ciRun(102, {
+                runAttempt: 2,
+                status: 'in_progress',
+                conclusion: null,
+                createdAt: '2026-12-19T06:00:00Z',
+              }),
+            ],
+    });
+    expect(rerunStarted.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    expect(rerunStarted.skippedPrs[0]?.reason).toMatch(/in_progress/);
+    const state = readCiState(autofixCiPaths(cloneDir, 'main').statePath);
+    expect(state?.lastProbe?.action).not.toBe('healthy');
+  });
+  it('looks up the original workflow by marker run id before treating a same-name run as recovered', async () => {
+    const tip = 'abababababababababababababababababababab';
+    const closePrSpy = vi.fn();
+    const wfMarker = formatAutofixCiMarker({
+      branch: 'main',
+      sig12: 'abcdef012345',
+      runId: 101,
+      workflowName: 'CI',
+    });
+    const base = makeFailingProvider({
+      closePrSpy,
+      openPrs: [fixPr(71, 101, { body: `summary\n${wfMarker}` })],
+    });
+    const macGreen = ciRun(16, { name: 'CI', workflowId: 16, headSha: tip });
+    const provider: CiGuardProvider = {
+      ...base,
+      getBranchTipSha: async () => tip,
+      listBranchRuns: async () => [macGreen],
+      getWorkflowRun: async ({ runId }) =>
+        runId === 101
+          ? ciRun(101, { workflowId: 15, conclusion: 'failure' })
+          : null,
+    };
+    const probeRes = await runProbe({ cwd: cloneDir, ...REPO, provider });
+    expect(probeRes.action).not.toBe('reconcile');
+    const blocked = await reconcile(provider);
+    expect(blocked.closedPrs).toEqual([]);
+    expect(closePrSpy).not.toHaveBeenCalled();
+    expect(blocked.skippedPrs[0]?.reason).toMatch(/no run on tip/);
+    const unresolved = await reconcile({
+      ...provider,
+      getWorkflowRun: async () => null,
+    });
+    expect(unresolved.closedPrs).toEqual([]);
+    const unresolvedReason = unresolved.skippedPrs[0]?.reason;
+    expect(unresolvedReason).toMatch(/could not resolve the originating/);
   });
 });

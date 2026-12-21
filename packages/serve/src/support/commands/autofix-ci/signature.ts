@@ -40,6 +40,7 @@ export interface DiffGuardrailInput {
   maxChangedFiles: number;
   maxNetLines: number;
   isRevert: boolean;
+  readSource?: (file: string) => string | null;
 }
 
 export type DiffGuardrailVerdict =
@@ -1651,13 +1652,104 @@ function scanJsTestCallsOnLine(
   return foundSkip;
 }
 
-export function detectAddedTestSkips(unifiedDiff: string): string[] {
+function detectJsTestSkipsInSource(
+  source: string,
+  file: string,
+  addedLineNumbers: ReadonlySet<number>,
+): string[] {
+  const hits = new Set<string>();
+  if (addedLineNumbers.size === 0) return [];
+  let maxAdded = 0;
+  for (const n of addedLineNumbers) maxAdded = Math.max(maxAdded, n);
+  const jsCallState: {
+    callStack: TestCallOptionTracker[];
+    awaitingEachCall: boolean;
+    awaitingEachTemplateClose: boolean;
+  } = {
+    callStack: [],
+    awaitingEachCall: false,
+    awaitingEachTemplateClose: false,
+  };
+  let pendingTestRoot = false;
+  let inTemplate = false;
+  let templateBraceDepths: number[] = [];
+  let inBlockComment = false;
+  const lines = source.split('\n');
+  for (let idx = 0; idx < lines.length && idx + 1 <= maxAdded; idx++) {
+    const lineNo = idx + 1;
+    const isAdded = addedLineNumbers.has(lineNo);
+    const sanitizedState = stripCommentsAndMaskStrings(lines[idx]!, {
+      isPython: false,
+      isRust: false,
+      isGo: false,
+      isJsTs: true,
+      inTemplate,
+      templateBraceDepths,
+      inGoRawString: false,
+      inBlockComment,
+      inPyTripleQuote: null,
+    });
+    const sanitized = sanitizedState.text;
+    inTemplate = sanitizedState.inTemplate;
+    templateBraceDepths = sanitizedState.templateBraceDepths;
+    inBlockComment = sanitizedState.inBlockComment;
+    if (!sanitized.trim()) continue;
+    if (
+      isAdded &&
+      pendingTestRoot &&
+      /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/.test(
+        sanitized,
+      )
+    ) {
+      hits.add('js_ts_test_skip');
+    }
+    pendingTestRoot =
+      /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
+        sanitized,
+      );
+    if (scanJsTestCallsOnLine(jsCallState, sanitized) && isAdded) {
+      hits.add('js_ts_test_skip');
+    }
+    if (!isAdded) {
+      for (const call of jsCallState.callStack) call.optionText = '';
+      continue;
+    }
+    for (const { label, re, matchesFile } of ADDED_SKIP_PATTERNS) {
+      if (!matchesFile(file)) continue;
+      if (re.test(sanitized)) hits.add(label);
+    }
+  }
+  return [...hits];
+}
+
+export function detectAddedTestSkips(
+  unifiedDiff: string,
+  options: { readSource?: (file: string) => string | null } = {},
+): string[] {
   const hits = new Set<string>();
   // `undefined` means a headerless diff (callers may pass a hunk alone);
   // once a `+++` file header is seen, non-test files are skipped per language.
   let currentFile: string | null | undefined = undefined;
   let inHunk = false;
   let expectPlusHeader = false;
+  let lineNumber = 1;
+  let currentSource: string | null = null;
+  let sourceMode = false;
+  let addedLineNumbers = new Set<number>();
+  const flushSourceFile = () => {
+    if (sourceMode && currentSource !== null && currentFile) {
+      for (const label of detectJsTestSkipsInSource(
+        currentSource,
+        currentFile,
+        addedLineNumbers,
+      )) {
+        hits.add(label);
+      }
+    }
+    currentSource = null;
+    sourceMode = false;
+    addedLineNumbers = new Set<number>();
+  };
   const jsCallState: {
     callStack: TestCallOptionTracker[];
     awaitingEachCall: boolean;
@@ -1689,6 +1781,7 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
   for (let idx = 0; idx < lines.length; idx++) {
     const line = lines[idx]!;
     if (line.startsWith('diff --git ')) {
+      flushSourceFile();
       inHunk = false;
       expectPlusHeader = false;
       resetLineState();
@@ -1700,6 +1793,7 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
       lines[idx + 1]?.startsWith('+++ ') === true &&
       lines[idx + 2]?.startsWith('@@ ') === true;
     if ((!inHunk && line.startsWith('--- ')) || isHeaderTriplet) {
+      flushSourceFile();
       inHunk = false;
       expectPlusHeader = true;
       resetLineState();
@@ -1715,13 +1809,20 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
       if (raw.startsWith('"') && raw.endsWith('"') && raw.length >= 2) {
         raw = raw.slice(1, -1);
       }
+      flushSourceFile();
       currentFile =
         raw === '/dev/null' ? null : raw.replace(/^b\//, '') || null;
+      if (options.readSource && currentFile && isJsTsTestFile(currentFile)) {
+        currentSource = options.readSource(currentFile);
+        sourceMode = currentSource !== null;
+      }
       continue;
     }
     if (line.startsWith('@@ ')) {
       inHunk = true;
       expectPlusHeader = false;
+      const hm = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+      if (hm) lineNumber = Number.parseInt(hm[1]!, 10);
       resetLineState();
       continue;
     }
@@ -1738,6 +1839,14 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
     // preserve multiline call/template state across hunks without scoring them.
     if (prefix === '-') continue;
     const isAdded = prefix === '+';
+    if (prefix === '+' || prefix === ' ') {
+      if (sourceMode) {
+        if (isAdded) addedLineNumbers.add(lineNumber);
+        lineNumber++;
+        continue;
+      }
+      lineNumber++;
+    }
     if (currentFile === null) continue;
     const isPython = currentFile !== undefined && /\.py$/i.test(currentFile);
     const isRust = currentFile !== undefined && currentFile.endsWith('.rs');
@@ -1791,6 +1900,7 @@ export function detectAddedTestSkips(unifiedDiff: string): string[] {
       }
     }
   }
+  flushSourceFile();
   return [...hits];
 }
 
@@ -1825,7 +1935,9 @@ export function evaluateDiffGuardrails(
     };
   }
   if (!input.isRevert) {
-    const skips = detectAddedTestSkips(input.patch);
+    const skips = detectAddedTestSkips(input.patch, {
+      readSource: input.readSource,
+    });
     if (skips.length > 0) {
       return {
         ok: false,

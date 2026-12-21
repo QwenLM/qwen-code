@@ -135,6 +135,7 @@ export async function fetchTipAndBranchRuns(input: {
   });
   let tipRuns: CiWorkflowRun[] = [];
   let tipComplete = true;
+  const hasTipListing = Boolean(input.provider.listTipRuns);
   if (input.provider.listTipRuns) {
     const res = await input.provider.listTipRuns({
       host: input.host,
@@ -147,7 +148,12 @@ export async function fetchTipAndBranchRuns(input: {
     tipComplete = res.complete;
   }
   const byId = new Map<number, CiWorkflowRun>();
-  for (const run of history) byId.set(run.id, run);
+  for (const run of history) {
+    // When a SHA-specific tip listing exists it is the sole source of truth
+    // for tip runs; branch-history entries for the tip may be stale or overlap.
+    if (hasTipListing && run.headSha === input.tipSha) continue;
+    byId.set(run.id, run);
+  }
   for (const run of tipRuns) byId.set(run.id, run);
   return { runs: sortRunsNewestFirst([...byId.values()]), tipComplete };
 }
@@ -277,11 +283,14 @@ export async function resolveMissingDraftWorkflowNames(input: {
       openFixPrs: input.openFixPrs,
       runs: input.runs,
     });
+    const needsWorkflowLookup =
+      identity === null ||
+      (identity.workflowId === undefined && !identity.workflowPath?.trim());
     const needsDisambiguation =
       identity !== null &&
       identity.workflowId === undefined &&
       ambiguousNames.has(identity.name);
-    if (identity && !needsDisambiguation) continue;
+    if (identity && !needsWorkflowLookup && !needsDisambiguation) continue;
     const stateEntry = input.openFixPrs.find((e) => e.number === pr.number);
     const runId = parseAutofixCiMarker(pr.body)?.runId ?? stateEntry?.runId;
     if (runId && Number.isSafeInteger(runId) && runId > 0) {
@@ -318,6 +327,7 @@ export function evaluateDraftRecovery(input: {
   runs: readonly CiWorkflowRun[];
   tipSha: string;
   workflowByRunId?: ReadonlyMap<number, WorkflowIdentity>;
+  runIdLookupAvailable?: boolean;
   workflowFilter?: {
     workflows: readonly string[];
     ignoreWorkflows: readonly string[];
@@ -331,6 +341,23 @@ export function evaluateDraftRecovery(input: {
       ok: false,
       reason:
         'cannot resolve the originating workflow from the marker run id or persisted metadata',
+    };
+  }
+  const stateEntry = input.openFixPrs.find(
+    (entry) => entry.number === input.pr.number,
+  );
+  const runId =
+    parseAutofixCiMarker(input.pr.body)?.runId ?? stateEntry?.runId ?? null;
+  if (
+    input.runIdLookupAvailable &&
+    runId !== null &&
+    identity.workflowId === undefined &&
+    !identity.workflowPath?.trim() &&
+    !input.workflowByRunId?.get(runId)
+  ) {
+    return {
+      ok: false,
+      reason: `could not resolve the originating workflow identity for run ${runId}`,
     };
   }
   const { name: workflowName, workflowId } = identity;
@@ -680,7 +707,13 @@ export async function runProbe(
     const filteredRuns = allRuns.filter((run) =>
       matchesWorkflowFilter(run.name, config.workflows, config.ignoreWorkflows),
     );
-    const lastGreenSha = findLastGreenSha(filteredRuns);
+    const lastGreenSha = tipComplete
+      ? findLastGreenSha(filteredRuns)
+      : (findLastGreenSha(
+          filteredRuns.filter((run) => run.headSha !== tipSha),
+        ) ??
+        existingState.lastProbe?.lastGreenSha ??
+        null);
 
     const openPrs = await provider.listOpenPrs({
       host: repoInfo.host,
@@ -728,6 +761,21 @@ export async function runProbe(
         GREEN_CONCLUSIONS.has(run.conclusion),
     );
 
+    if (!tipComplete) {
+      return persistAndReturn({
+        action: 'waiting',
+        actionable: false,
+        host: repoInfo.host,
+        owner: repoInfo.owner,
+        repo: repoInfo.repo,
+        branch,
+        tipSha,
+        lastGreenSha,
+        checkedAt,
+        reason: `Workflow run listing for ${branch} tip ${tipSha.slice(0, 12)} is incomplete; deferring green/recovery/failure decisions.`,
+      });
+    }
+
     // Case 1: Tip has no failures yet.
     if (tipFailed.length === 0) {
       if (tipEntries.length === 0) {
@@ -770,21 +818,6 @@ export async function runProbe(
         });
       }
 
-      if (!tipComplete) {
-        return persistAndReturn({
-          action: 'waiting',
-          actionable: false,
-          host: repoInfo.host,
-          owner: repoInfo.owner,
-          repo: repoInfo.repo,
-          branch,
-          tipSha,
-          lastGreenSha,
-          checkedAt,
-          reason: `Workflow run listing for ${branch} tip ${tipSha.slice(0, 12)} is incomplete; deferring green/recovery declaration.`,
-        });
-      }
-
       // Every watched workflow on the tip passed (cancelled mixes are handled
       // by the waiting branch below instead of being certified green).
       if (tipGreen.length > 0 && tipGreen.length === tipEntries.length) {
@@ -817,6 +850,7 @@ export async function runProbe(
             runs: filteredRuns,
             tipSha,
             workflowByRunId,
+            runIdLookupAvailable: Boolean(provider.getWorkflowRun),
             workflowFilter: {
               workflows: config.workflows,
               ignoreWorkflows: config.ignoreWorkflows,
