@@ -17,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -25,8 +26,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
@@ -550,12 +553,22 @@ class LocalWarmWorkerPoolTest {
         Path okScript = writeStandbyFakeWorker(temporary.resolve("partial-batch-ok.mjs"));
         Path fastFail = temporary.resolve("partial-batch-fast-fail.mjs");
         Path slowFail = temporary.resolve("partial-batch-slow-fail.mjs");
+        Path releaseSlow = temporary.resolve("partial-batch-release-slow");
         Files.writeString(fastFail, "import process from 'node:process'; process.exit(1);\n");
         Files.writeString(slowFail, """
+                import { existsSync } from 'node:fs';
                 import process from 'node:process';
                 import { setTimeout } from 'node:timers';
-                setTimeout(() => process.exit(1), 350);
-                """);
+                const releasePath = %s;
+                const deadline = Date.now() + 10_000;
+                const check = () => {
+                  if (existsSync(releasePath) || Date.now() >= deadline) {
+                    process.exit(1);
+                  }
+                  setTimeout(check, 20);
+                };
+                check();
+                """.formatted(jsonString(releaseSlow.toString())));
 
         Logger poolLogger = (Logger) LoggerFactory.getLogger(LocalWarmWorkerPool.class);
         CapturingAppender appender = new CapturingAppender();
@@ -588,8 +601,15 @@ class LocalWarmWorkerPoolTest {
                     }
                     if (currentRound <= 2) {
                         failedAttempts.incrementAndGet();
-                        // Stagger slot 4 in round 1 past the 200ms retry deadline so slots 1..3 fail
-                        // immediately while round 2 fires as a 3-slot partial batch.
+                        if (attempt == 5) {
+                            // Round 2 has already computed its partial batch size once the 5th
+                            // launch request arrives; release the slow round-1 worker now.
+                            try {
+                                Files.writeString(releaseSlow, "release");
+                            } catch (IOException error) {
+                                throw new UncheckedIOException(error);
+                            }
+                        }
                         Path script = (currentRound == 1 && attempt == 4)
                                 ? slowFail : fastFail;
                         return new ProcessBuilder("node", script.toString())
@@ -635,44 +655,130 @@ class LocalWarmWorkerPoolTest {
 
     @DisabledOnOs(OS.WINDOWS)
     @Test
-    void retireQueueSaturationDoesNotBlockAcquireAndReapsAllWorkers() throws Exception {
+    void retireQueueSaturationDoesNotBlockAcquireAndForceKillsOverflowBeforeClose() throws Exception {
         LocalProcessRuntimeProvisionerTest.requireNode();
+        Path sigtermLog = temporary.resolve("stubborn-sigterm.log");
         Path stubbornScript = temporary.resolve("stubborn-standby.mjs");
         Files.writeString(stubbornScript, """
+                import { appendFileSync } from 'node:fs';
                 import process from 'node:process';
+                const logFile = %s;
                 process.stdout.write('{"type":"standby","version":1}\\n');
                 process.stdin.resume();
-                process.on('SIGTERM', () => {});
-                process.on('SIGINT', () => {});
+                process.on('SIGTERM', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
+                process.on('SIGINT', () => { appendFileSync(logFile, `${process.pid}:${Date.now()}\\n`); });
                 setInterval(() => {}, 10_000);
-                """);
+                """.formatted(jsonString(sigtermLog.toString())));
         AtomicLong clock = new AtomicLong(1_000_000_000L);
         Set<Long> before = childPids();
-        // poolSize=1 -> retireExecutor has 1 thread + queue capacity 8 (= 9 in-flight retirements).
-        // Evicting 10 SIGTERM-resistant workers in <2s forces RejectedExecutionException overflow.
+        // poolSize=1 -> retireExecutor has 1 worker thread + queue capacity 8 (= 9 in-flight).
+        // Fake clock advances 11s per eviction to expire each ready worker past the 10s TTL.
         LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
                 () -> new ProcessBuilder("node", stubbornScript.toString())
                         .directory(temporary.toFile())
                         .redirectError(ProcessBuilder.Redirect.DISCARD),
                 1, Duration.ofSeconds(10), Duration.ofSeconds(15), clock::get);
         try {
+            List<Eviction> evictions = new ArrayList<>();
+            Set<Long> retiredPids = new HashSet<>();
             long maxAcquireMs = 0L;
-            for (int i = 0; i < 10; i++) {
-                await().atMost(15, TimeUnit.SECONDS).until(() -> pool.readyCount() == 1);
+            long overflowPid = -1L;
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (System.nanoTime() < deadline && overflowPid < 0L) {
+                awaitReadyWorker(pool, Duration.ofSeconds(15));
+                long readyPid = ProcessHandle.current().children()
+                        .map(ProcessHandle::pid)
+                        .filter(pid -> !before.contains(pid) && !retiredPids.contains(pid))
+                        .findFirst()
+                        .orElse(-1L);
+                if (readyPid < 0L) {
+                    continue;
+                }
                 clock.addAndGet(Duration.ofSeconds(11).toNanos());
+                long startedAtMs = System.currentTimeMillis();
                 long t0 = System.nanoTime();
                 assertNull(pool.acquire());
                 long elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0);
+                long endedAtMs = System.currentTimeMillis();
                 maxAcquireMs = Math.max(maxAcquireMs, elapsedMs);
+                retiredPids.add(readyPid);
+                evictions.add(new Eviction(readyPid, startedAtMs, endedAtMs));
+                overflowPid = detectOverflowPid(evictions, sigtermLog);
             }
+            assertTrue(overflowPid > 0L,
+                    "expected retire rejection overflow while thread+queue saturated; evictions=" + evictions.size());
             // Synchronous destroyAndReap fallback would block acquire() for >= 2000ms (GRACE_BEFORE_FORCE).
             assertTrue(maxAcquireMs < 500L,
                     "saturated retireExecutor must not block acquire(), maxAcquireMs=" + maxAcquireMs);
+
+            // Trigger the next sweep while keeping the pool open so close() cannot mask
+            // a lingering overflow worker: it already received SIGTERM and must be
+            // force-killed directly instead of re-queued behind the retire backlog.
+            pool.evictExpiredAndDead();
+            long overflowTarget = overflowPid;
+            await().atMost(3, TimeUnit.SECONDS).until(() ->
+                    ProcessHandle.of(overflowTarget).map(handle -> !handle.isAlive()).orElse(true));
         } finally {
             pool.close();
         }
         assertNull(pool.acquire());
         assertNoNewChildren(before);
+    }
+
+    private record Eviction(long pid, long startedAtMs, long endedAtMs) {}
+
+    private static void awaitReadyWorker(LocalWarmWorkerPool pool, Duration timeout) throws Exception {
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (pool.readyCount() < 1 && System.nanoTime() < deadline) {
+            Thread.sleep(10L);
+        }
+        assertTrue(pool.readyCount() >= 1, "timed out waiting for a ready standby worker");
+    }
+
+    private static long detectOverflowPid(List<Eviction> evictions, Path logFile) throws IOException {
+        if (evictions.size() < 10 || !Files.exists(logFile)) {
+            return -1L;
+        }
+        Map<Long, Long> signalTimes = readFirstSigtermTimes(logFile);
+        for (int i = 1; i < evictions.size(); i++) {
+            Eviction current = evictions.get(i);
+            Long currentSignal = signalTimes.get(current.pid());
+            if (currentSignal == null
+                    || currentSignal < current.startedAtMs() - 200L
+                    || currentSignal > current.endedAtMs() + 500L) {
+                continue;
+            }
+            for (int j = 0; j < i; j++) {
+                Long earlierSignal = signalTimes.get(evictions.get(j).pid());
+                if (earlierSignal == null || earlierSignal > currentSignal) {
+                    // This eviction was signaled synchronously during acquire() while an
+                    // earlier queued eviction had not taken the retire thread yet.
+                    return current.pid();
+                }
+            }
+        }
+        return -1L;
+    }
+
+    private static Map<Long, Long> readFirstSigtermTimes(Path logFile) throws IOException {
+        Map<Long, Long> times = new HashMap<>();
+        if (!Files.exists(logFile)) {
+            return times;
+        }
+        for (String line : Files.readAllLines(logFile, StandardCharsets.UTF_8)) {
+            int separator = line.indexOf(':');
+            if (separator <= 0) {
+                continue;
+            }
+            try {
+                long pid = Long.parseLong(line.substring(0, separator).trim());
+                long timestamp = Long.parseLong(line.substring(separator + 1).trim());
+                times.merge(pid, timestamp, Math::min);
+            } catch (NumberFormatException ignored) {
+                // Ignore partially written lines.
+            }
+        }
+        return times;
     }
 
     @Test

@@ -314,8 +314,9 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
         return now - worker.readyNanos() >= idleTtlNanos;
     }
 
-    private void evictExpiredAndDead() {
+    void evictExpiredAndDead() {
         List<Process> evicted = null;
+        List<Process> overflowToForceKill = null;
         int evictedCount = 0;
         long now = nanoClock.getAsLong();
         lifecycle.lock();
@@ -343,16 +344,36 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
             while (!overflowRetiring.isEmpty()) {
                 Process overflow = overflowRetiring.pollFirst();
                 if (overflow.isAlive()) {
-                    if (evicted == null) {
-                        evicted = new ArrayList<>();
+                    if (overflowToForceKill == null) {
+                        overflowToForceKill = new ArrayList<>();
                     }
-                    evicted.add(overflow);
+                    overflowToForceKill.add(overflow);
                 } else {
                     retiring.remove(overflow);
                 }
             }
         } finally {
             lifecycle.unlock();
+        }
+        if (overflowToForceKill != null) {
+            // Already received SIGTERM when the rejected retire path overflowed the
+            // bounded executor; force-kill directly instead of re-queueing behind
+            // multi-second grace waits. Keep tracking until exit is confirmed.
+            for (Process process : overflowToForceKill) {
+                if (process.isAlive()) {
+                    process.destroyForcibly();
+                }
+                lifecycle.lock();
+                try {
+                    if (!process.isAlive()) {
+                        retiring.remove(process);
+                    } else if (!closed) {
+                        overflowRetiring.addLast(process);
+                    }
+                } finally {
+                    lifecycle.unlock();
+                }
+            }
         }
         if (evicted != null) {
             retireAsync(evicted);
@@ -694,8 +715,8 @@ public final class LocalWarmWorkerPool implements AutoCloseable {
                 retireExecutor.execute(() -> retireWorker(process));
             } catch (RejectedExecutionException rejected) {
                 // Never block acquire() or the single-threaded scheduler in waitFor().
-                // Signal exit non-blockingly and defer forced reaping of any survivor
-                // to the next periodic sweep (or close()), while keeping it tracked.
+                // Signal exit non-blockingly and let the next periodic sweep force-kill
+                // any survivor (or close()), while keeping it tracked until exit.
                 closeQuietly(process.getOutputStream());
                 if (process.isAlive()) {
                     process.destroy();
