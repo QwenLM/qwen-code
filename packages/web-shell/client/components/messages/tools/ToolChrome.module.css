@@ -381,7 +381,10 @@
 
 .chatSummaryIcon:has([data-slot='spinner']) {
   align-self: flex-start;
-  margin-top: calc(var(--web-shell-text-sm, 13px) * 0.75 - 7px);
+  margin-top: calc(
+    var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
+      0.75 - 7px
+  );
 }
 
 .chatSummaryInline {
