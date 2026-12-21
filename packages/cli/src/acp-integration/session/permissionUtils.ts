@@ -139,6 +139,20 @@ export function interactionMetaFields(
     : {};
 }
 
+export function stripFallbackQuestionData(
+  toolCall: RequestPermissionRequest['toolCall'],
+  structuredQuestions: boolean,
+): void {
+  if (
+    !structuredQuestions &&
+    toolCall._meta?.['qwenInteractionKind'] === 'user_question'
+  ) {
+    // Older form clients recognize questions by rawInput or metadata alone.
+    delete toolCall.rawInput;
+    delete toolCall._meta['qwenQuestions'];
+  }
+}
+
 export function buildPermissionRequestContent(
   confirmation: ToolCallConfirmationDetails,
   structuredQuestions = false,

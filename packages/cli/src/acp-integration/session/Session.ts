@@ -620,6 +620,7 @@ import {
   interactionMetaFields,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
 import {
@@ -13072,15 +13073,10 @@ export class Session implements SessionContext {
     signal: AbortSignal,
     agentId?: string,
   ): Promise<RequestPermissionResponse> {
-    const { toolCall } = params;
-    if (
-      !hasStructuredQuestionsCapability(this.clientCapabilities) &&
-      toolCall._meta?.['qwenInteractionKind'] === 'user_question'
-    ) {
-      // Older form clients recognize questions by rawInput or metadata alone.
-      delete toolCall.rawInput;
-      delete toolCall._meta['qwenQuestions'];
-    }
+    stripFallbackQuestionData(
+      params.toolCall,
+      hasStructuredQuestionsCapability(this.clientCapabilities),
+    );
     return tt.wrapUserWait(() =>
       this.permissionQueue.run(
         this.client,

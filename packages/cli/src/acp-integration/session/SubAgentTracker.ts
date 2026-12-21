@@ -38,6 +38,7 @@ import {
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
 import {
@@ -424,7 +425,7 @@ export class SubAgentTracker {
           outcome = elicitationResult.outcome;
           answers = elicitationResult.answers;
         } else {
-          // Request permission from client
+          stripFallbackQuestionData(params.toolCall, structuredQuestions);
           const output = await this.permissionRequester(params, abortSignal);
           ({ outcome, answers } = resolvePermissionOutcome(
             output,
