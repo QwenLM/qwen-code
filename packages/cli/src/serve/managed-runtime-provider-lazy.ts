@@ -22,6 +22,25 @@ import type {
 type ProviderWorkerModule =
   typeof import('./managed-runtime-provider-worker.js');
 
+const PROVIDER_SESSION_ID = /^[A-Za-z0-9._-]{1,512}$/;
+
+function providerRequestSessionId(body: unknown): string | undefined {
+  if (!body || typeof body !== 'object' || Array.isArray(body))
+    return undefined;
+  const session = (body as Record<string, unknown>)['session'];
+  if (!session || typeof session !== 'object' || Array.isArray(session))
+    return undefined;
+  const runtimeSessionId = (session as Record<string, unknown>)[
+    'runtimeSessionId'
+  ];
+  return typeof runtimeSessionId === 'string' &&
+    PROVIDER_SESSION_ID.test(runtimeSessionId) &&
+    runtimeSessionId !== '.' &&
+    !runtimeSessionId.includes('..')
+    ? runtimeSessionId
+    : undefined;
+}
+
 export type ManagedRuntimeProviderContextResolver = (
   sessionId: string,
 ) => Promise<ManagedRuntimeProviderContext | undefined>;
@@ -48,7 +67,27 @@ export function registerLazyManagedRuntimeProviderRoute(
       }>
     | undefined;
   let pendingLoads = 0;
+  const pendingSessionLoads = new Map<string, number>();
   let closed = false;
+
+  const trackPendingStart = (runtimeSessionId?: string) => {
+    pendingLoads++;
+    if (runtimeSessionId) {
+      pendingSessionLoads.set(
+        runtimeSessionId,
+        (pendingSessionLoads.get(runtimeSessionId) ?? 0) + 1,
+      );
+    }
+  };
+
+  const trackPendingEnd = (runtimeSessionId?: string) => {
+    pendingLoads--;
+    if (runtimeSessionId) {
+      const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
+      if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
+      else pendingSessionLoads.set(runtimeSessionId, next);
+    }
+  };
 
   const ensureLoaded = async (): Promise<{
     mod: ProviderWorkerModule;
@@ -81,7 +120,8 @@ export function registerLazyManagedRuntimeProviderRoute(
 
   executor.attachProvider({
     hasActiveSession: (sessionId: string) =>
-      loadedProvider ? loadedProvider.hasActiveSession(sessionId) : false,
+      (pendingSessionLoads.get(sessionId) ?? 0) > 0 ||
+      (loadedProvider ? loadedProvider.hasActiveSession(sessionId) : false),
     getDrainInspection: () => {
       if (loadedProvider) {
         const inner = loadedProvider.getDrainInspection();
@@ -114,7 +154,8 @@ export function registerLazyManagedRuntimeProviderRoute(
       MANAGED_RUNTIME_PROVIDER_ROUTE.requestBodyLimitBytes,
     ),
     async (req: Request, res: Response) => {
-      pendingLoads++;
+      const runtimeSessionId = providerRequestSessionId(req.body);
+      trackPendingStart(runtimeSessionId);
       let handlePromise: Promise<void> | undefined;
       try {
         const resolved = await ensureLoaded();
@@ -137,7 +178,7 @@ export function registerLazyManagedRuntimeProviderRoute(
         });
         return;
       } finally {
-        pendingLoads--;
+        trackPendingEnd(runtimeSessionId);
       }
       await handlePromise;
     },

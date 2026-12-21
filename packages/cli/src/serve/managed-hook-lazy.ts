@@ -19,6 +19,7 @@ import type {
   ManagedHookManifest,
   ManagedHookRuntime,
 } from './managed-hook-runtime.js';
+import { createLazyRuntimeController } from './managed-lazy-runtime-controller.js';
 import { MANAGED_HOOK_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
 
 export interface ManagedHookExecutorHandle {
@@ -59,122 +60,37 @@ export function createLazyManagedHookRuntime(
     readonly manifest?: ManagedHookManifest;
   },
 ): LazyManagedHookController {
-  let loaded: ManagedHookRuntime | undefined;
-  let loading: Promise<ManagedHookRuntime> | undefined;
-  let admissionSealed = false;
-  let closed = false;
-  let pendingLoads = 0;
-  const pendingSessionLoads = new Map<string, number>();
-
-  const trackPendingStart = (runtimeSessionId?: string) => {
-    pendingLoads++;
-    if (runtimeSessionId) {
-      pendingSessionLoads.set(
-        runtimeSessionId,
-        (pendingSessionLoads.get(runtimeSessionId) ?? 0) + 1,
-      );
-    }
-  };
-
-  const trackPendingEnd = (runtimeSessionId?: string) => {
-    pendingLoads--;
-    if (runtimeSessionId) {
-      const next = (pendingSessionLoads.get(runtimeSessionId) ?? 1) - 1;
-      if (next <= 0) pendingSessionLoads.delete(runtimeSessionId);
-      else pendingSessionLoads.set(runtimeSessionId, next);
-    }
-  };
-
-  const loadRuntime = async (): Promise<ManagedHookRuntime> => {
-    if (loaded) return loaded;
-    if (!loading) {
-      loading = import('./managed-hook-runtime.js')
-        .then(async (mod) => {
-          const manifest =
-            manifestSource.manifest ??
-            mod.loadManagedHookManifest(manifestSource.manifestPath);
-          const runtime = new mod.ManagedHookRuntime(
-            boot,
-            resolveDirectory,
-            manifest,
-          );
-          if (admissionSealed) {
-            runtime.sealAdmission();
-          }
-          if (closed) {
-            await runtime.close();
-          }
-          loaded = runtime;
-          return runtime;
-        })
-        .catch((error) => {
-          loading = undefined;
-          throw error;
-        });
-    }
-    return loading;
-  };
-
-  const ensureLoaded = async (
-    runtimeSessionId?: string,
-  ): Promise<ManagedHookRuntime> => {
-    if (loaded) return loaded;
-    trackPendingStart(runtimeSessionId);
-    try {
-      return await loadRuntime();
-    } finally {
-      trackPendingEnd(runtimeSessionId);
-    }
-  };
+  const controller = createLazyRuntimeController<ManagedHookRuntime>({
+    load: async () => {
+      const mod = await import('./managed-hook-runtime.js');
+      const manifest =
+        manifestSource.manifest ??
+        mod.loadManagedHookManifest(manifestSource.manifestPath);
+      return new mod.ManagedHookRuntime(boot, resolveDirectory, manifest);
+    },
+  });
 
   return {
-    ensureLoaded,
-    async control(runtimeSessionId: string, operation: unknown) {
-      trackPendingStart(runtimeSessionId);
-      let controlPromise: ReturnType<ManagedHookRuntime['control']>;
-      try {
-        const runtime = await loadRuntime();
-        controlPromise = runtime.control(runtimeSessionId, operation);
-      } finally {
-        trackPendingEnd(runtimeSessionId);
-      }
-      return controlPromise;
+    ensureLoaded: controller.ensureLoaded,
+    control(runtimeSessionId: string, operation: unknown) {
+      return controller.withRuntime(runtimeSessionId, (runtime) =>
+        runtime.control(runtimeSessionId, operation),
+      );
     },
-    sealAdmission() {
-      admissionSealed = true;
-      loaded?.sealAdmission();
-    },
-    getDrainInspection() {
-      if (loaded) {
-        const inner = loaded.getDrainInspection();
-        return {
-          hasActivity: inner.hasActivity || pendingLoads > 0,
-          pendingStarts: inner.pendingStarts,
-          pendingInvocations: inner.pendingInvocations + pendingLoads,
-        };
-      }
-      return {
-        hasActivity: pendingLoads > 0,
-        pendingStarts: 0,
-        pendingInvocations: pendingLoads,
-      };
-    },
+    sealAdmission: controller.sealAdmission,
+    getDrainInspection: controller.getDrainInspection,
     hasHolds(runtimeSessionId: string) {
-      if ((pendingSessionLoads.get(runtimeSessionId) ?? 0) > 0) return true;
-      return loaded ? loaded.hasHolds(runtimeSessionId) : false;
+      if (controller.hasPendingSession(runtimeSessionId)) return true;
+      return controller.loaded
+        ? controller.loaded.hasHolds(runtimeSessionId)
+        : false;
     },
     hasUnsettledExtensionOperations() {
-      return loaded ? loaded.hasUnsettledExtensionOperations() : false;
+      return controller.loaded
+        ? controller.loaded.hasUnsettledExtensionOperations()
+        : false;
     },
-    async close() {
-      closed = true;
-      if (loaded) {
-        await loaded.close();
-      } else if (loading) {
-        const runtime = await loading.catch(() => undefined);
-        await runtime?.close();
-      }
-    },
+    close: controller.close,
   };
 }
 
