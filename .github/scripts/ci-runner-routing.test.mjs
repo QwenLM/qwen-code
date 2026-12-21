@@ -3876,15 +3876,15 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
     );
     const ECS_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-qwen'];
     const REVIEW_LABELS = ['self-hosted', 'linux', 'x64', 'ecs-review'];
-    const EPHEMERAL_REVIEW_LABELS = ['self-hosted', 'ecs-review-ephemeral'];
+    const EPHEMERAL_REVIEW_LABELS = ['self-hosted', 'ecs-qwen-ephemeral'];
     const HOSTED_LABELS = ['ubuntu-latest'];
 
     const reviewAuth = String(reviewDoc.jobs.authorize['runs-on']);
     const reviewJob = String(reviewDoc.jobs['review-pr']['runs-on']);
     const triageAuth = String(triageDoc.jobs.authorize['runs-on']);
 
-    // Write verification admits fork requests to authorization; untrusted
-    // review jobs route to the dedicated disposable ECS review pool.
+    // Write verification admits fork requests to authorization, while
+    // untrusted review-pr routes to the disposable ecs-qwen-ephemeral pool.
     assert.deepEqual(
       evalRunsOn(reviewAuth, {
         ecsDisabled: false,
@@ -3913,8 +3913,8 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
       ECS_LABELS,
     );
 
-    // Unverified fork pull_request_target stays hosted on the authorization
-    // gates, while review-pr targets the dedicated ephemeral ECS review pool.
+    // Unverified fork pull_request_target stays hosted on authorize gates,
+    // while review-pr routes to the disposable ecs-qwen-ephemeral pool.
     for (const expr of [reviewAuth, triageAuth]) {
       assert.deepEqual(
         evalRunsOn(expr, {
@@ -3961,7 +3961,7 @@ describe('qwen-pr-safety-precheck.yml runner routing', () => {
           verifiedWrite: false,
         }),
         EPHEMERAL_REVIEW_LABELS,
-        `review-pr must isolate fork heads on ${eventName} in ecs-review-ephemeral`,
+        `review-pr must isolate fork heads on ${eventName}`,
       );
       assert.deepEqual(
         evalRunsOn(reviewJob, {

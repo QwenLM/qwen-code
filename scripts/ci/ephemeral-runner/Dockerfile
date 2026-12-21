@@ -26,7 +26,6 @@ ARG PLAYWRIGHT_DOWNLOAD_HOST=https://cdn.npmmirror.com/binaries/playwright
 # fonts-dejavu-core supplies the DejaVu faces: verify-capture resolves bold
 # through the host font stack, and the unit suite asserts a bold capture
 # differs from plain; without a bold face the two rasterise identically.
-ARG ENABLE_RUNNER_SUDO=true
 RUN sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.sources \
     && apt-get update -o Acquire::http::Timeout=30 \
     && apt-get install -y --no-install-recommends \
@@ -36,9 +35,7 @@ RUN sed -i "s|deb.debian.org|${DEBIAN_MIRROR}|g" /etc/apt/sources.list.d/debian.
     && rm -rf /var/lib/apt/lists/* \
     && python3 -m venv /opt/ci-tools \
     && /opt/ci-tools/bin/pip install --no-cache-dir 'yamllint==1.35.1' \
-    && if [ "${ENABLE_RUNNER_SUDO}" = "true" ]; then \
-         echo 'node ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner; \
-       fi
+    && echo 'node ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/runner
 
 ENV PATH="/opt/ci-tools/bin:${PATH}"
 

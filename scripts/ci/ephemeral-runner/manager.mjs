@@ -15,7 +15,6 @@ import {
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isPrivateIpv4, startSlotModelProxy } from './model-proxy.mjs';
 
 const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
 
@@ -181,88 +180,6 @@ function validate(c) {
     if (noProxy !== undefined && (typeof noProxy !== 'string' || !noProxy))
       throw new Error('Invalid proxy.noProxy');
   }
-  if (c.modelProxy !== undefined) {
-    if (
-      typeof c.modelProxy !== 'object' ||
-      c.modelProxy === null ||
-      Array.isArray(c.modelProxy)
-    )
-      throw new Error('Invalid modelProxy configuration');
-    // Keep model-access tokens off the shared no-AK external CI pool.
-    if (c.labels.includes('ecs-qwen-ephemeral'))
-      throw new Error(
-        'modelProxy requires a dedicated runner label instead of ecs-qwen-ephemeral',
-      );
-    const {
-      upstreamBaseUrl,
-      upstreamApiKeyFile,
-      bindHost,
-      clientHost,
-      allowedModels,
-      maxRequests,
-      maxConcurrent,
-      idleTimeoutMs,
-      ttlSeconds,
-    } = c.modelProxy;
-    let parsedUpstream;
-    try {
-      parsedUpstream = new URL(upstreamBaseUrl);
-    } catch {
-      parsedUpstream = null;
-    }
-    if (
-      !parsedUpstream ||
-      (parsedUpstream.protocol !== 'https:' &&
-        parsedUpstream.protocol !== 'http:') ||
-      parsedUpstream.username ||
-      parsedUpstream.password
-    )
-      throw new Error('Invalid modelProxy.upstreamBaseUrl');
-    if (
-      typeof upstreamApiKeyFile !== 'string' ||
-      !isAbsolute(upstreamApiKeyFile) ||
-      upstreamApiKeyFile.includes('\n')
-    )
-      throw new Error('Invalid modelProxy.upstreamApiKeyFile');
-    if (bindHost !== undefined && !isPrivateIpv4(bindHost))
-      throw new Error('Invalid modelProxy.bindHost');
-    if (c.dockerHost !== undefined && bindHost === undefined)
-      throw new Error(
-        'modelProxy.bindHost is required when dockerHost is configured',
-      );
-    if (
-      clientHost !== undefined &&
-      (typeof clientHost !== 'string' || !clientHost || /\s/.test(clientHost))
-    )
-      throw new Error('Invalid modelProxy.clientHost');
-    if (
-      allowedModels !== undefined &&
-      (!Array.isArray(allowedModels) ||
-        !allowedModels.length ||
-        !allowedModels.every((m) => typeof m === 'string' && m.length > 0))
-    )
-      throw new Error('Invalid modelProxy.allowedModels');
-    if (
-      maxRequests !== undefined &&
-      (!Number.isInteger(maxRequests) || maxRequests < 1)
-    )
-      throw new Error('Invalid modelProxy.maxRequests');
-    if (
-      maxConcurrent !== undefined &&
-      (!Number.isInteger(maxConcurrent) || maxConcurrent < 1)
-    )
-      throw new Error('Invalid modelProxy.maxConcurrent');
-    if (
-      idleTimeoutMs !== undefined &&
-      (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs < 100)
-    )
-      throw new Error('Invalid modelProxy.idleTimeoutMs');
-    if (
-      ttlSeconds !== undefined &&
-      (!Number.isFinite(ttlSeconds) || ttlSeconds <= 0)
-    )
-      throw new Error('Invalid modelProxy.ttlSeconds');
-  }
 }
 
 export function backoffDelay(failures, isRateLimited) {
@@ -317,43 +234,8 @@ export function createManager(config, dependencies = {}) {
       if (config.proxy.https) env.HTTPS_PROXY = config.proxy.https;
       if (config.proxy.noProxy) env.NO_PROXY = config.proxy.noProxy;
     }
-    if (args[0] === 'create' && config.modelProxy) {
-      for (const key of [
-        'QWEN_EPHEMERAL_MODEL_PROXY_URL',
-        'QWEN_EPHEMERAL_MODEL_PROXY_TOKEN',
-        'OPENAI_BASE_URL',
-        'OPENAI_API_KEY',
-        'NO_PROXY',
-        'no_proxy',
-      ]) {
-        if (options.env?.[key] !== undefined) env[key] = options.env[key];
-      }
-    }
     return execute(program, args, { ...options, env });
   };
-  const startModelProxy = dependencies.startModelProxy || startSlotModelProxy;
-  const slotProxies = new Map();
-  async function closeSlotProxy(slot) {
-    const proxy = slotProxies.get(slot);
-    if (!proxy) return;
-    proxy.revoke?.();
-    await proxy.close();
-    slotProxies.delete(slot);
-  }
-  async function inspectNetworkGateway(networkId) {
-    const gateway = (
-      await run('docker', [
-        'network',
-        'inspect',
-        '--format',
-        '{{(index .IPAM.Config 0).Gateway}}',
-        networkId,
-      ])
-    ).trim();
-    if (!isPrivateIpv4(gateway))
-      throw new Error('Could not resolve private Docker bridge gateway IP');
-    return gateway;
-  }
   const wait = dependencies.sleep || sleep;
   const remoteDiskStats = async (remotePath) => {
     const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
@@ -978,7 +860,6 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    await closeSlotProxy(slot);
     for (const id of networks) {
       await assertStillOwner();
       await run('docker', ['network', 'rm', id]);
@@ -1001,7 +882,6 @@ export function createManager(config, dependencies = {}) {
     let state = await load(slot);
     if (
       state ||
-      slotProxies.has(slot) ||
       (await listContainers(slot)).length ||
       (await listNetworks(slot)).length
     ) {
@@ -1096,54 +976,6 @@ export function createManager(config, dependencies = {}) {
       };
       delete env.GH_TOKEN;
       delete env.GITHUB_TOKEN;
-      let modelProxyArgs = [];
-      if (config.modelProxy) {
-        const bindHost =
-          config.modelProxy.bindHost ||
-          (await inspectNetworkGateway(networkId));
-        const apiKey = (
-          await readFile(config.modelProxy.upstreamApiKeyFile, 'utf8')
-        ).trim();
-        if (!apiKey)
-          throw new Error('Model proxy upstream API key file is empty');
-        const slotProxy = await startModelProxy({
-          bindHost,
-          clientHost: config.modelProxy.clientHost || bindHost,
-          upstreamBaseUrl: config.modelProxy.upstreamBaseUrl,
-          apiKey,
-          allowedModels: config.modelProxy.allowedModels,
-          maxRequests: config.modelProxy.maxRequests,
-          maxConcurrent: config.modelProxy.maxConcurrent,
-          idleTimeoutMs: config.modelProxy.idleTimeoutMs,
-          ttlSeconds: config.modelProxy.ttlSeconds ?? config.ttlSeconds,
-        });
-        slotProxies.set(slot, slotProxy);
-        const noProxyBase = config.proxy?.noProxy
-          ? `${config.proxy.noProxy},127.0.0.1,localhost,${slotProxy.clientHost}`
-          : `127.0.0.1,localhost,${slotProxy.clientHost}`;
-        env.QWEN_EPHEMERAL_MODEL_PROXY_URL = slotProxy.baseUrl;
-        env.QWEN_EPHEMERAL_MODEL_PROXY_TOKEN = slotProxy.token;
-        env.OPENAI_BASE_URL = slotProxy.baseUrl;
-        env.OPENAI_API_KEY = slotProxy.token;
-        env.NO_PROXY = noProxyBase;
-        env.no_proxy = noProxyBase;
-        modelProxyArgs = [
-          '--security-opt',
-          'no-new-privileges:true',
-          '--env',
-          'QWEN_EPHEMERAL_MODEL_PROXY_URL',
-          '--env',
-          'QWEN_EPHEMERAL_MODEL_PROXY_TOKEN',
-          '--env',
-          'OPENAI_BASE_URL',
-          '--env',
-          'OPENAI_API_KEY',
-          '--env',
-          'NO_PROXY',
-          '--env',
-          'no_proxy',
-        ];
-      }
       const id = (
         await run(
           'docker',
@@ -1174,10 +1006,7 @@ export function createManager(config, dependencies = {}) {
             'RUNNER_JIT_CONFIG',
             ...(config.proxy?.http ? ['--env', 'HTTP_PROXY'] : []),
             ...(config.proxy?.https ? ['--env', 'HTTPS_PROXY'] : []),
-            ...(config.proxy?.noProxy && !config.modelProxy
-              ? ['--env', 'NO_PROXY']
-              : []),
-            ...modelProxyArgs,
+            ...(config.proxy?.noProxy ? ['--env', 'NO_PROXY'] : []),
             config.image,
           ],
           { env },
@@ -1423,8 +1252,6 @@ export function createManager(config, dependencies = {}) {
       if (!lostOwnership) {
         await assertStillOwner();
         await cleanup(slot, state);
-      } else {
-        await closeSlotProxy(slot).catch(() => {});
       }
     }
     return { earlyExit };
@@ -1673,9 +1500,6 @@ export function createManager(config, dependencies = {}) {
       const failure = results.find((result) => result.status === 'rejected');
       if (failure) throw failure.reason;
     } finally {
-      await Promise.allSettled(
-        [...slotProxies.keys()].map((slot) => closeSlotProxy(slot)),
-      );
       await lock.release();
       lockToken = null;
     }

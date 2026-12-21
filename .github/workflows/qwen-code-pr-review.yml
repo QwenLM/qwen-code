@@ -615,14 +615,14 @@ jobs:
         needs.authorize.outputs.should_review == 'true'))
     # The per-review budget auto-scales to QWEN_REVIEW_MAX_TIMEOUT_MINUTES on
     # the trusted self-hosted review pool; untrusted fork reviews run on the
-    # dedicated disposable ECS pool under a 120-minute cap, and hosted fallback
+    # disposable ephemeral ECS pool under a 120-minute cap, and hosted fallback
     # runs stay capped at 90 minutes.
     timeout-minutes: "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && (needs.review-trust.outputs.untrusted == 'true' && 120 || fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES)) || 90 }}"
-    # Trusted reviews run on the `ecs-review` pool. Untrusted fork reviews run
-    # exclusively on the dedicated disposable `ecs-review-ephemeral` pool (gated
-    # by QWEN_REVIEW_EPHEMERAL_POOL_ENABLED) and never fall back to GitHub-hosted
-    # runners.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && (needs.review-trust.outputs.untrusted == ''true'' && fromJSON(''["self-hosted", "ecs-review-ephemeral"]'') || fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
+    # Trusted reviews run on the static `ecs-review` self-hosted pool; untrusted
+    # fork reviews run exclusively inside disposable `ecs-qwen-ephemeral`
+    # containers (gated by QWEN_REVIEW_EPHEMERAL_POOL_ENABLED) and never fall
+    # back to GitHub-hosted runners.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && (needs.review-trust.outputs.untrusted == ''true'' && fromJSON(''["self-hosted", "ecs-qwen-ephemeral"]'') || fromJSON(''["self-hosted", "linux", "x64", "ecs-review"]'')) || fromJSON(''["ubuntu-latest"]'') }}'
     defaults:
       run:
         shell: '/bin/bash --noprofile --norc -e -o pipefail {0}'
@@ -709,6 +709,39 @@ jobs:
             chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
           fi
           chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      - name: 'Install isolated review tools'
+        if: "needs.review-trust.outputs.untrusted == 'true'"
+        env:
+          RUNNER_ENVIRONMENT: '${{ runner.environment }}'
+        run: |-
+          set -euo pipefail
+          if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]; then
+            echo "::error::Untrusted fork reviews must run on the self-hosted ephemeral pool."
+            exit 1
+          fi
+          if [ -e /var/run/docker.sock ]; then
+            echo "::error::Refusing untrusted fork review: Docker socket is present."
+            exit 1
+          fi
+          AS_ROOT=()
+          if [ "$(id -u)" -ne 0 ]; then
+            sudo -n true || { echo "::error::Passwordless sudo is required to isolate the fork review agent."; exit 1; }
+            AS_ROOT=(sudo -n)
+          fi
+          missing=()
+          for cmd in curl git gh jq runuser setpriv; do
+            command -v "$cmd" >/dev/null 2>&1 || missing+=("$cmd")
+          done
+          if [ "${#missing[@]}" -gt 0 ]; then
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} apt-get update
+            ${AS_ROOT[@]+"${AS_ROOT[@]}"} apt-get install -y --no-install-recommends ca-certificates curl git gh jq util-linux
+          fi
+          id -u review-agent >/dev/null 2>&1 || ${AS_ROOT[@]+"${AS_ROOT[@]}"} useradd --system --create-home --user-group review-agent
+          if ${AS_ROOT[@]+"${AS_ROOT[@]}"} /usr/sbin/runuser -u review-agent -- sudo -n true 2>/dev/null; then
+            echo "::error::review-agent must not have sudo privileges."
+            exit 1
+          fi
 
       # Self-hosted runners reuse $HOME, /tmp and the workspace, so a prior run
       # can bleed into this one: its agent session/memory (under QWEN_HOME),
@@ -1058,7 +1091,11 @@ jobs:
             qwen --version
             exit 0
           fi
-          npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          if [ ! -w "$(npm prefix -g)/lib/node_modules" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo -n --preserve-env=HTTP_PROXY,HTTPS_PROXY,NO_PROXY,http_proxy,https_proxy,no_proxy npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          else
+            npm install -g --registry=https://registry.npmjs.org '@qwen-code/qwen-code@latest'
+          fi
           qwen --version
 
       # Evidence tooling for rendering claims: the UPCOMING `qwen review
@@ -1279,6 +1316,7 @@ jobs:
         # (#9527). The same pin the other sandboxed jobs use.
         env:
           SANDBOX_COMMAND: '/usr/bin/docker'
+          UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
           HEAD_REPO: '${{ github.event.pull_request.head.repo.full_name }}'
           VERIFIED_WRITE_PERMISSION: '${{ needs.authorize.outputs.verified_write_permission }}'
           PR_NUMBER: '${{ steps.context.outputs.pr_number }}'
@@ -1336,7 +1374,7 @@ jobs:
           # repo write authority as in-repo branch authors and are admitted
           # symmetrically; routing and permission-mapping tests pin this
           # single-source trust signal so neither expression nor lookup drifts.
-          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then
+          if [ "$container_ready" != 'true' ] && [ "${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "${VERIFIED_WRITE_PERMISSION:-}" != 'true' ] && [ "${UNTRUSTED_PR:-false}" != 'true' ]; then
             echo "::error::fork PR review refused: container sandbox unavailable (container_ready='$container_ready', policy='$policy') on this shared pool. tiered refuses PR install/build/test (and the prebuild) without hardware isolation; the residual is the agent's own shell probes running host-side here. Re-run with MAINTAINER_ECS_RUNNER_DISABLED=true for the hosted lane."
             {
               echo "### Review sandbox"
@@ -1376,6 +1414,7 @@ jobs:
           UNTRUSTED_PR: '${{ needs.review-trust.outputs.untrusted }}'
           SECURITY_GITHUB_TOKEN: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.CI_BOT_PAT || '' }}"
           OPENAI_API_KEY: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}"
+          FORK_OPENAI_API_KEY: "${{ needs.review-trust.outputs.untrusted == 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}"
           GITHUB_TOKEN: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.CI_BOT_PAT || '' }}"
           JOB_GH_TOKEN: '${{ github.token }}'
           # Public login of the account CI_BOT_PAT posts as, resolved by the
@@ -1383,7 +1422,7 @@ jobs:
           # `GET /user`, so this is the only way its review knows who it is;
           # empty falls back to `gh api user` on the trusted lane.
           REVIEW_IDENTITY_LOGIN: '${{ needs.authorize.outputs.review_login }}'
-          OPENAI_BASE_URL: "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_BASE_URL || '' }}"
+          OPENAI_BASE_URL: '${{ secrets.REVIEW_OPENAI_BASE_URL }}'
           # Review model, plus the canary split that sends a PR-number slice
           # of reviews to a second model. All three arrive as variables so a
           # rollout is a repository-variable change, never a workflow edit:
@@ -1522,6 +1561,12 @@ jobs:
           DOCKER_CONTEXT: 'default'
           TMPDIR: '${{ steps.review_scratch.outputs.dir }}'
         run: |-
+          # On disposable container runners (uid=1000 with passwordless sudo),
+          # elevate this trusted step shell to root so the loopback model proxy
+          # stays root-owned and runuser drops to unprivileged review-agent.
+          if [ "${UNTRUSTED_PR:-false}" = 'true' ] && [ "$(id -u)" -ne 0 ] && [ -f "$0" ]; then
+            exec /usr/bin/sudo -n --preserve-env env "PATH=$PATH" /bin/bash --noprofile --norc -e -o pipefail "$0" "$@"
+          fi
           set -euo pipefail
           fail() {
             local message="$1"
@@ -1577,55 +1622,31 @@ jobs:
           # (R30-1).
           trap '[ -z "${OPENAI_PROXY_PID:-}" ] || { kill "$OPENAI_PROXY_PID" 2>/dev/null || true; wait "$OPENAI_PROXY_PID" 2>/dev/null || true; }; [ -z "${WATCHER_PID:-}" ] || { kill "${WATCHER_PID}" 2>/dev/null || true; wait "${WATCHER_PID}" 2>/dev/null || true; }; "${QWEN_CI_REAL_RM:-rm}" -rf "$LOG_PATH" 2>/dev/null || true; [ -z "$PROXY_BIN" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "$PROXY_BIN" 2>/dev/null || true; [ -z "${PROXY_STATE:-}" ] || /bin/rm -rf -- "$PROXY_STATE" || true; [ -z "${SALVAGE_DIR:-}" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}" 2>/dev/null || true; [ -z "${SUPERSEDE_KILL_DIR:-}" ] || "${QWEN_CI_REAL_RM:-rm}" -rf "${SUPERSEDE_KILL_DIR}" 2>/dev/null || true' EXIT
 
-          # Untrusted fork lane runs on the dedicated disposable self-hosted pool
-          # with zero GitHub secrets; the host manager injects a per-slot private
-          # model proxy URL and ephemeral bearer token outside the container.
-          if [ "$UNTRUSTED_PR" = 'true' ]; then
-            if [ "${RUNNER_ENVIRONMENT:-}" != 'self-hosted' ]; then
-              fail "Untrusted PR review must run on the dedicated self-hosted ephemeral pool."
-            fi
-            if [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${SECURITY_GITHUB_TOKEN:-}" ] || [ -n "${GITHUB_TOKEN:-}" ] || [ -n "${REVIEW_API_KEY_CANARY:-}" ]; then
-              fail "Untrusted PR review received an unexpected repository credential."
-            fi
-            OPENAI_BASE_URL="${QWEN_EPHEMERAL_MODEL_PROXY_URL:-}"
-            OPENAI_API_KEY="${QWEN_EPHEMERAL_MODEL_PROXY_TOKEN:-}"
-            unset QWEN_EPHEMERAL_MODEL_PROXY_URL QWEN_EPHEMERAL_MODEL_PROXY_TOKEN
-            if [ -z "$OPENAI_BASE_URL" ] || [ -z "$OPENAI_API_KEY" ]; then
-              fail "Ephemeral host model proxy URL and token are required on the untrusted review lane."
-            fi
-            if ! OPENAI_BASE_URL="$OPENAI_BASE_URL" node -e '
-              const net = require("node:net");
-              const u = new URL(process.env.OPENAI_BASE_URL);
-              if (u.protocol !== "http:" || !u.port || u.username || u.password) process.exit(1);
-              const h = u.hostname;
-              if (h === "127.0.0.1") process.exit(0);
-              if (!net.isIPv4(h)) process.exit(1);
-              const o = h.split(".").map(Number);
-              if (o[0] === 10 || (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || (o[0] === 192 && o[1] === 168)) process.exit(0);
-              process.exit(1);
-            ' 2>/dev/null; then
-              fail "Ephemeral host model proxy URL must target a private IPv4 HTTP endpoint."
-            fi
-            OPENAI_PROXY_HEALTH="$(curl --max-time 5 --noproxy '*' -fsS "${OPENAI_BASE_URL%/}/__health" || true)"
-            if [ "$OPENAI_PROXY_HEALTH" != 'ok' ]; then
-              fail "Ephemeral host model proxy health check failed."
-            fi
-            GH_TOKEN="$JOB_GH_TOKEN"
-          else
-            if [ -z "${OPENAI_API_KEY:-}" ]; then
-              fail "REVIEW_OPENAI_API_KEY secret is required for Qwen PR review."
-            fi
-            if [ -z "${OPENAI_BASE_URL:-}" ]; then
-              fail "REVIEW_OPENAI_BASE_URL secret is required for Qwen PR review."
-            fi
-            GH_TOKEN="$SECURITY_GITHUB_TOKEN"
-            if [ -z "${GH_TOKEN:-}" ]; then
-              fail "CI_BOT_PAT is required on the trusted review lane."
-            fi
+          if [ -z "${OPENAI_API_KEY:-}" ] && [ -z "${FORK_OPENAI_API_KEY:-}" ]; then
+            fail "REVIEW_OPENAI_API_KEY secret is required for Qwen PR review."
+          fi
+          if [ -z "${OPENAI_BASE_URL:-}" ]; then
+            fail "REVIEW_OPENAI_BASE_URL secret is required for Qwen PR review."
           fi
           if ! command -v qwen >/dev/null 2>&1; then
             fail "qwen CLI is required on the review runner."
           fi
+          # The trusted lane publishes from this same step, so GH_TOKEN must be
+          # exported for its own gh calls; the fork lane strips it again at the
+          # qwen invocation via `env -u`.
+          GH_TOKEN="$SECURITY_GITHUB_TOKEN"
+          if [ "$UNTRUSTED_PR" != 'true' ] && [ -z "${GH_TOKEN:-}" ]; then
+            fail "CI_BOT_PAT is required on the trusted review lane."
+          fi
+          # Fork lane: gh needs a working read credential for its PR state/head
+          # reads. The job token is safe here because the untrusted lane's job
+          # permissions are read-only; a sentinel credential makes every read
+          # fail with Bad credentials (R1-12).
+          if [ "$UNTRUSTED_PR" = 'true' ]; then
+            GH_TOKEN="$JOB_GH_TOKEN"
+            OPENAI_API_KEY="$FORK_OPENAI_API_KEY"
+          fi
+          unset FORK_OPENAI_API_KEY
           export GH_TOKEN
           readonly SECURITY_GITHUB_TOKEN GH_TOKEN
 
@@ -1953,10 +1974,15 @@ jobs:
             git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"
             git -C "$AGENT_WORKSPACE" remote set-url origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
             mkdir -p "$QWEN_HOME"
-            chmod 0700 "$QWEN_HOME" "$TMPDIR"
-            if [ -e /var/run/docker.sock ]; then
-              fail "Untrusted ephemeral review container must not expose /var/run/docker.sock"
-            fi
+            chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"
+            IFS=: read -r -a root_path_dirs <<< "$PATH"
+            for protected_path in "$PROXY_BIN" "$GITHUB_WORKSPACE" "$(dirname "$GITHUB_WORKSPACE")" "$RUNNER_TEMP" \
+              "$GITHUB_OUTPUT" "$GITHUB_ENV" "$GITHUB_PATH" "$GITHUB_STEP_SUMMARY" \
+              "$(dirname "$GITHUB_OUTPUT")" /var/run/docker.sock "${root_path_dirs[@]}"; do
+              if runuser -u review-agent -- test -w "$protected_path"; then
+                fail "Fork agent can write to a protected runner path: $protected_path"
+              fi
+            done
           fi
 
           case "$TIMEOUT_MINUTES" in
@@ -2313,7 +2339,32 @@ jobs:
           export OPENAI_MODEL OPENAI_BASE_URL OPENAI_API_KEY
           REVIEW_ENDPOINT_HOST="$(openai_base_host)"
           if [ "$FORK_LIFECYCLE_REVIEW" = 'true' ]; then
+            PROXY_STATE="$(mktemp -d /tmp/qwen-review-proxy.XXXXXX)"
+            proxy_key="$PROXY_STATE/key"
+            printf '%s' "$OPENAI_API_KEY" > "$proxy_key"
+            unset OPENAI_API_KEY
+            PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+            proxy_port_file="$PROXY_STATE/port"
+            PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
+              UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
+              OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
+              HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
+              HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
+              NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost" \
+              no_proxy="${no_proxy:+${no_proxy},}127.0.0.1,localhost" \
+              NODE_USE_ENV_PROXY=1 \
+              node .github/scripts/ci/review-openai-proxy.cjs &
+            OPENAI_PROXY_PID="$!"
+            for _ in {1..20}; do [ -s "$proxy_port_file" ] && break; sleep 0.5; done
+            OPENAI_PROXY_PORT="$(cat "$proxy_port_file" 2>/dev/null || true)"
+            [ "${OPENAI_PROXY_PORT:-}" ] || fail 'The model proxy did not publish a loopback port.'
+            OPENAI_PROXY_HEALTH="$(curl --max-time 5 --noproxy '*' -fsS "http://127.0.0.1:${OPENAI_PROXY_PORT}/__health")" &&
+              [ "$OPENAI_PROXY_HEALTH" = 'ok' ] || fail 'The model proxy health check failed.'
+            /bin/rm -f -- "$proxy_key"
+            OPENAI_BASE_URL="http://127.0.0.1:${OPENAI_PROXY_PORT}"
+            OPENAI_API_KEY="${PROXY_TOKEN}"
             unset REVIEW_API_KEY_CANARY REVIEW_BASE_URL_CANARY
+            export OPENAI_API_KEY OPENAI_BASE_URL
           fi
           # The run's own record of which cohort served this review: the model
           # is not carried anywhere else a later comparison could read it (the
@@ -2471,9 +2522,9 @@ jobs:
               -u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN
             )
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
-              /bin/rm -f -- "$TMPDIR/review.json" || fail 'Could not clear the previous fork review draft.'
+              runuser -u review-agent -- /bin/rm -f -- "$TMPDIR/review.json" || fail 'Could not clear the previous fork review draft.'
               AGENT_ENV=(
-                "HOME=${HOME:-/home/node}" "USER=${USER:-node}" "PATH=$PATH" "TMPDIR=$TMPDIR"
+                "HOME=/home/review-agent" "USER=review-agent" "PATH=$PATH" "TMPDIR=$TMPDIR"
                 "GH_TOKEN=$GH_TOKEN"
                 "REVIEW_IDENTITY_LOGIN=${REVIEW_IDENTITY_LOGIN:-}"
                 "GITHUB_WORKSPACE=$AGENT_WORKSPACE" "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
@@ -2503,7 +2554,7 @@ jobs:
                 "QWEN_REVIEW_DEADLINE_EPOCH=$QWEN_REVIEW_DEADLINE_EPOCH"
                 "QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=$QWEN_REVIEW_DEADLINE_RESERVE_SECONDS"
               )
-              AGENT_LAUNCH=(env -i "${AGENT_ENV[@]}"
+              AGENT_LAUNCH=(runuser -u review-agent -- env -i "${AGENT_ENV[@]}"
                 /bin/bash --noprofile --norc -c 'cd -- "$GITHUB_WORKSPACE" && exec "$@"' agent-launch)
             fi
             set +e
@@ -2707,6 +2758,7 @@ jobs:
             # cede the agent could forge suppresses this review with the job
             # green. Fork-only: the trusted lanes have no review-agent user.
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              chgrp review-agent "$tmp" 2>/dev/null || true
               chmod 0640 "$tmp" 2>/dev/null || true
             fi
             printf '%s' "$2" > "$tmp" && "${QWEN_CI_REAL_MV:-mv}" -f "$tmp" "$1" && return 0
@@ -2736,7 +2788,11 @@ jobs:
             # writes are: a vanished SALVAGE_DIR must degrade to the
             # START_TS fallback, not a red abort of the retry.
             "${QWEN_CI_REAL_RM:-rm}" -rf "${SALVAGE_DIR}/compose-seen" "${SALVAGE_DIR}/attempt-start"
-            "${QWEN_CI_REAL_RM:-rm}" -rf "${COMPOSED_ARTIFACT:-}"
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              /usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"
+            else
+              "${QWEN_CI_REAL_RM:-rm}" -rf "${COMPOSED_ARTIFACT:-}"
+            fi
             write_signal "${SALVAGE_DIR}/attempt-start" \
               "$("${QWEN_CI_REAL_DATE:-date}" +%s)" || true
           }
@@ -2778,6 +2834,9 @@ jobs:
           supersede_watcher() {
             local live_head compose_seen elapsed attempt_start run_elapsed attempt_budget attempt_pgid
             local -a composed_reader=("${QWEN_CI_REAL_NODE:-node}")
+            if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              composed_reader=(/usr/sbin/runuser -u review-agent -- "${composed_reader[@]}")
+            fi
             while "${QWEN_CI_REAL_SLEEP:-sleep}" "$SALVAGE_POLL_SECONDS"; do
               # Self-bound stays per RUN: the watcher must stop acting past
               # the whole budget even though eligibility is per attempt.
@@ -2970,6 +3029,7 @@ jobs:
             # fork-only: the trusted lanes share this job and have no
             # review-agent user (R3-2).
             if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
+              chgrp review-agent "$SALVAGE_DIR" 2>/dev/null || true
               chmod 0750 "$SALVAGE_DIR" 2>/dev/null || true
             fi
             supersede_watcher &
@@ -3752,7 +3812,11 @@ jobs:
           echo "dir=${STAGE}" >> "${GITHUB_OUTPUT}"
           if [ "${UNTRUSTED_PR:-false}" = 'true' ]; then
             draft="$STAGE/qwen-review-pr-${PR_NUMBER}-review.json"
-            if [ -L "$REVIEW_SCRATCH/review.json" ] || [ ! -f "$REVIEW_SCRATCH/review.json" ] || ! timeout 5s /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
+            stage_root=()
+            if [ "$(id -u)" -ne 0 ]; then
+              stage_root=(/usr/bin/sudo -n)
+            fi
+            if [ -L "$REVIEW_SCRATCH/review.json" ] || [ ! -f "$REVIEW_SCRATCH/review.json" ] || ! ${stage_root[@]+"${stage_root[@]}"} timeout 5s /usr/sbin/runuser -u review-agent -- /usr/bin/head -c 8388609 -- "$REVIEW_SCRATCH/review.json" > "$draft" 2>/dev/null; then
               rm -f -- "$draft"
             fi
             exit 0

@@ -187,13 +187,16 @@ describe('qwen pr review runner routing', () => {
   });
 
   it('isolates the long-running review job on self-hosted pools with fail-closed ephemeral gating', () => {
+    // Review and autofix use separate runner pools; untrusted forks run inside
+    // disposable ecs-qwen-ephemeral containers when enabled and never fall back
+    // to GitHub-hosted runners.
     const jobs = parse(workflow).jobs;
     const delayJob = jobs['delay-automatic-review'];
     const reviewJob = jobs['review-pr'];
     const runsOn = String(reviewJob['runs-on']);
 
     expect(runsOn).toBe(
-      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && (needs.review-trust.outputs.untrusted == \'true\' && fromJSON(\'["self-hosted", "ecs-review-ephemeral"]\') || fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\')) || fromJSON(\'["ubuntu-latest"]\') }}',
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && (needs.review-trust.outputs.untrusted == \'true\' && fromJSON(\'["self-hosted", "ecs-qwen-ephemeral"]\') || fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\')) || fromJSON(\'["ubuntu-latest"]\') }}',
     );
     expect(reviewJob.container).toBeUndefined();
     expect(delayJob.needs).toContain('review-trust');
@@ -312,32 +315,35 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).toContain(
       'git clone --shared -- "$GITHUB_WORKSPACE" "$AGENT_WORKSPACE"',
     );
-    expect(review.run).toContain('chmod 0700 "$QWEN_HOME" "$TMPDIR"');
-    expect(review.run).toContain('if [ -e /var/run/docker.sock ]; then');
+    expect(review.run).toContain(
+      'chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"',
+    );
+    expect(review.run).toContain(
+      'runuser -u review-agent -- test -w "$protected_path"',
+    );
     expect(review.env.OPENAI_API_KEY).toBe(
       "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_API_KEY || '' }}",
     );
-    expect(review.env.OPENAI_BASE_URL).toBe(
-      "${{ needs.review-trust.outputs.untrusted != 'true' && secrets.REVIEW_OPENAI_BASE_URL || '' }}",
-    );
-    expect(review.env.FORK_OPENAI_API_KEY).toBeUndefined();
     expect(review.env.REVIEW_API_KEY_CANARY).toContain(
       "needs.review-trust.outputs.untrusted != 'true'",
     );
     expect(review.env.GITHUB_TOKEN).toContain(
       "!= 'true' && secrets.CI_BOT_PAT || ''",
     );
-    expect(parse(workflow).jobs['review-pr'].container).toBeUndefined();
-    expect(review.run).toContain(
-      'OPENAI_BASE_URL="${QWEN_EPHEMERAL_MODEL_PROXY_URL:-}"',
+    const installTools = parse(workflow).jobs['review-pr'].steps.find(
+      (s) => s.name === 'Install isolated review tools',
     );
-    expect(review.run).toContain(
-      'OPENAI_API_KEY="${QWEN_EPHEMERAL_MODEL_PROXY_TOKEN:-}"',
+    expect(installTools?.run).toContain(
+      'if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
     );
-    expect(review.run).toContain(
-      'unset QWEN_EPHEMERAL_MODEL_PROXY_URL QWEN_EPHEMERAL_MODEL_PROXY_TOKEN',
+    expect(installTools?.run).toContain('[ -e /var/run/docker.sock ]');
+    expect(installTools?.run).toContain(
+      '/usr/sbin/runuser -u review-agent -- sudo -n true',
     );
-    expect(review.run).toContain('AGENT_LAUNCH=(env -i "${AGENT_ENV[@]}"');
+    expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
+    expect(review.run).toContain(
+      'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
+    );
     const start = review.run.indexOf('AGENT_ENV=(');
     const end = review.run.indexOf('set +e', start);
     expect(start).toBeGreaterThan(-1);
@@ -349,7 +355,6 @@ describe('qwen pr review runner routing', () => {
       'OPENAI_PROXY_PORT',
       'PROXY_TOKEN',
       'FORK_OPENAI_API_KEY',
-      'QWEN_EPHEMERAL_MODEL_PROXY_TOKEN',
       'UPSTREAM_API_KEY',
       'SECURITY_GITHUB_TOKEN',
       'GITHUB_TOKEN',
@@ -359,6 +364,7 @@ describe('qwen pr review runner routing', () => {
     ]) {
       expect(agentLaunch).not.toContain(secret);
     }
+    expect(review.run).toContain('OPENAI_API_KEY="${PROXY_TOKEN}"');
     expect(review.run).toContain('-u ACTIONS_ID_TOKEN_REQUEST_TOKEN');
     expect(review.run).not.toContain('UPSTREAM_API_KEY="$');
     expect(review.run).not.toContain('/usr/bin/docker run --detach');
@@ -443,8 +449,15 @@ describe('qwen pr review runner routing', () => {
       expect(forkEnvNames).not.toContain(name);
     }
 
-    expect(review.run).not.toContain('runuser -u review-agent');
-    expect(review.run).not.toContain('chown review-agent');
+    // The supersede signals are root-owned 0700; handing the directory to the
+    // unprivileged agent would let it forge the cede marker (R3-2). It gets
+    // READ access instead, on the fork lane only — the trusted lanes share
+    // this job and have no review-agent user.
+    expect(review.run).not.toContain(
+      'runuser -u review-agent -- test -w "$SALVAGE_DIR"',
+    );
+    expect(review.run).not.toContain('chown review-agent "$SALVAGE_DIR"');
+    expect(review.run).toContain('chgrp review-agent "$SALVAGE_DIR"');
     expect(review.run).toContain('chmod 0750 "$SALVAGE_DIR"');
 
     // Every step in this job that hands out the bot PAT must refuse the fork
@@ -4286,7 +4299,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       'gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"',
     );
     const refusalStart = preflight.run.indexOf(
-      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then`,
+      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${VERIFIED_WRITE_PERMISSION:-}" != 'true' ] && [ "\${UNTRUSTED_PR:-false}" != 'true' ]; then`,
     );
     expect(refusalStart).toBeGreaterThan(-1);
     const refusal = preflight.run.slice(
@@ -7789,10 +7802,10 @@ describe('review supersede salvage (#10110)', () => {
         }
       };
 
-      // The marker the agent reads is 0640 on the untrusted lane without
-      // requiring a separate review-agent group (the disposable container runs
-      // as unprivileged node).
-      expect(writeSignal('true')).toEqual({ mode: '640', chgrpRan: false });
+      // The marker the agent reads is 0640, not the 0600 the root umask
+      // leaves — the chmod runs after the (failing) chgrp, so a reorder or a
+      // dropped line reddens here.
+      expect(writeSignal('true')).toEqual({ mode: '640', chgrpRan: true });
 
       // The trusted lanes share the job and have no review-agent user: the
       // same write must not touch the marker's group at all ("false" and a
@@ -8886,7 +8899,10 @@ describe('review supersede salvage (#10110)', () => {
       'COMPOSED_ARTIFACT="${AGENT_WORKSPACE}/.qwen/tmp/qwen-review-pr-${PR_NUMBER}-composed.json"',
     );
     expect(run).toContain(
-      '"${QWEN_CI_REAL_RM:-rm}" -rf "${COMPOSED_ARTIFACT:-}"',
+      'composed_reader=(/usr/sbin/runuser -u review-agent -- "${composed_reader[@]}")',
+    );
+    expect(run).toContain(
+      '/usr/sbin/runuser -u review-agent -- /bin/rm -rf -- "$COMPOSED_ARTIFACT"',
     );
     const cli = readFileSync('packages/cli/src/commands/review/run.ts', 'utf8');
     expect(cli).toContain('`qwen-review-pr-${cls.number}-composed.json`');

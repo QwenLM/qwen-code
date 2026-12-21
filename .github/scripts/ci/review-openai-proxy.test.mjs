@@ -566,3 +566,48 @@ test('run-with-openai-proxy.sh fails closed when the bridge gateway is empty', (
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('falls back to native NODE_USE_ENV_PROXY when bundled undici is absent', async (t) => {
+  if (!process.allowedNodeEnvironmentFlags.has('--use-env-proxy')) {
+    t.skip('Node version does not support --use-env-proxy');
+    return;
+  }
+  const dir = mkdtempSync(join(tmpdir(), 'review-openai-proxy-env-'));
+  const portFile = join(dir, 'port');
+  const keyFile = join(dir, 'key');
+  writeFileSync(keyFile, 'file-upstream-key');
+  let child;
+  try {
+    child = spawn(process.execPath, [proxy], {
+      env: {
+        ...process.env,
+        HTTP_PROXY: 'http://127.0.0.1:9',
+        NO_PROXY: '127.0.0.1,localhost',
+        NODE_USE_ENV_PROXY: '1',
+        UNDICI_MODULE: join(dir, 'missing-undici'),
+        PROXY_TOKEN: 'short-run-token',
+        UPSTREAM_API_KEY_FILE: keyFile,
+        UPSTREAM_BASE_URL: 'http://127.0.0.1:9/v1',
+        OPENAI_PROXY_PORT: '0',
+        OPENAI_PROXY_PORT_FILE: portFile,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    for (
+      let attempt = 0;
+      attempt < 100 && !statSync(portFile, { throwIfNoEntry: false });
+      attempt++
+    ) {
+      await sleep(20);
+    }
+    const port = Number(readFileSync(portFile, 'utf8'));
+    assert.ok(port > 0);
+    const health = await fetch(`http://127.0.0.1:${port}/__health`);
+    assert.equal(health.status, 200);
+    assert.equal(await health.text(), 'ok');
+  } finally {
+    child?.kill();
+    if (child && child.exitCode === null) await once(child, 'exit');
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
