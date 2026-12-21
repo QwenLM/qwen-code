@@ -65,6 +65,7 @@ import {
   estimateDaemonTranscriptBlockBytes,
   normalizeDaemonEvent,
   UNRECOGNIZED_DIAGNOSTICS_LIMIT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
 } from '@qwen-code/sdk/daemon';
 import {
   DaemonSessionProvider,
@@ -4893,45 +4894,111 @@ describe('DaemonSessionProvider', () => {
     expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
   });
 
-  it('updates session connection capabilities after a workspace refresh', async () => {
-    sdkMocks.sessions.push(createMockSession());
-    let connection: DaemonConnectionState | undefined;
-    let refreshCapabilities: (() => Promise<unknown>) | undefined;
+  it.each(['workspace', 'standalone'] as const)(
+    'refreshes the workspace list once after a live registration from a %s chat',
+    async (kind) => {
+      const registration: DaemonEvent = {
+        id: 25,
+        v: 1,
+        type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+        data: { sessionId: 'session-1' },
+        originatorClientId: 'client-1',
+        promptId: 'prompt-1',
+      };
+      let publish!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        publish = resolve;
+      });
+      const session = createMockSession({
+        lastEventId: 20,
+        ...(kind === 'standalone'
+          ? {
+              session: {
+                sessionId: 'session-1',
+                workspaceCwd: '/mock-workspace',
+                sourceType: 'standalone',
+                context: { kind: 'standalone' },
+                workingDirectory: { state: 'ready' },
+              },
+            }
+          : {}),
+        events: async function* ({ signal }: { signal?: AbortSignal } = {}) {
+          await ready;
+          yield { ...registration, id: 21 };
+          yield replayComplete;
+          yield {
+            ...registration,
+            id: 23,
+            originatorClientId: 'another-client',
+          };
+          yield {
+            ...registration,
+            id: 24,
+            data: { sessionId: 'another-chat' },
+          };
+          yield registration;
+          session.setLastEventId(registration.id);
+          yield registration;
+          yield { ...registration, id: 22 };
+          await untilAborted(signal);
+        },
+      });
+      sdkMocks.sessions.push(session);
+      let connection: DaemonConnectionState | undefined;
+      let workspaces: unknown;
+      function Harness() {
+        connection = useDaemonConnection();
+        workspaces = useOptionalDaemonWorkspace()?.capabilities?.workspaces;
+        return null;
+      }
 
-    function Harness() {
-      connection = useDaemonConnection();
-      refreshCapabilities = useOptionalDaemonWorkspace()?.refreshCapabilities;
-      return null;
-    }
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      await act(async () => {
+        root?.render(
+          <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4170">
+            <DaemonSessionProvider
+              sessionId={session.sessionId}
+              sessionContext={
+                kind === 'standalone'
+                  ? { kind: 'standalone' }
+                  : { kind: 'workspace', cwd: session.workspaceCwd }
+              }
+              suppressOwnUserEcho
+            >
+              <Harness />
+            </DaemonSessionProvider>
+          </DaemonWorkspaceProvider>,
+        );
+      });
+      const newWorkspace = {
+        id: 'new-project',
+        cwd: '/new-project',
+        trusted: false,
+      };
+      expect(connection?.sessionId).toBe('session-1');
+      expect(sdkMocks.capabilities).toHaveBeenCalledTimes(1);
+      sdkMocks.capabilities.mockResolvedValueOnce({
+        workspaceCwd: '/mock-workspace',
+        features: ['workspace_runtime_removal'],
+        workspaces: [newWorkspace],
+      });
 
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => {
-      root?.render(
-        <DaemonWorkspaceProvider baseUrl="http://127.0.0.1:4170">
-          <DaemonSessionProvider suppressOwnUserEcho>
-            <Harness />
-          </DaemonSessionProvider>
-        </DaemonWorkspaceProvider>,
+      await act(async () => {
+        publish();
+        await flushPromises();
+      });
+
+      expect(sdkMocks.capabilities).toHaveBeenCalledTimes(2);
+      expect(workspaces).toEqual([newWorkspace]);
+      expect(connection?.capabilities?.features).toContain(
+        'workspace_runtime_removal',
       );
-    });
-    await act(async () => {
-      await flushPromises();
-    });
-    sdkMocks.capabilities.mockResolvedValueOnce({
-      workspaceCwd: '/mock-workspace',
-      features: ['workspace_runtime_removal'],
-    });
-
-    await act(async () => {
-      await refreshCapabilities?.();
-    });
-
-    expect(connection?.capabilities?.features).toContain(
-      'workspace_runtime_removal',
-    );
-  });
+      expect(connection?.sessionId).toBe('session-1');
+      expect(session.detach).not.toHaveBeenCalled();
+    },
+  );
 
   it.each([
     ['session-1', undefined, 12],

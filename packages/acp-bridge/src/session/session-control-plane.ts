@@ -160,6 +160,7 @@ import {
   SessionRestoreTimeoutError,
   createIdleWorkspaceExtensionsStatus,
   createIdleWorkspaceHooksStatus,
+  PROJECT_MANAGEMENT_META_KEY,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SKIP_RETRY_DELAY_EXT_METHOD,
@@ -1064,6 +1065,7 @@ interface SessionEntry {
    * inline session updates / permission requests can safely inherit this id.
    */
   activePromptOriginatorClientId?: string;
+  activePromptCanManageProjects?: boolean;
   /** True while a prompt is executing on the FIFO, regardless of whether
    *  an originator clientId is known. Used by the session reaper to avoid
    *  killing sessions mid-prompt. */
@@ -3723,6 +3725,7 @@ export function createSessionControlPlane(
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
+    delete entry.activePromptCanManageProjects;
     if (entry.promptActive) {
       entry.promptActive = false;
       activePromptCounter--;
@@ -5228,6 +5231,7 @@ export function createSessionControlPlane(
       },
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
+      opts.projectManagement,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5442,6 +5446,7 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
+    projectManagement: opts.projectManagement !== undefined,
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
       : {}),
@@ -12214,6 +12219,23 @@ export function createSessionControlPlane(
                 const isContinue = context?.continue === true;
                 const isRestoreAskUserQuestion =
                   context?.restoreAskUserQuestion === true;
+                const projectManagementAllowed =
+                  opts.projectManagement?.available() === true &&
+                  context?.localProjectOperator === true &&
+                  context.userPrompt === true &&
+                  context.promptSource === undefined &&
+                  context.channelPrompt !== true &&
+                  originatorClientId !== undefined &&
+                  entry.clientIds.has(originatorClientId) &&
+                  !isPromotedMidTurn &&
+                  !isRetry &&
+                  !isContinue &&
+                  !isRestoreAskUserQuestion &&
+                  entry.parentSessionId === undefined &&
+                  entry.sourceId === undefined &&
+                  (entry.sourceType === undefined ||
+                    entry.sourceType === 'default' ||
+                    entry.sourceType === 'standalone');
                 const promptRequest = (() => {
                   const copy = {
                     ...normalized,
@@ -12279,6 +12301,10 @@ export function createSessionControlPlane(
                   delete meta[CHANNEL_PROMPT_META_KEY];
                   delete meta[CHANNEL_OUTPUT_MODE_META_KEY];
                   delete meta[CHANNEL_WORKFLOW_ORIGIN_META_KEY];
+                  delete meta[PROJECT_MANAGEMENT_META_KEY];
+                  if (projectManagementAllowed) {
+                    meta[PROJECT_MANAGEMENT_META_KEY] = true;
+                  }
                   delete meta['qwen.goalProposalApproval'];
                   const asyncQuestions =
                     meta['qwen.asyncUserQuestions'] === true;
@@ -12385,6 +12411,7 @@ export function createSessionControlPlane(
                 entry.promptActive = true;
                 statusCache.onPromptStart(entry.events);
                 entry.activePromptId = pendingEntry.promptId;
+                entry.activePromptCanManageProjects = projectManagementAllowed;
                 entry.artifacts.resolveTurnOrder(pendingEntry.promptId);
                 delete entry.cancelBroadcastWithoutPrompt;
                 clearSessionRetryStatus(entry);

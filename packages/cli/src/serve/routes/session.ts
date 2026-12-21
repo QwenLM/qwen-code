@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isLocalProjectOperator } from './local-project-operator.js';
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import {
   getServeSandboxSessionRequestError,
@@ -7355,6 +7356,9 @@ export function registerSessionRoutes(
                   idempotencyKey,
                   requestDeadlineMs,
                   clientId,
+                  ...(isLocalProjectOperator(req)
+                    ? { localProjectOperator: true as const }
+                    : {}),
                   delivery,
                   signal: abort.signal,
                   onPromptId: (promptId) =>

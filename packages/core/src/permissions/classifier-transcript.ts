@@ -35,6 +35,7 @@ import type { Content, Part } from '@google/genai';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import {
   canonicalToolName,
+  CREATE_PROJECT_TOOL_NAME,
   resolveBuiltinToolName,
   resolveRegisteredToolName,
   ToolNames,
@@ -366,8 +367,13 @@ function projectFunctionArgs(
   if (projected && typeof projected === 'object') return projected;
   const normalizedName =
     resolveBuiltinToolName(name.trim()) ?? name.trim().toLowerCase();
-  // A resumed session may no longer have this tool's empty projection.
-  if (normalizedName === ToolNames.ASK_USER_QUESTION_ASYNC) return {};
+  // A later prompt may no longer have the originating tool's projection.
+  if (
+    normalizedName === ToolNames.ASK_USER_QUESTION_ASYNC ||
+    normalizedName === CREATE_PROJECT_TOOL_NAME
+  ) {
+    return {};
+  }
   if (canonicalToolName(normalizedName) === ToolNames.TOOL_CALL) {
     const rawTargetName = rawArgs['name'];
     if (typeof rawTargetName !== 'string') return {};

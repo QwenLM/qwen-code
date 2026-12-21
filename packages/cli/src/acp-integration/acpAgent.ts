@@ -540,6 +540,7 @@ import {
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
 import {
   ACP_PREFLIGHT_KINDS,
+  PROJECT_MANAGEMENT_META_KEY,
   STATUS_SCHEMA_VERSION,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
@@ -7908,6 +7909,13 @@ class QwenAgent implements Agent {
       suppliedGoalProposalApproval === true
     ) {
       meta['qwen.goalProposalApproval'] = true;
+    }
+    if (
+      !this.isTrustedManagedParent() ||
+      this.clientCapabilities?._meta?.[PROJECT_MANAGEMENT_META_KEY] !== true ||
+      meta[PROJECT_MANAGEMENT_META_KEY] !== true
+    ) {
+      delete meta[PROJECT_MANAGEMENT_META_KEY];
     }
     delete meta[DAEMON_CHANNEL_DELIVERY_META_KEY];
     // The user-facing display projection is caller-controlled metadata; honor

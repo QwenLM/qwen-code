@@ -24,7 +24,7 @@ import {
 } from '../utils/memory-constants.js';
 import type { PermissionDeniedReason } from '../hooks/types.js';
 export type { PermissionDeniedReason } from '../hooks/types.js';
-import { ToolNames } from '../tools/tool-names.js';
+import { CREATE_PROJECT_TOOL_NAME, ToolNames } from '../tools/tool-names.js';
 import { getToolCallRepeatKey } from '../tools/tool-call-repeat-key.js';
 import type {
   AnyToolInvocation,
@@ -920,7 +920,10 @@ export async function evaluateAutoMode(
 
   const result: ClassifierResult = await classifyAction({
     toolName: input.ctx.toolName,
-    toolParams: input.toolParams,
+    toolParams:
+      input.ctx.toolName === CREATE_PROJECT_TOOL_NAME
+        ? (input.ctx.toolParams ?? input.toolParams)
+        : input.toolParams,
     messages: input.messages,
     trustedUserAnswers: input.trustedUserAnswers,
     config: input.config,

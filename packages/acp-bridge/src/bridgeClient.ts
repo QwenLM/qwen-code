@@ -47,7 +47,10 @@ import type { BridgeEvent, EventBus } from './eventBus.js';
 // Wire constants shared with the child-side caller (`Session.ts`) and, for the
 // SSE event type, the SDK validator + browser consumer — single sources of truth
 // so a rename can't silently break the protocol.
-import { MID_TURN_MESSAGE_INJECTED_EVENT } from './daemonEventTypes.js';
+import {
+  MID_TURN_MESSAGE_INJECTED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
+} from './daemonEventTypes.js';
 import {
   parseBackgroundNotificationTurn,
   ACTIVE_WORK_HEARTBEAT_VERSION,
@@ -126,6 +129,7 @@ import {
   isValidSubSessionBaseRef,
   mergeSubSessionDependencies,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
+import type { ProjectOperation } from './bridgeOptions.js';
 import type { BridgeFileSystem } from './bridgeFileSystem.js';
 import { CANCEL_VOTE_SENTINEL } from './permission/permissionMediator.js';
 import {
@@ -313,6 +317,51 @@ function isDaemonLinkName(value: unknown): value is string {
   return (
     typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value)
   );
+}
+
+function parseProjectOperation(value: unknown): ProjectOperation {
+  if (isRecord(value)) {
+    const { action, id, name, kind, path, url, expectedDirectory } = value;
+    const only = (...keys: string[]) =>
+      Object.keys(value).every((key) => keys.includes(key));
+    if (action === 'list' && only('action')) return { action };
+    if (typeof id === 'string' && id.length > 0 && id.length <= 256) {
+      if (action === 'remove' && only('action', 'id')) return { action, id };
+      if (
+        action === 'rename' &&
+        typeof name === 'string' &&
+        only('action', 'id', 'name')
+      )
+        return { action, id, name };
+    }
+    if (
+      action === 'create' &&
+      typeof path === 'string' &&
+      (name === undefined || typeof name === 'string') &&
+      only('action', 'kind', 'path', 'name', 'url', 'expectedDirectory') &&
+      isRecord(expectedDirectory) &&
+      typeof expectedDirectory['dev'] === 'string' &&
+      /^[0-9]{1,20}$/.test(expectedDirectory['dev']) &&
+      typeof expectedDirectory['ino'] === 'string' &&
+      /^[0-9]{1,20}$/.test(expectedDirectory['ino']) &&
+      (kind === 'git'
+        ? typeof url === 'string'
+        : (kind === 'empty' || kind === 'existing') && url === undefined)
+    ) {
+      return {
+        action,
+        kind: kind as 'git' | 'empty' | 'existing',
+        path,
+        expectedDirectory: {
+          dev: expectedDirectory['dev'],
+          ino: expectedDirectory['ino'],
+        },
+        ...(name === undefined ? {} : { name }),
+        ...(typeof url === 'string' ? { url } : {}),
+      };
+    }
+  }
+  throw RequestError.invalidParams(undefined, 'Invalid project operation.');
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -867,6 +916,8 @@ export interface BridgeClientSessionEntry {
   /** Admitted id for the prompt currently executing on this session. */
   activePromptId?: string;
   activePromptOriginatorClientId?: string;
+  activePromptCanManageProjects?: boolean;
+  activePromptTerminal?: { promptId: string; promise: Promise<void> };
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   /**
    * True while the bridge drives a model roundtrip; the
@@ -1193,6 +1244,7 @@ export class BridgeClient implements Client {
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
     private readonly onSessionReference?: BridgeOptions['onSessionReference'],
+    private readonly projectManagement?: BridgeOptions['projectManagement'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1278,6 +1330,42 @@ export class BridgeClient implements Client {
       }
       permissionOriginator = workflowOriginatorClientId;
     }
+    const isProjectRemoval =
+      params.toolCall._meta?.['toolName'] === 'remove_project';
+    const input = params.toolCall.rawInput;
+    const removalId =
+      isProjectRemoval && isRecord(input) && typeof input['id'] === 'string'
+        ? input['id']
+        : undefined;
+    const removalTarget =
+      removalId &&
+      permissionPromptId &&
+      !appClientId &&
+      !backgroundTurn &&
+      !goalTurnId &&
+      !backgroundWorkflowApproval &&
+      this.canManageProjects(entry, permissionPromptId)
+        ? this.projectManagement?.bindRemovalTarget(removalId)
+        : undefined;
+    if (isProjectRemoval && !removalTarget) {
+      return { outcome: { outcome: 'cancelled' } };
+    }
+    const targetIsCurrent = removalTarget?.isCurrent;
+    const toolCall = removalTarget
+      ? {
+          ...params.toolCall,
+          title: `Remove project ${JSON.stringify(removalTarget.name)}`,
+          content: [
+            {
+              type: 'content' as const,
+              content: {
+                type: 'text' as const,
+                text: `Remove ${JSON.stringify(removalTarget.name)} at ${JSON.stringify(removalTarget.path)} from the sidebar. The folder and its files will be kept.`,
+              },
+            },
+          ],
+        }
+      : params.toolCall;
     // Reserve model permission capacity within the existing session cap.
     if (
       appClientId &&
@@ -1302,7 +1390,13 @@ export class BridgeClient implements Client {
     // this prompt. The mediator validates the voter's `optionId`
     // against this set so a malicious client can't forge an option
     // (e.g. `ProceedAlways*`) the agent intentionally hid.
-    const options = Array.isArray(params.options) ? params.options : [];
+    const offeredOptions = Array.isArray(params.options) ? params.options : [];
+    const options = isProjectRemoval
+      ? offeredOptions.filter(
+          (option) =>
+            option.optionId === 'proceed_once' || option.kind === 'reject_once',
+        )
+      : offeredOptions;
     const allowedOptionIds = new Set(
       options.map((o: { optionId?: unknown }) => String(o.optionId ?? '')),
     );
@@ -1333,7 +1427,7 @@ export class BridgeClient implements Client {
         ...(backgroundTurn ? { backgroundTurn } : {}),
         requestId,
         sessionId: entry.sessionId,
-        toolCall: params.toolCall,
+        toolCall,
         options,
       },
       ...(permissionOriginator
@@ -1347,6 +1441,7 @@ export class BridgeClient implements Client {
     try {
       interaction = pendingInteractionFromRequest(requestId, {
         ...params,
+        toolCall,
         options,
       });
     } catch (error) {
@@ -1375,6 +1470,30 @@ export class BridgeClient implements Client {
         record,
         this.permissionTimeoutMs,
       );
+      if (
+        isProjectRemoval &&
+        resolution.kind === 'option' &&
+        resolution.optionId === 'proceed_once' &&
+        removalId &&
+        targetIsCurrent &&
+        permissionPromptId
+      ) {
+        if (
+          !this.canManageProjects(entry, permissionPromptId) ||
+          !targetIsCurrent()
+        ) {
+          return { outcome: { outcome: 'cancelled' } };
+        }
+        let batch = this.removalApprovals.get(entry);
+        if (batch?.promptId !== permissionPromptId) {
+          batch = { promptId: permissionPromptId, approvals: new Map() };
+          this.removalApprovals.set(entry, batch);
+        }
+        batch.approvals.set(params.toolCall.toolCallId, {
+          id: removalId,
+          targetIsCurrent,
+        });
+      }
       return resolutionToAcpResponse(resolution);
     } finally {
       entry.pendingPermissionIds.delete(requestId);
@@ -1881,6 +2000,9 @@ export class BridgeClient implements Client {
     }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.projectOperation) {
+      return this.handleProjectOperation(params);
     }
     if (method === SERVE_CONTROL_EXT_METHODS.sessionReference) {
       if (!this.onSessionReference) throw RequestError.methodNotFound(method);
@@ -3031,6 +3153,102 @@ export class BridgeClient implements Client {
       );
     }
     return callerSessionId;
+  }
+
+  private readonly removalApprovals = new WeakMap<
+    BridgeClientSessionEntry,
+    {
+      promptId: string;
+      approvals: Map<string, { id: string; targetIsCurrent: () => boolean }>;
+    }
+  >();
+
+  private canManageProjects(
+    entry: BridgeClientSessionEntry,
+    promptId: string,
+  ): boolean {
+    return (
+      entry.activePromptCanManageProjects === true &&
+      entry.promptActive === true &&
+      entry.activePromptId === promptId &&
+      entry.activePromptOriginatorClientId !== undefined &&
+      entry.clientIds.has(entry.activePromptOriginatorClientId) &&
+      this.ownsSession(entry.sessionId) &&
+      this.resolveEntry(entry.sessionId) === entry &&
+      ownsActivePrompt(entry, promptId) &&
+      this.projectManagement?.available() === true
+    );
+  }
+
+  private async handleProjectOperation(
+    params: Record<string, unknown>,
+  ): Promise<Record<string, unknown>> {
+    const sessionId = this.requireCallerSessionId(params);
+    const { promptId, operation, toolCallId } = params;
+    const entry = this.resolveEntry(sessionId);
+    const host = this.projectManagement;
+    if (
+      !host ||
+      !entry ||
+      typeof promptId !== 'string' ||
+      !this.canManageProjects(entry, promptId)
+    ) {
+      throw RequestError.invalidParams(
+        undefined,
+        'Project management requires an active local user prompt.',
+      );
+    }
+    const request = parseProjectOperation(operation);
+    let targetIsCurrent: (() => boolean) | undefined;
+    if (request.action === 'remove') {
+      const receipts = this.removalApprovals.get(entry);
+      const receipt =
+        typeof toolCallId === 'string' && receipts?.promptId === promptId
+          ? receipts.approvals.get(toolCallId)
+          : undefined;
+      if (
+        !receipt ||
+        receipt.id !== request.id ||
+        typeof toolCallId !== 'string'
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Removing a project requires explicit confirmation.',
+        );
+      }
+      receipts!.approvals.delete(toolCallId);
+      targetIsCurrent = receipt.targetIsCurrent;
+    }
+    const originatorClientId = entry.activePromptOriginatorClientId;
+    const controller = new AbortController();
+    void entry.activePromptTerminal?.promise.then(() => controller.abort());
+    const assertCurrent = () => {
+      controller.signal.throwIfAborted();
+      if (
+        !this.canManageProjects(entry, promptId) ||
+        (targetIsCurrent && !targetIsCurrent())
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'The project or caller changed. Start a new request.',
+        );
+      }
+    };
+    assertCurrent();
+    const result = await host.execute(
+      request,
+      assertCurrent,
+      controller.signal,
+    );
+    if (result.changed) {
+      entry.events.publish({
+        type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+        promptId,
+        originatorClientId,
+        data: { sessionId },
+      });
+    }
+    return { ...result };
   }
 
   private async handleCreateCurrentSessionScheduledTask(

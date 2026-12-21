@@ -273,6 +273,7 @@ export function isAutoEditApproved(
   return (
     approvalMode === ApprovalMode.AUTO_EDIT &&
     (confirmationDetails?.type === 'edit' ||
-      confirmationDetails?.type === 'info')
+      (confirmationDetails?.type === 'info' &&
+        !confirmationDetails.skipAutoEditApproval))
   );
 }

@@ -205,6 +205,8 @@ export const SKIP_RETRY_DELAY_EXT_METHOD = '_qwencode/skip_retry_delay';
  * `server.ts` forwards through the matching extMethod into `acpAgent.ts`
  * which then mutates Config / ToolRegistry / McpClientManager state.
  */
+export const PROJECT_MANAGEMENT_META_KEY = 'qwen.projectManagement';
+
 export const SERVE_CONTROL_EXT_METHODS = {
   sessionClose: 'qwen/control/session/close',
   sessionApprovalMode: 'qwen/control/session/approval_mode',
@@ -376,6 +378,7 @@ export const SERVE_CONTROL_EXT_METHODS = {
   querySubSessions: 'qwen/control/query-sub-sessions',
   cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
   sessionReference: 'qwen/control/session-reference',
+  projectOperation: 'qwen/control/project-operation',
   updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',

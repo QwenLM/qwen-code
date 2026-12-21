@@ -404,10 +404,13 @@ import {
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
+  PROJECT_MANAGEMENT_META_KEY,
   SERVE_CONTROL_EXT_METHODS,
   type BridgeModRowAnswer,
   type ServeSessionContextStatus,
 } from '@qwen-code/acp-bridge/status';
+import { getCurrentAgentId } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
+import { runInToolCallContext } from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
 import { getCommandSubcommandNames } from '../../services/commandMetadata.js';
 import { cleanupReviewWorktreeLeases } from '../../services/review-worktree-lease.js';
 import { getEffectiveSupportedModes } from '../../services/commandUtils.js';
@@ -649,6 +652,7 @@ import {
 } from './daemon-prompt-context.js';
 import { subSessionCreateParams } from './sub-session-request.js';
 import { createSubSessionQuerier } from './session-sub-session-querier.js';
+import { REMOVE_PROJECT_TOOL_NAME, withProjectTools } from './project-tools.js';
 const debugLogger = createDebugLogger('SESSION');
 const MAX_RETAINED_SESSION_ROUTE_COUNTS = 8;
 /** Idempotency keys `appendExternalRecord` remembers (oldest dropped first). */
@@ -6960,8 +6964,8 @@ export class Session implements SessionContext {
         invocationContext,
         () =>
           sessionIdContext.run(sessionId, async () => {
-            try {
-              return await this.#executePromptInner(
+            const runPrompt = () =>
+              this.#executePromptInner(
                 params,
                 pendingSend,
                 responseCapture,
@@ -6969,6 +6973,47 @@ export class Session implements SessionContext {
                 rejectOnLoopDetected,
                 goalTurn,
                 channelTurn,
+              );
+            try {
+              const promptId = invocationContext?.promptId;
+              if (
+                !promptId ||
+                params._meta?.[PROJECT_MANAGEMENT_META_KEY] !== true ||
+                channelTurn ||
+                goalTurn?.origin === 'runtime' ||
+                this.liveScreenContextTool ||
+                this.config.getShellExecutionSandbox?.() ||
+                this.config.getSessionExecutionEngine?.() === 'managed'
+              ) {
+                return await runPrompt();
+              }
+              return await withProjectTools(
+                this.config,
+                {
+                  isEligible: () =>
+                    this.pendingPrompt === pendingSend &&
+                    !pendingSend.signal.aborted &&
+                    !this.liveConversationActive &&
+                    !this.closing &&
+                    !this.disposed &&
+                    getInvocationContext() === invocationContext &&
+                    getCurrentAgentId() === null &&
+                    !backgroundTurnContext.getStore()?.active,
+                  getApprovalMode: () => this.config.getApprovalMode(),
+                  execute: (operation, signal, toolCallId) =>
+                    raceWithAbort(signal, () =>
+                      this.client.extMethod(
+                        SERVE_CONTROL_EXT_METHODS.projectOperation,
+                        {
+                          callerSessionId: this.sessionId,
+                          promptId,
+                          operation,
+                          ...(toolCallId ? { toolCallId } : {}),
+                        },
+                      ),
+                    ),
+                },
+                runPrompt,
               );
             } finally {
               await this.#clearSessionReferenceTool(pendingSend.signal);
@@ -17622,7 +17667,11 @@ export class Session implements SessionContext {
                         undefined,
                         { originalCommand: originalShellCommand },
                       )
-                    : invocation.execute(...executionArgs));
+                    : policyToolName === REMOVE_PROJECT_TOOL_NAME
+                      ? runInToolCallContext(promptId, callId, () =>
+                          invocation.execute(...executionArgs),
+                        )
+                      : invocation.execute(...executionArgs));
                   settle(result);
                   return result;
                 } catch (error) {

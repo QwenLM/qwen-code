@@ -296,6 +296,7 @@ export interface SessionPromptAdmissionInput {
   idempotencyKey?: string;
   requestDeadlineMs?: number;
   clientId?: string;
+  localProjectOperator?: true;
   delivery?: ReturnType<typeof parseChannelDelivery>;
   signal?: AbortSignal;
   /**
@@ -439,6 +440,7 @@ export function admitSessionPrompt(
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
         userPrompt: true,
+        ...(input.localProjectOperator ? { localProjectOperator: true } : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
