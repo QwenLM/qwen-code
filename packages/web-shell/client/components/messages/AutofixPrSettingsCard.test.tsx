@@ -489,6 +489,17 @@ describe('AutofixPrSettingsCard', () => {
       findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
         .value,
     ).toBe('');
+    // Re-delivering the same snapshot after the save settled must not revive
+    // the cleared editor-local state.
+    update({
+      settings: makeSettings(undefined, { maxPushes: 45 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Repair Failover Models')
+        .value,
+    ).toBe('');
   });
 
   it('keeps saved values when the in-flight snapshot predates the save', async () => {
@@ -536,6 +547,131 @@ describe('AutofixPrSettingsCard', () => {
         'Central Autofix Driver',
       ).getAttribute('aria-checked'),
     ).toBe('true');
+  });
+
+  it('keeps a section committed by an earlier failed attempt when a retried Save succeeds', async () => {
+    const resolvers: Array<{
+      resolve: (res: { requiresRestart: boolean }) => void;
+      reject: (error: Error) => void;
+    }> = [];
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve, reject) => {
+          resolvers.push({ resolve, reject });
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    setTextInput(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes'),
+      '45',
+    );
+    act(() =>
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).click(),
+    );
+    const saveBtn = () =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('button')).find(
+        (b) => b.textContent?.includes('Save changes'),
+      )!;
+
+    act(() => saveBtn().click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[0]!.resolve({ requiresRestart: false });
+      await Promise.resolve();
+    });
+    expect(onSaveSetting).toHaveBeenCalledTimes(2);
+    expect(onSaveSetting.mock.calls[1]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[1]!.reject(new Error('serve write failed'));
+    });
+    expect(container.textContent).toContain('serve write failed');
+
+    // A stale snapshot lands after the round section committed while the
+    // serve write had already failed; then the user retries the Save.
+    update({
+      settings: makeSettings(
+        { centralDriver: false, maxConcurrentRounds: 5 },
+        { maxPushes: 20 },
+      ),
+      scope: 'user',
+      onSaveSetting,
+    });
+    act(() => saveBtn().click());
+    expect(onSaveSetting).toHaveBeenCalledTimes(3);
+    expect(onSaveSetting.mock.calls[2]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    await act(async () => {
+      resolvers[2]!.resolve({ requiresRestart: true });
+    });
+
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('45');
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(container.textContent).not.toContain('serve write failed');
+  });
+
+  it('adopts an unsaved round section from an in-flight snapshot when only serve was saved', async () => {
+    let resolveSave!: (res: { requiresRestart: boolean }) => void;
+    const onSaveSetting = vi.fn(
+      () =>
+        new Promise<{ requiresRestart: boolean }>((resolve) => {
+          resolveSave = resolve;
+        }),
+    );
+    const { container, update } = renderCardWithUpdater({
+      settings: makeSettings(),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    act(() =>
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).click(),
+    );
+    const saveBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Save changes'))!;
+    act(() => saveBtn.click());
+
+    // The snapshot still carries the old serve value plus another client's
+    // unsaved round change.
+    update({
+      settings: makeSettings({ centralDriver: false }, { maxPushes: 33 }),
+      scope: 'user',
+      onSaveSetting,
+    });
+
+    await act(async () => {
+      resolveSave({ requiresRestart: true });
+    });
+
+    expect(onSaveSetting).toHaveBeenCalledTimes(1);
+    expect(onSaveSetting.mock.calls[0]![0]).toBe(SERVE_AUTOFIX_PR_SETTING_KEY);
+    expect(
+      findControlByLabel<HTMLButtonElement>(
+        container,
+        'Central Autofix Driver',
+      ).getAttribute('aria-checked'),
+    ).toBe('true');
+    expect(
+      findControlByLabel<HTMLInputElement>(container, 'Max Auto Pushes').value,
+    ).toBe('33');
   });
 
   it('clears the audit fallback editor pending input and notice on discard', () => {
