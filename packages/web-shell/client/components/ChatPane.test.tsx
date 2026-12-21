@@ -21,6 +21,11 @@ import {
   DaemonHttpError,
   GOAL_PAUSE_REASON_COMMAND,
 } from '@qwen-code/sdk/daemon';
+import {
+  registerPaneRenameTests,
+  renameSession,
+  workspaceClientMock,
+} from './ChatPane.rename.test-fixtures';
 import type { ContextUsageControls } from '../hooks/useContextUsageControls';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { formatDateTime } from '../utils/formatDateTime';
@@ -125,6 +130,7 @@ const daemonActions = {
   getContext: vi.fn(),
   refreshModels: vi.fn().mockResolvedValue(undefined),
   loadSession,
+  renameSession,
   sendPrompt,
   submitPermission,
   respondToPermission,
@@ -179,7 +185,13 @@ const workspaceByCwd = vi.fn(() => ({
   updateSessionMetadata: paneUpdateSessionMetadata,
   refreshSessionPr: paneRefreshSessionPr,
 }));
-const paneWorkspaceClient = { workspaceByCwd, sessionStatus: vi.fn() };
+// Stable module-level identity: the pane approval-mode hooks key their
+// effects on the client object, a fresh object per render would re-fire them.
+const paneWorkspaceClient = {
+  workspaceByCwd,
+  sessionStatus: vi.fn(),
+  ...workspaceClientMock,
+};
 const subscriptionActions = {
   getSubscriptionConfig: vi.fn().mockResolvedValue({ enabled: false }),
   loadProviders: vi.fn().mockResolvedValue({ current: null }),
@@ -6341,4 +6353,18 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
     render();
     expect(container?.textContent).toContain('Connection lost: too large');
   });
+});
+
+registerPaneRenameTests({
+  render,
+  rerender,
+  container: () => container!,
+  catalogController,
+  deferred,
+  updateConnection: (changes) => {
+    connectionState = { ...connectionState, ...changes };
+  },
+  switchOwner: () => {
+    ownerVersion += 1;
+  },
 });

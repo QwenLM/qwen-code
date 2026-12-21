@@ -1,6 +1,7 @@
 import './styles/globals.css';
 import './care-mode/care-mode.css';
 import { randomUUID } from './utils/random-uuid.js';
+import { useSessionTitleRename } from './hooks/useSessionTitleRename';
 import {
   extractVisionTimeout,
   parseVisionTimeoutMs,
@@ -4998,6 +4999,8 @@ export function App({
   const [sessionStatusDisplayName, setSessionStatusDisplayName] = useState<
     string | undefined
   >(undefined);
+  const [standaloneRenameRefreshToken, setStandaloneRenameRefreshToken] =
+    useState(0);
   const [currentSessionSummary, setCurrentSessionSummary] = useState<
     DaemonSessionSummary | undefined
   >(undefined);
@@ -16398,6 +16401,11 @@ export function App({
         target.closest('[data-web-shell-context-popover]')
       )
         return;
+      if (
+        target instanceof Element &&
+        target.closest('[data-web-shell-pane-title-input]')
+      )
+        return;
       const message = btwMessage;
       if (!message || message.role !== 'btw') return;
 
@@ -18125,15 +18133,31 @@ export function App({
       };
       if (workspaceCwd) {
         sessionCatalogController.renamed(workspaceCwd, sessionId, displayName);
-      } else if (
-        connectionRef.current.sessionId === sessionId &&
-        connectionRef.current.sessionContext?.kind === 'standalone'
-      ) {
-        setSessionStatusDisplayName(displayName);
+      } else {
+        if (
+          connectionRef.current.sessionId === sessionId &&
+          connectionRef.current.sessionContext?.kind === 'standalone'
+        ) {
+          setSessionStatusDisplayName(displayName);
+        }
+        // The sidebar's standalone recents reload only on their own
+        // mutations; refresh them for renames settled outside the sidebar.
+        setStandaloneRenameRefreshToken((value) => value + 1);
       }
     },
     [sessionCatalogController],
   );
+  const headerTitleRename = useSessionTitleRename({
+    sessionId: connection.sessionId,
+    standalone: effectiveSessionContext?.kind === 'standalone',
+    cwd: workspaceContextActive ? connection.workspaceCwd : undefined,
+    actions: sessionActions,
+    client: workspace.client,
+    catalog: sessionCatalogController,
+    guard: sessionOwnerGuard,
+    onConfirmed: reconcileCatalogRename,
+    reportError,
+  });
   useEffect(() => {
     const sessionId = connection.sessionId;
     const displayName = connection.displayName;
@@ -29192,6 +29216,7 @@ export function App({
                   projectFeaturesEnabled={projectFeaturesAvailable}
                   onSelectCurrentSession={selectCurrentSidebarSession}
                   onSessionRenameConfirmed={reconcileCatalogRename}
+                  standaloneRenameRefreshToken={standaloneRenameRefreshToken}
                   onSessionsDeleted={(sessionIds, meta) => {
                     closeUsageTabs(sessionIds);
                     // Deleting the attached session must leave the deleted
@@ -29505,10 +29530,12 @@ export function App({
                             onActiveContextMenuChange={setActiveContextMenu}
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
-                          <SessionHeaderTitle
-                            title={chatHeaderTitle}
-                            loadingLabel={t('session.resolving')}
-                          />
+                          chatHeaderTitle.kind === 'loading' ? (
+                            <SessionHeaderTitle
+                              title={chatHeaderTitle}
+                              loadingLabel={t('session.resolving')}
+                            />
+                          ) : chatHeaderTitle.text
                         ) : null
                       }
                       secondaryContent={
@@ -29631,6 +29658,7 @@ export function App({
                             )
                           : undefined
                       }
+                      titleRename={headerTitleRename}
                       renderLeadingAction={
                         compactShell && headerPrSession
                           ? (actionClassName) => (
@@ -30345,6 +30373,7 @@ export function App({
                             />
                           ) : undefined
                         }
+                        onSessionRenameConfirmed={reconcileCatalogRename}
                         renderPaneHeaderActions={resolvedPaneHeaderActions}
                       />
                     </McpAppVisibilityContext.Provider>

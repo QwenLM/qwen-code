@@ -88,6 +88,8 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
+import { useSessionTitleRename } from '../hooks/useSessionTitleRename';
+import { useInlineSessionRename } from '../hooks/useInlineSessionRename';
 import {
   useFillFollowup,
   useFollowupTranscriptTail,
@@ -372,6 +374,17 @@ export interface ChatPaneProps {
   /** Whether this pane is currently the maximized (solo) one. */
   isMaximized?: boolean;
   onError?: (error: unknown, fallback: string) => void;
+  /**
+   * Reconciles a rename made from the pane title, the same callback the
+   * sidebar receives as `onSessionRenameConfirmed`: `workspaceCwd` is
+   * undefined for a session outside the workspace catalog. Omitted, the pane
+   * patches the workspace catalog itself.
+   */
+  onSessionRenameConfirmed?: (
+    workspaceCwd: string | undefined,
+    sessionId: string,
+    displayName: string,
+  ) => void;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   /** Host slash-command callback shared with the main chat composer. */
   onSlashCommand?: WebShellSlashCommandHandler;
@@ -438,6 +451,7 @@ export function ChatPane({
   onToggleMaximize,
   isMaximized = false,
   onError,
+  onSessionRenameConfirmed,
   onImageIngestionNotice,
   onSlashCommand,
   modelManagement,
@@ -2389,6 +2403,23 @@ export function ChatPane({
     '';
   const sessionStamp = sessionSummary?.updatedAt || sessionSummary?.createdAt;
 
+  const renamePaneSession = useSessionTitleRename({
+    sessionId: connection.sessionId,
+    standalone: connection.sessionContext?.kind === 'standalone',
+    cwd: paneWorkspaceCwd,
+    actions,
+    client: workspace.client,
+    catalog: sessionCatalogController,
+    guard: sessionOwnerGuard,
+    onConfirmed: onSessionRenameConfirmed,
+    reportError,
+  });
+  const sessionRename = useInlineSessionRename({
+    label: headerLabel,
+    sessionKey: connection.sessionId ?? undefined,
+    onSave: renamePaneSession?.rename,
+  });
+
   // Multi-workspace-ness comes from the shared workspace provider (the
   // pane's own session connection may not carry it).
   const showWorkspaceChip =
@@ -2691,7 +2722,16 @@ export function ChatPane({
               <span className={styles.workspaceTagText}>{workspaceLabel}</span>
             </span>
           )}
-          {showSessionDetails && sessionSummary && !hidden ? (
+          {sessionRename.editing ? (
+            <input
+              className={styles.titleRenameInput}
+              aria-label={`${t('sessionTitle.rename')}: ${headerLabel}`}
+              data-web-shell-pane-title-input
+              autoFocus
+              maxLength={256}
+              {...sessionRename.inputProps}
+            />
+          ) : showSessionDetails && sessionSummary && !hidden ? (
             <SessionDetailsTooltip
               session={{
                 ...sessionSummary,
@@ -2726,11 +2766,17 @@ export function ChatPane({
                   <span className={styles.titleText}>{headerLabel}</span>
                 </button>
               ) : (
-                <span className={styles.title}>{headerLabel}</span>
+                <span className={styles.title} {...sessionRename.titleProps}>
+                  {headerLabel}
+                </span>
               )}
             </SessionDetailsTooltip>
           ) : (
-            <span className={styles.title} title={headerLabel}>
+            <span
+              className={styles.title}
+              title={headerLabel}
+              {...sessionRename.titleProps}
+            >
               {headerLabel}
             </span>
           )}

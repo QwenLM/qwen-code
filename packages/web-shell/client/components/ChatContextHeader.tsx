@@ -11,6 +11,7 @@ import {
   PanelRightIcon,
   QrCodeIcon,
 } from 'lucide-react';
+import { useInlineSessionRename } from '../hooks/useInlineSessionRename';
 import { useI18n } from '../i18n';
 import { useSharedNow } from '../hooks/useSharedNow';
 import { formatCountdown } from './dialogs/scheduledTasksSchedule';
@@ -145,6 +146,16 @@ interface ChatContextHeaderProps {
   ) => ReactNode;
   /** Renders an optional leading action button ahead of header actions. */
   renderLeadingAction?: (actionClassName: string) => ReactNode;
+  /**
+   * Makes a string `content` title renamable in place: a single click (or
+   * Enter/Space on the focused title) opens an inline editor. Supplied only
+   * by a caller whose title names `sessionId`; `rename` persists the name and
+   * reports its own errors. Omitted, the title stays plain text.
+   */
+  titleRename?: {
+    sessionId: string;
+    rename: (displayName: string) => Promise<unknown>;
+  };
 }
 
 export function ChatContextHeader({
@@ -176,6 +187,7 @@ export function ChatContextHeader({
   compactActions,
   renderMobileAccess,
   renderLeadingAction,
+  titleRename,
 }: ChatContextHeaderProps) {
   const { t } = useI18n();
   const header = useRef<HTMLElement>(null);
@@ -259,6 +271,29 @@ export function ChatContextHeader({
     ? t('workspace.paneLabel', { name: workspaceName })
     : workspaceLabel;
 
+  const titleText = typeof content === 'string' ? content : '';
+  const sessionRename = useInlineSessionRename({
+    label: titleText,
+    sessionKey: titleRename?.sessionId,
+    onSave: titleRename?.rename,
+  });
+
+  const titleContent = sessionRename.editing ? (
+    <input
+      className={styles.titleRenameInput}
+      aria-label={`${t('sessionTitle.rename')}: ${titleText}`}
+      data-web-shell-pane-title-input
+      autoFocus
+      maxLength={256}
+      {...sessionRename.inputProps}
+    />
+  ) : sessionRename.titleProps ? (
+    <span title={titleText} {...sessionRename.titleProps}>
+      {titleText}
+    </span>
+  ) : (
+    content
+  );
   return (
     <header
       ref={header}
@@ -362,11 +397,11 @@ export function ChatContextHeader({
                   </span>
                 </>
               ) : null}
-              <span className={styles.titleText}>{content}</span>
+              <span className={styles.titleText}>{titleContent}</span>
               {stackEntry}
             </div>
           ) : (
-            content
+            titleContent
           )}
         </div>
         {secondaryContent ? (

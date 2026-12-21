@@ -8,6 +8,7 @@ import { JavaManagedAgentHttpError } from './java-managed-agent-client';
 import { getManagedClientId } from './managed-session-storage';
 import { modelShortcutKey } from '../model-shortcuts';
 import { webcrypto } from 'node:crypto';
+import { registerManagedTitleTest } from './managed-title.test-fixtures';
 import { pendingQuestion } from './managed-question.test-fixtures';
 import {
   sideQuery,
@@ -6134,6 +6135,14 @@ describe('ManagedSessionsPage', () => {
     } finally {
       target.remove();
     }
+  });
+
+  registerManagedTitleTest(async (target) => {
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', { title: 'Managed task' }),
+    );
+    await render('s1', 'en', provider, target);
+    return container;
   });
 
   it('keeps the labeled Workspace lines in the standalone layout', async () => {
