@@ -801,6 +801,7 @@ const SETTINGS_SCHEMA = {
           { value: 'off', label: 'Off' },
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
+          { value: 'ru', label: 'Russian' },
         ],
       },
       terminalBell: {

@@ -38,10 +38,12 @@ import {
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
+  stripFallbackQuestionData,
   toPermissionOptions,
 } from './permissionUtils.js';
 import {
   createElicitationWithAbort,
+  hasStructuredQuestionsCapability,
   type ElicitationRequester,
   shouldUseFormElicitationForAskUser,
   tryAskUserQuestionViaElicitation,
@@ -364,10 +366,14 @@ export class SubAgentTracker {
       const { title, titleIsMachine, locations, kind } =
         this.toolCallEmitter.resolveToolMetadata(event.name, state?.args);
 
+      const structuredQuestions = hasStructuredQuestionsCapability(
+        this.ctx.clientCapabilities,
+      );
       const permissionOptions = toPermissionOptions(
         fullConfirmationDetails,
         false,
         this.permissionPersistencePolicy,
+        structuredQuestions,
       );
       const offeredPermissionOptions = permissionOptions.map((option) => ({
         ...option,
@@ -379,7 +385,10 @@ export class SubAgentTracker {
           toolCallId: event.callId,
           status: 'pending',
           title,
-          content: buildPermissionRequestContent(fullConfirmationDetails),
+          content: buildPermissionRequestContent(
+            fullConfirmationDetails,
+            structuredQuestions,
+          ),
           locations,
           kind,
           rawInput: state?.args,
@@ -416,13 +425,13 @@ export class SubAgentTracker {
           outcome = elicitationResult.outcome;
           answers = elicitationResult.answers;
         } else {
-          // Request permission from client
+          stripFallbackQuestionData(params.toolCall, structuredQuestions);
           const output = await this.permissionRequester(params, abortSignal);
-          outcome = resolvePermissionOutcome(output, offeredPermissionOptions);
-          answers =
-            'answers' in output
-              ? (output.answers as Record<string, string> | undefined)
-              : undefined;
+          ({ outcome, answers } = resolvePermissionOutcome(
+            output,
+            offeredPermissionOptions,
+            fullConfirmationDetails,
+          ));
         }
         // Respond to subagent with the outcome
         await event.respond(outcome, { answers });
