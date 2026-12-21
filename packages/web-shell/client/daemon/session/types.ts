@@ -1065,7 +1065,6 @@ export interface DaemonWorkspaceEventSignals {
   extensionsVersion: number;
   artifactsVersion: number;
   sourcesVersion?: number;
-  desktopProjectsVersion?: number;
   /**
    * Per caller session: how many times a send it made that the daemon
    * reports back started or settled. Re-read its sub-session tasks on change.

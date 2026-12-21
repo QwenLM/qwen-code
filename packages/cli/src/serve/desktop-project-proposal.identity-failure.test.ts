@@ -54,7 +54,7 @@ describe('Desktop project preview identity failure', () => {
   it('preserves and reports a created folder whose identity could not be read', () => {
     const path = join(root, 'unidentifiable');
     identityLookup.target = path;
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
 
     expect(() => proposal.prepare()).toThrow();
     expect(existsSync(path)).toBe(true);
@@ -67,7 +67,7 @@ describe('Desktop project preview identity failure', () => {
   it('still reports not_created when preparation fails before creating', () => {
     const path = join(root, 'never-created');
     identityLookup.target = path;
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
 
     mkdirSync(join(root, 'never-created'));
     expect(() => proposal.prepare()).toThrow();

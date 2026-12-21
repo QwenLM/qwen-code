@@ -56,8 +56,6 @@ export interface PermissionRequestRecord {
   /** ACP tool call that owns this permission for a detached workflow. */
   readonly workflowApprovalToolCallId?: string;
   readonly desktopProject?: true;
-  /** SHA-256 digest of the originating client proof; never emitted in events/audit. */
-  readonly desktopProjectOriginatorDigest?: Uint8Array;
   /**
    * `originatorClientId` that triggered the underlying prompt.
    * `designated` policy votes are only accepted from this id;
@@ -99,7 +97,6 @@ export interface PermissionVote {
    * `local-only` requires this. */
   readonly fromLoopback: boolean;
   readonly localDesktopRequest?: true;
-  readonly clientProofDigest?: Uint8Array;
   /** Opaque metadata forwarded from the voter's response body to
    * the resolution (e.g. AskUserQuestion answers). */
   readonly metadata?: Readonly<Record<string, unknown>>;

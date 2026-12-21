@@ -4,13 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  DESKTOP_PROJECT_TOOL,
-  type DesktopProjectRequest,
-} from '@qwen-code/acp-bridge/bridgeTypes';
+import type { DesktopProjectRequest } from '@qwen-code/acp-bridge/bridgeTypes';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { PermissionDecision } from '@qwen-code/qwen-code-core/permissions/types.js';
+import { CREATE_PROJECT_TOOL_NAME } from '@qwen-code/qwen-code-core/tools/tool-names.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -38,7 +36,7 @@ class DesktopProjectInvocation extends BaseToolInvocation<
   }
 
   getDescription(): string {
-    return 'Add a Desktop project';
+    return 'Create project';
   }
 
   override requiresUserInteraction(): boolean {
@@ -48,7 +46,7 @@ class DesktopProjectInvocation extends BaseToolInvocation<
   override async getConfirmationDetails(): Promise<ToolCallConfirmationDetails> {
     return {
       type: 'info',
-      title: 'Add a Desktop project',
+      title: 'Create project',
       prompt: 'Waiting for the local daemon to resolve the project path.',
       hideAlwaysAllow: true,
       renderPromptAsPlainText: true,
@@ -78,18 +76,19 @@ class DesktopProjectTool extends BaseDeclarativeTool<
 > {
   constructor(private readonly config: Config) {
     super(
-      DESKTOP_PROJECT_TOOL,
-      'Add Desktop project',
-      'Propose adding a local project to Qwen Code Desktop. Use create for an empty new folder (absolute path, or a name relative to the user’s home). Use add for an existing folder with a known absolute local path; ask for the path if unknown. Requires confirmation and does not switch or trust the project.',
+      CREATE_PROJECT_TOOL_NAME,
+      'Create project',
+      'Add a local project to the Qwen Code Desktop sidebar when the user asks. Use kind "empty" to create an empty folder (absolute path, or a name relative to the user’s home) or kind "existing" to register an existing folder at a known absolute local path; ask for the path if unknown. Optionally pass name for the sidebar display name. Requires one-time confirmation and does not switch or trust the project.',
       Kind.Edit,
       {
         type: 'object',
         additionalProperties: false,
         properties: {
-          operation: { type: 'string', enum: ['create', 'add'] },
-          path: { type: 'string' },
+          kind: { type: 'string', enum: ['empty', 'existing'] },
+          path: { type: 'string', minLength: 1 },
+          name: { type: 'string', minLength: 1 },
         },
-        required: ['operation', 'path'],
+        required: ['kind', 'path'],
       },
       false,
       false,
@@ -108,12 +107,12 @@ export async function registerDesktopProjectTool(
 ): Promise<void> {
   const status = await config
     .getPermissionManager()
-    ?.getToolRegistrationStatus(DESKTOP_PROJECT_TOOL);
+    ?.getToolRegistrationStatus(CREATE_PROJECT_TOOL_NAME);
   if (status === 'disabled') return;
   const registry = config.getToolRegistry();
   if (status === 'deferred') {
     registry.registerPermissionDeferredFactory(
-      DESKTOP_PROJECT_TOOL,
+      CREATE_PROJECT_TOOL_NAME,
       async () => new DesktopProjectTool(config),
     );
   } else {

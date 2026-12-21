@@ -12,7 +12,6 @@ import {
   detectFromLoopback,
   isLocalDesktopRequest,
   parseClientIdHeader,
-  parseClientProofDigest,
   parsePermissionVoteBody,
 } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
@@ -60,7 +59,6 @@ export function registerPermissionRoutes(
       ...(clientId !== undefined ? { clientId } : {}),
       fromLoopback,
       localDesktopRequest: isLocalDesktopRequest(req),
-      clientProofDigest: parseClientProofDigest(req),
     };
     let accepted: boolean;
     try {
@@ -120,7 +118,6 @@ export function registerPermissionRoutes(
       ...(clientId !== undefined ? { clientId } : {}),
       fromLoopback,
       localDesktopRequest: isLocalDesktopRequest(req),
-      clientProofDigest: parseClientProofDigest(req),
     };
     let accepted: boolean;
     try {

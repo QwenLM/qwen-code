@@ -502,8 +502,6 @@ export interface DaemonClientOptions {
   baseUrl: string;
   /** Bearer token; required for non-loopback daemon binds. */
   token?: string;
-  /** Optional per-client secret proof sent via `X-Qwen-Client-Proof` to authenticate originator identity. */
-  clientProof?: string;
   /** Attribution for Qwen subscription browser links. Defaults to desktop on the daemon. */
   subscriptionPaywallScene?: 'cli' | 'desktop' | 'plugin';
   /**
@@ -579,7 +577,6 @@ const MAX_TIMER_DELAY_MS = 2_147_483_647;
 const MCP_RESTART_DEFAULT_TIMEOUT_MS =
   MCP_RESTART_SERVER_DEADLINE_MS + MCP_RESTART_CLIENT_HEADROOM_MS;
 const CLIENT_ID_HEADER = 'X-Qwen-Client-Id';
-const CLIENT_PROOF_HEADER = 'X-Qwen-Client-Proof';
 const urlEncode = encodeURIComponent;
 
 function normalizePermissionRuleInput(rule: string): string {
@@ -967,7 +964,6 @@ function buildWorkspaceVoiceQuery(options?: {
 export class DaemonClient {
   private readonly baseUrl: string;
   private readonly token: string | undefined;
-  private readonly clientProof: string | undefined;
   private readonly _fetch: typeof globalThis.fetch;
   private readonly fetchTimeoutMs: number;
   private readonly hasExplicitFetchTimeout: boolean;
@@ -1023,8 +1019,6 @@ export class DaemonClient {
     // thread the value through every construction. See
     // `readTokenFromEnv` above for browser-safety + trim semantics.
     this.token = opts.token ?? readTokenFromEnv();
-    const trimmedProof = opts.clientProof?.trim();
-    this.clientProof = trimmedProof ? trimmedProof : undefined;
     this._fetch =
       opts.fetch ??
       opts.transport?.restFetch ??
@@ -1170,7 +1164,6 @@ export class DaemonClient {
     const out: Record<string, string> = { ...extra };
     if (this.token) out['Authorization'] = `Bearer ${this.token}`;
     if (clientId) out[CLIENT_ID_HEADER] = clientId;
-    if (this.clientProof) out[CLIENT_PROOF_HEADER] = this.clientProof;
     return out;
   }
 

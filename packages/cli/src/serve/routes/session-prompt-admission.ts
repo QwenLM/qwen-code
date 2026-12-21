@@ -297,7 +297,6 @@ export interface SessionPromptAdmissionInput {
   requestDeadlineMs?: number;
   clientId?: string;
   localDesktopRequest?: true;
-  clientProofDigest?: Uint8Array;
   delivery?: ReturnType<typeof parseChannelDelivery>;
   signal?: AbortSignal;
   /**
@@ -445,9 +444,6 @@ export function admitSessionPrompt(
         !classification.requestedChannelPrompt &&
         !delivery
           ? { localDesktopRequest: true as const }
-          : {}),
-        ...(input.clientProofDigest
-          ? { clientProofDigest: input.clientProofDigest }
           : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }

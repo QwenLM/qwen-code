@@ -1,11 +1,11 @@
-import { DESKTOP_PROJECT_TOOL } from '@qwen-code/acp-bridge/bridgeTypes';
+import { CREATE_PROJECT_TOOL_NAME } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { ACPToolCall, PermissionRequest } from './types.js';
 
 export function requiresExplicitToolApproval(
   request: PermissionRequest,
 ): boolean {
   return (
-    request.toolName === DESKTOP_PROJECT_TOOL ||
+    request.toolName === CREATE_PROJECT_TOOL_NAME ||
     isNamedSubSessionApproval(request)
   );
 }

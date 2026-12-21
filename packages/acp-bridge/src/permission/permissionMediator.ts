@@ -19,7 +19,6 @@
  *
  */
 
-import { timingSafeEqual } from 'node:crypto';
 import {
   type PermissionMediator,
   type PermissionPolicy,
@@ -294,7 +293,6 @@ export interface MediatorDeps {
 interface MediatorPending {
   readonly requestId: string;
   readonly desktopProject?: true;
-  readonly desktopProjectOriginatorDigest?: Uint8Array;
   readonly sessionId: string;
   readonly promptId: string | undefined;
   readonly workflowApprovalToolCallId: string | undefined;
@@ -430,7 +428,9 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     }
     return new Promise<PermissionResolution>((resolve) => {
       // === BEGIN SYNCHRONOUS REGISTER (no awaits permitted) ===
-      const policy = this.policy;
+      const policy: PermissionPolicy = record.desktopProject
+        ? 'designated'
+        : this.policy;
       const votersAtIssue = this.deps.votersForSession(record.sessionId);
       const pending: MediatorPending = {
         requestId: record.requestId,
@@ -438,7 +438,6 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         promptId: record.promptId,
         workflowApprovalToolCallId: record.workflowApprovalToolCallId,
         desktopProject: record.desktopProject,
-        desktopProjectOriginatorDigest: record.desktopProjectOriginatorDigest,
         policy,
         originatorClientId: record.originatorClientId,
         allowedOptionIds: record.allowedOptionIds,
@@ -454,37 +453,6 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       this.safeAudit(() =>
         this.deps.audit.recordRequested(record, policy, votersAtIssue),
       );
-      // Desktop project votes are authenticated down to the single prompt
-      // originator, so a `consensus` quorum above one vote is unreachable:
-      // every other voter is rejected before policy dispatch. Fail closed now
-      // instead of holding an unresolvable confirmation until
-      // `permissionTimeoutMs`. The configured policy is honoured by refusing
-      // the request rather than by narrowing the quorum to the originator.
-      if (record.desktopProject && policy === 'consensus') {
-        const desktopQuorum = this.consensusQuorumFor(pending);
-        if (desktopQuorum > 1) {
-          try {
-            process.stderr.write(
-              `permissionMediator: Desktop project request ` +
-                `${record.requestId} for session ${record.sessionId} cannot ` +
-                `be approved under the configured consensus quorum ` +
-                `(${desktopQuorum} of ${votersAtIssue.size} voters) because ` +
-                `only the authenticated prompt originator may vote; ` +
-                `rejecting it instead of waiting for permissionTimeoutMs ` +
-                `(${timeoutMs}ms)\n`,
-            );
-          } catch {
-            // Stderr unavailable — silent drop.
-          }
-          this.resolveEntry(
-            pending,
-            { kind: 'cancelled', reason: 'agent_cancelled' },
-            { type: 'agent-cancelled' },
-            undefined,
-          );
-          return;
-        }
-      }
       const unresolvedWithoutDecision =
         timeoutMs > 0
           ? `voter cancellation, session cancellation, or permissionTimeoutMs (${timeoutMs}ms)`
@@ -629,40 +597,15 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       return { kind: 'unknown_request' };
     }
 
-    // Desktop project originator authentication is additive to the configured
-    // policy: it narrows who may vote, never how many votes resolve it.
-    if (pending.desktopProject) {
-      if (!vote.localDesktopRequest) {
-        return this.rejectForbidden(
-          pending,
-          vote,
-          'remote_not_allowed',
-          'Desktop project approval requires the local Desktop listener',
-        );
-      }
-      if (!vote.clientId || vote.clientId !== pending.originatorClientId) {
-        return this.rejectForbidden(
-          pending,
-          vote,
-          'designated_mismatch',
-          'Desktop project approval requires the prompt originator',
-        );
-      }
-      const expectedDigest = pending.desktopProjectOriginatorDigest;
-      const presentedDigest = vote.clientProofDigest;
-      if (
-        !expectedDigest ||
-        !presentedDigest ||
-        expectedDigest.length !== presentedDigest.length ||
-        !timingSafeEqual(expectedDigest, presentedDigest)
-      ) {
-        return this.rejectForbidden(
-          pending,
-          vote,
-          'designated_mismatch',
-          'Desktop project approval requires originator authentication',
-        );
-      }
+    // Desktop project approvals require the authenticated local Desktop
+    // listener in addition to the forced `designated` originator policy.
+    if (pending.desktopProject && !vote.localDesktopRequest) {
+      return this.rejectForbidden(
+        pending,
+        vote,
+        'remote_not_allowed',
+        'Desktop project approval requires the local Desktop listener',
+      );
     }
 
     // Voter cancel — bypasses policy dispatch; resolves cancelled

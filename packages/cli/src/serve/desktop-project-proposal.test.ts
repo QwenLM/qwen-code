@@ -32,8 +32,8 @@ describe('Desktop project preview', () => {
 
   it('shows the exact path and does not create an empty project until preparation', () => {
     const path = join(root, 'New project');
-    const proposal = previewDesktopProject({ operation: 'create', path });
-    expect(proposal.request).toEqual({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
+    expect(proposal.request).toEqual({ kind: 'empty', path });
     expect(existsSync(path)).toBe(false);
     proposal.prepare();
     proposal.assertUnchanged();
@@ -42,7 +42,7 @@ describe('Desktop project preview', () => {
 
   it('does not overwrite a folder that appears after preview', () => {
     const path = join(root, 'new');
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
     mkdirSync(path);
     writeFileSync(join(path, 'keep'), 'existing data');
     expect(() => proposal.prepare()).toThrow();
@@ -53,7 +53,7 @@ describe('Desktop project preview', () => {
     const parent = join(root, 'parent');
     mkdirSync(parent);
     const path = join(parent, 'new');
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
     renameSync(parent, join(root, 'old-parent'));
     mkdirSync(parent);
     expect(() => proposal.prepare()).toThrow('folder changed');
@@ -63,8 +63,8 @@ describe('Desktop project preview', () => {
   it('rejects registration if an existing folder changes after approval', () => {
     const path = join(root, 'existing');
     mkdirSync(path);
-    const proposal = previewDesktopProject({ operation: 'add', path });
-    expect(proposal.request).toEqual({ operation: 'add', path });
+    const proposal = previewDesktopProject({ kind: 'existing', path });
+    expect(proposal.request).toEqual({ kind: 'existing', path });
     proposal.prepare();
     renameSync(path, join(root, 'previous'));
     mkdirSync(path);
@@ -73,19 +73,17 @@ describe('Desktop project preview', () => {
 
   it('removes an empty newly created directory on cleanup so create can be retried', () => {
     const path = join(root, 'retryable');
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
     proposal.prepare();
     expect(existsSync(path)).toBe(true);
     expect(proposal.cleanupCreatedDirectory()).toBe('removed');
     expect(existsSync(path)).toBe(false);
-    expect(() =>
-      previewDesktopProject({ operation: 'create', path }),
-    ).not.toThrow();
+    expect(() => previewDesktopProject({ kind: 'empty', path })).not.toThrow();
   });
 
   it('keeps user files and reports remains when a newly created directory is non-empty', () => {
     const path = join(root, 'non-empty');
-    const proposal = previewDesktopProject({ operation: 'create', path });
+    const proposal = previewDesktopProject({ kind: 'empty', path });
     proposal.prepare();
     writeFileSync(join(path, 'note.txt'), 'keep');
     expect(proposal.cleanupCreatedDirectory()).toBe('remains');
@@ -95,7 +93,7 @@ describe('Desktop project preview', () => {
   it('never removes an existing directory during add cleanup', () => {
     const path = join(root, 'existing-add');
     mkdirSync(path);
-    const proposal = previewDesktopProject({ operation: 'add', path });
+    const proposal = previewDesktopProject({ kind: 'existing', path });
     proposal.prepare();
     expect(proposal.cleanupCreatedDirectory()).toBe('not_created');
     expect(existsSync(path)).toBe(true);
@@ -105,10 +103,10 @@ describe('Desktop project preview', () => {
     const path = join(root, 'Reading List');
     mkdirSync(path);
     const proposal = previewDesktopProject({
-      operation: 'add',
+      kind: 'existing',
       path: `${path}${sep}`,
     });
-    expect(proposal.request).toEqual({ operation: 'add', path });
+    expect(proposal.request).toEqual({ kind: 'existing', path });
     proposal.prepare();
     proposal.assertUnchanged();
   });
@@ -116,10 +114,10 @@ describe('Desktop project preview', () => {
   it('creates a folder requested with a trailing separator', () => {
     const path = join(root, 'New project');
     const proposal = previewDesktopProject({
-      operation: 'create',
+      kind: 'empty',
       path: `${path}${sep}`,
     });
-    expect(proposal.request).toEqual({ operation: 'create', path });
+    expect(proposal.request).toEqual({ kind: 'empty', path });
     proposal.prepare();
     expect(readdirSync(path)).toEqual([]);
   });
@@ -131,10 +129,10 @@ describe('Desktop project preview', () => {
       mkdirSync(escaped);
       mkdirSync(join(root, 'Reading List'));
       const proposal = previewDesktopProject({
-        operation: 'add',
+        kind: 'existing',
         path: escaped,
       });
-      expect(proposal.request).toEqual({ operation: 'add', path: escaped });
+      expect(proposal.request).toEqual({ kind: 'existing', path: escaped });
       proposal.prepare();
       proposal.assertUnchanged();
     },
@@ -142,15 +140,33 @@ describe('Desktop project preview', () => {
 
   it('still rejects a separator-only or traversal path', () => {
     expect(() =>
-      previewDesktopProject({ operation: 'add', path: sep }),
+      previewDesktopProject({ kind: 'existing', path: sep }),
     ).toThrow();
-    expect(() =>
-      previewDesktopProject({ operation: 'create', path: sep }),
-    ).toThrow();
+    expect(() => previewDesktopProject({ kind: 'empty', path: sep })).toThrow();
     expect(() =>
       previewDesktopProject({
-        operation: 'add',
+        kind: 'existing',
         path: `${root}${sep}..${sep}`,
+      }),
+    ).toThrow();
+  });
+  it('validates and preserves an optional sidebar display name', () => {
+    const target = join(root, 'Named Project');
+    const proposal = previewDesktopProject({
+      kind: 'empty',
+      path: target,
+      name: '  Reading List  ',
+    });
+    expect(proposal.request).toEqual({
+      kind: 'empty',
+      path: target,
+      name: 'Reading List',
+    });
+    expect(() =>
+      previewDesktopProject({
+        kind: 'empty',
+        path: target,
+        name: '   ',
       }),
     ).toThrow();
   });

@@ -204,7 +204,6 @@ export interface CreateStandaloneSessionRequest {
   modelServiceId?: string;
   approvalMode?: ApprovalMode;
   automaticMemory?: 'default' | 'off';
-  clientProofDigest?: Uint8Array;
 }
 
 export interface CreateStandaloneChildSessionRequest
@@ -324,7 +323,6 @@ export interface ConditionalStandaloneSessionsResult {
 export type RestoreStandaloneSessionOptions = Pick<
   BridgeRestoreSessionRequest,
   | 'clientId'
-  | 'clientProofDigest'
   | 'historyPageSize'
   | 'liveReplayMode'
   | 'compactedReplayMode'
@@ -3387,9 +3385,6 @@ export class StandaloneSessionService {
               ...(options.clientId !== undefined
                 ? { clientId: options.clientId }
                 : {}),
-              ...(options.clientProofDigest !== undefined
-                ? { clientProofDigest: options.clientProofDigest }
-                : {}),
               ...(action === 'load' && options.historyPageSize !== undefined
                 ? { historyPageSize: options.historyPageSize }
                 : {}),
@@ -3847,9 +3842,6 @@ export class StandaloneSessionService {
           : {}),
         ...(request.automaticMemory !== undefined
           ? { automaticMemory: request.automaticMemory }
-          : {}),
-        ...(request.clientProofDigest !== undefined
-          ? { clientProofDigest: request.clientProofDigest }
           : {}),
       });
     } catch (error) {

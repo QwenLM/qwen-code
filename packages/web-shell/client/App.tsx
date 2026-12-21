@@ -10849,19 +10849,6 @@ export function App({
   ]);
   const connected = connection.status === 'connected' && daemonAvailable;
   const workspaceEventSignals = useWorkspaceEventSignals();
-  const desktopProjectsVersion = workspaceEventSignals?.desktopProjectsVersion;
-  const refreshedDesktopProjectsVersion = useRef<number | undefined>(undefined);
-  useEffect(() => {
-    if (
-      desktopProjectsVersion &&
-      desktopProjectsVersion !== refreshedDesktopProjectsVersion.current &&
-      isDesktopShell()
-    ) {
-      refreshedDesktopProjectsVersion.current = desktopProjectsVersion;
-      refreshAllHosts();
-      void refreshWorkspaceCapabilities?.().catch(() => undefined);
-    }
-  }, [desktopProjectsVersion, refreshAllHosts, refreshWorkspaceCapabilities]);
   const [showHelpDialog, setShowHelpDialog] = useState(false);
   const [composerSkillsOpen, setComposerSkillsOpen] = useState(false);
   const skillsCatalogActive =

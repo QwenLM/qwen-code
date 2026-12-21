@@ -7,7 +7,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { WorkspaceRegistrationStore } from '../workspace-registration-store.js';
+import {
+  workspaceRegistrationId,
+  WorkspaceRegistrationStore,
+} from '../workspace-registration-store.js';
 import {
   createApp,
   createMockRegistry,
@@ -35,7 +38,7 @@ async function setup() {
     workspaceRegistry: registry,
     workspaceRegistrationStore: store,
   });
-  const proposal = handle.previewDesktopProject({ operation: 'create', path });
+  const proposal = handle.previewDesktopProject({ kind: 'empty', path });
   return { path, store, registry, handle, proposal };
 }
 
@@ -79,7 +82,7 @@ describe('Desktop project registration', () => {
     expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
 
     // Same-path create retry succeeds cleanly.
-    const retry = handle.previewDesktopProject({ operation: 'create', path });
+    const retry = handle.previewDesktopProject({ kind: 'empty', path });
     await expect(retry.commit(() => undefined)).resolves.toEqual({ cwd: path });
     expect((await store.read()).workspaces).toEqual([path]);
   });
@@ -101,12 +104,12 @@ describe('Desktop project registration', () => {
       },
     });
     const proposal = handle.previewDesktopProject({
-      operation: 'create',
+      kind: 'empty',
       path,
     });
     const result = await proposal.commit(() => undefined);
     expect('error' in result && result.error).toContain(path);
-    expect('error' in result && result.error).toContain('use add');
+    expect('error' in result && result.error).toContain('kind "existing"');
     expect(await readdir(path)).toEqual(['user.txt']);
   });
 
@@ -129,7 +132,7 @@ describe('Desktop project registration', () => {
       new Error('registration store offline'),
     );
     const proposal = handle.previewDesktopProject({
-      operation: 'create',
+      kind: 'empty',
       path,
     });
 
@@ -141,5 +144,31 @@ describe('Desktop project registration', () => {
       'could not be rolled back',
     );
     expect('error' in result && result.error).toContain(path);
+  });
+  it('persists an optional sidebar display name when provided', async () => {
+    const primary = join(root, 'primary');
+    const path = join(root, 'Renamed Project');
+    await mkdir(primary);
+    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
+    const registry = createMockRegistry([
+      makeRuntime(primary, { primary: true }),
+    ]);
+    const { handle } = createApp({
+      workspaceRegistry: registry,
+      workspaceRegistrationStore: store,
+    });
+    const proposal = handle.previewDesktopProject({
+      kind: 'empty',
+      path,
+      name: 'Reading List',
+    });
+    await expect(proposal.commit(() => undefined)).resolves.toEqual({
+      cwd: path,
+      displayName: 'Reading List',
+    });
+    expect(registry.getByWorkspaceCwd(path)?.displayName).toBe('Reading List');
+    expect(
+      (await store.read()).displayNames?.[workspaceRegistrationId(path)],
+    ).toBe('Reading List');
   });
 });

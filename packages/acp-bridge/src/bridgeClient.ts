@@ -55,7 +55,7 @@ import {
   ACTIVE_WORK_MAX_SESSION_HOLDS,
   ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS,
   ACTIVE_WORK_NOTIFICATION_METHOD,
-  DESKTOP_PROJECT_TOOL,
+  CREATE_PROJECT_TOOL_NAME,
   MID_TURN_GOAL_HANDOFF_METHOD,
   MID_TURN_RECONCILIATION_RING_SIZE,
   MID_TURN_QUEUE_DRAIN_METHOD,
@@ -94,6 +94,7 @@ import {
   type WorkflowAncestorTrustHandler,
 } from './session/workflow-ancestor-trust.js';
 import { isValidExternalToolGuardDenialReason } from './permission/externalToolGuard.js';
+import { WORKSPACE_REGISTRATION_CHANGED_EVENT } from './daemonEventTypes.js';
 import {
   isActiveDesktopProjectPrompt,
   prepareDesktopProjectPermission,
@@ -844,7 +845,7 @@ export interface BridgeClientSessionEntry {
   /** Admitted id for the prompt currently executing on this session. */
   activePromptId?: string;
   activePromptOriginatorClientId?: string;
-  activeDesktopProjectOriginatorDigest?: Uint8Array;
+  activeDesktopProjectPrompt?: true;
   mcpAppCalls?: Map<string, { clientId: string; cancel: () => void }>;
   /**
    * True while the bridge drives a model roundtrip; the
@@ -1285,7 +1286,7 @@ export class BridgeClient implements Client {
     let desktopProject:
       | ReturnType<typeof prepareDesktopProjectPermission>
       | undefined;
-    if (params.toolCall?._meta?.['toolName'] === DESKTOP_PROJECT_TOOL) {
+    if (params.toolCall?._meta?.['toolName'] === CREATE_PROJECT_TOOL_NAME) {
       const isActive = () =>
         this.resolveEntry(params.sessionId) === entry &&
         !appClientId &&
@@ -1371,13 +1372,7 @@ export class BridgeClient implements Client {
           ? { workflowApprovalToolCallId: params.toolCall.toolCallId }
           : {}),
         originatorClientId: permissionOriginator,
-        ...(desktopProject
-          ? {
-              desktopProject: true as const,
-              desktopProjectOriginatorDigest:
-                entry.activeDesktopProjectOriginatorDigest,
-            }
-          : {}),
+        ...(desktopProject ? { desktopProject: true as const } : {}),
         allowedOptionIds,
         issuedAtMs: Date.now(),
       };
@@ -1390,7 +1385,16 @@ export class BridgeClient implements Client {
         resolution.kind === 'option' &&
         resolution.optionId === 'proceed_once'
       ) {
-        return await desktopProject.approve();
+        const response = await desktopProject.approve();
+        if (permissionPromptId && permissionOriginator) {
+          entry.events.publish({
+            type: WORKSPACE_REGISTRATION_CHANGED_EVENT,
+            promptId: permissionPromptId,
+            originatorClientId: permissionOriginator,
+            data: { sessionId: entry.sessionId },
+          });
+        }
+        return response;
       }
       return resolutionToAcpResponse(resolution);
     } finally {

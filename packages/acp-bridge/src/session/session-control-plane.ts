@@ -1052,7 +1052,6 @@ interface SessionEntry {
    * it as trusted originator metadata if it appears in this set.
    */
   clientIds: Map<string, number>;
-  clientAuthDigests: Map<string, Uint8Array>;
   suspendedWorkflowApprovalRefs?: Map<string, Set<symbol>>;
   /**
    * Admitted id for the prompt currently running on this session. ACP enforces
@@ -1111,7 +1110,7 @@ interface SessionEntry {
   retryAllowed: boolean;
   /** Prompt id whose `prompt_cancelled` event has already been broadcast. */
   cancelBroadcastPromptId?: string;
-  activeDesktopProjectOriginatorDigest?: Uint8Array;
+  activeDesktopProjectPrompt?: true;
   /** Whether an id-less idle cancellation has already been broadcast. */
   cancelBroadcastWithoutPrompt?: boolean;
   /**
@@ -3726,7 +3725,7 @@ export function createSessionControlPlane(
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
-    delete entry.activeDesktopProjectOriginatorDigest;
+    delete entry.activeDesktopProjectPrompt;
     if (entry.promptActive) {
       entry.promptActive = false;
       activePromptCounter--;
@@ -4894,11 +4893,20 @@ export function createSessionControlPlane(
 
   const registerClient = (
     entry: SessionEntry,
-    source?: desktopProject.ClientRegistrationSource,
+    requestedClientId?: string,
   ): string => {
     entry.lastClientAttachedAt = Date.now();
     promptSettledClose.clearDetachedOnAttach(entry);
-    return desktopProject.registerSessionClient(entry, source, createClientId);
+    if (requestedClientId && entry.clientIds.has(requestedClientId)) {
+      entry.clientIds.set(
+        requestedClientId,
+        (entry.clientIds.get(requestedClientId) ?? 0) + 1,
+      );
+      return requestedClientId;
+    }
+    const clientId = createClientId();
+    entry.clientIds.set(clientId, 1);
+    return clientId;
   };
 
   const cancelUnavailableWorkflowApprovals = (
@@ -4923,7 +4931,6 @@ export function createSessionControlPlane(
     if (count === undefined) return;
     if (count <= 1) {
       entry.clientIds.delete(clientId);
-      entry.clientAuthDigests.delete(clientId);
       entry.suspendedWorkflowApprovalRefs?.delete(clientId);
       cancelUnavailableWorkflowApprovals(entry, clientId);
       entry.attachments.cancelClientUploads(clientId);
@@ -6093,7 +6100,7 @@ export function createSessionControlPlane(
       onSessionRegistered?.();
       seedSnapshotCaches(entry, newSessionResp);
       // An idle snapshot can arrive at the first await and reclaim an unowned entry.
-      const clientId = registerClient(entry, worktreeInit ?? requestedClientId);
+      const clientId = registerClient(entry, requestedClientId);
       await confirmStartupAutomaticMemory(
         automaticMemory,
         entry,
@@ -7622,7 +7629,6 @@ export function createSessionControlPlane(
       pendingPermissionIds: new Set(),
       pendingInteractions: new Map(),
       clientIds: new Map(),
-      clientAuthDigests: new Map(),
       clientLastSeenAt: new Map(),
       attachCount: 0,
       attachRefs: new Map(),
@@ -8832,7 +8838,7 @@ export function createSessionControlPlane(
       const { replayFields } = replay;
       assertAttachableSessionEntry(req.sessionId, existing);
       existing.attachCount++;
-      const clientId = registerClient(existing, req);
+      const clientId = registerClient(existing, req.clientId);
       recordAttachRef(existing, clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
@@ -9034,7 +9040,7 @@ export function createSessionControlPlane(
       // when the IIFE registered the entry. Spread `restored` so the
       // ACP state propagates to coalesced waiters (BQ9tV-equivalent
       // for restore waiter consistency).
-      const clientId = registerClient(entry, req);
+      const clientId = registerClient(entry, req.clientId);
       // This coalescer's attachCount contribution was pre-folded via
       // `coalesceState.count`, so only the ledger is updated here.
       recordAttachRef(entry, clientId);
@@ -9639,7 +9645,7 @@ export function createSessionControlPlane(
         // in flight. Coalescers must not bump attachCount themselves
         // (they read it off the registered entry on the next tick).
         racedEntry.attachCount += 1 + coalesceState.count;
-        const clientId = registerClient(racedEntry, req);
+        const clientId = registerClient(racedEntry, req.clientId);
         recordAttachRef(racedEntry, clientId);
         let previousApprovalMode: ApprovalMode | undefined;
         if (req.approvalMode) {
@@ -9851,7 +9857,7 @@ export function createSessionControlPlane(
         ci.client.drainEarlyEvents(entry.sessionId, entry);
       }
       assertAttachableSessionEntry(req.sessionId, entry);
-      const clientId = registerClient(entry, req);
+      const clientId = registerClient(entry, req.clientId);
       let previousApprovalMode: ApprovalMode | undefined;
       if (req.approvalMode) {
         previousApprovalMode = await applyApprovalModeForAttach(
@@ -11278,7 +11284,6 @@ export function createSessionControlPlane(
         ...(req.automaticMemory
           ? { automaticMemory: req.automaticMemory }
           : {}),
-        clientProofDigest: req.clientProofDigest,
       };
       const state = { dispatched: false };
       trustedStandaloneSpawnRequests.set(spawnRequest, state);
@@ -11395,7 +11400,7 @@ export function createSessionControlPlane(
           // race is "bump runs before any await inside this
           // microtask," which is what we get here.
           existing.attachCount++;
-          const clientId = registerClient(existing, req);
+          const clientId = registerClient(existing, req.clientId);
           recordAttachRef(existing, clientId);
           // If the caller passed a modelServiceId on attach, the session
           // may currently be running a DIFFERENT model. Honor the request
@@ -11496,7 +11501,7 @@ export function createSessionControlPlane(
           }
           assertAttachableSessionEntry(session.sessionId, attachedEntry);
           attachedEntry.attachCount++;
-          const clientId = registerClient(attachedEntry, req);
+          const clientId = registerClient(attachedEntry, req.clientId);
           recordAttachRef(attachedEntry, clientId);
           if (req.modelServiceId) {
             // Same swallow as above — we picked up an in-flight
@@ -12394,7 +12399,7 @@ export function createSessionControlPlane(
                 entry.promptActive = true;
                 statusCache.onPromptStart(entry.events);
                 entry.activePromptId = pendingEntry.promptId;
-                desktopProject.resolveDesktopProjectPromptDigest(
+                desktopProject.resolveDesktopProjectPromptEligibility(
                   entry,
                   opts.previewDesktopProject,
                   context,
@@ -13457,7 +13462,6 @@ export function createSessionControlPlane(
                   sessionId: result.newSessionId,
                   workspaceCwd: boundWorkspace,
                   clientId: context?.clientId,
-                  clientProofDigest: context?.clientProofDigest,
                   ...(hideInheritedHistory
                     ? {
                         historyReplay: 'response',

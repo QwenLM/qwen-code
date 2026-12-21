@@ -10,7 +10,6 @@ import type {
   DaemonClientOptions,
   DaemonTransport,
 } from '@qwen-code/sdk/daemon';
-import { isDesktopShell } from '../utils/externalOpen.js';
 import {
   ServiceUnavailableError,
   type ServiceAvailabilityController,
@@ -459,47 +458,13 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   }
 }
 
-function isLoopbackDaemonUrl(baseUrl: string): boolean {
-  try {
-    const host = new URL(baseUrl).hostname.toLowerCase();
-    return (
-      host === '127.0.0.1' ||
-      host === 'localhost' ||
-      host === '::1' ||
-      host === '[::1]'
-    );
-  } catch {
-    return false;
-  }
-}
-
-function createDesktopClientProof(): string | undefined {
-  const cryptoApi = globalThis.crypto;
-  if (!cryptoApi?.getRandomValues) return undefined;
-  const bytes = new Uint8Array(32);
-  cryptoApi.getRandomValues(bytes);
-  let out = '';
-  for (const byte of bytes) {
-    out += byte.toString(16).padStart(2, '0');
-  }
-  return out;
-}
-
 export function createDaemonClient(
   options: DaemonClientOptions,
   availability = findDaemonAvailability(options.baseUrl, options.token),
 ): DaemonClient {
-  const clientProof =
-    options.clientProof ??
-    (isDesktopShell() && isLoopbackDaemonUrl(options.baseUrl)
-      ? createDesktopClientProof()
-      : undefined);
-  const resolvedOptions: DaemonClientOptions = clientProof
-    ? { ...options, clientProof }
-    : options;
-  if (!availability) return new DaemonClient(resolvedOptions);
+  if (!availability) return new DaemonClient(options);
   const client = new DaemonClient({
-    ...resolvedOptions,
+    ...options,
     fetch: availability.wrapFetch(
       options.fetch ??
         options.transport?.restFetch ??

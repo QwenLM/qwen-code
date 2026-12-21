@@ -2941,7 +2941,7 @@ export function registerWorkspaceManagementRoutes(
         throw new Error('Desktop project registration is not available.');
       }
       const proposal = previewDesktopProject(input);
-      const { path: cwd } = proposal.request;
+      const { path: cwd, name } = proposal.request;
       const conflict = validateGitCloneTarget(cwd);
       if (conflict) throw new Error(conflict.message);
       return {
@@ -2957,11 +2957,19 @@ export function registerWorkspaceManagementRoutes(
           };
           try {
             await registerLocalWorkspace(
-              { cwd, persist: true },
+              {
+                cwd,
+                persist: true,
+                ...(name !== undefined ? { displayName: name } : {}),
+              },
               {
                 status: (code) => ({
                   json: (body) => {
-                    if (code < 400 && body['cwd'] === cwd) result = { cwd };
+                    if (code < 400 && body['cwd'] === cwd)
+                      result =
+                        name !== undefined
+                          ? { cwd, displayName: name }
+                          : { cwd };
                     else if (typeof body['error'] === 'string')
                       result = { error: body['error'] };
                   },
@@ -2984,7 +2992,7 @@ export function registerWorkspaceManagementRoutes(
               };
             } else if (proposal.cleanupCreatedDirectory() === 'remains') {
               result = {
-                error: `${result.error} The folder was created at ${cwd} and remains on disk; use add to register it.`,
+                error: `${result.error} The folder was created at ${cwd} and remains on disk; use create_project with kind "existing" to register it.`,
               };
             }
           }

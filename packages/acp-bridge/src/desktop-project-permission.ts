@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { timingSafeEqual } from 'node:crypto';
 import {
   RequestError,
   type RequestPermissionRequest,
@@ -19,27 +18,9 @@ import {
 
 type Preview = NonNullable<BridgeOptions['previewDesktopProject']>;
 
-export function clientProofDigestsEqual(
-  a: Uint8Array | undefined,
-  b: Uint8Array | undefined,
-): boolean {
-  return (
-    a !== undefined &&
-    b !== undefined &&
-    a.length === b.length &&
-    timingSafeEqual(a, b)
-  );
-}
-
-export type ClientRegistrationSource =
-  | string
-  | { clientId?: string; clientProofDigest?: Uint8Array }
-  | undefined;
-
-export function resolveDesktopProjectPromptDigest(
+export function resolveDesktopProjectPromptEligibility(
   entry: {
-    clientAuthDigests: ReadonlyMap<string, Uint8Array>;
-    activeDesktopProjectOriginatorDigest?: Uint8Array;
+    activeDesktopProjectPrompt?: true;
   },
   enabled: unknown,
   context: BridgeClientRequestContext | undefined,
@@ -54,47 +35,19 @@ export function resolveDesktopProjectPromptDigest(
     context.channelPrompt ||
     context.promptSource
   ) {
-    entry.activeDesktopProjectOriginatorDigest = undefined;
+    entry.activeDesktopProjectPrompt = undefined;
     return;
   }
-  const bound = entry.clientAuthDigests.get(context.clientId);
-  entry.activeDesktopProjectOriginatorDigest = clientProofDigestsEqual(
-    bound,
-    context.clientProofDigest,
-  )
-    ? bound
-    : undefined;
-}
-
-export function registerSessionClient(
-  entry: {
-    clientIds: Map<string, number>;
-    clientAuthDigests: Map<string, Uint8Array>;
-  },
-  source: ClientRegistrationSource,
-  createClientId: () => string,
-): string {
-  const requested = typeof source === 'string' ? source : source?.clientId;
-  if (requested && entry.clientIds.has(requested)) {
-    entry.clientIds.set(requested, (entry.clientIds.get(requested) ?? 0) + 1);
-    return requested;
-  }
-  const clientId = createClientId();
-  entry.clientIds.set(clientId, 1);
-  if (typeof source !== 'string' && source?.clientProofDigest) {
-    entry.clientAuthDigests.set(clientId, source.clientProofDigest);
-  }
-  return clientId;
+  entry.activeDesktopProjectPrompt = true;
 }
 
 export function desktopVoteContext(
   context: BridgeClientRequestContext | undefined,
-): { localDesktopRequest?: true; clientProofDigest?: Uint8Array } {
+): { localDesktopRequest?: true } {
   return {
     localDesktopRequest: context?.clientId
       ? context.localDesktopRequest
       : undefined,
-    clientProofDigest: context?.clientProofDigest,
   };
 }
 
@@ -107,7 +60,7 @@ export function isActiveDesktopProjectPrompt(
     clientId &&
       (entry.clientIds.get(clientId) ?? 0) >
         (entry.suspendedWorkflowApprovalRefs?.get(clientId)?.size ?? 0) &&
-      entry.activeDesktopProjectOriginatorDigest &&
+      entry.activeDesktopProjectPrompt &&
       entry.promptActive &&
       promptId &&
       entry.activePromptId === promptId &&
@@ -138,11 +91,12 @@ export function prepareDesktopProjectPermission(
       error instanceof Error ? error.message : 'Invalid Desktop project',
     );
   }
-  const { operation, path } = project.request;
+  const { kind, path, name } = project.request;
   const title =
-    operation === 'create'
+    kind === 'empty'
       ? 'Create and add an empty project'
       : 'Add an existing folder as a project';
+  const promptText = name ? `${title} "${name}": ${path}` : `${title}: ${path}`;
   return {
     params: {
       ...params,
@@ -157,7 +111,7 @@ export function prepareDesktopProjectPermission(
         content: [
           {
             type: 'content',
-            content: { type: 'text', text: `${title}: ${path}` },
+            content: { type: 'text', text: promptText },
           },
         ],
       },
@@ -169,9 +123,12 @@ export function prepareDesktopProjectPermission(
       });
       if ('error' in result)
         throw RequestError.invalidParams(undefined, result.error);
+      const summary = result.displayName
+        ? `${result.displayName} (${result.cwd})`
+        : result.cwd;
       return {
         outcome: { outcome: 'selected', optionId: 'proceed_once' },
-        _meta: { [DESKTOP_PROJECT_RESULT_META_KEY]: result.cwd },
+        _meta: { [DESKTOP_PROJECT_RESULT_META_KEY]: summary },
       };
     },
   };

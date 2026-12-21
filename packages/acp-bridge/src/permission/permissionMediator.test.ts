@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   CANCEL_VOTE_SENTINEL,
@@ -123,84 +122,50 @@ function makeMediator(
   return { mediator, deps, audit, calls, emit, events };
 }
 
-it('accepts a Desktop project vote only from the authenticated local prompt originator', async () => {
-  const originatorDigest = createHash('sha256')
-    .update('originator-secret-proof-0123456789abcdef')
-    .digest();
-  const wrongDigest = createHash('sha256')
-    .update('attacker-secret-proof-0123456789abcdef00')
-    .digest();
-  const { mediator, events } = makeMediator('first-responder');
-  const resolution = mediator.request(
-    {
-      ...makeRecord(),
-      desktopProject: true,
-      desktopProjectOriginatorDigest: originatorDigest,
-    },
-    0,
-  );
-  expect(
-    mediator.vote({
-      ...makeVote({ fromLoopback: true }),
-      clientProofDigest: originatorDigest,
-    }),
-  ).toMatchObject({
-    kind: 'forbidden',
-    reason: 'remote_not_allowed',
-  });
-  expect(
-    mediator.vote({
-      ...makeVote({ clientId: 'client_B' }),
-      localDesktopRequest: true,
-      clientProofDigest: originatorDigest,
-    }),
-  ).toMatchObject({
-    kind: 'forbidden',
-    reason: 'designated_mismatch',
-  });
-  // Matching clientId copied from SSE without a valid originator proof must be rejected.
-  expect(
-    mediator.vote({ ...makeVote(), localDesktopRequest: true }),
-  ).toMatchObject({
-    kind: 'forbidden',
-    reason: 'designated_mismatch',
-  });
-  expect(
-    mediator.vote({
-      ...makeVote(),
-      localDesktopRequest: true,
-      clientProofDigest: wrongDigest,
-    }),
-  ).toMatchObject({
-    kind: 'forbidden',
-    reason: 'designated_mismatch',
-  });
-  expect(events.map(({ event }) => event.type)).toEqual([
-    'permission_forbidden',
-    'permission_forbidden',
-    'permission_forbidden',
-    'permission_forbidden',
-  ]);
-  expect(
-    mediator.vote({
-      ...makeVote(),
-      localDesktopRequest: true,
-      clientProofDigest: originatorDigest,
-    }),
-  ).toMatchObject({
-    kind: 'resolved',
-    resolvedOptionId: 'proceed_once',
-  });
-  await expect(resolution).resolves.toEqual({
-    kind: 'option',
-    optionId: 'proceed_once',
-  });
+it('enforces designated local Desktop originator approval even under first-responder or consensus policy', async () => {
+  for (const configuredPolicy of ['first-responder', 'consensus'] as const) {
+    const { mediator, events } = makeMediator(configuredPolicy);
+    const resolution = mediator.request(
+      {
+        ...makeRecord(),
+        desktopProject: true,
+      },
+      0,
+    );
+    expect(mediator.vote(makeVote({ fromLoopback: true }))).toMatchObject({
+      kind: 'forbidden',
+      reason: 'remote_not_allowed',
+    });
+    expect(
+      mediator.vote({
+        ...makeVote({ clientId: 'client_B' }),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'forbidden',
+      reason: 'designated_mismatch',
+    });
+    expect(events.map(({ event }) => event.type)).toEqual([
+      'permission_forbidden',
+      'permission_forbidden',
+    ]);
+    expect(
+      mediator.vote({
+        ...makeVote(),
+        localDesktopRequest: true,
+      }),
+    ).toMatchObject({
+      kind: 'resolved',
+      resolvedOptionId: 'proceed_once',
+    });
+    await expect(resolution).resolves.toEqual({
+      kind: 'option',
+      optionId: 'proceed_once',
+    });
+  }
 });
 
-it('cancels pending Desktop project approvals when the originating client detaches even under first-responder policy', async () => {
-  const originatorDigest = createHash('sha256')
-    .update('originator-secret-proof-0123456789abcdef')
-    .digest();
+it('cancels pending Desktop project approvals when the originating client detaches or session switches to Plan', async () => {
   const { mediator, events } = makeMediator('first-responder');
   const desktopPending = mediator.request(
     {
@@ -209,7 +174,6 @@ it('cancels pending Desktop project approvals when the originating client detach
         originatorClientId: 'client_A',
       }),
       desktopProject: true,
-      desktopProjectOriginatorDigest: originatorDigest,
     },
     0,
   );
@@ -231,6 +195,23 @@ it('cancels pending Desktop project approvals when the originating client detach
   expect(events.map(({ event }) => event.type)).toEqual([
     'permission_resolved',
   ]);
+
+  // Session-wide cancel (e.g. Plan mode switch) cancels pending Desktop project approvals only.
+  const desktopPending2 = mediator.request(
+    {
+      ...makeRecord({
+        requestId: 'req-desktop-2',
+        originatorClientId: 'client_A',
+      }),
+      desktopProject: true,
+    },
+    0,
+  );
+  mediator.cancelDesktopProjectApprovalsForSession('sess-1');
+  await expect(desktopPending2).resolves.toEqual({
+    kind: 'cancelled',
+    reason: 'agent_cancelled',
+  });
 
   // Regular pending request is still open and can still resolve normally.
   expect(
@@ -1139,103 +1120,6 @@ describe('MultiClientPermissionMediator — consensus', () => {
     vi.advanceTimersByTime(5_000);
     const resolution = await promise;
     expect(resolution).toEqual({ kind: 'cancelled', reason: 'timeout' });
-  });
-
-  it('fails a Desktop project request closed when its consensus quorum is unreachable', async () => {
-    const originatorDigest = createHash('sha256')
-      .update('originator-secret-proof-0123456789abcdef')
-      .digest();
-    const { mediator, events } = makeMediator('consensus');
-
-    // Only the originator may vote on a Desktop project request, so the
-    // configured quorum of 2 stays out of reach. The request is rejected at
-    // issue time instead of holding the confirmation until timeout.
-    await expect(
-      mediator.request(
-        {
-          ...makeRecord(),
-          desktopProject: true,
-          desktopProjectOriginatorDigest: originatorDigest,
-        },
-        5_000,
-      ),
-    ).resolves.toEqual({ kind: 'cancelled', reason: 'agent_cancelled' });
-    expect(events.map((e) => e.event.type)).toEqual(['permission_resolved']);
-
-    // A late authenticated originator vote cannot reopen the closed request.
-    expect(
-      mediator.vote({
-        ...makeVote(),
-        localDesktopRequest: true,
-        clientProofDigest: originatorDigest,
-      }),
-    ).toEqual({
-      kind: 'already_resolved',
-      resolvedOptionId: CANCEL_VOTE_SENTINEL,
-    });
-  });
-
-  it('resolves a Desktop project approval when the consensus quorum is one voter', async () => {
-    const originatorDigest = createHash('sha256')
-      .update('originator-secret-proof-0123456789abcdef')
-      .digest();
-    const { mediator } = makeMediator('consensus', new Set(['client_A']));
-    const promise = mediator.request(
-      {
-        ...makeRecord(),
-        desktopProject: true,
-        desktopProjectOriginatorDigest: originatorDigest,
-      },
-      5_000,
-    );
-
-    expect(
-      mediator.vote({
-        ...makeVote(),
-        localDesktopRequest: true,
-        clientProofDigest: originatorDigest,
-      }),
-    ).toEqual({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
-    await expect(promise).resolves.toEqual({
-      kind: 'option',
-      optionId: 'proceed_once',
-    });
-  });
-
-  it('resolves a Desktop project approval when consensusQuorum is overridden to one', async () => {
-    const originatorDigest = createHash('sha256')
-      .update('originator-secret-proof-0123456789abcdef')
-      .digest();
-    const { audit } = makeRecordingAudit();
-    const { emit } = makeRecordingEmit();
-    const deps: MediatorDeps = {
-      emit,
-      audit,
-      consensusQuorum: 1,
-      now: () => 1_000_000,
-      votersForSession: () => new Set(['client_A', 'client_B', 'client_C']),
-    };
-    const mediator = new MultiClientPermissionMediator('consensus', deps);
-    const promise = mediator.request(
-      {
-        ...makeRecord(),
-        desktopProject: true,
-        desktopProjectOriginatorDigest: originatorDigest,
-      },
-      5_000,
-    );
-
-    expect(
-      mediator.vote({
-        ...makeVote(),
-        localDesktopRequest: true,
-        clientProofDigest: originatorDigest,
-      }),
-    ).toEqual({ kind: 'resolved', resolvedOptionId: 'proceed_once' });
-    await expect(promise).resolves.toEqual({
-      kind: 'option',
-      optionId: 'proceed_once',
-    });
   });
 
   it('honors consensusQuorum override capped at M', async () => {
