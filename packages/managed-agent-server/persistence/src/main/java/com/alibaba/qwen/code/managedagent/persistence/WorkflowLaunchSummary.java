@@ -7,6 +7,13 @@ final class WorkflowLaunchSummary {
     private WorkflowLaunchSummary() {
     }
 
+    /**
+     * A workflow child's first turn carries one {@code workflow_launch} block and no text (#13803
+     * K1): the message names the launch pin exactly as the daemon journal does ({@code
+     * workflowLaunchSummaryText} in hosted-workflow-turn.ts), so both projections of the turn
+     * agree. The block itself is never given a text key — the daemon parser requires its closed key
+     * set.
+     */
     static String text(Map<String, Object> block) {
         if (!"workflow_launch".equals(block.get("type"))
                 || !(block.get("definition") instanceof Map<?, ?> pin)) {

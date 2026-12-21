@@ -15,8 +15,6 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import java.io.ByteArrayOutputStream;
-import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -165,30 +163,10 @@ public class ContextCompressionCoordinator {
 
     private JsonNode recordResourceContent(OperationRecord operation, JsonNode reference) {
         StoredResource resource = records.readCommittedResource(operation.tenantId(), operation.sessionId(), reference);
-        if (resource.bytes() == null) {
-            return null;
-        }
-        JsonNode record = ManagedExtensionRecordStore.parse(
-                new String(resource.bytes(), StandardCharsets.UTF_8));
-        if (!"managed-message-chunks".equals(resource.kind())) {
-            return record;
-        }
-        JsonNode parts = record == null ? null : record.path("parts");
-        if (parts == null || !parts.isArray() || parts.isEmpty()) {
-            return null;
-        }
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        for (JsonNode part : parts) {
-            if (!"managed-message-part".equals(part.path("kind").asText())) {
-                return null;
-            }
-            StoredResource chunk = records.readCommittedResource(operation.tenantId(), operation.sessionId(), part);
-            if (!"managed-message-part".equals(chunk.kind()) || chunk.bytes() == null) {
-                return null;
-            }
-            body.writeBytes(chunk.bytes());
-        }
-        return ManagedExtensionRecordStore.parse(body.toString(StandardCharsets.UTF_8));
+        return ManagedExtensionRecordStore.parseReassembled(resource,
+                part -> records.readCommittedResource(operation.tenantId(), operation.sessionId(), part),
+                failure -> LOG.debug("Context compaction candidate ignored tenant={} session={} operation={} reason={}",
+                        operation.tenantId(), operation.sessionId(), operation.operationId(), failure));
     }
 
     private JsonNode evidence(OperationRecord operation) {

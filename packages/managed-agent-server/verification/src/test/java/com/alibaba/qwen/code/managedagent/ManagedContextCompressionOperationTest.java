@@ -194,6 +194,31 @@ class ManagedContextCompressionOperationTest {
     }
 
     @Test
+    void noopSettlementWithSixArgumentsDoesNotRecordContextCompacted() {
+        assertNonCompressedSettlementDoesNotRecord("noop", null);
+    }
+
+    @Test
+    void failedSettlementWithSixArgumentsDoesNotRecordContextCompacted() {
+        assertNonCompressedSettlementDoesNotRecord("failed", "test_failure");
+    }
+
+    private void assertNonCompressedSettlementDoesNotRecord(String outcome, String failureCode) {
+        String token = "gate-" + outcome;
+        String id = admit(token, token, 0, true).operation().operationId();
+        var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner",
+                Duration.ofMinutes(1))).orElseThrow();
+        assertThat(tx(() -> store.markContextCompressionSubmitted(operation, "owner"))).isTrue();
+        Map<String, Object> meta = Map.of("phase", "done", "originalTokenCount", 200L,
+                "newTokenCount", 80L, "newTokenCountIsEstimated", true);
+        assertThat(tx(() -> store.settleContextCompression(operation, "owner", outcome,
+                9L, failureCode, meta))).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_public_event WHERE tenant_id = ?"
+                + " AND session_id = ? AND event_type = 'context.compacted'", Integer.class,
+                "tenant", session)).isZero();
+    }
+
+    @Test
     void aRevokedInitiatorIsRefusedBeforeSubmissionAndReleasesTheBarrier() {
         String id = admit("before-send", "before-send", 0, true).operation().operationId();
         var operation = tx(() -> store.claimContextCompression("tenant", session, id, "owner", Duration.ofMinutes(1)))

@@ -194,9 +194,10 @@ sequence the live stream resumes after.
   wait and refreshes for the current sequence, while a failure for an older
   sequence after a newer one arrived continues probing the newer target. After
   15 probes without a refresh the view refreshes to show already-covered rows:
-  when the target advanced it keeps waiting for the latest sequence, and a
-  stationary uncovered sequence stops after that refresh and is picked up by
-  the next live event or manual refresh, so no timer runs indefinitely.
+  when the target advanced since that round began it gives the newer sequence
+  another round, and a sequence that stayed unchanged across the round stops
+  after that refresh and is picked up by the next live event or manual
+  refresh, so no timer runs indefinitely.
 - **Standalone shell rows stay outside model requests.** A completed
   `user_shell` row runs while the Session is idle, so it carries no request
   index and does not inherit the previous model round's collapse group; a

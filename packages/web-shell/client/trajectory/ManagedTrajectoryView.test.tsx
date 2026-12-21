@@ -805,6 +805,81 @@ describe('ManagedTrajectoryView', () => {
     },
   );
 
+  it('retries a sequence raised during the wait before the final probe', async () => {
+    vi.useFakeTimers();
+    const events = [...HISTORY_EVENTS];
+    let pushed = false;
+    let probesAfterPush = 0;
+    let pageLoadsAfterPush = 0;
+    const { provider, getTranscript, streams } = stubProvider(events);
+    const compaction = (
+      id: number,
+      revision: number,
+      from: number,
+      to: number,
+    ) =>
+      event(
+        id,
+        'context_compacted',
+        {
+          itemId: `context_compaction_${revision}`,
+          compactionRevision: revision,
+          contextCompression: {
+            phase: 'done',
+            originalTokenCount: from,
+            newTokenCount: to,
+            originalTokenCountIsEstimated: false,
+            newTokenCountIsEstimated: true,
+          },
+        },
+        id * 1000,
+      );
+    const first = compaction(4, 42, 200, 80);
+    const second = compaction(5, 43, 400, 90);
+    const stale = { events, lastEventId: 3, history: 'items' as const };
+    const fresh = {
+      events: [...events, first, second],
+      lastEventId: 5,
+      history: 'items' as const,
+    };
+    getTranscript.mockImplementation(async (_sessionId, options) => {
+      if (!pushed) return stale;
+      if (options?.limit === 1) {
+        probesAfterPush += 1;
+        return probesAfterPush > 15 ? fresh : stale;
+      }
+      pageLoadsAfterPush += 1;
+      return probesAfterPush > 15 ? fresh : stale;
+    });
+    const container = await render(provider);
+    await flush();
+    await act(async () => {
+      pushed = true;
+      streams[0]!.established();
+      streams[0]!.push(first);
+    });
+    await flush();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200 * 13);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(14);
+    await act(async () => {
+      streams[0]!.push(second);
+    });
+    await flush();
+    expect(probesAfterPush).toBe(14);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    await flush();
+    await flush();
+    expect(probesAfterPush).toBe(16);
+    expect(pageLoadsAfterPush).toBeGreaterThanOrEqual(1);
+    expect(container.textContent).toContain('Context compressed (200 -> ~80).');
+    expect(container.textContent).toContain('Context compressed (400 -> ~90).');
+  });
+
   it('refreshes covered rows while projection targets keep advancing', async () => {
     vi.useFakeTimers();
     const events = [...HISTORY_EVENTS];
@@ -880,6 +955,14 @@ describe('ManagedTrajectoryView', () => {
     expect(pageLoadsAfterPush).toBeGreaterThanOrEqual(1);
     expect(container.textContent).toContain(
       'Context compressed (240 -> ~120).',
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(4000);
+    });
+    await flush();
+    await flush();
+    expect(container.textContent).toContain(
+      'Context compressed (340 -> ~220).',
     );
   });
 

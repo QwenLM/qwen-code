@@ -236,6 +236,8 @@ export function ManagedTrajectoryView({
           projectionWaitActive = true;
           void (async () => {
             let probesSinceRefresh = 0;
+            let roundStartSequence: number | undefined =
+              pendingProjectionSequence;
             try {
               while (
                 pendingProjectionSequence !== undefined &&
@@ -257,14 +259,16 @@ export function ManagedTrajectoryView({
                   if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
                     probesSinceRefresh = 0;
                     bumpRefreshRevision();
+                    roundStartSequence = pendingProjectionSequence;
                   }
                   continue;
                 }
                 if (covered >= pendingProjectionSequence) break;
                 if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
                   probesSinceRefresh = 0;
-                  if (pendingProjectionSequence === targetSequence) break;
+                  if (pendingProjectionSequence === roundStartSequence) break;
                   bumpRefreshRevision();
+                  roundStartSequence = pendingProjectionSequence;
                   continue;
                 }
                 await waitForProjectionRetry(controller.signal);

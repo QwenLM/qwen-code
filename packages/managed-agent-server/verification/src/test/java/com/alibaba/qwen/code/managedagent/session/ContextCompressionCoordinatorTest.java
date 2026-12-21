@@ -209,6 +209,61 @@ class ContextCompressionCoordinatorTest {
     }
 
     @Test
+    void nonIntegralCompactionRevisionSettlesWithoutRevisionOrMarker() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var terminal = new ObjectMapper().readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":42.5,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-42\"}}");
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.records, never()).readCommittedResource(anyString(), anyString(), any());
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq((Long) null), eq((String) null), eq(null));
+    }
+
+    @Test
+    void unsupportedCandidateKindSettlesWithoutCompactionMarker() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var terminal = new ObjectMapper().readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":42,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-42\"}}");
+        byte[] candidate = "{\"info\":{\"originalTokenCount\":200,\"newTokenCount\":80}}"
+                .getBytes(StandardCharsets.UTF_8);
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
+                .thenReturn(new StoredResource("candidate-42", "managed-hook-input", 1,
+                        candidate.length, "d", candidate));
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null), eq(null));
+    }
+
+    @Test
+    void manifestWithTooManyPartsSettlesWithoutCompactionMarker() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var json = new ObjectMapper();
+        var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":42,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-chunks\"}}");
+        var manifest = json.createObjectNode();
+        var parts = manifest.putArray("parts");
+        for (int index = 0; index <= 1024; index++) {
+            parts.addObject().put("resourceId", "part-" + index).put("kind", "managed-message-part");
+        }
+        byte[] manifestBytes = json.writeValueAsBytes(manifest);
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
+                .thenReturn(new StoredResource("candidate-chunks", "managed-message-chunks", 1,
+                        manifestBytes.length, "d", manifestBytes));
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null), eq(null));
+    }
+
+    @Test
     void localPreparationFailureDoesNotBecomeUnknownWireAcceptance() {
         var fixture = new Fixture("JAVA_DURABLE");
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
