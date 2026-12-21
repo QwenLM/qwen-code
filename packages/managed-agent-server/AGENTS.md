@@ -200,12 +200,18 @@ adding modules.
 - Server and Broker share the
   [V1 schema baseline](persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql),
   pinned by `ManagedSchema.FROZEN_V1_SHA256` (enforced at migration discovery
-  before fresh initialization or Flyway baseline); the loader still folds ordered
-  `V2+` Flyway SQL migrations on top of it. Until the first formal Managed Agent
-  release, change `V1__managed_schema.sql` in place instead of adding `V2+`
-  migrations, re-pin `FROZEN_V1_SHA256` in the same change, and recreate
-  development catalogs, including local H2 dogfooding catalogs, created from an
-  earlier V1. Keep DDL conventions (no foreign
+  before fresh initialization or Flyway baseline); the loader folds ordered
+  `V2+` Flyway SQL migrations on top of it. Do not edit `V1__managed_schema.sql`
+  or any already-committed `V2+` migration in place — modifying a shipped
+  migration breaks Flyway checksum validation for existing `qwen serve --managed`
+  local H2 and MySQL catalogs, and PR CI enforces immutability
+  (`scripts/check-immutable-managed-schema.js`). Add a new incremental
+  `V<next>__<description>.sql` migration whose Flyway version sorts strictly
+  after the highest shipped migration instead (an intentional pre-GA breaking
+  reset requires a maintainer to apply the `breaking-managed-schema-reset` PR
+  label — adding or removing that label automatically re-evaluates the PR's
+  `Lint & Static` gate on the same SHA — re-pin `FROZEN_V1_SHA256` if V1
+  changes, and document the reset in release notes). Keep DDL conventions (no foreign
   keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
   `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
   validation synchronized across Server and Broker. Preserve fail-closed refusal
