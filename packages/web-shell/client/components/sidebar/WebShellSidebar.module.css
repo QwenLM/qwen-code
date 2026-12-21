@@ -730,6 +730,12 @@
   box-shadow: 0 2px var(--primary);
 }
 
+.sidebar [data-session-drop-active] {
+  background: var(--sidebar-accent);
+  outline: 2px solid var(--sidebar-ring);
+  outline-offset: -2px;
+}
+
 .liveWorkspaceHeader {
   display: inline-flex;
   min-width: 0;
@@ -2682,11 +2688,12 @@ button.livePendingSession:hover {
   line-height: 1.23077;
 }
 
-/* Keep the full PR hit area below the title while raising its label. */
+/* Keep the full PR hit area below the title while raising its label.
+   Limit :has() invalidation to the metadata elements rendered by SessionRowMeta. */
 .sidebar[data-action-sheet]
   .detailedRow:not(:has(.sessionTreeToggle))
   .sessionSecondaryMeta
-  > * {
+  > :where(span, time, button, a) {
   margin-block-end: 10px;
 }
 

@@ -139,10 +139,6 @@ export function parsePersistedPrTab(
     ...(rawSection !== undefined
       ? { initialSection: rawSection as PrPanelSection }
       : {}),
-    ...(gitCwd.value !== undefined ? { gitCwd: gitCwd.value } : {}),
-    ...(gitSessionId.value !== undefined
-      ? { gitSessionId: gitSessionId.value }
-      : {}),
   };
 }
 
@@ -158,8 +154,6 @@ export function serializePersistedPrTab(tab: PrPanelTabData): PrPanelTabData {
     ...(tab.repo ? { repo: tab.repo } : {}),
     ...(tab.prState ? { prState: tab.prState } : {}),
     ...(tab.initialSection ? { initialSection: tab.initialSection } : {}),
-    ...(tab.gitCwd ? { gitCwd: tab.gitCwd } : {}),
-    ...(tab.gitSessionId ? { gitSessionId: tab.gitSessionId } : {}),
   };
 }
 

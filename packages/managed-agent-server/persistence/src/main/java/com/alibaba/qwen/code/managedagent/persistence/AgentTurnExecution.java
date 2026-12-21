@@ -312,7 +312,7 @@ final class AgentTurnExecution {
         // Lock the session row before the turn row: every writer must take
         // the two in this order or InnoDB deadlocks against the
         // session-first paths (e.g. insertCancelCommand).
-        storeRows.requireSessionForUpdate(tenantId, sessionId);
+        storeRows.lockSession(tenantId, sessionId);
         long now = clock.millis();
         // The admission proves coordination made progress, so the retry
         // budget restarts: it counts consecutive failures without progress.
