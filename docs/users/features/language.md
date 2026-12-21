@@ -30,6 +30,7 @@ Use the `/language ui` command:
 /language ui ru-RU    # Russian
 /language ui de-DE    # German
 /language ui ja-JP    # Japanese
+/language ui ko-KR    # Korean
 /language ui pt-BR    # Portuguese (Brazil)
 /language ui fr-FR    # French
 /language ui ca-ES    # Catalan
@@ -43,6 +44,7 @@ Aliases are also supported:
 /language ui ru       # Russian
 /language ui de       # German
 /language ui ja       # Japanese
+/language ui ko       # Korean
 /language ui pt       # Portuguese
 /language ui fr       # French
 /language ui ca       # Catalan
@@ -76,6 +78,7 @@ On first startup, if no `output-language.md` file exists, Qwen Code automaticall
 - System locale `ru` creates a rule for Russian responses
 - System locale `de` creates a rule for German responses
 - System locale `ja` creates a rule for Japanese responses
+- System locale `ko` creates a rule for Korean responses
 - System locale `pt` creates a rule for Portuguese responses
 - System locale `fr` creates a rule for French responses
 - System locale `ca` creates a rule for Catalan responses
