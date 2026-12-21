@@ -178,6 +178,22 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     });
   });
 
+  it('pins build_managed_runtime actions/setup-java to the verified v5.2.0 commit SHA matching release-managed-runtime.yml', () => {
+    const releaseSetupJava = releaseYaml.jobs.build_managed_runtime.steps.find(
+      (s) => String(s.uses ?? '').startsWith('actions/setup-java@'),
+    );
+    const managedRuntimeWorkflow = parse(
+      readFileSync('.github/workflows/release-managed-runtime.yml', 'utf8'),
+    );
+    const referenceSetupJava = managedRuntimeWorkflow.jobs.release.steps.find(
+      (s) => String(s.uses ?? '').startsWith('actions/setup-java@'),
+    );
+    expect(releaseSetupJava?.uses).toBe(
+      'actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654',
+    );
+    expect(releaseSetupJava?.uses).toBe(referenceSetupJava?.uses);
+  });
+
   it('wires Managed Agent gate pre-check in prepare with run-scoped token only', () => {
     const prepare = releaseYaml.jobs.prepare;
     expect(prepare.permissions).toEqual({

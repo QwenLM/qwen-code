@@ -433,6 +433,18 @@ export class ManagedToolExecutor {
   private readonly fileHistories = new Map<string, ManagedRuntimeFileHistory>();
   private readonly historyControls = new Set<string>();
 
+  // Serialize conflict checks through recording when verification can write.
+  private contextInstalls = Promise.resolve();
+
+  serializeContextInstall<T>(install: () => Promise<T>): Promise<T> {
+    const result = this.contextInstalls.then(install);
+    this.contextInstalls = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
   get isAdmissionOpen(): boolean {
     return !this.closing && this.retirementId === undefined;
   }
@@ -2575,6 +2587,7 @@ export class ManagedToolExecutor {
 
   async close(): Promise<void> {
     this.closing = true;
+    await this.contextInstalls;
     await Promise.all([this.mcp?.close(), this.hooks?.close()]);
     const inFlightPromises: Array<Promise<unknown>> = [];
     for (const entry of this.entryIndex.activeEntries) {
@@ -2622,6 +2635,7 @@ export class ManagedToolExecutor {
 
   async retireSsh(retirementId: string): Promise<void> {
     this.sealAdmission(retirementId);
+    await this.contextInstalls;
     const ledger = this.options.ledger;
     if (
       !ledger ||
