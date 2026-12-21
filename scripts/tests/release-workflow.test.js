@@ -818,7 +818,9 @@ describe('release workflow', () => {
     // with explicit secret mapping and two anchored artifact handoff steps;
     // signing, notarization, and Mach-O verification live in scripts.
     // The isolated renderer job adds artifact routing and OIDC orchestration.
-    expect(workflow.split('\n').length).toBeLessThan(1280);
+    // Splitting workspace_tests by heavy package group adds matrix entries;
+    // routing and discovery stay in run-release-workspace-tests.sh.
+    expect(workflow.split('\n').length).toBeLessThan(1300);
     for (const [jobId, job] of Object.entries(releaseYaml.jobs)) {
       for (const step of job.steps ?? []) {
         if (step.name === 'Restore workspace ownership' || !step.run) continue;
@@ -2248,20 +2250,35 @@ describe('release workflow', () => {
     );
   });
 
-  it('fans workspace tests into three complete Vitest shards', () => {
+  it('fans workspace tests by heavy package group with complete Vitest shards', () => {
     const job = releaseYaml.jobs.workspace_tests;
+    expect(job.name).toBe(
+      "Workspace Tests (${{ matrix.group }}${{ matrix.shard != '' && format(' {0}', matrix.shard) || '' }})",
+    );
     expect(job.strategy).toEqual({
       'fail-fast': false,
-      matrix: { shard: [1, 2, 3] },
+      matrix: {
+        include: [
+          { group: 'cli', shard: '1/4' },
+          { group: 'cli', shard: '2/4' },
+          { group: 'cli', shard: '3/4' },
+          { group: 'cli', shard: '4/4' },
+          { group: 'core', shard: '1/2' },
+          { group: 'core', shard: '2/2' },
+          { group: 'web-shell', shard: '1/2' },
+          { group: 'web-shell', shard: '2/2' },
+          { group: 'other', shard: '' },
+        ],
+      },
     });
     const testStep = job.steps.find(
       (step) => step.name === 'Run Workspace Tests',
     );
     expect(testStep.run).toBe(
-      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.shard }}"',
+      '.release-workflow/.github/scripts/run-release-workspace-tests.sh "${{ matrix.group }}" "${{ matrix.shard }}"',
     );
     expect(workspaceTestScript).toContain(
-      'npm run test:release:workspaces -- --shard="${shard}/3" --passWithNoTests "${retry_arg[@]}"',
+      'NODE_OPTIONS=\'--max-old-space-size=3072\' npm run test:ci "${workspace_args[@]}" -- "${vitest_args[@]}"',
     );
     expect(workspaceTestScript).toContain(
       '::warning title=Workspace tests exited',
@@ -2293,10 +2310,11 @@ describe('release workflow', () => {
 
     expect(workspacePackages.length).toBeGreaterThan(0);
     for (const [path, packageJson] of workspacePackages) {
-      // test:release:workspaces appends --shard/--passWithNoTests to the
-      // script body, so the flags only reach vitest when the vitest
-      // invocation is the LAST command in the chain; commands before it
-      // (e.g. sdk-typescript's typecheck:public-surface) stay accepted.
+      // run-release-workspace-tests.sh appends --coverage.enabled=false (and
+      // --shard/--passWithNoTests on sharded groups) to the script body, so
+      // the flags only reach vitest when vitest is the LAST command in the
+      // chain; commands before it (e.g. sdk-typescript's
+      // typecheck:public-surface) stay accepted.
       expect(
         packageJson.scripts['test:ci'].split('&&').pop()?.trim(),
         path,
@@ -2325,12 +2343,13 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,
               PATH: `${dir}:${process.env['PATH']}`,
               VITEST_RETRY: retry,
+              RUNNER_TEMP: dir,
             },
             encoding: 'utf8',
           },
@@ -2688,7 +2707,7 @@ describe('release workflow', () => {
 
         const result = spawnSync(
           'bash',
-          ['-e', '-o', 'pipefail', workspaceTestScriptPath, '1'],
+          ['-e', '-o', 'pipefail', workspaceTestScriptPath, 'cli', '1/4'],
           {
             env: {
               ...process.env,

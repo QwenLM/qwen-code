@@ -42,7 +42,6 @@ type TokenUsageMessage =
 export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `${v?.used} of ${v?.total} tokens used`,
-  'contextUsage.compactionSettings': 'Compaction settings',
   'contextUsage.viewInConversation':
     'Click to view the breakdown in the conversation.',
   'tokenUsage.total': 'Total tokens',
@@ -129,6 +128,10 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'Show fewer',
   'tokenUsage.approvalTimeNote':
     'Tool durations include time spent waiting for approval.',
+  'tokenUsage.executionOnlyTimeNote':
+    'Tool durations measure execution time only and exclude approval waits.',
+  'tokenUsage.toolTimingPartialNote':
+    'Tool timing covers only part of the recorded tool executions.',
   'tokenUsage.excludedTime': 'Excluded tool time',
   'tokenUsage.overlapTime': (v) => `Overlap: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Unallocated: ${v?.duration ?? ''}`,
@@ -177,6 +180,13 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
     'Tool time is unavailable from this backend.',
   'tokenUsage.allModels': 'All models',
   'tokenUsage.otherModels': 'Other models',
+  'tokenUsage.otherTools': 'Other tools',
+  'tokenUsage.timelineSetupQueue': 'Setup & queue',
+  'tokenUsage.timelineApprovalWait': 'Approval wait',
+  'tokenUsage.timelineModelHook': 'Hook call',
+  'tokenUsage.timelineModelCompression': 'Context compression',
+  'tokenUsage.timelineChildAgent': 'Sub-agent',
+  'tokenUsage.timelineWorkflow': 'Workflow',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Cache: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% of ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -219,7 +229,6 @@ export const TOKEN_USAGE_MESSAGES_EN: Record<string, TokenUsageMessage> = {
 
 export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) => `已用 ${v?.used} / ${v?.total} tokens`,
-  'contextUsage.compactionSettings': '压缩设置',
   'contextUsage.viewInConversation': '点击在对话中查看上下文组成。',
   'tokenUsage.total': '总 Token',
   'tokenUsage.avgLatency': '平均延迟',
@@ -301,6 +310,9 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
     `显示其余 ${v?.count ?? 0} 项 · ${v?.duration ?? ''}`,
   'tokenUsage.showFewer': '收起',
   'tokenUsage.approvalTimeNote': '工具耗时包含等待审批的时间。',
+  'tokenUsage.executionOnlyTimeNote':
+    '工具耗时仅统计执行阶段，不含等待审批的时间。',
+  'tokenUsage.toolTimingPartialNote': '工具耗时仅覆盖部分已记录的工具执行。',
   'tokenUsage.excludedTime': '未计入的工具耗时',
   'tokenUsage.overlapTime': (v) => `重叠：${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `未归类：${v?.duration ?? ''}`,
@@ -344,6 +356,13 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': '此后端不提供工具耗时。',
   'tokenUsage.allModels': '全部模型',
   'tokenUsage.otherModels': '其他模型',
+  'tokenUsage.otherTools': '其他工具',
+  'tokenUsage.timelineSetupQueue': '准备与排队',
+  'tokenUsage.timelineApprovalWait': '等待审批',
+  'tokenUsage.timelineModelHook': 'Hook 调用',
+  'tokenUsage.timelineModelCompression': '上下文压缩',
+  'tokenUsage.timelineChildAgent': '子智能体',
+  'tokenUsage.timelineWorkflow': '工作流',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `缓存：${v?.count ?? 0}（已统计 ${v?.measured ?? 0} 的 ${v?.percent ?? '0.0'}%）`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -386,7 +405,6 @@ export const TOKEN_USAGE_MESSAGES_ZH: Record<string, TokenUsageMessage> = {
 export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `Использовано ${v?.used} из ${v?.total} ${ruTokenCount(v?.total)}`,
-  'contextUsage.compactionSettings': 'Настройки сжатия',
   'contextUsage.viewInConversation':
     'Нажмите, чтобы открыть разбивку в разговоре.',
   'timeline.title': 'Хронология выполнения',
@@ -473,6 +491,10 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'Свернуть',
   'tokenUsage.approvalTimeNote':
     'Время инструментов включает ожидание подтверждения.',
+  'tokenUsage.executionOnlyTimeNote':
+    'Время инструментов учитывает только выполнение и не включает ожидание подтверждения.',
+  'tokenUsage.toolTimingPartialNote':
+    'Время инструментов охватывает только часть записанных запусков.',
   'tokenUsage.excludedTime': 'Время инструментов вне итога',
   'tokenUsage.overlapTime': (v) => `Пересечение: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) => `Не распределено: ${v?.duration ?? ''}`,
@@ -521,6 +543,13 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
     'Время инструментов для этого бэкенда недоступно.',
   'tokenUsage.allModels': 'Все модели',
   'tokenUsage.otherModels': 'Другие модели',
+  'tokenUsage.otherTools': 'Другие инструменты',
+  'tokenUsage.timelineSetupQueue': 'Подготовка и очередь',
+  'tokenUsage.timelineApprovalWait': 'Ожидание подтверждения',
+  'tokenUsage.timelineModelHook': 'Вызов хука',
+  'tokenUsage.timelineModelCompression': 'Сжатие контекста',
+  'tokenUsage.timelineChildAgent': 'Субагент',
+  'tokenUsage.timelineWorkflow': 'Рабочий процесс',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `Кэш: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% из ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>
@@ -565,7 +594,6 @@ export const TOKEN_USAGE_MESSAGES_RU: Record<string, TokenUsageMessage> = {
 export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'contextUsage.accessibleUsage': (v) =>
     `تم استخدام ${v?.['used'] ?? 0} من أصل ${v?.['total'] ?? 0} رمز`,
-  'contextUsage.compactionSettings': 'إعدادات الضغط',
   'contextUsage.viewInConversation': 'انقر لعرض التفصيل في المحادثة.',
   'timeline.title': 'المخطط الزمني للتنفيذ',
   'timeline.start': 'البداية',
@@ -651,6 +679,10 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.showFewer': 'عرض أقل',
   'tokenUsage.approvalTimeNote':
     'تشمل مدة استدعاء الأدوات وقت انتظار الموافقة.',
+  'tokenUsage.executionOnlyTimeNote':
+    'تقيس مدد الأدوات وقت التنفيذ فقط ولا تشمل وقت انتظار الموافقة.',
+  'tokenUsage.toolTimingPartialNote':
+    'يغطي توقيت الأدوات جزءاً فقط من عمليات تنفيذ الأدوات المسجّلة.',
   'tokenUsage.excludedTime': 'الوقت المستبعد من حساب الأدوات',
   'tokenUsage.overlapTime': (v) => `الوقت المتداخل: ${v?.duration ?? ''}`,
   'tokenUsage.unallocatedTime': (v) =>
@@ -696,6 +728,13 @@ export const TOKEN_USAGE_MESSAGES_AR: Record<string, TokenUsageMessage> = {
   'tokenUsage.toolTimeUnavailable': 'وقت الأدوات غير متوفر من هذا الخادم.',
   'tokenUsage.allModels': 'جميع النماذج',
   'tokenUsage.otherModels': 'نماذج أخرى',
+  'tokenUsage.otherTools': 'أدوات أخرى',
+  'tokenUsage.timelineSetupQueue': 'التهيئة والانتظار',
+  'tokenUsage.timelineApprovalWait': 'انتظار الموافقة',
+  'tokenUsage.timelineModelHook': 'استدعاء Hook',
+  'tokenUsage.timelineModelCompression': 'ضغط السياق',
+  'tokenUsage.timelineChildAgent': 'وكيل فرعي',
+  'tokenUsage.timelineWorkflow': 'سير العمل',
   'tokenUsage.cachedDetailMeasured': (v) =>
     `التخزين المؤقت: ${v?.count ?? 0} (${v?.percent ?? '0.0'}% من ${v?.measured ?? 0})`,
   'tokenUsage.tokenCompositionPartialCache': (v) =>

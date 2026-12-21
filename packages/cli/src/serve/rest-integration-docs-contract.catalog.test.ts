@@ -10,10 +10,15 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge';
 import {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
   toSessionPrInfo,
   type SessionPr,
   type SessionPrActivity,
   type SessionPrCommentActivity,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from './acp-session-bridge.js';
 import type { CatalogSession } from './server/session-family-sort.js';
@@ -54,6 +59,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   hasTurnError: true,
   needsContinuation: true,
   turnError: true,
+  retryStatus: true,
   pendingInteractions: true,
   isArchived: true,
   archivedAt: true,
@@ -178,6 +184,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: true,
       createdAt: true,
       author: true,
+      excerpt: true,
+    };
+    const verificationFields: Record<keyof SessionPrVerification, true> = {
+      status: true,
+      reason: true,
+      headSha: true,
+      assertionsPassed: true,
+      assertionsFailed: true,
+      assertionsTotal: true,
+      updatedAt: true,
+      commentId: true,
     };
     const activityFields: Record<keyof SessionPrActivity, true> = {
       observedAt: true,
@@ -195,6 +212,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: true,
       approvedByTotal: true,
       latestComment: true,
+      verification: true,
       unresolvedReviewThreads: true,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -202,6 +220,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: 'IC_1',
       createdAt: '2026-12-12T00:00:00Z',
       author: 'reviewer',
+      excerpt: 'Looks good once the verification assertion passes.',
+    };
+    const fullVerification: SessionPrVerification = {
+      status: 'failed',
+      reason: 'flaky',
+      headSha: 'a'.repeat(40),
+      assertionsPassed: 4,
+      assertionsFailed: 1,
+      assertionsTotal: 5,
+      updatedAt: '2026-12-12T00:00:00Z',
+      commentId: 'IC_verify_1',
     };
     const fullActivity: SessionPrActivity = {
       observedAt: '2026-12-12T00:00:00Z',
@@ -219,6 +248,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: ['reviewer'],
       approvedByTotal: 1,
       latestComment: fullComment,
+      verification: fullVerification,
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -290,5 +320,46 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(commentFields).sort(),
     );
     expect(commentSchema.additionalProperties).toBe(false);
+
+    const verificationRef = (
+      activitySchema.properties!['verification'] as { $ref: string }
+    ).$ref
+      .split('/')
+      .pop()!;
+    const verificationSchema = doc.components.schemas[verificationRef]!;
+    expect(Object.keys(verificationSchema.properties!).sort()).toEqual(
+      Object.keys(verificationFields).sort(),
+    );
+    expect(verificationSchema.additionalProperties).toBe(false);
+    expect(
+      (commentSchema.properties!['excerpt'] as { maxLength?: number })
+        .maxLength,
+    ).toBe(SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH);
+    expect(
+      (verificationSchema.properties!['status'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_STATUSES]);
+    expect(
+      (verificationSchema.properties!['reason'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_REASONS]);
+    expect(
+      (
+        verificationSchema.properties!['assertionsTotal'] as {
+          maximum?: number;
+        }
+      ).maximum,
+    ).toBe(SESSION_PR_VERIFICATION_ASSERTION_MAX);
+    // The runtime validators require the assertion triple all-or-none; the
+    // schema must not accept a spec-conformant partial triple.
+    expect(
+      (
+        verificationSchema as {
+          dependentRequired?: Record<string, string[]>;
+        }
+      ).dependentRequired,
+    ).toEqual({
+      assertionsPassed: ['assertionsFailed', 'assertionsTotal'],
+      assertionsFailed: ['assertionsPassed', 'assertionsTotal'],
+      assertionsTotal: ['assertionsPassed', 'assertionsFailed'],
+    });
   });
 });

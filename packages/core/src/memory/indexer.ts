@@ -46,7 +46,7 @@ import {
   MAX_INDEX_CHARS,
   MAX_INDEX_LINE_CHARS,
   MAX_INDEX_LINES,
-  trimIndexToBudgetDetailed,
+  trimIndexToBudgetWithIndices,
 } from './index-budget.js';
 import {
   markProjectMemoryIndexPendingLocked,
@@ -311,20 +311,25 @@ function fitSkippedNotice(
  * invalid frontmatter. Each entry is exactly one line (descriptions are
  * single-line).
  */
-function assembleIndex(
+interface AssembledIndexResult {
+  content: string;
+  droppedIndices: readonly number[];
+}
+
+function assembleIndexDetailed(
   lines: string[],
   scanNotice = '',
   scanOmitted = 0,
   priorityPrefixLength = 0,
   includeNoticeInBudget = false,
   skipped: readonly SkippedAutoMemoryDocument[] = [],
-): string {
-  const { content, dropped } = trimIndexToBudgetDetailed(
+): AssembledIndexResult {
+  const { content, dropped, droppedIndices } = trimIndexToBudgetWithIndices(
     lines,
     priorityPrefixLength,
   );
   if (dropped.length === 0 && !scanNotice && skipped.length === 0) {
-    return content;
+    return { content, droppedIndices };
   }
   const reasons: string[] = [];
   if (lines.length > MAX_INDEX_LINES) {
@@ -380,10 +385,13 @@ function assembleIndex(
     `${prefix}${describeDroppedIndexEntries(removed, lines.length)}${suffix}`;
   if (!includeNoticeInBudget) {
     const formatted = notice(dropped);
-    return content ? content + formatted : formatted.trimStart();
+    return {
+      content: content ? content + formatted : formatted.trimStart(),
+      droppedIndices,
+    };
   }
 
-  const bounded = trimIndexToBudgetDetailed(
+  const bounded = trimIndexToBudgetWithIndices(
     lines,
     priorityPrefixLength,
     MAX_INDEX_LINES - 2,
@@ -393,7 +401,30 @@ function assembleIndex(
       MAX_DROPPED_INDEX_DESCRIPTION_CHARS,
   );
   const formatted = notice(bounded.dropped);
-  return bounded.content ? bounded.content + formatted : formatted.trimStart();
+  return {
+    content: bounded.content
+      ? bounded.content + formatted
+      : formatted.trimStart(),
+    droppedIndices: bounded.droppedIndices,
+  };
+}
+
+function assembleIndex(
+  lines: string[],
+  scanNotice = '',
+  scanOmitted = 0,
+  priorityPrefixLength = 0,
+  includeNoticeInBudget = false,
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
+): string {
+  return assembleIndexDetailed(
+    lines,
+    scanNotice,
+    scanOmitted,
+    priorityPrefixLength,
+    includeNoticeInBudget,
+    skipped,
+  ).content;
 }
 
 function describeScanOmissions(
@@ -409,6 +440,42 @@ function describeScanOmissions(
   )} Scan limit: ${docs.length} files.`;
 }
 
+export interface ManagedAutoMemoryIndexBuildResult {
+  content: string;
+  indexChars: number;
+  omittedPaths: string[];
+}
+
+export function buildManagedAutoMemoryIndexDetailed(
+  docs: ScannedAutoMemoryDocument[],
+  omitted: readonly ScannedAutoMemoryDocument[] = [],
+  includeNoticeInBudget = false,
+  skipped: readonly SkippedAutoMemoryDocument[] = [],
+): ManagedAutoMemoryIndexBuildResult {
+  const ordered = [...docs].sort(
+    (a, b) =>
+      Number(isImportedMemoryDocument(a)) - Number(isImportedMemoryDocument(b)),
+  );
+  const firstImported = ordered.findIndex(isImportedMemoryDocument);
+  const assembled = assembleIndexDetailed(
+    ordered.map((doc) => docIndexLine(doc)),
+    describeScanOmissions(ordered, omitted),
+    omitted.length,
+    firstImported < 0 ? 0 : firstImported,
+    includeNoticeInBudget,
+    skipped,
+  );
+  const omittedPaths = [
+    ...assembled.droppedIndices.map((index) => ordered[index]!.relativePath),
+    ...omitted.map((doc) => doc.relativePath),
+  ];
+  return {
+    content: assembled.content,
+    indexChars: assembled.content.length,
+    omittedPaths,
+  };
+}
+
 export function buildManagedAutoMemoryIndex(
   docs: ScannedAutoMemoryDocument[],
   _metadata?: Pick<
@@ -419,19 +486,12 @@ export function buildManagedAutoMemoryIndex(
   includeNoticeInBudget = false,
   skipped: readonly SkippedAutoMemoryDocument[] = [],
 ): string {
-  const ordered = [...docs].sort(
-    (a, b) =>
-      Number(isImportedMemoryDocument(a)) - Number(isImportedMemoryDocument(b)),
-  );
-  const firstImported = ordered.findIndex(isImportedMemoryDocument);
-  return assembleIndex(
-    ordered.map((doc) => docIndexLine(doc)),
-    describeScanOmissions(ordered, omitted),
-    omitted.length,
-    firstImported < 0 ? 0 : firstImported,
+  return buildManagedAutoMemoryIndexDetailed(
+    docs,
+    omitted,
     includeNoticeInBudget,
     skipped,
-  );
+  ).content;
 }
 
 /**
@@ -586,7 +646,7 @@ export async function rebuildAutoMemoryIndexAtRoot(
 ): Promise<string> {
   if (!existsSync(root)) return '';
   await resolveTrustedMemoryRoot(root, getMemoryRootTrustedAnchor(root, owner));
-  // Preserve this compatibility entry point's mtime order, even for team roots.
+  // Private roots rank by usage; team roots keep their scan order.
   const { docs, omitted, skipped } = await scanAutoMemoryIndexDocumentsFromRoot(
     root,
     scope,

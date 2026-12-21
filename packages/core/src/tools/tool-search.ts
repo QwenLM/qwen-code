@@ -125,12 +125,21 @@ interface ScoredTool {
   score: number;
 }
 
+export function hasDeferredToolBridge(
+  toolNames: Iterable<string | undefined>,
+): boolean {
+  let hasSearch = false;
+  let hasCall = false;
+  for (const name of toolNames) {
+    if (name === ToolNames.TOOL_SEARCH) hasSearch = true;
+    if (name === ToolNames.TOOL_CALL) hasCall = true;
+    if (hasSearch && hasCall) return true;
+  }
+  return false;
+}
+
 export function isDeferredToolBridgeAvailable(registry: ToolRegistry): boolean {
-  const toolNames = registry.getAllToolNames();
-  return (
-    toolNames.includes(ToolNames.TOOL_SEARCH) &&
-    toolNames.includes(ToolNames.TOOL_CALL)
-  );
+  return hasDeferredToolBridge(registry.getAllToolNames());
 }
 
 /**

@@ -22,7 +22,7 @@ import { registerA2ATransportRoutes } from '../routes/a2a.js';
 import { registerDaemonLinkRoutes } from '../routes/daemon-link.js';
 import { registerBrandRoutes } from '../routes/brand.js';
 import { registerWorkspaceQualifiedGitRemotesRoutes } from '../routes/workspace-git-remotes.js';
-import { registerWorkspaceQualifiedGitHubPrsRoutes } from '../routes/workspace-github-prs.js';
+import { registerWorkspaceGitHubPrRoutesBundle } from '../routes/workspace-github-pr-bundle.js';
 import {
   mountWorkspaceAgentsRoutes,
   mountWorkspaceQualifiedAgentsRoutes,
@@ -44,7 +44,7 @@ import {
 } from '../routes/workspace-skills.js';
 import { registerUsageStatsRoutes } from '../routes/usage-stats.js';
 import { registerRemoteAccessRoutes } from '../routes/remote-access.js';
-import { registerHostedHarnessSessionRoutes } from '../hosted-harness-session.js';
+import * as hostedHarnessSessions from '../hosted-harness-session.js';
 import { registerHostedPackagePreparation } from '../hosted-package-preparation.js';
 import { registerHostedSideQueryRoutes } from '../hosted-side-query.js';
 import { createWorkspaceRegistry } from '../workspace-registry.js';
@@ -587,7 +587,7 @@ describe('createServeApp lazy-route wiring regressions', () => {
       {
         name: 'workspace-github-prs',
         routes: extractRoutes((r) =>
-          registerWorkspaceQualifiedGitHubPrsRoutes(r, {
+          registerWorkspaceGitHubPrRoutesBundle(r, {
             workspaceRegistry: stubRegistry,
             sendBridgeError: noopSendError as never,
             mutate: noopMutate as never,
@@ -897,11 +897,12 @@ describe('createServeApp lazy-route wiring regressions', () => {
     };
     const hostedRoutes: RouteEntry[] = [
       ...extractRoutes((r) => {
-        const ordinary = registerHostedHarnessSessionRoutes(
-          r,
-          hostedContract as never,
-          tmpDir,
-        );
+        const ordinary =
+          hostedHarnessSessions.registerHostedHarnessSessionRoutes(
+            r,
+            hostedContract as never,
+            tmpDir,
+          );
         const prep = registerHostedPackagePreparation(
           r,
           hostedContract as never,
@@ -916,12 +917,19 @@ describe('createServeApp lazy-route wiring regressions', () => {
         };
       }),
     ];
+    const registerHostedSessions = vi.spyOn(
+      hostedHarnessSessions,
+      'registerHostedHarnessSessionRoutes',
+    );
     const hostedApp = createServeApp(
       {
         ...baseOpts,
         profile: 'hosted-harness',
         serveWebShell: false,
         hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+        managedRuntimeBrokerUrl: 'http://runtime-broker:4182',
+        managedRuntimeBrokerToken: TOKEN,
+        managedRuntimeBrokerRequireTls: false,
       },
       undefined,
       {
@@ -943,6 +951,17 @@ describe('createServeApp lazy-route wiring regressions', () => {
       );
     expect(discovery.status).toBe(400);
     expect(discovery.body.code).toBe('invalid_hosted_harness_boot_id');
+    expect(registerHostedSessions).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      tmpDir,
+      {
+        baseUrl: 'http://runtime-broker:4182',
+        token: TOKEN,
+        requireTls: false,
+      },
+      expect.anything(),
+    );
     const liveBootId = discovery.headers['x-qwen-harness-boot-id'];
     expect(liveBootId).toMatch(
       /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,

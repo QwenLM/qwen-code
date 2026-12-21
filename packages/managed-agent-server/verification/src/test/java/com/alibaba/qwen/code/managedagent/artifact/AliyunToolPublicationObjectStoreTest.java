@@ -179,4 +179,16 @@ class AliyunToolPublicationObjectStoreTest {
         assertThatThrownBy(() -> objects.deleteIfPresent("exact/key"))
                 .isInstanceOf(ToolPublicationStorageException.class).hasCause(denied);
     }
+
+    @Test
+    void closingOpenStreamBeforeEofCallsForcedClose() throws IOException {
+        var objects = store();
+        var ossObject = mock(OSSObject.class);
+        when(ossObject.getObjectContent()).thenReturn(new ByteArrayInputStream(new byte[] {1, 2, 3, 4}));
+        when(client.getObject("private-bucket", "exact/key")).thenReturn(ossObject);
+        try (var input = objects.open("exact/key")) {
+            assertThat(input.read()).isEqualTo(1);
+        }
+        verify(ossObject).forcedClose();
+    }
 }

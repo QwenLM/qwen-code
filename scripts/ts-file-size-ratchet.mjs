@@ -79,7 +79,7 @@ const GENERATED_DATA_TABLES = new Set([
   'packages/web-shell/client/utils/unicodeConfusables.ts',
 ]);
 
-const WALK_SKIP_DIRS = new Set([
+export const WALK_SKIP_DIRS = new Set([
   'node_modules',
   'dist',
   '__tests__',
@@ -95,15 +95,15 @@ const WALK_SKIP_DIRS = new Set([
   'locales',
 ]);
 
-const PARTIAL = [
+export const PARTIAL = [
   '-c',
   'extensions.partialClone=origin',
   '-c',
   'remote.origin.promisor=true',
 ];
 
-const ZERO_SHA_RE = /^0+$/;
-const CI_DIFF_REQUIRED_EVENTS = new Set([
+export const ZERO_SHA_RE = /^0+$/;
+export const CI_DIFF_REQUIRED_EVENTS = new Set([
   'pull_request',
   'merge_group',
   'push',
@@ -254,14 +254,14 @@ export function measureProductionFiles(repoRoot, sourceRoots = SOURCE_ROOTS) {
 const fmt = (n) => Math.abs(n).toLocaleString('en-US');
 const signed = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + fmt(n);
 
-function escapeAnnotation(value) {
+export function escapeAnnotation(value) {
   return String(value)
     .replace(/%/g, '%25')
     .replace(/\r/g, '%0D')
     .replace(/\n/g, '%0A');
 }
 
-function escapeAnnotationProp(value) {
+export function escapeAnnotationProp(value) {
   return escapeAnnotation(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
 }
 
@@ -381,7 +381,7 @@ export async function hasBypassLabel({ fetchJson, repo, prNumber }) {
   return pr.labels.some((label) => label?.name === BYPASS_LABEL);
 }
 
-function makeGitRunner(repoRoot) {
+export function makeGitRunner(repoRoot) {
   return async (...args) => {
     const { stdout } = await execFileAsync('git', args, {
       cwd: repoRoot,
@@ -418,20 +418,24 @@ function makeRevisionLineReader(runGit, revision) {
   };
 }
 
-export async function measureDiff({
-  runGit,
-  fetchJson,
-  repo,
-  baseSha,
-  headSha = 'HEAD',
-  readLines = makeRevisionLineReader(runGit, headSha),
-}) {
+export async function withMergeBaseDiff(
+  { runGit, fetchJson, repo, baseSha, headSha = 'HEAD' },
+  callback,
+) {
+  if (
+    !baseSha ||
+    !headSha ||
+    baseSha.startsWith('-') ||
+    headSha.startsWith('-')
+  ) {
+    throw new Error(`invalid git revision (${baseSha} / ${headSha})`);
+  }
   let mergeBase;
   let partial = false;
 
   if (fetchJson && repo) {
     const compare = await fetchJson(
-      `/repos/${repo}/compare/${baseSha}...${headSha}?per_page=1`,
+      `/repos/${repo}/compare/${encodeURIComponent(baseSha)}...${encodeURIComponent(headSha)}?per_page=1`,
     );
     mergeBase = compare?.merge_base_commit?.sha;
     if (!mergeBase) {
@@ -450,6 +454,9 @@ export async function measureDiff({
         `could not resolve merge base between ${baseSha} and ${headSha}`,
       );
     }
+  }
+  if (mergeBase.startsWith('-')) {
+    throw new Error(`invalid merge base revision (${mergeBase})`);
   }
 
   try {
@@ -483,49 +490,7 @@ export async function measureDiff({
   };
 
   try {
-    const nameStatusText = await runDiff(
-      '--name-status',
-      '--no-renames',
-      '-z',
-      mergeBase,
-      headSha,
-    );
-    const statuses = parseNameStatus(nameStatusText);
-    const candidatePaths = [...statuses.entries()]
-      .filter(
-        ([filePath, status]) =>
-          status !== 'D' && isMeasuredProductionFile(filePath),
-      )
-      .map(([filePath]) => filePath);
-
-    if (candidatePaths.length === 0) {
-      return { mergeBase, result: evaluateProductionFileSizes([]) };
-    }
-
-    const numstatText = await runDiff(
-      '--numstat',
-      '--no-renames',
-      '-z',
-      mergeBase,
-      headSha,
-      '--',
-      ...candidatePaths,
-    );
-
-    const records = [];
-    for (const entry of parseNumstatZ(numstatText)) {
-      const status = statuses.get(entry.path) ?? 'M';
-      if (status === 'D' || !isMeasuredProductionFile(entry.path)) continue;
-      records.push({
-        path: entry.path,
-        status,
-        added: entry.added,
-        deleted: entry.deleted,
-        headLines: await readLines(entry.path),
-      });
-    }
-
-    return { mergeBase, result: evaluateProductionFileSizes(records) };
+    return await callback({ mergeBase, runDiff });
   } finally {
     if (partial) {
       await runGit(
@@ -535,6 +500,64 @@ export async function measureDiff({
       ).catch(() => {});
     }
   }
+}
+
+export async function measureDiff({
+  runGit,
+  fetchJson,
+  repo,
+  baseSha,
+  headSha = 'HEAD',
+  readLines = makeRevisionLineReader(runGit, headSha),
+}) {
+  return withMergeBaseDiff(
+    { runGit, fetchJson, repo, baseSha, headSha },
+    async ({ mergeBase, runDiff }) => {
+      const nameStatusText = await runDiff(
+        '--name-status',
+        '--no-renames',
+        '-z',
+        mergeBase,
+        headSha,
+      );
+      const statuses = parseNameStatus(nameStatusText);
+      const candidatePaths = [...statuses.entries()]
+        .filter(
+          ([filePath, status]) =>
+            status !== 'D' && isMeasuredProductionFile(filePath),
+        )
+        .map(([filePath]) => filePath);
+
+      if (candidatePaths.length === 0) {
+        return { mergeBase, result: evaluateProductionFileSizes([]) };
+      }
+
+      const numstatText = await runDiff(
+        '--numstat',
+        '--no-renames',
+        '-z',
+        mergeBase,
+        headSha,
+        '--',
+        ...candidatePaths,
+      );
+
+      const records = [];
+      for (const entry of parseNumstatZ(numstatText)) {
+        const status = statuses.get(entry.path) ?? 'M';
+        if (status === 'D' || !isMeasuredProductionFile(entry.path)) continue;
+        records.push({
+          path: entry.path,
+          status,
+          added: entry.added,
+          deleted: entry.deleted,
+          headLines: await readLines(entry.path),
+        });
+      }
+
+      return { mergeBase, result: evaluateProductionFileSizes(records) };
+    },
+  );
 }
 
 export async function measureWorkingTree({ runGit, readLines }) {
@@ -761,7 +784,7 @@ export async function main({
   }
 }
 
-function isMainModule() {
+export function isMainModule(metaUrl = import.meta.url) {
   if (!process.argv[1]) return false;
   let invokedPath;
   try {
@@ -769,9 +792,9 @@ function isMainModule() {
   } catch {
     invokedPath = resolve(process.argv[1]);
   }
-  return pathToFileURL(invokedPath).href === import.meta.url;
+  return pathToFileURL(invokedPath).href === metaUrl;
 }
 
-if (isMainModule()) {
+if (isMainModule(import.meta.url)) {
   await main();
 }

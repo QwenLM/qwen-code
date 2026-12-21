@@ -276,6 +276,58 @@ describe('create_sub_session worktree one-step initialCwd', () => {
     }
   }, 30000);
 
+  it('stop() waits for an unresolved failed-spawn teardown until it settles and removes the worktree', async () => {
+    const { root, git, beforeWorktrees } =
+      await initTempGitRepo('sub-wt-stop-drain-');
+    const fake = makeFakeBridge();
+    fake.bridge.getSessionExecutionSnapshot = vi.fn(() => ({
+      workspaceCwd: root,
+      effectiveCwd: root,
+    }));
+    let resolveTeardown!: (closed: boolean) => void;
+    let createdPath: string | undefined;
+    fake.bridge.spawnOrAttach = vi.fn(async (req: BridgeSpawnRequest) => {
+      createdPath = req.worktree?.path;
+      req.onFailedSpawnTeardown?.(
+        new Promise<boolean>((resolve) => {
+          resolveTeardown = resolve;
+        }),
+      );
+      throw new Error('newSession timed out');
+    });
+    const launcher = createSubSessionLauncher({
+      boundWorkspace: root,
+      getBridge: () => fake.bridge,
+      isTrusted: () => true,
+    });
+    try {
+      await expect(
+        launcher.launch({
+          prompt: 'edit stop drain',
+          isolation: 'worktree',
+          completion: 'first-turn',
+          callerSessionId: 'parent',
+        }),
+      ).rejects.toThrow(/newSession timed out/);
+      expect(createdPath).toBeDefined();
+      let stopSettled = false;
+      const stopPromise = Promise.resolve(launcher.stop()).then(() => {
+        stopSettled = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(stopSettled).toBe(false);
+      expect((await lstat(createdPath!)).isDirectory()).toBe(true);
+
+      resolveTeardown(true);
+      await stopPromise;
+      expect(stopSettled).toBe(true);
+      expect(git('worktree', 'list', '--porcelain')).toBe(beforeWorktrees);
+    } finally {
+      await launcher.stop();
+      await rm(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
   it('preserves the worktree when failed-spawn teardown settles inconclusive (false)', async () => {
     const { root } = await initTempGitRepo('sub-wt-teardown-false-');
     const fake = makeFakeBridge();

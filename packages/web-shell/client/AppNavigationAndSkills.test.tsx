@@ -13,6 +13,7 @@ import {
   editorClear,
   editorCommit,
   editorFocus,
+  editorInsertText,
   sessionCatalogController,
   mentionApiSpy,
   renderApp,
@@ -3763,11 +3764,15 @@ describe('App session callbacks', () => {
     expect(mockFollowup.clear).toHaveBeenCalledTimes(1);
   });
 
-  it('renders follow-up suggestions in the App transcript tail and submits only the chosen text', async () => {
+  it('appends a reply suggestion without sending or queuing it', async () => {
     mockFollowup.followupSuggestions = ['Compare costs', 'Show totals'];
     testState.prompt = 'existing draft';
     const { container } = renderApp();
     await flush();
+    await act(async () => {
+      testState.latestChatEditorProps?.onInputTextChange?.('existing draft');
+      await flush();
+    });
 
     const chips = container.querySelectorAll<HTMLButtonElement>(
       '[data-web-shell-followup-chip]',
@@ -3783,11 +3788,11 @@ describe('App session callbacks', () => {
       await flush();
     });
 
-    expect(mockSessionActions.sendPrompt).toHaveBeenCalledWith(
-      'Show totals',
-      expect.objectContaining({ retry: undefined }),
-    );
-    expect(testState.prompt).toBe('existing draft');
+    expect(editorInsertText).toHaveBeenCalledExactlyOnceWith('\nShow totals', {
+      position: 'end',
+    });
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(rawEnqueuePrompt).not.toHaveBeenCalled();
     expect(mockFollowup.clear).toHaveBeenCalled();
   });
 

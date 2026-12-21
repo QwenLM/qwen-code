@@ -51,6 +51,13 @@ export function useBackgroundTasks(
    */
   scheduledTaskActivityKey = '',
   onSnapshotReceived?: (at: number) => void,
+  skipInitialRefresh = false,
+  /**
+   * Daemon-reported signal that this session has running background tasks,
+   * allowing cold starts of large transcripts (whose tail window omits the
+   * launching tool call) to fetch and poll `/session/:id/tasks` immediately.
+   */
+  hasRunningBackgroundTasks = false,
 ): DaemonSessionTaskWithWorkflowStatus[] {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -59,6 +66,13 @@ export function useBackgroundTasks(
   const ownerRef = useRef(ownerGuard.capture());
   if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
   const owner = ownerRef.current;
+  const freshBaselineRef = useRef<{
+    owner: typeof owner;
+    refreshTrigger: number;
+  } | null>(null);
+  if (freshBaselineRef.current?.owner !== owner) {
+    freshBaselineRef.current = { owner, refreshTrigger };
+  }
   const onScheduledTasksRef = useRef(onScheduledTasks);
   onScheduledTasksRef.current = onScheduledTasks;
   const onSnapshotReceivedRef = useRef(onSnapshotReceived);
@@ -89,10 +103,16 @@ export function useBackgroundTasks(
   }, [sessionId]);
 
   useEffect(() => {
+    const hasFreshTrigger = !skipInitialRefresh
+      ? refreshTrigger > 0
+      : refreshTrigger !== freshBaselineRef.current?.refreshTrigger;
     if (
       !connected ||
       !sessionId ||
-      (!taskActivityKey && !scheduledTaskActivityKey && refreshTrigger === 0)
+      (!taskActivityKey &&
+        !scheduledTaskActivityKey &&
+        !hasRunningBackgroundTasks &&
+        !hasFreshTrigger)
     ) {
       return;
     }
@@ -100,10 +120,12 @@ export function useBackgroundTasks(
     setPollingActive(true);
   }, [
     connected,
+    hasRunningBackgroundTasks,
     owner,
     refreshTrigger,
     scheduledTaskActivityKey,
     sessionId,
+    skipInitialRefresh,
     taskActivityActive,
     taskActivityKey,
     workflowsEnabled,
@@ -149,7 +171,12 @@ export function useBackgroundTasks(
               ? SCHEDULED_TASK_POLL_INTERVAL_MS
               : TASKS_POLL_INTERVAL_MS;
           if (snapshot.tasks.length === 0) {
-            if (hasPendingSchedulesRef.current || active) return;
+            if (
+              hasPendingSchedulesRef.current ||
+              active ||
+              hasRunningBackgroundTasks
+            )
+              return;
             emptyPollsRef.current += 1;
             if (emptyPollsRef.current >= MAX_EMPTY_TASK_POLLS) {
               setPollingActive(false);
@@ -157,7 +184,11 @@ export function useBackgroundTasks(
             return;
           }
           emptyPollsRef.current = 0;
-          if (!active && !hasPendingSchedulesRef.current) {
+          if (
+            !active &&
+            !hasPendingSchedulesRef.current &&
+            !hasRunningBackgroundTasks
+          ) {
             setPollingActive(false);
           }
         })
@@ -198,6 +229,7 @@ export function useBackgroundTasks(
     availability,
     available,
     connected,
+    hasRunningBackgroundTasks,
     owner,
     pollingActive,
     scheduledTaskActivityKey,
@@ -210,6 +242,8 @@ export function useBackgroundTasks(
 
   const tasksRef = useRef(tasks);
   tasksRef.current = tasks;
+  const hasRunningBackgroundTasksRef = useRef(hasRunningBackgroundTasks);
+  hasRunningBackgroundTasksRef.current = hasRunningBackgroundTasks;
 
   useEffect(() => {
     const onTasksPanelActive = (event: Event) => {
@@ -219,7 +253,11 @@ export function useBackgroundTasks(
       if (detail?.sessionId !== sessionId) return;
       const active = detail?.active === true;
       setTasksPanelActive(active);
-      if (!active && hasActiveTask(tasksRef.current)) {
+      if (
+        !active &&
+        (hasActiveTask(tasksRef.current) ||
+          hasRunningBackgroundTasksRef.current)
+      ) {
         setPollingActive(true);
       }
     };

@@ -174,6 +174,13 @@ describe('Web Shell multiplexed event development proxy', () => {
   });
 });
 
+it('forwards preview capture session creation and cleanup to the daemon', () => {
+  const proxy = loadConfig().server?.proxy;
+  expect(proxy?.['/api/preview-bridge/sessions']).toMatchObject({
+    changeOrigin: true,
+  });
+});
+
 describe('Web Shell brand development proxy', () => {
   it('proxies the brand route without claiming the brandContext source module', () => {
     const proxy = loadConfig().server?.proxy;

@@ -17,7 +17,10 @@ import {
   runWithHookExecutionOwner,
 } from '../hooks/hook-execution-context.js';
 import { getInvocationContext } from '../utils/invocation-context.js';
-import { promptIdContext } from '../utils/promptIdContext.js';
+import {
+  promptIdContext,
+  toolCallIdContext,
+} from '../utils/promptIdContext.js';
 import {
   BaseDeclarativeTool,
   BaseToolInvocation,
@@ -901,6 +904,7 @@ describe('ManagedToolRuntime', () => {
         promptId: identity.promptId,
       });
       expect(promptIdContext.getStore()).toBe(identity.promptId);
+      expect(toolCallIdContext.getStore()).toBe(identity.callId);
     };
     tool.setup = (invocation) => {
       assertContext();

@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import postcss, { type ChildNode, type Rule } from 'postcss';
 import ts from 'typescript';
+import packageJson from '../package.json';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages';
 import { LIVE_MESSAGES_EN } from './live/messages';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages';
@@ -120,6 +121,27 @@ function hasWebShellScope(scopeParams: string | undefined): boolean {
 }
 
 describe('build artifact — package boundary', () => {
+  it('emits public declarations without test helpers', () => {
+    const publicEntries = Object.values(packageJson.exports).map(
+      ({ types }) => types,
+    );
+    expect(
+      publicEntries.filter(
+        (file) => !existsSync(resolve(DIST_DIR, '..', file)),
+      ),
+    ).toEqual([]);
+
+    const testHelpers = [
+      'voice/useVoiceCapture.test-helpers',
+      'components/overview/overview-monitor-view.harness',
+    ];
+    expect(
+      testHelpers.filter((file) =>
+        existsSync(resolve(DIST_DIR, `types/${file}.d.ts`)),
+      ),
+    ).toEqual([]);
+  });
+
   it('keeps Generated UI retention out of the read-only transcript runtime', () => {
     const withoutCss = (javascript: string) =>
       javascript.replace(/^const __qwenWebShellCss=.*\n/gm, '');
@@ -1075,6 +1097,13 @@ describe('build artifact — transcript entry (#11031)', () => {
       '',
     );
     expect(js.includes('managed.tasks.')).toBe(false);
+  });
+
+  it('keeps Managed deliverable panel copy in the interactive entry', () => {
+    expect(readPackageJavascript()).toContain(
+      'managed.deliverables.turnHistory',
+    );
+    expect(readTranscriptBundle()).not.toContain('managed.deliverables.');
   });
 
   it('keeps browser notification strings and lookups in the interactive entry only', () => {

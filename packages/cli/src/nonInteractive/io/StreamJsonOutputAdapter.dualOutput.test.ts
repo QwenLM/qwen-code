@@ -6,7 +6,7 @@
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { LlmEventType } from '@qwen-code/qwen-code-core';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { StreamJsonOutputAdapter } from './StreamJsonOutputAdapter.js';
 
 /**
