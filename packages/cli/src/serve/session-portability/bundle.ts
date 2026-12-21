@@ -87,7 +87,8 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
   if (sessionLiveOnBridge(runtime.bridge, sessionId)) {
     const summary = runtime.bridge.getSessionSummary(sessionId);
     check(
-      !summary.hasActivePrompt &&
+      summary.activeWorkState !== 'active' &&
+        !summary.hasActivePrompt &&
         !summary.pendingPromptCount &&
         !summary.hasRunningBackgroundTasks &&
         !summary.parentSessionId,

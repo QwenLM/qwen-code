@@ -225,6 +225,29 @@ describe('workspace session history export', () => {
     expect(redactHistory).not.toHaveBeenCalled();
   });
 
+  it('blocks export during a side request and allows it once idle', async () => {
+    const { selected, query, download } = await setup();
+    const summary = {
+      sessionId,
+      workspaceCwd: selected.workspaceCwd,
+      createdAt: new Date().toISOString(),
+      clientCount: 1,
+      hasActivePrompt: false,
+      pendingPromptCount: 0,
+      hasRunningBackgroundTasks: false,
+    };
+    const getSummary = vi.spyOn(selected.bridge, 'getSessionSummary');
+    getSummary.mockReturnValue({ ...summary, activeWorkState: 'active' });
+    const busy = await download().query(query).expect(409);
+    expect(busy.body.code).toBe('session_busy');
+
+    getSummary.mockReturnValue({ ...summary, activeWorkState: 'idle' });
+    await download()
+      .query(query)
+      .expect(200)
+      .expect('Content-Type', /application\/zip/);
+  });
+
   it('stops if the transcript changes during export', async () => {
     const { deps, download, query, selected, transcript } = await setup();
     const replacement = history(
