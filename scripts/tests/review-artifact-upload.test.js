@@ -213,9 +213,16 @@ describe('review artifact upload — naming contract', () => {
     expect(uploadBlock).not.toContain('.qwen');
     // `-type f` without any follow mode: a planted symlink never matches.
     // Excluding only `-L` leaves `-follow` (and `-H`, which follows
-    // command-line arguments) free to smuggle the same behaviour in.
+    // command-line arguments) free to smuggle the same behaviour in. Scoped
+    // to each find invocation rather than the whole block: the untrusted
+    // branch's `[ -L … ]` is bash's symlink-reject test, not a find follow
+    // mode, and the match starts at `find` so a leading `find -L` is caught.
     expect(stageBlock).toContain('-type f');
-    expect(stageBlock).not.toMatch(/(^|\s)-(L|H|follow)(\s|$)/m);
+    const findInvocations = stageBlock.match(/find [\s\S]*?-exec/g) ?? [];
+    expect(findInvocations).toHaveLength(2);
+    for (const invocation of findInvocations) {
+      expect(invocation).not.toMatch(/(^|\s)-(L|H|follow)(\s|$)/);
+    }
     // The .qwen/tmp find's containment is ITS OWN `-maxdepth 1` (pinned to
     // that find, not the block): without it, find descends into the
     // worktree checkout living under that same tree. The reviews find has
