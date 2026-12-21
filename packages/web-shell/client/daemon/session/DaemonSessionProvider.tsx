@@ -2257,6 +2257,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       let reconnectAttempt = 0;
       let retryablePayloadTooLargeAttempts = 0;
       let nextSseConnectReason: DaemonSseConnectReason | undefined;
+      let nextMinStreamActivityAt: number | undefined;
       let resyncSnapshotPending = false;
       let skipMetadataRefresh = false;
       let standaloneCreateAttempted = false;
@@ -4347,17 +4348,28 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const startedReplayingEvents = replayingEvents;
           const sseConnectReason = nextSseConnectReason;
           nextSseConnectReason = undefined;
+          const minStreamActivityAt = nextMinStreamActivityAt;
+          nextMinStreamActivityAt = undefined;
           const recoveryEventCursor = activeSession.lastEventId ?? 0;
           trajectoryLiveStore.reconnect(
             activeSession,
             activeSession.lastEventId === undefined,
           );
+          const touchActivity = () => {
+            boundStream.eventStream.lastActivityAt = Date.now();
+          };
           for await (const event of activeSession.events({
             signal: eventStreamController.signal,
             maxQueued,
             onEpoch: () => requestInitialConfigRead(),
+            onEventStreamReady: touchActivity,
+            onActivity: touchActivity,
             ...(sseConnectReason ? { sseConnectReason } : {}),
+            ...(minStreamActivityAt !== undefined
+              ? { minStreamActivityAt }
+              : {}),
           })) {
+            touchActivity();
             if (sessionRef.current !== activeSession) {
               break;
             }
@@ -5123,7 +5135,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             return;
           }
           if (restartRequested) {
-            nextSseConnectReason = 'prompt_restart';
+            nextSseConnectReason =
+              eventStream.restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = eventStream.restartMinStreamActivityAt;
             reconnectAttempt = 0;
             skipMetadataRefresh = metadataApplied;
             continue;
@@ -5213,6 +5227,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           if (runnerSession)
             trajectoryLiveStore.invalidate(runnerSession, 'stream_error');
           const restartRequested = eventStream?.restartRequested === true;
+          const restartConnectReason = eventStream?.restartConnectReason;
+          const restartMinStreamActivityAt =
+            eventStream?.restartMinStreamActivityAt;
           const streamSuspended = eventStream?.suspended === true;
           clearEventStream();
           if (session && sessionRef.current !== session) {
@@ -5232,7 +5249,8 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           }
           if (restartRequested && !disposed && !abort.signal.aborted) {
             flushTranscriptSync();
-            nextSseConnectReason = 'prompt_restart';
+            nextSseConnectReason = restartConnectReason ?? 'prompt_restart';
+            nextMinStreamActivityAt = restartMinStreamActivityAt;
             reconnectAttempt = 0;
             skipMetadataRefresh = metadataApplied;
             continue;

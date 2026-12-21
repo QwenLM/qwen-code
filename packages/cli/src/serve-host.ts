@@ -74,6 +74,8 @@ export const cliServeHost: ServeHost = {
   getVersion: getCliVersion,
   getDefaultSandboxImage: async () =>
     (await getPackageJson())?.config?.sandboxImageUri,
+  loadExtensionManagerFactory: async () =>
+    (await import('./commands/extensions/utils.js')).getExtensionManager,
   selfUpdate: cliSelfUpdateHost,
 };
 
