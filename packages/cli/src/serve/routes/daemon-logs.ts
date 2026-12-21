@@ -222,18 +222,32 @@ function valueEndBefore(
   );
 }
 
-function isGluedToDeeperCongruentToken(
+function isDeeperToken(
+  open: EscapedQuoteToken,
+  token: EscapedQuoteToken,
+): boolean {
+  return token.run > open.run;
+}
+
+function isGluedToDeeperToken(
   tokens: EscapedQuoteToken[],
   index: number,
   open: EscapedQuoteToken,
 ): boolean {
   const prev = index > 0 ? tokens[index - 1]! : undefined;
   return (
-    !!prev &&
-    prev.end === tokens[index]!.start &&
-    prev.run !== open.run &&
-    closesEscapedValue(open, prev)
+    !!prev && prev.end === tokens[index]!.start && isDeeperToken(open, prev)
   );
+}
+
+// The one non-congruent deeper token accepted without a sensitive sibling is
+// the single-escape writer close (`abc\\\"`) at raw run 3; existing fixtures
+// keep the following sibling field intact for that form.
+function isLegacyEscapedSiblingClose(
+  open: EscapedQuoteToken,
+  token: EscapedQuoteToken,
+): boolean {
+  return !open.unicode && !token.unicode && open.run === 1 && token.run === 3;
 }
 
 // Log writers that escape quotes without doubling backslashes spell a
@@ -340,13 +354,14 @@ function findEscapedValueEnd(
   let closing = openIndex + 1;
   while (closing < tokens.length) {
     const token = tokens[closing]!;
-    if (!closesEscapedValue(open, token)) {
+    const deeper = isDeeperToken(open, token);
+    if (!closesEscapedValue(open, token) && !deeper) {
       if (closesBeforeSiblingField(line, tokens, closing, open)) break;
       closing += 1;
       continue;
     }
     if (token.run === open.run) {
-      if (isGluedToDeeperCongruentToken(tokens, closing, open)) {
+      if (isGluedToDeeperToken(tokens, closing, open)) {
         closing += 1;
         continue;
       }
@@ -363,13 +378,19 @@ function findEscapedValueEnd(
     if (boundary === 'safe') {
       break;
     }
-    if (
-      boundary === 'ambiguous' ||
-      !closesBeforeSensitiveSiblingField(line, tokens, closing, open)
-    ) {
-      return { valueEnd: line.length, next: tokens.length };
+    if (boundary === 'none') {
+      if (closesEscapedValue(open, token)) {
+        if (closesBeforeSensitiveSiblingField(line, tokens, closing, open)) {
+          break;
+        }
+      } else if (
+        isLegacyEscapedSiblingClose(open, token) ||
+        closesBeforeSensitiveSiblingField(line, tokens, closing, open)
+      ) {
+        break;
+      }
     }
-    break;
+    return { valueEnd: line.length, next: tokens.length };
   }
   const closingToken = tokens[closing];
   return {

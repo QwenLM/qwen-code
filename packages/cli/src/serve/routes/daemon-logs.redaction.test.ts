@@ -14,7 +14,7 @@ import { redactDaemonLogText } from './daemon-logs.js';
 describe('daemon log redaction escape boundaries', () => {
   it('redacts deeper-run inner quotes before structural tails and escaped header values', async () => {
     const bs = (n: number) => '\\'.repeat(n);
-    const rq = (run = 1) => `${bs(run)}"`;
+    const rq = (run = 1, ch = '"') => `${bs(run)}${ch}`;
     const uq = (run = 1) => `${bs(run)}u0022`;
     const boundaryShapes = [
       String.raw`{\"password\":\"prefix${rq(5)}}newBoundaryBraceSecret\",\"user\":\"BENIGN\"}`,
@@ -24,6 +24,12 @@ describe('daemon log redaction escape boundaries', () => {
       String.raw`{\u0022password\u0022:\u0022prefix${uq(3)}}newBoundaryUnicodeSecret\u0022,\u0022user\u0022:\u0022BENIGN\u0022}`,
       String.raw`upstream password=\"prefix${rq(5)}}newBoundaryBareSecret\" status=503`,
       String.raw`upstream password=\u0022prefix${uq(3)}}newBoundaryBareUniSecret\u0022 status=503`,
+      String.raw`{\"password\":\"prefix${rq(4)}${rq()}nonCongruentQuoteSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\"password\":\"prefix${rq(4)},\"host\":\"nonCongruentSiblingSecret\",\"user\":\"BENIGN\"}`,
+      String.raw`{\"password\":\"prefix${rq(4)}} host=${rq()}nonCongruentFieldSecret\"`,
+      String.raw`{\u0022password\u0022:\u0022prefix${uq(2)}${uq()}nonCongruentUniQuoteSecret\u0022,\u0022user\u0022:\u0022BENIGN\u0022}`,
+      String.raw`{\u0022password\u0022:\u0022prefix${uq(4)},\u0022host\u0022:\u0022nonCongruentUniSiblingSecret\u0022,\u0022user\u0022:\u0022BENIGN\u0022}`,
+      String.raw`{\"password\":\"prefix${rq(4, "'")},\"host\":\"mixedDeeperSiblingSecret\",\"user\":\"BENIGN\"}`,
     ];
     const headerShapes = [
       String.raw`Cookie: a=${rq()}newCookieEscSecret${rq()}; b=2`,
@@ -48,6 +54,12 @@ describe('daemon log redaction escape boundaries', () => {
       'newBoundaryUnicodeSecret',
       'newBoundaryBareSecret',
       'newBoundaryBareUniSecret',
+      'nonCongruentQuoteSecret',
+      'nonCongruentSiblingSecret',
+      'nonCongruentFieldSecret',
+      'nonCongruentUniQuoteSecret',
+      'nonCongruentUniSiblingSecret',
+      'mixedDeeperSiblingSecret',
       'newCookieEscSecret',
       'newSetCookieEscSecret',
       'newCookieSecondEscSecret',
@@ -68,6 +80,11 @@ describe('daemon log redaction escape boundaries', () => {
     );
     expect(sameDepth).not.toContain('sameDepthSecret');
     expect(sameDepth).toContain('status=503');
+    const legacyRawRun3 = redactDaemonLogText(
+      String.raw`{\"password\":\"legacyPrefix${rq(3)},\"user\":\"BENIGN\"}`,
+    );
+    expect(legacyRawRun3).not.toContain('legacyPrefix');
+    expect(legacyRawRun3).toContain(String.raw`\"user\":\"BENIGN\"`);
 
     // Deeper-run trailing-backslash closes keep their delimiters.
     expect(redactDaemonLogText(String.raw`{\"password\":\"abc${rq(5)}}`)).toBe(
