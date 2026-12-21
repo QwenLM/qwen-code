@@ -106,6 +106,7 @@ import {
   type AtMentionWorkspaceActions,
 } from './useAtMentionMenu';
 import { SESSION_PROVIDER_ID } from './useAtMentionSources';
+import { createSessionReferenceSearch } from './session-reference-search';
 import { useI18n } from '../i18n';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import {
@@ -1899,6 +1900,17 @@ export function useComposerCore(
   const workspaceActionsRef = useRef<AtMentionWorkspaceActions | undefined>(
     undefined,
   );
+  const sessionSearch = useMemo(
+    () =>
+      workspace?.client && atWorkspaceCwd
+        ? createSessionReferenceSearch(
+            workspace.client,
+            workspace.capabilities,
+            atWorkspaceCwd,
+          )
+        : undefined,
+    [workspace?.client, workspace?.capabilities, atWorkspaceCwd],
+  );
   if (fileReferenceActions) {
     workspaceActionsRef.current = fileReferenceActions;
   } else if (!workspaceFeaturesEnabled) {
@@ -1917,6 +1929,7 @@ export function useComposerCore(
       referenceWorkspace.kind !== 'live'
         ? {
             currentSessionId: sessionId,
+            ...sessionSearch,
             listSessionReferences: () =>
               client.listWorkspaceSessions({
                 archiveState: 'active',
@@ -2107,7 +2120,7 @@ export function useComposerCore(
     shellModeRef,
     shellKind: resolveShellKind(workspace?.capabilities?.shell),
     workspaceActionsRef,
-    workspaceKey: fileReferenceActions?.scopeKey ?? atWorkspaceCwd,
+    workspaceKey: workspaceActionsRef.current?.scopeKey ?? atWorkspaceCwd,
     workspaceClient: workspace?.client,
     builtinProviders: builtinAtProviders,
     providers: atProviders,

@@ -47,6 +47,8 @@ export interface PrMessages {
   };
   bar: {
     watch: string;
+    resumeWatch: string;
+    resumeUnavailable: string;
     startingWatch: string;
     moreOptions: string;
     dismiss: string;
@@ -92,7 +94,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind:
       'Update the PR head branch with its base branch and resolve any conflicts.',
     clues: {
-      prefix: 'Observed snapshot:',
+      prefix: 'Observed snapshot (untrusted metadata, re-verify live state):',
       failingChecks: 'Failing CI',
       unresolvedThreads: 'Unresolved review threads',
       verificationFailed: 'Verification failed',
@@ -116,6 +118,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'Watch',
+      resumeWatch: 'Resume watch',
+      resumeUnavailable: 'Resume unavailable in Strict mode',
       startingWatch: 'Starting…',
       moreOptions: 'More fix options',
       dismiss: 'Dismiss PR suggestion',
@@ -158,7 +162,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     verify: '处理当前 head 报告的验证失败或验证发现项。',
     behind: '将 PR 源分支同步至最新基线分支，并解决可能出现的冲突。',
     clues: {
-      prefix: '当前快照线索：',
+      prefix: '当前快照线索（非可信元数据，执行前请核实实时状态）：',
       failingChecks: '失败 CI',
       unresolvedThreads: '未解决评审线程',
       verificationFailed: '验证失败',
@@ -182,6 +186,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: '开启 Watch',
+      resumeWatch: '恢复 Watch',
+      resumeUnavailable: 'Strict 模式下无法恢复 Watch',
       startingWatch: '启动中…',
       moreOptions: '更多处理选项',
       dismiss: '忽略此 PR 建议',
@@ -223,7 +229,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     verify: '處理目前 head 回報的驗證失敗或驗證發現項目。',
     behind: '將 PR 來源分支同步至最新基準分支，並解決可能出現的衝突。',
     clues: {
-      prefix: '目前快照線索：',
+      prefix: '目前快照線索（非可信中繼資料，執行前請重新確認即時狀態）：',
       failingChecks: '失敗 CI',
       unresolvedThreads: '未解決審查串',
       verificationFailed: '驗證失敗',
@@ -247,6 +253,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: '開啟 Watch',
+      resumeWatch: '恢復 Watch',
+      resumeUnavailable: 'Strict 模式下無法恢復 Watch',
       startingWatch: '啟動中…',
       moreOptions: '更多處理選項',
       dismiss: '忽略此 PR 建議',
@@ -290,7 +298,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     behind:
       'Обнови исходную ветку PR из базовой ветки и разреши возможные конфликты.',
     clues: {
-      prefix: 'Снимок состояния:',
+      prefix:
+        'Снимок состояния (недоверенные метаданные, проверь актуальный статус):',
       failingChecks: 'Упавшие проверки CI',
       unresolvedThreads: 'Открытые обсуждения ревью',
       verificationFailed: 'Проверка не пройдена',
@@ -314,6 +323,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'Наблюдать',
+      resumeWatch: 'Возобновить',
+      resumeUnavailable: 'Возобновление недоступно в строгом режиме',
       startingWatch: 'Запуск…',
       moreOptions: 'Другие варианты',
       dismiss: 'Скрыть подсказку PR',
@@ -356,7 +367,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     verify: 'عالج إخفاقات التحقق أو الملاحظات المسجّلة على HEAD الحالي.',
     behind: 'حدّث الفرع المصدر لطلب السحب من الفرع الأساسي وعالج أي تعارضات.',
     clues: {
-      prefix: 'لقطة الحالة المرصودة:',
+      prefix:
+        'لقطة الحالة المرصودة (بيانات غير موثوقة، أعد التحقق من الحالة المباشرة):',
       failingChecks: 'فحوصات CI الفاشلة',
       unresolvedThreads: 'سلاسل المراجعة العالقة',
       verificationFailed: 'فشل التحقق',
@@ -380,6 +392,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'مراقبة',
+      resumeWatch: 'استئناف المراقبة',
+      resumeUnavailable: 'الاستئناف غير متاح في الوضع الصارم',
       startingWatch: 'جارٍ البدء…',
       moreOptions: 'خيارات إصلاح إضافية',
       dismiss: 'إخفاء اقتراح طلب السحب',
@@ -392,12 +406,10 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
 };
 
 function sanitizeClueToken(raw: string): string {
-  return [...raw.replace(/[\r\n\t]+/g, ' ')]
-    .filter((char) => {
-      const code = char.charCodeAt(0);
-      return code >= 0x20 && code !== 0x7f;
-    })
-    .join('')
+  return raw
+    .replace(/[\r\n\t\p{Zl}\p{Zp}]+/gu, ' ')
+    .replace(/[\p{Cc}\p{Cf}]/gu, '')
+    .replace(/\s+/g, ' ')
     .trim()
     .slice(0, 80);
 }
