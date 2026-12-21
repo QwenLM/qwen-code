@@ -26,6 +26,8 @@ class ManagedStoreDecompositionTest {
             AgentEventJournal.class,
             AgentSessionQueries.class,
             AgentMessageProjection.class,
+            MessageHandoffReader.class,
+            MessageHandoffRewind.class,
             AgentSessionPolicies.class,
             AgentSessionCommands.class,
             AgentLifecycleOperations.class,
@@ -134,7 +136,7 @@ class ManagedStoreDecompositionTest {
                 blockLifecycleOperation/7::REQUIRED:DEFAULT:false blockLifecycleOperation/8::REQUIRED:DEFAULT:false retryOperation/6::REQUIRED:DEFAULT:false
                 retryOperation/7::REQUIRED:DEFAULT:false markOperationAnswered/5::REQUIRED:DEFAULT:false replayCommand/4:-
                 findCommand/3:- hasExternalPackageChildAdmission/2:- externalPackageChildAdmissions/2:- findSession/2:- findSessionById/1:-
-                listSessions/5:- listSessions/6:- listSessions/7:-
+                listSessions/5:- listSessions/6:- listSessions/7:- searchSessions/7:-
                 findLatestLifecycleOperations/2:- findTurn/3:- findActiveTurns/2:-
                 findLatestTurns/2:- findModelContexts/2:- modelOptions/0:-
                 findModelSelections/2:- findTurnModelSelection/3:- changeSessionModel/8::REQUIRED:DEFAULT:false
@@ -143,6 +145,7 @@ class ManagedStoreDecompositionTest {
                 changeSessionApproval/15::REQUIRED:DEFAULT:false listTurns/5:- findTurnSummary/3:-
                 findEvents/4:- findEventTails/1:- findLatestEnvironmentEvents/2:- findControlEvents/3:-
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
+                findMessageHandoffPage/4:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
                 advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
                 deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
@@ -213,14 +216,14 @@ class ManagedStoreDecompositionTest {
                     AgentSessionQueries.class, AgentEventJournal.class, AgentMessageProjection.class,
                     AgentTurnExecution.class, AgentTurnHandOff.class, AgentStoreRows.class,
                     AgentSessionPolicies.class, AgentLifecycleOperations.class, AgentExecutionOperations.class,
-                    AgentTurnPhaseTimings.class);
+                    AgentTurnPhaseTimings.class, AgentSessionContentSearch.class);
         }
         assertThat(entryPopulation(readArm)).containsExactlyInAnyOrderElementsOf(List.of(
                 "replayCommand/4:-", "findCommand/3:-", "hasExternalPackageChildAdmission/2:-",
                 "externalPackageChildAdmissions/2:-", "findSession/2:-", "findSessionById/1:-",
                 "findSessionWorktree/2:-", "findSessionWorktrees/2:-", "findChildWorkspaceCwd/3:-",
                 "findChildLineage/2:-", "findChildLineages/2:-", "hasCompletedWorkspaceClose/2:-", "completedWorkspaceCloses/2:-",
-                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-",
+                "listSessions/5:-", "listSessions/6:-", "listSessions/7:-", "searchSessions/7:-",
                 "findLatestLifecycleOperations/2:-", "findTurn/3:-", "findActiveTurns/2:-",
                 "findLatestTurns/2:-", "findModelContexts/2:-", "modelOptions/0:-",
                 "findModelSelections/2:-", "findTurnModelSelection/3:-",

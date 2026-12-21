@@ -19,6 +19,11 @@ import {
   createManagedTelegramDeps,
   telegramSettings,
 } from '@qwen-code/channel-telegram';
+import {
+  ManagedWeixinAdapter,
+  createManagedWeixinDeps,
+  weixinSettings,
+} from '@qwen-code/channel-weixin';
 import { loadSettings } from '../../config/settings.js';
 import { getPlugin } from './channel-registry.js';
 import {
@@ -30,7 +35,7 @@ import { managedDingtalkSpec } from './managed-dingtalk.js';
 import { managedEmailSpec } from './managed-email.js';
 import { managedGithubSpec } from './managed-github.js';
 import { managedWecomSpec } from './managed-wecom.js';
-import { resolveProxyUrl } from './proxy.js';
+import { createScopedProxyFetch, resolveProxyUrl } from './proxy.js';
 import type { ParsedChannel } from './runtime.js';
 
 const managedFeishuSpec: ManagedChannelCommandSpec = {
@@ -55,6 +60,35 @@ const managedFeishuSpec: ManagedChannelCommandSpec = {
       deps: createManagedFeishuDeps(proxy, {
         clientId: credentials.clientId,
         clientSecret: credentials.clientSecret,
+      }),
+    });
+  },
+};
+
+const managedWeixinSpec: ManagedChannelCommandSpec = {
+  command: 'managed-weixin <name>',
+  adapterType: 'weixin',
+  label: 'Weixin',
+  nameDescribe: 'The configured Weixin channel to run on the managed path',
+  cwdDescribe:
+    'Local workspace for channel config resolution and managed state scoping',
+  createAdapter: (channel, controlPlane, cwd) => {
+    const settings = loadSettings(cwd);
+    const proxy = resolveProxyUrl(
+      undefined,
+      settings.merged.proxy as string | undefined,
+    );
+    const resolved = weixinSettings(channel.config);
+    return new ManagedWeixinAdapter({
+      name: channel.name,
+      cwd: channel.config.cwd,
+      config: channel.config,
+      settings: resolved,
+      controlPlane,
+      deps: createManagedWeixinDeps({
+        baseUrl: resolved.baseUrl,
+        token: resolved.token,
+        ...(proxy ? { fetchImpl: createScopedProxyFetch(proxy) } : {}),
       }),
     });
   },
@@ -116,6 +150,7 @@ const specs: readonly ManagedChannelCommandSpec[] = [
   managedGithubSpec,
   managedWecomSpec,
   managedFeishuSpec,
+  managedWeixinSpec,
   managedQqSpec,
   managedTelegramSpec,
 ];
