@@ -4,8 +4,13 @@ import type {
   DaemonSessionArtifact,
 } from '@qwen-code/sdk/daemon';
 import type { WebShellSessionArtifact } from './session-artifact-contract';
-import type { ACPToolCall } from '../../adapters/types';
-import { DownloadIcon, EyeIcon, SquareArrowOutUpRightIcon } from 'lucide-react';
+import type { ACPToolCall, Message } from '../../adapters/types';
+import {
+  DownloadIcon,
+  EyeIcon,
+  FileXIcon,
+  SquareArrowOutUpRightIcon,
+} from 'lucide-react';
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
 import { useI18n } from '../../i18n';
@@ -169,6 +174,7 @@ export type ArtifactFilter = (
 ) => boolean;
 
 interface TurnOutputsProps {
+  omittedArtifacts?: Message['omittedArtifacts'];
   sourceSessionId?: string;
   turnId: string;
   changes: readonly TurnOutputFileChange[];
@@ -190,6 +196,7 @@ function TurnOutputsComponent({
   turnId,
   changes,
   artifacts: allArtifacts,
+  omittedArtifacts,
   sourceSessionId,
   scheduledTasks,
   workspaceCwd,
@@ -250,6 +257,7 @@ function TurnOutputsComponent({
   if (
     changes.length === 0 &&
     artifacts.length === 0 &&
+    !omittedArtifacts?.length &&
     scheduledTasks.length === 0
   ) {
     return null;
@@ -412,6 +420,26 @@ function TurnOutputsComponent({
         </div>
       )}
 
+      {omittedArtifacts?.map(({ title, artifactId, reason }) => (
+        <div
+          key={`omitted:${artifactId}`}
+          className={styles.card}
+          role="group"
+          aria-disabled="true"
+        >
+          <div className={styles.summary}>
+            <span className={styles.icon}>
+              <FileXIcon aria-hidden="true" size={18} />
+            </span>
+            <span className={styles.artifactTitle} title={title}>
+              {title}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {t(`portable.${reason}`)}
+            </span>
+          </div>
+        </div>
+      ))}
       {visibleArtifacts.map((artifact) => {
         const externalUrl = getArtifactExternalUrl(artifact);
         return (
