@@ -25,6 +25,10 @@ import { getSessionCatalogStore } from '../../session-catalog/session-catalog-st
 import { createDaemonWorkspaceActions } from './actions.js';
 import { setBoundedMapEntry } from '../../utils/bounded-map.js';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from '../../components/messages/image-proxy-auth.js';
 import type {
   DaemonWorkspaceContextValue,
   DaemonWorkspaceProviderProps,
@@ -760,14 +764,22 @@ export function DaemonWorkspaceProvider({
     workspaceActions,
   ]);
 
+  const imageProxyConfig = useMergedImageProxyConfig(
+    baseUrl,
+    token,
+    effectiveRestFetch,
+  );
+
   return (
     <DaemonAvailabilityContext.Provider
       value={client ? availability : undefined}
     >
       <DaemonWorkspaceContext.Provider value={contextValue}>
-        <ComposerWorkspaceProvider value={contextValue}>
-          {children}
-        </ComposerWorkspaceProvider>
+        <ImageProxyContext.Provider value={imageProxyConfig}>
+          <ComposerWorkspaceProvider value={contextValue}>
+            {children}
+          </ComposerWorkspaceProvider>
+        </ImageProxyContext.Provider>
       </DaemonWorkspaceContext.Provider>
     </DaemonAvailabilityContext.Provider>
   );
