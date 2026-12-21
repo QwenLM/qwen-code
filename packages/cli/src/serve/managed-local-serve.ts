@@ -1001,7 +1001,12 @@ export async function runManagedLocalServe(
         },
         databaseEngine: database.engine,
         ...(database.engine === 'mysql'
-          ? { databaseTarget: database.displayTarget }
+          ? {
+              databaseTarget: database.displayTarget,
+              ...(database.password.length > 0
+                ? { databasePasswordProtected: true }
+                : {}),
+            }
           : {}),
         harnessToken: state.harnessToken,
         redactedSecrets,

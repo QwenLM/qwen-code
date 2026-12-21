@@ -461,6 +461,8 @@ export async function startManagedLocalGateway(
           managedOnly: true,
           databaseEngine: options.managedLocalWeb.localOps?.databaseEngine,
           databaseTarget: options.managedLocalWeb.localOps?.databaseTarget,
+          databasePasswordProtected:
+            options.managedLocalWeb.localOps?.databasePasswordProtected,
         }),
       },
       options.discoveryDir,

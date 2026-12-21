@@ -30,6 +30,7 @@ import {
 import { isLoopbackBind } from '../serve/loopback-binds.js';
 import {
   STORAGE_META_FILE,
+  checkManagedLocalMySqlRestartCompatibility,
   parseManagedLocalStorageMeta,
 } from '../serve/managed-local-storage-doctor.js';
 import {
@@ -389,6 +390,19 @@ export function addManagedDatabaseOptions<T>(yargs: Argv<T>): Argv<T> {
     }) as Argv<T>;
 }
 
+function appendReplayOptionValue(
+  args: string[],
+  flag: string,
+  value: string | undefined,
+): void {
+  if (value === undefined) return;
+  if (value.startsWith('-')) {
+    args.push(`${flag}=${value}`);
+  } else {
+    args.push(flag, value);
+  }
+}
+
 export function appendManagedDatabaseStartArgs(
   childArgs: string[],
   options: {
@@ -397,15 +411,17 @@ export function appendManagedDatabaseStartArgs(
     managedDbPasswordFile?: string;
   },
 ): void {
-  if (options.managedDbUrl !== undefined) {
-    childArgs.push('--managed-db-url', options.managedDbUrl);
-  }
-  if (options.managedDbUsername !== undefined) {
-    childArgs.push('--managed-db-username', options.managedDbUsername);
-  }
-  if (options.managedDbPasswordFile !== undefined) {
-    childArgs.push('--managed-db-password-file', options.managedDbPasswordFile);
-  }
+  appendReplayOptionValue(childArgs, '--managed-db-url', options.managedDbUrl);
+  appendReplayOptionValue(
+    childArgs,
+    '--managed-db-username',
+    options.managedDbUsername,
+  );
+  appendReplayOptionValue(
+    childArgs,
+    '--managed-db-password-file',
+    options.managedDbPasswordFile,
+  );
 }
 
 export async function prepareManagedStartChildEnv(
@@ -964,6 +980,21 @@ const MAX_STORAGE_META_READ_BYTES = 64 * 1024;
 interface ExpectedManagedDatabaseBinding {
   engine: DaemonDiscoveryManagedLocalDatabaseEngine;
   target?: string;
+  passwordProtected?: boolean;
+}
+
+async function isExistingDataDirectory(
+  dataDir: string | undefined,
+): Promise<boolean> {
+  if (!dataDir || dataDir.includes('\0') || !isFullyQualifiedPath(dataDir)) {
+    return false;
+  }
+  try {
+    const info = await fsp.lstat(dataDir);
+    return !info.isSymbolicLink() && info.isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 async function readExpectedDatabaseBindingFromDataDir(
@@ -1053,19 +1084,41 @@ export async function validateManagedLocalRestartDatabase(
   const managedLocal = record.managedLocal;
   if (!managedLocal?.enabled) return;
 
-  const expected: ExpectedManagedDatabaseBinding | undefined =
+  const liveExpected: ExpectedManagedDatabaseBinding | undefined =
     managedLocal.databaseEngine !== undefined
       ? {
           engine: managedLocal.databaseEngine,
           ...(managedLocal.databaseTarget
             ? { target: managedLocal.databaseTarget }
             : {}),
+          ...(managedLocal.databasePasswordProtected === true
+            ? { passwordProtected: true }
+            : {}),
         }
-      : managedLocal.dataDirectory
-        ? await readExpectedDatabaseBindingFromDataDir(
-            managedLocal.dataDirectory,
-          )
-        : undefined;
+      : undefined;
+  const diskExpected = managedLocal.dataDirectory
+    ? await readExpectedDatabaseBindingFromDataDir(managedLocal.dataDirectory)
+    : undefined;
+  if (liveExpected && diskExpected) {
+    if (liveExpected.engine !== diskExpected.engine) {
+      throw new Error(
+        `managed-local discovery for port ${record.port} records ${liveExpected.engine} storage but data directory ${managedLocal.dataDirectory} records ${diskExpected.engine}; inspect the data directory before restarting.`,
+      );
+    }
+    if (liveExpected.engine === 'mysql') {
+      if (!diskExpected.target) {
+        throw new Error(
+          `managed-local storage metadata for port ${record.port} records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
+        );
+      }
+      if (liveExpected.target && diskExpected.target !== liveExpected.target) {
+        throw new Error(
+          `managed-local data directory (${managedLocal.dataDirectory}) is bound to MySQL database ${diskExpected.target}, not ${liveExpected.target}; inspect or choose a fresh --managed-data-dir.`,
+        );
+      }
+    }
+  }
+  const expected = liveExpected ?? diskExpected;
 
   const cli = plan.managedDatabaseCli ?? {};
   const hasCli = Object.keys(cli).length > 0;
@@ -1098,6 +1151,17 @@ export async function validateManagedLocalRestartDatabase(
     if (resolved.displayTarget !== expected.target) {
       throw new Error(
         `configured MySQL target "${resolved.displayTarget}" does not match port ${record.port}'s bound target "${expected.target}".`,
+      );
+    }
+    if (expected.passwordProtected && resolved.password.length === 0) {
+      throw new Error(
+        `managed-local daemon on port ${record.port} is password-protected; restarting requires a non-empty MySQL password via --managed-db-password, --managed-db-password-file, ${MANAGED_LOCAL_DB_PASSWORD_ENV}, ${MANAGED_LOCAL_DB_PASSWORD_FILE_ENV}, or managed.database settings.`,
+      );
+    }
+    if (await isExistingDataDirectory(managedLocal.dataDirectory)) {
+      await checkManagedLocalMySqlRestartCompatibility(
+        managedLocal.dataDirectory!,
+        expected.target,
       );
     }
     return;

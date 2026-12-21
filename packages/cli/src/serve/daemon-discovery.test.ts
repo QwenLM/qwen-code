@@ -394,12 +394,22 @@ describe('daemon discovery records', () => {
         databaseTarget: 'mysql+srv://db.example.internal/qwen_managed_agent',
       },
     });
+    const withMySqlProtected = record({
+      port: 4197,
+      managedLocal: {
+        enabled: true,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databasePasswordProtected: true,
+      },
+    });
     writeDaemonDiscovery(withDataDir, dir);
     writeDaemonDiscovery(withoutDataDir, dir);
     writeDaemonDiscovery(legacyMinimal, dir);
     writeDaemonDiscovery(withH2, dir);
     writeDaemonDiscovery(withMySql, dir);
     writeDaemonDiscovery(withMySqlSrv, dir);
+    writeDaemonDiscovery(withMySqlProtected, dir);
 
     // Invalid managedLocal variants: disabled, relative path, NUL byte,
     // invalid approvalMode, non-boolean managedOnly, malformed database fields,
@@ -475,6 +485,30 @@ describe('daemon discovery records', () => {
           databaseTarget: 'mysql://127.0.0.1:3306/a/b',
         },
       ],
+      [
+        4198,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          databasePasswordProtected: 'true',
+        },
+      ],
+      [
+        4199,
+        {
+          enabled: true,
+          databaseEngine: 'h2',
+          databasePasswordProtected: true,
+        },
+      ],
+      [
+        4200,
+        {
+          enabled: true,
+          databasePasswordProtected: true,
+        },
+      ],
     ];
     for (const [port, managedLocal] of invalidPayloads) {
       fs.writeFileSync(
@@ -491,6 +525,7 @@ describe('daemon discovery records', () => {
       withH2,
       withMySql,
       withMySqlSrv,
+      withMySqlProtected,
     ]);
     expect(invalid.map((item) => path.basename(item.path)).sort()).toEqual(
       invalidPayloads.map(([port]) => `daemon-${port}.json`).sort(),
@@ -520,6 +555,29 @@ describe('daemon discovery records', () => {
       dataDirectory: '/tmp/data',
       approvalMode: 'auto-edit',
       managedOnly: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+    });
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+        databasePasswordProtected: true,
+      }),
+    ).toEqual({
+      enabled: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+      databasePasswordProtected: true,
+    });
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+        databasePasswordProtected: false,
+      }),
+    ).toEqual({
+      enabled: true,
       databaseEngine: 'mysql',
       databaseTarget: 'mysql://127.0.0.1:3306/app_db',
     });

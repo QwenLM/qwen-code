@@ -1044,6 +1044,54 @@ async function persistManagedLocalMySqlBinding(
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
 }
 
+function assertManagedLocalMySqlStorageCompatible(
+  canonical: string,
+  dbFiles: readonly string[],
+  meta: ManagedLocalStorageMeta | undefined,
+  corrupt: boolean,
+  databaseTarget: string,
+): void {
+  if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
+    throw new Error(
+      `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
+    );
+  }
+  if (corrupt) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
+    );
+  }
+  if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
+    );
+  }
+  if (
+    meta?.databaseEngine === 'mysql' &&
+    meta.databaseTarget !== databaseTarget
+  ) {
+    throw new Error(
+      `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
+    );
+  }
+}
+
+export async function checkManagedLocalMySqlRestartCompatibility(
+  dataDirectory: string,
+  databaseTarget: string,
+): Promise<void> {
+  const canonical = await resolveSafeDataDirectory(dataDirectory);
+  const dbFiles = await listDatabaseRegularFiles(canonical);
+  const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
+  assertManagedLocalMySqlStorageCompatible(
+    canonical,
+    dbFiles,
+    meta,
+    corrupt,
+    databaseTarget,
+  );
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1063,29 +1111,13 @@ export async function prepareManagedLocalStorageForStartup(
         'Managed local MySQL startup preparation requires a database target binding.',
       );
     }
-    if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
-      throw new Error(
-        `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
-      );
-    }
-    if (corrupt) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
-      );
-    }
-    if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
-      );
-    }
-    if (
-      meta?.databaseEngine === 'mysql' &&
-      meta.databaseTarget !== options.databaseTarget
-    ) {
-      throw new Error(
-        `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${options.databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
-      );
-    }
+    assertManagedLocalMySqlStorageCompatible(
+      canonical,
+      dbFiles,
+      meta,
+      corrupt,
+      options.databaseTarget,
+    );
     await persistManagedLocalMySqlBinding(
       canonical,
       meta,

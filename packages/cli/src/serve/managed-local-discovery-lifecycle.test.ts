@@ -210,6 +210,7 @@ describe('managed local front-door discovery lifecycle', () => {
             startedAt: new Date().toISOString(),
             databaseEngine: 'mysql',
             databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+            databasePasswordProtected: true,
             redactedSecrets: ['mysql_secret_pw_5544'],
           },
         },
@@ -234,6 +235,7 @@ describe('managed local front-door discovery lifecycle', () => {
         managedOnly: true,
         databaseEngine: 'mysql',
         databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databasePasswordProtected: true,
       });
     } finally {
       await handle.close();

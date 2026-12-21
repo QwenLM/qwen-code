@@ -280,13 +280,16 @@ qwen daemon restart --port 4170
   into the detached Managed process, while parent session and private
   attribution markers are stripped.
 - **Safety guards**: Discovery records store only non-secret database metadata
-  (`databaseEngine` and sanitized `databaseTarget`) and never store tokens,
-  signing keys, or database credentials. `daemon start --managed` validates
-  MySQL configuration before spawning and refuses to spawn a second instance
-  against an already-active `dataDirectory`. `daemon restart` verifies MySQL
-  configuration and target compatibility before stopping the live daemon (so a
-  MySQL daemon is never stopped when replacement credentials are missing or
-  point to a different catalog), refuses HTTPS instances, and refuses
+  (`databaseEngine`, sanitized `databaseTarget`, and whether a password was set)
+  and never store tokens, signing keys, or database credentials.
+  `daemon start --managed` validates MySQL configuration before spawning and
+  refuses to spawn a second instance against an already-active `dataDirectory`.
+  `daemon restart` verifies MySQL configuration, target compatibility, password
+  protection, and read-only storage metadata/directory compatibility before
+  stopping the live daemon (so a MySQL daemon is never stopped when replacement
+  credentials are missing, point to a different catalog, an empty password would
+  replace a password-protected instance, or its recorded storage metadata is
+  corrupt or belongs to H2), refuses HTTPS instances, and refuses
   self-terminating restarts invoked from inside a shell hosted by that daemon.
   `daemon logs --source server|harness` rejects symlinked directories or log
   files.

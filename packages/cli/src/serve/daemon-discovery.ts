@@ -36,6 +36,7 @@ export interface DaemonDiscoveryManagedLocal {
   managedOnly?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
+  databasePasswordProtected?: boolean;
 }
 
 export interface BuildDaemonDiscoveryManagedLocalInput {
@@ -44,6 +45,7 @@ export interface BuildDaemonDiscoveryManagedLocalInput {
   managedOnly?: boolean;
   databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
   databaseTarget?: string;
+  databasePasswordProtected?: boolean;
 }
 
 /**
@@ -253,6 +255,7 @@ const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
   'managedOnly',
   'databaseEngine',
   'databaseTarget',
+  'databasePasswordProtected',
 ]);
 
 const SANITIZED_MYSQL_TARGET_PREFIXES = ['mysql://', 'mysql+srv://'] as const;
@@ -314,6 +317,9 @@ export function buildDaemonDiscoveryManagedLocal(
         ? {
             databaseEngine: 'mysql' as const,
             databaseTarget: input.databaseTarget!,
+            ...(input.databasePasswordProtected === true
+              ? { databasePasswordProtected: true }
+              : {}),
           }
         : {}),
   };
@@ -360,6 +366,15 @@ function isValidManagedLocal(
     }
   } else if (target !== undefined) {
     return false;
+  }
+  const passwordProtected = obj['databasePasswordProtected'];
+  if (passwordProtected !== undefined) {
+    if (typeof passwordProtected !== 'boolean') {
+      return false;
+    }
+    if (engine !== 'mysql') {
+      return false;
+    }
   }
   return true;
 }

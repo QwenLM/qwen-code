@@ -779,6 +779,7 @@ describe('managed-local pure gateway', () => {
           harnessPid: process.pid,
           databaseEngine: 'mysql',
           databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          databasePasswordProtected: true,
           redactedSecrets: [BROWSER_TOKEN, INTERNAL_SECRET, SIGNING_KEY],
         },
       },
@@ -793,6 +794,7 @@ describe('managed-local pure gateway', () => {
       managedOnly: true,
       databaseEngine: 'mysql',
       databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      databasePasswordProtected: true,
     });
     const raw = JSON.stringify(discoveries.entries[0]!.record);
     expect(raw).not.toContain(BROWSER_TOKEN);

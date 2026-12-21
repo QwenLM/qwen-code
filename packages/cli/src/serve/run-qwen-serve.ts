@@ -11580,6 +11580,8 @@ async function runQwenServeImpl(
                 managedOnly: deps.managedLocalWeb.managedOnly,
                 databaseEngine: deps.managedLocalWeb.localOps?.databaseEngine,
                 databaseTarget: deps.managedLocalWeb.localOps?.databaseTarget,
+                databasePasswordProtected:
+                  deps.managedLocalWeb.localOps?.databasePasswordProtected,
               })
             : undefined;
           discoveryTracker.publish({
