@@ -32,13 +32,13 @@ public final class ManagedExtensionAgentLaunch {
     private ManagedExtensionAgentLaunch() { }
 
     static WorkspaceAttachmentAuthorizer.PackageChildProof require(JdbcTemplate jdbc,
-            JdbcManagedExtensionRecordStore records, SessionRecord parent, JsonNode launch,
+            ManagedExtensionRecordReader records, SessionRecord parent, JsonNode launch,
             ExtensionPackages extensionPackages) {
         return require(jdbc, records, parent, null, null, launch, extensionPackages);
     }
 
     static WorkspaceAttachmentAuthorizer.PackageChildProof require(JdbcTemplate jdbc,
-            JdbcManagedExtensionRecordStore records, SessionRecord parent, String parentMode,
+            ManagedExtensionRecordReader records, SessionRecord parent, String parentMode,
             Long approvalRevision, JsonNode launch, ExtensionPackages extensionPackages) {
         try {
             ManagedExtensionRecords.closed(launch, Set.of("version", "sourcePromptId", "approvalMode", "approvalRevision",
@@ -283,7 +283,7 @@ public final class ManagedExtensionAgentLaunch {
         }
     }
 
-    public static JsonNode readContributions(JdbcManagedExtensionRecordStore records, String tenant, String session, JsonNode ref) {
+    public static JsonNode readContributions(ManagedExtensionRecordReader records, String tenant, String session, JsonNode ref) {
         JsonNode manifest = records.readRecordResource(tenant, session, ref);
         ManagedExtensionRecords.closed(manifest, Set.of("kind", "formatVersion", "byteLength", "digest", "parts"), "Contribution manifest");
         long length = ManagedExtensionRecords.count(manifest.get("byteLength"), 1, 2 * 1024 * 1024, "Contribution length");

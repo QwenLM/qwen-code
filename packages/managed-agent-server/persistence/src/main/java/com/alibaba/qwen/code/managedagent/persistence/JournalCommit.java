@@ -25,6 +25,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
@@ -64,13 +65,22 @@ final class JournalCommit {
 
     CommitReceipt commit(String tenantId, String sessionId, String writerToken,
             CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+        return commit(tenantId, sessionId, writerToken, request, authority, Map.of());
+    }
+
+    CommitReceipt commit(String tenantId, String sessionId, String writerToken,
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
+        Map<String, byte[]> externalBodies = prefetchedExternalBodies == null
+                ? Map.of() : prefetchedExternalBodies;
         return JournalFencing.normalizeDeadlock(
                 "Session journal commit transaction was selected as a deadlock victim.",
-                () -> doCommit(tenantId, sessionId, writerToken, request, authority));
+                () -> doCommit(tenantId, sessionId, writerToken, request, authority, externalBodies));
     }
 
     private CommitReceipt doCommit(String tenantId, String sessionId, String writerToken,
-            CommitTransactionRequest request, RuntimeLifecycleAuthority authority) {
+            CommitTransactionRequest request, RuntimeLifecycleAuthority authority,
+            Map<String, byte[]> prefetchedExternalBodies) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
@@ -136,8 +146,20 @@ final class JournalCommit {
         var resourceCache = new HashMap<String, StoredResource>();
         var hostedReferences = new HashMap<String, JsonNode>();
         Function<String, StoredResource> reader = resourceId -> resourceCache.computeIfAbsent(resourceId,
-                id -> storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
-                        heldResources.get(id)));
+                id -> {
+                    StoredResource resolved = storeRows.storedResource(tenantId, request.workspaceId(), sessionId, id,
+                            heldResources.get(id));
+                    if (resolved.bytes() == null) {
+                        byte[] cached = prefetchedExternalBodies.get(id);
+                        if (cached != null && cached.length == resolved.byteLength()
+                                && JournalStoreRows.sha256(cached).equals(resolved.digest())) {
+                            return new StoredResource(resolved.resourceId(), resolved.kind(),
+                                    resolved.schemaVersion(), resolved.byteLength(),
+                                    resolved.digest(), cached);
+                        }
+                    }
+                    return resolved;
+                });
         ManagedHostedRecoveryRecords.HistoricalResources closureReader = new ManagedHostedRecoveryRecords.HistoricalResources() {
             @Override
             public StoredResource apply(String resourceId) {
