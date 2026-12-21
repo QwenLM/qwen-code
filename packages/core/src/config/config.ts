@@ -1092,8 +1092,9 @@ export interface ConfigParameters {
   /**
    * The entries of `excludeTools` the host added on its own, not from user
    * configuration: a one-shot CLI run denies the write tools because it
-   * cannot prompt. A scoped permission manager may treat a deny that rests
-   * on nothing else as absent. Never includes a name the user denied.
+   * cannot prompt. The permission manager reports the rules parsed from them
+   * as host-added, and the memory worker's scoped manager treats a deny that
+   * rests on nothing else as absent. Never includes a name the user denied.
    */
   implicitExcludeTools?: readonly string[];
   /**

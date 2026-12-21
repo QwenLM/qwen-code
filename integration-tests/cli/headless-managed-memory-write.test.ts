@@ -26,6 +26,8 @@ import {
 describe('Headless managed memory write', () => {
   let rig: TestRig;
   let fakeServer: FakeOpenAIServer;
+  // Whether a request of the extractor's shape carried the write tool.
+  let extractorOfferedWriter: boolean;
 
   // The CLI may reach the project through its real path.
   const memoryFile = (): string =>
@@ -64,6 +66,7 @@ describe('Headless managed memory write', () => {
     await rig.setup('headless-managed-memory-write', {
       settings: { memory: { enableManagedAutoMemory: true } },
     });
+    extractorOfferedWriter = false;
     fakeServer = await startFakeOpenAIServer(({ body }) => {
       if (body['stream'] !== true) {
         return { content: '{"selected_memories":[]}' };
@@ -71,6 +74,7 @@ describe('Headless managed memory write', () => {
       if (!isExtractorRequest(body)) {
         return { contentChunks: ['OK'] };
       }
+      extractorOfferedWriter = true;
       if (hasToolResult(body)) {
         return { contentChunks: ['Saved.'] };
       }
@@ -146,4 +150,38 @@ describe('Headless managed memory write', () => {
       expect(existsSync(memoryFile())).toBe(false);
     },
   );
+
+  // The worker runs without prompts, so a rule the user configured that asks
+  // cannot be answered; `main` blocks the same write.
+  it('still blocks the write when a rule the user configured asks', async () => {
+    await rig.cleanup();
+    await rig.setup('headless-managed-memory-write-ask', {
+      settings: {
+        permissions: { ask: ['write_file'] },
+        memory: { enableManagedAutoMemory: true },
+      },
+    });
+
+    await runHeadless('default');
+
+    // The writer was offered and called; the call is what was refused.
+    expect(extractorOfferedWriter).toBe(true);
+    expect(existsSync(memoryFile())).toBe(false);
+  });
+
+  // The worker's writer stays subject to the core tool allowlist.
+  it('does not offer the writer when the core tool allowlist leaves it out', async () => {
+    await rig.cleanup();
+    await rig.setup('headless-managed-memory-write-core-tools', {
+      settings: {
+        tools: { core: ['read_file', 'grep_search', 'list_directory'] },
+        memory: { enableManagedAutoMemory: true },
+      },
+    });
+
+    await runHeadless('default');
+
+    expect(extractorOfferedWriter).toBe(false);
+    expect(existsSync(memoryFile())).toBe(false);
+  });
 });

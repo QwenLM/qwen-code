@@ -2,7 +2,8 @@
 
 [English](2026-12-19-headless-managed-memory-write.md) | [简体中文](2026-12-19-headless-managed-memory-write.zh-CN.md)
 
-Status: implemented, 2026-12-19. Fixes #15597.
+Status: implemented, 2026-12-19; revised 2026-12-21 after review, when the
+origin of a deny moved onto the rule object. Fixes #15597.
 
 ## Problem
 
@@ -19,7 +20,8 @@ there.
 
 Two mechanisms meet.
 
-1. `loadCliConfig` (`packages/serve/src/support/config/config.ts`) denies the tools that
+1. `loadCliConfig` (`packages/serve/src/support/config/config.ts`) denies the
+   tools that
    need a prompt when nobody can answer one: a non-interactive, non-bare,
    non-ACP run with text input in the `default`, `plan` or `auto` mode gets
    `shell`, `monitor`, `edit` and `write_file` on the deny list (`auto-edit`
@@ -27,7 +29,8 @@ Two mechanisms meet.
    The names go on the same list as the user's own rules and are handed to the
    core `Config` as `excludeTools`.
 2. The memory agents (the extractor, the two dreamers and the `remember` tool)
-   run under `createMemoryScopedAgentConfig` (`packages/core/src/memory/memory-scoped-agent-config.ts`).
+   run under `createMemoryScopedAgentConfig`
+   (`packages/core/src/memory/memory-scoped-agent-config.ts`).
    Its permission manager allows a write inside the memory roots, then merges
    that with the session's decision, and a session deny outranks the scoped
    allow.
@@ -43,8 +46,9 @@ write inside the memory roots is allowed outright and never raises a prompt.
 - A one-shot run in `default`, `plan` or `auto` saves managed memory the same
   way the `auto-edit` run does.
 - Nothing the user configured loses force: a deny rule, `--exclude-tools`,
-  `tools.exclude`, a rule that asks and a session rule a hook added all keep
-  their effect on the memory agents.
+  `tools.exclude`, a rule that asks, a session rule a hook added and the core
+  tool allowlist all keep their effect on the memory agents, including a deny
+  persisted while the session runs.
 - The exemption changes only who may be denied. Where a memory agent may write
   is decided exactly as before.
 
@@ -63,9 +67,11 @@ write inside the memory roots is allowed outright and never raises a prompt.
 ### The host records what it added
 
 While `loadCliConfig` appends the names for the one-shot rule, it also appends
-them to a second list, `implicitExcludeTools`. A name that is already on the
-deny list was put there by the user (`permissions.deny`, `tools.exclude`,
-`--exclude-tools`) and is not recorded.
+them to a second list, `implicitExcludeTools`. A tool the user already denied is
+not recorded, whatever spelling the deny has: the name itself, an alias such as
+`WriteFile` or `Write`, or the category that covers the tool, such as `Edit` for
+`write_file`. A deny with a path specifier covers that path only, so it does not
+count.
 
 The record is tied to the rule, not to the mode: a caller who passes
 `--allowed-tools write_file` has no implicit deny for `write_file`, and nothing
@@ -78,37 +84,51 @@ carry the list from the CLI to the core. The default is empty, which is what
 every other host gets: interactive sessions, ACP, stream-JSON input (where
 approvals can be sent as messages), and any run in `auto-edit` or `yolo`.
 
+### The permission manager keeps the origin
+
+`PermissionManager.initialize()` reads `getImplicitExcludeTools()` and marks the
+deny rules it parses from those names as host-added. The mark is on the rule
+object, and it moves one way only:
+
+- a deny added later is a new rule and is never marked, whatever its spelling; a
+  deny a `PermissionRequest` hook adds is a session rule and is never marked;
+- a deny added again in the same words as a host rule unmarks that rule;
+- a replaced deny list keeps a mark only for a rule object it still holds.
+
+`listMatchingDenyRules` reports every deny rule that matches a call, in the
+order the rules are consulted, with its scope and its mark.
+
 ### A host-only deny is treated as absent
 
 In the scoped manager's `evaluate`, after the session decision is known, a
-`deny` for `edit` or `write_file` counts as the host's own when all of these
-hold:
+`deny` for `edit` or `write_file` counts as the host's own when every deny rule
+that matches the call is marked host-added. Two things still deny the write
+then, because `main` denies it too in that run:
 
-- the host recorded something (`implicitExcludeTools` is not empty);
-- the deny rule that matches is one of the recorded names. Rules are matched in
-  order and the user's come first, so when the user denied the tool — by that
-  name, by an alias such as `WriteFile`, or by a category such as `Write` —
-  the user's rule is the one matched;
-- no session-scoped deny rule has the same text. A `PermissionRequest` hook
-  can deny a tool for the session, its rule is matched ahead of the host's, and
-  it is not the host's.
+- the core tool allowlist (`tools.core`, `--core-tools`) is active and does not
+  list the tool;
+- a rule the user configured asks for the tool. The worker runs without prompts,
+  so an `ask` would be executed; it is answered with `deny`.
 
-Then the session decision is recomputed without that one deny: a rule of the
-user's that asks still yields `ask`; otherwise `default`. The scoped decision
-is merged with that result as before. In every other case the merge uses the
+Otherwise the scoped decision stands. In every other case the merge uses the
 session decision unchanged.
+
+The scoped manager also stops registering a scoped tool that the core tool
+allowlist leaves out. Before, that list did not reach the memory agents.
 
 ### What stays in force
 
-| Case                                                                                     | Decision for a memory agent |
-| ---------------------------------------------------------------------------------------- | --------------------------- |
-| One-shot `default` / `plan` / `auto`, write inside the memory roots                      | allow (was deny)            |
-| Same run, a path outside the roots (`src/a.ts`, the other root when excluded, `pinned/`) | deny                        |
-| Same run, `edit` / `write_file` denied in settings, `tools.exclude` or `--exclude-tools` | deny                        |
-| Same run, a user rule that asks for the tool                                             | ask                         |
-| Same run, a hook denied the tool for the session                                         | deny                        |
-| Same run, any other tool (`shell`, `monitor`)                                            | unchanged                   |
-| `auto-edit`, `yolo`, interactive, ACP, stream-JSON                                       | unchanged                   |
+| Case                                                                                                                       | Decision for a memory agent              |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- |
+| One-shot `default` / `plan` / `auto`, write inside the memory roots                                                        | allow (was deny)                         |
+| Same run, a path outside the roots (`src/a.ts`, the other root when excluded, `pinned/`)                                   | deny                                     |
+| Same run, `edit` / `write_file` denied in settings, `tools.exclude` or `--exclude-tools`, by name, by alias or by category | deny                                     |
+| Same run, a deny persisted during the run, in the same words or in others                                                  | deny                                     |
+| Same run, a user rule that asks for the tool                                                                               | deny (the worker cannot answer a prompt) |
+| Same run, a hook denied the tool for the session                                                                           | deny                                     |
+| Same run, any other tool (`shell`, `monitor`)                                                                              | unchanged                                |
+| Any session, the core tool allowlist leaves a scoped tool out                                                              | not registered, deny                     |
+| `auto-edit`, `yolo`, interactive, ACP, stream-JSON, everything else                                                        | unchanged                                |
 
 ## Alternatives considered
 
@@ -122,17 +142,21 @@ session decision unchanged.
 - **Add the deny as `ask` instead, since a one-shot run rejects a prompt.** It
   changes the main conversation: the tools would stay visible to the model and
   fail per call instead of being absent.
+- **Tell the host's deny by its text.** Comparing rule strings cannot tell a
+  host rule from a deny the user persists during the run in the same words, and
+  the first matching rule can be the host's while a later one is the user's.
+  The mark on the rule object answers both.
 
 ## Constraints
 
-- The record is by rule text. Two rules with the same text are told apart only
-  by scope (session or not), which is why the hook case is checked explicitly.
-- `getImplicitExcludeTools` is read once, when the scoped configuration is
-  built. The one-shot rule is decided before the session starts, so the list
-  does not change during a run.
-- A `Config` that does not have the getter (an older host, a test double) is
-  treated as having recorded nothing, the same way the neighbouring optional
-  accessors are read.
+- The mark is by rule object, so a rule's text never stands in for a user rule:
+  the user adding the same words again removes the mark.
+- `getImplicitExcludeTools` is read once, in `PermissionManager.initialize()`.
+  The one-shot rule is decided before the session starts, so the list does not
+  change during a run.
+- A `PermissionManagerConfig` without the getter (an SDK host, a test double)
+  marks nothing; the scoped manager then honours every deny, as it did before
+  this change.
 
 ## Risks
 
@@ -147,19 +171,35 @@ session decision unchanged.
 
 ## Verification
 
-- Unit tests on the scoped configuration cover each row of the table above:
-  the host-only deny no longer stops a write inside the roots; a user deny, an
-  empty record, a user rule that asks, a hook's session deny and a path
-  outside the roots all keep their decision; the exemption does not reach
+- Unit tests on the scoped configuration, over a base manager double, cover each
+  row of the table above: the host-only deny no longer stops a write inside the
+  roots; a user deny, an empty record, a user rule that asks (with and without
+  the bypass the `remember` scope uses), a deny persisted later behind the
+  host's, a hook's session deny, a writer the core tool allowlist leaves out and
+  a path outside the roots all keep their decision; the exemption does not reach
   `shell`.
-- A CLI configuration test pins what the host records for `-p` in `default`,
-  `auto-edit`, with `--allowed-tools write_file`, and with a user deny for
-  `edit`.
-- An integration test runs the real CLI against a fake model in four approval
-  modes: `default`, `plan`, `auto` and `auto-edit` save the project memory
-  file. A `default` run does not when the user's settings deny `write_file`,
-  by that name or by its alias `WriteFile`. The test is part of the no-key
+- Unit tests on a real `PermissionManager` pin the origin: the recorded rules
+  and only they are marked; a deny persisted later, in a spelling that covers
+  the tool, is not marked; the same words added again remove the mark; a mark
+  survives a replacement only by identity; a session rule is never marked. The
+  same file drives the scoped manager over that real manager: allow over the
+  host deny alone, deny over a rule that asks, over a writer the allowlist
+  leaves out, and from the moment a deny is persisted during the run.
+- A CLI configuration test pins what the host records for `-p`: in `default`, in
+  `auto-edit` (which records `shell` and `monitor` and no file tool), with
+  `--allowed-tools write_file`, with a user deny for `edit` (which leaves both
+  file tools unrecorded) and with one for `Write` (which leaves `write_file`
+  unrecorded and `edit` recorded).
+- An integration test runs the real CLI against a fake model. `default`, `plan`,
+  `auto` and `auto-edit` save the project memory file. A `default` run does not
+  when the user's settings deny `write_file`, by that name or by its alias
+  `WriteFile`; nor when a rule asks for `write_file` (the writer is offered and
+  called, and the call is refused); nor when the core tool allowlist leaves the
+  writer out (the writer is not offered). The test is part of the no-key
   integration lane, so it runs on every pull request.
+- Before this revision, on the head the review examined, the two new integration
+  cases failed: the file was saved although a rule asked, and the writer was
+  offered although the allowlist left it out.
 - Each unit case was checked against a mutation of the fix that removes the
   behaviour it pins; every one of them fails under its mutation.
 - On `main` the integration test fails for `default`, `plan` and `auto`, and

@@ -37,6 +37,7 @@ type MemoryScopedPermissionManager = Pick<
   | 'hasRelevantRules'
   | 'isToolDisabledByCoreToolsAllowList'
   | 'isToolEnabled'
+  | 'listMatchingDenyRules'
 >;
 
 export interface MemoryScopedAgentConfigOptions {
@@ -69,16 +70,17 @@ function isScopedTool(
   );
 }
 
-function hasSessionDenyRule(
+/**
+ * Whether every deny rule the base manager holds for this call is one the
+ * host added on its own. A rule the user configured counts against it in
+ * any spelling, under any scope, and whenever it was added.
+ */
+function deniedByHostRulesOnly(
   basePm: PermissionManager,
-  rawRule: string,
+  ctx: PermissionCheckContext,
 ): boolean {
-  return basePm
-    .listRules()
-    .some(
-      ({ rule, type, scope }) =>
-        type === 'deny' && scope === 'session' && rule.raw === rawRule,
-    );
+  const matching = basePm.listMatchingDenyRules(ctx);
+  return matching.length > 0 && matching.every(({ hostAdded }) => hostAdded);
 }
 
 function mergePermissionDecision(
@@ -524,9 +526,9 @@ export function createMemoryScopedAgentConfig(
     owner,
   );
   const basePm = config.getPermissionManager?.();
-  const implicitExcludeTools = new Set(
-    config.getImplicitExcludeTools?.() ?? [],
-  );
+  const disabledByCoreToolsAllowList = (toolName: string): boolean =>
+    typeof basePm?.isToolDisabledByCoreToolsAllowList === 'function' &&
+    basePm.isToolDisabledByCoreToolsAllowList(toolName);
   const scopedPm: MemoryScopedPermissionManager = {
     hasRelevantRules(ctx: PermissionCheckContext): boolean {
       return (
@@ -550,6 +552,26 @@ export function createMemoryScopedAgentConfig(
       }
       return basePm?.findMatchingDenyRule(ctx);
     },
+    listMatchingDenyRules(ctx: PermissionCheckContext) {
+      const scoped = getScopedDenyRule(
+        ctx,
+        projectRoot,
+        opts,
+        pinnedRoots,
+        archiveRoots,
+        owner,
+      );
+      if (scoped) {
+        return [
+          {
+            rule: { raw: scoped, toolName: ctx.toolName },
+            scope: 'session' as const,
+            hostAdded: false,
+          },
+        ];
+      }
+      return basePm?.listMatchingDenyRules(ctx) ?? [];
+    },
     async evaluate(ctx: PermissionCheckContext): Promise<PermissionDecision> {
       const scopedDecision = await evaluateScopedDecision(
         ctx,
@@ -567,29 +589,26 @@ export function createMemoryScopedAgentConfig(
         : 'default';
       // A one-shot run denies the write tools because it cannot prompt. That
       // deny stands in for a prompt a write inside the memory roots never
-      // raises, so for such a write it is as good as absent. A deny the user
-      // configured sits ahead of it in the rule list and is the one matched.
-      const matchingDenyRule =
+      // raises, so for such a write it is as good as absent — as long as it
+      // is the only deny that matches.
+      const overHostDeny =
         baseDecision === 'deny' &&
         (ctx.toolName === ToolNames.EDIT ||
-          ctx.toolName === ToolNames.WRITE_FILE)
-          ? basePm.findMatchingDenyRule(ctx)
-          : undefined;
-      const hostDenyOnly =
-        matchingDenyRule !== undefined &&
-        implicitExcludeTools.has(matchingDenyRule) &&
-        // A PermissionRequest hook can deny a tool for this session in the
-        // same words; its rule is matched first and is not the host's.
-        !hasSessionDenyRule(basePm, matchingDenyRule);
-      if (!hostDenyOnly) {
+          ctx.toolName === ToolNames.WRITE_FILE) &&
+        deniedByHostRulesOnly(basePm, ctx);
+      if (!overHostDeny) {
         return mergePermissionDecision(scopedDecision, baseDecision, opts);
       }
-      // Without the host's deny, a rule the user configured that asks decides.
-      return mergePermissionDecision(
-        scopedDecision,
-        basePm.hasMatchingAskRule(ctx) ? 'ask' : 'default',
-        opts,
-      );
+      // What still stops the write: the core tool allowlist, and a rule the
+      // user configured that asks. The worker runs without prompts, so that
+      // rule cannot be answered here; `main` blocks the same write.
+      if (
+        disabledByCoreToolsAllowList(ctx.toolName) ||
+        basePm.hasMatchingAskRule(ctx)
+      ) {
+        return 'deny';
+      }
+      return scopedDecision;
     },
     async isToolEnabled(
       toolName: string,
@@ -600,7 +619,7 @@ export function createMemoryScopedAgentConfig(
         return opts.allowShell;
       }
       if (isScopedTool(toolName, opts)) {
-        return true;
+        return !disabledByCoreToolsAllowList(toolName);
       }
       if (basePm) {
         return basePm.isToolEnabled(toolName, toolAliases, mcpIdentity);
@@ -616,7 +635,9 @@ export function createMemoryScopedAgentConfig(
         return opts.allowShell ? 'registered' : 'disabled';
       }
       if (isScopedTool(toolName, opts)) {
-        return 'registered';
+        return disabledByCoreToolsAllowList(toolName)
+          ? 'disabled'
+          : 'registered';
       }
       if (basePm) {
         return typeof basePm.getToolRegistrationStatus === 'function'
@@ -626,11 +647,7 @@ export function createMemoryScopedAgentConfig(
       return 'registered';
     },
     isToolDisabledByCoreToolsAllowList(toolName: string): boolean {
-      return (
-        (typeof basePm?.isToolDisabledByCoreToolsAllowList === 'function' &&
-          basePm.isToolDisabledByCoreToolsAllowList(toolName)) ||
-        false
-      );
+      return disabledByCoreToolsAllowList(toolName);
     },
   };
 

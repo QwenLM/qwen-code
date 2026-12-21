@@ -60,14 +60,10 @@ describe('createMemoryScopedAgentConfig', () => {
   function scopedPm(
     options?: MemoryScopedAgentConfigOptions,
     base?: Partial<PermissionManager>,
-    hostDenies: readonly string[] = [],
   ): PermissionManager {
-    const config = {
-      ...(base
-        ? { getPermissionManager: () => base as PermissionManager }
-        : {}),
-      getImplicitExcludeTools: () => hostDenies,
-    } as Config;
+    const config = base
+      ? ({ getPermissionManager: () => base as PermissionManager } as Config)
+      : ({} as Config);
     const pm = createMemoryScopedAgentConfig(
       config,
       projectRoot,
@@ -101,17 +97,32 @@ describe('createMemoryScopedAgentConfig', () => {
     rule: string,
   ) => expect(pm.findMatchingDenyRule({ toolName, filePath })).toBe(rule);
 
+  /** A deny rule of the base PM as `listMatchingDenyRules` reports it. */
+  type MatchingDeny = {
+    raw: string;
+    hostAdded: boolean;
+    scope?: 'session' | 'user';
+  };
+  const hostDeny = (raw: string): MatchingDeny => ({ raw, hostAdded: true });
+  const userDeny = (raw: string): MatchingDeny => ({ raw, hostAdded: false });
+
   /** A base PM whose rules are all relevant and whose tools are enabled. */
   const basePm = (
     askRule: boolean,
-    denyRule: string | undefined,
-    decision: string,
+    matchingDenies: MatchingDeny[] = [],
+    decision: string = 'deny',
   ) => ({
     hasRelevantRules: vi.fn().mockReturnValue(true),
     hasMatchingAskRule: vi.fn().mockReturnValue(askRule),
-    findMatchingDenyRule: vi.fn().mockReturnValue(denyRule),
+    findMatchingDenyRule: vi.fn().mockReturnValue(matchingDenies[0]?.raw),
     evaluate: vi.fn().mockResolvedValue(decision),
-    listRules: vi.fn().mockReturnValue([]),
+    listMatchingDenyRules: vi.fn().mockReturnValue(
+      matchingDenies.map(({ raw, hostAdded, scope = 'user' }) => ({
+        rule: { raw, toolName: raw },
+        scope,
+        hostAdded,
+      })),
+    ),
     isToolEnabled: vi.fn().mockResolvedValue(true),
   });
 
@@ -389,14 +400,14 @@ describe('createMemoryScopedAgentConfig', () => {
   });
 
   it('lets base deny rules override scoped allows', async () => {
-    const pm = scopedPm(undefined, basePm(false, 'base deny', 'deny'));
+    const pm = scopedPm(undefined, basePm(false, [userDeny('base deny')]));
     await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
   });
 
   it('can bypass base ask rules for scoped memory writes only', async () => {
     const pm = scopedPm(
       { bypassBaseAskForScopedPaths: true },
-      basePm(true, undefined, 'ask'),
+      basePm(true, [], 'ask'),
     );
     await evalIs(pm, WRITE_FILE, userMem('user', 'a.md'), 'allow');
     await evalIs(pm, WRITE_FILE, path.join(projectRoot, 'README.md'), 'deny');
@@ -405,26 +416,22 @@ describe('createMemoryScopedAgentConfig', () => {
   it('does not bypass base deny rules for scoped memory writes', async () => {
     const pm = scopedPm(
       { bypassBaseAskForScopedPaths: true },
-      basePm(false, 'base deny', 'deny'),
+      basePm(false, [userDeny('base deny')]),
     );
     await evalIs(pm, WRITE_FILE, userMem('user', 'a.md'), 'deny');
   });
 
   // A one-shot run denies the write tools because it cannot prompt. That
   // deny is the host's own, and for a write inside the memory roots it is
-  // as good as absent (#15597).
+  // as good as absent (#15597) — as long as nothing else denies the write.
   describe('a deny the host added itself', () => {
     const overHostDeny = (
-      matchingRule: string,
+      tool: string = WRITE_FILE,
       options?: MemoryScopedAgentConfigOptions,
-    ) =>
-      scopedPm(options, basePm(false, matchingRule, 'deny'), [
-        EDIT,
-        WRITE_FILE,
-      ]);
+    ) => scopedPm(options, basePm(false, [hostDeny(tool)]));
 
     it('does not stop a write inside the memory roots', async () => {
-      const writer = overHostDeny(WRITE_FILE);
+      const writer = overHostDeny();
       await evalIs(writer, WRITE_FILE, projMem('project', 'a.md'), 'allow');
       await evalIs(writer, WRITE_FILE, userMem('user', 'a.md'), 'allow');
 
@@ -432,34 +439,63 @@ describe('createMemoryScopedAgentConfig', () => {
       await evalIs(editor, EDIT, projMem('project', 'a.md'), 'allow');
     });
 
-    it('stays a deny when a rule the user configured is the one that matches', async () => {
-      const pm = overHostDeny('WriteFile');
-      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
-    });
-
     it('stays a deny when the host recorded nothing', async () => {
-      const pm = scopedPm(undefined, basePm(false, WRITE_FILE, 'deny'));
+      const user = scopedPm(undefined, basePm(false, [userDeny(WRITE_FILE)]));
+      await evalIs(user, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+      const nobody = scopedPm(undefined, basePm(false));
+      await evalIs(nobody, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    // The worker runs without prompts, so `ask` would be executed, and
+    // `main` blocks the same write.
+    it('stays a deny when a rule the user configured asks', async () => {
+      const pm = scopedPm(undefined, basePm(true, [hostDeny(WRITE_FILE)]));
       await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
     });
 
-    it('still asks when a rule the user configured asks', async () => {
-      const pm = scopedPm(undefined, basePm(true, WRITE_FILE, 'deny'), [
-        WRITE_FILE,
-      ]);
-      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'ask');
+    it('stays a deny when a rule the user configured asks, even where base asks are bypassed', async () => {
+      const pm = scopedPm(
+        { bypassBaseAskForScopedPaths: true },
+        basePm(true, [hostDeny(WRITE_FILE)]),
+      );
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    it('stays a deny when a rule the user configured also matches, whatever its spelling or age', async () => {
+      // A deny persisted during the run sits behind the host's own.
+      const behind = scopedPm(
+        undefined,
+        basePm(false, [hostDeny(WRITE_FILE), userDeny('Write')]),
+      );
+      await evalIs(behind, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+      const sameWords = scopedPm(
+        undefined,
+        basePm(false, [userDeny(WRITE_FILE)]),
+      );
+      await evalIs(sameWords, WRITE_FILE, projMem('project', 'a.md'), 'deny');
     });
 
     it('stays a deny when a hook denied the tool for the session', async () => {
-      const base = basePm(false, WRITE_FILE, 'deny');
-      base.listRules = vi.fn().mockReturnValue([
-        {
-          rule: { raw: WRITE_FILE, toolName: WRITE_FILE },
-          type: 'deny',
-          scope: 'session',
-        },
-      ]);
-      const pm = scopedPm(undefined, base, [WRITE_FILE]);
+      const pm = scopedPm(
+        undefined,
+        basePm(false, [
+          { raw: WRITE_FILE, hostAdded: false, scope: 'session' },
+        ]),
+      );
       await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+    });
+
+    it('stays a deny when the core tool allowlist leaves the writer out', async () => {
+      const base = {
+        ...basePm(false, [hostDeny(WRITE_FILE)]),
+        isToolDisabledByCoreToolsAllowList: vi.fn().mockReturnValue(true),
+      };
+      const pm = scopedPm(undefined, base);
+      await evalIs(pm, WRITE_FILE, projMem('project', 'a.md'), 'deny');
+      await expect(pm.isToolEnabled(WRITE_FILE)).resolves.toBe(false);
+      await expect(pm.getToolRegistrationStatus(WRITE_FILE)).resolves.toBe(
+        'disabled',
+      );
     });
 
     it('does not widen the destination', async () => {
@@ -479,9 +515,10 @@ describe('createMemoryScopedAgentConfig', () => {
     });
 
     it('does not reach a tool other than the write tools', async () => {
-      const pm = scopedPm({ allowShell: true }, basePm(false, SHELL, 'deny'), [
-        SHELL,
-      ]);
+      const pm = scopedPm(
+        { allowShell: true },
+        basePm(false, [hostDeny(SHELL)]),
+      );
       await expect(
         pm.evaluate({ toolName: SHELL, command: 'ls' }),
       ).resolves.toBe('deny');

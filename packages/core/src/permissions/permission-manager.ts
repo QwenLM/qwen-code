@@ -238,6 +238,14 @@ export interface PermissionManagerConfig {
    * pure auto-approval and never affects registration (#10075).
    */
   getEagerTools?(): readonly string[] | undefined;
+
+  /**
+   * The deny entries the host added on its own, not from user configuration.
+   * The rules parsed from them are reported as host-added by
+   * {@link PermissionManager.listMatchingDenyRules}, so a caller can tell
+   * them from a deny the user configured.
+   */
+  getImplicitExcludeTools?(): readonly string[] | undefined;
 }
 
 /**
@@ -325,6 +333,15 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
+  /**
+   * The deny rules the host added on its own at startup, by object. A
+   * one-shot run denies the write tools because it cannot prompt, and the
+   * memory worker's scoped manager treats a deny that rests on nothing
+   * else as absent (#15597). A rule the user configured is never in here,
+   * and one the user adds again in the same words leaves it.
+   */
+  private hostAddedDenyRules = new Set<PermissionRule>();
+
   constructor(private readonly config: PermissionManagerConfig) {}
 
   /**
@@ -340,6 +357,14 @@ export class PermissionManager {
       ask: parseRules(this.config.getPermissionsAsk() ?? []),
       deny: parseRules(this.config.getPermissionsDeny() ?? []),
     };
+    const hostAdded = this.config.getImplicitExcludeTools?.() ?? [];
+    this.hostAddedDenyRules = new Set(
+      hostAdded.length === 0
+        ? []
+        : this.persistentRules.deny.filter((rule) =>
+            hostAdded.includes(rule.raw),
+          ),
+    );
 
     // Build the coreTools allowlist (legacy whitelist semantic).
     // Each entry may be a bare name ("Bash", "read_file") or include a specifier
@@ -1643,6 +1668,53 @@ export class PermissionManager {
     return undefined;
   }
 
+  /**
+   * Every deny rule that matches the given context in its plain tool form,
+   * in the order `findMatchingDenyRule` consults them. The shell passes of
+   * that method (virtual operations, heredoc partitions) are not applied: a
+   * caller that asks which rules lie behind the denial of a file tool needs
+   * all of them, not the first. `hostAdded` marks a rule the host added on
+   * its own, as opposed to one the user configured.
+   */
+  listMatchingDenyRules(ctx: PermissionCheckContext): Array<{
+    rule: PermissionRule;
+    scope: RuleScope;
+    hostAdded: boolean;
+  }> {
+    ctx = this.normalizePermissionContext(ctx);
+    const pathCtx: PathMatchContext | undefined =
+      this.config.getProjectRoot && this.config.getCwd
+        ? {
+            projectRoot: this.config.getProjectRoot(),
+            cwd: ctx.cwd ?? this.config.getCwd(),
+          }
+        : undefined;
+    const matches = (rule: PermissionRule) =>
+      matchesRule(
+        rule,
+        ctx.toolName,
+        ctx.command,
+        ctx.filePath,
+        ctx.domain,
+        pathCtx,
+        ctx.specifier,
+        ctx.toolParams,
+        ctx.toolAliases,
+        'canonical',
+        ctx.mcpIdentity,
+        true,
+      );
+    const describe = (rule: PermissionRule, scope: RuleScope) => ({
+      rule,
+      scope,
+      hostAdded: this.hostAddedDenyRules.has(rule),
+    });
+    return [
+      ...this.sessionRules.deny.map((rule) => describe(rule, 'session')),
+      ...this.persistentRules.deny.map((rule) => describe(rule, 'user')),
+    ].filter(({ rule }) => matches(rule));
+  }
+
   // ---------------------------------------------------------------------------
   // Shell command helper
   // ---------------------------------------------------------------------------
@@ -2223,6 +2295,14 @@ export class PermissionManager {
     const exists = this.persistentRules[type].some((r) => r.raw === rule.raw);
     if (!exists) {
       this.persistentRules[type].push(rule);
+    } else if (type === 'deny') {
+      // Added again in the same words: the deny is the user's now, not only
+      // the host's.
+      for (const existing of this.persistentRules.deny) {
+        if (existing.raw === rule.raw) {
+          this.hostAddedDenyRules.delete(existing);
+        }
+      }
     }
     return rule;
   }
@@ -2267,8 +2347,14 @@ export class PermissionManager {
     if (ruleSet.ask !== undefined) {
       this.persistentRules.ask = ruleSet.ask;
     }
-    if (ruleSet.deny !== undefined) {
-      this.persistentRules.deny = ruleSet.deny;
+    const { deny } = ruleSet;
+    if (deny !== undefined) {
+      this.persistentRules.deny = deny;
+      // A replaced rule is a new object; only one kept by identity stays the
+      // host's.
+      this.hostAddedDenyRules = new Set(
+        [...this.hostAddedDenyRules].filter((rule) => deny.includes(rule)),
+      );
     }
   }
 

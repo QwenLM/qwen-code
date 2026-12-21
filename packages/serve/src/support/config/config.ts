@@ -47,6 +47,11 @@ import {
   InputFormat,
   OutputFormat,
 } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  parseRule,
+  resolveToolName,
+  toolMatchesRuleToolName,
+} from '@qwen-code/qwen-code-core/permissions/rule-parser.js';
 import { FileDiscoveryService } from '@qwen-code/qwen-code-core/services/fileDiscoveryService.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
@@ -1792,12 +1797,30 @@ export async function loadCliConfig(
     !isAcpMode &&
     inputFormat !== InputFormat.STREAM_JSON
   ) {
+    // A deny the user already holds for the tool, under another name or a
+    // covering category, is not recorded as the host's. Only the entries
+    // configured before this step count: the ones it adds itself are not
+    // the user's.
+    const userDenies = [...mergedDeny];
+    const userDeniesTool = (toolName: ToolName): boolean => {
+      const canonical = resolveToolName(toolName);
+      return userDenies.some((entry) => {
+        const rule = parseRule(entry);
+        return (
+          !rule.invalid &&
+          rule.specifier === undefined &&
+          toolMatchesRuleToolName(rule.toolName, canonical)
+        );
+      });
+    };
     const denyUnlessAllowed = (toolName: ToolName): void => {
       if (!isExplicitlyAllowed(toolName)) {
         const name = toolName as string;
         if (!mergedDeny.includes(name)) {
           mergedDeny.push(name);
-          implicitExcludeTools.push(name);
+          if (!userDeniesTool(toolName)) {
+            implicitExcludeTools.push(name);
+          }
         }
       }
     };
