@@ -376,6 +376,13 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).not.toContain('docker inspect');
     expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
     expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
+    // The loopback proxy keeps the literal loopback NO_PROXY. The ambient one
+    // already carries the model host (configure_qwen_network appends it), so
+    // inheriting it would send the proxy's upstream fetch direct and skip the
+    // runner's egress proxy on hosts that need one.
+    expect(review.run).toContain(
+      'NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \\',
+    );
     expect(agentLaunch).toContain(
       'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
     );
@@ -672,8 +679,16 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
-  it('computes verified_write_permission separately from should_review across pull_request_target, comment, and review events (replayed)', () => {
-    const authorizeStep = parse(workflow).jobs['authorize'].steps.find(
+  it('computes verified_write_permission separately from should_review across pull_request_target, comment, review, and dispatch events (replayed)', () => {
+    const authorizeJob = parse(workflow).jobs['authorize'];
+    // The dispatch cases below only reach a runner while authorize.if admits
+    // the review commands: with a resolve-only clause the job is skipped,
+    // VERIFIED_WRITE_PERMISSION arrives empty, and review-pr's pool gate then
+    // skips a verified writer's own-fork dispatch review.
+    expect(String(authorizeJob.if)).toMatch(
+      /github\.event_name == 'workflow_dispatch' &&\s*\(github\.event\.inputs\.command == 'resolve' \|\|\s*github\.event\.inputs\.command == 'review' \|\|\s*github\.event\.inputs\.command == ''\)/,
+    );
+    const authorizeStep = authorizeJob.steps.find(
       (s) => s.id === 'principal_permission',
     );
     const runAuth = ({
@@ -685,6 +700,8 @@ describe('qwen pr review runner routing', () => {
       prAuthor = '',
       precheckVerifiedWrite = '',
       permissionsByUser = {},
+      dispatchPrNumber = '',
+      dispatchPrAuthor = '',
     }) => {
       const dir = mkdtempSync(join(tmpdir(), 'qwen-review-auth-'));
       try {
@@ -705,13 +722,16 @@ describe('qwen pr review runner routing', () => {
               `  repos/QwenLM/qwen-code/collaborators/${u}/permission) printf '%s\\n' ${JSON.stringify(p)}; exit 0 ;;`,
           )
           .join('\n');
+        const pullsCase = dispatchPrAuthor
+          ? `  repos/QwenLM/qwen-code/pulls/${dispatchPrNumber}) printf '%s\\n' ${JSON.stringify(dispatchPrAuthor)}; exit 0 ;;\n`
+          : '';
         writeFileSync(
           join(binDir, 'gh'),
           `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}
 case "$2" in
   user) printf 'qwen-code-review-bot\\n'; exit 0 ;;
-${cases}
+${pullsCase}${cases}
   *) printf 'HTTP 404: Not Found\\n' >&2; exit 1 ;;
 esac
 `,
@@ -739,6 +759,7 @@ esac
               PR_NUMBER: '42',
               PRECHECK_VERIFIED_WRITE: precheckVerifiedWrite,
               PR_AUTHOR: prAuthor,
+              DISPATCH_PR_NUMBER: dispatchPrNumber,
             },
           },
         );
@@ -851,7 +872,7 @@ esac
       peerFork.calls.filter((call) => call.includes('/collaborators/')),
     ).toHaveLength(2);
 
-    // 5. workflow_dispatch carries no PR author context: verified_write_permission=false.
+    // 5. A dispatch that resolves no PR author stays fail-closed.
     const dispatch = runAuth({
       eventName: 'workflow_dispatch',
       sender: 'maintainer',
@@ -859,6 +880,44 @@ esac
     });
     expect(dispatch.status).toBe(0);
     expect(dispatch.outputs).toEqual({
+      should_review: 'true',
+      verified_write_permission: 'false',
+      review_login: 'qwen-code-review-bot',
+    });
+
+    // 6. Dispatch review of a write-access author's own fork: the author is
+    //    read from the pr_number input, so review-trust reports untrusted=false
+    //    and review-pr keeps the static pool instead of skipping behind the
+    //    ephemeral-pool gate.
+    const dispatchOwnFork = runAuth({
+      eventName: 'workflow_dispatch',
+      sender: 'maintainerA',
+      dispatchPrNumber: '42',
+      dispatchPrAuthor: 'maintainerB',
+      permissionsByUser: { maintainerA: 'write', maintainerB: 'write' },
+    });
+    expect(dispatchOwnFork.status).toBe(0);
+    expect(dispatchOwnFork.outputs).toEqual({
+      should_review: 'true',
+      verified_write_permission: 'true',
+      review_login: 'qwen-code-review-bot',
+    });
+    expect(
+      dispatchOwnFork.calls.filter((call) =>
+        call.includes('/collaborators/maintainerB/permission'),
+      ),
+    ).toHaveLength(1);
+
+    // 7. The dispatcher's own write access never promotes a third-party head.
+    const dispatchExternalFork = runAuth({
+      eventName: 'workflow_dispatch',
+      sender: 'maintainer',
+      dispatchPrNumber: '42',
+      dispatchPrAuthor: 'outsider',
+      permissionsByUser: { maintainer: 'admin', outsider: 'none' },
+    });
+    expect(dispatchExternalFork.status).toBe(0);
+    expect(dispatchExternalFork.outputs).toEqual({
       should_review: 'true',
       verified_write_permission: 'false',
       review_login: 'qwen-code-review-bot',

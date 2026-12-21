@@ -280,7 +280,8 @@ jobs:
       !github.event.pull_request.draft &&
       needs.authorize.outputs.should_review == 'true' &&
       (needs.review-trust.outputs.untrusted == 'false' ||
-       (vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' &&
+       (github.repository == 'QwenLM/qwen-code' &&
+        vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true' &&
         vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'))
     # Checks out nothing, runs no repository code and holds only a read-only
     # token, so the persistent ECS pool is safe and skips the saturated hosted
@@ -370,7 +371,9 @@ jobs:
        github.event.requested_reviewer.login == (vars.REVIEW_BOT_LOGIN || 'qwen-code-review-bot')) &&
       (github.event_name == 'pull_request_target' ||
        (github.event_name == 'workflow_dispatch' &&
-        github.event.inputs.command == 'resolve') ||
+        (github.event.inputs.command == 'resolve' ||
+         github.event.inputs.command == 'review' ||
+         github.event.inputs.command == '')) ||
        (github.event_name == 'issue_comment' &&
         github.event.issue.pull_request &&
         (startsWith(github.event.comment.body, '@qwen-code /review') ||
@@ -422,6 +425,7 @@ jobs:
           PR_NUMBER: '${{ github.event.pull_request.number }}'
           PRECHECK_VERIFIED_WRITE: '${{ needs.precheck-pr.outputs.verified_write_permission }}'
           PR_AUTHOR: '${{ github.event.pull_request.user.login || github.event.issue.user.login }}'
+          DISPATCH_PR_NUMBER: '${{ github.event.inputs.pr_number }}'
         run: |-
           set -euo pipefail
           # Harden gh against the pool's shared, writable HOME config. This
@@ -539,16 +543,33 @@ jobs:
               ;;
           esac
           # Resolve PR author's API-verified write permission separately from
-          # should_review so review_requested / comment triggers by a maintainer
-          # on an external fork never promote the fork author's trust level.
+          # should_review so review_requested / comment / dispatch triggers by
+          # a maintainer on an external fork never promote the fork author's
+          # trust level.
           verified_write_permission=false
+          # A dispatch event carries no PR payload, so the author whose trust
+          # level picks the review lane has to be read from the pr_number
+          # input. Without it a verified writer's own fork is classified
+          # untrusted here and review-pr's pool gate skips the dispatched
+          # review instead of routing it to the static pool.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -z "${PR_AUTHOR:-}" ]; then
+            case "${DISPATCH_PR_NUMBER:-}" in
+              ''|*[!0-9]*) ;;
+              *)
+                PR_AUTHOR="$(
+                  gh api "repos/${GITHUB_REPOSITORY}/pulls/${DISPATCH_PR_NUMBER}" \
+                    --jq '.user.login' 2>/dev/null || true
+                )"
+                ;;
+            esac
+          fi
           if [ "$EVENT_NAME" = "pull_request_target" ]; then
             if [ "${PRECHECK_VERIFIED_WRITE:-}" = "true" ]; then
               verified_write_permission=true
             fi
           elif [ "$principal_can_write" = "true" ] && [ -n "${PR_AUTHOR:-}" ]; then
             case "$EVENT_NAME" in
-              issue_comment|pull_request_review|pull_request_review_comment)
+              issue_comment|pull_request_review|pull_request_review_comment|workflow_dispatch)
                 if [ "$PR_AUTHOR" = "$principal" ]; then
                   verified_write_permission=true
                 else
@@ -2367,13 +2388,16 @@ jobs:
             unset OPENAI_API_KEY
             PROXY_TOKEN="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             proxy_port_file="$PROXY_STATE/port"
+            # The proxy keeps the literal loopback NO_PROXY: the ambient one
+            # already carries the model host (configure_qwen_network appends
+            # it), so inheriting it here would send the upstream fetch direct
+            # instead of through the runner's egress proxy.
             PROXY_TOKEN="$PROXY_TOKEN" UPSTREAM_API_KEY_FILE="$proxy_key" \
               UPSTREAM_BASE_URL="$OPENAI_BASE_URL" OPENAI_PROXY_PORT=0 \
               OPENAI_PROXY_PORT_FILE="$proxy_port_file" \
               HTTPS_PROXY="${QWEN_CI_HTTPS_PROXY:-${QWEN_CI_https_proxy:-}}" \
               HTTP_PROXY="${QWEN_CI_HTTP_PROXY:-${QWEN_CI_http_proxy:-}}" \
-              NO_PROXY="${NO_PROXY:+${NO_PROXY},}127.0.0.1,localhost" \
-              no_proxy="${no_proxy:+${no_proxy},}127.0.0.1,localhost" \
+              NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \
               NODE_USE_ENV_PROXY=1 \
               node .github/scripts/ci/review-openai-proxy.cjs &
             OPENAI_PROXY_PID="$!"
