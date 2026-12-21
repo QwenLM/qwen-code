@@ -1583,7 +1583,7 @@ function buildRecoverySteps(
     );
   }
   steps.push(
-    `To start fresh without losing historical data: stop 'qwen serve --managed' and run 'qwen serve --managed --reset-local-storage' (add '--managed-data-dir ${dataDirectory}' if using a custom data directory), or manually move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>/), then restart; state.json keeps your installation identity and ports.`,
+    `To start fresh without losing historical data: stop 'qwen serve --managed' and run 'qwen serve --managed --reset-local-storage' (add '--managed-data-dir ${dataDirectory}' if using a custom data directory), or manually move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>-<shortId>/), then restart; state.json keeps your installation identity and ports.`,
   );
   return steps;
 }

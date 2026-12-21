@@ -15,6 +15,9 @@ const faultState = vi.hoisted(() => ({
   failRmPathSubstring: undefined as string | undefined,
   failRmBasenameOnce: undefined as string | undefined,
   failRmPathSubstringOnce: undefined as string | undefined,
+  failRmPredicateOnce: undefined as
+    | ((targetPath: string) => boolean)
+    | undefined,
   failLockError: undefined as NodeJS.ErrnoException | undefined,
   compromiseAfterRenameBasename: undefined as string | undefined,
   lockOptions: undefined as
@@ -67,6 +70,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
           String(targetPath).includes(faultState.failRmPathSubstringOnce)
         ) {
           faultState.failRmPathSubstringOnce = undefined;
+          const err = Object.assign(
+            new Error(`EIO: i/o error, unlink '${targetPath}'`),
+            { code: 'EIO' },
+          );
+          throw err;
+        }
+        if (faultState.failRmPredicateOnce?.(String(targetPath))) {
+          faultState.failRmPredicateOnce = undefined;
           const err = Object.assign(
             new Error(`EIO: i/o error, unlink '${targetPath}'`),
             { code: 'EIO' },
@@ -139,6 +150,7 @@ afterEach(async () => {
   faultState.failRmPathSubstring = undefined;
   faultState.failRmBasenameOnce = undefined;
   faultState.failRmPathSubstringOnce = undefined;
+  faultState.failRmPredicateOnce = undefined;
   faultState.failLockError = undefined;
   faultState.compromiseAfterRenameBasename = undefined;
   faultState.lockOptions = undefined;
@@ -531,6 +543,150 @@ describe.skipIf(process.platform === 'win32')(
       expect(second.backupCreated).toBe(true);
       expect(second.backupPath).toBeDefined();
       expect(second.prunedBackups).toEqual([]);
+    });
+
+    it('persists rewritten displacedDbName in .reset-in-progress.json on coexisting collision and legacy marker resume', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-marker-rewrite-'),
+      );
+      const directory = path.join(temporary, 'managed-local');
+      const opened = await openManagedLocalState(directory, {
+        cliVersion: '0.30.9',
+      });
+      await opened.release();
+
+      const liveDb = Buffer.from('MARKER-REWRITE-DB-V1');
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        liveDb,
+        {
+          mode: 0o600,
+        },
+      );
+      const initial = await archiveAndResetManagedLocalDatabase(directory, {
+        now: () => new Date('2026-12-21T00:01:00.000Z'),
+      });
+      expect(initial.archivePath).toBeDefined();
+      const archivePath = initial.archivePath!;
+      const markerPath = path.join(directory, '.reset-in-progress.json');
+
+      // 1. Coexisting matching live database/ + ownDisplacedName: marker must be rewritten to the fresh displaced name before swap.
+      const ownDisplacedName = '.tmp-displaced-db-own-collide';
+      const ownDisplacedDir = path.join(directory, ownDisplacedName);
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        liveDb,
+        {
+          mode: 0o600,
+        },
+      );
+      await mkdir(ownDisplacedDir, { mode: 0o700 });
+      await writeFile(path.join(ownDisplacedDir, 'managed.mv.db'), liveDb, {
+        mode: 0o600,
+      });
+      await writeFile(
+        markerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          archivePath,
+          startedAt: '2026-12-21T00:01:00.000Z',
+          hadDatabase: true,
+          hadWorkspaces: false,
+          displacedDbName: ownDisplacedName,
+        }),
+        { mode: 0o600 },
+      );
+
+      faultState.failRmPredicateOnce = (targetPath) => {
+        const base = path.basename(targetPath);
+        return (
+          base.startsWith('.tmp-displaced-db-') && base !== ownDisplacedName
+        );
+      };
+      await expect(
+        archiveAndResetManagedLocalDatabase(directory, {
+          now: () => new Date('2026-12-21T00:02:00.000Z'),
+        }),
+      ).rejects.toThrow(/EIO/u);
+
+      const retainedMarker = JSON.parse(await readFile(markerPath, 'utf8')) as {
+        archivePath: string;
+        displacedDbName?: string;
+      };
+      expect(retainedMarker.archivePath).toBe(archivePath);
+      expect(retainedMarker.displacedDbName).toMatch(/^\.tmp-displaced-db-/u);
+      expect(retainedMarker.displacedDbName).not.toBe(ownDisplacedName);
+      const entriesAfterCollision = await readdir(directory);
+      expect(entriesAfterCollision).toContain(retainedMarker.displacedDbName);
+      expect(entriesAfterCollision).not.toContain(ownDisplacedName);
+      expect(
+        await readFile(
+          path.join(
+            directory,
+            retainedMarker.displacedDbName!,
+            'managed.mv.db',
+          ),
+        ),
+      ).toEqual(liveDb);
+
+      const finishedCollision = await archiveAndResetManagedLocalDatabase(
+        directory,
+        { now: () => new Date('2026-12-21T00:02:05.000Z') },
+      );
+      expect(finishedCollision.archivePath).toBe(archivePath);
+      expect(await readdir(directory)).not.toContain('.reset-in-progress.json');
+      expect(
+        (await readdir(directory)).some((entry) =>
+          entry.startsWith('.tmp-displaced-db-'),
+        ),
+      ).toBe(false);
+
+      // 2. Legacy marker (no displacedDbName) + matching live database/: marker must persist the planned displacedDbName.
+      await writeFile(
+        path.join(directory, 'database', 'managed.mv.db'),
+        liveDb,
+        {
+          mode: 0o600,
+        },
+      );
+      await writeFile(
+        markerPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          archivePath,
+          startedAt: '2026-12-21T00:01:00.000Z',
+          hadDatabase: true,
+          hadWorkspaces: false,
+        }),
+        { mode: 0o600 },
+      );
+      faultState.failRmPathSubstringOnce = '.tmp-displaced-db-';
+      await expect(
+        archiveAndResetManagedLocalDatabase(directory, {
+          now: () => new Date('2026-12-21T00:03:00.000Z'),
+        }),
+      ).rejects.toThrow(/EIO/u);
+
+      const retainedLegacy = JSON.parse(await readFile(markerPath, 'utf8')) as {
+        archivePath: string;
+        displacedDbName?: string;
+      };
+      expect(retainedLegacy.archivePath).toBe(archivePath);
+      expect(retainedLegacy.displacedDbName).toMatch(/^\.tmp-displaced-db-/u);
+      expect(await readdir(directory)).toContain(
+        retainedLegacy.displacedDbName,
+      );
+
+      const finishedLegacy = await archiveAndResetManagedLocalDatabase(
+        directory,
+        { now: () => new Date('2026-12-21T00:03:05.000Z') },
+      );
+      expect(finishedLegacy.archivePath).toBe(archivePath);
+      expect(await readdir(directory)).not.toContain('.reset-in-progress.json');
+      const reopened = await openManagedLocalState(directory, {
+        cliVersion: '0.30.9',
+      });
+      await reopened.release();
     });
   },
 );

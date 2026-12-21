@@ -794,9 +794,12 @@ describe.skipIf(process.platform === 'win32')(
         backupsBeforeDisplaced,
       );
 
-      // Clean displacedDir and test real 0500 read-only database/ permissions (non-root): displaced cleanup fails -> marker & archive stay -> restoring 0700 lets retry finish cleanly.
+      // Clean displacedDir and test real 0500 read-only database/ permissions on non-darwin (non-root):
+      // displaced cleanup fails post-commit -> marker & archive stay -> restoring 0700 lets retry finish cleanly.
+      // Newer macOS (e.g. 26.x) rejects rename() of a 0500 directory pre-commit with EACCES; macOS post-commit
+      // cleanup-failure retention is pinned by the darwin-only chflags uchg test below.
       await rm(displacedDir, { recursive: true, force: true });
-      if (process.getuid?.() !== 0) {
+      if (process.getuid?.() !== 0 && process.platform !== 'darwin') {
         await writeFile(
           path.join(dataDir, 'database', 'managed.mv.db'),
           'READONLY-DB-BYTES',

@@ -675,6 +675,18 @@ async function findCompatibleCachedRuntime(params: {
   return { rejectedReasons };
 }
 
+function appendDownloadErrorContext(
+  downloadError: ManagedLocalDownloadError,
+  suffix: string,
+): ManagedLocalDownloadError {
+  return new ManagedLocalDownloadError(`${downloadError.message} ${suffix}`, {
+    category: downloadError.category,
+    runtimeVersion: downloadError.runtimeVersion,
+    target: downloadError.target,
+    mirrorDetails: downloadError.mirrorDetails,
+  });
+}
+
 export async function resolveManagedLocalRuntime(
   cliEntry = process.argv[1],
   runtimeDirectory = process.env['QWEN_MANAGED_LOCAL_RUNTIME_DIR'],
@@ -751,14 +763,9 @@ export async function resolveManagedLocalRuntime(
             throw downloadError;
           }
           if (runtimeTarget.pinnedServerSha256 !== undefined) {
-            throw new ManagedLocalDownloadError(
-              `${downloadError.message} Compatible cache fallback is disabled because this CLI pins serverSha256 for v${runtimeTarget.runtimeVersion}.`,
-              {
-                category: downloadError.category,
-                runtimeVersion: downloadError.runtimeVersion,
-                target: downloadError.target,
-                mirrorDetails: downloadError.mirrorDetails,
-              },
+            throw appendDownloadErrorContext(
+              downloadError,
+              `Compatible cache fallback is disabled because this CLI pins serverSha256 for v${runtimeTarget.runtimeVersion}.`,
             );
           }
           const scan = await findCompatibleCachedRuntime({
@@ -770,14 +777,9 @@ export async function resolveManagedLocalRuntime(
           });
           if (scan.candidate) {
             if (isStrictRuntimeMode()) {
-              throw new ManagedLocalDownloadError(
-                `${downloadError.message} A verified compatible local runtime cache v${scan.candidate.runtimeVersion} (protocolVersion=${scan.candidate.protocolVersion}) is installed, but fallback is disabled by QWEN_MANAGED_LOCAL_STRICT_RUNTIME. Unset QWEN_MANAGED_LOCAL_STRICT_RUNTIME to reuse it.`,
-                {
-                  category: downloadError.category,
-                  runtimeVersion: downloadError.runtimeVersion,
-                  target: downloadError.target,
-                  mirrorDetails: downloadError.mirrorDetails,
-                },
+              throw appendDownloadErrorContext(
+                downloadError,
+                `A verified compatible local runtime cache v${scan.candidate.runtimeVersion} (protocolVersion=${scan.candidate.protocolVersion}) is installed, but fallback is disabled by QWEN_MANAGED_LOCAL_STRICT_RUNTIME. Unset QWEN_MANAGED_LOCAL_STRICT_RUNTIME to reuse it.`,
               );
             }
             fallbackFrom = {
@@ -799,14 +801,9 @@ export async function resolveManagedLocalRuntime(
             };
           }
           if (scan.rejectedReasons.length > 0) {
-            throw new ManagedLocalDownloadError(
-              `${downloadError.message} No compatible local cached runtime could be reused (${scan.rejectedReasons.join('; ')}).`,
-              {
-                category: downloadError.category,
-                runtimeVersion: downloadError.runtimeVersion,
-                target: downloadError.target,
-                mirrorDetails: downloadError.mirrorDetails,
-              },
+            throw appendDownloadErrorContext(
+              downloadError,
+              `No compatible local cached runtime could be reused (${scan.rejectedReasons.join('; ')}).`,
             );
           }
           throw downloadError;
