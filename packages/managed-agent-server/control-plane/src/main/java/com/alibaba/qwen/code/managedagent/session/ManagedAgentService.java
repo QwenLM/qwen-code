@@ -1157,7 +1157,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // Built before the dispatcher runs, so the body reports the
         // operation as its admission saved it.
         CommandAdmission body = response(tenantId, admission);
-        dispatch(tenantId, admission, session.workspace() != null);
+        dispatch(tenantId, admission, session.workspace() != null, !admission.replayed());
         return body;
     }
 
@@ -2280,6 +2280,14 @@ public class ManagedAgentService implements UserMessagePolicy {
 
     private void dispatch(String tenantId, Admission admission,
             boolean workspaceBound) {
+        dispatch(tenantId, admission, workspaceBound, false);
+    }
+
+    // worktreeChecked: the admission's own transaction found the worktree
+    // ready, so a re-read here would only repeat it; the dispatcher checks
+    // again after its claim either way.
+    private void dispatch(String tenantId, Admission admission,
+            boolean workspaceBound, boolean worktreeChecked) {
         // A replay answers while the Harness is down or the Workspace files
         // are off, but the replay itself must not spend the Turn's
         // pre-admission budget: re-dispatching here would let a client's
@@ -2291,7 +2299,7 @@ public class ManagedAgentService implements UserMessagePolicy {
         // sweep is the spender, not the rescuer.
         if (admission.turnId() != null && harness.isAvailable()
                 && (!workspaceBound || harness.isWorkspaceFilesAvailable())
-                && (worktreeReady(tenantId, admission.sessionId())
+                && (worktreeChecked || worktreeReady(tenantId, admission.sessionId())
                         || store.findTurn(tenantId, admission.sessionId(), admission.turnId())
                                 .filter(turn -> "CANCELLING".equals(turn.status())).isPresent())) {
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
@@ -2826,7 +2834,7 @@ public class ManagedAgentService implements UserMessagePolicy {
     }
 
     private CommandAdmission response(String tenantId, Admission admission) {
-        var operation = store.findOperation(tenantId, admission.sessionId(),
+        var operation = store.findTurnCommandOperation(tenantId, admission.sessionId(),
                 Objects.requireNonNull(admission.operationId(), "Turn admission operation"))
                 .orElseThrow(() -> new IllegalStateException("Turn admission operation is missing"));
         return new CommandAdmission(admission.sessionId(), admission.turnId(),

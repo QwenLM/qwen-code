@@ -163,15 +163,18 @@ vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLineSafe: mockWriteStdoutLineSafe,
 }));
 
-vi.mock('./config-utils.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/config-utils.js', () => ({
   findCliEntryPath: mockFindCliEntryPath,
   parseChannelConfig: mockParseChannelConfig,
 }));
 
-vi.mock('./channel-registry.js', () => ({
-  getPlugin: mockGetPlugin,
-  registerPlugin: mockRegisterPlugin,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/channel-registry.js',
+  () => ({
+    getPlugin: mockGetPlugin,
+    registerPlugin: mockRegisterPlugin,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', () => ({
   AcpBridge: mockAcpBridge,
