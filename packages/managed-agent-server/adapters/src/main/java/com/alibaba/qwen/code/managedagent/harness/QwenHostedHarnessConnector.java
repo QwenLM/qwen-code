@@ -2491,12 +2491,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 throw new IllegalStateException("External Workspace profile is unavailable");
             }
         }
-        var active = sessions.findActiveTurns(session.tenantId(), List.of(session.sessionId())).get(session.sessionId());
-        var activeTurn = active == null ? null : sessions.findTurn(session.tenantId(), session.sessionId(), active.turnId())
-                .orElseThrow(() -> new IllegalStateException("The active Turn is missing"));
+        // Every dispatch passes here twice, so the active Turn is read only for a check that needs it.
+        boolean attachmentsRefusable = WorkspaceToolProfiles.isExternal(session.toolProfile())
+                || !supportsInputAttachments();
+        StoreModels.TurnRecord activeTurn = attachmentsRefusable ? activeTurn(session) : null;
         if (activeTurn != null && activeTurn.input().stream().anyMatch(block -> "image".equals(block.get("type"))
-                || "resource".equals(block.get("type")))
-                && (WorkspaceToolProfiles.isExternal(session.toolProfile()) || !supportsInputAttachments())) {
+                || "resource".equals(block.get("type")))) {
             throw new IllegalStateException("Hosted input attachments are unavailable");
         }
         if (!WorkspaceToolProfiles.supportsApprovalSelection(session)) {
@@ -2514,6 +2514,9 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
             throw new IllegalStateException("Hosted approval selection is unavailable");
         }
         if (changed) {
+            if (!attachmentsRefusable) {
+                activeTurn = activeTurn(session);
+            }
             if (activeTurn != null) {
                 var policy = sessions.findTurnApprovalSelection(session.tenantId(), session.sessionId(), activeTurn.promptId());
                 if (policy == null) {
@@ -2529,6 +2532,12 @@ public class QwenHostedHarnessConnector implements HarnessConnector {
                 }
             }
         }
+    }
+
+    private StoreModels.TurnRecord activeTurn(SessionRecord session) {
+        var active = sessions.findActiveTurns(session.tenantId(), List.of(session.sessionId())).get(session.sessionId());
+        return active == null ? null : sessions.findTurn(session.tenantId(), session.sessionId(), active.turnId())
+                .orElseThrow(() -> new IllegalStateException("The active Turn is missing"));
     }
 
     private void requireExtendedApprovalSupport(ApiModels.WebShellApprovalSelection policy) {

@@ -761,6 +761,12 @@ class QwenHostedHarnessConnectorTest {
                     .hasMessageContaining("approval snapshot is missing");
             assertThatThrownBy(() -> connector.recoverManagedRuntime("tenant-a", SESSION_ID, false))
                     .hasMessageContaining("approval snapshot is missing");
+            // A Harness that takes attachments skips the early read; the changed selection still reads the Turn.
+            var withAttachments = new ArrayList<>(supported);
+            withAttachments.add("input-attachments/1");
+            when(capabilities.getFeatures()).thenReturn(withAttachments);
+            assertThatThrownBy(() -> connector.recoverManagedRuntime("tenant-a", SESSION_ID, false))
+                    .hasMessageContaining("approval snapshot is missing");
             verify(client, never()).loadSession(any());
         }
     }
