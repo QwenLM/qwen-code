@@ -102,6 +102,7 @@ describe('ManagedGitlabStateStore', () => {
         initialTodoId: 95,
         lastTodoId: 100,
         dispatchedTodos: ['gitlab:todo:99'],
+        skippedTodos: [97],
       },
       pending: [
         {
@@ -141,6 +142,7 @@ describe('ManagedGitlabStateStore', () => {
         initialTodoId: 5,
         lastTodoId: 10,
         dispatchedTodos: ['gitlab:todo:9'],
+        skippedTodos: [],
       },
       pending: [
         { eventId: 'gitlab:todo:10', event: makeEvent('gitlab:todo:10') },
@@ -167,9 +169,22 @@ describe('ManagedGitlabStateStore', () => {
         ...valid,
         cursor: {
           initialized: true,
+          initialTodoId: -1,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+          skippedTodos: [],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
           initialTodoId: 11,
           lastTodoId: 10,
           dispatchedTodos: [],
+          skippedTodos: [],
         },
       }),
     ).toBe(false);
@@ -183,6 +198,31 @@ describe('ManagedGitlabStateStore', () => {
             { length: DISPATCHED_TODOS_LIMIT + 1 },
             (_, i) => `gitlab:todo:${i}`,
           ),
+          skippedTodos: [],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
+          initialTodoId: 5,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+          skippedTodos: [7, 7],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
+          initialTodoId: 5,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+          skippedTodos: [0],
         },
       }),
     ).toBe(false);

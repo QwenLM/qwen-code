@@ -259,6 +259,7 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
       initialTodoId: 0,
       lastTodoId: 0,
       dispatchedTodos: [],
+      skippedTodos: [],
     });
 
     todos = Array.from({ length: 101 }, (_, i) => makeTodo(i + 1));
@@ -786,6 +787,80 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
     await adapter.disconnect();
   });
 
+  it('keeps more than 500 skipped pending todos out of repeated per-poll logging and processing', async () => {
+    let todos: GitlabTodo[] = [];
+    const markedDone: number[] = [];
+    const baseUrl = await startGitlab((req, res) => {
+      if (req.method === 'GET' && req.url === '/api/v4/user') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id: 1, username: 'qwen-bot' }));
+        return;
+      }
+      if (req.method === 'GET' && req.url.startsWith('/api/v4/todos?')) {
+        const page = Number(
+          new URL(req.url, 'https://gitlab.invalid').searchParams.get('page'),
+        );
+        const sorted = [...todos].sort((a, b) => b.id - a.id);
+        const slice = sorted.slice((page - 1) * 100, page * 100);
+        res.writeHead(200, {
+          'content-type': 'application/json',
+          'x-next-page': sorted.length > page * 100 ? String(page + 1) : '',
+        });
+        res.end(JSON.stringify(slice));
+        return;
+      }
+      const done = /^\/api\/v4\/todos\/(\d+)\/mark_as_done$/.exec(req.url);
+      if (req.method === 'POST' && done) {
+        const id = Number(done[1]);
+        markedDone.push(id);
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ id, state: 'done' }));
+        return;
+      }
+      res.writeHead(404, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: `unexpected ${req.url}` }));
+    });
+    const plane = new ControlPlane();
+    const logs: string[] = [];
+    const adapter = createAdapter(baseUrl, plane, logs);
+    await adapter.connect();
+    await adapter.tick();
+
+    todos = Array.from({ length: 501 }, (_, i) => {
+      const todo = makeTodo(i + 1);
+      return {
+        ...todo,
+        project: {
+          ...todo.project!,
+          path_with_namespace: 'Other/Project',
+          web_url: 'https://gitlab.example.com/Other/Project',
+        },
+      };
+    });
+    const loggedSkips = () =>
+      logs.filter((line) => line.includes('is not allowed')).length;
+    await adapter.tick();
+    expect(loggedSkips()).toBe(501);
+    await adapter.tick();
+    expect(loggedSkips()).toBe(501);
+    await adapter.tick();
+    expect(loggedSkips()).toBe(501);
+    expect(plane.admitted).toEqual([]);
+    expect(markedDone).toEqual([]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor,
+    ).toMatchObject({
+      initialized: true,
+      initialTodoId: 0,
+      lastTodoId: 501,
+      dispatchedTodos: [],
+    });
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.skippedTodos,
+    ).toHaveLength(501);
+    await adapter.disconnect();
+  }, 20_000);
+
   it('retries a rate-limited page within the scan and holds the cursor when 429 persists', async () => {
     let todos: GitlabTodo[] = [];
     let rateLimitPage2 = false;
@@ -922,6 +997,7 @@ describe('ManagedGitlabAdapter real HTTP regressions', () => {
       initialTodoId: 10_000,
       lastTodoId: 10_000,
       dispatchedTodos: [],
+      skippedTodos: [],
     });
 
     todos = [...todos, makeTodo(10_001)];

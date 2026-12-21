@@ -415,6 +415,7 @@ describe('ManagedGitlabAdapter', () => {
       initialTodoId: 50,
       lastTodoId: 50,
       dispatchedTodos: [],
+      skippedTodos: [],
     });
 
     // Second tick receives new todos out of order plus skipped cases.
@@ -471,17 +472,67 @@ describe('ManagedGitlabAdapter', () => {
       true,
     );
 
-    // Re-listing already-dispatched todo 57 does not re-admit, and a
-    // previously skipped todo is not re-logged.
-    todosQueue.push([makeTodo(57), makeTodo(55)]);
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.skippedTodos,
+    ).toEqual([52, 53, 54, 55, 56, 58]);
+
+    // Re-listing a previously skipped project- or sender-disallowed todo does
+    // not re-admit or re-log it.
+    todosQueue.push([makeTodo(57), makeTodo(55), makeTodo(56)]);
     await adapter.tick();
     expect(plane.admitted).toHaveLength(2);
     expect(
       logs.filter((line) => line.includes('other/project is not allowed')),
     ).toHaveLength(1);
+    expect(
+      logs.filter((line) => line.includes('sender mallory is not allowed')),
+    ).toHaveLength(1);
 
     await adapter.disconnect();
     expect(plane.disconnected).toBe(1);
+  });
+
+  it('rolls back skipped-todo persistence and retries without re-logging once saved', async () => {
+    const { adapter, logs, todosQueue } = setup({
+      allowedProjects: ['owner/repo'],
+    });
+    await adapter.connect();
+    todosQueue.push([]);
+    await adapter.tick();
+
+    const storeSave = vi
+      .spyOn(
+        (adapter as unknown as { store: { save: (s: unknown) => void } }).store,
+        'save',
+      )
+      .mockImplementationOnce(() => {
+        throw new Error('ENOSPC');
+      });
+    todosQueue.push([makeTodo(60, { projectPath: 'Other/Project' })]);
+    await adapter.tick();
+    storeSave.mockRestore();
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor,
+    ).toMatchObject({ lastTodoId: 0, skippedTodos: [] });
+    expect(
+      logs.some((line) => line.includes('could not persist skipped todo')),
+    ).toBe(true);
+
+    todosQueue.push([makeTodo(60, { projectPath: 'Other/Project' })]);
+    await adapter.tick();
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor,
+    ).toMatchObject({ lastTodoId: 60, skippedTodos: [60] });
+    expect(
+      logs.filter((line) => line.includes('other/project is not allowed')),
+    ).toHaveLength(2);
+
+    todosQueue.push([makeTodo(60, { projectPath: 'Other/Project' })]);
+    await adapter.tick();
+    expect(
+      logs.filter((line) => line.includes('other/project is not allowed')),
+    ).toHaveLength(2);
+    await adapter.disconnect();
   });
 
   it('recovers a late-visible todo without moving the high-water cursor backwards', async () => {

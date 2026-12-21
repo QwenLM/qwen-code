@@ -39,6 +39,7 @@ export interface ManagedGitlabCursor {
   initialTodoId: number;
   lastTodoId: number;
   dispatchedTodos: string[];
+  skippedTodos: number[];
 }
 
 export interface ManagedGitlabState {
@@ -125,6 +126,7 @@ function validCursor(cursor: unknown): boolean {
   const initialTodoId = cursor['initialTodoId'];
   const lastTodoId = cursor['lastTodoId'];
   const dispatchedTodos = cursor['dispatchedTodos'];
+  const skippedTodos = cursor['skippedTodos'];
   return (
     typeof initialized === 'boolean' &&
     typeof initialTodoId === 'number' &&
@@ -137,6 +139,14 @@ function validCursor(cursor: unknown): boolean {
     dispatchedTodos.length <= DISPATCHED_TODOS_LIMIT &&
     dispatchedTodos.every(
       (entry) => typeof entry === 'string' && entry.length > 0,
+    ) &&
+    Array.isArray(skippedTodos) &&
+    skippedTodos.every(
+      (entry, index) =>
+        typeof entry === 'number' &&
+        Number.isSafeInteger(entry) &&
+        entry >= 1 &&
+        (index === 0 || entry > skippedTodos[index - 1]!),
     )
   );
 }
