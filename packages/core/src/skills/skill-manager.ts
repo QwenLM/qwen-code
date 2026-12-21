@@ -51,6 +51,7 @@ import { sessionIdContext } from '../utils/sessionIdContext.js';
 import { discoverWorkspaceSkills } from './workspace-discovery-cache.js';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
+  bindSkillBodyErrorHandler,
   ensureSkillBodyLoaded,
   materializeBundledSkillFromManifest,
   parseBundledSkillsManifest,
@@ -1250,6 +1251,12 @@ export class SkillManager {
       const generatedUiDir = this.config.getBundledGeneratedUiSkillsDir?.();
       if (generatedUiDir) {
         skills.push(...(await load(generatedUiDir)));
+      }
+      const onBodyError = (filePath: string, error: SkillError) => {
+        this.parseErrors.set(filePath, error);
+      };
+      for (const skill of skills) {
+        bindSkillBodyErrorHandler(skill, onBodyError);
       }
       debugLogger.debug(`Loaded ${skills.length} bundled skills`);
       return skills;

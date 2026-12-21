@@ -928,4 +928,87 @@ describe('SkillManager bundled manifest integration', () => {
     expect(readFileSpy).toHaveBeenCalledTimes(1);
     expect(String(readFileSpy.mock.calls[0][0])).toBe(manifestPath);
   });
+
+  it('attributes sync body failures on cache clones to the accessing manager', async () => {
+    writeSkill(
+      bundledDir,
+      'clone-damage',
+      '---\nname: clone-damage\ndescription: Clone damage\n---\n\nClone damage body.\n',
+    );
+    const first = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, first.manager);
+    const second = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+
+    const firstList = await sessionIdContext.run('sess-origin', () =>
+      first.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(firstList).toHaveLength(1);
+    expect(hasUnloadedSkillBody(firstList[0])).toBe(true);
+
+    const filePath = path.join(bundledDir, 'clone-damage', 'SKILL.md');
+    fsSync.rmSync(filePath);
+
+    readFileSpy.mockClear();
+    const secondList = await sessionIdContext.run('sess-accessor', () =>
+      second.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(secondList).toHaveLength(1);
+    expect(readFileSpy).not.toHaveBeenCalled();
+    expect(hasUnloadedSkillBody(secondList[0])).toBe(true);
+
+    let thrown: unknown;
+    try {
+      void secondList[0].body;
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SkillError);
+    expect((thrown as SkillError).code).toBe(SkillErrorCode.FILE_ERROR);
+    expect(second.manager.getParseErrors().get(filePath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+    expect(first.manager.getParseErrors().size).toBe(0);
+  });
+
+  it('invalidates the session-scoped cache when a corrupt manifest is repaired in place', async () => {
+    writeSkill(
+      bundledDir,
+      'repair-bundled',
+      '---\nname: repair-bundled\ndescription: Repair\n---\n\nRepair body.\n',
+    );
+    const manifestPath = path.join(
+      bundledDir,
+      BUNDLED_SKILLS_MANIFEST_FILENAME,
+    );
+    fsSync.writeFileSync(manifestPath, '{corrupt', 'utf8');
+
+    const first = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    const second = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+
+    const firstList = await sessionIdContext.run('sess-corrupt', () =>
+      first.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(firstList.map((skill) => skill.name)).toEqual(['repair-bundled']);
+
+    fsSync.writeFileSync(
+      manifestPath,
+      `${JSON.stringify(makeManifest([]))}\n`,
+      'utf8',
+    );
+    readFileSpy.mockClear();
+    const secondList = await sessionIdContext.run('sess-repaired', () =>
+      second.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(secondList).toEqual([]);
+    expect(readFileSpy).toHaveBeenCalledTimes(1);
+    expect(String(readFileSpy.mock.calls[0][0])).toBe(manifestPath);
+  });
 });

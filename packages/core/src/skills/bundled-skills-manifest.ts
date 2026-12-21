@@ -417,7 +417,8 @@ function attachLazySkillBody(
   filePath: string,
   onLoadError?: SkillBodyLoadErrorHandler,
 ): void {
-  LAZY_BODY_STATE.set(skill, { filePath, onLoadError });
+  const state: LazyBodyState = { filePath, onLoadError };
+  LAZY_BODY_STATE.set(skill, state);
   Object.defineProperty(skill, 'body', {
     enumerable: true,
     configurable: true,
@@ -437,7 +438,7 @@ function attachLazySkillBody(
         debugLogger.error(
           `Failed to load bundled skill body from ${filePath}: ${skillError.message}`,
         );
-        onLoadError?.(filePath, skillError);
+        state.onLoadError?.(filePath, skillError);
         throw skillError;
       }
     },
@@ -478,6 +479,16 @@ export function materializeBundledSkillFromManifest(
   };
   attachLazySkillBody(config, filePath, onLoadError);
   return config;
+}
+
+export function bindSkillBodyErrorHandler(
+  skill: SkillConfig,
+  onLoadError?: SkillBodyLoadErrorHandler,
+): void {
+  const state = LAZY_BODY_STATE.get(skill);
+  if (state) {
+    state.onLoadError = onLoadError;
+  }
 }
 
 export function hasUnloadedSkillBody(skill: SkillConfig): boolean {
