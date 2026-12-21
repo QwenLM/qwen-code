@@ -127,6 +127,10 @@ public interface ManagedExtensionRecordStore {
 
     public ChildTaskDetails childTaskDetails(String tenantId, String sessionId, TaskRow task);
 
+    public default Long countSessionTurns(String tenantId, String sessionId) {
+        return null;
+    }
+
     public static JsonNode parse(String text) {
         try {
             JsonNode node = Codec.JSON.readTree(text);

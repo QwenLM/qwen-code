@@ -209,6 +209,11 @@ front-end and test host items can follow the move.
   running version and prunes old versions through the host's self-update
   interface, and a host without self-update has no managed versions to hold or
   prune.
+  The channel runtime loads extension channels through an extension manager
+  that the CLI builds with its own consent prompts and settings, so the host
+  supplies that too: it loads the CLI's extension support and returns the
+  function that builds the manager. A host that supplies none makes loading
+  extension channels fail instead of reporting that there are none.
   `i18n/index.ts` finds its built-in locales beside itself and moves unchanged
   with them: the package build copies them beside serve's compiled module, and
   the bundle and the npm package take them from the new path.

@@ -191,6 +191,8 @@ final class ManagedModelDiagnosticProjection {
                 }
                 return;
             }
+            require(statistics.get("version").intValue() >= previous.get("version").intValue(),
+                    "Statistics version cannot decrease.");
             for (String field : List.of("totals", "sources", "overflow", "rawOutputTokensTotal")) {
                 requireMonotonicStatistics(previous.get(field), statistics.get(field));
             }
@@ -214,6 +216,13 @@ final class ManagedModelDiagnosticProjection {
                 + " AND owner_ref = ?", tenantId, sessionId, ManagedSchemaKeys.identity(ownerRef));
         JdbcManagedExtensionRecordStore.referenceProjectionResource(jdbc, ownerRef, sequence, tenantId, workspaceId,
                 sessionId, resource.resourceId());
+    }
+
+    long countSessionTurns(String tenantId, String sessionId) {
+        Long count = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Long.class, tenantId, sessionId);
+        return count == null ? 0L : count;
     }
 
     private static void requireMonotonicStatistics(JsonNode before, JsonNode after) {
