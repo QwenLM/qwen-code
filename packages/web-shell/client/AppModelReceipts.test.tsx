@@ -350,4 +350,29 @@ describe('composer selection receipts', () => {
     await flush();
     expect(switchBack()?.disabled).toBe(true);
   });
+
+  it('keeps modelHistory referentially stable and interactive across unrelated connection refreshes', async () => {
+    setupSwitchBackHistory();
+    const { rerender } = renderApp();
+    await flush();
+    const initialHistory = testState.latestChatEditorProps?.modelHistory;
+    expect(initialHistory).toBeDefined();
+    testState.connectionOverride = {
+      ...mockConnection,
+      gitBranch: 'feature/x',
+    };
+    rerender();
+    await flush();
+    expect(testState.latestChatEditorProps?.modelHistory).toBe(initialHistory);
+    const switchBack =
+      renderPickerModelHistory()!.querySelectorAll('button')[1]!;
+    await act(async () => {
+      switchBack.click();
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.setModel).toHaveBeenCalledWith(
+      'qwen-route:prev',
+      { persistDefault: false },
+    );
+  });
 });

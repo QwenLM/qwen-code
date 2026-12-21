@@ -200,13 +200,18 @@ function SessionModelHistory({
   );
 }
 
+type DaemonModelHistoryConnection = Pick<
+  DaemonConnectionState,
+  'status' | 'sessionId' | 'currentModel' | 'context'
+>;
+
 export function DaemonModelHistory({
   connection,
   models,
   keepStaleTail = false,
   ...controls
 }: Controls & {
-  connection: DaemonConnectionState;
+  connection: DaemonModelHistoryConnection;
   models: readonly { id: string; label?: string }[];
   keepStaleTail?: boolean;
 }) {
@@ -247,6 +252,89 @@ export function DaemonModelHistory({
       rows={rows}
     />
   );
+}
+
+export function useDaemonModelHistoryElement({
+  sessionKey,
+  connection,
+  connectionRef,
+  models,
+  keepStaleTail,
+  disabled,
+  onSelectModel,
+}: {
+  sessionKey: string | undefined;
+  connection: DaemonConnectionState;
+  connectionRef: { current: DaemonConnectionState };
+  models: readonly { id: string; label?: string }[];
+  keepStaleTail: boolean;
+  disabled: boolean;
+  onSelectModel: (id: string, sessionOnly: true) => unknown;
+}): ReactNode {
+  const { status, sessionId, currentModel, context } = connection;
+  const contextSessionId = context?.sessionId;
+  const contextModels = context?.state.models;
+  const rawHistory = (
+    contextModels as { _meta?: { modelHistory?: unknown } } | undefined
+  )?._meta?.modelHistory;
+  const hasHistory = Array.isArray(rawHistory) && rawHistory.length >= 2;
+  return useMemo(() => {
+    if (
+      !sessionKey ||
+      !sessionId ||
+      !currentModel ||
+      !contextSessionId ||
+      contextSessionId !== sessionId ||
+      !hasHistory
+    ) {
+      return undefined;
+    }
+    return (
+      <DaemonModelHistory
+        key={sessionKey}
+        connection={{
+          status,
+          sessionId,
+          currentModel,
+          context: {
+            v: 1,
+            sessionId: contextSessionId,
+            workspaceCwd: '',
+            state: { models: contextModels },
+          },
+        }}
+        models={models}
+        keepStaleTail={keepStaleTail}
+        disabled={disabled}
+        onBack={(id) => {
+          const live = connectionRef.current;
+          if (
+            live.status !== 'connected' ||
+            live.sessionId !== sessionId ||
+            live.currentModel !== currentModel ||
+            live.context?.sessionId !== contextSessionId ||
+            live.context?.state.models !== contextModels
+          ) {
+            return false;
+          }
+          return onSelectModel(id, true);
+        }}
+      />
+    );
+  }, [
+    sessionKey,
+    status,
+    sessionId,
+    currentModel,
+    contextSessionId,
+    contextModels,
+    hasHistory,
+    models,
+    keepStaleTail,
+    disabled,
+    connectionRef,
+    onSelectModel,
+  ]);
 }
 
 export function ManagedModelHistory({

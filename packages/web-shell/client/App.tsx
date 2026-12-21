@@ -357,7 +357,7 @@ import {
 } from './components/ComposerTaskChips';
 import { ComposerUsageStats } from './components/ComposerUsageStats';
 import { ComposerStatusStack } from './components/ComposerStatusStack';
-import { DaemonModelHistory } from './components/SessionModelHistory';
+import { useDaemonModelHistoryElement } from './components/SessionModelHistory';
 import {
   buildComposerCompressionStripProps,
   hasComposerSubmissionAttachments,
@@ -25541,6 +25541,19 @@ export function App({
       t,
     ],
   );
+  const daemonModelHistory = useDaemonModelHistoryElement({
+    sessionKey: logicalSessionKey,
+    connection,
+    connectionRef,
+    models: availableModels,
+    keepStaleTail: modelActionBusy,
+    disabled:
+      sessionWriteBlocked ||
+      modelActionBusy ||
+      modelRefresh.refreshing ||
+      Boolean(modelRefresh.error),
+    onSelectModel: handleModelSelect,
+  });
 
   const subscriptionModelRefreshes = useRef(new Map<string, string>());
   const refreshSubscriptionModels = useCallback(() => {
@@ -31615,16 +31628,7 @@ export function App({
                           onSelectMode: handleSetMode,
                           modelControlsDisabled: modelActionBusy,
                           onSelectModel: handleModelSelect,
-                          modelHistory: logicalSessionKey && connection.sessionId ? (
-                            <DaemonModelHistory
-                              key={logicalSessionKey}
-                              connection={connection}
-                              models={availableModels}
-                              keepStaleTail={modelActionBusy}
-                              disabled={sessionWriteBlocked || modelActionBusy || modelRefresh.refreshing || Boolean(modelRefresh.error)}
-                              onBack={(id) => (connectionRef.current === connection ? handleModelSelect(id, true) : false)}
-                            />
-                          ) : undefined,
+                          modelHistory: daemonModelHistory,
                           workflowMode: connection.workflowMode,
                           workflowModeStatus: managedMode
                             ? undefined
