@@ -544,6 +544,53 @@ describe('probeModelConfigurationConnection', () => {
     }
   });
 
+  it('keeps the pinned lookup working for a trailing-dot FQDN baseUrl', async () => {
+    const env = { API_KEY: 'sk-fqdn' };
+    writeUser({
+      modelProviders: {
+        openai: [
+          {
+            id: 'gpt-fqdn',
+            baseUrl: 'https://api.example.com./v1',
+            envKey: 'API_KEY',
+          },
+        ],
+      },
+    });
+    const loaded = loadSnapshot(env);
+    const key = firstKey(loaded);
+    const fetchMock = vi.fn(
+      async (_url: string | URL, _init?: RequestInit) =>
+        new Response('{}', { status: 200 }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const res = await probe(loaded, key, env, {
+        lookupHost: PUBLIC_LOOKUP,
+      });
+      expect(res).toMatchObject({ ok: true, code: 'ok' });
+      const init = fetchMock.mock.calls[0]?.[1] as
+        | (RequestInit & { dispatcher?: unknown })
+        | undefined;
+      const pinnedLookup = capturedAgentLookups.get(init!.dispatcher as object);
+      expect(pinnedLookup).toBeTypeOf('function');
+
+      // undici passes the trailing-dot hostname from the URL verbatim.
+      const resolved = await new Promise<
+        Array<{ address: string; family: number }>
+      >((resolve, reject) =>
+        pinnedLookup!('api.example.com.', { all: true }, (err, addresses) =>
+          err
+            ? reject(err)
+            : resolve(addresses as Array<{ address: string; family: number }>),
+        ),
+      );
+      expect(resolved).toEqual([{ address: '93.184.216.34', family: 4 }]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('reports an opaque redirect response as a redirect error', async () => {
     const env = { API_KEY: 'sk-never-leak' };
     const { loaded, key } = singleOpenAI(env);

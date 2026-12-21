@@ -81,8 +81,15 @@ type PinnedLookupCallback = (
 // second DNS answer (a TTL-0 rebinding responder) cannot steer the socket
 // elsewhere. The `options.all` branch yields the full validated set so
 // happy-eyeballs fallback to a later reachable answer still works.
+function normalizePinnedHostname(hostname: string): string {
+  return hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase();
+}
+
 export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
-  const expectedHost = pin.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const expectedHost = normalizePinnedHostname(pin.hostname);
   const lookup = (
     requestedHostname: string,
     // dns.lookup-compatible: callers may omit options and pass the callback
@@ -96,9 +103,7 @@ export function createPinnedLookup(pin: PinnedTarget): LookupFunction {
         : maybeCallback!;
     const options =
       typeof optionsOrCallback === 'function' ? {} : optionsOrCallback;
-    if (
-      requestedHostname.replace(/^\[|\]$/g, '').toLowerCase() !== expectedHost
-    ) {
+    if (normalizePinnedHostname(requestedHostname) !== expectedHost) {
       const error = Object.assign(
         new Error('pinned lookup hostname mismatch'),
         {

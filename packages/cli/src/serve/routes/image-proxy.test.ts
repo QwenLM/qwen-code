@@ -842,6 +842,14 @@ describe('createPinnedLookup', () => {
       );
       expect(res.status).toBe(200);
       expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+
+      // Trailing-dot FQDN shares the same pinned hostname over a real socket.
+      const fqdnRes = await clientFetch(
+        `http://nonexistent.invalid.:${port}/a.png`,
+        init,
+      );
+      expect(fqdnRes.status).toBe(200);
+      expect(Buffer.from(await fqdnRes.arrayBuffer())).toEqual(PNG);
     } finally {
       await dispatcher.destroy();
       await new Promise<void>((ok) => pinServer.close(() => ok()));
