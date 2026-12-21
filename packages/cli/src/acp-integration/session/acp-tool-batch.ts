@@ -68,6 +68,7 @@ import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   resolvePermissionOutcome,
   toPermissionOptions,
   type PermissionPersistencePolicy,
@@ -467,7 +468,7 @@ export async function runAcpToolBatch(
           ? 'The host could not present plan-exit approval. Plan mode remains active; use the host mode selector or /plan exit to leave plan mode.'
           : `Permission request failed for "${request.name}": ${
               error instanceof Error ? error.message : String(error)
-            }`,
+            }${permissionFailureHint(error)}`,
         'error',
       );
       return;

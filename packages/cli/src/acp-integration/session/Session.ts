@@ -621,6 +621,7 @@ import {
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
   stripFallbackQuestionData,
@@ -17146,7 +17147,7 @@ export class Session implements SessionContext {
                       )}. The command was not run; Plan mode remains active.`
                     : `Permission request failed for "${toolName}": ${this.#formatError(
                         error,
-                      )}`;
+                      )}${permissionFailureHint(error)}`;
                 return earlyErrorResponse(
                   new Error(
                     wasAborted

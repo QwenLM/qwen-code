@@ -74,6 +74,16 @@ export function isActiveDesktopProjectPrompt(
   );
 }
 
+// The log-safe ACP channel replaces a RequestError message with its generic
+// code label and keeps only `data.errorKind` / `data.hint`, so the actionable
+// rejection reason has to ride in `hint` to reach the caller at all.
+function desktopProjectError(message: string): RequestError {
+  return RequestError.invalidParams(
+    { errorKind: 'desktop_project_request', hint: message },
+    message,
+  );
+}
+
 export function prepareDesktopProjectPermission(
   preview: Preview,
   params: RequestPermissionRequest,
@@ -86,8 +96,7 @@ export function prepareDesktopProjectPermission(
   try {
     project = preview(params.toolCall.rawInput);
   } catch (error) {
-    throw RequestError.invalidParams(
-      undefined,
+    throw desktopProjectError(
       error instanceof Error ? error.message : 'Invalid Desktop project',
     );
   }
@@ -121,8 +130,7 @@ export function prepareDesktopProjectPermission(
         if (!isActive())
           throw new Error('The Desktop prompt is no longer active.');
       });
-      if ('error' in result)
-        throw RequestError.invalidParams(undefined, result.error);
+      if ('error' in result) throw desktopProjectError(result.error);
       const summary = result.displayName
         ? `${result.displayName} (${result.cwd})`
         : result.cwd;
