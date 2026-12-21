@@ -132,8 +132,8 @@ export interface UsePrPanelIntegrationOptions<
   setArtifactPanelFullscreen: Dispatch<SetStateAction<boolean>>;
   closeArtifactPanel: () => void;
   onReturnToEditor: (text?: string) => void;
-  /** Current composer draft, so an inserted quote can start on its own line. */
-  getComposerText?: () => string;
+  /** Text preceding the composer caret, so an inserted quote starts on its own line. */
+  getComposerTextBeforeCaret?: () => string;
 }
 
 export function usePrPanelIntegration<
@@ -154,7 +154,7 @@ export function usePrPanelIntegration<
   setArtifactPanelFullscreen,
   closeArtifactPanel,
   onReturnToEditor,
-  getComposerText,
+  getComposerTextBeforeCaret,
 }: UsePrPanelIntegrationOptions<TTab>): PrPanelIntegrationValue {
   const { capabilities } = useWorkspace();
   const effectiveFeatures = featuresOverride ?? capabilities?.features;
@@ -180,8 +180,8 @@ export function usePrPanelIntegration<
   closePanelRef.current = closeArtifactPanel;
   const onReturnToEditorRef = useRef(onReturnToEditor);
   onReturnToEditorRef.current = onReturnToEditor;
-  const getComposerTextRef = useRef(getComposerText);
-  getComposerTextRef.current = getComposerText;
+  const getComposerTextBeforeCaretRef = useRef(getComposerTextBeforeCaret);
+  getComposerTextBeforeCaretRef.current = getComposerTextBeforeCaret;
 
   const openPrTab = useCallback<PrLinkOpener>(
     (request) => {
@@ -304,10 +304,11 @@ export function usePrPanelIntegration<
       } else {
         setArtifactPanelFullscreen(false);
       }
-      // A quote appended to a draft that ends mid-line would otherwise run
-      // into the previous sentence ("…post comments.PR #42 — …").
-      const draft = getComposerTextRef.current?.() ?? '';
-      const needsLeadingBreak = draft.length > 0 && !draft.endsWith('\n');
+      // A quote inserted mid-line would otherwise run into the preceding text
+      // ("…post comments.PR #42 — …"), even when a later line ends with "\n".
+      const beforeCaret = getComposerTextBeforeCaretRef.current?.() ?? '';
+      const needsLeadingBreak =
+        beforeCaret.length > 0 && !beforeCaret.endsWith('\n');
       onReturnToEditorRef.current(needsLeadingBreak ? `\n${text}` : text);
       requestAnimationFrame(() => onReturnToEditorRef.current());
     },
