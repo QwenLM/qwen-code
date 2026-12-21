@@ -52,6 +52,12 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'heartbeat',
   'ping',
   'session_snapshot',
+  'session.artifact.changed',
+  'session.source.changed',
+  'session.sub_session_task.changed',
+  'model_switched',
+  'permission_request',
+  'permission_resolved',
 ]);
 
 export {
@@ -193,7 +199,11 @@ export interface DaemonTurnNavigationStore {
   observeLiveBlocks(blocks: readonly DaemonTranscriptBlock[]): void;
   recordPromptAdmitted(admission: DaemonPromptAdmission): void;
   recordPromptRemoved(promptId: string): void;
-  handleSessionEvent(type: string, eventOwner?: object): void;
+  handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void;
   loadOrdinal(ordinal: number): Promise<void>;
   locateOrdinal(ordinal: number): Promise<DaemonTurnLocation>;
   refreshHead(): Promise<void>;
@@ -832,8 +842,16 @@ export function createDaemonTurnNavigationStore(
     publish();
   }
 
-  function handleSessionEvent(type: string, eventOwner?: object): void {
+  function handleSessionEvent(
+    type: string,
+    eventOwner?: object,
+    options?: { replaying?: boolean },
+  ): void {
+    const isReplaying = options?.replaying === true;
     if (eventOwner !== undefined && (!client || eventOwner !== clientOwner)) {
+      if (isReplaying) {
+        return;
+      }
       if (
         type === 'replay_complete' ||
         type === 'session.replay_complete' ||
@@ -843,11 +861,37 @@ export function createDaemonTurnNavigationStore(
       }
       return;
     }
-    if (
+    const isDestructive =
       type === 'session_rewound' ||
       type === 'session.rewound' ||
-      type === 'session_messages_deleted'
-    ) {
+      type === 'session_messages_deleted';
+    if (isReplaying) {
+      if (type === 'turn_complete' || type === 'turn_error') {
+        skippedInitialRefresh = false;
+      }
+      if (!isDestructive) {
+        return;
+      }
+      // A destructive event replayed during reconnect invalidates already
+      // cached local turn history; let the imminent replay_complete perform a
+      // single head refresh instead of firing a duplicate request mid-replay.
+      if (pages.size > 0 || snapshot.mode === 'ready' || tooLarge) {
+        initialHeadCoversReplay = false;
+        liveLocations = new Map();
+        livePromptAliases = new Map();
+        liveRecordIds = new Set();
+        liveBlockIdByPromptId = new Map();
+        lastLiveBlocks = undefined;
+        resetChain();
+        if (tooLarge) {
+          publish({ mode: 'legacy', fallbackReason: 'too_large' });
+        } else {
+          publish({ mode: client ? 'loading' : snapshot.mode });
+        }
+      }
+      return;
+    }
+    if (isDestructive) {
       initialHeadCoversReplay = false;
       liveLocations = new Map();
       livePromptAliases = new Map();

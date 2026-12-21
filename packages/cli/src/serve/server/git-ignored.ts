@@ -25,9 +25,9 @@ export const GIT_IGNORED_CACHE_TTL_MS = 300_000;
 
 const MAX_REPO_CACHE_ENTRIES = 64;
 const MAX_CACHED_PATHS_PER_REPO = 1_024;
-const MAX_ANCESTOR_GITIGNORE_STATS = 128;
+const MAX_ANCESTOR_GITIGNORE_STATS = 512;
 const MAX_GITDIR_POINTER_BYTES = 8_192;
-const MAX_GIT_CONFIG_BYTES = 64 * 1024;
+const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
 const MAX_INCLUDE_DEPTH = 2;
 const MAX_INCLUDED_CONFIG_FILES = 16;
 const STAT_BATCH_SIZE = 32;
@@ -875,22 +875,35 @@ export async function getGitIgnoredPaths(
     }
   }
 
+  const { envKey, effectiveHome } = resolveEnvInfo(env);
+  const runUncachedCoalesced = async (): Promise<string[]> => {
+    const sortedPaths = [...uniquePaths].sort();
+    const ceiling = readEnvEntry(env, 'GIT_CEILING_DIRECTORIES').value ?? '';
+    const probeKey = `uncached\0${cwd}\0${envKey}\0${ceiling}\0${sortedPaths.join('\0')}`;
+    const { ignored } = await runCoalescedGitIgnoreProbe(
+      probeKey,
+      cwd,
+      env,
+      sortedPaths,
+      requestSignal,
+    );
+    const ignoredSet = new Set(ignored);
+    return uniquePaths.filter((p) => ignoredSet.has(p));
+  };
+
   const dirs = await resolveGitDirsAsync(cwd);
   if (requestSignal.aborted) return [];
   if (!dirs) {
-    const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
-    return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
+    return runUncachedCoalesced();
   }
 
-  const { envKey, effectiveHome } = resolveEnvInfo(env);
   const [repoFingerprint, perPathSig] = await Promise.all([
     computeRepoFingerprint(dirs, effectiveHome),
     computeAncestorGitignoreSigs(dirs, uniquePaths),
   ]);
   if (requestSignal.aborted) return [];
   if (!repoFingerprint || !perPathSig) {
-    const query = createLocalGitIgnoreQuery(cwd, env, requestSignal);
-    return collectGitIgnoredPaths(uniquePaths, query, requestSignal);
+    return runUncachedCoalesced();
   }
 
   const bucketKey = JSON.stringify([

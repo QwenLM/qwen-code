@@ -1016,4 +1016,55 @@ describe('getGitIgnoredPaths caching and invalidation', () => {
     expect(second).toEqual(['a.log', 'a.tmp']);
     expect(exec).toHaveBeenCalledTimes(2);
   });
+
+  it('caches repos whose .git/config exceeds 64 KiB and coalesces concurrent uncached fallback probes', async () => {
+    await fs.writeFile(path.join(repo, '.gitignore'), '*.log\n');
+    const branchStanzas = Array.from(
+      { length: 1200 },
+      (_, i) =>
+        `[branch "perf/branch-${i}"]\n\tremote = origin\n\tmerge = refs/heads/perf/branch-${i}\n`,
+    ).join('');
+    await fs.appendFile(path.join(repo, '.git', 'config'), branchStanzas);
+    expect(
+      (await fs.stat(path.join(repo, '.git', 'config'))).size,
+    ).toBeGreaterThan(64 * 1024);
+
+    const exec = vi.mocked(execFile);
+    exec.mockClear();
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
+    ).toEqual(['a.log']);
+    expect(
+      await getGitIgnoredPaths(repo, ['a.log', 'a.ts'], process.env),
+    ).toEqual(['a.log']);
+    expect(exec).toHaveBeenCalledTimes(1);
+
+    exec.mockClear();
+    const actualCp =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    exec.mockImplementationOnce(((
+      file: string,
+      args: readonly string[] | undefined,
+      options: Parameters<typeof execFile>[2],
+      callback: (
+        error: Parameters<NonNullable<Parameters<typeof execFile>[3]>>[0],
+        stdout: string,
+        stderr: string,
+      ) => void,
+    ) =>
+      actualCp.execFile(file, args, options, (error, stdout, stderr) => {
+        setTimeout(() => callback(error, String(stdout), String(stderr)), 25);
+      })) as typeof execFile);
+    const [p1, p2] = await Promise.all([
+      getGitIgnoredPaths(directory, ['b.ts', 'a.ts'], process.env),
+      getGitIgnoredPaths(directory, ['a.ts', 'b.ts'], process.env),
+    ]);
+    expect(p1).toEqual([]);
+    expect(p2).toEqual([]);
+    expect(exec).toHaveBeenCalledTimes(1);
+    await getGitIgnoredPaths(directory, ['a.ts', 'b.ts'], process.env);
+    expect(exec).toHaveBeenCalledTimes(2);
+  });
 });

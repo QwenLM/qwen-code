@@ -222,6 +222,33 @@ export function registerSessionTranscriptRoutes(
   };
 
   const transcriptResponseCache = new TranscriptResponseCache();
+  const MAX_VALIDATED_TRANSCRIPT_ETAGS = 2048;
+  const validatedTranscriptEtags = new Set<string>();
+  const recordValidatedTranscriptEtag = (etag: string): void => {
+    if (validatedTranscriptEtags.has(etag)) {
+      validatedTranscriptEtags.delete(etag);
+    } else if (
+      validatedTranscriptEtags.size >= MAX_VALIDATED_TRANSCRIPT_ETAGS
+    ) {
+      const oldest = validatedTranscriptEtags.values().next().value;
+      if (oldest !== undefined) validatedTranscriptEtags.delete(oldest);
+    }
+    validatedTranscriptEtags.add(etag);
+  };
+  const touchValidatedTranscriptEtag = (etag: string): boolean => {
+    if (!validatedTranscriptEtags.has(etag)) return false;
+    validatedTranscriptEtags.delete(etag);
+    validatedTranscriptEtags.add(etag);
+    return true;
+  };
+  const toTranscriptEtagLiveState = (
+    state: TranscriptLiveSummaryState,
+  ): TranscriptLiveSummaryState => ({
+    live: false,
+    active: state.activePrompt,
+    activePrompt: state.activePrompt,
+    summaryStamp: state.activePrompt ? 'active' : 'idle',
+  });
   const transcriptSingleFlight = new TranscriptSingleFlight<{
     serialized: string;
     cacheable: boolean;
@@ -827,7 +854,10 @@ export function registerSessionTranscriptRoutes(
                         compactedReplayMode ?? null,
                       ],
                       stamp,
-                      liveStates: [liveStateBefore, liveStateAfterFlush],
+                      liveStates: [
+                        toTranscriptEtagLiveState(liveStateBefore),
+                        toTranscriptEtagLiveState(liveStateAfterFlush),
+                      ],
                     })
                   : undefined;
               const etag = material
@@ -847,10 +877,10 @@ export function registerSessionTranscriptRoutes(
                     snapshot !== undefined ||
                     beforeRecordId !== undefined ||
                     atRecordId !== undefined;
-                  if (
-                    (!contentDependent && !isWildcard) ||
-                    transcriptResponseCache.has(material)
-                  ) {
+                  const validated =
+                    transcriptResponseCache.has(material) ||
+                    touchValidatedTranscriptEtag(etag);
+                  if ((!contentDependent && !isWildcard) || validated) {
                     return { notModified: true, etag };
                   }
                 }
@@ -934,6 +964,9 @@ export function registerSessionTranscriptRoutes(
                 },
               );
               assertRuntimeGenerationOpen?.();
+              if (etag !== undefined && computed.cacheable) {
+                recordValidatedTranscriptEtag(etag);
+              }
               return {
                 notModified: false,
                 ...(etag !== undefined && computed.cacheable ? { etag } : {}),

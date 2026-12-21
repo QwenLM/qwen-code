@@ -293,4 +293,98 @@ describe('createDaemonTurnNavigationStore replay_complete deduplication', () => 
     await Promise.resolve();
     expect(second.getTurnIndexPage).toHaveBeenCalledTimes(1);
   });
+
+  it('ignores historical replaying events before and during initial configure so replay_complete does not trigger a duplicate GET /turn-index', async () => {
+    const initial = deferred<DaemonSessionTurnIndexPage>();
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockReturnValueOnce(initial.promise);
+    const store = createDaemonTurnNavigationStore();
+
+    // Replayed SSE frames arrive before configure() runs (e.g. during 2x rAF).
+    store.handleSessionEvent('session_update', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    // More replayed frames arrive while the initial request is in flight.
+    store.handleSessionEvent('session_update', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('turn_error', owner, { replaying: true });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+
+    initial.resolve(turnPage(['turn-0']));
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('coalesces reconnect replay turn events and destructive rewinds into a single refresh on replay_complete', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    // Reconnect replays multiple turns plus a rewind before replay_complete.
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('session_rewound', owner, { replaying: true });
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+    expect(store.getSnapshot().mode).toBe('loading');
+
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(2));
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+  });
+
+  it('treats non-turn-mutating auxiliary events as passive for initial replay_complete deduplication', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    store.handleSessionEvent('session.artifact.changed', owner);
+    store.handleSessionEvent('model_switched', owner);
+    store.handleSessionEvent('replay_complete', owner);
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('deduplicates concurrent turn-index fetches while isolating includeBookmarks options', async () => {
+    const { fetchTurnIndexPageDeduped } = await import('./in-flight-dedup.js');
+    const owner = {};
+    const fetcher = vi.fn(async () => turnPage(['turn-0']));
+
+    const [a, b, c] = await Promise.all([
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: true },
+        fetcher,
+      ),
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: true },
+        fetcher,
+      ),
+      fetchTurnIndexPageDeduped(
+        owner,
+        'session-1',
+        { limit: 200, includeBookmarks: false },
+        fetcher,
+      ),
+    ]);
+
+    expect(a).toBe(b);
+    expect(c).not.toBe(a);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
 });
