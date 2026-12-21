@@ -76,17 +76,22 @@ export async function loadReleaseRequiredTools(releaseRoot) {
   if (!existsSync(matrixPath)) return requiredToolsMap(NATIVE_PLATFORM_SPECS);
   try {
     const loaded = await import(pathToFileURL(matrixPath).href);
-    if (Array.isArray(loaded.NATIVE_PLATFORM_SPECS)) {
-      return requiredToolsMap(
-        loaded.NATIVE_PLATFORM_SPECS.filter(
-          (spec) =>
-            spec &&
-            typeof spec.id === 'string' &&
-            Array.isArray(spec.requiredTools),
-        ),
-      );
+    // Only an absent binding means an early release. A present but malformed
+    // export is a broken matrix and keeps this checkout's strict table.
+    if (!Object.hasOwn(loaded, 'NATIVE_PLATFORM_SPECS')) {
+      return legacyRequiredToolsMap();
     }
-    return legacyRequiredToolsMap();
+    if (!Array.isArray(loaded.NATIVE_PLATFORM_SPECS)) {
+      return requiredToolsMap(NATIVE_PLATFORM_SPECS);
+    }
+    return requiredToolsMap(
+      loaded.NATIVE_PLATFORM_SPECS.filter(
+        (spec) =>
+          spec &&
+          typeof spec.id === 'string' &&
+          Array.isArray(spec.requiredTools),
+      ),
+    );
   } catch {
     return requiredToolsMap(NATIVE_PLATFORM_SPECS);
   }

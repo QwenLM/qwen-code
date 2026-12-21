@@ -513,6 +513,35 @@ describe('macos-native-helpers', () => {
       'session-scan/x64-darwin/qwen-session-scan',
     );
 
+    // A present but malformed export is a broken matrix, not an early release.
+    for (const malformed of ["'not-an-array'", 'null']) {
+      const malformedRoot = makeTempDir('malformed-root-');
+      mkdirSync(join(malformedRoot, 'scripts'), { recursive: true });
+      writeFileSync(
+        join(malformedRoot, 'scripts', 'release-packages.mjs'),
+        `export const NATIVE_PLATFORM_SPECS = ${malformed};\n`,
+      );
+      expect(
+        (await loadReleaseRequiredTools(malformedRoot))['darwin-x64'],
+      ).toEqual(['ripgrep', 'session-scan']);
+      const malformedListed = spawnSync(
+        process.execPath,
+        [
+          macosHelperScript,
+          'list',
+          '--vendor-dir',
+          oldVendor,
+          '--release-root',
+          malformedRoot,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(malformedListed.status, malformed).not.toBe(0);
+      expect(malformedListed.stderr).toContain(
+        'session-scan/x64-darwin/qwen-session-scan',
+      );
+    }
+
     // Payload validation rejects unknown targets or tools.
     expect(() =>
       parseRequiredToolsJson(JSON.stringify({ 'unknown-target': ['ripgrep'] })),
