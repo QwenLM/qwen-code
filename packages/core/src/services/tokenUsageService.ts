@@ -1519,12 +1519,10 @@ export async function loadTokenUsageDailyByModel(
     // Capture the byte boundary before reading so later appends cannot leak into a snapshot.
     const stats = await fs.promises.stat(filePath);
     if (completedMonthCache && month < currentMonth) {
-      // Once a month has completed, drop any residual active-month state for it.
-      const droppedActiveEntry =
-        getActiveMonthCache(completedMonthCache).delete(filePath);
-      if (droppedActiveEntry) {
-        await removeActiveMonthDiskCheckpoint(runtimeBaseDir, month);
-      }
+      // Once a month has completed, drop any residual active-month state for it
+      // (including an on-disk checkpoint whose in-memory entry was already evicted).
+      getActiveMonthCache(completedMonthCache).delete(filePath);
+      await removeActiveMonthDiskCheckpoint(runtimeBaseDir, month);
       let monthTable = completedMonthCache.get(filePath);
       let signatures = completedMonthSignatures.get(completedMonthCache);
       if (!signatures) {
@@ -1540,9 +1538,6 @@ export async function loadTokenUsageDailyByModel(
         snapshot.stats.ino !== stats.ino ||
         snapshot.stats.dev !== stats.dev
       ) {
-        if (!droppedActiveEntry) {
-          await removeActiveMonthDiskCheckpoint(runtimeBaseDir, month);
-        }
         const diskSummary = await readCompletedMonthDiskSummary({
           runtimeBaseDir,
           month,

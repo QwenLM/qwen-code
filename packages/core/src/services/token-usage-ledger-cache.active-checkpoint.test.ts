@@ -168,11 +168,19 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
 
     // Advance past month end: completed summary is created and active checkpoint is removed.
     vi.setSystemTime(new Date(2027, 0, 2, 10, 0, 0));
-    await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    const januaryCache: TokenUsageCompletedMonthCache = new Map();
+    await loadTokenUsageDailyByModel('2026-12-01', januaryCache);
     expect(fs.existsSync(ckptPath)).toBe(false);
     expect(fs.existsSync(_getTokenUsageDiskCachePathForTest(root, month))).toBe(
       true,
     );
+
+    // A residual active checkpoint left alongside an already-warm completed
+    // month (evicted in-memory active entry + matching signature) must still be
+    // cleaned up on the next warm load.
+    fs.writeFileSync(ckptPath, '{"orphan":true}\n', 'utf8');
+    await loadTokenUsageDailyByModel('2026-12-01', januaryCache);
+    expect(fs.existsSync(ckptPath)).toBe(false);
   });
 
   it('retries Rust aggregation on a concurrent append for large active ledgers without falling back to full JS streaming', async () => {

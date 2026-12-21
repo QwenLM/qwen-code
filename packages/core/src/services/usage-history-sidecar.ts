@@ -13,7 +13,10 @@ import {
   DISCOVERY_CONCURRENCY,
   withDiscoverySlot,
 } from './usage-discovery-slots.js';
-import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
+import {
+  SESSION_TELEMETRY_SIDECAR_SUFFIX,
+  sessionTelemetrySidecarPathForTranscript,
+} from './session-telemetry-sidecar.js';
 import {
   REPLAY_STAMP_POLICY,
   usageFileStampMatches,
@@ -167,7 +170,7 @@ async function loadSidecarNamesForChatsDir(
   }
   const sidecarNames = new Set<string>();
   for (const name of entries) {
-    if (name.endsWith('.telemetry.json')) {
+    if (name.endsWith(SESSION_TELEMETRY_SIDECAR_SUFFIX)) {
       sidecarNames.add(name);
     }
   }
@@ -361,7 +364,7 @@ export function createPassSidecarTracker(): PassSidecarTracker {
           if (collectSidecarSessionIds) {
             for (const name of sidecarNames) {
               collectSidecarSessionIds.add(
-                name.slice(0, -'.telemetry.json'.length),
+                name.slice(0, -SESSION_TELEMETRY_SIDECAR_SUFFIX.length),
               );
             }
           }
@@ -371,7 +374,9 @@ export function createPassSidecarTracker(): PassSidecarTracker {
               byPath.set(fp, ABSENT_SIDECAR_PROBE);
               continue;
             }
-            const sidecarName = `${base.slice(0, -'.jsonl'.length)}.telemetry.json`;
+            const sidecarName = path.basename(
+              sessionTelemetrySidecarPathForTranscript(fp),
+            );
             if (sidecarNames.has(sidecarName)) {
               pathsToStat.push(fp);
             } else {

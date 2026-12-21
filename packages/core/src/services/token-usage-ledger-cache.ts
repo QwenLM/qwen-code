@@ -488,13 +488,9 @@ function getCompletedMonthDiskCachePath(
   );
 }
 
-function getActiveMonthDiskCheckpointPath(
-  runtimeBaseDir: string,
-  month: string,
-): string {
-  return path.resolve(
-    runtimeBaseDir,
-    ...DISK_CACHE_DIR_PARTS,
+function activeMonthDiskCheckpointPath(dir: string, month: string): string {
+  return path.join(
+    dir,
     `token-usage-${month}.active.v${DISK_CACHE_VERSION}.json`,
   );
 }
@@ -947,10 +943,7 @@ export async function readActiveMonthDiskCheckpoint(options: {
   let cacheStat: fs.BigIntStats | undefined;
   try {
     const dir = resolveSafeDiskCacheDir(options.runtimeBaseDir, false);
-    target = path.join(
-      dir,
-      `token-usage-${options.month}.active.v${DISK_CACHE_VERSION}.json`,
-    );
+    target = activeMonthDiskCheckpointPath(dir, options.month);
     handle = await openNoFollow(target, { nonBlocking: true });
     cacheStat = await handle.stat({ bigint: true });
     if (
@@ -1051,10 +1044,7 @@ export async function writeActiveMonthDiskCheckpoint(options: {
       return false;
     }
     const dir = resolveSafeDiskCacheDir(options.runtimeBaseDir, true);
-    const target = path.join(
-      dir,
-      `token-usage-${options.checkpoint.month}.active.v${DISK_CACHE_VERSION}.json`,
-    );
+    const target = activeMonthDiskCheckpointPath(dir, options.checkpoint.month);
     const prior = fs.lstatSync(target, { throwIfNoEntry: false });
     if (prior && !prior.isFile()) return false;
     const candidate = path.join(
@@ -1286,10 +1276,7 @@ export async function removeActiveMonthDiskCheckpoint(
 ): Promise<void> {
   try {
     const dir = resolveSafeDiskCacheDir(runtimeBaseDir, false);
-    const target = path.join(
-      dir,
-      `token-usage-${month}.active.v${DISK_CACHE_VERSION}.json`,
-    );
+    const target = activeMonthDiskCheckpointPath(dir, month);
     const st = await fs.promises.lstat(target);
     if (st.isFile()) {
       await fs.promises.unlink(target);
@@ -1310,5 +1297,8 @@ export function _getActiveMonthDiskCheckpointPathForTest(
   runtimeBaseDir: string,
   month: string,
 ): string {
-  return getActiveMonthDiskCheckpointPath(runtimeBaseDir, month);
+  return activeMonthDiskCheckpointPath(
+    resolveSafeDiskCacheDir(runtimeBaseDir, false),
+    month,
+  );
 }
