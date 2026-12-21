@@ -395,7 +395,7 @@ verify_no_uncovered_java_diff() {
 
 verify_inherited_java_gate_on_first_parent() {
   local release_sha="$1"
-  local is_main_ref="$2"
+  local require_inherited_gate="$2"
   local reason="$3"
 
   local main_runs_json main_runs_count
@@ -482,7 +482,7 @@ verify_inherited_java_gate_on_first_parent() {
     cursor="${last_parent_sha}"
   done
 
-  if [[ "${is_main_ref}" != "true" ]]; then
+  if [[ "${require_inherited_gate}" != "true" ]]; then
     echo "::notice::${reason}; no inherited main Managed Agent Java gate run found for non-main ref (${release_sha}); build_managed_runtime will verify packaging and surface parity."
     return 0
   fi
@@ -1425,6 +1425,8 @@ BODY
 
     if [[ -n "${selected_run}" ]]; then
       run_id="$(jq -r '.id' <<< "${selected_run}")"
+      run_event="$(jq -r '.event // ""' <<< "${selected_run}")"
+      run_branch="$(jq -r '.head_branch // ""' <<< "${selected_run}")"
       run_status="$(jq -r '.status // "unknown"' <<< "${selected_run}")"
       run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       run_url="$(jq -r '.html_url // ""' <<< "${selected_run}")"
@@ -1439,9 +1441,13 @@ BODY
           exit 0
           ;;
         skipped)
+          require_inherited_gate="${is_main_ref}"
+          if [[ "${run_event}" == "push" && "${run_branch}" == "main" ]]; then
+            require_inherited_gate="true"
+          fi
           verify_inherited_java_gate_on_first_parent \
             "${release_sha}" \
-            "${is_main_ref}" \
+            "${require_inherited_gate}" \
             "Managed Agent gate run ${run_id} for ${release_sha} skipped Java checks (tier=none)"
           exit 0
           ;;
@@ -1461,7 +1467,7 @@ BODY
     if grep -Eiq '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' <<< "${commit_message}"; then
       verify_inherited_java_gate_on_first_parent \
         "${release_sha}" \
-        "${is_main_ref}" \
+        "true" \
         "Commit ${release_sha} carries a skip-CI directive"
       exit 0
     fi

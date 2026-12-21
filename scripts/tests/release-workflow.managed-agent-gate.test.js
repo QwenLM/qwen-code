@@ -528,26 +528,44 @@ cat "${join(dir, 'commit-msg.txt')}"
       ).toBe(0);
       expect(foundOnPage2.stdout).toContain(`ancestor ${shaJava} (run 800:`);
 
-      // If even shaJava only ran tier=none (no executed Java gate anywhere), must fail closed.
-      const allNone = runGateCheck({
-        releaseSha: shaHead,
-        shaRuns: [
-          mkRun(802, shaHead, 'completed', 'success', '2026-12-10T00:02:00Z'),
-        ],
-        mainRuns: newerMainRuns,
-        runsBySha: {
-          [shaDoc]: [
-            mkRun(801, shaDoc, 'completed', 'success', '2026-12-10T00:01:00Z'),
+      // If even shaJava only ran tier=none (no executed Java gate anywhere), must fail closed
+      // regardless of whether ref was passed as 'main' or as the full 40-char commit SHA.
+      for (const releaseRef of ['main', shaHead]) {
+        const allNone = runGateCheck({
+          releaseSha: shaHead,
+          releaseRef,
+          shaRuns: [
+            mkRun(802, shaHead, 'completed', 'success', '2026-12-10T00:02:00Z'),
           ],
-          [shaJava]: [
-            mkRun(800, shaJava, 'completed', 'success', '2026-12-10T00:00:00Z'),
-          ],
-        },
-        commitsByCursor: pagedCommits,
-        jobsByRunId: { 802: NONE_JOBS, 801: NONE_JOBS, 800: NONE_JOBS },
-      });
-      expect(allNone.status).toBe(1);
-      expect(allNone.stdout).toContain('executing SDK Java (fast|full)');
+          mainRuns: newerMainRuns,
+          runsBySha: {
+            [shaDoc]: [
+              mkRun(
+                801,
+                shaDoc,
+                'completed',
+                'success',
+                '2026-12-10T00:01:00Z',
+              ),
+            ],
+            [shaJava]: [
+              mkRun(
+                800,
+                shaJava,
+                'completed',
+                'success',
+                '2026-12-10T00:00:00Z',
+              ),
+            ],
+          },
+          commitsByCursor: pagedCommits,
+          jobsByRunId: { 802: NONE_JOBS, 801: NONE_JOBS, 800: NONE_JOBS },
+        });
+        expect(allNone.status, `releaseRef=${releaseRef}`).toBe(1);
+        expect(allNone.stdout, `releaseRef=${releaseRef}`).toContain(
+          'executing SDK Java (fast|full)',
+        );
+      }
     });
 
     it('handles [skip ci] commits on main, non-main refs, dry_run, force_skip_tests, and API failures', () => {
