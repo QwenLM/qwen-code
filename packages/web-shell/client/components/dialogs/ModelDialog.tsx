@@ -3,11 +3,13 @@ import {
   ModelRefreshError,
   type ModelRefreshState,
 } from '../ModelRefreshControl';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { SearchIcon } from 'lucide-react';
 import { useConnection } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../../i18n';
 import { useFilterInput } from '../../hooks/useFilterInput';
+import { validChannelKey } from '../../utils/model-channel';
+import { ModelChannelsEnabledContext } from '../../ModelChannelsEnabledContext';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { dp } from './dialogStyles';
 import styles from './ModelDialog.module.css';
@@ -37,6 +39,7 @@ export interface ModelDialogModel {
   id: string;
   baseModelId?: string;
   label?: string;
+  channelKey?: string;
   authType?: string;
   contextWindow?: number;
   modalities?: {
@@ -127,6 +130,7 @@ function getModelKey(model: ModelDialogModel): string {
     model.id,
     model.baseUrl ?? '',
     model.envKey ?? '',
+    model.channelKey ?? '',
   ].join('\0');
 }
 
@@ -151,6 +155,7 @@ export function ModelDialog({
   defaultOptionLabel,
 }: ModelDialogProps) {
   const connection = useConnection();
+  const showModelChannels = useContext(ModelChannelsEnabledContext);
   const currentModel =
     currentModelId ?? (mode === 'main' ? connection.currentModel : '') ?? '';
   const allModels = useMemo(() => {
@@ -362,6 +367,9 @@ export function ModelDialog({
           const isCurrent = index === currentIdx;
           const isDefaultOption = model.id === '';
           const authType = getAuthType(model);
+          const channelKey = showModelChannels
+            ? validChannelKey(model.channelKey)
+            : undefined;
           const host =
             !isDefaultOption &&
             !model.disabled &&
@@ -378,6 +386,7 @@ export function ModelDialog({
             }
           }
           const hasMeta =
+            Boolean(channelKey) ||
             Boolean(host) ||
             capabilityHints.length > 0 ||
             Boolean(model.disabled) ||
@@ -407,6 +416,11 @@ export function ModelDialog({
               <span className={styles.label}>{getModelName(model)}</span>
               {hasMeta ? (
                 <span className={styles.meta}>
+                  {channelKey ? (
+                    <bdi className={styles.badge} data-model-channel-key="">
+                      #{channelKey.slice(0, 8)}
+                    </bdi>
+                  ) : null}
                   {host ? (
                     <span className={styles.host} title={host}>
                       {host}

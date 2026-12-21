@@ -302,8 +302,12 @@ export class ConversationWorkspace {
   async inspectStandaloneDirectory(
     storageSessionId: string,
     expected?: ConversationDirectoryIdentity,
+    observedRootInode?: number,
   ): Promise<StandaloneDirectoryInspection> {
-    const root = await this.revalidateStandaloneRoot();
+    const root =
+      observedRootInode === undefined
+        ? await this.revalidateStandaloneRoot()
+        : { ...(await this.getRootIdentity()), inode: observedRootInode };
     try {
       const identity = await inspectConversationDirectoryIdentity(
         root,

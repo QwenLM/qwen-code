@@ -360,4 +360,46 @@ describe('autofix-pr-settings-model', () => {
     const fallback = getAutofixPrSettingsMessages('unknown-locale');
     expect(fallback.title).toBe(getAutofixPrSettingsMessages('en').title);
   });
+
+  it('translates every message key for every locale whose settings-list keys are translated', () => {
+    const en = getAutofixPrSettingsMessages('en');
+    // Pure numeric formatters emit the same "${count} / ${max}" text in every
+    // locale; every other key must differ from the English fallback tier.
+    const localeIndependentFormatters = new Set([
+      'fallbackLimitHint',
+      'charCount',
+    ]);
+
+    const untranslated: string[] = [];
+    for (const locale of ['zh-CN', 'zh-TW', 'ru'] as const) {
+      const localized = getAutofixPrSettingsMessages(
+        locale,
+      ) as unknown as Record<string, unknown>;
+      for (const [key, enValue] of Object.entries(
+        en as unknown as Record<string, unknown>,
+      )) {
+        const localeValue = localized[key];
+        if (typeof enValue === 'string') {
+          if (localeValue === enValue) untranslated.push(`${locale}.${key}`);
+        } else if (typeof enValue === 'function') {
+          if (localeIndependentFormatters.has(key)) continue;
+          const format = enValue as (...args: unknown[]) => string;
+          const localizedFormat = localeValue as (...args: unknown[]) => string;
+          if (format('m(p)', 8) === localizedFormat('m(p)', 8)) {
+            untranslated.push(`${locale}.${key}`);
+          }
+        } else if (enValue && typeof enValue === 'object') {
+          const localizedNested = localeValue as Record<string, unknown>;
+          for (const [nestedKey, nestedValue] of Object.entries(
+            enValue as Record<string, unknown>,
+          )) {
+            if (localizedNested[nestedKey] === nestedValue) {
+              untranslated.push(`${locale}.${key}.${nestedKey}`);
+            }
+          }
+        }
+      }
+    }
+    expect(untranslated).toEqual([]);
+  });
 });

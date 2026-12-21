@@ -58,6 +58,7 @@ export interface ServeArgs {
   'managed-only'?: boolean;
   'managed-data-dir'?: string;
   'managed-approval-mode'?: string;
+  'reset-local-storage'?: boolean;
   'managed-db-url'?: string;
   'managed-db-username'?: string;
   'managed-db-password'?: string;

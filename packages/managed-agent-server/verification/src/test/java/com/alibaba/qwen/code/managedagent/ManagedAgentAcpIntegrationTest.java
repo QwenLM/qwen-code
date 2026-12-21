@@ -89,6 +89,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BooleanSupplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -2772,6 +2773,7 @@ class ManagedAgentAcpIntegrationTest {
             WebSocket otherTenantWs = connectWs(otherTenantCollector, "ws-cap-other", ACTOR);
             otherTenantWs.sendClose(WebSocket.NORMAL_CLOSURE, "done").get(5, TimeUnit.SECONDS);
             otherTenantCollector.awaitCloseCode();
+            awaitCondition(() -> countPreInitSlots("ws-cap-other") == 0);
 
             // 1. Initializing one socket releases its pre-init slot -> one more upgrade succeeds.
             opened.getFirst().sendText("""
@@ -2810,6 +2812,8 @@ class ManagedAgentAcpIntegrationTest {
             WsCollector victimCollector = collectors.removeLast();
             victim.sendClose(WebSocket.NORMAL_CLOSURE, "free").get(5, TimeUnit.SECONDS);
             victimCollector.awaitCloseCode();
+            // Client receives the close frame before Tomcat finishes invoking afterConnectionClosed.
+            awaitCondition(() -> countPreInitSlots(capTenant) == 31);
             Map<String, Object> wsAttrs = new HashMap<>();
             assertThat(interceptor.beforeHandshake(new ServletServerHttpRequest(servletReq),
                     serverResp, wsHandler, wsAttrs)).isTrue();
@@ -2818,6 +2822,7 @@ class ManagedAgentAcpIntegrationTest {
             // Second call is a no-op (exact-once release) and slot is now free for a real WebSocket upgrade.
             interceptor.afterHandshake(new ServletServerHttpRequest(servletReq),
                     serverResp, wsHandler, new IOException("upgrade failed again"));
+            assertThat(countPreInitSlots(capTenant)).isEqualTo(31);
 
             // 3. Init-timeout close releases its slot cleanly so a subsequent upgrade succeeds.
             ReflectionTestUtils.setField(wsHandler, "initTimeout", Duration.ofMillis(120));
@@ -2825,6 +2830,7 @@ class ManagedAgentAcpIntegrationTest {
             connectWs(timedOutCollector, capTenant, ACTOR);
             assertThat(timedOutCollector.awaitCloseCode()).isEqualTo(1008);
             ReflectionTestUtils.setField(wsHandler, "initTimeout", originalTimeout);
+            awaitCondition(() -> countPreInitSlots(capTenant) == 31);
 
             WsCollector recoveredCollector = new WsCollector();
             WebSocket recovered = connectWs(recoveredCollector, capTenant, ACTOR);
@@ -2845,6 +2851,13 @@ class ManagedAgentAcpIntegrationTest {
                 } catch (Exception ignored) {
                     // Best-effort wait so pre-init slots release before subsequent tests.
                 }
+            }
+            try {
+                awaitCondition(() -> countPreInitSlots(capTenant) == 0 && countPreInitSlots("ws-cap-other") == 0);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+            } catch (AssertionError ignored) {
+                // Best-effort drain without masking a primary test failure.
             }
         }
     }
@@ -3702,6 +3715,21 @@ class ManagedAgentAcpIntegrationTest {
             }
         }
         return total;
+    }
+
+    private int countPreInitSlots(String tenantId) {
+        ReentrantLock lock = (ReentrantLock) ReflectionTestUtils.getField(wsHandler, "preInitLock");
+        @SuppressWarnings("unchecked")
+        Map<String, Integer> byTenant = (Map<String, Integer>) ReflectionTestUtils.getField(
+                wsHandler, "preInitByTenant");
+        assertThat(lock).isNotNull();
+        assertThat(byTenant).isNotNull();
+        lock.lock();
+        try {
+            return byTenant.getOrDefault(tenantId, 0);
+        } finally {
+            lock.unlock();
+        }
     }
 
     private static void awaitCondition(BooleanSupplier condition) throws InterruptedException {

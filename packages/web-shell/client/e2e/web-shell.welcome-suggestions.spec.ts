@@ -393,6 +393,50 @@ test('keeps an unsent shell command when a suggestion is selected', async ({
   expect(daemon.promptRequests()).toHaveLength(0);
 });
 
+test('opens the full welcome suggestion tooltip immediately', async ({
+  page,
+  baseURL,
+}) => {
+  const title = 'Review reporting scopes';
+  const description = 'Compare totals across the selected datasets.';
+  const plainTitle = 'Check the quality report';
+  await openHarness(page, baseURL!, {
+    generate: async () =>
+      suggestionEvents(
+        JSON.stringify([
+          { title, description, prompt: 'Review the reporting scopes' },
+          { title: plainTitle, prompt: 'Review the quality report' },
+        ]),
+      ),
+  });
+  await refreshButton(page).click();
+
+  const card = defaultList(page).getByRole('button', { name: title });
+  const tooltip = page.locator(
+    '[data-web-shell-portal-root] [data-slot="tooltip-content"]',
+  );
+  await expect(card).toBeVisible();
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 10_000);
+  await card.hover();
+  await page.clock.runFor(16);
+  await expect(card).not.toHaveAttribute('title');
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip.getByRole('tooltip')).toHaveText(
+    `${title} — ${description}`,
+  );
+  await page.clock.resume();
+  await page.mouse.move(1, 1, { steps: 5 });
+  await expect(tooltip).toBeHidden();
+
+  const plainCard = defaultList(page).getByRole('button', { name: plainTitle });
+  await plainCard.focus();
+  await expect(tooltip.getByRole('tooltip')).toHaveText(plainTitle);
+  await plainCard.press('Escape');
+  await expect(tooltip).toBeHidden();
+  await expect(plainCard).toBeFocused();
+});
+
 for (const render of [undefined, 'custom'] as const) {
   test(`inserts an editable draft with the ${render ?? 'default'} renderer`, async ({
     page,
