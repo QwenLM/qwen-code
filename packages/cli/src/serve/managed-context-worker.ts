@@ -30,11 +30,16 @@ import { parseManagedExtensionPin } from '@qwen-code/qwen-code-core/managed-runt
 import {
   type ManagedToolSet,
   type ManagedToolSetResolver,
-  createManagedToolSet,
   ManagedToolExecutor,
   realpathDeepestExisting,
   type ManagedShellCapturePublisher,
 } from './managed-runtime-tool-executor.js';
+import {
+  ManagedToolSetCache,
+  pickManagedToolMap,
+  readCurrentProcessGroupId,
+  restrictManagedToolMapToResident,
+} from './managed-tool-set-cache.js';
 import { ManagedExtensionProcessOwners } from './managed-extension-process.js';
 import { stageManagedExtensionManifests } from './managed-extension-manifests.js';
 
@@ -44,9 +49,7 @@ import {
   mkdirSync,
   type BigIntStats,
 } from 'node:fs';
-import { execFileSync } from 'node:child_process';
 import path from 'node:path';
-import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import {
   computeManagedContextDigest,
   normalizeWorkspaceRelativePath,
@@ -428,11 +431,7 @@ export function registerManagedContextRoutes(
     : undefined;
   if (extensionConfiguration && !ledger && processDirectory) {
     mkdirSync(processDirectory, { recursive: true, mode: 0o700 });
-    const pgid = Number(
-      execFileSync('/bin/ps', ['-o', 'pgid=', '-p', String(process.pid)], {
-        encoding: 'utf8',
-      }).trim(),
-    );
+    const pgid = readCurrentProcessGroupId();
     if (!Number.isSafeInteger(pgid) || pgid < 2)
       throw new Error('Worker process group is unavailable.');
     ledger = ManagedRuntimeLedger.create({
@@ -456,7 +455,32 @@ export function registerManagedContextRoutes(
     : undefined;
   const foregroundOnly = transport !== undefined && !extensionConfiguration;
   const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
-  const activations = new WorkspaceActivations();
+  const extensionAssetKeysBySession = new Map<string, Set<string>>();
+  const toolSetCache = new ManagedToolSetCache({
+    onEvict: (evictedKey) => {
+      for (const [sid, keys] of extensionAssetKeysBySession) {
+        if (keys.delete(evictedKey) && keys.size === 0) {
+          extensionAssetKeysBySession.delete(sid);
+        }
+      }
+    },
+  });
+  const activations = new WorkspaceActivations({
+    onRelease: (sessionId) => {
+      toolSetCache.evict(runtimeSessionKey(boot.runtimeInstanceId, sessionId));
+      const assetKeys = extensionAssetKeysBySession.get(sessionId);
+      if (!assetKeys) return;
+      extensionAssetKeysBySession.delete(sessionId);
+      for (const assetKey of assetKeys) {
+        const stillReferenced = [...extensionAssetKeysBySession.values()].some(
+          (keys) => keys.has(assetKey),
+        );
+        if (!stillReferenced) {
+          toolSetCache.evict(assetKey);
+        }
+      }
+    },
+  });
   const installableCapturePublisher =
     capturePublisher instanceof RemoteShellResultPublisher;
   const publisherMode = resolveManagedShellPublisherMode({
@@ -662,7 +686,7 @@ export function registerManagedContextRoutes(
     }
     const binding = installations.installed(sessionId);
     const directory = binding && (await mount.resolve(binding.cwdRelative));
-    if (directory === undefined) {
+    if (directory === undefined || !isActive()) {
       return undefined;
     }
     return { directory, isActive };
@@ -681,13 +705,12 @@ export function registerManagedContextRoutes(
         reference.sessionId,
       );
       const createBaseToolSet = (): ManagedToolSet => ({
-        ...sessionIdContext.run(sessionId, () =>
-          createManagedToolSet(
-            directory,
-            sessionId,
-            requiresActivation ? boot.mountRoot : directory,
-          ),
-        ),
+        ...toolSetCache.getOrCreate({
+          sessionId,
+          directory,
+          workspaceRoot: requiresActivation ? boot.mountRoot : directory,
+          resident,
+        }),
         isActive,
       });
       let toolSet: ManagedToolSet;
@@ -700,18 +723,17 @@ export function registerManagedContextRoutes(
           isActive,
           createBaseToolSet,
         );
+        if (resident) {
+          toolSet = {
+            ...toolSet,
+            tools: restrictManagedToolMapToResident(toolSet.tools),
+          };
+        }
       } else {
         toolSet = createBaseToolSet();
       }
       return {
         ...toolSet,
-        tools: resident
-          ? new Map(
-              [...toolSet.tools].filter(([name]) =>
-                ['read_file', 'write_file', 'edit'].includes(name),
-              ),
-            )
-          : toolSet.tools,
         isActive: toolSet.isActive ?? isActive,
       };
     },
@@ -821,6 +843,10 @@ export function registerManagedContextRoutes(
       ledger,
       sshForegroundOnly: shellForegroundOnly,
       directoryForSession: resolveSessionDirectory,
+      onClose: () => {
+        extensionAssetKeysBySession.clear();
+        toolSetCache.clear();
+      },
     },
   );
   if (!shellForegroundOnly) {
@@ -1273,28 +1299,43 @@ export function registerManagedContextRoutes(
         parseManagedExtensionPin(context['pin']),
       );
       const active = () => baseActive() && !runtime.isChanging(logicalId);
+      if (!active()) {
+        return {
+          sessionId: runtimeSessionKey(
+            boot.runtimeInstanceId,
+            reference.sessionId,
+          ),
+          admitsDirectory: () => false,
+          tools: new Map(),
+          isActive: active,
+        };
+      }
       if (
         invocation.toolName === 'read_file' ||
         invocation.toolName === 'glob'
       ) {
-        const assetTools = createManagedToolSet(
-          selected.assetRoot,
-          runtimeSessionKey(
-            boot.runtimeInstanceId,
-            logicalId +
-              '/' +
-              parseManagedExtensionPin(context['pin']).extensionId,
-          ),
-          selected.assetRoot,
+        const assetKey = runtimeSessionKey(
+          boot.runtimeInstanceId,
+          logicalId +
+            '/' +
+            parseManagedExtensionPin(context['pin']).extensionId,
         );
+        const assetTools = toolSetCache.getOrCreate({
+          sessionId: assetKey,
+          directory: selected.assetRoot,
+          workspaceRoot: selected.assetRoot,
+          resident: false,
+        });
+        let trackedKeys = extensionAssetKeysBySession.get(reference.sessionId);
+        if (!trackedKeys) {
+          trackedKeys = new Set();
+          extensionAssetKeysBySession.set(reference.sessionId, trackedKeys);
+        }
+        trackedKeys.add(assetKey);
         return {
           ...assetTools,
           extensionAssets: true,
-          tools: new Map(
-            [...assetTools.tools].filter(
-              ([name]) => name === invocation.toolName,
-            ),
-          ),
+          tools: pickManagedToolMap(assetTools.tools, invocation.toolName),
           isActive: active,
         };
       }
