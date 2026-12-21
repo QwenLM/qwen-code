@@ -84,18 +84,27 @@ export async function exportHistory(ctx: PortableContext, sessionId: string) {
       );
     throw error;
   }
-  if (sessionLiveOnBridge(runtime.bridge, sessionId)) {
-    const summary = runtime.bridge.getSessionSummary(sessionId);
-    check(
-      summary.activeWorkState !== 'active' &&
-        !summary.hasActivePrompt &&
-        !summary.pendingPromptCount &&
-        !summary.hasRunningBackgroundTasks &&
-        !summary.parentSessionId,
-      'session_busy',
-      'Wait until the session is idle.',
-      409,
-    );
+  const { bridge } = runtime;
+  if (sessionLiveOnBridge(bridge, sessionId)) {
+    const assertIdle = () => {
+      const summary = bridge.getSessionSummary(sessionId);
+      check(
+        summary.activeWorkState !== 'active' &&
+          !summary.hasActivePrompt &&
+          !summary.pendingPromptCount &&
+          !summary.hasRunningBackgroundTasks &&
+          !summary.parentSessionId,
+        'session_busy',
+        'Wait until the session is idle.',
+        409,
+      );
+    };
+    assertIdle();
+    if (bridge.flushSessionTranscript) {
+      await bridge.flushSessionTranscript(sessionId);
+      assertCurrent();
+      assertIdle();
+    }
   }
   const path = service.getSessionTranscriptPath(sessionId);
   const before = await lstat(path);

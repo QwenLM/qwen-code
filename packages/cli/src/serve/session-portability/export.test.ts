@@ -7,6 +7,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import {
+  appendFile,
   mkdir,
   mkdtemp,
   readFile,
@@ -76,6 +77,19 @@ async function setup() {
     request(app).get(`/workspaces/${id}/session/${sessionId}/bundle`);
   const query = { workspaceGeneration: selected.generationGuard.id };
   return { deps, selected, query, download, original, transcript };
+}
+
+function idleSummary(workspaceCwd: string) {
+  return {
+    sessionId,
+    workspaceCwd,
+    createdAt: new Date().toISOString(),
+    clientCount: 1,
+    activeWorkState: 'idle' as const,
+    hasActivePrompt: false,
+    pendingPromptCount: 0,
+    hasRunningBackgroundTasks: false,
+  };
 }
 
 async function unpack(body: Buffer) {
@@ -227,25 +241,67 @@ describe('workspace session history export', () => {
 
   it('blocks export during a side request and allows it once idle', async () => {
     const { selected, query, download } = await setup();
-    const summary = {
-      sessionId,
-      workspaceCwd: selected.workspaceCwd,
-      createdAt: new Date().toISOString(),
-      clientCount: 1,
-      hasActivePrompt: false,
-      pendingPromptCount: 0,
-      hasRunningBackgroundTasks: false,
-    };
+    const summary = idleSummary(selected.workspaceCwd);
+    const active = { ...summary, activeWorkState: 'active' as const };
+    const flush = vi.fn(async () => {});
+    selected.bridge.flushSessionTranscript = flush;
     const getSummary = vi.spyOn(selected.bridge, 'getSessionSummary');
-    getSummary.mockReturnValue({ ...summary, activeWorkState: 'active' });
+    getSummary.mockReturnValue(active);
     const busy = await download().query(query).expect(409);
     expect(busy.body.code).toBe('session_busy');
+    expect(flush).not.toHaveBeenCalled();
 
-    getSummary.mockReturnValue({ ...summary, activeWorkState: 'idle' });
+    getSummary.mockReturnValue(summary);
+    flush.mockImplementationOnce(async () => {
+      getSummary.mockReturnValue(active);
+    });
+    const busyAfterFlush = await download().query(query).expect(409);
+    expect(busyAfterFlush.body.code).toBe('session_busy');
+
+    getSummary.mockReturnValue(summary);
     await download()
       .query(query)
       .expect(200)
       .expect('Content-Type', /application\/zip/);
+  });
+
+  it('includes a queued turn result in the ZIP for a live idle session', async () => {
+    const { selected, query, download, transcript } = await setup();
+    const summary = idleSummary(selected.workspaceCwd);
+    vi.spyOn(selected.bridge, 'getSessionSummary').mockReturnValue(summary);
+    const turnResult = {
+      type: 'system',
+      subtype: 'turn_result',
+      sessionId,
+      uuid: 'turn-result',
+      parentUuid: 'assistant',
+      cwd: selected.workspaceCwd,
+      timestamp: summary.createdAt,
+      version: 'test',
+      systemPayload: {
+        promptId: `${sessionId}########1`,
+        state: 'completed',
+        stopReason: 'end_turn',
+        endedAt: Date.parse(summary.createdAt),
+        resultText: 'Report created',
+      },
+    };
+    const flush = vi.fn(async () => {
+      await appendFile(transcript, JSON.stringify(turnResult) + '\n');
+    });
+    selected.bridge.flushSessionTranscript = flush;
+    const { body } = await download()
+      .query(query)
+      .responseType('arraybuffer')
+      .expect(200);
+    const { records } = await unpack(body);
+    expect(records).toContainEqual(
+      expect.objectContaining({
+        subtype: 'turn_result',
+        systemPayload: turnResult.systemPayload,
+      }),
+    );
+    expect(flush).toHaveBeenCalledExactlyOnceWith(sessionId);
   });
 
   it('stops if the transcript changes during export', async () => {
