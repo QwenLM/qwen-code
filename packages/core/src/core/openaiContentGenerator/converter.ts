@@ -385,11 +385,6 @@ export function convertLlmToolParametersToOpenAI(
   return convertTypes(converted) as Record<string, unknown> | undefined;
 }
 
-/**
- * Convert Gemini tools to OpenAI format for API compatibility.
- * Handles both Gemini tools (using 'parameters' field) and MCP tools
- * (using 'parametersJsonSchema' field).
- */
 const openAIToolSchemaCache = new ToolSchemaCache<
   Record<string, unknown> | undefined
 >();
@@ -489,6 +484,18 @@ function convertGeminiParameters(
   );
 }
 
+/**
+ * Convert Gemini (`parameters`) and MCP (`parametersJsonSchema`) tool
+ * declarations to OpenAI Chat format.
+ *
+ * Converted `function.parameters` objects are reused across turns via a
+ * bounded content-addressed LRU cache (up to 512 distinct schemas, <=16 KiB
+ * each) and are deeply frozen (`Object.freeze`) to prevent cross-turn cache
+ * pollution without per-turn deep cloning. Callers and providers must copy
+ * rather than mutate `tool.function.parameters` in place; the returned tools
+ * array and per-tool `{ type, function }` wrapper objects are freshly created
+ * on every call.
+ */
 export async function convertLlmToolsToOpenAI(
   llmTools: ToolListUnion,
   schemaCompliance: SchemaComplianceMode = 'auto',

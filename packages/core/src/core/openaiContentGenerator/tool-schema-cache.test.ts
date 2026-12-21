@@ -179,6 +179,72 @@ describe('ToolSchemaCache', () => {
     expect(input.properties.nested.enum).toEqual(['a', 'b', 'c']);
   });
 
+  it('deep-freezes secondary mode outputs added to an existing cache entry', () => {
+    const cache = new ToolSchemaCache<Record<string, unknown>>();
+    const input = {
+      type: 'object',
+      properties: { value: { type: 'string' } },
+    };
+
+    cache.getOrCompute(input, 'json:auto:0', () => structuredClone(input));
+    const secondary = cache.getOrCompute(input, 'json:auto:1', () => ({
+      ...structuredClone(input),
+      additionalProperties: true,
+    }));
+
+    expect(Object.isFrozen(secondary)).toBe(true);
+    expect(Object.isFrozen(secondary['properties'])).toBe(true);
+    expect(() => {
+      secondary['additionalProperties'] = false;
+    }).toThrow(TypeError);
+    expect(() => {
+      (secondary['properties'] as Record<string, Record<string, unknown>>)[
+        'value'
+      ]!['type'] = 'number';
+    }).toThrow(TypeError);
+
+    const third = cache.getOrCompute(input, 'json:auto:1', () => ({
+      unexpected: true,
+    }));
+    expect(third).toBe(secondary);
+    expect(
+      (third['properties'] as Record<string, Record<string, unknown>>)[
+        'value'
+      ]!['type'],
+    ).toBe('string');
+  });
+
+  it('rejects non-exact JSON schemas before creating an entry so a later exact sibling cannot be poisoned', () => {
+    const cache = new ToolSchemaCache<Record<string, unknown>>();
+
+    const hiddenId: Record<string, unknown> = {
+      type: 'object',
+      properties: { v: { type: 'string' } },
+    };
+    Object.defineProperty(hiddenId, '$id', {
+      value: 'https://example.com/hidden-first',
+      enumerable: false,
+    });
+    const exactSibling = {
+      type: 'object',
+      properties: { v: { type: 'string' } },
+    };
+
+    const hiddenCompute = vi.fn(() => ({ source: 'hidden' }));
+    const exactCompute = vi.fn(() => ({ source: 'exact' }));
+
+    expect(cache.getOrCompute(hiddenId, 'm1', hiddenCompute)).toEqual({
+      source: 'hidden',
+    });
+    expect(cache.size).toBe(0);
+    expect(cache.getOrCompute(exactSibling, 'm1', exactCompute)).toEqual({
+      source: 'exact',
+    });
+    expect(hiddenCompute).toHaveBeenCalledTimes(1);
+    expect(exactCompute).toHaveBeenCalledTimes(1);
+    expect(cache.size).toBe(1);
+  });
+
   it('enforces bounded LRU eviction including WeakMap invalidation of evicted entries', () => {
     const cache = new ToolSchemaCache<Record<string, unknown>>({
       maxEntries: 2,

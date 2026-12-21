@@ -463,6 +463,46 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
     });
     expect(second[1]?.function.name).toBe('newly_visible');
     expect(relaxSchemaForFunctionCalling).toHaveBeenCalledTimes(1);
+
+    // Secondary-mode outputs computed for an already-cached schema are also deeply frozen
+    const secondaryMode = await convertLlmToolsToOpenAI(
+      toolsOf({
+        name: 'analyze',
+        description: 'DashScope mode',
+        parametersJsonSchema: schema,
+      }),
+      'auto',
+      true,
+    );
+    const secondaryParams = secondaryMode[0]!.function.parameters as Record<
+      string,
+      unknown
+    >;
+    expect(Object.isFrozen(secondaryParams)).toBe(true);
+    expect(() => {
+      secondaryParams['additionalProperties'] = false;
+    }).toThrow(TypeError);
+    expect(() => {
+      (
+        secondaryParams['properties'] as Record<string, Record<string, unknown>>
+      )['mode']!['type'] = 'number';
+    }).toThrow(TypeError);
+
+    const secondaryRepeat = await convertLlmToolsToOpenAI(
+      toolsOf({
+        name: 'analyze',
+        description: 'DashScope repeat',
+        parametersJsonSchema: schema,
+      }),
+      'auto',
+      true,
+    );
+    expect(secondaryRepeat[0]?.function.parameters).toEqual({
+      type: 'object',
+      properties: { mode: { type: 'string', enum: ['fast', 'accurate'] } },
+      required: ['mode'],
+      additionalProperties: true,
+    });
   });
 
   it('gracefully falls back without caching for cyclic, oversized, and abnormal schemas', async () => {
@@ -587,6 +627,72 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
     expect(JSON.stringify(await convertLlmToolsToOpenAI(healthy))).toBe(
       baselineHealthy,
     );
+  });
+
+  it('does not let a non-exact JSON schema seen first poison a later exact sibling', async () => {
+    const hiddenIdFirst: Record<string, unknown> = {
+      type: 'object',
+      properties: { value: { type: 'string', maxLength: 1999 } },
+    };
+    Object.defineProperty(hiddenIdFirst, '$id', {
+      value: 'https://qwen-code.test/hidden-id-first',
+      enumerable: false,
+    });
+    const exactSecond = {
+      type: 'object',
+      properties: { value: { type: 'string', maxLength: 1999 } },
+    };
+
+    const hiddenFirstResult = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'hidden_first', parametersJsonSchema: hiddenIdFirst }),
+    );
+    const exactSecondResult = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'exact_second', parametersJsonSchema: exactSecond }),
+    );
+    expect(
+      (
+        hiddenFirstResult[0]?.function.parameters as {
+          properties: { value: { maxLength?: number } };
+        }
+      ).properties.value.maxLength,
+    ).toBe(1999);
+    expect(
+      (
+        exactSecondResult[0]?.function.parameters as {
+          properties: { value: { maxLength?: number } };
+        }
+      ).properties.value.maxLength,
+    ).toBeUndefined();
+
+    const undefFirst = {
+      type: 'object',
+      properties: { a: { type: 'string' } },
+      additionalProperties: undefined,
+    };
+    const cleanSecond = {
+      type: 'object',
+      properties: { a: { type: 'string' } },
+    };
+    const undefFirstRes = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'undef_first', parametersJsonSchema: undefFirst }),
+      'auto',
+      true,
+    );
+    const cleanSecondRes = await convertLlmToolsToOpenAI(
+      toolsOf({ name: 'clean_second', parametersJsonSchema: cleanSecond }),
+      'auto',
+      true,
+    );
+    expect(
+      (undefFirstRes[0]?.function.parameters as Record<string, unknown>)[
+        'additionalProperties'
+      ],
+    ).toBeUndefined();
+    expect(
+      (cleanSecondRes[0]?.function.parameters as Record<string, unknown>)[
+        'additionalProperties'
+      ],
+    ).toBe(true);
   });
 
   it('produces byte-for-byte identical wire payloads to uncached conversion across all modes', async () => {
