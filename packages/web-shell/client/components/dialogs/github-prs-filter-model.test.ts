@@ -205,31 +205,21 @@ describe('github-prs-filter-model', () => {
   });
 
   it('recognizes conflicts, unresolved review threads, and failing verification in isPrNeedsAttention and supports ready_to_merge quick filter', () => {
-    const ready = makePr({
-      number: 201,
-      mergeable: 'mergeable',
-      verification: { status: 'passed' },
-    });
-    const conflicting = makePr({ number: 202, mergeable: 'conflicting' });
-    const unresolved = makePr({ number: 203, unresolvedReviewThreads: 2 });
-    const verifyFailed = makePr({
-      number: 204,
-      verification: { status: 'failed' },
-    });
-    const draftFlag = makePr({ number: 205, isDraft: true });
-    const merged = makePr({ number: 206, state: 'merged' });
-    const all = [
-      ready,
-      conflicting,
-      unresolved,
-      verifyFailed,
-      draftFlag,
-      merged,
+    const specs: Array<[number, Partial<FilterableGitHubPullRequest>]> = [
+      [201, { mergeable: 'mergeable', verification: { status: 'passed' } }],
+      [202, { mergeable: 'conflicting' }],
+      [203, { unresolvedReviewThreads: 2 }],
+      [204, { verification: { status: 'failed' } }],
+      [205, { isDraft: true }],
+      [206, { state: 'merged' }],
     ];
-
-    expect(
-      [ready, conflicting, unresolved, verifyFailed].map(isPrNeedsAttention),
-    ).toEqual([false, true, true, true]);
+    const all = specs.map(([number, extra]) => makePr({ number, ...extra }));
+    expect(all.slice(0, 4).map(isPrNeedsAttention)).toEqual([
+      false,
+      true,
+      true,
+      true,
+    ]);
     expect(all.map(isPrReadyToMerge)).toEqual([
       true,
       false,
@@ -238,31 +228,26 @@ describe('github-prs-filter-model', () => {
       false,
       false,
     ]);
-
-    expect(
+    const numbers = (
+      quickFilter: 'ready_to_merge' | 'attention',
+      sortOrder: 'updated' | 'attentionFirst',
+    ) =>
       filterAndSortPullRequests(all, {
         search: '',
-        quickFilter: 'ready_to_merge',
-        sortOrder: 'updated',
-      }).map((p) => p.number),
-    ).toEqual([201]);
+        quickFilter,
+        sortOrder,
+      }).map((p) => p.number);
+    expect(numbers('ready_to_merge', 'updated')).toEqual([201]);
     expect(
-      filterAndSortPullRequests(all, {
-        search: '',
-        quickFilter: 'attention',
-        sortOrder: 'attentionFirst',
-      })
-        .map((p) => p.number)
-        .sort((a, b) => a - b),
+      numbers('attention', 'attentionFirst').sort((a, b) => a - b),
     ).toEqual([202, 203, 204]);
   });
-
   it('enriches PR list items with live session activity while blocking stale-head verification carryover', () => {
     const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
     const HEAD_B = 'f6e5d4c3b2a1f6e5d4c3b2a1f6e5d4c3b2a1f6e5';
     const OBS = '2026-12-19T00:01:00Z';
     const url = (n: number) => `https://github.com/o/r/pull/${n}`;
-    const verification = (
+    const verify = (
       status: DaemonSessionPrVerification['status'],
       headSha = HEAD_A,
     ): DaemonSessionPrVerification => ({ status, headSha, updatedAt: OBS });
@@ -293,45 +278,45 @@ describe('github-prs-filter-model', () => {
       new Map([
         activity(301, {
           unresolvedReviewThreads: 1,
-          verification: verification(
-            'failed',
-            HEAD_A.slice(0, 7).toUpperCase(),
-          ),
+          verification: verify('failed', HEAD_A.slice(0, 7).toUpperCase()),
         }),
         activity(302, {
           unresolvedReviewThreads: 3,
-          verification: verification('failed'),
+          verification: verify('failed'),
         }),
         activity(303, {
           mergeable: 'conflicting',
-          verification: verification('running'),
+          verification: verify('running'),
         }),
       ]),
     );
-    // PR #301: matching head verification failure + unresolved threads -> attention, not ready.
     expect(enriched[0]).toMatchObject({
       headSha: HEAD_A,
       unresolvedReviewThreads: 1,
       verification: { status: 'failed' },
     });
-    expect(isPrNeedsAttention(enriched[0]!)).toBe(true);
-    expect(isPrReadyToMerge(enriched[0]!)).toBe(false);
-    // PR #302: stale-head activity pointing at HEAD_A does not poison HEAD_B.
+    expect([
+      isPrNeedsAttention(enriched[0]!),
+      isPrReadyToMerge(enriched[0]!),
+    ]).toEqual([true, false]);
     expect(enriched[1]?.verification).toBeUndefined();
     expect(enriched[1]?.unresolvedReviewThreads).toBeUndefined();
-    expect(isPrNeedsAttention(enriched[1]!)).toBe(false);
-    expect(isPrReadyToMerge(enriched[1]!)).toBe(true);
-    // PR #303: fallback mergeable='conflicting' from matching-head activity + running verification.
+    expect([
+      isPrNeedsAttention(enriched[1]!),
+      isPrReadyToMerge(enriched[1]!),
+    ]).toEqual([false, true]);
     expect(enriched[2]).toMatchObject({ mergeable: 'conflicting' });
-    expect(isPrNeedsAttention(enriched[2]!)).toBe(true);
-    expect(isPrReadyToMerge(enriched[2]!)).toBe(false);
-    // Verification missing headSha on a PR with a known headSha is ignored fail-closed.
+    expect([
+      isPrNeedsAttention(enriched[2]!),
+      isPrReadyToMerge(enriched[2]!),
+    ]).toEqual([true, false]);
     const missingVerifyHead = prAt(304, {
       verification: { status: 'failed' },
     });
-    expect(isPrNeedsAttention(missingVerifyHead)).toBe(false);
-    expect(isPrReadyToMerge(missingVerifyHead)).toBe(true);
-    // attentionFirst ranks verification-failed + review issues above single severe, review-only, and clean PRs.
+    expect([
+      isPrNeedsAttention(missingVerifyHead),
+      isPrReadyToMerge(missingVerifyHead),
+    ]).toEqual([false, true]);
     const failedAt = (
       number: number,
       updatedAt: number,
@@ -342,21 +327,18 @@ describe('github-prs-filter-model', () => {
         verification: { status: 'failed', headSha: HEAD_A },
         ...extra,
       });
-    const ranked = [
-      prAt(401, { updatedAt: 900 }),
-      prAt(402, { updatedAt: 800, unresolvedReviewThreads: 1 }),
-      failedAt(403, 700),
-      failedAt(404, 600, { unresolvedReviewThreads: 2 }),
-    ];
     expect(
-      filterAndSortPullRequests(ranked, {
-        search: '',
-        quickFilter: 'all',
-        sortOrder: 'attentionFirst',
-      }).map((p) => p.number),
+      filterAndSortPullRequests(
+        [
+          prAt(401, { updatedAt: 900 }),
+          prAt(402, { updatedAt: 800, unresolvedReviewThreads: 1 }),
+          failedAt(403, 700),
+          failedAt(404, 600, { unresolvedReviewThreads: 2 }),
+        ],
+        { search: '', quickFilter: 'all', sortOrder: 'attentionFirst' },
+      ).map((p) => p.number),
     ).toEqual([404, 403, 402, 401]);
   });
-
   it('breaks attentionFirst ties by PR number descending while updated stays pure updatedAt order', () => {
     const makeTie = (number: number) =>
       makePr({
@@ -365,38 +347,28 @@ describe('github-prs-filter-model', () => {
         reviewDecision: 'approved',
         updatedAt: 500,
       });
+    const sort = (
+      prs: FilterableGitHubPullRequest[],
+      sortOrder: 'attentionFirst' | 'updated',
+    ) =>
+      filterAndSortPullRequests(prs, {
+        search: '',
+        quickFilter: 'all',
+        sortOrder,
+      }).map((p) => p.number);
     const ascending = [makeTie(11), makeTie(12)];
     const descending = [makeTie(12), makeTie(11)];
-
-    expect(
-      filterAndSortPullRequests(ascending, {
-        search: '',
-        quickFilter: 'all',
-        sortOrder: 'attentionFirst',
-      }).map((p) => p.number),
-    ).toEqual([12, 11]);
-    expect(
-      filterAndSortPullRequests(descending, {
-        search: '',
-        quickFilter: 'all',
-        sortOrder: 'attentionFirst',
-      }).map((p) => p.number),
-    ).toEqual([12, 11]);
-
-    expect(
-      filterAndSortPullRequests(ascending, {
-        search: '',
-        quickFilter: 'all',
-        sortOrder: 'updated',
-      }).map((p) => p.number),
-    ).toEqual([11, 12]);
-    expect(
-      filterAndSortPullRequests(descending, {
-        search: '',
-        quickFilter: 'all',
-        sortOrder: 'updated',
-      }).map((p) => p.number),
-    ).toEqual([12, 11]);
+    expect([
+      sort(ascending, 'attentionFirst'),
+      sort(descending, 'attentionFirst'),
+    ]).toEqual([
+      [12, 11],
+      [12, 11],
+    ]);
+    expect([sort(ascending, 'updated'), sort(descending, 'updated')]).toEqual([
+      [11, 12],
+      [12, 11],
+    ]);
   });
 
   it('filters by quickFilter and sorts by attentionFirst or updated without mutating input', () => {
@@ -455,47 +427,35 @@ describe('github-prs-filter-model', () => {
   });
 
   it('formats stacked PR target branches when baseRefName is non-default', () => {
-    expect(
-      formatPrBranchDisplay({
-        headRefName: 'feat/part-2',
-        baseRefName: 'feat/part-1',
-      }),
-    ).toEqual({
-      text: 'feat/part-2 → feat/part-1',
-      isStacked: true,
-      baseRefName: 'feat/part-1',
-    });
-
-    expect(
-      formatPrBranchDisplay({
-        headRefName: 'feat/part-1',
-        baseRefName: 'main',
-      }),
-    ).toEqual({
-      text: 'feat/part-1',
-      isStacked: false,
-    });
-
-    expect(
-      formatPrBranchDisplay({
-        headRefName: 'feat/part-1',
-        baseRefName: 'master',
-      }),
-    ).toEqual({
-      text: 'feat/part-1',
-      isStacked: false,
-    });
-
-    expect(
-      formatPrBranchDisplay({
-        headRefName: 'feat/part-1',
-        baseRefName: 'develop',
-      }),
-    ).toEqual({
-      text: 'feat/part-1 → develop',
-      isStacked: true,
-      baseRefName: 'develop',
-    });
+    const cases: Array<
+      [string, string, ReturnType<typeof formatPrBranchDisplay>]
+    > = [
+      [
+        'feat/part-2',
+        'feat/part-1',
+        {
+          text: 'feat/part-2 → feat/part-1',
+          isStacked: true,
+          baseRefName: 'feat/part-1',
+        },
+      ],
+      ['feat/part-1', 'main', { text: 'feat/part-1', isStacked: false }],
+      ['feat/part-1', 'master', { text: 'feat/part-1', isStacked: false }],
+      [
+        'feat/part-1',
+        'develop',
+        {
+          text: 'feat/part-1 → develop',
+          isStacked: true,
+          baseRefName: 'develop',
+        },
+      ],
+    ];
+    for (const [headRefName, baseRefName, expected] of cases) {
+      expect(formatPrBranchDisplay({ headRefName, baseRefName })).toEqual(
+        expected,
+      );
+    }
   });
 
   it('drops stale server verification fields and compares server vs activity verification freshness', () => {
@@ -525,7 +485,6 @@ describe('github-prs-filter-model', () => {
     const stalePr = prAt(410, {
       verification: verify('failed', T0, 'bbbbbbb'),
     });
-    // Activity matches current head but has no verification: stale server verification must not survive.
     const enriched = enrichOne(stalePr, {
       observedAt: OBS,
       headSha: HEAD_A,
@@ -533,9 +492,10 @@ describe('github-prs-filter-model', () => {
       mergeable: 'mergeable',
     });
     expect(enriched.verification).toBeUndefined();
-    expect(isPrNeedsAttention(enriched)).toBe(false);
-    expect(isPrReadyToMerge(enriched)).toBe(true);
-    // Server-provided unresolved review threads survive when activity has none.
+    expect([isPrNeedsAttention(enriched), isPrReadyToMerge(enriched)]).toEqual([
+      false,
+      true,
+    ]);
     expect(
       enrichOne(prAt(413, { unresolvedReviewThreads: 4 }), {
         observedAt: OBS,
@@ -543,39 +503,34 @@ describe('github-prs-filter-model', () => {
         checks: 'passing',
       }).unresolvedReviewThreads,
     ).toBe(4);
-    // Without a matching activity entry, stale server verification is still stripped.
     const [unmatched] = enrichGitHubPullRequestsWithActivity(
       [stalePr],
       new Map([[URL(999), { observedAt: OBS, headSha: HEAD_A }]]),
     );
     expect(unmatched?.verification).toBeUndefined();
-    // Even with no activity map at all, stale server verification is stripped.
     expect(enrichOne(stalePr).verification).toBeUndefined();
-    // Newer server verification beats older activity verification.
-    const serverWins = enrichOne(
-      prAt(411, {
-        verification: verify('failed', T2, HEAD_A.slice(0, 7)),
-      }),
-      {
-        observedAt: T1,
-        headSha: HEAD_A,
-        verification: verify('passed', T1),
-      },
-    );
-    expect(serverWins.verification?.status).toBe('failed');
-    // Newer activity verification beats older server verification.
-    const activityWins = enrichOne(
-      prAt(412, {
-        verification: verify('failed', '2026-12-19T00:30:00Z'),
-      }),
-      {
-        observedAt: T1,
-        headSha: HEAD_A,
-        verification: verify('passed', T1),
-      },
-    );
-    expect(activityWins.verification?.status).toBe('passed');
-    // A stale session-cache count of 0 must not override the refreshed list's explicit 2.
+    expect(
+      enrichOne(
+        prAt(411, { verification: verify('failed', T2, HEAD_A.slice(0, 7)) }),
+        {
+          observedAt: T1,
+          headSha: HEAD_A,
+          verification: verify('passed', T1),
+        },
+      ).verification?.status,
+    ).toBe('failed');
+    expect(
+      enrichOne(
+        prAt(412, {
+          verification: verify('failed', '2026-12-19T00:30:00Z'),
+        }),
+        {
+          observedAt: T1,
+          headSha: HEAD_A,
+          verification: verify('passed', T1),
+        },
+      ).verification?.status,
+    ).toBe('passed');
     const refreshedWin = enrichOne(prAt(414, { unresolvedReviewThreads: 2 }), {
       observedAt: '2026-12-19T00:01:00Z',
       headSha: HEAD_A,

@@ -3,7 +3,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,7 +21,6 @@ import {
 } from '../server/pr-watch-store.js';
 import { createServeApp } from '../server.js';
 import type { ServeOptions } from '../types.js';
-
 vi.mock('@qwen-code/qwen-code-core/utils/github-prs.js', async () => {
   const actual = await vi.importActual<
     typeof import('@qwen-code/qwen-code-core/utils/github-prs.js')
@@ -32,25 +30,21 @@ vi.mock('@qwen-code/qwen-code-core/utils/github-prs.js', async () => {
     fetchGitHubPullRequests: vi.fn(),
   };
 });
-
 const fetchGitHubPullRequestsMock = vi.mocked(fetchGitHubPullRequests);
 const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const TOKEN = 'managed-local-prs-token';
 const tempDirs: string[] = [];
-
 afterEach(async () => {
   vi.clearAllMocks();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
 });
-
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
 }
-
 function makeBridge(): AcpSessionBridge {
   return {
     isChannelLive: vi.fn(() => false),
@@ -65,7 +59,6 @@ function makeBridge(): AcpSessionBridge {
     shutdown: vi.fn(async () => {}),
   } as unknown as AcpSessionBridge;
 }
-
 describe('createServeApp managed-local GitHub PR enrichment wiring', () => {
   it('passes managed-local scoped prWatchUiDirOptions so unbound PR rows enrich from the scoped watch-ui dir', async () => {
     const workspaceDir = makeTempDir('managed-prs-ws-');
@@ -105,7 +98,6 @@ describe('createServeApp managed-local GitHub PR enrichment wiring', () => {
       kind: 'ok',
       pullRequests: [pr],
     });
-
     const opts: ServeOptions = {
       hostname: '127.0.0.1',
       port: 4170,

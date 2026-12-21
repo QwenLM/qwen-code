@@ -79,7 +79,137 @@ function MemoView() {
   );
 }
 
+const stateWorkspaces = [
+  {
+    id: 'w1',
+    cwd: '/w1',
+    trusted: true,
+    primary: true,
+    kind: 'ordinary' as const,
+  },
+];
+let captured: ReturnType<typeof usePrGroups> | undefined;
+function Probe({ version }: { version: number }) {
+  const refresh = useMemo(() => new Map([['w1', version]]), [version]);
+  captured = usePrGroups([], stateWorkspaces, refresh);
+  return null;
+}
+function viewState() {
+  const { groups, confirmedCwds } = captured!;
+  const links = groups
+    .flatMap((g) => g.links)
+    .map((l) => {
+      const a = l.activity;
+      return `${l.sessionId}:${
+        a?.verification?.status ??
+        (a?.reviewDecision === null
+          ? 'cleared'
+          : (a?.reviewDecision ?? a?.checks ?? 'none'))
+      }`;
+    });
+  return {
+    confirmed: String(confirmedCwds.has('/w1')),
+    links: links.join(','),
+  };
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((r) => {
+    resolve = r;
+  });
+  return { promise, resolve };
+}
+it('merges partial binding snapshots, preserves uncovered links, and withholds confirmation until complete', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const link = (sessionId: string, activity: object) => ({
+    url: 'https://github.com/o/r/pull/1',
+    kind: 'binding' as const,
+    sessionId,
+    activity: { observedAt: at, checks: 'passing', ...activity },
+  });
+  load
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [
+        link('verify', {
+          verification: { status: 'failed', updatedAt: at },
+        }),
+        link('bind', { reviewDecision: null }),
+      ],
+    })
+    .mockResolvedValueOnce({
+      partial: true,
+      bindingsPartial: true,
+      links: [],
+    })
+    .mockResolvedValueOnce({
+      partial: false,
+      links: [link('verify', { reviewDecision: 'approved' })],
+    });
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState()).toEqual({
+      confirmed: 'false',
+      links: 'verify:failed,bind:cleared',
+    });
+    await act(async () => root.render(<Probe version={2} />));
+    expect(viewState()).toEqual({
+      confirmed: 'true',
+      links: 'verify:approved',
+    });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+it('refetches after a superseded refresh settles and never confirms the stale result as latest', async () => {
+  load.mockReset();
+  const at = '2026-12-21T10:00:00Z';
+  const snapshot = (observedAt: string, reviewDecision: 'approved' | null) => ({
+    partial: false,
+    links: [
+      {
+        url: 'https://github.com/o/r/pull/1',
+        kind: 'binding' as const,
+        sessionId: 's',
+        activity: { observedAt, checks: 'passing', reviewDecision },
+      },
+    ],
+  });
+  const stale = deferred<ReturnType<typeof snapshot>>();
+  const catchUp = deferred<ReturnType<typeof snapshot>>();
+  load
+    .mockResolvedValueOnce(snapshot(at, 'approved'))
+    .mockReturnValueOnce(stale.promise)
+    .mockReturnValueOnce(catchUp.promise);
+  const root = createRoot(document.createElement('div'));
+  try {
+    await act(async () => root.render(<Probe version={0} />));
+    expect(viewState().confirmed).toBe('true');
+    await act(async () => root.render(<Probe version={1} />));
+    expect(viewState().confirmed).toBe('false');
+    await act(async () => root.render(<Probe version={2} />));
+    expect(load).toHaveBeenCalledTimes(2);
+    await act(async () => stale.resolve(snapshot(at, 'approved')));
+    expect(load).toHaveBeenCalledTimes(3);
+    expect(viewState().confirmed).toBe('false');
+    await act(async () =>
+      catchUp.resolve(snapshot('2026-12-21T10:05:00Z', null)),
+    );
+    expect(viewState()).toEqual({ confirmed: 'true', links: 's:cleared' });
+  } finally {
+    act(() => root.unmount());
+  }
+});
+
 it('does not starve slow reads across refreshes, and drops results after a scope switch', async () => {
+  load.mockReset();
   const container = document.createElement('div');
   const root = createRoot(container);
   const render = (...ids: string[]) =>

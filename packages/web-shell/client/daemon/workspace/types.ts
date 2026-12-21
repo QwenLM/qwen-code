@@ -924,6 +924,7 @@ export interface DaemonWorkspaceActions
       > & { unresolvedReviewThreadsTruncated?: boolean };
     }>;
     partial: boolean;
+    bindingsPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 

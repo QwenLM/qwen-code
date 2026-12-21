@@ -16,6 +16,7 @@ import {
   watchPrUrlKey,
   parseAutofixPrInput,
 } from '../../utils/autofixPrWatches';
+import { mergePrActivitySnapshots } from '../../utils/prAttention';
 import { githubEventWebUrl } from '../channels/channel-platform';
 import { Button } from '../ui/button';
 import {
@@ -28,11 +29,16 @@ import styles from './AutofixPrWatchesDialog.module.css';
 type Load = NonNullable<ReturnType<typeof useWorkspaceActions>['listPrLinks']>;
 type RawSnapshot = Awaited<ReturnType<Load>>;
 type Snapshot = RawSnapshot & { cwd: string };
+type RawLink = RawSnapshot['links'][number];
+interface PendingRequest {
+  refresh: ReadonlyMap<string, unknown>;
+  promise: Promise<RawSnapshot>;
+}
 interface Group {
   key: string;
   url: string;
   rows: Row[];
-  links: Array<Snapshot['links'][number] & { cwd: string }>;
+  links: Array<RawLink & { cwd: string }>;
   channels: Set<string>;
 }
 
@@ -41,6 +47,50 @@ export { canonicalKey };
 function parseObservedAt(value: string | undefined) {
   const ms = value ? Date.parse(value) : NaN;
   return Number.isFinite(ms) ? ms : -Infinity;
+}
+
+function rawLinkKey(link: RawLink): string {
+  return `${link.kind}\0${link.sessionId}\0${link.url}`;
+}
+
+function mergePartialLinks(
+  previous: readonly RawLink[],
+  incoming: readonly RawLink[],
+): RawLink[] {
+  const merged = new Map<string, RawLink>();
+  for (const link of incoming) {
+    merged.set(rawLinkKey(link), link);
+  }
+  for (const link of previous) {
+    const key = rawLinkKey(link);
+    const fresh = merged.get(key);
+    if (!fresh) {
+      merged.set(key, link);
+      continue;
+    }
+    const activity = mergePrActivitySnapshots([fresh.activity, link.activity]);
+    merged.set(key, {
+      ...link,
+      ...fresh,
+      ...(activity ? { activity } : {}),
+    });
+  }
+  return [...merged.values()];
+}
+
+function buildSnapshot(
+  snapshot: RawSnapshot,
+  cwd: string,
+  previous: Snapshot | undefined,
+): Snapshot {
+  return {
+    ...snapshot,
+    links:
+      snapshot.bindingsPartial === true && previous
+        ? mergePartialLinks(previous.links, snapshot.links)
+        : snapshot.links,
+    cwd,
+  };
 }
 
 export function usePrGroups(
@@ -58,7 +108,7 @@ export function usePrGroups(
     () => ({
       targets: JSON.parse(scopeKey) as [string, string][],
       load: listPrLinks,
-      pending: new Map<string, Promise<Awaited<ReturnType<Load>>>>(),
+      pending: new Map<string, PendingRequest>(),
     }),
     [scopeKey, listPrLinks],
   );
@@ -75,13 +125,45 @@ export function usePrGroups(
   useEffect(() => {
     const { load, pending } = scope;
     if (!load || !refresh) return;
-    for (const [id, cwd] of scope.targets) {
-      if (pending.has(id)) continue;
-      const request = load(cwd);
-      pending.set(id, request);
+    function startRequest(
+      id: string,
+      cwd: string,
+      requestRefresh: ReadonlyMap<string, unknown>,
+    ) {
+      const entry: PendingRequest = {
+        refresh: requestRefresh,
+        promise: load!(cwd),
+      };
+      pending.set(id, entry);
       const settle = (snapshot: RawSnapshot | undefined) => {
-        if (pending.get(id) !== request) return;
+        if (pending.get(id) !== entry) return;
         pending.delete(id);
+        const latestRefresh = refreshRef.current;
+        if (latestRefresh && latestRefresh !== requestRefresh) {
+          if (snapshot) {
+            setResult((previous) => {
+              const sameScope = previous?.scope === scope;
+              const snapshots = new Map(
+                sameScope ? previous.snapshots : undefined,
+              );
+              const loading = new Set(sameScope ? previous.loading : undefined);
+              snapshots.set(
+                id,
+                buildSnapshot(snapshot, cwd, snapshots.get(id)),
+              );
+              loading.add(id);
+              return {
+                scope,
+                refresh: latestRefresh,
+                snapshots,
+                failed: new Set(sameScope ? previous.failed : undefined),
+                loading,
+              };
+            });
+          }
+          startRequest(id, cwd, latestRefresh);
+          return;
+        }
         setResult((previous) => {
           const sameScope = previous?.scope === scope;
           const snapshots = new Map(sameScope ? previous.snapshots : undefined);
@@ -89,24 +171,32 @@ export function usePrGroups(
           const loading = new Set(sameScope ? previous.loading : undefined);
           loading.delete(id);
           if (snapshot) {
-            snapshots.set(id, { ...snapshot, cwd });
-            failed.delete(id);
+            snapshots.set(id, buildSnapshot(snapshot, cwd, snapshots.get(id)));
+            if (snapshot.bindingsPartial === true) {
+              failed.add(id);
+            } else {
+              failed.delete(id);
+            }
           } else {
             failed.add(id);
           }
           return {
             scope,
-            refresh: refreshRef.current ?? refresh,
+            refresh: latestRefresh ?? requestRefresh,
             snapshots,
             failed,
             loading,
           };
         });
       };
-      void request.then(
+      void entry.promise.then(
         (snapshot) => settle(snapshot),
         () => settle(undefined),
       );
+    }
+    for (const [id, cwd] of scope.targets) {
+      if (pending.has(id)) continue;
+      startRequest(id, cwd, refresh);
     }
     setResult((previous) => {
       const sameScope = previous?.scope === scope;

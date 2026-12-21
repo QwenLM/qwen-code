@@ -4,7 +4,6 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,12 +12,9 @@ import {
   GitHubPrsFilterBar,
   type GitHubPrsFilterBarProps,
 } from './GitHubPrsFilterBar';
-
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
-
 afterEach(() => {
   act(() => root?.unmount());
   root = null;
@@ -26,7 +22,6 @@ afterEach(() => {
   container = null;
   vi.clearAllMocks();
 });
-
 function makeProps(
   overrides: Partial<GitHubPrsFilterBarProps> = {},
 ): GitHubPrsFilterBarProps {
@@ -49,7 +44,6 @@ function makeProps(
     ...overrides,
   };
 }
-
 async function renderBar(props: Partial<GitHubPrsFilterBarProps> = {}) {
   container ??= document.createElement('div');
   document.body.appendChild(container);
@@ -62,24 +56,20 @@ async function renderBar(props: Partial<GitHubPrsFilterBarProps> = {}) {
     );
   });
 }
-
 describe('GitHubPrsFilterBar', () => {
   it('renders ready_to_merge quick filter chip with count on open PRs and hides it on merged/closed states', async () => {
     const onQuickFilterChange = vi.fn();
     await renderBar({ onQuickFilterChange });
-
     const readyChip = container!.querySelector<HTMLButtonElement>(
       '[data-testid="github-prs-filter-ready_to_merge"]',
     );
     expect(readyChip).not.toBeNull();
     expect(readyChip?.textContent).toContain('Ready to merge');
     expect(readyChip?.textContent).toContain('1');
-
     await act(async () => {
       readyChip!.click();
     });
     expect(onQuickFilterChange).toHaveBeenCalledWith('ready_to_merge');
-
     await renderBar({ stateFilter: 'merged', onQuickFilterChange });
     expect(
       container!.querySelector(

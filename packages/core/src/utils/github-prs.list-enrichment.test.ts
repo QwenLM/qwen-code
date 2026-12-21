@@ -3,15 +3,12 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
-
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchGitHubPullRequests, parseGhPrList } from './github-prs.js';
-
 const mockExecFile = vi.hoisted(() => vi.fn());
-
 vi.mock('node:child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:child_process')>();
   return {
@@ -19,25 +16,21 @@ vi.mock('node:child_process', async (importOriginal) => {
     execFile: mockExecFile,
   };
 });
-
 const tempDirs: string[] = [];
 const HEAD_A = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
 const HEAD_B = 'b1b2c3d4e5f6b1b2c3d4e5f6b1b2c3d4e5f6b1b2';
-
 afterEach(() => {
   vi.clearAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
-
 function makeGitDir(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gh-prs-enrich-'));
   fs.mkdirSync(path.join(dir, '.git'));
   tempDirs.push(dir);
   return dir;
 }
-
 describe('github-prs list mergeable & headSha wire enrichment', () => {
   it('parses mergeable and headRefOid into mergeable and headSha while staying backward-compatible', () => {
     const wirePr = (number: number, extra: Record<string, unknown> = {}) => ({
@@ -82,7 +75,6 @@ describe('github-prs list mergeable & headSha wire enrichment', () => {
         }),
       ]),
     );
-
     const byNumber = new Map(parsed.map((pr) => [pr.number, pr]));
     expect(byNumber.get(101)).toMatchObject({
       headSha: HEAD_A,
@@ -97,7 +89,6 @@ describe('github-prs list mergeable & headSha wire enrichment', () => {
     expect(byNumber.get(104)).not.toHaveProperty('mergeable');
     expect(byNumber.get(104)).not.toHaveProperty('headSha');
   });
-
   it('requests mergeable and headRefOid in non-slim gh pr list calls while keeping slim unchanged', async () => {
     const dir = makeGitDir();
     mockExecFile.mockImplementation(
@@ -127,7 +118,6 @@ describe('github-prs list mergeable & headSha wire enrichment', () => {
         return { once: vi.fn(), kill: vi.fn() };
       },
     );
-
     const res = await fetchGitHubPullRequests(dir, {
       PATH: process.env['PATH'],
     });

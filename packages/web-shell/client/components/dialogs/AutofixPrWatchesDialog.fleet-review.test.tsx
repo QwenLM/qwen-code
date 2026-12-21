@@ -905,7 +905,6 @@ describe('AutofixPrWatchesDialog fleet review regressions', () => {
       container.querySelector('[data-testid="watch-fleet-row-merge"]'),
     ).not.toBeNull();
   });
-
   const renderRepoWatches = async (
     watches: DaemonAutofixPrWatch[],
     fleet = makeFleet(),
