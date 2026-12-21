@@ -305,7 +305,7 @@ export interface SidebarMocks {
   workspace: SidebarWorkspace;
   workspaceActions: SidebarWorkspaceActions;
   /** Stable `useActions()` payload. */
-  actions: { renameSession: Mock; bindSessionPr: Mock };
+  actions: { renameSession: Mock; bindSessionPr: Mock; unbindSessionPr: Mock };
   /** Stable `useChannels()` payload. */
   channels: {
     data: undefined;
@@ -344,6 +344,7 @@ export function createSidebarMocks(
     actions: {
       renameSession: vi.fn(),
       bindSessionPr: vi.fn().mockResolvedValue({ prs: [] }),
+      unbindSessionPr: vi.fn().mockResolvedValue({ prs: [] }),
     },
     channels: { data: undefined, catalog: [], channels: {} },
     active: createSidebarSessionPageState(pageOptions),

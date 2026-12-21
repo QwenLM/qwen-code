@@ -9,27 +9,34 @@ import type { CommandModule } from 'yargs';
 import { loadSettings } from '../../config/settings.js';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { MCPServerConfig } from '@qwen-code/qwen-code-core';
+import { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import {
-  MCPServerStatus,
-  appendStderrContext,
   createMcpClient,
   createTransport,
-  ExtensionManager,
-  getErrorMessage,
-  getMCPServerLastError,
+} from '@qwen-code/qwen-code-core/tools/mcp-client.js';
+import { connectWithLegacyFallback } from '@qwen-code/qwen-code-core/tools/mcp-legacy-fallback.js';
+import { runWithTimeout } from '@qwen-code/qwen-code-core/tools/mcp-discovery-timeout.js';
+import {
+  appendStderrContext,
   getStderrTail,
-  isGatedMcpScope,
-  recordMCPServerLastError,
-  runWithTimeout,
   sanitizeStderrText,
   truncateMiddleSafeUtf16,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/mcp-stderr-buffer.js';
+import { getErrorMessage } from '@qwen-code/qwen-code-core/utils/errors.js';
 import {
   collectExpandedMcpSecretValues,
   resolveProjectMcpServerEnvVars,
 } from '@qwen-code/qwen-code-core/tools/mcp-env-resolver.js';
-import { setMCPServerExpandedSecrets } from '@qwen-code/qwen-code-core/tools/mcp-status.js';
-import { matchesAnyServerPattern } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import {
+  setMCPServerExpandedSecrets,
+  MCPServerStatus,
+  getMCPServerLastError,
+  recordMCPServerLastError,
+} from '@qwen-code/qwen-code-core/tools/mcp-status.js';
+import {
+  matchesAnyServerPattern,
+  isGatedMcpScope,
+} from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { isWorkspaceTrusted } from '../../config/trustedFolders.js';
 import { assembleMcpServers } from '../../config/mcpServers.js';
@@ -40,10 +47,11 @@ const COLOR_GREEN = '\u001b[32m';
 const COLOR_YELLOW = '\u001b[33m';
 const COLOR_RED = '\u001b[31m';
 const RESET_COLOR = '\u001b[0m';
-// Stdio `createMcpClient` spends up to 5s on `server/discover` before
-// falling back to `initialize`. The list probe must keep leftover
-// budget for that handshake, or silent legacy servers time out as
-// Disconnected after R13-1 started sharing the session factory.
+// With `versionNegotiation: "auto"`, `createMcpClient` spends up to 5s on
+// `server/discover` before falling back to `initialize` (stdio and Streamable
+// HTTP). The list probe must keep leftover budget for that handshake, or
+// silent legacy servers time out as Disconnected after R13-1 started sharing
+// the session factory.
 const MCP_CONNECT_TIMEOUT_MS = 10_000;
 const MCP_LIST_ERROR_SUMMARY_MAX_CHARS = 300;
 const ERROR_SUMMARY_STDERR_SEPARATOR = ' — stderr: ';
@@ -160,7 +168,7 @@ async function testMCPConnection(
 ): Promise<McpConnectionResult> {
   const client = createMcpClient('mcp-test-client', config);
 
-  let transport;
+  let transport: Awaited<ReturnType<typeof createTransport>>;
   try {
     // Use the same transport creation logic as core
     transport = await createTransport(serverName, config, false);
@@ -170,11 +178,26 @@ async function testMCPConnection(
     return { status: MCPServerStatus.DISCONNECTED, timedOut: false };
   }
 
+  let timedOut = false;
   try {
     // The SDK timeout only covers initialization after transport.start().
     // Guard the transport startup too so a silent SSE server cannot hang this command.
     await runWithTimeout(
-      client.connect(transport, { timeout: MCP_CONNECT_TIMEOUT_MS }),
+      connectWithLegacyFallback(
+        client,
+        transport,
+        { timeout: MCP_CONNECT_TIMEOUT_MS },
+        async (probeError) => {
+          if (timedOut) throw probeError;
+          const fresh = await createTransport(serverName, config, false);
+          if (timedOut) {
+            await fresh.close().catch(() => {});
+            throw probeError;
+          }
+          transport = fresh;
+          return fresh;
+        },
+      ),
       MCP_CONNECT_TIMEOUT_MS,
       `MCP connection for ${serverName}`,
     );
@@ -185,7 +208,7 @@ async function testMCPConnection(
     await client.close();
     return { status: MCPServerStatus.CONNECTED, timedOut: false };
   } catch (error) {
-    const timedOut =
+    timedOut =
       error instanceof Error && error.message.startsWith('Timed out after ');
     try {
       await transport.close();

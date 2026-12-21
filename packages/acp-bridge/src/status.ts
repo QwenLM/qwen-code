@@ -166,6 +166,11 @@ export const SERVE_STATUS_EXT_METHODS = {
   workspaceResource: 'qwen/status/workspace/resource',
 } as const;
 
+export {
+  MODEL_ROUTE_HEALTH_NOTIFICATION_METHOD,
+  parseModelRouteHealthNotification,
+} from './session/model-route-health-notification.js';
+
 /**
  * The client capability (`clientCapabilities._meta`) naming the Mod row
  * sites a client draws. The child then runs each session's Mods on the
@@ -370,6 +375,8 @@ export const SERVE_CONTROL_EXT_METHODS = {
   createSubSession: 'qwen/control/create-sub-session',
   querySubSessions: 'qwen/control/query-sub-sessions',
   cancelSubSessionQuery: 'qwen/control/cancel-sub-session-query',
+  sessionReference: 'qwen/control/session-reference',
+  updateAutofixWatch: 'qwen/control/autofix-watch/update',
   createCurrentSessionScheduledTask:
     'qwen/control/scheduled-task/create-current',
   liveCaptureScreenContext: 'qwen/control/live/capture-screen-context',
@@ -690,7 +697,10 @@ export interface ServeWorkspaceProviderCurrent {
 }
 
 export interface ServeWorkspaceProviderModel {
+  channelKey?: string;
   configurationKey?: string;
+  /** Registry-effective purpose of this route (first registration wins). */
+  purpose?: 'chat' | 'fast' | 'vision' | 'image' | 'voice' | 'realtime';
   /** Key of this route in the workspace model-preferences catalog. */
   preferenceKey?: string;
   /** Model route identity using the registered endpoint. */

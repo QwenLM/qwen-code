@@ -152,6 +152,48 @@ describe('TaskNotificationLeakFilter', () => {
     expect(run(byChar(text))).toEqual(expected);
   });
 
+  it('preserves prose after a standalone role-prefixed opener before a later real envelope (#21274)', () => {
+    const cases = [
+      {
+        text:
+          'Still working.\n\nuser<task-notification>\n' +
+          'Let me explain the fields.\n' +
+          '<task-notification>\n<kind>shell</kind>\n' +
+          '<status>completed</status>\n</task-notification>\nAll done.',
+        output:
+          'Still working.\n\nuser<task-notification>\n' +
+          'Let me explain the fields.\nAll done.',
+      },
+      {
+        text:
+          'Still working.\n\nuser<task-notification>\n' +
+          '<task-notification><status>completed</status></task-notification>\nAll done.',
+        output: 'Still working.\n\nuser<task-notification>\nAll done.',
+      },
+      {
+        text:
+          'user<task-notification>\nLet me explain.\n' +
+          '<status>completed</status>\n</task-notification>\nAll done.',
+        output: 'user<task-notification>\nLet me explain.\nAll done.',
+      },
+    ];
+    for (const { text, output } of cases) {
+      expect(run([text])).toEqual({ output, stripped: true });
+      expect(run(byChar(text))).toEqual({ output, stripped: true });
+    }
+  });
+
+  it('streams prose live after a standalone role-prefixed opener without stalling until finish (#21274)', () => {
+    const filter = new TaskNotificationLeakFilter();
+    expect(filter.accept('user<task-notification>\n')).toBe('');
+    expect(filter.accept('Let me explain the fields.\n')).toBe(
+      'user<task-notification>\nLet me explain the fields.',
+    );
+    expect(filter.accept('More prose.')).toBe('\nMore prose.');
+    expect(filter.finish()).toBe('');
+    expect(filter.stripped).toBe(false);
+  });
+
   it('preserves prose and indentation continuing after a stripped block', () => {
     const mid =
       'The check finished.\n<task-notification>\n<status>completed</status>\n' +
@@ -203,6 +245,7 @@ describe('TaskNotificationLeakFilter', () => {
       // terminating newline.
       'user<task-notification> is closed by </task-notification>',
       'user<task-notification> is closed by </task-notification>\n',
+      'user<task-notification is closed by </task-notification>\n',
       'user data\nuser',
       '```xml\nuser<task-notification>\n</task-notification>\n```',
       'user<task-notification> is an opening tag.\n\n```xml\n<task-notification>\n</task-notification>\n```',
@@ -226,8 +269,15 @@ describe('TaskNotificationLeakFilter', () => {
       // A `>` in prose is a comparison, not the opening tag's field separator.
       'user<task-notification> is prose > <status>\n\nand more.\n</task-notification>\nTail.',
       'user<task-notification> means <task-notification> <status>\nMore prose.\n</task-notification>\nTail.',
+      'user<task-notification> A-><event> B.\nKeep this text.\n</task-notification>\nTail.',
       'user<task-notification>\n\nUse > <status> here.\n</task-notification>\nTail.',
       'user<task-notification>\n\nA >    <summary>B\n</task-notification>\nTail.',
+      // Glued blockquotes and inline arrow prose are not envelope fields (#21274).
+      'user<task-notification>\n\n><status>quoted</status>\n</task-notification>\nTail.',
+      'USER<task-notification>\nA-><event> B.\nKeep this text.\n</task-notification>\nTail.',
+      // Unterminated fence or angle-bracket lines at EOF flush cleanly.
+      'user<task-notification>\n```xml',
+      'user<task-notification>\n<foo',
       '```xml\n<task-notification>\n<status>completed</status>\n</task-notification>\n```',
       '~~~xml\n</status>\n<summary>Done.</summary>\n</task-notification>\n~~~',
       'Literal `snippet\n<task-notification>\n<status>completed</status>\n</task-notification>\n` end.',

@@ -12,13 +12,11 @@
  */
 
 import { useEffect, useRef, useState } from 'react';
-import {
-  ApprovalMode,
-  PromptSuggestionEvent,
-  generatePromptSuggestion,
-  logPromptSuggestion,
-  type Config,
-} from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { generatePromptSuggestion } from '@qwen-code/qwen-code-core/followup/suggestionGenerator.js';
+import { logPromptSuggestion } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
+import { PromptSuggestionEvent } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import type { WaitingCallInfo } from './live-session.js';
 import type { LiveHistoryItem } from './live-session-model.js';

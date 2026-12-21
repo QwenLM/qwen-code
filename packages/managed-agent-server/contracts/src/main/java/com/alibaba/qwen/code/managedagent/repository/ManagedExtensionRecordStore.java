@@ -103,6 +103,8 @@ public interface ManagedExtensionRecordStore {
 
     public List<TaskRow> listUsageTasks(String tenantId, String sessionId, int limit);
 
+    public TaskPage listChildRuns(String tenantId, String sessionId, int limit);
+
     public TaskPage listChildTasks(String tenantId, String sessionId,
             Long beforeCreatedAt, String beforeTaskId, int limit);
 
@@ -124,6 +126,10 @@ public interface ManagedExtensionRecordStore {
     public String childSessionId(String tenantId, String sessionId, TaskRow task);
 
     public ChildTaskDetails childTaskDetails(String tenantId, String sessionId, TaskRow task);
+
+    public default Long countSessionTurns(String tenantId, String sessionId) {
+        return null;
+    }
 
     public static JsonNode parse(String text) {
         try {

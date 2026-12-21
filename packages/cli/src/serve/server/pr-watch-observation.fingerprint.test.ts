@@ -336,6 +336,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks: [],
           unfinishedChecks: [],
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -382,6 +383,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ],
         unfinishedChecks: [],
         approvalLookupFailed: false,
+        unfinishedLookupFailed: false,
       },
     });
     clock = T0_MS + PR_WATCH_FINGERPRINT_REREAD_MS + 60_000;
@@ -451,6 +453,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks,
           unfinishedChecks,
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -572,6 +575,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           ],
           unfinishedChecks: [],
           approvalLookupFailed: true,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -859,6 +863,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
           approvalChecks: [],
           unfinishedChecks: [],
           approvalLookupFailed: false,
+          unfinishedLookupFailed: false,
         },
       }),
     );
@@ -902,6 +907,7 @@ describe('pr-watch S2/S3: fingerprints, read planning, supplements & central sup
         ],
         unfinishedChecks: [],
         approvalLookupFailed: false,
+        unfinishedLookupFailed: false,
       },
     });
     await observeWorkspacePrBindings([binding(11)], deps);

@@ -159,6 +159,10 @@ import {
 } from './workspace-route-runtime.js';
 import * as wtInit from './routes/worktree-initial-cwd.js';
 import {
+  buildDiskSpaceIssue,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
+import {
   createFileSubSessionTaskRegistry,
   type OutgoingSubSessionStatus,
   type OutgoingSubSessionTask,
@@ -409,7 +413,8 @@ export class SubSessionLaunchRefusal extends Error {
       | 'parent_not_persisted'
       | 'unauthorized'
       | 'approval_mode_incompatible'
-      | 'model_policy_rejected',
+      | 'model_policy_rejected'
+      | 'disk_space_critical',
     message: string,
   ) {
     super(message);
@@ -451,6 +456,8 @@ interface SubSessionPromptSource {
   sessionId: string;
   workspaceCwd: string;
   title?: string;
+  /** Whether a person forwarded this (`/send`) or an agent dispatched it. */
+  origin?: 'agent' | 'user';
 }
 
 function sessionTitle(
@@ -468,6 +475,7 @@ function promptSource(
   bridge: AcpSessionBridge,
   sessionId: string,
   workspaceCwd: string,
+  byPerson: boolean,
 ): SubSessionPromptSource {
   const title = sessionTitle(bridge, sessionId);
   return {
@@ -475,6 +483,7 @@ function promptSource(
     sessionId,
     workspaceCwd,
     ...(title ? { title } : {}),
+    origin: byPerson ? 'user' : 'agent',
   };
 }
 
@@ -553,6 +562,8 @@ export interface CreateSubSessionLauncherOptions {
   isTrusted?: (bridge: AcpSessionBridge) => boolean;
   /** Optional lazy resolver for the workspace's `worktree.root` setting (or fail-closed sentinel). */
   getWorktreeRoot?: () => string | undefined | Promise<string | undefined>;
+  /** Disk pressure snapshot; blocks new worktree isolation at critical level. */
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Durable sub-session task registry; defaults from `runtimeBaseDir`. */
   taskRegistry?: SubSessionTaskRegistry;
   /**
@@ -1904,6 +1915,7 @@ export function createSubSessionLauncher(
     readDaemonLinks = readDaemonLinkFile,
     isTrusted,
     getWorktreeRoot,
+    getDiskSpaceSnapshot,
     restoreColdWorktreeSession,
   } = opts;
   const firstTurnTimeoutMs = opts.firstTurnTimeoutMs ?? FIRST_TURN_TIMEOUT_MS;
@@ -2367,6 +2379,17 @@ export function createSubSessionLauncher(
         isScheduledTaskRunSource(info))
     ) {
       throw new Error('Worktree isolation requires a new local Git session.');
+    }
+    if (info.isolation === 'worktree') {
+      const disk = getDiskSpaceSnapshot?.();
+      if (disk?.enabled && disk.level === 'critical') {
+        const detail =
+          buildDiskSpaceIssue(disk)?.message ?? 'Disk space is critically low.';
+        throw new SubSessionLaunchRefusal(
+          'disk_space_critical',
+          `Cannot create a worktree sub-session: ${detail} Free disk space or omit worktree isolation.`,
+        );
+      }
     }
     if ((byPerson || reusing) && bridge.permissionPolicy === 'consensus') {
       // The target starts before the side panel is attached, too late to
@@ -2992,7 +3015,12 @@ export function createSubSessionLauncher(
           ? undefined
           : remote
             ? remote.source
-            : promptSource(bridge, info.callerSessionId, boundWorkspace);
+            : promptSource(
+                bridge,
+                info.callerSessionId,
+                boundWorkspace,
+                byPerson,
+              );
         const assertApprovalCurrent =
           dispatchApproval?.assertCanDispatch ?? assertLocalCurrent;
         turn = withPrimedTranscriptTailUuid(
@@ -3511,6 +3539,7 @@ export function createSubSessionLauncher(
           log.debug(
             'Sub-session worktree preserved after startupConfig rejection because session is still registered',
             startupConfigRejectedSessionId,
+            worktree,
           );
           return;
         }
@@ -3531,6 +3560,7 @@ export function createSubSessionLauncher(
             } else {
               log.debug(
                 'Sub-session worktree preserved after failed spawn because abandoned teardown was inconclusive',
+                worktree,
               );
             }
           });
@@ -4491,7 +4521,12 @@ export function createSubSessionLauncher(
           },
           ...(releaseCompletionSlot ? { releaseCompletionSlot } : {}),
           report,
-          source: promptSource(bridge, info.callerSessionId, boundWorkspace),
+          source: promptSource(
+            bridge,
+            info.callerSessionId,
+            boundWorkspace,
+            byPerson,
+          ),
         }),
       );
     } catch (error) {

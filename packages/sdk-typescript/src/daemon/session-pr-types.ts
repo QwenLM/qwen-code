@@ -8,6 +8,39 @@ export interface DaemonSessionPrCommentActivity {
   id: string;
   createdAt: string;
   author?: string;
+  excerpt?: string;
+}
+
+export type DaemonSessionPrVerificationStatus =
+  | 'running'
+  | 'passed'
+  | 'passed_with_findings'
+  | 'failed'
+  | 'inconclusive'
+  | 'incomplete';
+
+export type DaemonSessionPrVerificationReason =
+  | 'merge_ready'
+  | 'findings'
+  | 'blocked'
+  | 'flaky'
+  | 'build_failed'
+  | 'cancelled'
+  | 'timeout'
+  | 'infra_error'
+  | 'skipped'
+  | 'unavailable'
+  | 'inconclusive';
+
+export interface DaemonSessionPrVerification {
+  status: DaemonSessionPrVerificationStatus;
+  reason?: DaemonSessionPrVerificationReason;
+  headSha?: string;
+  assertionsPassed?: number;
+  assertionsFailed?: number;
+  assertionsTotal?: number;
+  updatedAt: string;
+  commentId?: string;
 }
 
 export type DaemonSessionPrReviewDecision =
@@ -41,6 +74,7 @@ export interface DaemonSessionPrActivity {
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
+  verification?: DaemonSessionPrVerification;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
 }
@@ -138,6 +172,18 @@ export interface DaemonSessionPrAutoMergeRequest {
   enabledBy?: string;
 }
 
+export interface DaemonSessionPrMergeCommitDefault {
+  title?: string;
+  message?: string;
+  /** True when the default message exceeded the preview transfer cap. */
+  messageTruncated?: boolean;
+}
+
+export interface DaemonSessionPrMergeDefaultCommitMessages {
+  squash?: DaemonSessionPrMergeCommitDefault;
+  merge?: DaemonSessionPrMergeCommitDefault;
+}
+
 export interface DaemonSessionPrMergeInfo {
   state: 'open' | 'merged' | 'closed';
   isDraft: boolean;
@@ -147,11 +193,14 @@ export interface DaemonSessionPrMergeInfo {
   baseRefName?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
   allowedMergeMethods: DaemonSessionPrMergeMethod[];
   autoMergeAllowed: boolean;
   autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;
   viewerCanMergeAsAdmin?: boolean;
   viewerLogin?: string;
+  defaultCommitMessages?: DaemonSessionPrMergeDefaultCommitMessages;
 }
 
 export interface DaemonSessionPrMergeOptions {

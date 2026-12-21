@@ -56,7 +56,9 @@ else if (command === 'status') process.stdout.write(process.env.FAKE_STATUS + '\
 else if (command === 'round-begin' && process.env.FAKE_ROUND_BEGIN) process.stdout.write(process.env.FAKE_ROUND_BEGIN + '\\n');
 else if (command === 'fix-start') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), task: process.env.FAKE_TASK || 'feedc0ffee12' }) + '\\n');
 else if (command === 'fix-end') process.stdout.write(JSON.stringify({ attempt: (rest.find((a) => a.startsWith('--attempt=')) || '').slice(10), snapshot: 'snap.json', brief: 'brief.md', head: 'abc' }) + '\\n');
-else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '' }) + '\\n');
+else if (command === 'schedule' && rest.includes('--rollback')) process.stdout.write(JSON.stringify({ rolledBack: process.env.FAKE_ROLLED_BACK !== '0' }) + '\\n');
+else if (command === 'schedule') process.stdout.write(JSON.stringify({ task: process.env.FAKE_TASK || 'feedc0ffee12', reply: process.env.FAKE_REPLY !== '0', resolve: process.env.FAKE_RESOLVE !== '0', instructions: process.env.FAKE_INSTRUCTIONS || '', ...(process.env.FAKE_PREV_TASK ? { previousTask: process.env.FAKE_PREV_TASK } : {}) }) + '\\n');
+else if (command === 'cleanup' && process.env.FAKE_STOPPED_WATCH) process.stdout.write(JSON.stringify({ removed: true, stoppedWatch: JSON.parse(process.env.FAKE_STOPPED_WATCH) }) + '\\n');
 else process.stdout.write(JSON.stringify({ command, rest, session: process.env.QWEN_CODE_SESSION_ID, cwd: process.cwd() }) + '\\n');
 `;
 
@@ -159,6 +161,157 @@ describe('composite round helpers and one-shot initial schedule', () => {
   });
   afterEach(() => vi.useRealTimers());
 
+  it('awaits native registration on start and resume, surfaces failure and disables only after cleanup', async () => {
+    vi.stubEnv('FAKE_HOST', 'github.com');
+    const updateAutofixWatch = vi.fn(async () => {});
+    const config = makeConfig({ updateAutofixWatch });
+    await prepare(config);
+    const task = 'feedc0ffee12';
+    const prUrl = 'https://github.com/o/r/pull/12';
+    const schedule = await invocation(
+      { command: 'schedule', pr: 12, every: 2 },
+      config,
+    ).execute(signal());
+    expect(JSON.parse(String(schedule.llmContent)).nativeRegistration).toEqual({
+      prUrl,
+      task,
+      sessionId: config.getSessionId(),
+    });
+    expect(updateAutofixWatch).toHaveBeenCalledWith({
+      action: 'register',
+      prUrl,
+      task,
+      autonomous: false,
+    });
+    updateAutofixWatch.mockRejectedValueOnce(new Error('owner conflict'));
+    const again = await invocation(
+      { command: 'schedule', pr: 12, again: true },
+      config,
+    ).execute(signal());
+    expect(again.error?.message).toContain('owner conflict');
+    expect(again.llmContent).not.toContain('nativeRegistration');
+    writeWatchState({ watch: { task }, sessionId: config.getSessionId() });
+    vi.stubEnv('FAKE_AUTOFIX_MODE', 'refuse');
+    const cleanup = () =>
+      invocation({ command: 'cleanup', pr: 12 }, config).execute(signal());
+    expect((await cleanup()).error).toBeDefined();
+    expect(updateAutofixWatch).toHaveBeenCalledTimes(2);
+    vi.stubEnv('FAKE_AUTOFIX_MODE', '');
+    expect((await cleanup()).error).toBeUndefined();
+    expect(updateAutofixWatch).toHaveBeenLastCalledWith({
+      action: 'disable',
+      prUrl,
+      task,
+      autonomous: false,
+    });
+  });
+
+  it('rolls back local schedule state on failed native registration and uses cleanup stoppedWatch for cross-session take-over', async () => {
+    vi.stubEnv('FAKE_HOST', 'github.com');
+    vi.stubEnv('FAKE_PREV_TASK', '111111111111');
+    const updateAutofixWatch = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('daemon busy'))
+      .mockResolvedValue(undefined);
+    const config = makeConfig({ updateAutofixWatch });
+    await prepare(config);
+    const failed = await invocation(
+      { command: 'schedule', pr: 12, every: 2 },
+      config,
+    ).execute(signal());
+    expect(failed.error?.message).toContain('daemon busy');
+    expect(failed.error?.message).toContain('rolled back');
+    const calls = fs
+      .readFileSync(path.join(dir, 'log'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(calls).toContain(
+      'schedule 12 --rollback feedc0ffee12 --restore-task 111111111111',
+    );
+    // Clean up a watch owned by another session without relying on local cwd state.json.
+    vi.stubEnv(
+      'FAKE_STOPPED_WATCH',
+      JSON.stringify({
+        host: 'github.com',
+        owner: 'o',
+        repo: 'r',
+        task: 'abcdef012345',
+        sessionId: 'other-session',
+      }),
+    );
+    const cleaned = await invocation(
+      { command: 'cleanup', pr: 12, take_over: true },
+      config,
+    ).execute(signal());
+    expect(cleaned.error).toBeUndefined();
+    expect(updateAutofixWatch).toHaveBeenLastCalledWith({
+      action: 'disable',
+      prUrl: 'https://github.com/o/r/pull/12',
+      task: 'abcdef012345',
+      autonomous: false,
+      takeOver: true,
+    });
+  });
+
+  it('runs rollback even when the tool signal is aborted, does not treat rolledBack:false as reverted, and retries pending cleanup disable', async () => {
+    vi.stubEnv('FAKE_HOST', 'github.com');
+    vi.stubEnv('FAKE_ROLLED_BACK', '0');
+    const ctrl = new AbortController();
+    const updateAutofixWatch = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        ctrl.abort();
+        throw new Error('cancelled mid-register');
+      })
+      .mockRejectedValueOnce(new Error('transient disable error'))
+      .mockResolvedValueOnce(undefined);
+    const config = makeConfig({ updateAutofixWatch });
+    await prepare(config);
+    const aborted = await invocation(
+      { command: 'schedule', pr: 12, every: 2 },
+      config,
+    ).execute(ctrl.signal);
+    expect(aborted.error?.message).toContain(
+      'could not be rolled back automatically',
+    );
+    const calls = fs
+      .readFileSync(path.join(dir, 'log'), 'utf8')
+      .trim()
+      .split('\n');
+    expect(calls).toContain('schedule 12 --rollback feedc0ffee12');
+
+    vi.stubEnv(
+      'FAKE_STOPPED_WATCH',
+      JSON.stringify({
+        host: 'github.com',
+        owner: 'o',
+        repo: 'r',
+        task: 'feedc0ffee12',
+        sessionId: config.getSessionId(),
+      }),
+    );
+    const firstClean = await invocation(
+      { command: 'cleanup', pr: 12 },
+      config,
+    ).execute(signal());
+    expect(firstClean.error?.message).toContain('transient disable error');
+    vi.stubEnv('FAKE_STOPPED_WATCH', '');
+    fs.rmSync(path.join(dir, '.qwen', 'tmp', 'autofix-pr-12-state.json'), {
+      force: true,
+    });
+    const retryClean = await invocation(
+      { command: 'cleanup', pr: 12 },
+      config,
+    ).execute(signal());
+    expect(retryClean.error).toBeUndefined();
+    expect(updateAutofixWatch).toHaveBeenLastCalledWith({
+      action: 'disable',
+      prUrl: 'https://github.com/o/r/pull/12',
+      task: 'feedc0ffee12',
+      autonomous: false,
+    });
+  });
+
   it('validates round-begin and round-finish parameters and formats CLI arguments', () => {
     const plan = '/x/.qwen/tmp/autofix-pr-12-plan.json';
     expect(
@@ -238,6 +391,39 @@ describe('composite round helpers and one-shot initial schedule', () => {
         skip_push: true,
       }),
     ).toMatch(/does not take "skip_push"/);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        snapshot_round: 'r1',
+        adopt: true,
+      }),
+    ).toBeNull();
+    expect(
+      autofixPrArgs({
+        command: 'push',
+        pr: 12,
+        snapshot_round: 'r1',
+        adopt: true,
+      }),
+    ).toEqual(['push', '12', '--snapshot-round=r1', '--adopt']);
+    expect(
+      validateAutofixPrParams({
+        command: 'push',
+        pr: 12,
+        adopt: true,
+      }),
+    ).toMatch(/needs "snapshot_round"/);
+    expect(
+      validateAutofixPrParams({
+        command: 'round-finish',
+        pr: 12,
+        plan,
+        snapshot_round: 'r1',
+        adopt: true,
+        skip_push: true,
+      }),
+    ).toMatch(/cannot be combined with "skip_push"/);
   });
 
   it('enforces WATCH_COMMANDS, HOOK_COMMANDS, and misplacedPlan on round-begin and round-finish', async () => {

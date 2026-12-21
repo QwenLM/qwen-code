@@ -13,11 +13,11 @@ import {
   expectFixtureIntervalsReleased,
 } from './__tests__/server-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
-import * as qwenCore from '@qwen-code/qwen-code-core';
+import * as extensionGithub from '@qwen-code/qwen-code-core/extension/github.js';
 import {
   ExtensionManager,
   ExtensionUpdateState,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import type {
   Extension,
   ExtensionInstallMetadata,
@@ -647,7 +647,7 @@ describe('createServeApp', () => {
     it('queues extension update when an update is available', async () => {
       const restore = mockExtensionManagerMethods();
       const checkForExtensionUpdate = vi
-        .spyOn(qwenCore, 'checkForExtensionUpdate')
+        .spyOn(extensionGithub, 'checkForExtensionUpdate')
         .mockResolvedValue(ExtensionUpdateState.UPDATE_AVAILABLE);
       try {
         const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
@@ -710,7 +710,7 @@ describe('createServeApp', () => {
         },
       });
       const checkForExtensionUpdate = vi
-        .spyOn(qwenCore, 'checkForExtensionUpdate')
+        .spyOn(extensionGithub, 'checkForExtensionUpdate')
         .mockResolvedValue(ExtensionUpdateState.UPDATE_AVAILABLE);
       try {
         const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
@@ -822,7 +822,7 @@ describe('createServeApp', () => {
     it('broadcasts failed extension update when no update is available', async () => {
       const restore = mockExtensionManagerMethods();
       const checkForExtensionUpdate = vi
-        .spyOn(qwenCore, 'checkForExtensionUpdate')
+        .spyOn(extensionGithub, 'checkForExtensionUpdate')
         .mockResolvedValue(ExtensionUpdateState.UP_TO_DATE);
       try {
         const tokenOpts: ServeOptions = { ...baseOpts, token: 'secret' };
@@ -857,7 +857,7 @@ describe('createServeApp', () => {
     it('broadcasts failed extension update when update check fails', async () => {
       const restore = mockExtensionManagerMethods();
       const checkForExtensionUpdate = vi
-        .spyOn(qwenCore, 'checkForExtensionUpdate')
+        .spyOn(extensionGithub, 'checkForExtensionUpdate')
         .mockRejectedValue(
           new Error('https://user:token@example.com/check failed'),
         );

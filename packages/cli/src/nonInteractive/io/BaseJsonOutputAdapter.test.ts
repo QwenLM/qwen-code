@@ -6,14 +6,14 @@
 
 import { Buffer } from 'node:buffer';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import {
-  CompressionStatus,
-  LlmEventType,
-  type Config,
-  type ServerLlmStreamEvent,
-  type ToolCallRequestInfo,
-  type AgentResultDisplay,
+import type {
+  Config,
+  ServerLlmStreamEvent,
+  ToolCallRequestInfo,
+  AgentResultDisplay,
 } from '@qwen-code/qwen-code-core';
+import { CompressionStatus } from '@qwen-code/qwen-code-core/core/compression-status.js';
+import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import type { Part, GenerateContentResponseUsageMetadata } from '@google/genai';
 import type {
   CLIMessage,

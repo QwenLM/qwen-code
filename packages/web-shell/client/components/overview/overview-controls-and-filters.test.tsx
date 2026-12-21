@@ -55,6 +55,7 @@ let workspaceActions: {
   archiveSession: ReturnType<typeof vi.fn>;
   renameSession: ReturnType<typeof vi.fn>;
   bindSessionPr: ReturnType<typeof vi.fn>;
+  unbindSessionPr: ReturnType<typeof vi.fn>;
   exportSession: ReturnType<typeof vi.fn>;
   restoreWorktreeSession: ReturnType<typeof vi.fn>;
   cancel?: ReturnType<typeof vi.fn>;
@@ -237,6 +238,7 @@ beforeEach(() => {
     archiveSession: vi.fn(async () => true),
     renameSession: vi.fn(async () => ({ displayName: 'Renamed' })),
     bindSessionPr: vi.fn(async () => ({ prs: [] })),
+    unbindSessionPr: vi.fn(async () => ({ prs: [] })),
     exportSession: vi.fn(async () => ({
       content: '<html></html>',
       filename: 'session.html',
@@ -390,6 +392,77 @@ describe('SessionOverviewPanel mission-control filters, progress pills, and grou
     expect(preview.textContent).toContain('child');
     expect(preview.textContent).not.toContain('other');
     expect(preview.textContent).not.toContain('different');
+  });
+
+  it('ignores a hidden model filter when switching to monitor cards view', async () => {
+    connectionState.capabilities!.features.push(
+      'session_context',
+      'session_set_model',
+    );
+    sessionsState.sessions = [
+      makeSession('alpha-session', {
+        displayName: 'Alpha task',
+        hasActivePrompt: true,
+      }),
+      makeSession('beta-session', {
+        displayName: 'Beta task',
+        hasActivePrompt: true,
+      }),
+    ];
+    Object.assign(workspaceClient, {
+      sessionContext: vi.fn(async (sessionId: string) => ({
+        sessionId,
+        workspaceCwd: '/ws-primary',
+        modelSwitchGuard: { workspaceCwd: '/ws-primary', token: sessionId },
+        state: {
+          models: {
+            currentModelId: 'a',
+            availableModels: [
+              {
+                modelId: 'a',
+                _meta: {
+                  authType: 'openai',
+                  baseModelId: sessionId === 'alpha-session' ? 'alpha' : 'beta',
+                },
+              },
+            ],
+          },
+        },
+      })),
+      setSessionModel: vi.fn(),
+    });
+    renderPanel();
+    await flushAsync();
+    act(() => {
+      const select = container!.querySelector<HTMLSelectElement>(
+        'select[aria-label="All models"]',
+      )!;
+      select.value = 'alpha';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(rows()).toHaveLength(1);
+    expect(rowTitles()).toEqual(['Alpha task']);
+
+    act(() =>
+      click(container!.querySelector('[data-testid="overview-view-cards"]')!),
+    );
+    await flushAsync();
+    expect(
+      container!.querySelector('[data-testid="live-monitor-grid"]'),
+    ).not.toBeNull();
+    expect(
+      Array.from(
+        container!.querySelectorAll<HTMLElement>(
+          '[data-testid="live-monitor-card"]',
+        ),
+      ).map((card) => card.getAttribute('data-session-id')),
+    ).toEqual(['alpha-session', 'beta-session']);
+    expect(
+      container!.querySelector('select[aria-label="All models"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('select[aria-label="All channels"]'),
+    ).toBeNull();
   });
 
   it('refreshes model context on demand and keeps the model column populated', async () => {

@@ -28,6 +28,19 @@ describe('ACP auth methods', () => {
     });
   });
 
+  it('offers a one-shot terminal only when supported and allowed', () => {
+    const methods = pickAuthMethodsForAuthRequired(undefined, undefined, true);
+    expect(zAuthMethod.parse(methods[0])).toMatchObject({
+      type: 'terminal',
+      args: ['--no-acp', '--no-experimental-acp'],
+      env: { QWEN_ACP_TERMINAL_AUTH: '1' },
+    });
+    expect(buildAuthMethods()[0]).not.toHaveProperty('type');
+    expect(
+      pickAuthMethodsForAuthRequired(undefined, AuthType.QWEN_OAUTH, true),
+    ).toEqual([]);
+  });
+
   it('uses the shared OpenAI method for a Responses session', () => {
     expect(pickAuthMethodsForAuthRequired('openai-responses')).toEqual(
       buildAuthMethods(),

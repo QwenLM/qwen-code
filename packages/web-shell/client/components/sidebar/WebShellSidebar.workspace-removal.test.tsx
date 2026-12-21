@@ -1533,10 +1533,25 @@ describe('WebShellSidebar workspace removal', () => {
           : options?.sourceType === 'default',
       ),
     ).toBe(true);
+    const closedActivityCalls = listSecondarySessions.mock.calls.filter(
+      ([options]) => options?.pageSize === 100,
+    );
+    // Legacy daemon without workspace_session_live_state retains one bounded
+    // unfiltered root for closed-Activity attention.
+    expect(closedActivityCalls).toHaveLength(1);
+    const activityButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="View activity"]',
+    );
+    expect(activityButton).not.toBeNull();
+    await act(async () => {
+      click(activityButton!);
+      await Promise.resolve();
+    });
     const activityCalls = listSecondarySessions.mock.calls.filter(
       ([options]) => options?.pageSize === 100,
     );
-    expect(activityCalls.length).toBeGreaterThan(0);
+    // This mock records each subscription without the shared store's cache.
+    expect(activityCalls).toHaveLength(closedActivityCalls.length + 1);
     for (const [options] of activityCalls) {
       expect(options).toEqual({
         pageSize: 100,
@@ -3954,8 +3969,8 @@ describe('WebShellSidebar workspace removal', () => {
     act(() => click(trigger!));
     // Positive half first: the menu really opened with the surviving actions.
     expect(menuItemLabels()).toEqual([
-      'Copy path',
       'New session',
+      'Copy path',
       'Move up',
       'Move down',
       'Reload runtime',
@@ -4036,10 +4051,10 @@ describe('WebShellSidebar workspace removal', () => {
     });
     renderSidebar();
     act(() => click(workspaceAction('/tmp/other')!));
-    const rename = document.body.querySelector<HTMLElement>(
-      '[role="menuitem"][data-highlighted], [role="menuitem"]',
-    );
-    expect(rename?.textContent).toBe('Rename…');
+    const rename = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((element) => element.textContent === 'Rename…');
+    expect(rename).toBeDefined();
     act(() => click(rename!));
 
     const input = document.querySelector<HTMLInputElement>(

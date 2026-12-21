@@ -107,7 +107,21 @@ require recreating development catalogs created from an earlier V1; ordered
 history. Validation must reject missing row IDs, incorrect
 primary or business keys, missing auto-increment behavior, changed integer
 types or signedness, and changed index prefixes. It must continue rejecting
-legacy, partial, and foreign catalogs.
+legacy, foreign, and structurally partial catalogs (missing tables, columns,
+keys, or indexes).
+
+External schema tools can omit some or all `CHECK` constraints. Startup and
+preflight accept missing checks without adding them. When a baseline check is
+present by name, validation still requires enforcement and a readable clause
+and applies the existing expression comparison for the database engine.
+Fresh installations keep all baseline checks. An omitted check leaves its
+rule unenforced by the database. Because startup accepts catalogs without
+baseline checks, future migrations must not assume an existing check is
+present when issuing an unconditional `ALTER TABLE ... DROP CONSTRAINT` on
+MySQL 8.4 (which has no `DROP CONSTRAINT` or `DROP CHECK IF EXISTS`); upgrading
+a check-less catalog across a migration that unconditionally drops a missing
+check requires adding it first or applying the DDL upgrade externally.
+
 Shared Server/Broker admission and validation refuse non-strict or
 non-`READ COMMITTED` MySQL or MariaDB sessions before schema writes. They accept
 non-strict or `REPEATABLE READ` global defaults because session settings control
@@ -140,6 +154,11 @@ CHECK-enforcement requirements remain in force.
   write the renamed columns.
 - Check snapshot/projection contracts, schema drift rejection, and relevant
   queue, publication, scheduling, Workspace and Runtime consumers.
+- Verify startup and preflight accept existing catalogs with some or all
+  baseline `CHECK` constraints omitted without recreating them, while still
+  rejecting present checks that are disabled, unreadable, or altered under
+  their baseline name, including when a sibling check on the same table is
+  absent.
 - Reject non-strict session modes and non-`READ COMMITTED` session isolation
   before initialization or validation, without querying global SQL defaults.
   Verify ordinary negative unsigned writes fail under both supported strict

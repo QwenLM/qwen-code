@@ -1111,20 +1111,22 @@ describe('AgentTool', () => {
       expect(mockSubagentManager.addChangeListener).toHaveBeenCalledTimes(1);
     });
 
-    it('should update description with available subagents', () => {
-      expectText(agentTool.description, [
-        'file-search',
-        'Specialized agent for searching and analyzing files',
-        'code-review',
-        'Agent for reviewing code quality and best practices',
-      ]);
+    it('keeps the main-session description independent of the roster', () => {
+      expectText(
+        agentTool.description,
+        ['Agent roster'],
+        [
+          'file-search',
+          'Specialized agent for searching and analyzing files',
+          'code-review',
+          'Agent for reviewing code quality and best practices',
+        ],
+      );
     });
 
     it('should handle empty subagents list gracefully', async () => {
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([]);
-      expect((await freshTool()).description).toContain(
-        'No subagents are currently configured',
-      );
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual([]);
     });
 
     it('should handle subagent loading errors gracefully', async () => {
@@ -1132,10 +1134,9 @@ describe('AgentTool', () => {
         new Error('Loading failed'),
       );
       // Falls back to built-in agents, not "no subagents".
-      expectText((await freshTool()).description, [
-        'general-purpose',
-        'Explore',
-      ]);
+      expect((await freshTool()).getAvailableSubagentNames()).toEqual(
+        expect.arrayContaining(['general-purpose', 'Explore']),
+      );
     });
 
     it('gates the description worktree tail on the team feature', async () => {
@@ -2330,15 +2331,24 @@ describe('AgentTool', () => {
       expect(listener).toBeDefined();
       listener?.();
       await vi.runAllTimersAsync();
-      expectText(agentTool.description, ['new-agent', 'A brand new agent']);
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['new-agent']);
     });
 
-    it('should refresh available subagents and update description', async () => {
+    it('refreshes validation without changing the declaration', async () => {
+      const before = JSON.stringify(agentTool.schema);
       vi.mocked(mockSubagentManager.listSubagents).mockResolvedValue([
         agentDef('test-agent', 'A test agent', 'Test prompt'),
       ]);
       await agentTool.refreshSubagents();
-      expectText(agentTool.description, ['test-agent', 'A test agent']);
+      expect(JSON.stringify(agentTool.schema)).toBe(before);
+      const params = { description: 'test', prompt: 'Test prompt' };
+      expect(
+        agentTool.validateToolParams({
+          ...params,
+          subagent_type: 'test-agent',
+        }),
+      ).toBeNull();
+      expect(agentTool.getAvailableSubagentNames()).toEqual(['test-agent']);
     });
 
     it('rebuilds the client declarations outside a teammate scope', async () => {

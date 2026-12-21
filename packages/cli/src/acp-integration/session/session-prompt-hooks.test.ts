@@ -24,7 +24,6 @@ import {
   textParts,
   agentMessageChunks,
   channelWorkflowOrigin,
-  pinLegacyLoop,
   hookBus,
   allowOutput,
 } from './__tests__/session-test-fixture.js';
@@ -806,64 +805,6 @@ describe('Session', () => {
           });
 
           expect(textParts(firstSentMessage())).toEqual(['hello']);
-        });
-
-        it('re-appends a suppressed hook block when pre-send compaction replaces history', async () => {
-          pinLegacyLoop();
-          const messageBus = {
-            request: vi.fn().mockResolvedValue({
-              success: true,
-              output: {
-                hookSpecificOutput: {
-                  hookEventName: 'UserPromptSubmit',
-                  additionalContext: 'extra hook context',
-                },
-              },
-            }),
-          };
-          mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-          mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
-          mockConfig.hasHooksForEvent = vi.fn().mockReturnValue(true);
-          mockChat.getHistory = vi.fn().mockReturnValue([
-            {
-              role: 'user',
-              parts: [
-                { text: 'an earlier prompt' },
-                createUserPromptSubmitContextPart('extra hook context'),
-              ],
-            },
-          ]);
-          mockLlmClient.tryCompressChat.mockResolvedValue({
-            originalTokenCount: 1000,
-            newTokenCount: 200,
-            compressionStatus: core.CompressionStatus.COMPRESSED,
-          });
-          mockChat.sendMessageStream = vi
-            .fn()
-            .mockResolvedValue(createEmptyStream());
-
-          await session.prompt({
-            sessionId: 'test-session-id',
-            prompt: [{ type: 'text', text: 'hello' }],
-          });
-
-          const sentText = textParts(firstSentMessage());
-          expect(
-            sentText.filter((text) => text.includes('extra hook context')),
-          ).toHaveLength(1);
-          expect(sentText.at(-1)).toBe(
-            core.wrapUserPromptSubmitContext('extra hook context'),
-          );
-          // Still forwarded: a second compaction inside this send destroys the
-          // copy just appended, and LlmChat's already-present scan is what
-          // keeps the forwarding from becoming a duplicate.
-          expect(
-            vi.mocked(mockChat.sendMessageStream).mock.calls[0]?.[4],
-          ).toEqual(
-            expect.objectContaining({
-              suppressedHookContext: 'extra hook context',
-            }),
-          );
         });
 
         it('forwards a suppressed hook block to the send when Session does not compact', async () => {
@@ -1935,111 +1876,6 @@ describe('Session', () => {
                 expect(executed).toEqual(expectedExecuted);
               },
             );
-
-            it.each([
-              ['blocked', { shouldBlock: true, unavailable: false }, [], 0],
-              [
-                'approved',
-                { shouldBlock: false, unavailable: false },
-                ['/tmp/c.txt'],
-                0,
-              ],
-              [
-                'unavailable',
-                { shouldBlock: true, unavailable: true },
-                ['/tmp/c.txt'],
-                1,
-              ],
-            ])(
-              'classifies a replacement in AUTO mode (%s) before its one-time allow',
-              async (_label, verdict, expectedExecuted, expectedWrites) => {
-                pinLegacyLoop();
-                const persistRule = mockHookPermissionUpdates(replacementInput);
-                let denialState: core.AutoModeDenialState = {
-                  consecutiveBlock: 0,
-                  consecutiveUnavailable: 0,
-                  totalBlock: 0,
-                  totalUnavailable: 0,
-                };
-                mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
-                mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
-                mockConfig.getAutoModeDenialState = vi.fn(() => denialState);
-                mockConfig.setAutoModeDenialState = vi.fn((next) => {
-                  denialState = next;
-                });
-                mockConfig.getLlmClient = vi.fn().mockReturnValue({
-                  ...mockLlmClient,
-                  getHistoryTail: () => [],
-                });
-                const decision = (value: {
-                  shouldBlock: boolean;
-                  unavailable: boolean;
-                }) => ({
-                  via: 'classifier' as const,
-                  reason: 'test decision',
-                  stage: 'fast' as const,
-                  durationMs: 1,
-                  ...value,
-                });
-                const classify = vi
-                  .spyOn(core, 'evaluateAutoMode')
-                  .mockResolvedValueOnce(
-                    decision({ shouldBlock: true, unavailable: true }),
-                  )
-                  .mockResolvedValueOnce(decision(verdict));
-                const { executed } = writeTool();
-                await promptWith({ path: '/tmp/a.txt' }, ApprovalMode.AUTO);
-
-                expect(
-                  classify.mock.calls.map(([input]) => input.toolParams),
-                ).toEqual([{ path: '/tmp/a.txt' }, { path: '/tmp/c.txt' }]);
-                expect(mockClient.requestPermission).not.toHaveBeenCalled();
-                expect(hooks.inputs('PermissionRequest')).toHaveLength(1);
-                expect(hooks.inputs('PreToolUse')).toHaveLength(1);
-                expect(executed).toEqual(expectedExecuted);
-                expect(persistRule).toHaveBeenCalledTimes(expectedWrites);
-                if (expectedExecuted.length === 0) {
-                  recordedError('test decision');
-                }
-              },
-            );
-
-            it("resets AUTO recovery from the replacement's fallback once it is approved", async () => {
-              pinLegacyLoop();
-              let denialState: core.AutoModeDenialState = {
-                consecutiveBlock: 0,
-                consecutiveUnavailable: 1,
-                totalBlock: 0,
-                totalUnavailable: 1,
-              };
-              mockConfig.getCwd = vi.fn().mockReturnValue('/repo');
-              mockConfig.getAutoModeSettings = vi.fn().mockReturnValue({});
-              mockConfig.getAutoModeDenialState = vi.fn(() => denialState);
-              mockConfig.setAutoModeDenialState = vi.fn((next) => {
-                denialState = next;
-              });
-              mockConfig.getLlmClient = vi.fn().mockReturnValue({
-                ...mockLlmClient,
-                getHistoryTail: () => [],
-              });
-              vi.spyOn(core, 'evaluateAutoMode')
-                // The original input needs an ask-rule confirmation...
-                .mockResolvedValueOnce({ via: 'fallback', reason: 'ask_rule' })
-                // ...while the replacement meets an unavailable classifier.
-                .mockResolvedValueOnce({
-                  via: 'classifier',
-                  shouldBlock: true,
-                  unavailable: true,
-                  reason: 'classifier timeout',
-                  stage: 'fast',
-                  durationMs: 1,
-                });
-              const { executed } = writeTool();
-              await promptWith({ path: '/tmp/a.txt' }, ApprovalMode.AUTO);
-
-              expect(executed).toEqual(['/tmp/c.txt']);
-              expect(denialState.consecutiveUnavailable).toBe(0);
-            });
 
             it.each([null, false, 0, ''])(
               'rejects an invalid replacement %j without running any input',
@@ -3426,7 +3262,7 @@ describe('Session', () => {
             },
           });
         });
-        it('adds the recovery hint to a legacy Stop-hook continuation failure', async () => {
+        it('adds the recovery hint to a Stop-hook continuation failure', async () => {
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.hasHooksForEvent = vi
             .fn()

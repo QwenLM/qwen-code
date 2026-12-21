@@ -167,6 +167,15 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
       });
     }
     for (const path of [
+      '/autofix-pr/watch-diagnostics',
+      '/AUTOFIX-PR/WATCH-DIAGNOSTICS',
+      '/autofix-pr/watch-diagnostics/',
+    ]) {
+      expect(resolveDaemonTelemetryRoute(mockReq('GET', path))).toEqual({
+        route: 'GET /autofix-pr/watch-diagnostics',
+      });
+    }
+    for (const path of [
       '/autofix-pr/fleet/pause',
       '/AUTOFIX-PR/FLEET/PAUSE',
       '/autofix-pr/fleet/pause/',
@@ -1788,6 +1797,12 @@ describe('Hosted Harness telemetry routes', () => {
     ],
     ['GET', '/daemon/cleanup', 'GET /daemon/cleanup', undefined],
     ['POST', '/daemon/cleanup', 'POST /daemon/cleanup', undefined],
+    [
+      'GET',
+      '/daemon/storage/inventory',
+      'GET /daemon/storage/inventory',
+      undefined,
+    ],
     [
       'POST',
       '/internal/hosted-harness/v1/instance:drain',

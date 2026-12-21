@@ -58,7 +58,7 @@ describe('sessions command', () => {
     expect(options.key).toHaveProperty('help');
   });
 
-  it('should register the list, ps, controllers and compact subcommands', () => {
+  it('registers session management and recovery commands', () => {
     const mockYargs = {
       command: vi.fn().mockReturnThis(),
       demandCommand: vi.fn().mockReturnThis(),
@@ -71,7 +71,7 @@ describe('sessions command', () => {
     }
     builder(mockYargs as unknown as Argv);
 
-    expect(mockYargs.command).toHaveBeenCalledTimes(4);
+    expect(mockYargs.command).toHaveBeenCalledTimes(5);
 
     const commandCalls = mockYargs.command.mock.calls;
     const commandNames = commandCalls.map((call) => call[0].command);
@@ -80,6 +80,7 @@ describe('sessions command', () => {
     expect(commandNames).toContain('ps');
     expect(commandNames).toContain('controllers');
     expect(commandNames).toContain('compact [sessionId]');
+    expect(commandNames).toContain('recover-writer <sessionId>');
 
     expect(mockYargs.demandCommand).toHaveBeenCalledWith(
       1,

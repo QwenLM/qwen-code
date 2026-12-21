@@ -20,11 +20,9 @@ import {
   invalidateWorkspaceSessionListCache,
   MAX_SESSION_PAGE_SIZE,
 } from './server/session-list.js';
-import {
-  SessionService,
-  Storage,
-  upsertSessionPr,
-} from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { upsertSessionPr } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { SessionListItem } from '@qwen-code/qwen-code-core';
 import {
   useSessionRuntime,

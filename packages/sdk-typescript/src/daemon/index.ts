@@ -4,14 +4,25 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export {
+  SESSION_SUPERVISOR_CATEGORIES,
+  SESSION_SUPERVISOR_LIMIT,
+  type SessionSupervisorFollowUpRequest,
+  type SessionSupervisorItem,
+  type SessionSupervisorRequest,
+} from './session-supervisor.js';
 export type {
   DaemonInboxActionKind,
   DaemonInboxAgentState,
   DaemonInboxAnalysis,
   DaemonInboxAuditEntry,
   DaemonInboxAuditStatus,
+  DaemonInboxAutopilotResult,
+  DaemonInboxAutopilotStatus,
   DaemonInboxEvent,
   DaemonInboxExecuteResult,
+  DaemonInboxExecutionSource,
   DaemonInboxPlanStats,
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
@@ -27,6 +38,16 @@ export type {
   DaemonCleanupSnapshot,
   DaemonCleanupStatusResponse,
 } from './cleanup-types.js';
+export type {
+  DaemonModelHealthResponse,
+  DaemonModelRouteHealth,
+  DaemonModelRouteHealthError,
+  DaemonModelRouteHealthMetrics,
+  DaemonModelRouteHealthSource,
+  DaemonModelRouteHealthStatus,
+  DaemonProviderModelHealthInput,
+  DaemonProviderModelHealthPushResponse,
+} from './model-health-types.js';
 export type {
   ManagedPackageManifest,
   ManagedPackagePreparationRequest,
@@ -160,10 +181,14 @@ export {
   reduceDaemonSessionEvents,
 } from './events.js';
 export {
+  DaemonSseIdleTimeoutError,
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type NamedSseFrame,
+  type SseStreamOptions,
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
@@ -586,6 +611,8 @@ export type {
   DaemonSkillInstallOptions,
   DaemonSkillMutationResult,
   DaemonSettingDescriptor,
+  DaemonFastModelDiagnostic,
+  DaemonFastModelIssue,
   DaemonPermissionRuleSet,
   DaemonPermissionRuleType,
   DaemonPermissionScope,
@@ -594,7 +621,14 @@ export type {
   DaemonWorkspaceSettingsStatus,
   DaemonSettingUpdateResult,
   DaemonModelConfiguration,
+  DaemonModelConfigurationPatch,
+  DaemonModelConfigurationPurpose,
+  DaemonModelConfigurationScope,
   DaemonModelConfigurationUpdateResult,
+  DaemonModelConnectionTestCode,
+  DaemonModelConnectionTestResult,
+  DaemonModelEditablePurpose,
+  DaemonModelWireApi,
   DaemonModelPreference,
   DaemonModelPreferenceEffort,
   DaemonModelPreferenceField,
@@ -655,8 +689,17 @@ export type {
   DaemonGitBranchesResult,
   DaemonGitCheckoutResult,
   DaemonGitWorktree,
+  DaemonGitWorktreeArtifacts,
+  DaemonGitWorktreeSessionSummary,
+  DaemonGitWorktreeTerminalPrState,
   DaemonGitWorktreesResult,
   DaemonGitWorktreeStatus,
+  DaemonGitWorktreeStatusBatchAvailable,
+  DaemonGitWorktreeStatusBatchError,
+  DaemonGitWorktreeStatusBatchItem,
+  DaemonGitWorktreeStatusBatchRequest,
+  DaemonGitWorktreeStatusBatchUnavailable,
+  DaemonGitWorktreeStatusesResult,
   DaemonGitWorktreeRemoveResult,
   DaemonGitPushResult,
   DaemonGitPullResult,
@@ -738,6 +781,8 @@ export type {
   DaemonSessionPrEnableAutoMergeOptions,
   DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
@@ -747,6 +792,9 @@ export type {
   DaemonSessionPrRole,
   DaemonSessionPrUpdateBranchOptions,
   DaemonSessionPrUpdateBranchResult,
+  DaemonSessionPrVerification,
+  DaemonSessionPrVerificationReason,
+  DaemonSessionPrVerificationStatus,
   DaemonSessionGoalInfo,
   DaemonBranchPoint,
   DaemonSessionExportFormat,
@@ -783,6 +831,7 @@ export type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,
@@ -830,7 +879,13 @@ export type {
 } from './types.js';
 export type {
   ManagedLocalLogSource,
+  ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
+  ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
+  ManagedLocalOpsRuntimeConfig,
   ManagedLocalOpsStatusResponse,
   ManagedLocalOpsWorkerItem,
 } from './managed-local-ops-types.js';
@@ -1199,7 +1254,84 @@ export {
   SESSION_PR_MERGE_CAPABILITY,
   SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
+  WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
 } from './capabilities.js';
+export {
+  isDaemonPrAutomationReport,
+  type DaemonPrAutomationFindingSeverity,
+  type DaemonPrAutomationReport,
+  type DaemonPrAutomationReportRule,
+  type DaemonPrAutomationReportSource,
+  type DaemonPrAutomationReportStatus,
+  type DaemonPrAutomationReportVerdictStatus,
+} from './pr-automation-report-types.js';
+export {
+  isDaemonGitHubPrDecisionResponse,
+  type DaemonGitHubPrCheckItem,
+  type DaemonGitHubPrCheckStatus,
+  type DaemonGitHubPrChecksDetail,
+  type DaemonGitHubPrDecision,
+  type DaemonGitHubPrDecisionResponse,
+  type DaemonGitHubPrRecentComment,
+  type DaemonGitHubPrVerification,
+  type DaemonGitHubRepoPermission,
+} from './workspace-pr-decision-types.js';
+export {
+  WORKSPACE_GITHUB_PR_LABEL_NAME_MAX,
+  WORKSPACE_GITHUB_PR_LABELS_MAX,
+  WORKSPACE_GITHUB_PR_RERUN_MAX,
+  WORKSPACE_GITHUB_PR_REVIEW_BODY_MAX,
+  isDaemonWorkspacePrLabelsResult,
+  isDaemonWorkspacePrRerunResult,
+  isDaemonWorkspacePrReviewResult,
+  isDaemonWorkspacePrStateResult,
+  type DaemonWorkspacePrLabelsRequest,
+  type DaemonWorkspacePrLabelsResult,
+  type DaemonWorkspacePrRerunFailedRun,
+  type DaemonWorkspacePrRerunRequest,
+  type DaemonWorkspacePrRerunResult,
+  type DaemonWorkspacePrReviewEvent,
+  type DaemonWorkspacePrReviewRequest,
+  type DaemonWorkspacePrReviewResult,
+  type DaemonWorkspacePrStateAction,
+  type DaemonWorkspacePrStateRequest,
+  type DaemonWorkspacePrStateResult,
+  type DaemonWorkspacePrStateValue,
+} from './workspace-pr-actions-types.js';
+export {
+  changeWorkspaceGitHubPrState,
+  disableWorkspaceGitHubPrAutoMerge,
+  dismissWorkspaceGitHubPrReview,
+  enableWorkspaceGitHubPrAutoMerge,
+  fetchWorkspaceGitHubPrDecision,
+  getWorkspaceGitHubPrMergeInfo,
+  listWorkspaceGitHubPrBlockingReviews,
+  mergeWorkspaceGitHubPr,
+  rerunWorkspaceGitHubPrFailedChecks,
+  submitWorkspaceGitHubPrReview,
+  updateWorkspaceGitHubPrBranch,
+  updateWorkspaceGitHubPrLabels,
+  type DaemonWorkspacePrDecisionOptions,
+  type DaemonWorkspacePrSelectorOptions,
+} from './workspace-pr-decision.js';
+export {
+  isDaemonGitHubPrDiscussionResponse,
+  isDaemonWorkspacePrCreateCommentResult,
+  type DaemonGitHubPrDiscussion,
+  type DaemonGitHubPrDiscussionComment,
+  type DaemonGitHubPrDiscussionResponse,
+  type DaemonGitHubPrReviewThread,
+  type DaemonGitHubPrReviewThreadComment,
+  type DaemonWorkspacePrCreateCommentRequest,
+  type DaemonWorkspacePrCreateCommentResult,
+} from './workspace-pr-discussion-types.js';
+export {
+  createWorkspaceGitHubPrComment,
+  fetchWorkspaceGitHubPrDiscussion,
+  type DaemonWorkspacePrDiscussionOptions,
+} from './workspace-pr-discussion.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,
@@ -1220,5 +1352,21 @@ export type {
   DaemonHostMemorySnapshot,
   DaemonHostMemorySource,
 } from './host-memory-types.js';
+
+export type {
+  DaemonHostResourceAcpControlRpcSnapshot,
+  DaemonHostResourceFdSnapshot,
+  DaemonHostResourceInotifySnapshot,
+  DaemonHostResourceLevel,
+  DaemonHostResourceLimitsSnapshot,
+  DaemonHostResourceProcessTreeSnapshot,
+} from './host-resource-limits-types.js';
+
+export type {
+  DaemonAvailableMemorySource,
+  DaemonMemoryPressureLevel,
+  DaemonMemoryPressureSource,
+  DaemonTreeMemoryPressure,
+} from './memory-pressure-types.js';
 
 export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

@@ -25,6 +25,10 @@ import { getSessionCatalogStore } from '../../session-catalog/session-catalog-st
 import { createDaemonWorkspaceActions } from './actions.js';
 import { setBoundedMapEntry } from '../../utils/bounded-map.js';
 import { WorkspaceRuntimeContext } from '../../utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from '../../components/messages/image-proxy-auth.js';
 import type {
   DaemonWorkspaceContextValue,
   DaemonWorkspaceProviderProps,
@@ -178,6 +182,7 @@ export function DaemonWorkspaceProvider({
   initialCapabilities,
   sessionAdapter,
   transport,
+  fetch,
   children,
 }: DaemonWorkspaceProviderProps) {
   // Render-phase so the breadcrumb exists before any child can throw, and
@@ -189,12 +194,15 @@ export function DaemonWorkspaceProvider({
   const initialCapabilitiesRef = useRef(initialCapabilities);
   initialCapabilitiesRef.current = initialCapabilities;
   const consumedBaseUrlsRef = useRef(new Set<string>());
+  const effectiveRestFetch = fetch ?? transport?.restFetch;
   const availability = useMemo(
     () =>
       autoConnect && !hasSessionAdapter
-        ? new DaemonAvailability(baseUrl, token, transport?.restFetch)
+        ? new DaemonAvailability(baseUrl, token, effectiveRestFetch, {
+            autoAttachNetworkListeners: false,
+          })
         : undefined,
-    [baseUrl, token, transport, autoConnect, hasSessionAdapter],
+    [baseUrl, token, effectiveRestFetch, autoConnect, hasSessionAdapter],
   );
   const { client, seededCapabilities, normalizedBaseUrl } = useMemo(() => {
     if (!autoConnect) {
@@ -221,6 +229,7 @@ export function DaemonWorkspaceProvider({
     const options = {
       baseUrl,
       token,
+      ...(fetch ? { fetch } : {}),
       transport,
       ...(matchedSeed ? { initialCapabilities: matchedSeed } : {}),
     };
@@ -235,7 +244,15 @@ export function DaemonWorkspaceProvider({
       seededCapabilities: nextClient ? matchedSeed : undefined,
       normalizedBaseUrl: nextNormalizedBaseUrl,
     };
-  }, [autoConnect, baseUrl, token, transport, availability, hasSessionAdapter]);
+  }, [
+    autoConnect,
+    baseUrl,
+    token,
+    fetch,
+    transport,
+    availability,
+    hasSessionAdapter,
+  ]);
   const pendingDisposeRef = useRef(new Set<DaemonClient>());
   const clientRef = useRef<DaemonClient | undefined>(client);
   clientRef.current = client;
@@ -593,6 +610,7 @@ export function DaemonWorkspaceProvider({
   useEffect(() => {
     if (!client || !availability) return;
     const unregister = registerDaemonAvailability(baseUrl, token, availability);
+    const detachNetworkListeners = availability.attachNetworkListeners();
     let wasAvailable = availability.getSnapshot() === 'available';
     const update = () => {
       const ready = availability.getSnapshot() === 'available';
@@ -633,7 +651,9 @@ export function DaemonWorkspaceProvider({
       const snapshot = availability.getSnapshot();
       if (snapshot === 'unavailable' || snapshot === 'auth-required') {
         hiddenObserved = false;
-        void availability.check(true);
+        if (availability.getReason?.() !== 'offline') {
+          void availability.check(true);
+        }
         return;
       }
       const now = Date.now();
@@ -681,6 +701,7 @@ export function DaemonWorkspaceProvider({
     document.addEventListener('visibilitychange', foreground);
     return () => {
       effectDisposed = true;
+      detachNetworkListeners();
       unsubscribe();
       queueMicrotask(unregister);
       document.removeEventListener('visibilitychange', foreground);
@@ -702,8 +723,9 @@ export function DaemonWorkspaceProvider({
         },
         baseUrl,
         token,
+        restFetch: effectiveRestFetch,
       }),
-    [baseUrl, token, fetchBrand, invalidateBrandFetch],
+    [baseUrl, token, effectiveRestFetch, fetchBrand, invalidateBrandFetch],
   );
 
   const contextValue = useMemo<DaemonWorkspaceContextValue | undefined>(() => {
@@ -713,7 +735,7 @@ export function DaemonWorkspaceProvider({
       client,
       token,
       baseUrl,
-      restFetch: transport?.restFetch,
+      restFetch: effectiveRestFetch,
       workspaceCwd: capabilities?.workspaceCwd ?? workspaceCwd,
       status,
       error,
@@ -729,7 +751,7 @@ export function DaemonWorkspaceProvider({
     client,
     token,
     baseUrl,
-    transport,
+    effectiveRestFetch,
     workspaceCwd,
     status,
     error,
@@ -742,14 +764,22 @@ export function DaemonWorkspaceProvider({
     workspaceActions,
   ]);
 
+  const imageProxyConfig = useMergedImageProxyConfig(
+    baseUrl,
+    token,
+    effectiveRestFetch,
+  );
+
   return (
     <DaemonAvailabilityContext.Provider
       value={client ? availability : undefined}
     >
       <DaemonWorkspaceContext.Provider value={contextValue}>
-        <ComposerWorkspaceProvider value={contextValue}>
-          {children}
-        </ComposerWorkspaceProvider>
+        <ImageProxyContext.Provider value={imageProxyConfig}>
+          <ComposerWorkspaceProvider value={contextValue}>
+            {children}
+          </ComposerWorkspaceProvider>
+        </ImageProxyContext.Provider>
       </DaemonWorkspaceContext.Provider>
     </DaemonAvailabilityContext.Provider>
   );

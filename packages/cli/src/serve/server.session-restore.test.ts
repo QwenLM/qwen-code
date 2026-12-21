@@ -19,10 +19,8 @@ import { realpathSync, promises as fsp } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { describe, it, expect, vi } from 'vitest';
-import {
-  SessionIdCaseConflictError,
-  SessionService,
-} from '@qwen-code/qwen-code-core';
+import { SessionIdCaseConflictError } from '@qwen-code/qwen-code-core/services/session-errors.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   MAX_WORKSPACE_PATH_LENGTH,
   RestoreInProgressError,

@@ -124,6 +124,11 @@ function mergePrActivity(
     } else {
       delete nextActivity.latestComment;
     }
+    if (other.verification !== undefined) {
+      nextActivity.verification = other.verification;
+    } else {
+      delete nextActivity.verification;
+    }
     // The daemon advances `commentsObservedAt` only alongside a valid
     // thread-count observation (pr-watch-observation.ts), so the stamp and the
     // counts must travel together; keeping older counts under the newer stamp

@@ -645,6 +645,8 @@ describe('prAttention', () => {
         approvedByCount: 0,
         approvedBy: [],
         hasNewComment: false,
+        verificationMatchesHead: false,
+        hasFailingVerification: false,
         hasRemoteUpdate: false,
         commentsStale: false,
       });
