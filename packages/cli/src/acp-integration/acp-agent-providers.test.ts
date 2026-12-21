@@ -38,6 +38,7 @@ import {
   SettingScope,
 } from '@qwen-code/settings/config/settings.js';
 import { loadCliConfig } from '../config/config.js';
+import { AcpWorkspaceSessionCache } from './workspace-session-cache.js';
 import { createLoadedSettingsAdapter } from '@qwen-code/serve/support/config/loadedSettingsAdapter.js';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 
@@ -1640,6 +1641,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     });
     expect(innerConfig.initialize).toHaveBeenCalledWith({
       sendSdkMcpMessage: expect.any(Function),
+      workspaceSessionCache: expect.any(AcpWorkspaceSessionCache),
     });
     expect(initialize).toHaveBeenCalledTimes(1);
     expect(fireSessionStartEvent).toHaveBeenCalledTimes(1);
