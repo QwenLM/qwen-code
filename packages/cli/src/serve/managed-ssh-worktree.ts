@@ -465,10 +465,14 @@ async function resolveSourceCommit(
 ): Promise<string> {
   if (preferRemoteRef) {
     if (baseRef) {
+      const cleanRef = cleanBaseRef(baseRef);
+      if (cleanRef === 'HEAD') {
+        return resolveOriginHeadCommit(repoTop);
+      }
       return runGit(repoTop, [
         'rev-parse',
         '--verify',
-        `refs/remotes/origin/${cleanBaseRef(baseRef)}^{commit}`,
+        `refs/remotes/origin/${cleanRef}^{commit}`,
       ]);
     }
     return resolveOriginHeadCommit(repoTop);
@@ -578,6 +582,13 @@ export async function executeSshWorktreeOperation(
     ]);
     const defaultHeadCommit = await refreshRemoteDefaultBranch(repoTop);
     if (cleanRef) {
+      if (cleanRef === 'HEAD') {
+        return {
+          fetched: true,
+          headCommit:
+            defaultHeadCommit ?? (await resolveOriginHeadCommit(repoTop)),
+        };
+      }
       let headCommit: string;
       try {
         headCommit = await runGit(repoTop, [
