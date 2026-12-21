@@ -130,6 +130,70 @@ describe('check-immutable-managed-schema', () => {
     expect(result.stderr).toContain('removed or renamed');
   });
 
+  it('rejects newly added migrations that do not sort after the highest shipped version (out-of-order)', () => {
+    const base = populate('base', {
+      [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
+      'V2__step.sql': 'ALTER TABLE t1 ADD COLUMN a INT;\n',
+      'V7__add_phase_timings.sql': 'ALTER TABLE t1 ADD COLUMN b INT;\n',
+    });
+    const outOfOrder = populate('head-out-of-order', {
+      [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
+      'V2__step.sql': 'ALTER TABLE t1 ADD COLUMN a INT;\n',
+      'V7__add_phase_timings.sql': 'ALTER TABLE t1 ADD COLUMN b INT;\n',
+      'V6_1__late.sql': 'ALTER TABLE t1 ADD COLUMN late INT;\n',
+      'V7_0__same_as_max.sql': 'ALTER TABLE t1 ADD COLUMN dup INT;\n',
+    });
+
+    const bad = runCli(base, outOfOrder);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('::error::V6_1__late.sql:');
+    expect(bad.stderr).toContain(
+      'version 6.1 does not sort after latest shipped version 7',
+    );
+    expect(bad.stderr).toContain('::error::V7_0__same_as_max.sql:');
+    expect(bad.stderr).toContain(
+      'version 7 does not sort after latest shipped version 7',
+    );
+
+    const overridden = runCli('--allow-breaking-reset', base, outOfOrder);
+    expect(overridden.status).toBe(0);
+    expect(overridden.stderr).toBe('');
+    expect(overridden.stdout).toContain('::warning::V6_1__late.sql:');
+    expect(overridden.stdout).toContain('::warning::V7_0__same_as_max.sql:');
+  });
+
+  it('compares migration versions numerically (not lexicographically) and allows sub-versions after max', () => {
+    const base = populate('base', {
+      [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
+      'V2__a.sql': 'SELECT 1;\n',
+      'V9__nine.sql': 'SELECT 1;\n',
+    });
+    const valid = populate('head-valid', {
+      [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
+      'V2__a.sql': 'SELECT 1;\n',
+      'V9__nine.sql': 'SELECT 1;\n',
+      'V9_1__hotfix.sql': 'SELECT 1;\n',
+      'V10__ten.sql': 'SELECT 1;\n',
+      'V20261221000000000001__bigint.sql': 'SELECT 1;\n',
+    });
+
+    const ok = runCli(base, valid);
+    expect(ok.status, ok.stderr).toBe(0);
+
+    const lateInSubdir = populate('head-subdir-late', {
+      [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
+      'V2__a.sql': 'SELECT 1;\n',
+      'V9__nine.sql': 'SELECT 1;\n',
+      'nested/V8_5__late.sql': 'SELECT 1;\n',
+    });
+    const bad = runCli(base, lateInSubdir);
+    expect(bad.status).toBe(1);
+    expect(bad.stderr).toContain('::error::nested/V8_5__late.sql:');
+    expect(bad.stderr).toContain(
+      'version 8.5 does not sort after latest shipped version 9',
+    );
+  });
+
   it('tracks nested subdirectory migrations and ignores non-migration files', () => {
     const base = populate('base', {
       [BASELINE_FILENAME]: 'CREATE TABLE t1 (id BIGINT);\n',
@@ -267,12 +331,15 @@ describe('ci.yml managed-schema immutability gate wiring', () => {
       "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}",
     );
     expect(step.env).toEqual({
-      BASE_REF: '${{ github.event.pull_request.base.ref }}',
-      BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}',
       GH_TOKEN: '${{ github.token }}',
       REPO: '${{ github.repository }}',
       PR_NUMBER: '${{ github.event.pull_request.number }}',
     });
+    expect(String(lintJob.env?.LINT_BASE_SHA)).toContain(
+      'needs.classify_pr.outputs.merge_base_tip_sha || github.event.pull_request.base.sha',
+    );
+    expect(step.run).toContain('LINT_BASE_SHA');
+    expect(step.run).not.toContain('refs/heads/${BASE_REF}');
     expect(step.run).toContain('scripts/check-immutable-managed-schema.js');
     expect(step.run).toContain('--filter=blob:none');
   });
@@ -280,10 +347,20 @@ describe('ci.yml managed-schema immutability gate wiring', () => {
   it.skipIf(process.platform === 'win32')(
     'enforces immutability, skips gh when unchanged, fails closed on API error, and honors breaking-managed-schema-reset',
     () => {
+      const fakeHome = join(root, 'home');
+      mkdirSync(fakeHome, { recursive: true });
       const work = join(root, 'repo');
       mkdirSync(join(work, SCHEMA_DIR), { recursive: true });
       const git = (...args) => {
-        const r = spawnSync('git', args, { cwd: work, encoding: 'utf8' });
+        const r = spawnSync(
+          'git',
+          ['-c', 'core.hooksPath=/dev/null', ...args],
+          {
+            cwd: work,
+            encoding: 'utf8',
+            env: { ...process.env, HOME: fakeHome },
+          },
+        );
         expect(r.status, r.stderr).toBe(0);
         return r.stdout.trim();
       };
@@ -307,7 +384,7 @@ describe('ci.yml managed-schema immutability gate wiring', () => {
       const bin = join(root, 'bin');
       mkdirSync(bin, { recursive: true });
       const ghCalled = join(root, 'gh-called');
-      const runStep = (ghBody) => {
+      const runStep = (ghBody, overrides = {}) => {
         rmSync(ghCalled, { force: true });
         writeFileSync(
           join(bin, 'gh'),
@@ -319,16 +396,23 @@ describe('ci.yml managed-schema immutability gate wiring', () => {
           encoding: 'utf8',
           env: {
             ...process.env,
+            HOME: fakeHome,
             PATH: `${bin}:${process.env.PATH}`,
             RUNNER_TEMP: root,
-            BASE_REF: 'main',
-            BASE_TIP_SHA: baseSha,
+            LINT_BASE_SHA: baseSha,
             GH_TOKEN: 'test-token',
             REPO: 'QwenLM/qwen-code',
             PR_NUMBER: '42',
+            ...overrides,
           },
         });
       };
+
+      // 0. Invalid/empty LINT_BASE_SHA fails closed with exit 2 without invoking gh.
+      const missingSha = runStep('exit 99', { LINT_BASE_SHA: '' });
+      expect(missingSha.status).toBe(2);
+      expect(missingSha.stdout + missingSha.stderr).toContain('LINT_BASE_SHA');
+      expect(existsSync(ghCalled)).toBe(false);
 
       // 1. Adding a new incremental migration passes without invoking gh.
       writeFileSync(
@@ -364,10 +448,127 @@ describe('ci.yml managed-schema immutability gate wiring', () => {
       expect(labeled.stdout).toContain(`::warning::${BASELINE_FILENAME}:`);
       expect(labeled.stdout + labeled.stderr).not.toContain('::error::');
 
-      // 5. Deleting the entire head schema dir returns exit 2 and cannot be waived by the label.
+      // 5. Revoking the label on the same tree flips the gate back to exit 1.
+      const revoked = runStep("echo 'false'");
+      expect(revoked.status).toBe(1);
+      expect(revoked.stderr).toContain(`::error::${BASELINE_FILENAME}:`);
+
+      // 6. Deleting the entire head schema dir returns exit 2 and cannot be waived by the label.
       rmSync(join(work, SCHEMA_DIR), { recursive: true, force: true });
       const missingHead = runStep("echo 'true'");
       expect(missingHead.status).toBe(2);
+      expect(existsSync(ghCalled)).toBe(false);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'does not falsely flag a newly landed main migration as deleted when main advances after classify_pr',
+    () => {
+      const fakeHome = join(root, 'home-advance');
+      mkdirSync(fakeHome, { recursive: true });
+      const originBare = join(root, 'origin.git');
+      const seed = join(root, 'seed');
+      const prCheckout = join(root, 'pr-checkout');
+
+      const runGit = (cwd, ...args) => {
+        const r = spawnSync(
+          'git',
+          ['-c', 'core.hooksPath=/dev/null', ...args],
+          {
+            cwd,
+            encoding: 'utf8',
+            env: { ...process.env, HOME: fakeHome },
+          },
+        );
+        expect(r.status, `${args.join(' ')}: ${r.stderr}`).toBe(0);
+        return r.stdout.trim();
+      };
+
+      runGit(root, 'init', '--bare', originBare);
+      runGit(originBare, 'config', 'uploadpack.allowFilter', 'true');
+      runGit(originBare, 'config', 'uploadpack.allowAnySHA1InWant', 'true');
+
+      runGit(root, 'clone', `file://${originBare}`, seed);
+      runGit(seed, 'config', 'user.email', 'ci@example.com');
+      runGit(seed, 'config', 'user.name', 'CI');
+      mkdirSync(join(seed, SCHEMA_DIR), { recursive: true });
+      writeFileSync(
+        join(seed, SCHEMA_DIR, BASELINE_FILENAME),
+        'CREATE TABLE t1 (id BIGINT);\n',
+      );
+      writeFileSync(
+        join(seed, SCHEMA_DIR, 'V6__prior.sql'),
+        'ALTER TABLE t1 ADD COLUMN prior INT;\n',
+      );
+      runGit(seed, 'add', '.');
+      runGit(seed, 'commit', '-m', 'main-at-pr-base');
+      runGit(seed, 'branch', '-M', 'main');
+      runGit(seed, 'push', '-u', 'origin', 'main');
+      const baseShaAtClassify = runGit(seed, 'rev-parse', 'HEAD');
+
+      // PR branch already contains main at classify time (so classify_pr leaves
+      // merge_base_tip_sha empty and skips trial merge) and only touches an
+      // unrelated file.
+      runGit(seed, 'checkout', '-b', 'pr-unrelated');
+      writeFileSync(join(seed, 'README.md'), 'unrelated edit\n');
+      runGit(seed, 'add', 'README.md');
+      runGit(seed, 'commit', '-m', 'pr commit');
+      runGit(seed, 'push', 'origin', 'pr-unrelated');
+
+      // Shallow depth-1 checkout of PR head (does NOT have baseShaAtClassify
+      // locally yet — mirrors actions/checkout when no trial merge ran).
+      runGit(
+        root,
+        'clone',
+        '--depth=1',
+        '--branch',
+        'pr-unrelated',
+        `file://${originBare}`,
+        prCheckout,
+      );
+      symlinkSync(
+        join(repoRoot, 'scripts'),
+        join(prCheckout, 'scripts'),
+        'dir',
+      );
+
+      // Meanwhile, another PR merges V7 onto origin/main AFTER classify_pr.
+      runGit(seed, 'checkout', 'main');
+      writeFileSync(
+        join(seed, SCHEMA_DIR, 'V7__add_phase_timings.sql'),
+        'ALTER TABLE t1 ADD COLUMN timings INT;\n',
+      );
+      runGit(seed, 'add', '.');
+      runGit(seed, 'commit', '-m', 'main lands V7');
+      runGit(seed, 'push', 'origin', 'main');
+
+      const bin = join(root, 'bin-advance');
+      mkdirSync(bin, { recursive: true });
+      const ghCalled = join(root, 'gh-called-advance');
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/usr/bin/env bash\ntouch "${ghCalled}"\nexit 99\n`,
+      );
+      chmodSync(join(bin, 'gh'), 0o755);
+
+      const res = spawnSync('bash', ['-euo', 'pipefail', '-c', step.run], {
+        cwd: prCheckout,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${bin}:${process.env.PATH}`,
+          RUNNER_TEMP: join(root, 'temp-advance'),
+          LINT_BASE_SHA: baseShaAtClassify,
+          GH_TOKEN: 'test-token',
+          REPO: 'QwenLM/qwen-code',
+          PR_NUMBER: '99',
+        },
+      });
+      expect(res.status, res.stdout + res.stderr).toBe(0);
+      expect(res.stdout).toContain(
+        '2 shipped managed-schema migrations unchanged',
+      );
       expect(existsSync(ghCalled)).toBe(false);
     },
   );

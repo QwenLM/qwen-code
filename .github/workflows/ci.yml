@@ -2069,28 +2069,26 @@ jobs:
       - name: 'Check managed-schema migrations are immutable'
         if: "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' && steps.ci_profile.outputs.ci_profile != 'docs_only' }}"
         env:
-          BASE_REF: '${{ github.event.pull_request.base.ref }}'
-          BASE_TIP_SHA: '${{ needs.classify_pr.outputs.merge_base_tip_sha }}'
           GH_TOKEN: '${{ github.token }}'
           REPO: '${{ github.repository }}'
           PR_NUMBER: '${{ github.event.pull_request.number }}'
         run: |-
           set -euo pipefail
           SCHEMA_DIR='packages/managed-agent-server/persistence/src/main/resources/db/managed-schema'
-          if [[ "${BASE_TIP_SHA}" =~ ^[0-9a-f]{40}$ ]]; then
-            BASE_COMMIT="${BASE_TIP_SHA}"
-            if ! git cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null; then
-              git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_COMMIT}"
-            fi
-          else
-            git fetch --quiet --no-tags --depth=1 --filter=blob:none origin "refs/heads/${BASE_REF}"
-            BASE_COMMIT='FETCH_HEAD'
+          if [[ ! "${LINT_BASE_SHA:-}" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::managed-schema immutability check requires a valid 40-char LINT_BASE_SHA, got '${LINT_BASE_SHA:-}'."
+            exit 2
+          fi
+          BASE_COMMIT="${LINT_BASE_SHA}"
+          partial=(-c extensions.partialClone=origin -c remote.origin.promisor=true)
+          if ! git cat-file -e "${BASE_COMMIT}^{commit}" 2>/dev/null; then
+            git "${partial[@]}" fetch --quiet --no-tags --depth=1 --filter=blob:none origin "${BASE_COMMIT}"
           fi
           BASE_ROOT="${RUNNER_TEMP}/managed-schema-base"
           CHECK_LOG="${RUNNER_TEMP}/managed-schema-check.log"
           rm -rf -- "${BASE_ROOT}" "${CHECK_LOG}"
           mkdir -p -- "${BASE_ROOT}"
-          git archive "${BASE_COMMIT}" -- "${SCHEMA_DIR}" | tar -x -C "${BASE_ROOT}"
+          git "${partial[@]}" archive "${BASE_COMMIT}" -- "${SCHEMA_DIR}" | tar -x -C "${BASE_ROOT}"
           set +e
           node scripts/check-immutable-managed-schema.js "${BASE_ROOT}/${SCHEMA_DIR}" "${SCHEMA_DIR}" >"${CHECK_LOG}" 2>&1
           rc=$?

@@ -4,22 +4,29 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Editing or removing an already-shipped migration under
-// packages/managed-agent-server/persistence/src/main/resources/db/managed-schema
-// breaks Flyway checksum validation for every existing `qwen serve --managed`
-// local H2 catalog and MySQL deployment (v0.30.6 -> v0.30.8 -> v0.30.9).
+// Editing or removing an already-shipped migration — or inserting a new
+// migration whose version does not sort after the highest shipped version —
+// under packages/managed-agent-server/persistence/src/main/resources/db/managed-schema
+// breaks Flyway validation (outOfOrder stays off) for every existing
+// `qwen serve --managed` local H2 catalog and MySQL deployment
+// (v0.30.6 -> v0.30.8 -> v0.30.9).
 // The Java unit test only verifies that ManagedSchema.FROZEN_V1_SHA256 matches
 // the current tree's V1__managed_schema.sql, so re-pinning the constant in the
 // same PR still passes. This fast PR-time check compares every versioned SQL
 // migration in the base ref against the PR worktree and fails closed if any
-// existing migration was edited, removed, or renamed. Adding a new incremental
-// V<next>__*.sql migration passes.
+// existing migration was edited, removed, or renamed, or if any newly added
+// migration does not sort strictly after the highest shipped base version.
+// Adding a new incremental V<next>__*.sql migration above the base max passes.
 
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { migrationFiles } from './flyway-migration-utils.js';
+import {
+  compareMigrationVersions,
+  migrationFiles,
+  migrationVersion,
+} from './flyway-migration-utils.js';
 import { escapeWorkflowCommand } from './release-script-utils.js';
 
 export const BASELINE_FILENAME = 'V1__managed_schema.sql';
@@ -93,8 +100,18 @@ export function checkImmutableManagedSchema(baseDir, headDir) {
   }
   const modified = [];
   const removed = [];
+  const outOfOrder = [];
 
+  let latestBase = null;
   for (const relPath of [...baseFiles.keys()].sort()) {
+    const version = migrationVersion(path.posix.basename(relPath));
+    if (
+      !latestBase ||
+      compareMigrationVersions(version, latestBase.version) > 0
+    ) {
+      latestBase = { path: relPath, version };
+    }
+
     const baseFile = baseFiles.get(relPath);
     const headFile = headFiles.get(relPath);
     if (!headFile) {
@@ -112,11 +129,32 @@ export function checkImmutableManagedSchema(baseDir, headDir) {
     }
   }
 
+  for (const relPath of [...headFiles.keys()].sort()) {
+    if (baseFiles.has(relPath)) continue;
+    const version = migrationVersion(path.posix.basename(relPath));
+    if (
+      latestBase &&
+      compareMigrationVersions(version, latestBase.version) <= 0
+    ) {
+      outOfOrder.push({
+        path: relPath,
+        version,
+        latestBasePath: latestBase.path,
+        latestBaseVersion: latestBase.version,
+      });
+    }
+  }
+
   return {
-    status: modified.length > 0 || removed.length > 0 ? 'changed' : 'ok',
+    status:
+      modified.length > 0 || removed.length > 0 || outOfOrder.length > 0
+        ? 'changed'
+        : 'ok',
     checkedCount: baseFiles.size,
+    latestBaseVersion: latestBase?.version ?? null,
     modified,
     removed,
+    outOfOrder,
   };
 }
 
@@ -167,7 +205,8 @@ function runCli(argv) {
   }
 
   const remediation =
-    'add a new incremental V<next>__<description>.sql migration instead of ' +
+    'add a new incremental V<next>__<description>.sql migration with a version ' +
+    'strictly greater than the highest shipped migration instead of ' +
     'modifying shipped migrations (or have a maintainer apply the ' +
     `'${BREAKING_RESET_LABEL}' PR label for an intentional breaking schema reset)`;
 
@@ -182,6 +221,13 @@ function runCli(argv) {
       console.log(
         `::warning::${boundWorkflowPath(relPath)}: removed or renamed; ` +
           `allowed via '${BREAKING_RESET_LABEL}' override`,
+      );
+    }
+    for (const item of result.outOfOrder) {
+      console.log(
+        `::warning::${boundWorkflowPath(item.path)}: added migration version ${item.version} ` +
+          `does not sort after latest shipped version ${item.latestBaseVersion} ` +
+          `(${boundWorkflowPath(item.latestBasePath)}); allowed via '${BREAKING_RESET_LABEL}' override`,
       );
     }
     return 0;
@@ -199,6 +245,14 @@ function runCli(argv) {
       `::error::${boundWorkflowPath(relPath)}: shipped managed-schema migration ` +
         `was removed or renamed, which breaks Flyway history validation for existing ` +
         `local H2 and MySQL catalogs; ${remediation}`,
+    );
+  }
+  for (const item of result.outOfOrder) {
+    console.error(
+      `::error::${boundWorkflowPath(item.path)}: newly added managed-schema migration ` +
+        `version ${item.version} does not sort after latest shipped version ` +
+        `${item.latestBaseVersion} (${boundWorkflowPath(item.latestBasePath)}), ` +
+        `which Flyway and the upgrade tool reject because out-of-order migrations are disabled; ${remediation}`,
     );
   }
   return 1;

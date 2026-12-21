@@ -1684,12 +1684,14 @@ Managed Server and Runtime Broker share the single V1 baseline in
 Its SHA-256 digest is pinned by `ManagedSchema.FROZEN_V1_SHA256` and checked at
 migration discovery before fresh initialization or Flyway baseline. Do not edit
 `V1__managed_schema.sql` or already-committed `V2+` migrations in place — add a
-new ordered `V<next>__<description>.sql` migration under `db/managed-schema/` so
-existing `qwen serve --managed` local H2 and MySQL catalogs upgrade without
-Flyway checksum failures (enforced on PRs by `scripts/check-immutable-managed-schema.js`;
-an intentional breaking reset requires the maintainer-applied
-`breaking-managed-schema-reset` PR label and release notes). The shared schema
-loader folds all ordered `V2__<description>.sql` migrations under
+new ordered `V<next>__<description>.sql` migration strictly after the highest
+shipped version under `db/managed-schema/` so existing `qwen serve --managed`
+local H2 and MySQL catalogs upgrade without Flyway checksum or out-of-order
+failures (enforced on PRs by `scripts/check-immutable-managed-schema.js`; an
+intentional breaking reset requires the maintainer-applied
+`breaking-managed-schema-reset` PR label — toggling that label automatically
+re-evaluates the PR's `Lint & Static` gate on the same SHA — and release notes).
+The shared schema loader folds all ordered `V2__<description>.sql` migrations under
 `db/managed-schema/` into the canonical structural model, so Flyway and
 structural validation keep one source of truth. The Server loads it through Flyway; Broker
 initialization reads the same resource. Both refuse a legacy, partial, foreign,

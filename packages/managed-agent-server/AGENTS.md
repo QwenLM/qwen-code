@@ -206,10 +206,12 @@ adding modules.
   migration breaks Flyway checksum validation for existing `qwen serve --managed`
   local H2 and MySQL catalogs, and PR CI enforces immutability
   (`scripts/check-immutable-managed-schema.js`). Add a new incremental
-  `V<next>__<description>.sql` migration instead (an intentional pre-GA breaking
+  `V<next>__<description>.sql` migration whose Flyway version sorts strictly
+  after the highest shipped migration instead (an intentional pre-GA breaking
   reset requires a maintainer to apply the `breaking-managed-schema-reset` PR
-  label, re-pin `FROZEN_V1_SHA256` if V1 changes, and document the reset in
-  release notes). Keep DDL conventions (no foreign
+  label — adding or removing that label automatically re-evaluates the PR's
+  `Lint & Static` gate on the same SHA — re-pin `FROZEN_V1_SHA256` if V1
+  changes, and document the reset in release notes). Keep DDL conventions (no foreign
   keys, `is_*` unsigned boolean columns, unsigned nonnegative counters/versions,
   `pk_`/`uk_`/`idx_` naming, strict MySQL `sql_mode`) and `ManagedSchemaContract`
   validation synchronized across Server and Broker. Preserve fail-closed refusal
