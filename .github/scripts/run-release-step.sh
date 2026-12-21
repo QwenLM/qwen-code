@@ -303,14 +303,15 @@ verify_draft_release_assets() {
   fi
 }
 
-query_managed_agent_gate_runs() {
+query_github_api_json() {
   local api_path="$1"
+  local jq_validator="$2"
   local retry_delay="${GATE_API_RETRY_SECONDS:-5}"
   local response=""
   local attempt
   for attempt in 1 2 3; do
     if response="$(gh api "${api_path}")" \
-      && jq -e 'type == "object" and (.workflow_runs | type == "array")' <<< "${response}" >/dev/null 2>&1; then
+      && jq -e "${jq_validator}" <<< "${response}" >/dev/null 2>&1; then
       printf '%s\n' "${response}"
       return 0
     fi
@@ -323,6 +324,110 @@ query_managed_agent_gate_runs() {
   done
   echo "::error::Could not verify Managed Agent gate status via ${api_path} after 3 attempts." >&2
   return 1
+}
+
+query_managed_agent_gate_runs() {
+  query_github_api_json "$1" 'type == "object" and (.workflow_runs | type == "array")'
+}
+
+managed_agent_gate_run_executed_java() {
+  local run_id="$1"
+  local jobs_json
+  jobs_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 'type == "object" and (.jobs | type == "array")')"
+  jq -e '[(.jobs // [])[] | select((.name | test("^SDK Java \\((fast|full)\\)")) and (.conclusion != "skipped"))] | length > 0' <<< "${jobs_json}" >/dev/null
+}
+
+verify_inherited_java_gate_on_first_parent() {
+  local release_sha="$1"
+  local is_main_ref="$2"
+  local reason="$3"
+
+  local commits_json main_runs_json first_parent_shas
+  commits_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&per_page=30" 'type == "array"')"
+  main_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?branch=main&event=push&per_page=30")"
+  first_parent_shas="$(
+    jq -r --arg start "${release_sha}" '
+      (map({(.sha): ((.parents[0].sha) // "")}) | add // {}) as $pmap
+      | def walk($sha; $seen):
+          if ($sha == "" or ($seen[$sha] // false) or ($pmap | has($sha) | not)) then []
+          else [$sha] + walk($pmap[$sha]; $seen + {($sha): true})
+          end;
+      walk($start; {}) | .[1:][]
+    ' <<< "${commits_json}"
+  )"
+
+  local ancestor_sha cand_run cand_id cand_status cand_conclusion cand_url
+  while IFS= read -r ancestor_sha; do
+    [[ -n "${ancestor_sha}" ]] || continue
+    cand_run="$(
+      jq -c --arg sha "${ancestor_sha}" '
+        [(.workflow_runs // [])[] | select(.head_sha == $sha)]
+        | sort_by(.created_at) | reverse | .[0] // empty
+      ' <<< "${main_runs_json}"
+    )"
+    [[ -n "${cand_run}" ]] || continue
+    cand_id="$(jq -r '.id' <<< "${cand_run}")"
+    cand_status="$(jq -r '.status // "unknown"' <<< "${cand_run}")"
+    cand_conclusion="$(jq -r '.conclusion // "null"' <<< "${cand_run}")"
+    cand_url="$(jq -r '.html_url // ""' <<< "${cand_run}")"
+
+    if [[ "${cand_status}" != "completed" || "${cand_conclusion}" != "success" ]]; then
+      echo "::error::${reason}; inherited main Managed Agent gate run ${cand_id} on first-parent ancestor ${ancestor_sha} is not green (status=${cand_status}, conclusion=${cand_conclusion}, url=${cand_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
+      exit 1
+    fi
+    if managed_agent_gate_run_executed_java "${cand_id}"; then
+      echo "${reason}; inherited Managed Agent Java gate passed on first-parent ancestor ${ancestor_sha} (run ${cand_id}: ${cand_url})."
+      return 0
+    fi
+  done <<< "${first_parent_shas}"
+
+  # All commits in the 30-commit first-parent window either skipped CI or chose
+  # tier=none. Fall back to the latest commit touching Java/Managed sources.
+  local srv_json sdk_json fallback_sha
+  srv_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&path=packages/managed-agent-server&per_page=1" 'type == "array"')"
+  sdk_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/commits?sha=${release_sha}&path=packages/sdk-java&per_page=1" 'type == "array"')"
+  fallback_sha="$(
+    jq -rn --argjson a "${srv_json}" --argjson b "${sdk_json}" '
+      ($a + $b)
+      | map(select(.sha != null))
+      | sort_by(.commit.committer.date // "")
+      | reverse
+      | .[0].sha // ""
+    '
+  )"
+
+  if [[ -n "${fallback_sha}" ]]; then
+    local fb_runs_json fb_run fb_id fb_status fb_conclusion fb_url
+    fb_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?head_sha=${fallback_sha}&per_page=10")"
+    fb_run="$(
+      jq -c '
+        (.workflow_runs // []) as $runs
+        | ([ $runs[] | select(.event == "push" and .head_branch == "main") ] | sort_by(.created_at) | reverse | .[0])
+          // ($runs | sort_by(.created_at) | reverse | .[0])
+          // empty
+      ' <<< "${fb_runs_json}"
+    )"
+    if [[ -n "${fb_run}" ]]; then
+      fb_id="$(jq -r '.id' <<< "${fb_run}")"
+      fb_status="$(jq -r '.status // "unknown"' <<< "${fb_run}")"
+      fb_conclusion="$(jq -r '.conclusion // "null"' <<< "${fb_run}")"
+      fb_url="$(jq -r '.html_url // ""' <<< "${fb_run}")"
+      if [[ "${fb_status}" == "completed" && "${fb_conclusion}" == "success" ]]; then
+        echo "${reason}; latest Java-path commit ${fallback_sha} Managed Agent gate run ${fb_id} passed (${fb_url})."
+        return 0
+      fi
+      echo "::error::${reason}; latest Java-path commit ${fallback_sha} Managed Agent gate run ${fb_id} is not green (status=${fb_status}, conclusion=${fb_conclusion}, url=${fb_url})."
+      exit 1
+    fi
+  fi
+
+  if [[ "${is_main_ref}" != "true" ]]; then
+    echo "::notice::${reason}; no inherited main Managed Agent Java gate run found for non-main ref (${release_sha}); build_managed_runtime will verify packaging and surface parity."
+    return 0
+  fi
+
+  echo "::error::${reason}, but no completed main Managed Agent Java gate run could be verified on the first-parent history of ${release_sha}."
+  exit 1
 }
 
 case "${step}" in
@@ -1258,12 +1363,19 @@ BODY
       run_status="$(jq -r '.status // "unknown"' <<< "${selected_run}")"
       run_conclusion="$(jq -r '.conclusion // "null"' <<< "${selected_run}")"
       run_url="$(jq -r '.html_url // ""' <<< "${selected_run}")"
-      if [[ "${run_status}" == "completed" && "${run_conclusion}" == "success" ]]; then
-        echo "Managed Agent gate passed for ${release_sha} (run ${run_id}: ${run_url})."
+      if [[ "${run_status}" != "completed" || "${run_conclusion}" != "success" ]]; then
+        echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
+        exit 1
+      fi
+      if managed_agent_gate_run_executed_java "${run_id}"; then
+        echo "Managed Agent Java gate passed for ${release_sha} (run ${run_id}: ${run_url})."
         exit 0
       fi
-      echo "::error::Managed Agent gate is not green for ${release_sha} (run ${run_id}: status=${run_status}, conclusion=${run_conclusion}, url=${run_url}). Wait for it to pass or fix main before cutting a release (or pass force_skip_tests=true for an emergency override)."
-      exit 1
+      verify_inherited_java_gate_on_first_parent \
+        "${release_sha}" \
+        "${is_main_ref}" \
+        "Managed Agent gate run ${run_id} for ${release_sha} skipped Java checks (tier=none)"
+      exit 0
     fi
 
     if [[ "${is_main_ref}" != "true" ]]; then
@@ -1273,25 +1385,11 @@ BODY
 
     commit_message="$(git log -1 --pretty=%B "${release_sha}" 2>/dev/null || true)"
     if grep -Eiq '\[(skip ci|ci skip|no ci|skip actions|actions skip)\]' <<< "${commit_message}"; then
-      main_runs_json="$(query_managed_agent_gate_runs "repos/${GITHUB_REPOSITORY}/actions/workflows/managed-agent-gate.yml/runs?branch=main&event=push&per_page=10")"
-      latest_main_run="$(
-        jq -c '(.workflow_runs // []) | sort_by(.created_at) | reverse | .[0] // empty' <<< "${main_runs_json}"
-      )"
-      if [[ -z "${latest_main_run}" ]]; then
-        echo "::error::Commit ${release_sha} carries a skip-CI directive, but no push run of managed-agent-gate.yml was found on main."
-        exit 1
-      fi
-      run_id="$(jq -r '.id' <<< "${latest_main_run}")"
-      run_sha="$(jq -r '.head_sha // "unknown"' <<< "${latest_main_run}")"
-      run_status="$(jq -r '.status // "unknown"' <<< "${latest_main_run}")"
-      run_conclusion="$(jq -r '.conclusion // "null"' <<< "${latest_main_run}")"
-      run_url="$(jq -r '.html_url // ""' <<< "${latest_main_run}")"
-      if [[ "${run_status}" == "completed" && "${run_conclusion}" == "success" ]]; then
-        echo "::notice::Commit ${release_sha} carries a skip-CI directive; latest main Managed Agent gate run ${run_id} (${run_sha}) passed (${run_url})."
-        exit 0
-      fi
-      echo "::error::Commit ${release_sha} carries a skip-CI directive, and latest main Managed Agent gate run ${run_id} (${run_sha}) is not green (status=${run_status}, conclusion=${run_conclusion}, url=${run_url})."
-      exit 1
+      verify_inherited_java_gate_on_first_parent \
+        "${release_sha}" \
+        "${is_main_ref}" \
+        "Commit ${release_sha} carries a skip-CI directive"
+      exit 0
     fi
 
     echo "::error::No managed-agent-gate.yml run found for main commit ${release_sha}. Wait for main CI to trigger and pass before cutting a release (or pass force_skip_tests=true for an emergency override)."
@@ -1328,8 +1426,13 @@ BODY
         -DnewVersion="${RELEASE_VERSION:?}" \
         -DgenerateBackupPoms=false
 
+      reactor_args=()
+      if [[ -f verification/pom.xml ]]; then
+        reactor_args=(-pl '!verification')
+      fi
+
       mvn --batch-mode --no-transfer-progress "${maven_retry_flags[@]}" \
-        -pl '!verification' \
+        "${reactor_args[@]}" \
         -Pcentral-release \
         -Dproject.build.outputTimestamp="${build_timestamp}" \
         -DskipTests \
@@ -1354,6 +1457,9 @@ BODY
     runtime_jar="packages/managed-agent-server/server-local/target/qwen-managed-agent-server-local-${RELEASE_VERSION}-exec.jar"
     if [[ ! -f "${runtime_jar}" ]]; then
       runtime_jar="packages/managed-agent-server/server/target/qwen-managed-agent-server-${RELEASE_VERSION}-exec.jar"
+    fi
+    if [[ ! -f "${runtime_jar}" ]]; then
+      runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${RELEASE_VERSION}-exec.jar"
     fi
     if [[ ! -f "${runtime_jar}" ]]; then
       runtime_jar="packages/managed-agent-server/target/qwen-managed-agent-server-${RELEASE_VERSION}.jar"

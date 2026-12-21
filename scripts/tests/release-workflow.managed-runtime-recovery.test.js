@@ -134,68 +134,64 @@ globalThis.fetch = async (input) => {
   return `--import=${pathToFileURL(preloadPath).href}`;
 }
 
+function setupCleanBuildWorkspace(prefix, jarBytes) {
+  const dir = makeTempDir(prefix);
+  const bin = join(dir, 'bin');
+  const ghOutput = join(dir, 'github-output');
+  const fixtureJar = join(dir, 'fixture-server.jar');
+  mkdirSync(bin);
+  mkdirSync(join(dir, '.release-workflow/.github/scripts'), {
+    recursive: true,
+  });
+  mkdirSync(join(dir, '.release-workflow/scripts'), { recursive: true });
+  mkdirSync(join(dir, 'packages/sdk-java/qwencode'), { recursive: true });
+  mkdirSync(join(dir, 'packages/managed-agent-server'), { recursive: true });
+  writeFileSync(
+    join(dir, 'packages/managed-agent-server/pom.xml'),
+    '<project/>',
+  );
+  writeFileSync(
+    join(dir, '.release-workflow/package.json'),
+    '{"type":"module"}\n',
+  );
+  for (const rel of [
+    '.github/scripts/run-release-step.sh',
+    'scripts/managed-runtime-release.js',
+    'scripts/release-script-utils.js',
+  ]) {
+    copyFileSync(join(repoRoot, rel), join(dir, '.release-workflow', rel));
+  }
+  chmodSync(
+    join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
+    0o755,
+  );
+  writeFileSync(fixtureJar, jarBytes);
+  writeFileSync(ghOutput, '');
+  expect(spawnSync('git', ['init', '-q'], { cwd: dir }).status).toBe(0);
+  spawnSync('git', ['config', 'user.name', 'test'], { cwd: dir });
+  spawnSync('git', ['config', 'user.email', 'test@example.com'], { cwd: dir });
+  spawnSync('git', ['add', 'packages/managed-agent-server/pom.xml'], {
+    cwd: dir,
+  });
+  expect(
+    spawnSync('git', ['commit', '-q', '--no-verify', '-m', 'init'], {
+      cwd: dir,
+    }).status,
+  ).toBe(0);
+  return { dir, bin, ghOutput, fixtureJar };
+}
+
 describe.skipIf(process.platform === 'win32')(
   'Managed runtime P1 clean-runner staging, draft integrity, ownership, and single-channel recovery',
   () => {
     it('runs build-managed-runtime through staging on a clean runner with zero node_modules', () => {
       // Isolated under os.tmpdir() with no node_modules anywhere in its ancestor chain.
-      const dir = makeTempDir('clean-runner-build-');
-      const bin = join(dir, 'bin');
-      const ghOutput = join(dir, 'github-output');
-      const fixtureJar = join(dir, 'fixture-server.jar');
       const jarBytes = makeJarBytes();
       const expectedSha = sha256(jarBytes);
-
-      mkdirSync(bin);
-      mkdirSync(join(dir, '.release-workflow/.github/scripts'), {
-        recursive: true,
-      });
-      mkdirSync(join(dir, '.release-workflow/scripts'), { recursive: true });
-      mkdirSync(join(dir, 'packages/sdk-java/qwencode'), { recursive: true });
-      mkdirSync(join(dir, 'packages/managed-agent-server'), {
-        recursive: true,
-      });
-      writeFileSync(
-        join(dir, 'packages/managed-agent-server/pom.xml'),
-        '<project/>',
+      const { dir, bin, ghOutput, fixtureJar } = setupCleanBuildWorkspace(
+        'clean-runner-build-',
+        jarBytes,
       );
-      writeFileSync(
-        join(dir, '.release-workflow/package.json'),
-        '{"type":"module"}\n',
-      );
-      copyFileSync(
-        join(repoRoot, '.github/scripts/run-release-step.sh'),
-        join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
-      );
-      copyFileSync(
-        join(repoRoot, 'scripts/managed-runtime-release.js'),
-        join(dir, '.release-workflow/scripts/managed-runtime-release.js'),
-      );
-      copyFileSync(
-        join(repoRoot, 'scripts/release-script-utils.js'),
-        join(dir, '.release-workflow/scripts/release-script-utils.js'),
-      );
-      chmodSync(
-        join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
-        0o755,
-      );
-      writeFileSync(fixtureJar, jarBytes);
-      writeFileSync(ghOutput, '');
-
-      // Initialize a real git commit so `git show -s --format=%cI HEAD` works.
-      expect(spawnSync('git', ['init', '-q'], { cwd: dir }).status).toBe(0);
-      spawnSync('git', ['config', 'user.name', 'test'], { cwd: dir });
-      spawnSync('git', ['config', 'user.email', 'test@example.com'], {
-        cwd: dir,
-      });
-      spawnSync('git', ['add', 'packages/managed-agent-server/pom.xml'], {
-        cwd: dir,
-      });
-      expect(
-        spawnSync('git', ['commit', '-q', '--no-verify', '-m', 'init'], {
-          cwd: dir,
-        }).status,
-      ).toBe(0);
 
       writeExecutable(
         join(bin, 'mvn'),
@@ -823,6 +819,182 @@ fi
       );
       expect(ossMissing.status, ossMissing.stderr).toBe(0);
       expect(ossMissing.stdout.trim()).toBe('missing');
+    });
+
+    it('does not let a green tier=none commit mask an in-progress or failed inherited Java gate on main', () => {
+      const shaHead = '1111111111111111111111111111111111111111';
+      const shaMid = '2222222222222222222222222222222222222222';
+      const shaJava = '3333333333333333333333333333333333333333';
+      const noneJobs = [
+        { name: 'Select the Managed Agent tier', conclusion: 'success' },
+        { name: 'SDK Java (none)', conclusion: 'skipped' },
+        { name: 'Managed Agent gate', conclusion: 'success' },
+      ];
+      const fastJobs = [
+        { name: 'Select the Managed Agent tier', conclusion: 'success' },
+        {
+          name: 'SDK Java (fast) / ubuntu-latest / Java 21',
+          conclusion: 'success',
+        },
+        { name: 'Managed Agent gate', conclusion: 'success' },
+      ];
+
+      const mkRun = (id, head_sha, status, conclusion, ts) => ({
+        id,
+        head_sha,
+        event: 'push',
+        head_branch: 'main',
+        status,
+        conclusion,
+        created_at: ts,
+        html_url: `https://github.example/runs/${id}`,
+      });
+
+      function runScenario(javaStatus, javaConclusion) {
+        const dir = makeTempDir('tier-none-mask-');
+        const bin = join(dir, 'bin');
+        mkdirSync(bin);
+        const rHead = mkRun(
+          502,
+          shaHead,
+          'completed',
+          'success',
+          '2026-12-19T22:34:56Z',
+        );
+        const rMid = mkRun(
+          501,
+          shaMid,
+          'completed',
+          'success',
+          '2026-12-19T22:32:00Z',
+        );
+        const rJava = mkRun(
+          500,
+          shaJava,
+          javaStatus,
+          javaConclusion,
+          '2026-12-19T22:29:17Z',
+        );
+        writeFileSync(
+          join(dir, 'head-runs.json'),
+          JSON.stringify({ workflow_runs: [rHead] }),
+        );
+        writeFileSync(
+          join(dir, 'main-runs.json'),
+          JSON.stringify({ workflow_runs: [rHead, rMid, rJava] }),
+        );
+        writeFileSync(
+          join(dir, 'commits.json'),
+          JSON.stringify([
+            { sha: shaHead, parents: [{ sha: shaMid }] },
+            { sha: shaMid, parents: [{ sha: shaJava }] },
+            { sha: shaJava, parents: [] },
+          ]),
+        );
+        for (const [id, jobs] of [
+          [502, noneJobs],
+          [501, noneJobs],
+          [500, fastJobs],
+        ]) {
+          writeFileSync(join(dir, `jobs-${id}.json`), JSON.stringify({ jobs }));
+        }
+        writeExecutable(
+          join(bin, 'gh'),
+          `#!/usr/bin/env bash
+if [[ "$*" == *"/runs/502/jobs"* ]]; then cat "${join(dir, 'jobs-502.json')}"
+elif [[ "$*" == *"/runs/501/jobs"* ]]; then cat "${join(dir, 'jobs-501.json')}"
+elif [[ "$*" == *"/runs/500/jobs"* ]]; then cat "${join(dir, 'jobs-500.json')}"
+elif [[ "$*" == *"/commits?"* ]]; then cat "${join(dir, 'commits.json')}"
+elif [[ "$*" == *"head_sha="* ]]; then cat "${join(dir, 'head-runs.json')}"
+else cat "${join(dir, 'main-runs.json')}"
+fi
+`,
+        );
+        return spawnSync(
+          'bash',
+          [releaseStepScriptPath, 'check-managed-agent-gate'],
+          {
+            cwd: dir,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${bin}${delimiter}${process.env.PATH}`,
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              RELEASE_SHA: shaHead,
+              RELEASE_REF: 'main',
+              IS_DRY_RUN: 'false',
+              FORCE_SKIP_TESTS: 'false',
+              GATE_API_RETRY_SECONDS: '0',
+            },
+          },
+        );
+      }
+
+      const inProgress = runScenario('in_progress', null);
+      expect(inProgress.status).toBe(1);
+      expect(inProgress.stdout).toContain(shaJava);
+      expect(inProgress.stdout).toContain('status=in_progress');
+
+      const failed = runScenario('completed', 'failure');
+      expect(failed.status).toBe(1);
+      expect(failed.stdout).toContain(shaJava);
+      expect(failed.stdout).toContain('conclusion=failure');
+
+      const passed = runScenario('completed', 'success');
+      expect(passed.status, passed.stderr + passed.stdout).toBe(0);
+      expect(passed.stdout).toContain(
+        `inherited Managed Agent Java gate passed on first-parent ancestor ${shaJava}`,
+      );
+    });
+
+    it('builds legacy single-module managed-agent-server refs without -pl !verification and resolves root -exec.jar', () => {
+      const jarBytes = makeJarBytes(':v0.26.4');
+      const expectedSha = sha256(jarBytes);
+      const { dir, bin, ghOutput, fixtureJar } = setupCleanBuildWorkspace(
+        'legacy-single-module-',
+        jarBytes,
+      );
+      const mvnLog = join(dir, 'mvn.log');
+
+      writeExecutable(
+        join(bin, 'mvn'),
+        `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\\n' "$*" >> "${mvnLog}"
+if [[ "$*" == *"--version"* ]]; then echo "Apache Maven 3.9.11"; exit 0; fi
+if [[ "$*" == *"!verification"* ]]; then
+  echo "Could not find the selected project in the reactor: verification" >&2
+  exit 1
+fi
+if [[ "$*" == *"clean install"* && "$PWD" == *"managed-agent-server" ]]; then
+  mkdir -p target
+  cp "${fixtureJar}" "target/qwen-managed-agent-server-0.26.5-exec.jar"
+fi
+`,
+      );
+
+      const res = spawnSync(
+        'bash',
+        [
+          join(dir, '.release-workflow/.github/scripts/run-release-step.sh'),
+          'build-managed-runtime',
+        ],
+        {
+          cwd: dir,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}${delimiter}${process.env.PATH}`,
+            GITHUB_OUTPUT: ghOutput,
+            RELEASE_VERSION: '0.26.5',
+          },
+        },
+      );
+      expect(res.status, res.stderr + res.stdout).toBe(0);
+      expect(readFileSync(mvnLog, 'utf8')).not.toContain('!verification');
+      expect(readFileSync(ghOutput, 'utf8')).toContain(
+        `asset_sha256=${expectedSha}`,
+      );
     });
   },
 );

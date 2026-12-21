@@ -298,6 +298,8 @@ describe.skipIf(process.platform === 'win32')(
     function runGateCheck({
       shaRuns = [],
       mainRuns = [],
+      commits = null,
+      jobsByRunId = {},
       commitMessage = 'feat: normal commit',
       releaseRef = 'main',
       isDryRun = 'false',
@@ -307,6 +309,7 @@ describe.skipIf(process.platform === 'win32')(
       const dir = makeTempDir('gate-check-');
       const bin = join(dir, 'bin');
       const ghLog = join(dir, 'gh.log');
+      const releaseSha = '1111111111111111111111111111111111111111';
       mkdirSync(bin);
       writeFileSync(
         join(dir, 'sha-runs.json'),
@@ -316,6 +319,32 @@ describe.skipIf(process.platform === 'win32')(
         join(dir, 'main-runs.json'),
         JSON.stringify({ workflow_runs: mainRuns }),
       );
+      const defaultCommits = commits ?? [
+        {
+          sha: releaseSha,
+          parents: mainRuns[0]?.head_sha ? [{ sha: mainRuns[0].head_sha }] : [],
+        },
+        ...(mainRuns[0]?.head_sha
+          ? [{ sha: mainRuns[0].head_sha, parents: [] }]
+          : []),
+      ];
+      writeFileSync(join(dir, 'commits.json'), JSON.stringify(defaultCommits));
+      writeFileSync(
+        join(dir, 'default-jobs.json'),
+        JSON.stringify({
+          jobs: [
+            { name: 'Select the Managed Agent tier', conclusion: 'success' },
+            {
+              name: 'SDK Java (fast) / ubuntu-latest / Java 21',
+              conclusion: 'success',
+            },
+            { name: 'Managed Agent gate', conclusion: 'success' },
+          ],
+        }),
+      );
+      for (const [id, jobs] of Object.entries(jobsByRunId)) {
+        writeFileSync(join(dir, `jobs-${id}.json`), JSON.stringify({ jobs }));
+      }
       writeFileSync(join(dir, 'commit-msg.txt'), `${commitMessage}\n`);
 
       writeExecutable(
@@ -326,7 +355,16 @@ if [[ "${apiExitCode}" != "0" ]]; then
   echo "simulated API failure" >&2
   exit ${apiExitCode}
 fi
-if [[ "$*" == *"head_sha="* ]]; then
+if [[ "$*" == *"/jobs?"* ]]; then
+  run_id="$(printf '%s' "$*" | sed -E 's#.*/runs/([0-9]+)/jobs.*#\\1#')"
+  if [[ -f "${dir}/jobs-\${run_id}.json" ]]; then
+    cat "${dir}/jobs-\${run_id}.json"
+  else
+    cat "${join(dir, 'default-jobs.json')}"
+  fi
+elif [[ "$*" == *"/commits?"* ]]; then
+  cat "${join(dir, 'commits.json')}"
+elif [[ "$*" == *"head_sha="* ]]; then
   cat "${join(dir, 'sha-runs.json')}"
 else
   cat "${join(dir, 'main-runs.json')}"
@@ -350,7 +388,7 @@ cat "${join(dir, 'commit-msg.txt')}"
             ...process.env,
             PATH: `${bin}${delimiter}${process.env.PATH}`,
             GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-            RELEASE_SHA: '1111111111111111111111111111111111111111',
+            RELEASE_SHA: releaseSha,
             RELEASE_REF: releaseRef,
             IS_DRY_RUN: isDryRun,
             FORCE_SKIP_TESTS: forceSkipTests,
@@ -383,7 +421,7 @@ cat "${join(dir, 'commit-msg.txt')}"
         ],
       });
       expect(res.status, res.stderr + res.stdout).toBe(0);
-      expect(res.stdout).toContain('Managed Agent gate passed');
+      expect(res.stdout).toContain('Managed Agent Java gate passed');
     });
 
     it('fails closed when RELEASE_SHA has a failing or in-progress run', () => {
