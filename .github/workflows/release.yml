@@ -624,6 +624,10 @@ jobs:
       - *reset_release_workflow_scripts
       - *checkout_release_workflow_scripts
 
+      - name: 'Restore shared CI lock cache'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: 'python3 .release-workflow/.github/scripts/restore-ci-lock-cache.py release "$(git rev-parse HEAD)"'
+
       - name: 'Run Docker Integration Tests'
         id: 'docker_tests'
         env:
