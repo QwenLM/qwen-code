@@ -113,6 +113,17 @@ describe('sub-session launcher', () => {
       },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
+    // A tool dispatch is agent-originated (not a person's /send).
+    expect(fake.promptMetas[0]).toEqual({
+      inputAnnotations: [
+        {
+          type: 'source',
+          sessionId: 'caller-1',
+          workspaceCwd: WS,
+          origin: 'agent',
+        },
+      ],
+    });
     // A tool-made session is titled like any other: no thread glyph.
     expect(fake.names[0]!.displayName).toBe('my task');
     expect(fake.names[0]!.titleSource).toBe('auto');
@@ -1360,6 +1371,7 @@ describe('sub-session launcher', () => {
             sessionId: 'parent-1',
             workspaceCwd: WS,
             title: 'Caller title',
+            origin: 'user',
           },
         ],
       },
@@ -4984,7 +4996,12 @@ describe('following up a sub-session', () => {
     expect(b.externalRecords).toEqual([]);
     expect(b.promptMetas[0]).toEqual({
       inputAnnotations: [
-        { type: 'source', sessionId: 'caller', workspaceCwd: WS },
+        {
+          type: 'source',
+          sessionId: 'caller',
+          workspaceCwd: WS,
+          origin: 'user',
+        },
       ],
     });
     expect(b.prompts).toEqual([
@@ -5009,6 +5026,16 @@ describe('following up a sub-session', () => {
       text: 'from the model',
       expectedApprovalMode: 'default',
       approvalModeBeforeStart: 'yolo',
+    });
+    expect(b.promptMetas[1]).toEqual({
+      inputAnnotations: [
+        {
+          type: 'source',
+          sessionId: 'caller',
+          workspaceCwd: WS,
+          origin: 'agent',
+        },
+      ],
     });
     expect(b.modeChanges).toEqual([]);
   });

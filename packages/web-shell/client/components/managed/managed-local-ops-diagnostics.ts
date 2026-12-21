@@ -260,6 +260,7 @@ export function deriveManagedLocalOpsIssues(
   status: ManagedLocalOpsStatusResponse | null | undefined,
   error: string | null | undefined,
   hidden = false,
+  options: { takeoverRemainingMs?: number } = {},
 ): DaemonStatusReportIssue[] {
   if (hidden) return [];
   const issues: DaemonStatusReportIssue[] = [];
@@ -364,11 +365,14 @@ export function deriveManagedLocalOpsIssues(
       });
     }
 
-    if (takeover.phase === 'settling' && takeover.leaseTakeoverActive) {
-      const remainingSec = Math.max(
-        1,
-        Math.ceil(takeover.leaseTakeoverRemainingMs / 1000),
-      );
+    const takeoverRemainingMs =
+      options.takeoverRemainingMs ?? takeover.leaseTakeoverRemainingMs;
+    if (
+      takeover.phase === 'settling' &&
+      takeover.leaseTakeoverActive &&
+      takeoverRemainingMs > 0
+    ) {
+      const remainingSec = Math.max(1, Math.ceil(takeoverRemainingMs / 1000));
       issues.push({
         severity: 'warning',
         code: 'managed_local_takeover_settling',
@@ -638,6 +642,10 @@ export function formatManagedLocalOpsExportLines(
 
   const storageParts = [
     `status=${storage.status}`,
+    storage.databaseEngine ? `databaseEngine=${storage.databaseEngine}` : null,
+    storage.databaseEngine === 'mysql' && storage.databaseTarget
+      ? `databaseTarget=${redact(storage.databaseTarget)}`
+      : null,
     storage.dataDirectoryBytes !== null
       ? `total=${formatManagedBytes(storage.dataDirectoryBytes)}${storage.dataDirectoryBytesTruncated ? ' (partial)' : ''}`
       : null,
@@ -661,7 +669,7 @@ export function formatManagedLocalOpsExportLines(
       : null,
   ].filter(Boolean);
   lines.push(`  Storage: ${storageParts.join(', ')}`);
-  if (storage.backupMeta) {
+  if (storage.backupMeta && storage.databaseEngine !== 'mysql') {
     const bm = storage.backupMeta;
     const bmParts = [
       `count=${bm.backupCount}`,
