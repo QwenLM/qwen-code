@@ -458,7 +458,7 @@ export function createRestSseMultiplexer(
       if (!res.ok) {
         const error = await toHttpError(res, `GET ${MUX_PATH}`);
         if (res.status === 404) {
-          if (openWaiters > 0) unavailable = true;
+          if (openCtrl === ctrl && openWaiters > 0) unavailable = true;
           throw new SseMultiplexUnavailableError();
         }
         throw error;
@@ -533,7 +533,7 @@ export function createRestSseMultiplexer(
       // unavailable so the caller degrades instead of erroring every pane.
       if (connectTimedOut || (!ctrl.signal.aborted && e instanceof TypeError)) {
         ctrl.abort();
-        if (openWaiters > 0) unavailable = true;
+        if (openCtrl === ctrl && openWaiters > 0) unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
       ctrl.abort();

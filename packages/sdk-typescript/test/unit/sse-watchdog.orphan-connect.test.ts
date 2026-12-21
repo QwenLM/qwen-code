@@ -5,11 +5,15 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import { DaemonHttpError, type DaemonEvent } from '../../src/daemon/index.js';
+import type { DaemonEvent } from '../../src/daemon/index.js';
 import { RestSseTransport } from '../../src/daemon/transports.js';
 
 type Failure = 'typeerror' | '404' | 'timeout' | 'same-turn';
-type SubOpts = { workspaceCwd?: string; sseReadIdleTimeoutMs?: number };
+type SubOpts = {
+  workspaceCwd?: string;
+  sseReadIdleTimeoutMs?: number;
+  minStreamActivityAt?: number;
+};
 
 function defer<T>() {
   let resolve!: (value: T) => void;
@@ -23,7 +27,7 @@ function defer<T>() {
 
 function createHarness(opts: {
   firstMux: 'hold' | 'typeerror';
-  holdLegacy?: boolean;
+  secondGetDelayMs?: number;
 }) {
   const streams = new Map<
     string,
@@ -32,9 +36,7 @@ function createHarness(opts: {
   const posted: Array<string | undefined> = [];
   const legacyCalls: string[] = [];
   const orphan = defer<Response>();
-  const legacy = defer<Response>();
   const firstGetStarted = defer<void>();
-  const legacyStarted = defer<void>();
   let muxGets = 0;
   const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
@@ -52,23 +54,27 @@ function createHarness(opts: {
         );
         return orphan.promise;
       }
-      let ctrl!: ReadableStreamDefaultController<Uint8Array>;
-      const body = new ReadableStream<Uint8Array>({
-        start(c) {
-          ctrl = c;
-        },
-      });
-      const id = `00000000-0000-4000-8000-00000000000${muxGets}`;
-      streams.set(id, ctrl);
-      return Promise.resolve(
-        new Response(body, {
+      const build = () => {
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            ctrl = c;
+          },
+        });
+        const id = `00000000-0000-4000-8000-00000000000${muxGets}`;
+        streams.set(id, ctrl);
+        return new Response(body, {
           headers: {
             'Content-Type': 'text/event-stream',
             'X-Qwen-Sse-Stream-Id': id,
             'X-Qwen-Mux-Stream-Token': `tok-${muxGets}`,
           },
-        }),
-      );
+        });
+      };
+      const delay = muxGets === 2 ? opts.secondGetDelayMs : undefined;
+      return delay
+        ? new Promise<Response>((r) => setTimeout(() => r(build()), delay))
+        : Promise.resolve(build());
     }
     const post = url.match(/\/events\/multiplex\/([^/]+)\/subscriptions$/);
     if (post && init?.method === 'POST') {
@@ -94,18 +100,12 @@ function createHarness(opts: {
     const match = url.match(/\/session\/([^/]+)\/events/);
     if (!match) return Promise.reject(new Error(`Unexpected URL: ${url}`));
     legacyCalls.push(decodeURIComponent(match[1]!));
-    if (opts.holdLegacy && legacyCalls.length === 1) {
-      legacyStarted.resolve();
-      return legacy.promise;
-    }
     return Promise.resolve(Response.json({}, { status: 404 }));
   }) as typeof fetch;
 
   return {
     orphan,
-    legacy,
     firstGetStarted,
-    legacyStarted,
     posted,
     legacyCalls,
     muxGets: () => muxGets,
@@ -189,28 +189,43 @@ describe('P1: orphaned mux connect failure after sole waiter cancels', () => {
     },
   );
 
-  it('keeps a healthy default bucket on multiplex while another bucket awaits its legacy fallback', async () => {
-    const h = createHarness({ firstMux: 'typeerror', holdLegacy: true });
+  it('ignores a superseded 404 body when foreground recovery replaces the connect', async () => {
+    const h = createHarness({ firstMux: 'hold', secondGetDelayMs: 50 });
     const transport = h.transport();
-    const fallback = transport
-      .subscribeEvents('missing', { sseReadIdleTimeoutMs: 60_000 })
+    const ctrl = new AbortController();
+    const ws = { workspaceCwd: '/work/secondary' };
+    const base = { ...ws, sseReadIdleTimeoutMs: 60_000 };
+    const first = transport
+      .subscribeEvents('shared-id', { ...base, signal: ctrl.signal })
       .next()
       .catch((e: unknown) => e);
-    await h.legacyStarted.promise;
-
-    const live = await collectFirstEvent(transport, 'sec-live', {
-      workspaceCwd: '/work/secondary',
+    await h.firstGetStarted.promise;
+    let bodyCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const partial = new ReadableStream<Uint8Array>({
+      start(c) {
+        bodyCtrl = c;
+        c.enqueue(new TextEncoder().encode('{'));
+      },
     });
-    expect(live.error).toBeUndefined();
-    expect(live.events.map((ev) => ev.id)).toEqual([42]);
+    h.orphan.resolve(new Response(partial, { status: 404 }));
+    await new Promise((r) => setTimeout(r, 5));
+    ctrl.abort();
+    const recovered = collectFirstEvent(transport, 'shared-id', {
+      ...base,
+      minStreamActivityAt: Date.now() + 1,
+    });
+    await new Promise((r) => setTimeout(r, 5));
+    bodyCtrl.close();
+    const res = await recovered;
+    expect(res.error).toBeUndefined();
+    expect(res.events.map((ev) => ev.id)).toEqual([42]);
+    await first;
+    for (let i = 0; i < 3; i += 1) {
+      const next = await collectFirstEvent(transport, 'shared-id', base);
+      expect(next.error).toBeUndefined();
+      expect(next.events.map((ev) => ev.id)).toEqual([42]);
+    }
     expect(h.muxGets()).toBe(2);
-    expect(h.posted).toEqual(['/work/secondary']);
-
-    h.legacy.resolve(Response.json({}, { status: 404 }));
-    const fallbackErr = await fallback;
-    expect(fallbackErr).toBeInstanceOf(DaemonHttpError);
-    expect((fallbackErr as DaemonHttpError).status).toBe(404);
-    expect(h.legacyCalls).toEqual(['missing']);
     transport.dispose();
   });
 });
