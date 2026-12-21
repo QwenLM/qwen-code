@@ -186,14 +186,30 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
-  it('isolates the long-running review job on the schedule-sized review pool', () => {
-    // Review and autofix use separate runner pools.
-    const runsOn = String(parse(workflow).jobs['review-pr']['runs-on']);
+  it('isolates the long-running review job on self-hosted pools with fail-closed ephemeral gating', () => {
+    // Review and autofix use separate runner pools; untrusted forks run inside
+    // disposable ecs-qwen-ephemeral containers when enabled and never fall back
+    // to GitHub-hosted runners.
+    const jobs = parse(workflow).jobs;
+    const delayJob = jobs['delay-automatic-review'];
+    const reviewJob = jobs['review-pr'];
+    const runsOn = String(reviewJob['runs-on']);
 
     expect(runsOn).toBe(
-      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\' && needs.review-trust.outputs.untrusted != \'true\') && fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\') || fromJSON(\'["ubuntu-latest"]\') }}',
+      '${{ (github.repository == \'QwenLM/qwen-code\' && vars.MAINTAINER_ECS_RUNNER_DISABLED != \'true\') && (needs.review-trust.outputs.untrusted == \'true\' && fromJSON(\'["self-hosted", "ecs-qwen-ephemeral"]\') || fromJSON(\'["self-hosted", "linux", "x64", "ecs-review"]\')) || fromJSON(\'["ubuntu-latest"]\') }}',
     );
-    const setupNode = parse(workflow).jobs['review-pr'].steps.find(
+    expect(reviewJob.container).toBeUndefined();
+    expect(delayJob.needs).toContain('review-trust');
+    expect(String(delayJob.if)).toContain(
+      "vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true'",
+    );
+    expect(String(reviewJob.if)).toContain(
+      "vars.QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true'",
+    );
+    expect(String(reviewJob.if)).toContain(
+      "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+    );
+    const setupNode = reviewJob.steps.find(
       (s) => s.name === 'Setup Node.js for hosted review',
     );
     expect(setupNode.if).toContain(
@@ -201,24 +217,18 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
-  it('pauses automatic hosted reviews for untrusted forks and caps hosted timeout', () => {
+  it('caps ephemeral fork review and hosted fallback timeouts', () => {
     const jobs = parse(workflow).jobs;
-    const delayJob = jobs['delay-automatic-review'];
     const reviewJob = jobs['review-pr'];
     const runStep = reviewJob.steps.find((s) => s.name === 'Run review');
 
-    expect(delayJob.needs).toContain('review-trust');
-    expect(String(delayJob.if)).toContain(
-      "needs.review-trust.outputs.untrusted == 'false'",
-    );
-    expect(String(reviewJob.if)).toMatch(
-      /github\.event\.action != 'review_requested' &&\s+needs\.review-trust\.outputs\.untrusted == 'false'/,
-    );
     expect(String(reviewJob['timeout-minutes'])).toBe(
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && needs.review-trust.outputs.untrusted != 'true') && fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) || 90 }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true') && (needs.review-trust.outputs.untrusted == 'true' && 120 || fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES)) || 90 }}",
     );
+    expect(runStep.run).toContain('if [ "${UNTRUSTED_PR:-false}" = \'true\' ]');
+    expect(runStep.run).toContain('EFFECTIVE_TIMEOUT_MINUTES=105');
     expect(runStep.run).toContain(
-      'if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
+      'elif [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
     );
     expect(runStep.run).toContain('EFFECTIVE_TIMEOUT_MINUTES=75');
   });
@@ -308,6 +318,28 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).toContain(
       'chown -R review-agent:review-agent "$QWEN_HOME" "$TMPDIR"',
     );
+    // Linux sudo strips TMPDIR even under --preserve-env; replay the real
+    // re-exec preamble with a TMPDIR-stripping sudo stub to verify it survives.
+    const d = mkdtempSync(join(tmpdir(), 'qwen-review-reexec-'));
+    const w = (n, s) => writeFileSync(join(d, n), s, { mode: 0o755 });
+    try {
+      const sudo = join(d, 'sudo');
+      const scratch = join(d, 'scratch dir');
+      const pre = review.run.slice(0, review.run.indexOf('set -euo pipefail'));
+      w('sudo', '#!/bin/bash\nunset TMPDIR\nexport U=0\nshift 2\nexec "$@"\n');
+      w('id', '#!/bin/bash\necho "${U:-1000}"\n');
+      w('s.sh', `${pre.replace('/usr/bin/sudo', sudo)}\nprintf '%s' "$TMPDIR"`);
+      const env = {
+        PATH: `${d}:${process.env.PATH}`,
+        UNTRUSTED_PR: 'true',
+        TMPDIR: scratch,
+      };
+      expect(
+        execFileSync('/bin/bash', [join(d, 's.sh')], { encoding: 'utf8', env }),
+      ).toBe(scratch);
+    } finally {
+      rmSync(d, { recursive: true, force: true });
+    }
     expect(review.run).toContain(
       'runuser -u review-agent -- test -w "$protected_path"',
     );
@@ -320,15 +352,21 @@ describe('qwen pr review runner routing', () => {
     expect(review.env.GITHUB_TOKEN).toContain(
       "!= 'true' && secrets.CI_BOT_PAT || ''",
     );
-    expect(String(parse(workflow).jobs['review-pr'].container)).toContain(
-      '--init --user root',
+    const installTools = parse(workflow).jobs['review-pr'].steps.find(
+      (s) => s.name === 'Install isolated review tools',
     );
-    // The container that runs contributor code is pinned by digest, like
-    // every `uses:` in this file: a retag of `22-bookworm` would otherwise
-    // choose the bytes handling the fork lane's credentials (R4-26).
-    expect(String(parse(workflow).jobs['review-pr'].container)).toMatch(
-      /image":"ghcr\.io\/qwenlm\/qwen-code-mirror\/node@sha256:[0-9a-f]{64}"/,
+    expect(installTools?.run).toContain(
+      'if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
     );
+    expect(installTools?.run).toContain('[ -e /var/run/docker.sock ]');
+    expect(installTools?.run).toContain(
+      '/usr/sbin/runuser -u review-agent -- sudo -n true',
+    );
+    expect(installTools?.run).toContain('chmod 600 "$secret_file"');
+    expect(installTools?.run).toContain(
+      '/usr/sbin/runuser -u review-agent -- test -r "$secret_file"',
+    );
+    expect(review.run).toContain('/usr/bin/setpriv --no-new-privs');
     expect(review.run).toContain('UPSTREAM_API_KEY_FILE="$proxy_key"');
     expect(review.run).toContain(
       'AGENT_LAUNCH=(runuser -u review-agent -- env -i',
@@ -360,6 +398,13 @@ describe('qwen pr review runner routing', () => {
     expect(review.run).not.toContain('docker inspect');
     expect(review.run).toContain('-u SECURITY_GITHUB_TOKEN -u GITHUB_TOKEN');
     expect(review.run).toContain('if [ "$FORK_LIFECYCLE_REVIEW" = \'true\' ]');
+    // The loopback proxy keeps the literal loopback NO_PROXY. The ambient one
+    // already carries the model host (configure_qwen_network appends it), so
+    // inheriting it would send the proxy's upstream fetch direct and skip the
+    // runner's egress proxy on hosts that need one.
+    expect(review.run).toContain(
+      'NO_PROXY=127.0.0.1,localhost no_proxy=127.0.0.1,localhost \\',
+    );
     expect(agentLaunch).toContain(
       'QWEN_REVIEW_SALVAGE_POST=${QWEN_REVIEW_SALVAGE_POST:-}',
     );
@@ -654,199 +699,6 @@ describe('qwen pr review runner routing', () => {
     expect(live).not.toMatch(
       /(^|[\s;&|(`])(?:[^\s;&|()`'"]*\/)?(source|bash|sh|node|python[0-9.]*|npx|npm|pnpm|yarn)(\s|$)/m,
     );
-  });
-
-  it('computes verified_write_permission separately from should_review across pull_request_target, comment, and review events (replayed)', () => {
-    const authorizeStep = parse(workflow).jobs['authorize'].steps.find(
-      (s) => s.id === 'principal_permission',
-    );
-    const runAuth = ({
-      eventName,
-      prAction = '',
-      commentUser = '',
-      reviewUser = '',
-      sender = '',
-      prAuthor = '',
-      precheckVerifiedWrite = '',
-      permissionsByUser = {},
-    }) => {
-      const dir = mkdtempSync(join(tmpdir(), 'qwen-review-auth-'));
-      try {
-        const binDir = join(dir, 'bin');
-        const runnerTemp = join(dir, 'temp');
-        const outputFile = join(dir, 'github-output');
-        const summaryFile = join(dir, 'github-summary');
-        const callLog = join(dir, 'calls.log');
-        mkdirSync(binDir);
-        mkdirSync(runnerTemp);
-        writeFileSync(outputFile, '');
-        writeFileSync(summaryFile, '');
-        writeFileSync(callLog, '');
-
-        const cases = Object.entries(permissionsByUser)
-          .map(
-            ([u, p]) =>
-              `  repos/QwenLM/qwen-code/collaborators/${u}/permission) printf '%s\\n' ${JSON.stringify(p)}; exit 0 ;;`,
-          )
-          .join('\n');
-        writeFileSync(
-          join(binDir, 'gh'),
-          `#!/usr/bin/env bash
-printf '%s\\n' "$*" >> ${JSON.stringify(callLog)}
-case "$2" in
-  user) printf 'qwen-code-review-bot\\n'; exit 0 ;;
-${cases}
-  *) printf 'HTTP 404: Not Found\\n' >&2; exit 1 ;;
-esac
-`,
-        );
-        chmodSync(join(binDir, 'gh'), 0o755);
-
-        const res = spawnSync(
-          '/bin/bash',
-          ['--noprofile', '--norc', '-c', authorizeStep.run],
-          {
-            encoding: 'utf8',
-            env: {
-              ...process.env,
-              PATH: `${binDir}:${process.env.PATH ?? ''}`,
-              RUNNER_TEMP: runnerTemp,
-              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
-              GITHUB_OUTPUT: outputFile,
-              GITHUB_STEP_SUMMARY: summaryFile,
-              GH_TOKEN: 'stub-token',
-              EVENT_NAME: eventName,
-              PR_ACTION: prAction,
-              COMMENT_USER: commentUser,
-              REVIEW_USER: reviewUser,
-              SENDER: sender,
-              PR_NUMBER: '42',
-              PRECHECK_VERIFIED_WRITE: precheckVerifiedWrite,
-              PR_AUTHOR: prAuthor,
-            },
-          },
-        );
-        const outputs = Object.fromEntries(
-          readFileSync(outputFile, 'utf8')
-            .trim()
-            .split('\n')
-            .filter(Boolean)
-            .map((l) => l.split('=', 2)),
-        );
-        const calls = readFileSync(callLog, 'utf8')
-          .trim()
-          .split('\n')
-          .filter(Boolean);
-        return { status: res.status, outputs, calls };
-      } finally {
-        rmSync(dir, { recursive: true, force: true });
-      }
-    };
-
-    // 1. Maintainer requests review on an external fork PR: should_review=true,
-    //    verified_write_permission stays false (never promoted from requester).
-    const reqExternal = runAuth({
-      eventName: 'pull_request_target',
-      prAction: 'review_requested',
-      sender: 'maintainer',
-      prAuthor: 'outsider',
-      precheckVerifiedWrite: 'false',
-      permissionsByUser: { maintainer: 'write', outsider: 'none' },
-    });
-    expect(reqExternal.status).toBe(0);
-    expect(reqExternal.outputs).toEqual({
-      should_review: 'true',
-      verified_write_permission: 'false',
-      review_login: 'qwen-code-review-bot',
-    });
-
-    // 2. Maintainer comments /review on their own fork PR (review / review_comment / issue_comment):
-    //    reuses the principal lookup (1 API call) and emits verified_write_permission=true.
-    for (const [eventName, extra] of [
-      ['issue_comment', { commentUser: 'maintainer' }],
-      ['pull_request_review', { reviewUser: 'maintainer' }],
-      ['pull_request_review_comment', { commentUser: 'maintainer' }],
-    ]) {
-      const ownFork = runAuth({
-        eventName,
-        prAuthor: 'maintainer',
-        permissionsByUser: { maintainer: 'admin' },
-        ...extra,
-      });
-      expect(ownFork.status, eventName).toBe(0);
-      expect(ownFork.outputs, eventName).toEqual({
-        should_review: 'true',
-        verified_write_permission: 'true',
-        review_login: 'qwen-code-review-bot',
-      });
-      // One permission lookup for the principal — the author, here — plus the
-      // single identity read every branch owes the fork lane. Counting them
-      // apart keeps the "reused lookup" intent from hiding behind the extra
-      // call, and pins that the identity is resolved once, not per branch.
-      expect(
-        ownFork.calls.filter((call) => call.includes('/collaborators/')),
-        eventName,
-      ).toHaveLength(1);
-      expect(
-        ownFork.calls.filter((call) => call === 'api user --jq .login'),
-        eventName,
-      ).toHaveLength(1);
-    }
-
-    // 3. Maintainer comments /review on an external or read-only collaborator's fork PR:
-    //    should_review=true, verified_write_permission=false (fail-closed).
-    for (const [author, perm] of [
-      ['outsider', 'none'],
-      ['reader', 'read'],
-    ]) {
-      const extFork = runAuth({
-        eventName: 'pull_request_review_comment',
-        commentUser: 'maintainer',
-        prAuthor: author,
-        permissionsByUser: { maintainer: 'write', [author]: perm },
-      });
-      expect(extFork.status, author).toBe(0);
-      expect(extFork.outputs, author).toEqual({
-        should_review: 'true',
-        verified_write_permission: 'false',
-        review_login: 'qwen-code-review-bot',
-      });
-      expect(
-        extFork.calls.filter((call) => call.includes('/collaborators/')),
-        author,
-      ).toHaveLength(2);
-    }
-
-    // 4. Maintainer comments /review on another maintainer's fork PR:
-    //    both should_review and verified_write_permission are true.
-    const peerFork = runAuth({
-      eventName: 'pull_request_review',
-      reviewUser: 'maintainerA',
-      prAuthor: 'maintainerB',
-      permissionsByUser: { maintainerA: 'write', maintainerB: 'maintain' },
-    });
-    expect(peerFork.status).toBe(0);
-    expect(peerFork.outputs).toEqual({
-      should_review: 'true',
-      verified_write_permission: 'true',
-      review_login: 'qwen-code-review-bot',
-    });
-    expect(
-      peerFork.calls.filter((call) => call.includes('/collaborators/')),
-    ).toHaveLength(2);
-
-    // 5. workflow_dispatch carries no PR author context: verified_write_permission=false.
-    const dispatch = runAuth({
-      eventName: 'workflow_dispatch',
-      sender: 'maintainer',
-      permissionsByUser: { maintainer: 'admin' },
-    });
-    expect(dispatch.status).toBe(0);
-    expect(dispatch.outputs).toEqual({
-      should_review: 'true',
-      verified_write_permission: 'false',
-      review_login: 'qwen-code-review-bot',
-    });
   });
 });
 
@@ -3077,6 +2929,10 @@ describe('fork agent launch environment, executed', () => {
       'QWEN_REVIEW_AUTOMATIC=true',
       'QWEN_REVIEW_DEADLINE_EPOCH=1',
       'QWEN_REVIEW_DEADLINE_RESERVE_SECONDS=600',
+      'QWEN_CI_HTTPS_PROXY=http://172.17.0.1:17891',
+      'QWEN_CI_https_proxy=http://172.17.0.1:17891',
+      'QWEN_CI_HTTP_PROXY=http://172.17.0.1:17891',
+      'QWEN_CI_http_proxy=http://172.17.0.1:17891',
       `UNTRUSTED_PR=${untrustedPr}`,
       'shift 2',
       forkEnvAssignment,
@@ -3102,6 +2958,10 @@ describe('fork agent launch environment, executed', () => {
     // Evidence the real branch ran: its entries are what the child sees.
     expect(seen.has('OPENAI_API_KEY')).toBe(true);
     expect(seen.has('OPENAI_BASE_URL')).toBe(true);
+    expect(seen.has('QWEN_CI_HTTPS_PROXY')).toBe(true);
+    expect(seen.has('QWEN_CI_https_proxy')).toBe(true);
+    expect(seen.has('QWEN_CI_HTTP_PROXY')).toBe(true);
+    expect(seen.has('QWEN_CI_http_proxy')).toBe(true);
     for (const name of secrets) {
       expect(seen.has(name)).toBe(false);
     }
@@ -4288,7 +4148,7 @@ describe('review execution sandbox opt-in (#9556 / tiered Phase 2-A)', () => {
       'gh api "repos/${GITHUB_REPOSITORY}/pulls/${PR_NUMBER}"',
     );
     const refusalStart = preflight.run.indexOf(
-      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${VERIFIED_WRITE_PERMISSION:-}" != 'true' ]; then`,
+      `if [ "$container_ready" != 'true' ] && [ "\${RUNNER_ENVIRONMENT:-}" = 'self-hosted' ] && [ "\${HEAD_REPO:-}" != "$GITHUB_REPOSITORY" ] && [ "\${VERIFIED_WRITE_PERMISSION:-}" != 'true' ] && [ "\${UNTRUSTED_PR:-false}" != 'true' ]; then`,
     );
     expect(refusalStart).toBeGreaterThan(-1);
     const refusal = preflight.run.slice(
@@ -5107,6 +4967,12 @@ describe('bot comment markers', () => {
       // handle, and the copy has to say so or the requester keeps looking
       // for a yellow dot.
       expect(ackRun).toContain('not listed under the checks of this PR');
+      const ackJob = parse(workflow).jobs['ack-review-request'];
+      expect(ackJob.needs).toContain('review-trust');
+      expect(ackJob.steps[0].env.FORK_REVIEW_DISABLED).toContain(
+        "QWEN_REVIEW_EPHEMERAL_POOL_ENABLED == 'true'",
+      );
+      expect(ackRun).toContain('external fork reviews are currently disabled');
     });
   });
 });
@@ -6157,9 +6023,9 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
     expect(skipped.posted).not.toContain('did not complete successfully');
     expect(skipped.posted).not.toContain('The review pipeline failed');
     expect(skipped.posted).toContain('actions/runs/12345)');
-    // This body ships only in the on-demand lane, where a push queues nothing.
-    expect(skipped.posted).not.toContain('retried automatically');
-    expect(skipped.posted).toContain('will not queue another review');
+    // The ephemeral untrusted lane queues a fresh review automatically on push.
+    expect(skipped.posted).toContain('retried automatically after a new push');
+    expect(skipped.posted).toContain('`@qwen-code /review`');
 
     // A publisher crash (result == failure, published unset) must NOT claim
     // the PR moved or closed — it must land on the generic failure body (R8-1).

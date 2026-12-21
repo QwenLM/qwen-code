@@ -167,6 +167,43 @@ export function advanceSessionArchiveGeneration(
   });
 }
 
+/** Publish a synced replacement under the shared transcript's archive lock. */
+export function replaceSessionForWorkspaceMove(
+  transcript: string,
+  replacement: string,
+  runtimeStatus: string,
+): void {
+  advanceSessionArchiveGeneration(transcript);
+  if (!fs.existsSync(runtimeStatus)) {
+    fs.renameSync(replacement, transcript);
+    return;
+  }
+
+  // A legacy /cd session can depend on runtime status for ownership. Keep
+  // both originals until publication succeeds, then retire that fallback.
+  const backup = `${replacement}.original`;
+  fs.linkSync(transcript, backup);
+  try {
+    fs.renameSync(replacement, transcript);
+  } catch (error) {
+    fs.unlinkSync(backup);
+    throw error;
+  }
+  try {
+    fs.rmSync(runtimeStatus, { force: true });
+  } catch (error) {
+    fs.renameSync(backup, transcript);
+    throw error;
+  }
+  try {
+    fs.unlinkSync(backup);
+  } catch (error) {
+    debugLogger.warn(
+      `Failed to remove session move backup ${backup}: ${error}`,
+    );
+  }
+}
+
 export function assertSessionArchiveGeneration(
   activeTranscript: string,
   generation: string | undefined,
