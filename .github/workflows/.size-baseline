@@ -58,9 +58,9 @@
 11687 qwen-pr-safety-precheck.yml
 3243 qwen-review-runner-schedule.yml
 27648 qwen-triage-finalize.yml
-438158 qwen-triage.yml
+438188 qwen-triage.yml
 36383 qwen-verify-cancel-on-close.yml
-38638 qwen-verify-preflight.yml
+39114 qwen-verify-preflight.yml
 18383 release-chrome-extension.yml
 28497 release-managed-agent-reference.yml
 15416 release-managed-runtime.yml

@@ -47,6 +47,9 @@ on:
       decision:
         description: 'Preflight decision: run, skip, or na'
         value: '${{ jobs.preflight.outputs.decision }}'
+      context_artifact:
+        description: 'Exact name of the verify-context artifact this preflight uploaded'
+        value: '${{ jobs.preflight.outputs.context_artifact }}'
       effective_trust:
         description: 'Effective trust level after execution-time checks (trusted or external)'
         value: '${{ jobs.preflight.outputs.effective_trust }}'
@@ -82,6 +85,7 @@ jobs:
       verdict: '${{ steps.pr.outputs.verdict }}'
       skip_reason: '${{ steps.pr.outputs.skip_reason }}'
       decision: '${{ steps.pr.outputs.decision }}'
+      context_artifact: '${{ steps.pr.outputs.context_artifact }}'
       effective_trust: '${{ steps.pr.outputs.effective_trust }}'
       java: '${{ steps.pr.outputs.java }}'
       web_shell: '${{ steps.pr.outputs.web_shell }}'
@@ -585,12 +589,15 @@ jobs:
             exit 0
           fi
           echo "decision=run" >> "$GITHUB_OUTPUT"
+          # Composed here, not by the consumer: a rerun of failed jobs keeps this
+          # job's outputs but bumps github.run_attempt, so a rebuilt name misses.
+          echo "context_artifact=verify-context-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}" >> "$GITHUB_OUTPUT"
 
       - name: 'Upload verify context'
         if: "steps.pr.outputs.decision == 'run'"
         uses: 'actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a' # v7.0.1
         with:
-          name: 'verify-context-${{ steps.pr.outputs.pr_number }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          name: '${{ steps.pr.outputs.context_artifact }}'
           path: '${{ runner.temp }}/verify-context'
           if-no-files-found: 'error'
           retention-days: 1

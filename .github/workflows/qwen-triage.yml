@@ -3479,7 +3479,8 @@ jobs:
       - name: 'Download verify context'
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v5.0.0
         with:
-          name: 'verify-context-${{ needs.verify-preflight.outputs.pr_number }}-${{ github.run_id }}-${{ github.run_attempt }}'
+          # The producer's exact name — see the emit in qwen-verify-preflight.yml.
+          name: '${{ needs.verify-preflight.outputs.context_artifact }}'
           path: '${{ runner.temp }}/verify-context'
 
       - name: 'Restore verify preflight outputs'

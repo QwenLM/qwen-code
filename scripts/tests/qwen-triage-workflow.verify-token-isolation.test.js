@@ -71,6 +71,47 @@ describe('qwen-triage verify token isolation (Batch 2)', () => {
     expect(uploadStep.if).toBe("steps.pr.outputs.decision == 'run'");
   });
 
+  it('names the verify-context artifact on the producer attempt so a retry can find it', () => {
+    // Re-running failed jobs keeps a successful verify-preflight's outputs but
+    // bumps github.run_attempt, so a consumer that rebuilt the name from its own
+    // attempt asked for an artifact that was never uploaded.
+    const preflightJob = preflightWorkflow.jobs.preflight;
+    const resolveStep = preflightJob.steps.find(
+      (step) => step.name === 'Resolve PR and snapshot metadata',
+    );
+    const uploadStep = preflightJob.steps.find(
+      (step) => step.name === 'Upload verify context',
+    );
+    const downloadStep = triageWorkflow.jobs.verify.steps.find(
+      (step) => step.name === 'Download verify context',
+    );
+    expect(downloadStep).toBeDefined();
+
+    // One composition point, in the producer's own shell, where the attempt is
+    // the one the upload actually runs under.
+    const emits = resolveStep.run
+      .split('\n')
+      .filter((line) => line.includes('context_artifact='));
+    expect(emits).toHaveLength(1);
+    expect(emits[0]).toContain(
+      'context_artifact=verify-context-${PR_NUMBER}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT:-1}',
+    );
+
+    // The name travels through outputs unchanged, producer to consumer.
+    expect(uploadStep.with.name).toBe(
+      '${{ steps.pr.outputs.context_artifact }}',
+    );
+    expect(preflightJob.outputs.context_artifact).toBe(
+      '${{ steps.pr.outputs.context_artifact }}',
+    );
+    expect(
+      preflightWorkflow.on.workflow_call.outputs.context_artifact.value,
+    ).toBe('${{ jobs.preflight.outputs.context_artifact }}');
+    expect(downloadStep.with.name).toBe(
+      '${{ needs.verify-preflight.outputs.context_artifact }}',
+    );
+  });
+
   it('threads preflight and verify outcomes into publish-verify', () => {
     const publish = triageWorkflow.jobs['publish-verify'];
     expect(publish).toBeDefined();
