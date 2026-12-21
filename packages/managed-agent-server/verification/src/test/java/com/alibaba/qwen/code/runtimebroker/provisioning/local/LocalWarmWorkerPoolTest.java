@@ -492,14 +492,12 @@ class LocalWarmWorkerPoolTest {
         poolLogger.addAppender(appender);
 
         RoundTracker tracker = new RoundTracker();
-        AtomicInteger attemptCounter = new AtomicInteger();
         AtomicInteger failedAttempts = new AtomicInteger();
         Set<Long> before = childPids();
         LocalWarmWorkerPool pool = new LocalWarmWorkerPool(
                 () -> {
-                    int attempt = attemptCounter.incrementAndGet();
-                    tracker.recordLaunch();
-                    if (attempt <= 8) {
+                    int currentRound = tracker.recordLaunch();
+                    if (currentRound <= 2) {
                         failedAttempts.incrementAndGet();
                         return new ProcessBuilder("node", failScript.toString())
                                 .directory(temporary.toFile())
@@ -523,7 +521,7 @@ class LocalWarmWorkerPoolTest {
             assertTrue(starts.size() >= 3, "expected at least 3 launch rounds, got " + starts);
             long firstFail1 = failTimes.get(0);
             long firstFail2 = failTimes.stream()
-                    .filter(time -> time >= starts.get(1) - 50L)
+                    .filter(time -> time >= starts.get(1))
                     .findFirst()
                     .orElseThrow();
             long backoff1 = starts.get(1) - firstFail1;
@@ -626,7 +624,7 @@ class LocalWarmWorkerPoolTest {
                     "round 2 should be a partial batch while round 1 slow slots remain inFlight, sizes=" + sizes);
             long firstFail1 = failTimes.get(0);
             long firstFail2 = failTimes.stream()
-                    .filter(time -> time >= starts.get(1) - 50L)
+                    .filter(time -> time >= starts.get(1))
                     .findFirst()
                     .orElseThrow();
             long backoff1 = starts.get(1) - firstFail1;
@@ -719,18 +717,22 @@ class LocalWarmWorkerPoolTest {
     private static final class RoundTracker {
         private final List<Long> startsMs = new ArrayList<>();
         private final List<Integer> sizes = new ArrayList<>();
-        private long lastLaunchMs = -1L;
+        private long lastLaunchNanos;
+        private boolean launched;
 
-        synchronized void recordLaunch() {
+        synchronized int recordLaunch() {
+            long nowNanos = System.nanoTime();
             long nowMs = System.currentTimeMillis();
-            if (startsMs.isEmpty() || nowMs - lastLaunchMs >= ROUND_GAP_MS) {
+            if (!launched || TimeUnit.NANOSECONDS.toMillis(nowNanos - lastLaunchNanos) >= ROUND_GAP_MS) {
                 startsMs.add(nowMs);
                 sizes.add(1);
+                launched = true;
             } else {
                 int lastIdx = sizes.size() - 1;
                 sizes.set(lastIdx, sizes.get(lastIdx) + 1);
             }
-            lastLaunchMs = nowMs;
+            lastLaunchNanos = nowNanos;
+            return startsMs.size();
         }
 
         synchronized List<Long> starts() {
