@@ -12,7 +12,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
+import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/environment.js';
@@ -22,13 +22,38 @@ import {
   SETTINGS_VERSION,
 } from '@qwen-code/settings/config/settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
-import * as statCacheUtils from '../stat-cache-utils.js';
+import * as statCacheUtils from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerCapabilitiesRoutes } from './capabilities.js';
 import { MAX_SESSION_LIVE_STATE_BATCH_WORKSPACES } from '../workspace-route-runtime.js';
+
+const mockShellConfiguration = vi.hoisted(() => ({
+  value: undefined as
+    | {
+        shell: 'bash' | 'powershell' | 'cmd';
+        executable: string;
+        argsPrefix: string[];
+      }
+    | undefined,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/shell-utils.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/utils/shell-utils.js')
+      >();
+    return {
+      ...actual,
+      getShellConfiguration: () =>
+        mockShellConfiguration.value ?? actual.getShellConfiguration(),
+    };
+  },
+);
 
 const globalLayersCapture = vi.hoisted(() => ({
   calls: 0,
@@ -227,6 +252,7 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(gzipFirst.headers['cache-control']).toBe('no-cache');
     expect(gzipFirst.headers['vary']).toContain('Accept-Encoding');
     expect(gzipFirst.body.workspaces).toHaveLength(17);
+    expect(gzipFirst.body.shell).toBe(getShellConfiguration().shell);
 
     const etag = gzipFirst.headers['etag'] as string;
 
@@ -1199,5 +1225,21 @@ describe('GET /capabilities caching and ETag / 304', () => {
     expect(
       resWithout.body.limits?.maxSessionLiveStateBatchWorkspaces,
     ).toBeUndefined();
+  });
+
+  it('advertises the configured host shell instead of a hardcoded default', async () => {
+    mockShellConfiguration.value = {
+      shell: 'cmd',
+      executable: 'cmd.exe',
+      argsPrefix: ['/d', '/s', '/c'],
+    };
+    try {
+      const { app } = createCapabilitiesApp();
+      const res = await request(app).get('/capabilities');
+      expect(res.status).toBe(200);
+      expect(res.body.shell).toBe('cmd');
+    } finally {
+      mockShellConfiguration.value = undefined;
+    }
   });
 });

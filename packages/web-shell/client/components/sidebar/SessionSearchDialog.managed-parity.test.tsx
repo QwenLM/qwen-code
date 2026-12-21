@@ -6,7 +6,7 @@
 
 // @vitest-environment jsdom
 
-import { act, useState, type ComponentProps } from 'react';
+import { act, useCallback, useRef, useState, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
@@ -21,6 +21,8 @@ import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
 } from '../managed/managed-agent-provider';
+import { createJavaManagedAgentProvider } from '../managed/java-managed-agent-provider';
+import type { JavaAgentSession } from '../managed/java-managed-agent-client';
 import { ManagedSessionsPage } from '../managed/ManagedSessionsPage';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useSessionSearch } from './use-session-search';
@@ -556,7 +558,9 @@ describe('SessionSearchDialog Managed dual-mode parity', () => {
               activeManagedWorkspaceId={snapshot?.activeWorkspaceId}
               managedLoading={snapshot?.searchLoading}
               managedFailed={snapshot?.searchFailed}
+              managedTruncated={snapshot?.searchTruncated}
               onRetryManaged={snapshot?.onRetrySearch}
+              onManagedSearchScopeChange={snapshot?.onSearchScopeChange}
               onQueryChange={setQuery}
             />
           </WebShellPortalRootContext.Provider>
@@ -696,6 +700,313 @@ describe('SessionSearchDialog Managed dual-mode parity', () => {
         await Promise.resolve();
       });
       expect(snapshots.at(-1)?.activeWorkspaceId).toBeUndefined();
+    } finally {
+      navSlot.remove();
+    }
+  });
+
+  it('scopes Current workspace before the 50-hit limit and refetches when scope or active workspace changes', async () => {
+    vi.useFakeTimers();
+
+    const makeJavaSession = (
+      sessionId: string,
+      title: string,
+      workspaceId: string,
+      updatedAt: number,
+    ): JavaAgentSession => ({
+      sessionId,
+      title,
+      agentId: 'qwen-code',
+      status: 'active',
+      createdAt: updatedAt - 100,
+      updatedAt,
+      lastSequence: 2,
+      workspace: {
+        workspaceId,
+        cwdRelative: '.',
+        contextRevision: 1,
+        state: 'ready',
+      },
+      capabilities: {
+        actions: false,
+        artifacts: false,
+        tasks: false,
+        workspaceTurns: true,
+      },
+    });
+
+    // 50 Beta title matches fill the global page ahead of Alpha's body-only hit.
+    const betaHits = Array.from({ length: 50 }, (_, index) => ({
+      session: makeJavaSession(
+        `beta-${index}`,
+        `Beta orbit-token #${index}`,
+        'ws-beta',
+        10_000 - index,
+      ),
+      match: { field: 'title' as const },
+    }));
+    const alphaBodyHit = {
+      session: makeJavaSession('alpha-body', 'Alpha notes', 'ws-alpha', 5_000),
+      match: {
+        field: 'content' as const,
+        snippet: '…inspect orbit-token latency…',
+        matchStart: 9,
+        matchEnd: 20,
+        role: 'assistant' as const,
+      },
+    };
+    const gammaBodyHit = {
+      session: makeJavaSession('gamma-body', 'Gamma notes', 'ws-gamma', 4_000),
+      match: {
+        field: 'content' as const,
+        snippet: '…gamma orbit-token trace…',
+        matchStart: 7,
+        matchEnd: 18,
+        role: 'user' as const,
+      },
+    };
+
+    const searchBodies: Array<Record<string, unknown>> = [];
+    const fetchMock = vi.fn(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input.toString(),
+        );
+        const body = init?.body
+          ? (JSON.parse(String(init.body)) as Record<string, unknown>)
+          : {};
+        if (url.pathname.endsWith('/sessions/search')) {
+          searchBodies.push(body);
+          if (body.workspaceId === 'ws-alpha') {
+            return new Response(
+              JSON.stringify({ data: [alphaBodyHit], truncated: false }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          if (body.workspaceId === 'ws-gamma') {
+            return new Response(
+              JSON.stringify({ data: [gammaBodyHit], truncated: false }),
+              { status: 200, headers: { 'Content-Type': 'application/json' } },
+            );
+          }
+          return new Response(
+            JSON.stringify({ data: betaHits, truncated: true }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.pathname.endsWith('/sessions/query')) {
+          return new Response(
+            JSON.stringify({
+              data: [betaHits[0]!.session],
+              hasMore: false,
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        if (url.pathname.endsWith('/workspaces/query')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { workspaceId: 'ws-alpha', displayName: 'Alpha Cloud' },
+                { workspaceId: 'ws-beta', displayName: 'Beta Cloud' },
+                { workspaceId: 'ws-gamma', displayName: 'Gamma Cloud' },
+              ],
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          );
+        }
+        return new Response(JSON.stringify({ data: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    );
+
+    const provider = createJavaManagedAgentProvider({
+      baseUrl: 'http://managed.test',
+      fetch: fetchMock as typeof fetch,
+    });
+    const navSlot = document.createElement('aside');
+    document.body.append(navSlot);
+    search.entries = [];
+
+    const scopeEvents: Array<'all' | 'current'> = [];
+
+    function ScopedDualModeHarness({ workspaceId }: { workspaceId: string }) {
+      const [query, setQuery] = useState('');
+      const [open, setOpen] = useState(true);
+      const [snapshot, setSnapshot] = useState<ManagedSidebarSnapshot>();
+      const snapshotScopeChangeRef = useRef(snapshot?.onSearchScopeChange);
+      snapshotScopeChangeRef.current = snapshot?.onSearchScopeChange;
+      const handleScopeChange = useCallback((next: 'all' | 'current') => {
+        scopeEvents.push(next);
+        snapshotScopeChangeRef.current?.(next);
+      }, []);
+      return (
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portal}>
+            <button
+              type="button"
+              data-reopen-search
+              onClick={() => setOpen(true)}
+            >
+              Reopen
+            </button>
+            <ManagedSessionsPage
+              managedAgentProvider={provider}
+              workspaceId={workspaceId}
+              navigationTarget={navSlot}
+              navigationActive
+              navigationSearch={query}
+              interactive
+              onSelectSession={vi.fn()}
+              onSidebarSnapshotChange={setSnapshot}
+            />
+            {open && (
+              <SessionSearchDialog
+                {...baseProps}
+                client={undefined}
+                initialSessions={[]}
+                managedCandidates={snapshot?.searchCandidates}
+                managedActive
+                activeManagedWorkspaceId={snapshot?.activeWorkspaceId}
+                managedLoading={snapshot?.searchLoading}
+                managedFailed={snapshot?.searchFailed}
+                managedTruncated={snapshot?.searchTruncated}
+                onRetryManaged={snapshot?.onRetrySearch}
+                onManagedSearchScopeChange={handleScopeChange}
+                onQueryChange={setQuery}
+                onClose={() => {
+                  setOpen(false);
+                  setQuery('');
+                }}
+              />
+            )}
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>
+      );
+    }
+
+    const flush = async () => {
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+    };
+
+    try {
+      await act(async () => {
+        root.render(<ScopedDualModeHarness workspaceId="ws-alpha" />);
+      });
+      await flush();
+
+      // Global search sends no workspaceId and receives the 50 Beta hits.
+      await typeQuery('orbit-token');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
+        );
+      });
+      await flush();
+
+      expect(searchBodies).toHaveLength(1);
+      expect(searchBodies[0]).toMatchObject({
+        query: 'orbit-token',
+        limit: 50,
+      });
+      expect(searchBodies[0]).not.toHaveProperty('workspaceId');
+      expect(
+        portal.querySelector('[data-managed-search-option="alpha-body"]'),
+      ).toBeNull();
+      expect(
+        portal.querySelector('[data-managed-search-truncated]'),
+      ).not.toBeNull();
+
+      // Switching to Current workspace without editing the query immediately
+      // refetches with workspaceId: 'ws-alpha' and reveals Alpha's body hit.
+      await clickScope('Current workspace');
+      await flush();
+
+      expect(searchBodies).toHaveLength(2);
+      expect(searchBodies[1]).toMatchObject({
+        query: 'orbit-token',
+        workspaceId: 'ws-alpha',
+        limit: 50,
+      });
+      const alphaOption = portal.querySelector(
+        '[data-managed-search-option="alpha-body"]',
+      );
+      expect(alphaOption).not.toBeNull();
+      expect(
+        alphaOption?.querySelector('[data-managed-search-snippet] mark')
+          ?.textContent,
+      ).toBe('orbit-token');
+      expect(
+        portal.querySelector('[data-managed-search-truncated]'),
+      ).toBeNull();
+
+      // Switching back to All workspaces without editing the query refetches
+      // without workspaceId.
+      await clickScope('All workspaces');
+      await flush();
+
+      expect(searchBodies).toHaveLength(3);
+      expect(searchBodies[2]).not.toHaveProperty('workspaceId');
+      expect(
+        portal.querySelector('[data-managed-search-option="beta-0"]'),
+      ).not.toBeNull();
+
+      // In Current workspace scope, changing active workspace refetches with the new workspaceId.
+      await clickScope('Current workspace');
+      await flush();
+      expect(searchBodies).toHaveLength(4);
+      expect(searchBodies[3]?.workspaceId).toBe('ws-alpha');
+
+      await act(async () => {
+        root.render(<ScopedDualModeHarness workspaceId="ws-gamma" />);
+      });
+      await flush();
+
+      expect(searchBodies).toHaveLength(5);
+      expect(searchBodies[4]).toMatchObject({
+        query: 'orbit-token',
+        workspaceId: 'ws-gamma',
+      });
+      expect(
+        portal.querySelector('[data-managed-search-option="gamma-body"]'),
+      ).not.toBeNull();
+
+      // Closing and reopening the dialog resets Managed scope back to All workspaces
+      // without issuing an extra unscoped search on close.
+      expect(scopeEvents.at(-1)).toBe('current');
+      await act(async () => {
+        dialogInput().dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+      });
+      await flush();
+      expect(scopeEvents.at(-1)).toBe('all');
+      expect(searchBodies).toHaveLength(5);
+
+      const reopen = container.querySelector<HTMLButtonElement>(
+        '[data-reopen-search]',
+      )!;
+      await act(async () => {
+        reopen.click();
+      });
+      await flush();
+
+      await typeQuery('orbit-token');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(
+          MANAGED_NAVIGATION_SEARCH_DEBOUNCE_MS,
+        );
+      });
+      await flush();
+
+      expect(searchBodies).toHaveLength(6);
+      expect(searchBodies[5]).not.toHaveProperty('workspaceId');
     } finally {
       navSlot.remove();
     }

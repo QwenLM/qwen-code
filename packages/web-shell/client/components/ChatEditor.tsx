@@ -101,6 +101,7 @@ import { fileReferenceInsertText } from '../hooks/useAtMentionMenu';
 import { AddMenu } from './composer/AddMenu';
 import { HistorySearchPanel } from './composer/HistorySearchPanel';
 import { PastedImageUploadStatus } from './composer/PastedImageUploadStatus';
+import { ShellHistoryQuickStrip } from './composer/ShellHistoryQuickStrip';
 import { computePrependSkillTransaction } from './composer/prependSkillInvocation';
 import { cssUrlVar } from '../utils/cssUrlVar';
 import { getShadowAwareActiveElement } from '../utils/dom';
@@ -474,6 +475,9 @@ interface ChatEditorProps {
   followupState?: UseDaemonFollowupSuggestionReturn['followupState'];
   onAcceptFollowup?: UseDaemonFollowupSuggestionReturn['onAcceptFollowup'];
   onDismissFollowup?: UseDaemonFollowupSuggestionReturn['onDismissFollowup'];
+  hasFollowupGroup?: boolean;
+  onFollowupCursorChange?: (atEnd: boolean) => void;
+  onShellModeChange?: (shellMode: boolean) => void;
   sessionId?: string;
   continuationDraft?: ContinuationDraft;
   sessionName?: string;
@@ -1980,6 +1984,7 @@ export const ChatEditor = memo(
       composerScopeKey,
       addMenuScopeKey,
       disableLegacyHistoryFallback,
+      onShellModeChange,
       shellModeEnabled = true,
       oneShotShellMode,
       workspaceFeaturesEnabled = true,
@@ -1994,6 +1999,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2191,6 +2198,8 @@ export const ChatEditor = memo(
       followupState,
       onAcceptFollowup,
       onDismissFollowup,
+      hasFollowupGroup,
+      onFollowupCursorChange,
       sessionId,
       sessionName,
       composerInput,
@@ -2219,6 +2228,12 @@ export const ChatEditor = memo(
       workspaceUploadBusy: fileUpload.isBusy,
       editorTheme: CHAT_EDITOR_THEME,
     });
+
+    useLayoutEffect(() => {
+      if (!core.shellMode) return;
+      onShellModeChange?.(true);
+      return () => onShellModeChange?.(false);
+    }, [core.shellMode, onShellModeChange]);
 
     const composerSubmitBlocked = core.submitBlocked || core.submitPreparing;
     const onSubmitBlockedChangeRef = useRef(onSubmitBlockedChange);
@@ -5438,6 +5453,7 @@ export const ChatEditor = memo(
                   type="button"
                   className={styles.toolBtn}
                   data-web-shell-mobile-followup-dismiss
+                  disabled={!core.onDismissFollowup}
                   aria-label={t('composerMobile.dismissFollowup')}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={(event) => {
@@ -5445,13 +5461,25 @@ export const ChatEditor = memo(
                     // focus handler: that would focus the empty textarea and
                     // pop the keyboard for a user who only ignored a hint.
                     event.stopPropagation();
-                    core.onDismissFollowup();
+                    core.onDismissFollowup?.();
                   }}
                 >
                   <XIcon />
                 </button>
               </div>
             )}
+            {!disabled &&
+              core.shellMode &&
+              !core.hasContent &&
+              (core.shellHistoryQuickItems?.length ?? 0) > 0 && (
+                <ShellHistoryQuickStrip
+                  commands={core.shellHistoryQuickItems ?? []}
+                  onSelect={(command) =>
+                    core.fillShellHistoryCommand?.(command)
+                  }
+                  t={t}
+                />
+              )}
             <div
               className={styles.inputRow}
               data-web-shell-simple-editing={simpleEditing || undefined}

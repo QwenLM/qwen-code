@@ -549,6 +549,22 @@ describe('BackgroundTasksDialog', () => {
     }
   });
 
+  it('labels an MCP event subscription apart from a shell monitor', () => {
+    const h = setup([
+      monitorEntry({ monitorId: 'mon-1', description: 'watch app logs' }),
+      monitorEntry({
+        monitorId: 'sub-1',
+        description: 'new issues',
+        source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+      }),
+    ]);
+
+    h.call(() => h.probe.current!.actions.openDialog());
+
+    expect(h.lastFrame()).toContain('[monitor] watch app logs');
+    expect(h.lastFrame()).toContain('[mcp events] new issues');
+  });
+
   it('routes monitor cancel via monitorRegistry.cancel(monitorId)', () => {
     // Pin the monitor-cancel branch in `cancelSelected` — flipping it to
     // anything else (e.g. shell's `requestCancel`) would silently break,

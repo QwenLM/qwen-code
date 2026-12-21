@@ -273,6 +273,11 @@ CREATE TABLE ma_session_journal_tx (
     record_bytes MEDIUMBLOB COMMENT 'Exact serialized transaction bytes used for replay and recovery, or NULL when covered by a published journal pack.',
     byte_length BIGINT UNSIGNED NOT NULL COMMENT 'Length of the stored content in bytes.',
     record_digest CHAR(64) NOT NULL COMMENT 'Digest of the stored transaction bytes.',
+    activation_id VARCHAR(128) COMMENT 'Activation identity extracted from the transaction''s activation.changed record.',
+    activation_event_epoch BIGINT UNSIGNED COMMENT 'Activation event epoch extracted from the transaction''s activation.changed record.',
+    activation_worker_id VARCHAR(128) COMMENT 'Worker identity extracted from the transaction''s activation.changed record.',
+    activation_initial_renewal_seq BIGINT UNSIGNED COMMENT 'Initial activation renewal sequence committed by this transaction.',
+    activation_initial_expires_at BIGINT UNSIGNED COMMENT 'Initial activation lease expiry in Unix epoch milliseconds committed by this transaction.',
     activation_lease_until BIGINT UNSIGNED COMMENT 'Latest activation lease expiry in Unix epoch milliseconds.',
     activation_renewal_seq BIGINT UNSIGNED COMMENT 'Monotonic activation lease renewal sequence.',
     is_activation_record TINYINT UNSIGNED GENERATED ALWAYS AS (CASE operation WHEN 'installActivation' THEN 1 WHEN 'renewActivation' THEN 1 ELSE 0 END)
@@ -283,6 +288,7 @@ CREATE TABLE ma_session_journal_tx (
     CONSTRAINT uk_ma_session_journal_tx_business_key UNIQUE (tenant_id, session_id, journal_revision),
     CONSTRAINT uk_managed_session_command
         UNIQUE (tenant_id, session_id, command_ref),
+    CONSTRAINT ck_ma_activation_record_metadata CHECK ((activation_id IS NULL AND activation_event_epoch IS NULL AND activation_worker_id IS NULL AND activation_initial_renewal_seq IS NULL AND activation_initial_expires_at IS NULL) OR (activation_id IS NOT NULL AND CHAR_LENGTH(activation_id) > 0 AND activation_event_epoch IS NOT NULL AND activation_event_epoch > 0 AND activation_worker_id IS NOT NULL AND CHAR_LENGTH(activation_worker_id) > 0 AND activation_initial_renewal_seq IS NOT NULL AND activation_initial_renewal_seq >= 0 AND activation_initial_renewal_seq <= 9007199254740991 AND activation_initial_expires_at IS NOT NULL AND activation_initial_expires_at <= 9007199254740991)),
     CONSTRAINT ck_ma_activation_lease CHECK ((activation_lease_until IS NULL AND activation_renewal_seq IS NULL) OR (activation_lease_until IS NOT NULL AND activation_lease_until <= 9007199254740991 AND activation_renewal_seq IS NOT NULL AND activation_renewal_seq > 0 AND activation_renewal_seq <= 9007199254740991)),
     CONSTRAINT ck_ma_journal_record_bytes CHECK (record_bytes IS NULL OR OCTET_LENGTH(record_bytes) = byte_length),
     id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT 'Database-generated identity of this row.',

@@ -18,6 +18,11 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Local Managed runtime',
   'managedLocalOps.subtitle':
     'Java control plane, Hosted Harness, H2 storage, and restart lease takeover',
+  'managedLocalOps.subtitleMysql':
+    'Java control plane, Hosted Harness, MySQL storage, and restart lease takeover',
+  'managedLocalOps.openDialogButton': 'Local service status',
+  'managedLocalOps.dialogDescription':
+    'Read-only status, storage, durable workers, and redacted logs for this Managed Local instance.',
   'managedLocalOps.refresh': 'Refresh',
   'managedLocalOps.refreshing': 'Refreshing…',
   'managedLocalOps.loading': 'Loading local Managed diagnostics…',
@@ -50,6 +55,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed storage',
   'managedLocalOps.storage.dataDir': 'Data directory',
   'managedLocalOps.storage.totalSize': 'Total data size',
+  'managedLocalOps.storage.databaseBackend': 'Database',
   'managedLocalOps.storage.databaseSize': 'H2 database',
   'managedLocalOps.storage.logsSize': 'Log files',
   'managedLocalOps.storage.diskFree': 'Disk available',
@@ -146,12 +152,24 @@ export const MANAGED_LOCAL_OPS_MESSAGES_EN: Record<string, MessageEntry> = {
     `Harness claim queue delayed: ${v?.['count'] ?? 0} waiting (oldest ${v?.['seconds'] ?? 0}s)`,
   'managedLocalOps.workload.unavailable':
     'Control-plane workload SQL query failed (JVM & DB pool metrics still live)',
+  'managedLocalOps.pauseRefresh': 'Pause refresh',
+  'managedLocalOps.resumeRefresh': 'Resume refresh',
+  'managedLocalOps.copyDiagnostics': 'Copy diagnostics',
+  'managedLocalOps.copiedDiagnostics': 'Copied',
+  'managedLocalOps.issues.title': 'Issues',
+  'managedLocalOps.issues.severity.error': 'Error',
+  'managedLocalOps.issues.severity.warning': 'Warning',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本地 Managed 运行态运维',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 存储与重启租约接管状态',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 存储与重启租约接管状态',
+  'managedLocalOps.openDialogButton': '本地服务状态',
+  'managedLocalOps.dialogDescription':
+    '查看当前本地托管实例的只读状态、存储占用、持久 Worker 与脱敏日志。',
   'managedLocalOps.refresh': '刷新',
   'managedLocalOps.refreshing': '刷新中…',
   'managedLocalOps.loading': '正在加载本地 Managed 诊断信息…',
@@ -184,6 +202,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed 数据与存储',
   'managedLocalOps.storage.dataDir': '数据目录',
   'managedLocalOps.storage.totalSize': '数据目录总计',
+  'managedLocalOps.storage.databaseBackend': '数据库',
   'managedLocalOps.storage.databaseSize': 'H2 数据库',
   'managedLocalOps.storage.logsSize': '日志文件',
   'managedLocalOps.storage.diskFree': '磁盘余量',
@@ -278,12 +297,24 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH: Record<string, MessageEntry> = {
     `Harness 认领队列积压：${v?.['count'] ?? 0} 个等待（最长 ${v?.['seconds'] ?? 0} 秒）`,
   'managedLocalOps.workload.unavailable':
     '控制面业务负载查询失败（JVM 与数据库连接池指标仍可用）',
+  'managedLocalOps.pauseRefresh': '暂停刷新',
+  'managedLocalOps.resumeRefresh': '恢复刷新',
+  'managedLocalOps.copyDiagnostics': '复制诊断信息',
+  'managedLocalOps.copiedDiagnostics': '已复制',
+  'managedLocalOps.issues.title': '异常与警告',
+  'managedLocalOps.issues.severity.error': '错误',
+  'managedLocalOps.issues.severity.warning': '警告',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.title': '本機 Managed 執行態維運',
   'managedLocalOps.subtitle':
     'Java 控制面、Hosted Harness、H2 儲存與重啟租約接管狀態',
+  'managedLocalOps.subtitleMysql':
+    'Java 控制面、Hosted Harness、MySQL 儲存與重啟租約接管狀態',
+  'managedLocalOps.openDialogButton': '本機服務狀態',
+  'managedLocalOps.dialogDescription':
+    '檢視目前本機託管執行個體的唯讀狀態、儲存空間、持久 Worker 與脫敏日誌。',
   'managedLocalOps.refresh': '重新整理',
   'managedLocalOps.refreshing': '重新整理中…',
   'managedLocalOps.loading': '正在載入本機 Managed 診斷資訊…',
@@ -317,6 +348,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Managed 資料與儲存',
   'managedLocalOps.storage.dataDir': '資料目錄',
   'managedLocalOps.storage.totalSize': '資料目錄總計',
+  'managedLocalOps.storage.databaseBackend': '資料庫',
   'managedLocalOps.storage.databaseSize': 'H2 資料庫',
   'managedLocalOps.storage.logsSize': '日誌檔案',
   'managedLocalOps.storage.diskFree': '磁碟可用空間',
@@ -411,12 +443,24 @@ export const MANAGED_LOCAL_OPS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
     `Harness 認領佇列積壓：${v?.['count'] ?? 0} 個等待（最長 ${v?.['seconds'] ?? 0} 秒）`,
   'managedLocalOps.workload.unavailable':
     '控制面業務負載查詢失敗（JVM 與資料庫連線池指標仍可用）',
+  'managedLocalOps.pauseRefresh': '暫停重新整理',
+  'managedLocalOps.resumeRefresh': '恢復重新整理',
+  'managedLocalOps.copyDiagnostics': '複製診斷資訊',
+  'managedLocalOps.copiedDiagnostics': '已複製',
+  'managedLocalOps.issues.title': '異常與警告',
+  'managedLocalOps.issues.severity.error': '錯誤',
+  'managedLocalOps.issues.severity.warning': '警告',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'Локальная среда Managed',
   'managedLocalOps.subtitle':
     'Контрольная плоскость Java, Hosted Harness, хранилище H2 и перехват аренды при перезапуске',
+  'managedLocalOps.subtitleMysql':
+    'Контрольная плоскость Java, Hosted Harness, хранилище MySQL и перехват аренды при перезапуске',
+  'managedLocalOps.openDialogButton': 'Состояние локальной службы',
+  'managedLocalOps.dialogDescription':
+    'Статус только для чтения, хранилище, постоянные воркеры и очищенные журналы этого локального управляемого экземпляра.',
   'managedLocalOps.refresh': 'Обновить',
   'managedLocalOps.refreshing': 'Обновление…',
   'managedLocalOps.loading': 'Загрузка локальной диагностики Managed…',
@@ -450,6 +494,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'Локальное хранилище Managed',
   'managedLocalOps.storage.dataDir': 'Каталог данных',
   'managedLocalOps.storage.totalSize': 'Общий объём данных',
+  'managedLocalOps.storage.databaseBackend': 'База данных',
   'managedLocalOps.storage.databaseSize': 'База данных H2',
   'managedLocalOps.storage.logsSize': 'Файлы журналов',
   'managedLocalOps.storage.diskFree': 'Свободно на диске',
@@ -548,12 +593,24 @@ export const MANAGED_LOCAL_OPS_MESSAGES_RU: Record<string, MessageEntry> = {
     `Задержка очереди захвата Harness: ${v?.['count'] ?? 0} (макс. ${v?.['seconds'] ?? 0} с)`,
   'managedLocalOps.workload.unavailable':
     'Ошибка SQL-запроса нагрузки контрольной плоскости (метрики JVM и пула БД доступны)',
+  'managedLocalOps.pauseRefresh': 'Приостановить обновление',
+  'managedLocalOps.resumeRefresh': 'Возобновить обновление',
+  'managedLocalOps.copyDiagnostics': 'Скопировать диагностику',
+  'managedLocalOps.copiedDiagnostics': 'Скопировано',
+  'managedLocalOps.issues.title': 'Проблемы',
+  'managedLocalOps.issues.severity.error': 'Ошибка',
+  'managedLocalOps.issues.severity.warning': 'Предупреждение',
 };
 
 export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.title': 'تشغيل Managed المحلي',
   'managedLocalOps.subtitle':
     'مستوى تحكم Java وHosted Harness وتخزين H2 وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.subtitleMysql':
+    'مستوى تحكم Java وHosted Harness وتخزين MySQL وتولي عقد الإيجار بعد إعادة التشغيل',
+  'managedLocalOps.openDialogButton': 'حالة الخدمة المحلية',
+  'managedLocalOps.dialogDescription':
+    'حالة للقراءة فقط والتخزين والعمّال الدائمون والسجلات المنقّحة لهذا المثيل المحلي المُدار.',
   'managedLocalOps.refresh': 'تحديث',
   'managedLocalOps.refreshing': 'جارٍ التحديث…',
   'managedLocalOps.loading': 'جارٍ تحميل تشخيصات Managed المحلية…',
@@ -587,6 +644,7 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
   'managedLocalOps.storage.title': 'تخزين Managed المحلي',
   'managedLocalOps.storage.dataDir': 'دليل البيانات',
   'managedLocalOps.storage.totalSize': 'إجمالي حجم البيانات',
+  'managedLocalOps.storage.databaseBackend': 'قاعدة البيانات',
   'managedLocalOps.storage.databaseSize': 'قاعدة بيانات H2',
   'managedLocalOps.storage.logsSize': 'ملفات السجلات',
   'managedLocalOps.storage.diskFree': 'المساحة المتاحة على القرص',
@@ -682,4 +740,11 @@ export const MANAGED_LOCAL_OPS_MESSAGES_AR: Record<string, MessageEntry> = {
     `تأخر قائمة مطالبة Harness: ${v?.['count'] ?? 0} في الانتظار (الأقدم ${v?.['seconds'] ?? 0} ثانية)`,
   'managedLocalOps.workload.unavailable':
     'تعذر استعلام حمل عمل مستوى التحكم (لا تزال مقاييس JVM وتجمع قاعدة البيانات متاحة)',
+  'managedLocalOps.pauseRefresh': 'إيقاف التحديث مؤقتاً',
+  'managedLocalOps.resumeRefresh': 'استئناف التحديث',
+  'managedLocalOps.copyDiagnostics': 'نسخ التشخيصات',
+  'managedLocalOps.copiedDiagnostics': 'تم النسخ',
+  'managedLocalOps.issues.title': 'المشكلات',
+  'managedLocalOps.issues.severity.error': 'خطأ',
+  'managedLocalOps.issues.severity.warning': 'تحذير',
 };
