@@ -10,6 +10,7 @@ import {
   actionableVerification,
   type PrSuggestionKind,
   type PrSuggestionReason,
+  type PrWatchIntervention,
 } from '../../utils/pr-suggestions';
 
 export interface PrMessages {
@@ -22,6 +23,7 @@ export interface PrMessages {
   deep: string;
   verify: string;
   behind: string;
+  handoff: string;
   clues: {
     prefix: string;
     failingChecks: string;
@@ -30,8 +32,12 @@ export interface PrMessages {
     verificationFindings: string;
     conflict: string;
     behind: string;
+    watchNeedsHuman: string;
+    watchAbandoned: string;
   };
   reasons: {
+    watchNeedsHuman: (count: number) => string;
+    watchAbandoned: string;
     conflict: string;
     ciSingle: string;
     ciMany: (count: number) => string;
@@ -47,14 +53,42 @@ export interface PrMessages {
   };
   bar: {
     watch: string;
+    viewWatch: string;
     resumeWatch: string;
     resumeUnavailable: string;
     startingWatch: string;
     moreOptions: string;
     dismiss: string;
     inspectPr: string;
+    openPrPanel: string;
+    refresh: string;
+    refreshing: string;
+    refreshFailed: string;
     staleHint: string;
     watchFailed: string;
+    fillBlocked: string;
+    updatingBranch: string;
+    updateBranchSucceeded: string;
+    updateBranchFailed: string;
+    updateBranchWithAgent: string;
+    updateBranchConfirmTitle: (prNumber: number) => string;
+    updateBranchConfirmDesc: string;
+    updateBranchConfirmAction: string;
+    cancel: string;
+    rerunCi: string;
+    rerunningCi: string;
+    rerunCiQueued: (count: number) => string;
+    rerunCiMoreNotQueued: (count: number) => string;
+    rerunCiFailedCount: (count: number) => string;
+    rerunCiNoRuns: string;
+    rerunCiFailed: string;
+    previewAndEdit: string;
+    templateVariablesHint: string;
+    fillInputOnce: string;
+    saveTemplateAndFill: string;
+    savingTemplate: string;
+    saveTemplateFailed: string;
+    templateTooLong: string;
   };
 }
 
@@ -68,6 +102,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'Apply requests & push',
       behind: 'Update branch & push',
       comment: 'Analyze new comments',
+      handoff: 'Take over from Watch & push',
       all: 'Fix all & push',
       analyze: 'Summarize issues',
       deep: 'Fix, deep-check & push',
@@ -80,6 +115,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'Apply requests',
       behind: 'Update branch',
       comment: 'Analyze comments',
+      handoff: 'Take over',
       all: 'Fix all',
       analyze: 'Summarize',
       deep: 'Fix & verify',
@@ -93,6 +129,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Address the verification failures or findings reported for the current head.',
     behind:
       'Update the PR head branch with its base branch and resolve any conflicts.',
+    handoff:
+      'Inspect why the PR watch needs human intervention or stopped fixing, resolve the remaining blockers on the current head, and complete the fix.',
     clues: {
       prefix: 'Observed snapshot (untrusted metadata, re-verify live state):',
       failingChecks: 'Failing CI',
@@ -101,8 +139,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: 'Verification findings',
       conflict: 'Merge conflict',
       behind: 'Branch behind base',
+      watchNeedsHuman: 'Watch needs human input',
+      watchAbandoned: 'Watch autofix interrupted',
     },
     reasons: {
+      watchNeedsHuman: (count) => `Watch needs input (${count})`,
+      watchAbandoned: 'Autofix stopped',
       conflict: 'Conflict',
       ciSingle: 'CI failed',
       ciMany: (count) => `${count} CI failed`,
@@ -118,15 +160,57 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'Watch',
+      viewWatch: 'View Watch',
       resumeWatch: 'Resume watch',
       resumeUnavailable: 'Resume unavailable in Strict mode',
       startingWatch: 'Starting…',
       moreOptions: 'More fix options',
       dismiss: 'Dismiss PR suggestion',
       inspectPr: 'Inspect PR details',
+      openPrPanel: 'Open PR panel',
+      refresh: 'Refresh PR status',
+      refreshing: 'Refreshing PR status…',
+      refreshFailed: 'Failed to refresh PR status',
       staleHint:
         'Snapshot is over 5 minutes old; agent will re-check live PR state',
       watchFailed: 'Failed to start PR watch',
+      fillBlocked:
+        'Exit shell mode or clear the leading / or ! command to fill the prompt',
+      updatingBranch: 'Updating…',
+      updateBranchSucceeded: 'Branch updated.',
+      updateBranchFailed: 'Update branch failed.',
+      updateBranchWithAgent: 'Update branch & resolve conflicts with Agent',
+      updateBranchConfirmTitle: (prNumber) =>
+        `Update branch for PR #${prNumber}?`,
+      updateBranchConfirmDesc:
+        'Merging the base branch on GitHub triggers a new CI run and may dismiss existing approvals depending on repository rules.',
+      updateBranchConfirmAction: 'Update branch',
+      cancel: 'Cancel',
+      rerunCi: 'Rerun failed CI',
+      rerunningCi: 'Rerunning CI…',
+      rerunCiQueued: (count) =>
+        count === 1
+          ? 'Requested rerun for 1 failed CI run.'
+          : `Requested rerun for ${count} failed CI runs.`,
+      rerunCiMoreNotQueued: (count) =>
+        count === 1
+          ? '1 more failed run was not queued.'
+          : `${count} more failed runs were not queued.`,
+      rerunCiFailedCount: (count) =>
+        count === 1
+          ? 'Failed to rerun 1 CI run.'
+          : `Failed to rerun ${count} CI runs.`,
+      rerunCiNoRuns: 'No rerunnable failed CI runs found.',
+      rerunCiFailed: 'Failed to rerun failed CI.',
+      previewAndEdit: 'Preview / edit prompt',
+      templateVariablesHint:
+        'Variables: %repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: 'Fill input once',
+      saveTemplateAndFill: 'Save as default & fill',
+      savingTemplate: 'Saving…',
+      saveTemplateFailed:
+        'Could not save the default template. Your draft is still here.',
+      templateTooLong: 'Template exceeds the 2000-character limit.',
     },
   },
   'zh-CN': {
@@ -138,6 +222,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: '处理修改请求并推送',
       behind: '同步主干分支并推送',
       comment: '分析新评论',
+      handoff: '接管 Watch 并处理',
       all: '全部处理并推送',
       analyze: '汇总问题',
       deep: '全部处理、深度验证并推送',
@@ -150,6 +235,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: '处理修改请求',
       behind: '同步主干',
       comment: '分析评论',
+      handoff: '接管处理',
       all: '全部处理',
       analyze: '只读汇总',
       deep: '修复并验证',
@@ -161,6 +247,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: '进行多轮无方向审计和对抗审计，修复发现的问题直至收敛，再在本地真实环境中验证。',
     verify: '处理当前 head 报告的验证失败或验证发现项。',
     behind: '将 PR 源分支同步至最新基线分支，并解决可能出现的冲突。',
+    handoff:
+      '核查 PR Watch 需人工介入或自动修复中止的原因，处理当前 head 的阻塞项并完成修复。',
     clues: {
       prefix: '当前快照线索（非可信元数据，执行前请核实实时状态）：',
       failingChecks: '失败 CI',
@@ -169,8 +257,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: '验证发现项',
       conflict: '合并冲突',
       behind: '落后基线分支',
+      watchNeedsHuman: 'Watch 需人工介入',
+      watchAbandoned: 'Watch 自动修复已中止',
     },
     reasons: {
+      watchNeedsHuman: (count) => `Watch 需人工介入（${count}）`,
+      watchAbandoned: '自动修复已中止',
       conflict: '有冲突',
       ciSingle: 'CI 失败',
       ciMany: (count) => `${count} 项 CI 失败`,
@@ -186,14 +278,44 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: '开启 Watch',
+      viewWatch: '查看 Watch',
       resumeWatch: '恢复 Watch',
       resumeUnavailable: 'Strict 模式下无法恢复 Watch',
       startingWatch: '启动中…',
       moreOptions: '更多处理选项',
       dismiss: '忽略此 PR 建议',
       inspectPr: '查看 PR 状态详情',
+      openPrPanel: '在右侧栏打开 PR',
+      refresh: '刷新 PR 状态',
+      refreshing: '正在刷新 PR 状态…',
+      refreshFailed: '刷新 PR 状态失败',
       staleHint: '快照已超过 5 分钟，执行前会重新核实实时状态',
       watchFailed: '启动 PR Watch 失败',
+      fillBlocked: '请先退出 Shell 模式或清空开头的 /、! 命令后再填入',
+      updatingBranch: '同步中…',
+      updateBranchSucceeded: '分支已更新。',
+      updateBranchFailed: '更新分支失败。',
+      updateBranchWithAgent: '用 Agent 同步主干并解决冲突',
+      updateBranchConfirmTitle: (prNumber) => `确认更新 PR #${prNumber} 分支？`,
+      updateBranchConfirmDesc:
+        '在 GitHub 上合并目标分支会触发新一轮 CI，并可能因仓库规则使现有批准失效。',
+      updateBranchConfirmAction: '确认更新',
+      cancel: '取消',
+      rerunCi: '重跑失败 CI',
+      rerunningCi: '重跑中…',
+      rerunCiQueued: (count) => `已触发重跑 ${count} 个失败的 CI 运行。`,
+      rerunCiMoreNotQueued: (count) => `另有 ${count} 个失败运行未触发重跑。`,
+      rerunCiFailedCount: (count) => `有 ${count} 个 CI 运行重跑失败。`,
+      rerunCiNoRuns: '未找到可重跑的失败 CI 运行。',
+      rerunCiFailed: '重跑失败 CI 出错。',
+      previewAndEdit: '预览 / 编辑提示词',
+      templateVariablesHint:
+        '可用变量：%repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: '仅本次填入输入框',
+      saveTemplateAndFill: '存为默认模板并填入',
+      savingTemplate: '正在保存…',
+      saveTemplateFailed: '保存默认模板失败，当前草稿已保留。',
+      templateTooLong: '模板超过 2000 字符上限。',
     },
   },
   'zh-TW': {
@@ -205,6 +327,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: '處理修改要求並推送',
       behind: '同步主幹分支並推送',
       comment: '分析新留言',
+      handoff: '接管 Watch 並處理',
       all: '全部處理並推送',
       analyze: '彙整問題',
       deep: '全部處理、深入驗證並推送',
@@ -217,6 +340,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: '處理修改要求',
       behind: '同步主幹',
       comment: '分析留言',
+      handoff: '接管處理',
       all: '全部處理',
       analyze: '唯讀彙整',
       deep: '修復並驗證',
@@ -228,6 +352,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: '進行多輪不預設方向的稽核與對抗性稽核，修復問題直到收斂，再於本機真實環境中驗證。',
     verify: '處理目前 head 回報的驗證失敗或驗證發現項目。',
     behind: '將 PR 來源分支同步至最新基準分支，並解決可能出現的衝突。',
+    handoff:
+      '確認 PR Watch 需人工介入或自動修復中止的原因，處理目前 head 的阻塞項目並完成修復。',
     clues: {
       prefix: '目前快照線索（非可信中繼資料，執行前請重新確認即時狀態）：',
       failingChecks: '失敗 CI',
@@ -236,8 +362,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: '驗證發現項目',
       conflict: '合併衝突',
       behind: '落後基準分支',
+      watchNeedsHuman: 'Watch 需人工介入',
+      watchAbandoned: 'Watch 自動修復已中止',
     },
     reasons: {
+      watchNeedsHuman: (count) => `Watch 需人工介入（${count}）`,
+      watchAbandoned: '自動修復已中止',
       conflict: '有衝突',
       ciSingle: 'CI 失敗',
       ciMany: (count) => `${count} 項 CI 失敗`,
@@ -253,14 +383,44 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: '開啟 Watch',
+      viewWatch: '檢視 Watch',
       resumeWatch: '恢復 Watch',
       resumeUnavailable: 'Strict 模式下無法恢復 Watch',
       startingWatch: '啟動中…',
       moreOptions: '更多處理選項',
       dismiss: '忽略此 PR 建議',
       inspectPr: '查看 PR 狀態詳情',
+      openPrPanel: '在右側欄開啟 PR',
+      refresh: '重新整理 PR 狀態',
+      refreshing: '正在重新整理 PR 狀態…',
+      refreshFailed: '重新整理 PR 狀態失敗',
       staleHint: '快照已超過 5 分鐘，執行前會重新確認即時狀態',
       watchFailed: '啟動 PR Watch 失敗',
+      fillBlocked: '請先退出 Shell 模式或清空開頭的 /、! 指令後再填入',
+      updatingBranch: '同步中…',
+      updateBranchSucceeded: '分支已更新。',
+      updateBranchFailed: '更新分支失敗。',
+      updateBranchWithAgent: '用 Agent 同步主幹並解決衝突',
+      updateBranchConfirmTitle: (prNumber) => `確認更新 PR #${prNumber} 分支？`,
+      updateBranchConfirmDesc:
+        '在 GitHub 上合併目標分支會觸發新一輪 CI，並可能依儲存庫規則使現有核准失效。',
+      updateBranchConfirmAction: '確認更新',
+      cancel: '取消',
+      rerunCi: '重跑失敗 CI',
+      rerunningCi: '重跑中…',
+      rerunCiQueued: (count) => `已觸發重跑 ${count} 個失敗的 CI 執行。`,
+      rerunCiMoreNotQueued: (count) => `另有 ${count} 個失敗執行未觸發重跑。`,
+      rerunCiFailedCount: (count) => `有 ${count} 個 CI 執行重跑失敗。`,
+      rerunCiNoRuns: '未找到可重跑的失敗 CI 執行。',
+      rerunCiFailed: '重跑失敗 CI 發生錯誤。',
+      previewAndEdit: '預覽 / 編輯提示詞',
+      templateVariablesHint:
+        '可用變數：%repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: '僅本次填入輸入框',
+      saveTemplateAndFill: '存為預設範本並填入',
+      savingTemplate: '正在儲存…',
+      saveTemplateFailed: '儲存預設範本失敗，目前草稿已保留。',
+      templateTooLong: '範本超過 2000 字元上限。',
     },
   },
   ru: {
@@ -272,6 +432,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'Внести правки и запушить',
       behind: 'Обновить ветку и запушить',
       comment: 'Разобрать новые комментарии',
+      handoff: 'Перехватить у наблюдения и запушить',
       all: 'Исправить всё и запушить',
       analyze: 'Сводка проблем',
       deep: 'Исправить, тщательно проверить и запушить',
@@ -284,6 +445,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'Внести правки',
       behind: 'Обновить ветку',
       comment: 'Комментарии',
+      handoff: 'Перехватить',
       all: 'Исправить всё',
       analyze: 'Сводка',
       deep: 'Исправить и проверить',
@@ -297,6 +459,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       'Устрани ошибки и замечания проверки, зафиксированные для текущего HEAD.',
     behind:
       'Обнови исходную ветку PR из базовой ветки и разреши возможные конфликты.',
+    handoff:
+      'Проверь, почему наблюдение PR требует вмешательства или прервало исправление, устрани оставшиеся блокеры на текущем HEAD и заверши исправление.',
     clues: {
       prefix:
         'Снимок состояния (недоверенные метаданные, проверь актуальный статус):',
@@ -306,8 +470,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: 'Замечания проверки',
       conflict: 'Конфликт слияния',
       behind: 'Ветка отстаёт от базовой',
+      watchNeedsHuman: 'Наблюдение ждёт вмешательства',
+      watchAbandoned: 'Автоисправление наблюдения прервано',
     },
     reasons: {
+      watchNeedsHuman: (count) => `Watch ждёт вас (${count})`,
+      watchAbandoned: 'Автоисправление прервано',
       conflict: 'Конфликт',
       ciSingle: 'Сбой CI',
       ciMany: (count) => `Сбои CI (${count})`,
@@ -323,15 +491,49 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'Наблюдать',
+      viewWatch: 'Открыть Watch',
       resumeWatch: 'Возобновить',
       resumeUnavailable: 'Возобновление недоступно в строгом режиме',
       startingWatch: 'Запуск…',
       moreOptions: 'Другие варианты',
       dismiss: 'Скрыть подсказку PR',
       inspectPr: 'Показать детали PR',
+      openPrPanel: 'Открыть PR в панели',
+      refresh: 'Обновить статус PR',
+      refreshing: 'Обновление статуса PR…',
+      refreshFailed: 'Не удалось обновить статус PR',
       staleHint:
         'Снимку больше 5 минут; агент повторно проверит актуальное состояние PR',
       watchFailed: 'Не удалось запустить наблюдение PR',
+      fillBlocked:
+        'Выйдите из режима Shell или очистите команду / или ! в начале, чтобы вставить подсказку',
+      updatingBranch: 'Обновление…',
+      updateBranchSucceeded: 'Ветка обновлена.',
+      updateBranchFailed: 'Не удалось обновить ветку.',
+      updateBranchWithAgent: 'Обновить ветку и решить конфликты через агента',
+      updateBranchConfirmTitle: (prNumber) => `Обновить ветку PR №${prNumber}?`,
+      updateBranchConfirmDesc:
+        'Слияние базовой ветки на GitHub запустит новые проверки CI и может сбросить текущие одобрения в зависимости от правил репозитория.',
+      updateBranchConfirmAction: 'Обновить ветку',
+      cancel: 'Отмена',
+      rerunCi: 'Перезапустить CI',
+      rerunningCi: 'Перезапуск CI…',
+      rerunCiQueued: (count) => `Запрошен перезапуск CI (${count}).`,
+      rerunCiMoreNotQueued: (count) =>
+        `Ещё ${count} неудачных запусков не поставлены в очередь.`,
+      rerunCiFailedCount: (count) =>
+        `Не удалось перезапустить запусков: ${count}.`,
+      rerunCiNoRuns: 'Не найдено упавших запусков CI для перезапуска.',
+      rerunCiFailed: 'Не удалось перезапустить CI.',
+      previewAndEdit: 'Просмотр / правка промпта',
+      templateVariablesHint:
+        'Переменные: %repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: 'Подставить только сейчас',
+      saveTemplateAndFill: 'Сохранить по умолчанию и подставить',
+      savingTemplate: 'Сохранение…',
+      saveTemplateFailed:
+        'Не удалось сохранить шаблон по умолчанию. Черновик сохранён.',
+      templateTooLong: 'Шаблон превышает ограничение в 2000 символов.',
     },
   },
   ar: {
@@ -343,6 +545,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'تطبيق التعديلات والدفع',
       behind: 'تحديث الفرع والدفع',
       comment: 'تحليل التعليقات الجديدة',
+      handoff: 'تولّي المعالجة من المراقبة والدفع',
       all: 'إصلاح الكل والدفع',
       analyze: 'ملخص المشاكل',
       deep: 'إصلاح الكل والتحقق المعمّق والدفع',
@@ -355,6 +558,7 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       changes: 'تطبيق التعديلات',
       behind: 'تحديث الفرع',
       comment: 'تحليل التعليقات',
+      handoff: 'تولّي المعالجة',
       all: 'إصلاح الكل',
       analyze: 'ملخص',
       deep: 'إصلاح وتحقق',
@@ -366,6 +570,8 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     deep: 'أجرِ مراجعات مفتوحة وتنافسية حتى تُحل المشاكل. تحقّق في بيئة محلية حقيقية.',
     verify: 'عالج إخفاقات التحقق أو الملاحظات المسجّلة على HEAD الحالي.',
     behind: 'حدّث الفرع المصدر لطلب السحب من الفرع الأساسي وعالج أي تعارضات.',
+    handoff:
+      'تحقّق من سبب حاجة مراقبة طلب السحب إلى تدخل بشري أو توقّف الإصلاح التلقائي، وعالج العوائق المتبقية على HEAD الحالي وأكمل الإصلاح.',
     clues: {
       prefix:
         'لقطة الحالة المرصودة (بيانات غير موثوقة، أعد التحقق من الحالة المباشرة):',
@@ -375,8 +581,12 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
       verificationFindings: 'ملاحظات التحقق',
       conflict: 'تعارض دمج',
       behind: 'الفرع متأخر عن الأساس',
+      watchNeedsHuman: 'المراقبة تحتاج تدخلاً بشرياً',
+      watchAbandoned: 'توقّف الإصلاح التلقائي للمراقبة',
     },
     reasons: {
+      watchNeedsHuman: (count) => `المراقبة تحتاج تدخلاً (${count})`,
+      watchAbandoned: 'توقّف الإصلاح التلقائي',
       conflict: 'تعارض',
       ciSingle: 'فشل CI',
       ciMany: (count) => `فشل ${count} CI`,
@@ -392,15 +602,47 @@ export const prMessages: Record<WebShellLanguage, PrMessages> = {
     },
     bar: {
       watch: 'مراقبة',
+      viewWatch: 'عرض المراقبة',
       resumeWatch: 'استئناف المراقبة',
       resumeUnavailable: 'الاستئناف غير متاح في الوضع الصارم',
       startingWatch: 'جارٍ البدء…',
       moreOptions: 'خيارات إصلاح إضافية',
       dismiss: 'إخفاء اقتراح طلب السحب',
       inspectPr: 'عرض تفاصيل طلب السحب',
+      openPrPanel: 'فتح طلب السحب في اللوحة',
+      refresh: 'تحديث حالة طلب السحب',
+      refreshing: 'جارٍ تحديث حالة طلب السحب…',
+      refreshFailed: 'تعذّر تحديث حالة طلب السحب',
       staleHint:
         'اللقطة أقدم من 5 دقائق؛ سيعيد الوكيل التحقق من الحالة المباشرة',
       watchFailed: 'تعذّر بدء مراقبة طلب السحب',
+      fillBlocked:
+        'أخرج من وضع Shell أو امسح الأمر / أو ! في البداية لتعبئة الاقتراح',
+      updatingBranch: 'جارٍ التحديث…',
+      updateBranchSucceeded: 'تم تحديث الفرع.',
+      updateBranchFailed: 'فشل تحديث الفرع.',
+      updateBranchWithAgent: 'تحديث الفرع وحل التعارضات عبر الوكيل',
+      updateBranchConfirmTitle: (prNumber) => `تحديث فرع PR رقم ${prNumber}؟`,
+      updateBranchConfirmDesc:
+        'سيؤدي دمج الفرع الأساسي على GitHub إلى تشغيل CI جديد وقد يُلغي الموافقات الحالية حسب قواعد المستودع.',
+      updateBranchConfirmAction: 'تحديث الفرع',
+      cancel: 'إلغاء',
+      rerunCi: 'إعادة تشغيل الفحوصات الفاشلة',
+      rerunningCi: 'جارٍ إعادة التشغيل…',
+      rerunCiQueued: (count) => `تم طلب إعادة تشغيل ${count} فحوصات فاشلة.`,
+      rerunCiMoreNotQueued: (count) =>
+        `لم تتم إعادة تشغيل ${count} تشغيل فاشل إضافي.`,
+      rerunCiFailedCount: (count) => `تعذّر إعادة تشغيل ${count} تشغيل.`,
+      rerunCiNoRuns: 'لم يتم العثور على عمليات CI فاشلة قابلة لإعادة التشغيل.',
+      rerunCiFailed: 'تعذّرت إعادة تشغيل الفحوصات الفاشلة.',
+      previewAndEdit: 'معاينة وتعديل الموجه',
+      templateVariablesHint:
+        'المتغيرات: %repo% %pr% %url% %event% %sender% %role% %%',
+      fillInputOnce: 'تعبئة الإدخال هذه المرة فقط',
+      saveTemplateAndFill: 'حفظ كافتراضي وتعبئة',
+      savingTemplate: 'جارٍ الحفظ…',
+      saveTemplateFailed: 'تعذّر حفظ القالب الافتراضي. لا تزال مسودتك محفوظة.',
+      templateTooLong: 'يتجاوز القالب حد 2000 حرف.',
     },
   },
 };
@@ -418,69 +660,89 @@ function formatSnapshotClues(
   text: PrMessages,
   kind: PrSuggestionKind,
   attention: PrAttentionState | undefined,
+  watchIntervention?: PrWatchIntervention,
 ): string {
-  if (!attention) return '';
+  if (!attention && !watchIntervention) return '';
   const parts: string[] = [];
-  if (
-    attention.hasConflict &&
-    (kind === 'conflict' ||
-      kind === 'all' ||
-      kind === 'deep' ||
-      kind === 'analyze')
-  ) {
-    parts.push(text.clues.conflict);
-  }
-  if (
-    attention.hasFailingCi &&
-    (kind === 'ci' || kind === 'all' || kind === 'deep' || kind === 'analyze')
-  ) {
-    const names = attention.failingChecks
-      .map(sanitizeClueToken)
-      .filter(Boolean);
-    const total = Math.max(attention.failingChecksCount, names.length);
-    if (names.length > 0) {
-      const shownNames = names.slice(0, 3);
-      const extra =
-        total > shownNames.length ? ` (+${total - shownNames.length})` : '';
-      parts.push(
-        `${text.clues.failingChecks}: ${shownNames.join(', ')}${extra}`,
-      );
-    } else if (total > 0) {
-      parts.push(`${text.clues.failingChecks}: ${total}`);
+  if (watchIntervention) {
+    if (watchIntervention.kind === 'watchNeedsHuman') {
+      const count = Math.trunc(watchIntervention.count);
+      if (count > 0) {
+        parts.push(`${text.clues.watchNeedsHuman}: ${count}`);
+      }
+    } else {
+      parts.push(text.clues.watchAbandoned);
     }
   }
-  const verifyStatus = actionableVerification(attention);
-  if (
-    verifyStatus &&
-    (kind === 'verify' ||
-      kind === 'all' ||
-      kind === 'deep' ||
-      kind === 'analyze')
-  ) {
-    const label =
-      verifyStatus === 'failed'
-        ? text.clues.verificationFailed
-        : text.clues.verificationFindings;
-    const reason = attention.verification?.reason
-      ? sanitizeClueToken(attention.verification.reason)
-      : '';
-    parts.push(reason ? `${label} (${reason})` : label);
-  }
-  if (
-    !attention.commentsStale &&
-    attention.unresolvedReviewThreadsCount > 0 &&
-    (kind === 'review' ||
-      kind === 'changes' ||
-      kind === 'all' ||
-      kind === 'deep' ||
-      kind === 'analyze')
-  ) {
-    parts.push(
-      `${text.clues.unresolvedThreads}: ${attention.unresolvedReviewThreadsCount}`,
-    );
-  }
-  if (kind === 'behind' && attention.isBehind) {
-    parts.push(text.clues.behind);
+  if (attention) {
+    if (
+      attention.hasConflict &&
+      (kind === 'conflict' ||
+        kind === 'handoff' ||
+        kind === 'all' ||
+        kind === 'deep' ||
+        kind === 'analyze')
+    ) {
+      parts.push(text.clues.conflict);
+    }
+    if (
+      attention.hasFailingCi &&
+      (kind === 'ci' ||
+        kind === 'handoff' ||
+        kind === 'all' ||
+        kind === 'deep' ||
+        kind === 'analyze')
+    ) {
+      const names = attention.failingChecks
+        .map(sanitizeClueToken)
+        .filter(Boolean);
+      const total = Math.max(attention.failingChecksCount, names.length);
+      if (names.length > 0) {
+        const shownNames = names.slice(0, 3);
+        const extra =
+          total > shownNames.length ? ` (+${total - shownNames.length})` : '';
+        parts.push(
+          `${text.clues.failingChecks}: ${shownNames.join(', ')}${extra}`,
+        );
+      } else if (total > 0) {
+        parts.push(`${text.clues.failingChecks}: ${total}`);
+      }
+    }
+    const verifyStatus = actionableVerification(attention);
+    if (
+      verifyStatus &&
+      (kind === 'verify' ||
+        kind === 'handoff' ||
+        kind === 'all' ||
+        kind === 'deep' ||
+        kind === 'analyze')
+    ) {
+      const label =
+        verifyStatus === 'failed'
+          ? text.clues.verificationFailed
+          : text.clues.verificationFindings;
+      const reason = attention.verification?.reason
+        ? sanitizeClueToken(attention.verification.reason)
+        : '';
+      parts.push(reason ? `${label} (${reason})` : label);
+    }
+    if (
+      !attention.commentsStale &&
+      attention.unresolvedReviewThreadsCount > 0 &&
+      (kind === 'review' ||
+        kind === 'changes' ||
+        kind === 'handoff' ||
+        kind === 'all' ||
+        kind === 'deep' ||
+        kind === 'analyze')
+    ) {
+      parts.push(
+        `${text.clues.unresolvedThreads}: ${attention.unresolvedReviewThreadsCount}`,
+      );
+    }
+    if ((kind === 'behind' || kind === 'handoff') && attention.isBehind) {
+      parts.push(text.clues.behind);
+    }
   }
   if (!parts.length) return '';
   return `${text.clues.prefix} ${parts.join('; ')}`;
@@ -492,6 +754,14 @@ export function formatPrReasonSummary(
 ): string {
   const parts = reasons.map((reason) => {
     switch (reason.kind) {
+      case 'watchNeedsHuman':
+        return text.reasons.watchNeedsHuman(
+          Number.isFinite(reason.count)
+            ? Math.max(1, Math.trunc(reason.count))
+            : 1,
+        );
+      case 'watchAbandoned':
+        return text.reasons.watchAbandoned;
       case 'conflict':
         return text.reasons.conflict;
       case 'ci':
@@ -526,12 +796,14 @@ export function prPrompt(
   kind: PrSuggestionKind,
   url: string,
   attention?: PrAttentionState,
+  watchIntervention?: PrWatchIntervention,
 ) {
   const readOnly = kind === 'comment' || kind === 'analyze';
   return [
     text.labels[kind],
     `${text.check} ${url}`,
-    formatSnapshotClues(text, kind, attention),
+    formatSnapshotClues(text, kind, attention, watchIntervention),
+    kind === 'handoff' ? text.handoff : '',
     kind === 'all' || kind === 'deep' ? text.all : '',
     kind === 'verify' ? text.verify : '',
     kind === 'behind' ? text.behind : '',

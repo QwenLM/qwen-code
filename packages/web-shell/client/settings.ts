@@ -1,5 +1,6 @@
 /** Stable presentation aliases; schema paths are private implementation details. */
 export const OUTPUT_LANGUAGE_SETTING_KEY = 'general.outputLanguage';
+export const PR_WATCH_ACTIONS_SETTING_KEY = 'serve.sessionPrWatch.actions';
 
 const SETTING_KEYS = {
   'setting:auto-update': 'general.enableAutoUpdate',
@@ -71,6 +72,7 @@ const SETTING_KEYS = {
   'setting:workflow-name-only': 'tools.workflowNameOnly',
   'setting:permission-strategy': 'policy.permissionStrategy',
   'setting:max-sessions': 'serve.maxSessions',
+  'setting:pr-watch-actions': 'serve.sessionPrWatch.actions',
   'setting:model-proposed-goals': 'goals.modelProposed',
   'setting:arena-artifacts': 'agents.arena.preserveArtifacts',
   'setting:worktree-root': 'worktree.root',

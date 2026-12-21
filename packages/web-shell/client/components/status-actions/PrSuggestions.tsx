@@ -6,6 +6,7 @@
 
 import { GitPullRequestIcon } from 'lucide-react';
 import {
+  useCallback,
   useEffect,
   useRef,
   useState,
@@ -15,7 +16,10 @@ import {
   type ReactNode,
   type SetStateAction,
 } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonSessionPrInfo,
+  DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import type { EditorHandle } from '../../hooks/useComposerCore';
 import type { WebShellLanguage } from '../../i18n-language';
 import { formatPrReasonSummary, prMessages, prPrompt } from './pr-messages';
@@ -26,39 +30,179 @@ import {
   normalizePrUrlKey,
   parseAutofixPrInput,
   resolveSessionAutofixPrAction,
+  type IndexedAutofixPrWatch,
 } from '../../utils/autofixPrWatches';
 import {
+  acknowledgePrAttention,
   derivePrAttention,
   ensurePrAttentionBaseline,
   getPrAttentionAckVersion,
   subscribePrAttentionAck,
 } from '../../utils/prAttention';
-import { derivePrSuggestionPlan } from '../../utils/pr-suggestions';
+import {
+  derivePrSuggestionPlan,
+  type PrSuggestionKind,
+  type PrWatchIntervention,
+} from '../../utils/pr-suggestions';
 import {
   getAutofixWatchListForWorkspace,
   isAutofixWatchStateReady,
   type AutofixPrContextValue,
 } from '../autofixPr/AutofixPrContext';
 import { FollowupSuggestions } from '../FollowupSuggestions';
+import {
+  parseGitHubPrUrl,
+  usePrLinkOpener,
+  type PrLinkOpener,
+} from '../pr-panel/pr-link';
 import { openableSessionPrs } from '../SessionPrBadge';
 import { statusLifetime } from './actions';
+import {
+  buildPrBarDirectActions,
+  type PrBarDirectActionsHostContext,
+} from './pr-bar-direct-actions';
+import {
+  extractPrActionTemplates,
+  extractPrRepoAndNumber,
+  renderPrActionTemplate,
+  resolvePrActionPrompt,
+} from './pr-prompt-templates';
 import {
   dismissPrSuggestion,
   getPrSuggestionDismissVersion,
   isPrSuggestionDismissed,
   subscribePrSuggestionDismiss,
 } from './pr-suggestion-dismiss';
-import { PrSuggestionBar, type PrSuggestionBarAction } from './PrSuggestionBar';
+import type {
+  PrSuggestionFillRecord,
+  PrSuggestionFillTracker,
+} from './pr-suggestion-fill';
+import {
+  PrSuggestionBar,
+  type PrSuggestionBarAction,
+  type PrSuggestionBarProps,
+} from './PrSuggestionBar';
 
 export interface PrSuggestionOptions {
   watch: AutofixPrContextValue | null;
   preparing?: boolean;
+  readOnly?: boolean;
+  openPrLink?: PrLinkOpener | null;
+  onRefreshPr?: (
+    pr: DaemonSessionPrInfo,
+  ) => Promise<DaemonSessionPrInfo | void>;
+  directActionsHost?: PrBarDirectActionsHostContext;
+  actionTemplates?: unknown;
+  onSaveTemplate?: (
+    templateKey: string,
+    template: string,
+  ) => Promise<void> | void;
   fill: (prompt: string) => boolean;
+  fillRecord?: (record: PrSuggestionFillRecord) => boolean;
   submit: EditorHandle['selectFollowupChip'];
   clear: () => void;
 }
 
 type WatchErrorMap = ReadonlyMap<string, { key: string; message: string }>;
+
+interface PrSuggestionBarSlotProps
+  extends Omit<PrSuggestionBarProps, 'onInspect' | 'inspectOpensPanel'> {
+  readonly sessionId: string;
+  readonly workspaceCwd?: string;
+  readonly isArchived?: boolean;
+  readonly readOnly?: boolean;
+  readonly pr: DaemonSessionPrInfo;
+  readonly isDraft: boolean;
+  readonly openPrLink?: PrLinkOpener | null;
+  readonly onFallbackInspect?: (button: HTMLButtonElement) => void;
+}
+
+function PrSuggestionBarSlot({
+  sessionId,
+  workspaceCwd,
+  isArchived,
+  readOnly,
+  pr,
+  isDraft,
+  openPrLink: explicitOpenPrLink,
+  onFallbackInspect,
+  ...barProps
+}: PrSuggestionBarSlotProps) {
+  const contextOpenPrLink = usePrLinkOpener();
+  const openPrLink =
+    explicitOpenPrLink !== undefined ? explicitOpenPrLink : contextOpenPrLink;
+  const canOpenPanel = Boolean(openPrLink && !readOnly && !isArchived);
+
+  const handleInspect =
+    canOpenPanel || onFallbackInspect
+      ? (button: HTMLButtonElement) => {
+          if (canOpenPanel && openPrLink) {
+            const parsed = parseGitHubPrUrl(pr.url);
+            const opened = openPrLink({
+              prNumber: pr.number,
+              prUrl: parsed?.url ?? pr.url,
+              ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
+              prState: isDraft ? 'draft' : pr.state,
+              workspaceCwd,
+              gitSessionId: sessionId,
+            });
+            if (opened) {
+              acknowledgePrAttention(sessionId, pr);
+              return;
+            }
+          }
+          onFallbackInspect?.(button);
+        }
+      : undefined;
+
+  return (
+    <PrSuggestionBar
+      {...barProps}
+      inspectOpensPanel={canOpenPanel}
+      onInspect={handleInspect}
+    />
+  );
+}
+
+function resolveWatchIntervention(
+  entry: IndexedAutofixPrWatch | undefined,
+  watchInFlight: boolean,
+): PrWatchIntervention | undefined {
+  if (!entry || watchInFlight) return undefined;
+  if (
+    entry.phase === 'merged' ||
+    entry.phase === 'closed' ||
+    entry.phase === 'ended' ||
+    entry.phase === 'unscheduled'
+  ) {
+    return undefined;
+  }
+  if (entry.watch.health === 'needs_human') {
+    return {
+      kind: 'watchNeedsHuman',
+      count: Math.max(1, entry.needsHumanCount),
+    };
+  }
+  if (isWatchActivePhase(entry.phase) && entry.needsHumanCount > 0) {
+    return { kind: 'watchNeedsHuman', count: entry.needsHumanCount };
+  }
+  if (entry.phase === 'abandonedFix') {
+    return { kind: 'watchAbandoned' };
+  }
+  return undefined;
+}
+
+function latestWatchNeedsHumanAt(
+  entry: IndexedAutofixPrWatch | undefined,
+): string | undefined {
+  if (!entry || entry.needsHumanCount <= 0) return undefined;
+  if (entry.watch.health !== undefined) {
+    return entry.watch.needsHuman
+      .filter((item) => item.sha === entry.watch.headSha)
+      .at(-1)?.at;
+  }
+  return entry.watch.needsHuman.at(-1)?.at;
+}
 
 interface PrSuggestionBarResult {
   prNumber: number;
@@ -78,11 +222,13 @@ interface ComputePrSuggestionsParams {
   session: DaemonSessionSummary;
   options: PrSuggestionOptions;
   language: WebShellLanguage;
+  canStartWatch: boolean;
+  hookOpenPrLink: PrLinkOpener | null;
   handled: ReadonlyMap<string, string>;
   barPendingOwners: ReadonlySet<string>;
   watchErrors: WatchErrorMap;
   onInspect?: (button: HTMLButtonElement) => void;
-  setHandled: Dispatch<SetStateAction<Map<string, string>>>;
+  markHandled: (owner: string, key: string, kind: PrSuggestionKind) => void;
   setBarPendingOwners: Dispatch<SetStateAction<ReadonlySet<string>>>;
   setWatchErrors: Dispatch<SetStateAction<WatchErrorMap>>;
   barPendingOwnersRef: MutableRefObject<Set<string>>;
@@ -93,11 +239,13 @@ function computePrSuggestions({
   session,
   options,
   language,
+  canStartWatch,
+  hookOpenPrLink,
   handled,
   barPendingOwners,
   watchErrors,
   onInspect,
-  setHandled,
+  markHandled,
   setBarPendingOwners,
   setWatchErrors,
   barPendingOwnersRef,
@@ -105,6 +253,7 @@ function computePrSuggestions({
 }: ComputePrSuggestionsParams): PrSuggestionComputation {
   const { watch, submit, clear } = options;
   const text = prMessages[language];
+  const templates = extractPrActionTemplates(options.actionTemplates);
   const now = Date.now();
   const prs = openableSessionPrs(session.prs ?? []).reverse();
   let barResult: PrSuggestionBarResult | undefined;
@@ -131,7 +280,9 @@ function computePrSuggestions({
     if (!Number.isFinite(observed) || observed > now) continue;
     const staleAt = observed + statusLifetime;
     const stale = now >= staleAt;
-    const entry = watch && findWatchForPr(watch.watchIndex, target.url);
+    const entry = watch
+      ? findWatchForPr(watch.watchIndex, target.url)
+      : undefined;
     if (entry?.phase === 'merged' || entry?.phase === 'closed') continue;
 
     let watchDecisionResolved = false;
@@ -156,19 +307,13 @@ function computePrSuggestions({
               watch,
               session.workspaceCwd,
             ),
-            canStartInWorkspace: watch.canStartInWorkspace(
-              session.workspaceCwd,
-            ),
+            canStartInWorkspace: canStartWatch,
             fleetPaused: watch.fleet?.snapshot?.paused === true,
             resolveNativeWatchOwnerCwd: watch.resolveNativeWatchOwnerCwd,
           })
         : null;
       return cachedWatchDecision;
     };
-
-    if (entry?.phase === 'idle' && getWatchDecision()?.kind !== 'resume') {
-      continue;
-    }
 
     const owner = JSON.stringify([
       session.workspaceCwd,
@@ -191,11 +336,24 @@ function computePrSuggestions({
             (item) => item.prKey === prKey && item.state === 'queued',
           )),
     );
+    const watchIntervention = resolveWatchIntervention(entry, watchInFlight);
+    if (
+      entry?.phase === 'idle' &&
+      !watchIntervention &&
+      getWatchDecision()?.kind !== 'resume'
+    ) {
+      continue;
+    }
+
     const watched = Boolean(
       (entry && isWatchActivePhase(entry.phase)) || watchInFlight,
     );
     const attention = derivePrAttention(session.sessionId, pr);
-    const { kinds, reasons } = derivePrSuggestionPlan(attention, watched);
+    const { kinds, fixKinds, reasons } = derivePrSuggestionPlan(
+      attention,
+      watched,
+      watchIntervention,
+    );
     if (!kinds.length) continue;
 
     const hasActionableComment = reasons.some(
@@ -204,6 +362,7 @@ function computePrSuggestions({
     const key = JSON.stringify([
       attention.headSha,
       kinds,
+      fixKinds,
       attention.hasConflict,
       attention.hasFailingCi,
       attention.failingChecksCount,
@@ -219,6 +378,13 @@ function computePrSuggestions({
         : undefined,
       attention.isBehind,
       hasActionableComment ? attention.latestComment?.id : undefined,
+      entry?.phase,
+      entry?.watch.health,
+      entry?.needsHumanCount ?? 0,
+      latestWatchNeedsHumanAt(entry),
+      entry?.phase === 'abandonedFix'
+        ? (entry.watch.fix?.attempt ?? entry.watch.fix?.startedAt ?? undefined)
+        : undefined,
     ]);
     const last = handled.get(owner);
     if (key === last) continue;
@@ -235,13 +401,51 @@ function computePrSuggestions({
     const needDetails = !detailsResult;
     if (!needBar && !needDetails) continue;
 
-    const promptsByKind = activeKinds.map((kind) => ({
-      kind,
-      prompt: prPrompt(text, kind, target.url, attention),
-    }));
+    const resolveBarAction = (
+      kind: PrSuggestionKind,
+    ): PrSuggestionBarAction => {
+      const builtInPrompt = prPrompt(
+        text,
+        kind,
+        target.url,
+        attention,
+        watchIntervention,
+      );
+      const resolved = resolvePrActionPrompt({
+        kind,
+        prUrl: target.url,
+        attention,
+        templates,
+        builtInPrompt,
+      });
+      return {
+        kind,
+        label: text.labels[kind],
+        shortLabel: text.shortLabels[kind],
+        prompt: resolved.prompt,
+        ...(resolved.templateKey
+          ? {
+              templateKey: resolved.templateKey,
+              renderDraft: (draft: string) =>
+                renderPrActionTemplate(draft, {
+                  ...extractPrRepoAndNumber(target.url),
+                  url: target.url,
+                  event: resolved.eventClass ?? '',
+                  sender: attention.commentsStale
+                    ? ''
+                    : (attention.latestComment?.author ?? ''),
+                  role: resolved.role ?? '',
+                }),
+            }
+          : {}),
+      };
+    };
+
+    const barActions: PrSuggestionBarAction[] =
+      activeKinds.map(resolveBarAction);
 
     if (needDetails) {
-      const detailActions = promptsByKind.map(({ kind, prompt }) => ({
+      const detailActions = barActions.map(({ kind, prompt }) => ({
         kind,
         label: `PR #${target.number}: ${text.labels[kind]}`,
         prompt,
@@ -257,8 +461,7 @@ function computePrSuggestions({
             const action = detailActions.find((item) => item.label === label);
             if (!action) return false;
             return submit(edited ?? action.prompt, () => {
-              const value = action.kind === 'analyze' ? `analysis:${key}` : key;
-              setHandled((previous) => new Map(previous).set(owner, value));
+              markHandled(owner, key, action.kind);
               clear();
             });
           }}
@@ -268,19 +471,31 @@ function computePrSuggestions({
 
     if (needBar) {
       suppressedPrNumbers.add(target.number);
-      const barActions: PrSuggestionBarAction[] = promptsByKind.map(
-        ({ kind, prompt }) => ({
-          kind,
-          label: text.labels[kind],
-          shortLabel: text.shortLabels[kind],
-          prompt,
-        }),
+      const readOnly = options.readOnly === true || session.isArchived === true;
+      const primaryKind = activeKinds.find(
+        (kind) => kind !== 'analyze' && kind !== 'deep',
       );
+      const individualActions =
+        primaryKind === 'all' && fixKinds.length > 1
+          ? fixKinds.map(resolveBarAction)
+          : undefined;
+      const directActions = readOnly
+        ? undefined
+        : buildPrBarDirectActions({
+            pr,
+            attention,
+            primaryKind,
+            sessionId: session.sessionId,
+            sessionWorkspaceCwd: session.workspaceCwd,
+            text,
+            host: options.directActionsHost,
+          });
 
       const hasFixableAction = activeKinds.some(
         (kind) => kind !== 'analyze' && kind !== 'comment' && kind !== 'behind',
       );
-      const watchDecision = hasFixableAction ? getWatchDecision() : null;
+      const watchDecision =
+        !watchIntervention && hasFixableAction ? getWatchDecision() : null;
       const watchableDecision =
         watchDecision?.kind === 'start' || watchDecision?.kind === 'resume'
           ? watchDecision
@@ -298,8 +513,16 @@ function computePrSuggestions({
           (prKey && watch?.fleet?.pendingPrKeys.has(prKey)),
       );
 
+      const onOpenWatch =
+        watchIntervention && watch && entry
+          ? () => watch.openWatch(entry)
+          : undefined;
+
       const onWatch =
-        watch && watchableDecision && !resumeUnavailableReason
+        !watchIntervention &&
+        watch &&
+        watchableDecision &&
+        !resumeUnavailableReason
           ? async (): Promise<string | undefined> => {
               if (barPendingOwnersRef.current.has(owner)) return undefined;
               barPendingOwnersRef.current.add(owner);
@@ -360,6 +583,17 @@ function computePrSuggestions({
             }
           : undefined;
 
+      const onRefreshPr = readOnly ? undefined : options.onRefreshPr;
+      const onRefresh = onRefreshPr
+        ? async () => {
+            await onRefreshPr(pr);
+          }
+        : undefined;
+      const resolvedOpenPrLink =
+        options.openPrLink !== undefined
+          ? options.openPrLink
+          : (hookOpenPrLink ?? undefined);
+
       const reasonSummary = formatPrReasonSummary(text, reasons);
       barResult = {
         prNumber: target.number,
@@ -367,16 +601,34 @@ function computePrSuggestions({
         owner,
         key,
         element: (
-          <PrSuggestionBar
+          <PrSuggestionBarSlot
             key={owner + key}
+            stateKey={owner + key}
             prNumber={target.number}
             reasonSummary={reasonSummary}
             stale={stale}
             disabled={options.preparing}
             text={text}
             actions={barActions}
-            onFill={(action) => options.fill(action.prompt)}
-            onInspect={onInspect}
+            individualActions={individualActions}
+            directActions={directActions}
+            onFill={(action) => {
+              const record: PrSuggestionFillRecord = {
+                owner,
+                key,
+                kind: action.kind,
+                prompt: action.prompt,
+                sessionId: session.sessionId,
+                workspaceCwd: session.workspaceCwd,
+                prUrl: target.url,
+              };
+              return options.fillRecord
+                ? options.fillRecord(record)
+                : options.fill(action.prompt);
+            }}
+            onFallbackInspect={onInspect}
+            onRefresh={onRefresh}
+            onOpenWatch={onOpenWatch}
             onWatch={onWatch}
             watchBusy={isWatchBusy}
             watchError={currentWatchError}
@@ -386,6 +638,7 @@ function computePrSuggestions({
                 : text.bar.watch
             }
             watchDisabledReason={resumeUnavailableReason}
+            onSaveTemplate={readOnly ? undefined : options.onSaveTemplate}
             onDismiss={() => {
               setWatchErrors((previous) => {
                 if (!previous.has(owner)) return previous;
@@ -395,6 +648,13 @@ function computePrSuggestions({
               });
               dismissPrSuggestion(owner, key);
             }}
+            sessionId={session.sessionId}
+            workspaceCwd={session.workspaceCwd}
+            isArchived={session.isArchived}
+            readOnly={readOnly}
+            pr={pr}
+            isDraft={attention.isDraft}
+            openPrLink={resolvedOpenPrLink}
           />
         ),
       };
@@ -409,6 +669,7 @@ export function usePrSuggestions(
   language: WebShellLanguage,
   options: PrSuggestionOptions | undefined,
   onInspect?: (button: HTMLButtonElement) => void,
+  fillTracker?: PrSuggestionFillTracker,
 ) {
   const [handled, setHandled] = useState(new Map<string, string>());
   const [barPendingOwners, setBarPendingOwners] = useState<ReadonlySet<string>>(
@@ -419,6 +680,15 @@ export function usePrSuggestions(
   );
   const barPendingOwnersRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const hookOpenPrLink = usePrLinkOpener();
+
+  const markHandled = useCallback(
+    (owner: string, key: string, kind: PrSuggestionKind) => {
+      const value = kind === 'analyze' ? `analysis:${key}` : key;
+      setHandled((previous) => new Map(previous).set(owner, value));
+    },
+    [],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -426,6 +696,13 @@ export function usePrSuggestions(
       mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!fillTracker) return;
+    return fillTracker.subscribeHandled(({ owner, key, kind }) => {
+      markHandled(owner, key, kind);
+    });
+  }, [fillTracker, markHandled]);
 
   useSyncExternalStore(
     subscribePrAttentionAck,
@@ -450,8 +727,15 @@ export function usePrSuggestions(
     }
   }, [eligible, session?.sessionId, session?.prs]);
 
+  const canStartWatch = Boolean(
+    eligible &&
+      options?.watch &&
+      session &&
+      options.watch.canStartInWorkspace(session.workspaceCwd),
+  );
   const watchReady = eligible
     ? !options.watch ||
+      !canStartWatch ||
       isAutofixWatchStateReady(options.watch, session.workspaceCwd)
     : false;
   const computation =
@@ -460,11 +744,13 @@ export function usePrSuggestions(
           session,
           options,
           language,
+          canStartWatch,
+          hookOpenPrLink,
           handled,
           barPendingOwners,
           watchErrors,
           onInspect,
-          setHandled,
+          markHandled,
           setBarPendingOwners,
           setWatchErrors,
           barPendingOwnersRef,

@@ -88,7 +88,12 @@ for (const { width, lifecycle, keyboard, details } of [
       '[data-web-shell-pr-suggestion-action="analyze"]',
     );
     await expect(primaryBtn).toHaveText('Fix conflicts');
-    await expect(analyzeBtn).toHaveText('Summarize');
+    if (width <= 520) {
+      await expect(bar).toHaveAttribute('data-compact', 'true');
+      await expect(analyzeBtn).toHaveCount(0);
+    } else {
+      await expect(analyzeBtn).toHaveText('Summarize');
+    }
     await expect(page.locator('[data-web-shell-followup-edit]')).toHaveCount(0);
     if (width <= 390) {
       const overflow = await page.evaluate(
@@ -353,9 +358,16 @@ test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and sur
     );
 
     const bar = page.locator('[data-web-shell-pr-suggestion-bar]');
-    const watchBtn = bar.locator('[data-web-shell-pr-suggestion-watch]');
+    const moreBtn = bar.locator('[data-web-shell-pr-suggestion-more]');
     await expect(bar).toBeVisible();
-    await expect(watchBtn).toBeVisible();
+    await expect(bar).toHaveAttribute('data-compact', 'true');
+    await expect(
+      bar.locator('[data-web-shell-pr-suggestion-action="analyze"]'),
+    ).toHaveCount(0);
+    await expect(
+      bar.locator('[data-web-shell-pr-suggestion-watch]'),
+    ).toHaveCount(0);
+    await expect(moreBtn).toBeVisible();
 
     const overflow = await page.evaluate(
       () =>
@@ -364,7 +376,7 @@ test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and sur
     );
     expect(overflow).toBeLessThanOrEqual(0);
 
-    // Measure actual boxes: PR number and reason must be visible and never overlap action buttons.
+    // Measure actual boxes: PR bar stays single-row on narrow touch viewports and never overlaps.
     const boxes = await page.evaluate(() => {
       const rect = (sel: string) => {
         const el = document.querySelector(sel);
@@ -380,26 +392,23 @@ test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and sur
         };
       };
       return {
+        bar: rect('[data-web-shell-pr-suggestion-bar]'),
         summary: rect('[data-web-shell-pr-suggestion-summary]'),
         number: rect('[data-web-shell-pr-suggestion-number]'),
         reason: rect('[data-web-shell-pr-suggestion-reason]'),
-        analyze: rect('[data-web-shell-pr-suggestion-action="analyze"]'),
         primary: rect('[data-web-shell-pr-suggestion-action="conflict"]'),
-        watch: rect('[data-web-shell-pr-suggestion-watch]'),
+        more: rect('[data-web-shell-pr-suggestion-more]'),
         dismiss: rect('[data-web-shell-pr-suggestion-dismiss]'),
       };
     });
+    expect(boxes.bar).not.toBeNull();
+    expect(boxes.bar!.height).toBeLessThanOrEqual(64);
     expect(boxes.summary).not.toBeNull();
     expect(boxes.number).not.toBeNull();
     expect(boxes.reason).not.toBeNull();
     expect(boxes.reason!.width).toBeGreaterThan(20);
     expect(boxes.number!.right).toBeLessThanOrEqual(boxes.summary!.right + 1);
-    for (const action of [
-      boxes.analyze!,
-      boxes.primary!,
-      boxes.watch!,
-      boxes.dismiss!,
-    ]) {
+    for (const action of [boxes.primary!, boxes.more!, boxes.dismiss!]) {
       const overlapsHorizontally =
         boxes.summary!.left < action.right - 1 &&
         action.left < boxes.summary!.right - 1;
@@ -409,13 +418,25 @@ test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and sur
       expect(overlapsHorizontally && overlapsVertically).toBe(false);
     }
 
-    // Trigger Watch start against gated HTTP 409: bar stays mounted while pending and displays the error after 409.
-    await watchBtn.click();
+    // Trigger Watch start from the compact dropdown against gated HTTP 409.
+    await moreBtn.click();
+    await expect(
+      page.locator('[data-web-shell-pr-suggestion-menu-action="analyze"]'),
+    ).toBeVisible();
+    const menuWatch = page.locator('[data-web-shell-pr-suggestion-menu-watch]');
+    await expect(menuWatch).toBeVisible();
+    await menuWatch.click();
     await startArrived;
     await expect(bar).toBeVisible();
-    await expect(watchBtn).toBeDisabled();
-    await expect(watchBtn).toContainText('Starting…');
     expect(startRequests).toBe(1);
+
+    await moreBtn.click();
+    const pendingWatchItem = page.locator(
+      '[data-web-shell-pr-suggestion-menu-watch]',
+    );
+    await expect(pendingWatchItem).toHaveAttribute('aria-disabled', 'true');
+    await expect(pendingWatchItem).toContainText('Starting…');
+    await page.keyboard.press('Escape');
 
     releaseStart();
     const watchError = bar.locator(
@@ -423,8 +444,139 @@ test('PR suggestion bar avoids overlap at 390px touch with Watch enabled and sur
     );
     await expect(watchError).toBeVisible();
     await expect(watchError).toContainText('PR watch already active elsewhere');
-    await expect(watchBtn).toBeEnabled();
   } finally {
     await context.close();
   }
+});
+
+test('PR suggestion bar replaces switched drafts, splits multi-issue dropdown, reruns CI directly, edits prompts, and stays dismissed after submit @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1360, height: 844 });
+  const baseURL = String(testInfo.project.use.baseURL);
+  const sessionId = 'pr-suggestions-actions-e2e';
+  const workspaceCwd = '/tmp/pr-suggestions-actions-e2e';
+  const promptId = `${sessionId}########1`;
+  const headSha = 'c'.repeat(40);
+  const observedAt = new Date().toISOString();
+  const url = 'https://github.com/example/repo/pull/201';
+  const scenario = createWebShellDaemonScenario({
+    sessionId,
+    workspaceCwd,
+    events: [
+      userTextEvent('Probe request', { sessionId, promptId, id: 1 }),
+      assistantTextEvent('Probe completed', { sessionId, id: 2 }),
+      turnCompleteEvent(promptId, { sessionId, id: 3 }),
+    ],
+    sessions: [
+      {
+        sessionId,
+        workspaceCwd,
+        displayName: 'PR actions E2E',
+        updatedAt: observedAt,
+        clientCount: 1,
+        hasActivePrompt: false,
+        prs: [
+          {
+            number: 201,
+            url,
+            state: 'open',
+            activity: {
+              observedAt,
+              commentsObservedAt: observedAt,
+              headSha,
+              mergeable: 'conflicting',
+              checks: 'failing',
+              failingChecks: ['Linux build'],
+            },
+          },
+        ],
+      },
+    ],
+    capabilities: {
+      workspaceCwd,
+      features: [
+        'session_events',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'workspace_github_pr_actions',
+      ],
+      workspaces: [
+        {
+          id: 'ws-main',
+          cwd: workspaceCwd,
+          displayName: 'example/repo',
+          primary: true,
+          trusted: true,
+        },
+      ],
+    },
+  });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  let rerunCalls = 0;
+  await page.route(
+    /\/workspaces\/[^/]+\/github\/prs\/201\/rerun-failed-checks(?:\?.*)?$/,
+    async (route) => {
+      rerunCalls += 1;
+      await route.fulfill({
+        status: 200,
+        json: {
+          headSha,
+          rerunRunIds: ['501'],
+          skippedRunIds: [],
+          failedRuns: [],
+        },
+      });
+    },
+  );
+
+  await page.goto(`/session/${sessionId}?lang=en`);
+  await expect(page.getByText('Probe completed').first()).toBeVisible();
+  await daemon.sendEvent(replayCompleteEvent({ sessionId, replayedCount: 3 }));
+
+  const bar = page.locator('[data-web-shell-pr-suggestion-bar]');
+  await expect(bar).toBeVisible();
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+
+  // Switching from Summarize to Fix all replaces the filled block instead of appending both.
+  await bar.locator('[data-web-shell-pr-suggestion-action="analyze"]').click();
+  await expect(editor).toContainText('Summarize issues');
+  await bar.locator('[data-web-shell-pr-suggestion-action="all"]').click();
+  await expect(editor).toContainText('Fix all & push');
+  await expect(editor).not.toContainText('Summarize issues');
+
+  // Split dropdown omits duplicate "all", exposes individual fix items + Rerun failed CI + Edit prompt.
+  await bar.locator('[data-web-shell-pr-suggestion-more]').click();
+  await expect(
+    page.locator('[data-web-shell-pr-suggestion-menu-action="all"]'),
+  ).toHaveCount(0);
+  await expect(
+    page.locator('[data-web-shell-pr-suggestion-menu-action="conflict"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-pr-suggestion-menu-action="ci"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-pr-suggestion-menu-action="deep"]'),
+  ).toBeVisible();
+  await page.locator('[data-web-shell-pr-suggestion-menu-rerun-ci]').click();
+  await expect.poll(() => rerunCalls).toBe(1);
+  await expect(
+    bar.locator('[data-web-shell-pr-suggestion-direct-feedback="success"]'),
+  ).toContainText('1 failed CI run');
+
+  // Edit prompt dialog fills custom text once; submitting prevents ghost revival on same PR state.
+  await bar.locator('[data-web-shell-pr-suggestion-more]').click();
+  await page.locator('[data-web-shell-pr-suggestion-edit]').click();
+  const editInput = page.locator('[data-web-shell-pr-suggestion-edit-input]');
+  await expect(editInput).toBeVisible();
+  await editInput.fill(`Custom check for ${url}`);
+  await page.locator('[data-web-shell-pr-suggestion-fill-once]').click();
+  await expect(editInput).toHaveCount(0);
+  await expect(editor).toContainText(`Custom check for ${url}`);
+  await editor.press('Enter');
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+  await expect(bar).toHaveCount(0);
 });

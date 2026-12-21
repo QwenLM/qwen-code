@@ -1,0 +1,117 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { WebShellLanguage } from '../../i18n-language';
+
+export interface PrActionTemplatesMessages {
+  readonly empty: string;
+  readonly addTemplate: string;
+  readonly keyLabel: string;
+  readonly templateLabel: string;
+  readonly templatePlaceholder: string;
+  readonly variablesHint: string;
+  readonly save: string;
+  readonly saving: string;
+  readonly cancel: string;
+  readonly remove: string;
+  readonly confirmRemove: string;
+  readonly emptyError: string;
+  readonly tooLongError: string;
+  readonly invalidKeyError: string;
+  readonly allKeysConfigured: string;
+}
+
+export const prActionTemplatesMessages: Record<
+  WebShellLanguage,
+  PrActionTemplatesMessages
+> = {
+  en: {
+    empty: 'No custom templates yet. Built-in prompts are active.',
+    addTemplate: 'Add template',
+    keyLabel: 'Event / role key',
+    templateLabel: 'Prompt template',
+    templatePlaceholder: 'e.g. Inspect %repo% #%pr% and verify before pushing.',
+    variablesHint: 'Variables: %repo% %pr% %url% %event% %sender% %role% %%',
+    save: 'Save',
+    saving: 'Saving…',
+    cancel: 'Cancel',
+    remove: 'Remove',
+    confirmRemove: 'Confirm remove',
+    emptyError: 'Prompt template cannot be empty.',
+    tooLongError: 'Prompt template cannot exceed 2000 characters.',
+    invalidKeyError: 'Unrecognized PR event or role key.',
+    allKeysConfigured: 'All supported keys are already configured.',
+  },
+  'zh-CN': {
+    empty: '暂未配置自定义模板，当前使用内置默认提示词。',
+    addTemplate: '新增模板',
+    keyLabel: '事件 / 角色键',
+    templateLabel: '提示词模板',
+    templatePlaceholder: '例如：检查 %repo% #%pr% 并验证修复后再推送。',
+    variablesHint: '可用变量：%repo% %pr% %url% %event% %sender% %role% %%',
+    save: '保存',
+    saving: '保存中…',
+    cancel: '取消',
+    remove: '删除',
+    confirmRemove: '确认删除',
+    emptyError: '提示词模板不能为空。',
+    tooLongError: '提示词模板不能超过 2000 个字符。',
+    invalidKeyError: '无法识别的 PR 事件或角色键。',
+    allKeysConfigured: '所有支持的键均已配置。',
+  },
+  'zh-TW': {
+    empty: '尚未設定自訂範本，目前使用內建預設提示詞。',
+    addTemplate: '新增範本',
+    keyLabel: '事件 / 角色鍵',
+    templateLabel: '提示詞範本',
+    templatePlaceholder: '例如：檢查 %repo% #%pr% 並驗證修復後再推送。',
+    variablesHint: '可用變數：%repo% %pr% %url% %event% %sender% %role% %%',
+    save: '儲存',
+    saving: '儲存中…',
+    cancel: '取消',
+    remove: '移除',
+    confirmRemove: '確認移除',
+    emptyError: '提示詞範本不可為空。',
+    tooLongError: '提示詞範本不可超過 2000 個字元。',
+    invalidKeyError: '無法識別的 PR 事件或角色鍵。',
+    allKeysConfigured: '所有支援的鍵皆已設定。',
+  },
+  ru: {
+    empty: 'Пользовательские шаблоны не заданы — используются встроенные.',
+    addTemplate: 'Добавить шаблон',
+    keyLabel: 'Ключ события / роли',
+    templateLabel: 'Шаблон промпта',
+    templatePlaceholder:
+      'Например: проверь %repo% #%pr% и прогони тесты перед push.',
+    variablesHint: 'Переменные: %repo% %pr% %url% %event% %sender% %role% %%',
+    save: 'Сохранить',
+    saving: 'Сохранение…',
+    cancel: 'Отмена',
+    remove: 'Удалить',
+    confirmRemove: 'Подтвердить удаление',
+    emptyError: 'Шаблон промпта не может быть пустым.',
+    tooLongError: 'Шаблон промпта не может превышать 2000 символов.',
+    invalidKeyError: 'Неизвестный ключ события PR или роли.',
+    allKeysConfigured: 'Все поддерживаемые ключи уже настроены.',
+  },
+  ar: {
+    empty: 'لا توجد قوالب مخصصة بعد؛ القوالب الافتراضية المدمجة قيد الاستخدام.',
+    addTemplate: 'إضافة قالب',
+    keyLabel: 'مفتاح الحدث / الدور',
+    templateLabel: 'قالب الموجه',
+    templatePlaceholder: 'مثال: افحص %repo% #%pr% وتأكد من التحقق قبل الدفع.',
+    variablesHint: 'المتغيرات: %repo% %pr% %url% %event% %sender% %role% %%',
+    save: 'حفظ',
+    saving: 'جارٍ الحفظ…',
+    cancel: 'إلغاء',
+    remove: 'حذف',
+    confirmRemove: 'تأكيد الحذف',
+    emptyError: 'لا يمكن أن يكون قالب الموجه فارغاً.',
+    tooLongError: 'لا يمكن أن يتجاوز قالب الموجه 2000 حرف.',
+    invalidKeyError: 'مفتاح حدث أو دور PR غير معروف.',
+    allKeysConfigured: 'تم تكوين جميع المفاتيح المدعومة بالفعل.',
+  },
+};

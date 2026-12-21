@@ -412,4 +412,51 @@ describe('useComposerCore insertText position & getText (#20858)', () => {
     });
     expect(latest!.handle.getTextBeforeCaret?.()).toBe('line one\n');
   });
+
+  it('replaceTextRange replaces only the target slice on desktop while keeping leading inline tags intact', async () => {
+    await mount(false);
+    const tag: WebShellComposerTag = {
+      id: 'ctx-pr',
+      label: 'Doc',
+      value: 'spec.md',
+      serialized: '@spec.md',
+    };
+
+    act(() => {
+      latest!.handle.addTags([tag], { placement: 'inline' });
+      latest!.handle.insertText('\nSummarize issues', { position: 'end' });
+    });
+
+    const before = latest!.handle.getText();
+    const start = before.lastIndexOf('Summarize issues');
+    expect(start).toBeGreaterThan(0);
+
+    act(() => {
+      latest!.handle.replaceTextRange?.(start, before.length, 'Fix CI & push');
+    });
+
+    expect(latest!.handle.getText()).toBe(
+      `${before.slice(0, start)}Fix CI & push`,
+    );
+    expect(getInlineComposerTags(latest!.viewRef.current!)).toHaveLength(1);
+    expect(latest!.viewRef.current!.state.selection.main.anchor).toBe(
+      latest!.handle.getText().length,
+    );
+  });
+
+  it('replaceTextRange replaces only the target slice on touch composer', async () => {
+    await mount(true);
+
+    act(() => {
+      latest!.handle.setText('User prefix\nSummarize issues');
+    });
+    const before = latest!.handle.getText();
+    const start = before.indexOf('Summarize issues');
+
+    act(() => {
+      latest!.handle.replaceTextRange?.(start, before.length, 'Fix CI & push');
+    });
+
+    expect(latest!.handle.getText()).toBe('User prefix\nFix CI & push');
+  });
 });

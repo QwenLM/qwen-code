@@ -6,6 +6,11 @@
 
 import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import {
+  boundActionTemplateEntries,
+  validateBoundActionEntries,
+  type BoundActionKeyVocabulary,
+} from '@qwen-code/channel-base/bound-session-prompt';
 import { DEFAULT_PCT } from '@qwen-code/qwen-code-core/services/chatCompressionService.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
@@ -48,6 +53,10 @@ import {
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { SUPPORTED_LANGUAGES } from '@qwen-code/settings/i18n/languages.js';
 import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import {
+  PR_TRANSITION_TYPES,
+  type PrTransitionType,
+} from '../server/pr-watch-config.js';
 import {
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -132,6 +141,56 @@ const OUTPUT_LANGUAGE_OPTIONS = SUPPORTED_LANGUAGES.map(
 // Shell's `/model --vision --timeout`); for `voiceModel` the daemon
 // `/voice/stream` then reads it back via `loadSettings`.
 const BRAND_SETTINGS = ['ui.brand.name', 'ui.brand.logoPath'] as const;
+const SESSION_PR_WATCH_ACTIONS_KEY = 'serve.sessionPrWatch.actions';
+const SESSION_PR_WATCH_ACTION_SOURCE = {
+  settingName: SESSION_PR_WATCH_ACTIONS_KEY,
+  ownerLabel: 'in workspace settings',
+} as const;
+const SESSION_PR_WATCH_ACTION_VOCABULARY: BoundActionKeyVocabulary = {
+  isEventClass: (event) => PR_TRANSITION_TYPES.has(event as PrTransitionType),
+  eventClassDescription: `one of ${Array.from(PR_TRANSITION_TYPES).join(', ')}`,
+};
+
+function validateSessionPrWatchActionsSetting(
+  value: unknown,
+): string | undefined {
+  try {
+    const entries = boundActionTemplateEntries(
+      value,
+      SESSION_PR_WATCH_ACTION_SOURCE,
+    );
+    if (entries) {
+      validateBoundActionEntries(
+        entries,
+        SESSION_PR_WATCH_ACTION_SOURCE,
+        SESSION_PR_WATCH_ACTION_VOCABULARY,
+      );
+    }
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
+function normalizeSessionPrWatchActionsSetting(
+  value: unknown,
+): Record<string, string> {
+  const entries = boundActionTemplateEntries(
+    value,
+    SESSION_PR_WATCH_ACTION_SOURCE,
+  );
+  const validated = validateBoundActionEntries(
+    entries ?? [],
+    SESSION_PR_WATCH_ACTION_SOURCE,
+    SESSION_PR_WATCH_ACTION_VOCABULARY,
+  );
+  const normalized: Record<string, string> = {};
+  for (const [k, v] of validated) {
+    normalized[k] = v;
+  }
+  return normalized;
+}
+
 const WEB_SHELL_SETTINGS = new Set([
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
@@ -142,6 +201,7 @@ const WEB_SHELL_SETTINGS = new Set([
   // its row; without this the follow-up chip opt-in is unreachable from the UI.
   'ui.followupSuggestionCount',
   'serve.maxSessions',
+  SESSION_PR_WATCH_ACTIONS_KEY,
   'voiceModel',
   'imageModel',
   'advisorModel',
@@ -257,6 +317,12 @@ function validateWebShellSettingValue(
       value,
     );
   }
+  if (key === SESSION_PR_WATCH_ACTIONS_KEY) {
+    return (
+      validateSettingValue(def, value) ??
+      validateSessionPrWatchActionsSetting(value)
+    );
+  }
   return validateSettingValue(def, value);
 }
 
@@ -265,6 +331,7 @@ const WORKSPACE_RESTRICTED_KEYS = new Set<string>([
   ...WORKSPACE_RESTRICTED_SETTING_KEYS,
   ...WORKSPACE_RESTRICTED_ROOT_SETTINGS,
   ...BRAND_SETTINGS,
+  SESSION_PR_WATCH_ACTIONS_KEY,
   ...AUTOFIX_PR_OPERATOR_SETTING_KEYS,
 ]);
 
@@ -598,7 +665,10 @@ export function prepareSettingWrite(
   workspaceTrusted = true,
 ): { persistedValue: unknown; publicValue: unknown } {
   if (key !== 'mcpServers') {
-    let persistedValue = value;
+    let persistedValue =
+      key === SESSION_PR_WATCH_ACTIONS_KEY
+        ? normalizeSessionPrWatchActionsSetting(value)
+        : value;
     if (
       (key === 'fastModel' || key === 'compactionModel') &&
       typeof value === 'string' &&
