@@ -14,6 +14,7 @@ import {
   clearRuntimeBaseCacheForTesting,
   createSessionRuntimeBaseIndex,
   inspectSessionRuntimeLiveness,
+  setRuntimeBaseCacheBoundsForTesting,
 } from './worktreeSessionService.js';
 
 const fsObserver = vi.hoisted(() => ({
@@ -68,6 +69,7 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
     fsObserver.enabled = false;
     vi.restoreAllMocks();
     clearRuntimeBaseCacheForTesting();
+    setRuntimeBaseCacheBoundsForTesting();
     await fs.rm(tmpRoot, { recursive: true, force: true });
   });
 
@@ -411,5 +413,91 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
     fsObserver.enabled = false;
 
     expect(fsObserver.readdirPaths).not.toContain(path.resolve(seededChats));
+  });
+
+  it('evicts the oldest per-base project entry when maxEntriesPerBase is exceeded', async () => {
+    setRuntimeBaseCacheBoundsForTesting({ maxEntriesPerBase: 2 });
+    let fakeMonoNs = 10_000_000_000n;
+    vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => fakeMonoNs);
+    const projectsDir = path.join(runtimeBase, 'projects');
+    const chatsDirs = ['a', 'b', 'c'].map((suffix) =>
+      path.join(projectsDir, `-tmp-cap-${suffix}`, 'chats'),
+    );
+    for (const chats of chatsDirs) {
+      await fs.mkdir(chats, { recursive: true });
+    }
+    const scan = async () => {
+      await Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () => {
+        await inspectSessionRuntimeLiveness('missing-cap', [repoRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+        });
+      });
+    };
+
+    fsObserver.enabled = true;
+    await scan();
+    fakeMonoNs += 3_000_000_000n;
+    await scan();
+    fakeMonoNs += 3_000_000_000n;
+    await scan();
+    fsObserver.enabled = false;
+
+    const totalChatsReaddirs = chatsDirs.reduce(
+      (sum, chats) =>
+        sum +
+        fsObserver.readdirPaths.filter((p) => p === path.resolve(chats)).length,
+      0,
+    );
+    // With a 2-entry cap at most two projects stay settled across scans, so
+    // the third scan must re-read at least one chats dir (total > 6). Without
+    // eviction all three settle in scan 2 and scan 3 reads none (total 6).
+    expect(totalChatsReaddirs).toBeGreaterThan(6);
+  });
+
+  it('evicts the least-recently-used runtime base cache entry beyond maxBases', async () => {
+    setRuntimeBaseCacheBoundsForTesting({ maxBases: 2 });
+    let fakeMonoNs = 10_000_000_000n;
+    vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => fakeMonoNs);
+    const makeBase = async (name: string) => {
+      const base = path.join(tmpRoot, name);
+      const chats = path.join(base, 'projects', '-proj', 'chats');
+      await fs.mkdir(chats, { recursive: true });
+      return { base, chats };
+    };
+    const baseA = await makeBase('base-a');
+    const baseB = await makeBase('base-b');
+    const baseC = await makeBase('base-c');
+    const scan = async (base: string) => {
+      await Storage.runWithRuntimeBaseDir(base, repoRoot, async () => {
+        await inspectSessionRuntimeLiveness('missing-lru', [repoRoot], {
+          scanProjectRoots: false,
+          runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+        });
+      });
+    };
+    const chatsReadCount = (chats: string) =>
+      fsObserver.readdirPaths.filter((p) => p === path.resolve(chats)).length;
+
+    fsObserver.enabled = true;
+    await scan(baseA.base);
+    await scan(baseA.base);
+    fakeMonoNs += 3_000_000_000n;
+    await scan(baseA.base);
+    await scan(baseA.base);
+    expect(chatsReadCount(baseA.chats)).toBe(3);
+
+    await scan(baseB.base);
+    await scan(baseB.base);
+    fakeMonoNs += 3_000_000_000n;
+    await scan(baseB.base);
+    await scan(baseC.base);
+    expect(chatsReadCount(baseC.chats)).toBe(1);
+
+    // baseA was the least recently used base and must have been evicted by
+    // baseC, so this scan re-reads its chats dir instead of hitting settled.
+    await scan(baseA.base);
+    fsObserver.enabled = false;
+    expect(chatsReadCount(baseA.chats)).toBe(4);
   });
 });

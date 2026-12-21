@@ -507,6 +507,7 @@ async function runSchedulerCycle<
           reg.lastSnapshotPruneAt = Date.now();
         }
         if (result.idleSkipped === true) {
+          scheduler.lastPausedReasonByReg.delete(reg);
           return;
         }
         scheduler.lastPausedReasonByReg.delete(reg);

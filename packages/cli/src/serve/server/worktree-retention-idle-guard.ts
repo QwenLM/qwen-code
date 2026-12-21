@@ -34,6 +34,18 @@ export function computeIdleBackoffDelayMs(
   return Math.min(safeInterval * 2 ** idleStreak, cap);
 }
 
+export async function withIdleGuardReset<T>(
+  guard: WorkspaceRetentionIdleGuard | undefined,
+  run: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await run();
+  } catch (error) {
+    guard?.reset();
+    throw error;
+  }
+}
+
 export interface WorkspaceRetentionFingerprintInput {
   readonly scope: RetentionScopeDescriptor & {
     readonly managedRoots: ReadonlySet<string>;

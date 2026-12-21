@@ -39,6 +39,8 @@ const RUNTIME_STATUS_SCAN_MAX_DIRS = 5000;
 const WORKTREE_SESSION_SIDECAR_MAX_BYTES = 64 * 1024;
 const RUNTIME_BASE_CACHE_MAX_BASES = 32;
 const RUNTIME_BASE_DIR_MAX_ENTRIES = 50_000;
+let runtimeBaseCacheMaxBases = RUNTIME_BASE_CACHE_MAX_BASES;
+let runtimeBaseDirMaxEntries = RUNTIME_BASE_DIR_MAX_ENTRIES;
 const RUNTIME_DIR_SETTLE_NS = 2_000_000_000n;
 const RUNTIME_BASE_SCAN_CONCURRENCY = 32;
 const RUNTIME_STATUS_SUFFIX = '.runtime.json';
@@ -693,6 +695,15 @@ export function clearRuntimeBaseCacheForTesting(): void {
   runtimeBaseDirCache.clear();
 }
 
+export function setRuntimeBaseCacheBoundsForTesting(bounds?: {
+  maxBases?: number;
+  maxEntriesPerBase?: number;
+}): void {
+  runtimeBaseCacheMaxBases = bounds?.maxBases ?? RUNTIME_BASE_CACHE_MAX_BASES;
+  runtimeBaseDirMaxEntries =
+    bounds?.maxEntriesPerBase ?? RUNTIME_BASE_DIR_MAX_ENTRIES;
+}
+
 export function createSessionRuntimeBaseIndex(): SessionRuntimeBaseIndex {
   const snapshots = new Map<string, Promise<RuntimeBaseSnapshot>>();
   const seededChatsDirs = new Map<string, readonly string[]>();
@@ -890,7 +901,7 @@ function setCachedProjectEntry(
   entry: CachedProjectDirEntry,
 ): void {
   baseCache.entries.set(projectName, entry);
-  if (baseCache.entries.size > RUNTIME_BASE_DIR_MAX_ENTRIES) {
+  if (baseCache.entries.size > runtimeBaseDirMaxEntries) {
     const oldestKey = baseCache.entries.keys().next().value;
     if (oldestKey !== undefined) {
       baseCache.entries.delete(oldestKey);
@@ -905,7 +916,7 @@ function getOrCreateRuntimeBaseCache(resolvedBase: string): CachedRuntimeBase {
     runtimeBaseDirCache.set(resolvedBase, cache);
     return cache;
   }
-  if (runtimeBaseDirCache.size >= RUNTIME_BASE_CACHE_MAX_BASES) {
+  if (runtimeBaseDirCache.size >= runtimeBaseCacheMaxBases) {
     const oldestKey = runtimeBaseDirCache.keys().next().value;
     if (oldestKey !== undefined) {
       runtimeBaseDirCache.delete(oldestKey);

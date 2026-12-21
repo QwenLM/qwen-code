@@ -585,4 +585,181 @@ describe('worktree retention performance, idle backoff, and symlink resilience',
       vi.useRealTimers();
     }
   });
+
+  it('resets the idle guard when sweepWorktreeRetentionOnce rejects during scope loading', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const session = await makeRetainedSession(target, {
+      slug: 'keep-single',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const guard = new WorkspaceRetentionIdleGuard(30_000);
+
+    let sawIdleSkip = false;
+    for (let attempt = 0; attempt < 4 && !sawIdleSkip; attempt++) {
+      const result = await sweepWorktreeRetentionOnce(
+        target.runtime,
+        registry,
+        coordinator,
+        () => true,
+        undefined,
+        { idleGuard: guard },
+      );
+      expect(result.removed).toEqual([]);
+      sawIdleSkip = result.idleSkipped === true;
+    }
+    expect(sawIdleSkip).toBe(true);
+
+    configureRetention(target, 'raw');
+    await expect(
+      sweepWorktreeRetentionOnce(
+        target.runtime,
+        registry,
+        coordinator,
+        () => true,
+        undefined,
+        { idleGuard: guard },
+      ),
+    ).rejects.toThrow();
+
+    configureRetention(target, 1);
+    const projectsDir = path.resolve(
+      path.join(target.runtime.sessionRuntimeBaseDir, 'projects'),
+    );
+    readdirObserver.paths = [];
+    readdirObserver.enabled = true;
+    const recovered = await sweepWorktreeRetentionOnce(
+      target.runtime,
+      registry,
+      coordinator,
+      () => true,
+      undefined,
+      { idleGuard: guard },
+    );
+    readdirObserver.enabled = false;
+    expect(recovered.idleSkipped).toBeUndefined();
+    expect(
+      readdirObserver.paths.filter((p) => p === projectsDir).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(fs.existsSync(session.worktreePath)).toBe(true);
+  });
+
+  it('clears paused log throttling after an idle-skipped scheduler cycle', async () => {
+    vi.useFakeTimers();
+    const runtime = {
+      workspaceId: 'ws-idle-pause',
+      workspaceCwd: '/tmp/ws-idle-pause',
+      sessionRuntimeBaseDir: '/tmp/ws-idle-pause',
+      primary: true,
+      trusted: true,
+    } as unknown as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([runtime]);
+    const pausedLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('worktree retention paused')) {
+          pausedLines.push(text);
+        }
+        return true;
+      });
+    let cycle = 0;
+    const runSweep = vi.fn(async () => {
+      cycle++;
+      if (cycle === 2) {
+        return {
+          skipped: [],
+          issues: [],
+          prunedSnapshots: false,
+          idleSkipped: true,
+        };
+      }
+      throw new Error('scope load failed');
+    });
+
+    const controller = registerWorkspaceRetention(
+      registry,
+      {
+        runtime,
+        coordinator,
+        intervalMs: 100,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep,
+      },
+      {
+        discoverScopes: vi.fn(async () => ({
+          scopes: [{ runtime, repoTop: undefined, root: undefined, limit: 1 }],
+          logSignature: 'idle-pause',
+        })),
+        snapshotPruneIntervalMs: 60_000,
+      },
+    );
+
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(runSweep).toHaveBeenCalledTimes(1);
+      expect(pausedLines).toHaveLength(1);
+
+      // Idle-skipped cycle clears the paused reason throttle.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(runSweep).toHaveBeenCalledTimes(2);
+      expect(pausedLines).toHaveLength(1);
+
+      // The same rejection after an idle-skipped cycle logs again once.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(runSweep).toHaveBeenCalledTimes(3);
+      expect(pausedLines).toHaveLength(2);
+    } finally {
+      await controller.stop();
+      stderrSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips an entry with an invalid persisted prompt timestamp without aborting sibling cleanup', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const invalid = await makeRetainedSession(target, {
+      slug: 'invalid-timestamp',
+      sessionId: '00000000-0000-4000-8000-000000000021',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const validOld = await makeRetainedSession(target, {
+      slug: 'valid-older',
+      sessionId: '00000000-0000-4000-8000-000000000022',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const validNew = await makeRetainedSession(target, {
+      slug: 'valid-newer',
+      sessionId: '00000000-0000-4000-8000-000000000023',
+      activity: '2026-01-03T00:00:00.000Z',
+    });
+    await target.service.setLastUserPromptAt(invalid.id, 'not-a-date');
+
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const report = await sweepWorktreeRetentionOnce(
+      target.runtime,
+      registry,
+      coordinator,
+    );
+
+    expect(report.issues).toEqual([]);
+    expect(
+      report.skipped.some(
+        (reason) =>
+          reason.includes(invalid.id) &&
+          reason.includes('invalid persisted session timestamp'),
+      ),
+    ).toBe(true);
+    expect(fs.existsSync(invalid.worktreePath)).toBe(true);
+    expect(fs.existsSync(validOld.worktreePath)).toBe(false);
+    expect(fs.existsSync(validNew.worktreePath)).toBe(true);
+    expect(report.removed).toEqual([validOld.id]);
+  });
 });

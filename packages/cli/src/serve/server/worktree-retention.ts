@@ -52,6 +52,7 @@ import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-ancho
 import {
   WorkspaceRetentionIdleGuard,
   computeWorkspaceRetentionFsFingerprint,
+  withIdleGuardReset,
 } from './worktree-retention-idle-guard.js';
 import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
@@ -528,11 +529,7 @@ async function loadScopes(
   return scopes;
 }
 
-class InvalidPersistedSessionTimestampError extends Error {
-  constructor() {
-    super('invalid persisted session timestamp');
-  }
-}
+class InvalidPersistedSessionTimestampError extends Error {}
 
 async function candidateActivityNs(
   service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
@@ -549,7 +546,9 @@ async function candidateActivityNs(
   if (promptTime !== undefined) {
     const milliseconds = Date.parse(promptTime);
     if (!Number.isFinite(milliseconds)) {
-      throw new InvalidPersistedSessionTimestampError();
+      throw new InvalidPersistedSessionTimestampError(
+        'invalid persisted session timestamp',
+      );
     }
     return BigInt(milliseconds) * 1_000_000n;
   }
@@ -1537,14 +1536,16 @@ export async function sweepWorktreeRetentionOnce(
     idleSkipped?: boolean;
   }
 > {
-  return runWithWorkspaceRuntimeStorage(runtime, () =>
-    sweepWorktreeRetentionOnceInStorage(
-      runtime,
-      registry,
-      coordinator,
-      canContinue,
-      failureBackoff,
-      options,
+  return withIdleGuardReset(options?.idleGuard, () =>
+    runWithWorkspaceRuntimeStorage(runtime, () =>
+      sweepWorktreeRetentionOnceInStorage(
+        runtime,
+        registry,
+        coordinator,
+        canContinue,
+        failureBackoff,
+        options,
+      ),
     ),
   );
 }
