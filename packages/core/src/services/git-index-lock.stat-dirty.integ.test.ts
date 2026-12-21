@@ -12,6 +12,10 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { captureStashCreateSafe } from './git-index-lock.js';
 import {
+  GitShadowIndexCache,
+  defaultGitShadowIndexCache,
+} from './git-shadow-index-cache.js';
+import {
   GitWorktreeService,
   carryApplyErrorDetection,
 } from './gitWorktreeService.js';
@@ -96,13 +100,15 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
     runGit(['config', 'user.email', 'test@example.com']);
     runGit(['config', 'user.name', 'Test User']);
     runGit(['config', 'commit.gpgsign', 'false']);
+    runGit(['config', 'core.hooksPath', path.join(repoRoot, '.git', 'hooks')]);
     writeFileSync(path.join(repoRoot, 'tracked.txt'), 'base\n');
     writeFileSync(path.join(repoRoot, 'other.txt'), 'other-base\n');
     runGit(['add', '.']);
     runGit(['commit', '--no-verify', '-m', 'init']);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    await defaultGitShadowIndexCache.clear();
     rmSync(repoRoot, { recursive: true, force: true });
   });
 
@@ -207,11 +213,14 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
       repoRoot,
       carryApplyErrorDetection,
     );
+    // createStashSnapshot already populated defaultGitShadowIndexCache, so this
+    // follow-up hits the shadow cache directly on attempt 1 without retrying.
     expect(directCapture).toEqual({
       stashCommit: '',
       captureError: null,
       gitLock: null,
-      statRefreshRecovered: true,
+      statRefreshRecovered: false,
+      fromShadowCache: true,
     });
 
     await fs.writeFile(path.join(repoRoot, 'tracked.txt'), 'handoff edit\n');
@@ -235,11 +244,121 @@ describe('captureStashCreateSafe / GitWorktreeService — stat-dirty silent exit
       captureError: null,
       gitLock: null,
       statRefreshRecovered: true,
+      fromShadowCache: false,
     });
     // Fallback ran directly against .git/index, so git refreshed the source index.
     expect(runGit(['--no-optional-locks', 'diff-files', '--name-only'])).toBe(
       '',
     );
+  });
+
+  it('reuses shadow cache across stat-dirty captures, still detects unstaged edits, invalidates on git add, and recovers from corrupted cache', async () => {
+    await makeStatDirtyContentClean('tracked.txt');
+    const cacheBase = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-shadow-e2e-'),
+    );
+    const shadowCache = new GitShadowIndexCache({ baseDir: cacheBase });
+    try {
+      // 1st capture: stat-dirty self-heals and populates the shadow cache.
+      const first = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(first).toEqual({
+        stashCommit: '',
+        captureError: null,
+        gitLock: null,
+        statRefreshRecovered: true,
+        fromShadowCache: false,
+      });
+      expect(shadowCache.size).toBe(1);
+
+      // 2nd capture: hits shadow cache directly on attempt 1 (no retry).
+      const second = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(second).toEqual({
+        stashCommit: '',
+        captureError: null,
+        gitLock: null,
+        statRefreshRecovered: false,
+        fromShadowCache: true,
+      });
+
+      // 3rd capture: unstaged working-tree edit (source .git/index unchanged)
+      // still hits shadow cache AND faithfully captures the real tracked edit.
+      await fs.writeFile(path.join(repoRoot, 'other.txt'), 'unstaged-edit\n');
+      const third = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(third.captureError).toBeNull();
+      expect(third.fromShadowCache).toBe(true);
+      expect(third.statRefreshRecovered).toBe(false);
+      expect(third.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+      expect(runGit(['show', `${third.stashCommit}:other.txt`])).toBe(
+        'unstaged-edit',
+      );
+
+      // Corrupt the backing shadow index file on disk -> captureStashCreateSafe
+      // must evict it and fall back cleanly to copying the source index.
+      const entries = await fs.readdir(cacheBase);
+      const cacheSubdir = entries.find((e) =>
+        e.startsWith('qwen-shadow-index-cache-'),
+      );
+      expect(cacheSubdir).toBeTruthy();
+      const cacheFiles = await fs.readdir(path.join(cacheBase, cacheSubdir!));
+      const indexFile = cacheFiles.find((f) => f.endsWith('.index'));
+      expect(indexFile).toBeTruthy();
+      await fs.writeFile(
+        path.join(cacheBase, cacheSubdir!, indexFile!),
+        'corrupted-not-a-git-index',
+      );
+
+      const afterCorrupt = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(afterCorrupt.captureError).toBeNull();
+      expect(afterCorrupt.fromShadowCache).toBe(false);
+      expect(afterCorrupt.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+      expect(shadowCache.size).toBe(0);
+
+      // Re-populate shadow cache on clean stat-dirty tree, then mutate the
+      // source .git/index via `git add` -> fingerprint changes, cache evicts.
+      runGit(['checkout', '--', 'other.txt']);
+      await makeStatDirtyContentClean('tracked.txt');
+      const repopulated = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(repopulated.statRefreshRecovered).toBe(true);
+      expect(shadowCache.size).toBe(1);
+
+      await fs.writeFile(path.join(repoRoot, 'other.txt'), 'staged-edit\n');
+      runGit(['add', 'other.txt']);
+      const afterStage = await captureStashCreateSafe(
+        repoRoot,
+        carryApplyErrorDetection,
+        { shadowCache },
+      );
+      expect(afterStage.captureError).toBeNull();
+      expect(afterStage.fromShadowCache).toBe(false);
+      expect(afterStage.stashCommit).toMatch(/^[0-9a-f]{40}$/);
+      expect(runGit(['show', `${afterStage.stashCommit}:other.txt`])).toBe(
+        'staged-edit',
+      );
+      expect(shadowCache.size).toBe(0);
+    } finally {
+      await shadowCache.clear();
+      await fs.rm(cacheBase, { recursive: true, force: true });
+    }
   });
 
   it.skipIf(process.platform === 'win32')(

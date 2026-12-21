@@ -31,6 +31,10 @@ vi.mock('../utils/debugLogger.js', () => ({
 }));
 
 import {
+  GitShadowIndexCache,
+  defaultGitShadowIndexCache,
+} from './git-shadow-index-cache.js';
+import {
   DEFAULT_STALE_LOCK_AGE_MS,
   captureStashCreateSafe,
   classifyGitIndexLockFailure,
@@ -747,6 +751,7 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
   });
 
   afterEach(async () => {
+    await defaultGitShadowIndexCache.clear();
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
@@ -759,6 +764,7 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     const result = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
       knownIndexPath: fakeIndexPath,
       knownRepoTop: tmpDir,
+      shadowCache: null,
     });
 
     expect(result).toEqual({
@@ -766,6 +772,7 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
       captureError: null,
       gitLock: null,
       statRefreshRecovered: true,
+      fromShadowCache: false,
     });
     expect(hoistedSimpleGit).toHaveBeenCalledTimes(1);
     expect(stash).toHaveBeenCalledTimes(2);
@@ -773,7 +780,7 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     expect(capturedEnvs[0]?.['GIT_INDEX_FILE']).toBeTruthy();
     expect(hoistedDebugLogger.info).toHaveBeenCalledWith(
       expect.stringMatching(
-        /usedTempIndex=true durationMs=\d+ statRefreshRecovered=true/,
+        /usedTempIndex=true fromShadowCache=false retried=true exitCode=0 durationMs=\d+ statRefreshRecovered=true/,
       ),
     );
     expect(hoistedDebugLogger.warn).not.toHaveBeenCalled();
@@ -792,6 +799,7 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     const result = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
       knownIndexPath: fakeIndexPath,
       knownRepoTop: tmpDir,
+      shadowCache: null,
     });
 
     expect(result).toEqual({
@@ -799,13 +807,14 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
       captureError: 'git exited with code 1',
       gitLock: null,
       statRefreshRecovered: false,
+      fromShadowCache: false,
     });
     expect(hoistedSimpleGit).toHaveBeenCalledTimes(1);
     expect(stash).toHaveBeenCalledTimes(2);
     expect(hoistedDebugLogger.info).not.toHaveBeenCalled();
     expect(hoistedDebugLogger.warn).toHaveBeenCalledWith(
       expect.stringContaining(
-        'stage=stash_create usedTempIndex=true retried=true exitCode=1',
+        'stage=stash_create usedTempIndex=true fromShadowCache=false retried=true exitCode=1',
       ),
     );
     await expect(
@@ -820,12 +829,14 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     const res1 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
       knownIndexPath: fakeIndexPath,
       knownRepoTop: tmpDir,
+      shadowCache: null,
     });
     expect(res1).toEqual({
       stashCommit: '',
       captureError: 'fatal: index corrupted',
       gitLock: null,
       statRefreshRecovered: false,
+      fromShadowCache: false,
     });
     expect(withStderr.stash).toHaveBeenCalledTimes(1);
 
@@ -833,12 +844,14 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     const res2 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
       knownIndexPath: fakeIndexPath,
       knownRepoTop: tmpDir,
+      shadowCache: null,
     });
     expect(res2).toEqual({
       stashCommit: '',
       captureError: 'git exited with code 128',
       gitLock: null,
       statRefreshRecovered: false,
+      fromShadowCache: false,
     });
     expect(nonOneSilent.stash).toHaveBeenCalledTimes(1);
 
@@ -848,15 +861,80 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     const res3 = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
       knownIndexPath: fakeIndexPath,
       knownRepoTop: tmpDir,
+      shadowCache: null,
     });
     expect(res3).toEqual({
       stashCommit: '',
       captureError: 'Abort signal received',
       gitLock: null,
       statRefreshRecovered: false,
+      fromShadowCache: false,
     });
     expect(priorRejection.stash).toHaveBeenCalledTimes(1);
     expect(hoistedDebugLogger.warn).not.toHaveBeenCalled();
     expect(hoistedDebugLogger.info).not.toHaveBeenCalled();
+  });
+
+  it('populates shadow cache on stat-refresh recovery, serves next call from cache, and falls back if cached run fails', async () => {
+    const shadowCache = new GitShadowIndexCache({ baseDir: tmpDir });
+    try {
+      // Call 1: silent exit 1 -> retry succeeds -> stores refreshed index in shadowCache.
+      installSimulatedSimpleGit([{ exitCode: 1 }, { exitCode: 0, output: '' }]);
+      const first = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+        knownIndexPath: fakeIndexPath,
+        knownRepoTop: tmpDir,
+        shadowCache,
+      });
+      expect(first).toEqual({
+        stashCommit: '',
+        captureError: null,
+        gitLock: null,
+        statRefreshRecovered: true,
+        fromShadowCache: false,
+      });
+      expect(shadowCache.size).toBe(1);
+
+      // Call 2: hits shadow cache directly on attempt 1 (no retry).
+      const hitSim = installSimulatedSimpleGit([{ exitCode: 0, output: '' }]);
+      const second = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+        knownIndexPath: fakeIndexPath,
+        knownRepoTop: tmpDir,
+        shadowCache,
+      });
+      expect(second).toEqual({
+        stashCommit: '',
+        captureError: null,
+        gitLock: null,
+        statRefreshRecovered: false,
+        fromShadowCache: true,
+      });
+      expect(hitSim.stash).toHaveBeenCalledTimes(1);
+
+      // Call 3: shadow-cached attempt fails with corruption -> invalidates cache
+      // and falls back once to copying the source index.
+      const fallbackSim = installSimulatedSimpleGit([
+        {
+          exitCode: 128,
+          stdErr: ['fatal: index file smaller than expected\n'],
+        },
+        { exitCode: 0, output: '' },
+      ]);
+      const third = await captureStashCreateSafe(tmpDir, plainErrorDetector, {
+        knownIndexPath: fakeIndexPath,
+        knownRepoTop: tmpDir,
+        shadowCache,
+      });
+      expect(third).toEqual({
+        stashCommit: '',
+        captureError: null,
+        gitLock: null,
+        statRefreshRecovered: false,
+        fromShadowCache: false,
+      });
+      expect(shadowCache.size).toBe(0);
+      expect(fallbackSim.stash).toHaveBeenCalledTimes(2);
+    } finally {
+      await shadowCache.clear();
+    }
   });
 });

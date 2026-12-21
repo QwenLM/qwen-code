@@ -11,7 +11,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { isNodeError } from '../utils/errors.js';
 
-const DEFAULT_MAX_ENTRIES = 16;
+export const DEFAULT_SHADOW_INDEX_CACHE_MAX_ENTRIES = 16;
 const DEFAULT_MAX_INDEX_BYTES = 64 * 1024 * 1024;
 const CACHE_DIR_PREFIX = 'qwen-shadow-index-cache-';
 const LEASE_DIR_PREFIX = 'qwen-stash-index-';
@@ -50,7 +50,7 @@ function normalizeCacheKey(sourceIndexPath: string): string {
 
 function normalizeMaxEntries(value: number | undefined): number {
   if (value === undefined || !Number.isFinite(value)) {
-    return DEFAULT_MAX_ENTRIES;
+    return DEFAULT_SHADOW_INDEX_CACHE_MAX_ENTRIES;
   }
   return Math.max(1, Math.floor(value));
 }
