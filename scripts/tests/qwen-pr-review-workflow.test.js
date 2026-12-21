@@ -52,7 +52,7 @@ const botLoginExpression = `(vars.REVIEW_BOT_LOGIN || '${botLogin}')`;
 const supersedeKillDirPrefix =
   workflow.match(/SUPERSEDE_KILL_DIR="[^\n]*?\/tmp\}\/([^."]+)\.XXXXXX/)?.[1] ??
   '';
-const forgedKillDirGlob = `"\${RUNNER_TEMP}"/qwen-review-supersede-kill.*`;
+const supersedeKillDirGlob = `"\${RUNNER_TEMP}"/qwen-review-supersede-kill.*`;
 
 // Capability probe, not a platform check: the FIFO wedge tests need
 // mkfifo(1). vitest.config excludes win32 only, so the merge_group/schedule
@@ -1064,17 +1064,26 @@ function runScenario(
         '  supersede_after_success) printf "head-b" > "$SUPERSEDE_FILE"; r success false "Reviewed." ;;',
         '  cede_revert_kill) exit 143 ;;',
         // The FF-departure shape of a supersede-then-revert: attempt 1
-        // waits for the watcher's cede (the SUPERSEDE_FILE write) and then
-        // dies as killed — the watcher's local kill record is the only
-        // departure witness, since a normal push emits no force-push event.
-        '  cede_revert_ff_kill) if [ "$n" -eq 1 ]; then i=0; until [ -f "$SUPERSEDE_FILE" ] || [ "$i" -ge 400 ]; do /bin/sleep 0.05; i=$((i+1)); done; exit 143; else r success false "attempt 2 must not run"; fi ;;',
+        // can only exit like a real watcher kill after BOTH signals: the
+        // local kill record is the only departure witness for a normal push.
+        '  cede_revert_ff_kill)',
+        '    if [ "$n" -ne 1 ]; then r success false "attempt 2 must not run"; exit 0; fi',
+        '    for ((i=0; i<400; i++)); do',
+        '      if [ -f "$SUPERSEDE_FILE" ]; then',
+        `        for record in ${supersedeKillDirGlob}/killed; do`,
+        '          if [ -f "$record" ]; then exit 143; fi',
+        '        done',
+        '      fi',
+        '      /bin/sleep 0.05',
+        '    done',
+        '    echo "Timed out waiting for supersede signals"; exit 1 ;;',
         // R4-1 agent-side forgery: the kill dir is never exported, but it
         // is minted under the enumerable RUNNER_TEMP with a fixed prefix —
         // the stub DISCOVERS it by listing (no derivation), plants the kill
         // record plus SUPERSEDE_FILE, and dies non-retryably (a fatal
         // skips the retry reset that clears plants).
         '  supersede_forged_kill_record) for d in ' +
-          forgedKillDirGlob +
+          supersedeKillDirGlob +
           '; do if [ -d "$d" ]; then printf "head-b" > "$d/killed"; fi; done; printf "head-b" > "$SUPERSEDE_FILE"; exit 3 ;;',
         '  retry_watcher_relaunch) if [ "$n" -eq 1 ]; then r success false "[API Error: 503 upstream overloaded]"; else i=0; until [ -f "$SUPERSEDE_FILE" ] || [ "$i" -ge 200 ]; do /bin/sleep 0.05; i=$((i+1)); done; r success false "[API Error: 503 upstream overloaded]"; fi ;;',
         '  retry_clears_stale_signals) if [ "$n" -eq 1 ]; then r success false "[API Error: 503 upstream overloaded]"; else { [ -f "$SUPERSEDE_FILE" ] && echo present || echo absent; } >> "$OBS"; r success false "ok"; fi ;;',
@@ -1174,6 +1183,8 @@ function runScenario(
           // by the shape tests; a replay arms it only by armWatcher opt-in,
           // with the stub environment above.
           AUTO_REVIEW: armWatcher ? 'true' : 'false',
+          // Only this replay's kill record should match the stub's glob.
+          RUNNER_TEMP: dir,
           // The step initializes PROXY_BIN before the retry loop and the
           // agent invocation's decoy GITHUB_PATH/GITHUB_ENV wiring expands
           // it; the extraction starts at OUTCOME='', past the init, so the
@@ -6746,7 +6757,7 @@ describe('review supersede salvage (#10110)', () => {
     // still passes without exercising the refusal. Pin the stub glob to the
     // prefix derived from the workflow text so that one-sided edit is red.
     expect(supersedeKillDirPrefix).not.toBe('');
-    expect(forgedKillDirGlob).toBe(
+    expect(supersedeKillDirGlob).toBe(
       `"\${RUNNER_TEMP}"/${supersedeKillDirPrefix}.*`,
     );
   });
@@ -8467,6 +8478,19 @@ describe('review supersede salvage (#10110)', () => {
       const now = new Date(Date.now() + 300000).toISOString();
       const r = runScenario('cede_revert_ff_kill', {
         armWatcher: true,
+        // Widen the gap between the real watcher's two writes, without
+        // changing either write or exposing the kill-dir path to qwen.
+        proxyPlants: {
+          mv: [
+            '#!/bin/bash',
+            'if [ "${3:-}" = "$SUPERSEDE_FILE" ]; then',
+            `  "${realUtilityPath('mv')}" "$@" || exit $?`,
+            '  echo "Delaying watcher kill record"',
+            '  exec /bin/sleep 1',
+            'fi',
+            `exec "${realUtilityPath('mv')}" "$@"`,
+          ].join('\n'),
+        },
         extraEnv: {
           SUPERSEDE_FILE: supersedeFile,
           EXPECTED_HEAD_SHA: 'head-a',
@@ -8477,8 +8501,10 @@ describe('review supersede salvage (#10110)', () => {
           STUB_TIMELINE: `head-x head-a ${now}`,
         },
       });
+      expect(r.raw).toContain('Delaying watcher kill record');
+      expect(r.raw).not.toContain('Timed out waiting for supersede signals');
       expect(r.attempts).toBe(1);
-      expect(r.status).toBe(0);
+      expect(r.status, r.raw).toBe(0);
       expect(r.raw).toContain('Superseded early:');
       expect(r.raw).not.toContain('FAIL ');
     } finally {
@@ -8499,15 +8525,12 @@ describe('review supersede salvage (#10110)', () => {
       // With the live head UNMOVED and the timeline silent the run must
       // fail red — accepted alone, the planted record used to cede
       // green: no review posted, no failure fallback, no replacement run.
-      // RUNNER_TEMP is this test's private dir so the glob finds exactly
-      // this run's minted kill dir.
       const base = {
         SUPERSEDE_FILE: supersedeFile,
         EXPECTED_HEAD_SHA: 'head-a',
         STUB_LIVE_HEAD: 'head-a',
         REPO: 'o/r',
         SLEEP_FAIL_AFTER: '0',
-        RUNNER_TEMP: dir,
       };
       const r = runScenario('supersede_forged_kill_record', {
         armWatcher: true,
