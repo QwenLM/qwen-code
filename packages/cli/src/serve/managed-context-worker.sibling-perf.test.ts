@@ -32,6 +32,7 @@ import {
 } from './managed-context-envelope.js';
 import {
   ManagedContextMount,
+  prepareManagedContextDependencies,
   registerManagedContextRoutes,
 } from './managed-context-worker.js';
 import { computeManagedContextDigest } from './managed-workspace-binding.js';
@@ -157,12 +158,18 @@ async function startCustomWorker(
     ...bootOverrides,
   };
   const app = express();
+  const preloaded = await prepareManagedContextDependencies(boot);
   const executor = registerManagedContextRoutes(
     app,
     boot,
     undefined,
     undefined,
     mount ?? new ManagedContextMount(boot.mountRoot),
+    undefined,
+    undefined,
+    undefined,
+    false,
+    preloaded,
   );
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
