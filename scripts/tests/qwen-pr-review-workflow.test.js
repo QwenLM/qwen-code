@@ -201,6 +201,28 @@ describe('qwen pr review runner routing', () => {
     );
   });
 
+  it('pauses automatic hosted reviews for untrusted forks and caps hosted timeout', () => {
+    const jobs = parse(workflow).jobs;
+    const delayJob = jobs['delay-automatic-review'];
+    const reviewJob = jobs['review-pr'];
+    const runStep = reviewJob.steps.find((s) => s.name === 'Run review');
+
+    expect(delayJob.needs).toContain('review-trust');
+    expect(String(delayJob.if)).toContain(
+      "needs.review-trust.outputs.untrusted == 'false'",
+    );
+    expect(String(reviewJob.if)).toMatch(
+      /github\.event\.action != 'review_requested' &&\s+needs\.review-trust\.outputs\.untrusted == 'false'/,
+    );
+    expect(String(reviewJob['timeout-minutes'])).toBe(
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && needs.review-trust.outputs.untrusted != 'true') && fromJSON(vars.QWEN_REVIEW_JOB_TIMEOUT_MINUTES) || 90 }}",
+    );
+    expect(runStep.run).toContain(
+      'if [ "${RUNNER_ENVIRONMENT:-}" != "self-hosted" ]',
+    );
+    expect(runStep.run).toContain('EFFECTIVE_TIMEOUT_MINUTES=75');
+  });
+
   it('publishes the review identity without publishing the credential', () => {
     const jobs = parse(workflow).jobs;
     // `GET /user` answers 403 to the read-only job token, so the fork lane can
@@ -6178,6 +6200,7 @@ describe('fallback comment resilience (PR #8894 incident class)', () => {
         expect(r.status).toBe(0);
         expect(r.posted.startsWith(`${marker}\n\n`)).toBe(true);
         expect(r.posted).toContain('never started');
+        expect(r.posted).not.toContain('qwen-review-runner-schedule.yml');
         expect(r.posted).not.toContain('24-hour queue limit');
         expect(r.posted).toContain('cannot determine the cause');
         expect(r.summary).not.toContain('queue expired');
