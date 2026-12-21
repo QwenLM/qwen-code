@@ -220,6 +220,11 @@ export function ManagedTrajectoryView({
         });
         let pendingProjectionSequence: number | undefined;
         let projectionWaitActive = false;
+        const bumpRefreshRevision = () => {
+          if (!disposed && !controller.signal.aborted) {
+            setRefreshRevision((revision) => revision + 1);
+          }
+        };
         const refreshWhenProjected = (sequence: number) => {
           if (
             pendingProjectionSequence === undefined ||
@@ -230,20 +235,15 @@ export function ManagedTrajectoryView({
           if (projectionWaitActive) return;
           projectionWaitActive = true;
           void (async () => {
-            let attemptedSequence = -1;
-            let attempts = 0;
+            let probesSinceRefresh = 0;
             try {
               while (
                 pendingProjectionSequence !== undefined &&
                 !disposed &&
                 !controller.signal.aborted
               ) {
-                if (pendingProjectionSequence !== attemptedSequence) {
-                  attemptedSequence = pendingProjectionSequence;
-                  attempts = 0;
-                }
-                if (attempts >= PROJECTION_RETRY_ATTEMPTS) break;
-                attempts += 1;
+                const targetSequence: number = pendingProjectionSequence;
+                probesSinceRefresh += 1;
                 let covered = -1;
                 try {
                   const transcript = await provider.getTranscript(sessionId, {
@@ -253,19 +253,26 @@ export function ManagedTrajectoryView({
                   });
                   covered = transcript.lastEventId;
                 } catch {
-                  break;
+                  if (pendingProjectionSequence === targetSequence) break;
+                  if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
+                    probesSinceRefresh = 0;
+                    bumpRefreshRevision();
+                  }
+                  continue;
                 }
                 if (covered >= pendingProjectionSequence) break;
-                if (attempts < PROJECTION_RETRY_ATTEMPTS) {
-                  await waitForProjectionRetry(controller.signal);
+                if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
+                  probesSinceRefresh = 0;
+                  if (pendingProjectionSequence === targetSequence) break;
+                  bumpRefreshRevision();
+                  continue;
                 }
+                await waitForProjectionRetry(controller.signal);
               }
             } finally {
               pendingProjectionSequence = undefined;
               projectionWaitActive = false;
-              if (!disposed && !controller.signal.aborted) {
-                setRefreshRevision((revision) => revision + 1);
-              }
+              bumpRefreshRevision();
             }
           })();
         };

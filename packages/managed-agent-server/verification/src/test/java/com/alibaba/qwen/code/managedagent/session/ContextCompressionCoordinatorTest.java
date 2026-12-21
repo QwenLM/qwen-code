@@ -76,11 +76,10 @@ class ContextCompressionCoordinatorTest {
                 .thenReturn(Optional.of(terminal));
         when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
                 .thenReturn(new StoredResource("candidate-42", "managed-message", 1, candidate.length, "d", candidate));
-        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
-                .thenReturn(json.readTree(candidate));
         when(fixture.store.settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(42L), eq(null), any())).thenReturn(true);
         fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.records, never()).readRecordResource(anyString(), anyString(), any());
         ArgumentCaptor<Map<String, Object>> meta = ArgumentCaptor.forClass(Map.class);
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(42L), eq(null), meta.capture());
@@ -107,20 +106,19 @@ class ContextCompressionCoordinatorTest {
         int split = candidate.length / 2;
         byte[] first = java.util.Arrays.copyOfRange(candidate, 0, split);
         byte[] second = java.util.Arrays.copyOfRange(candidate, split, candidate.length);
-        var manifest = json.readTree("{\"parts\":["
+        byte[] manifest = ("{\"parts\":["
                 + "{\"resourceId\":\"part-1\",\"kind\":\"managed-message-part\"},"
-                + "{\"resourceId\":\"part-2\",\"kind\":\"managed-message-part\"}]}");
+                + "{\"resourceId\":\"part-2\",\"kind\":\"managed-message-part\"}]}")
+                .getBytes(StandardCharsets.UTF_8);
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
                 .thenReturn(Optional.of(terminal));
-        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
-                .thenReturn(manifest);
         when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
                 .thenAnswer(invocation -> {
                     JsonNode ref = invocation.getArgument(2);
                     String id = ref.path("resourceId").asText();
                     return switch (id) {
                         case "candidate-chunks" -> new StoredResource(id, "managed-message-chunks",
-                                1, 1, "d", new byte[] {1});
+                                1, manifest.length, "d", manifest);
                         case "part-1" -> new StoredResource(id, "managed-message-part",
                                 1, first.length, "d", first);
                         case "part-2" -> new StoredResource(id, "managed-message-part",
@@ -131,6 +129,7 @@ class ContextCompressionCoordinatorTest {
         when(fixture.store.settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(43L), eq(null), any())).thenReturn(true);
         fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.records, never()).readRecordResource(anyString(), anyString(), any());
         ArgumentCaptor<Map<String, Object>> meta = ArgumentCaptor.forClass(Map.class);
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(43L), eq(null), meta.capture());
@@ -161,8 +160,6 @@ class ContextCompressionCoordinatorTest {
                 .thenReturn(Optional.of(terminal));
         when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
                 .thenReturn(new StoredResource("candidate-42", "managed-message", 1, candidate.length, "d", candidate));
-        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
-                .thenReturn(json.readTree(candidate));
         fixture.coordinator.dispatch("tenant", "session", "operation");
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(42L), eq(null), eq(null));
@@ -190,8 +187,9 @@ class ContextCompressionCoordinatorTest {
         var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
                 + "\"compactionRevision\":42,\"failureCode\":null,"
                 + "\"candidateRef\":{\"resourceId\":\"candidate-chunks\"}}");
-        var manifest = json.readTree("{\"parts\":["
-                + "{\"resourceId\":\"part-1\",\"kind\":\"managed-message\"}]}");
+        byte[] manifest = ("{\"parts\":["
+                + "{\"resourceId\":\"part-1\",\"kind\":\"managed-message\"}]}")
+                .getBytes(StandardCharsets.UTF_8);
         byte[] part = "{\"info\":{\"originalTokenCount\":200,\"newTokenCount\":80}}"
                 .getBytes(StandardCharsets.UTF_8);
         when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
@@ -201,11 +199,11 @@ class ContextCompressionCoordinatorTest {
                     String id = ((JsonNode) invocation.getArgument(2)).path("resourceId").asText();
                     return "part-1".equals(id)
                             ? new StoredResource(id, "managed-message-part", 1, part.length, "d", part)
-                            : new StoredResource(id, "managed-message-chunks", 1, 1, "d", new byte[] {1});
+                            : new StoredResource(id, "managed-message-chunks", 1,
+                                    manifest.length, "d", manifest);
                 });
-        when(fixture.records.readRecordResource(eq("tenant"), eq("session"), any()))
-                .thenReturn(manifest);
         fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.records, never()).readRecordResource(anyString(), anyString(), any());
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(42L), eq(null), eq(null));
     }

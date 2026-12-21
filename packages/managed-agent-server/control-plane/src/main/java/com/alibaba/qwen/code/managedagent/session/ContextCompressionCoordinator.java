@@ -165,12 +165,16 @@ public class ContextCompressionCoordinator {
 
     private JsonNode recordResourceContent(OperationRecord operation, JsonNode reference) {
         StoredResource resource = records.readCommittedResource(operation.tenantId(), operation.sessionId(), reference);
-        if (!"managed-message-chunks".equals(resource.kind())) {
-            return records.readRecordResource(operation.tenantId(), operation.sessionId(), reference);
+        if (resource.bytes() == null) {
+            return null;
         }
-        JsonNode parts = records.readRecordResource(operation.tenantId(), operation.sessionId(), reference)
-                .path("parts");
-        if (!parts.isArray() || parts.isEmpty()) {
+        JsonNode record = ManagedExtensionRecordStore.parse(
+                new String(resource.bytes(), StandardCharsets.UTF_8));
+        if (!"managed-message-chunks".equals(resource.kind())) {
+            return record;
+        }
+        JsonNode parts = record == null ? null : record.path("parts");
+        if (parts == null || !parts.isArray() || parts.isEmpty()) {
             return null;
         }
         ByteArrayOutputStream body = new ByteArrayOutputStream();
