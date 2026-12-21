@@ -21,7 +21,9 @@ override; narrow desktop windows keep desktop editing.
 Remove the legacy 18-action touch grid and simulated Tab/Esc keys while keeping
 a permanent single-row 6-key editing bar above the textarea: up (`↑`), down
 (`↓`), right / accept follow-up (`→`), insert slash (`/`), hide keyboard, and
-expand editor. Keep add, model, approval, dictation, and send controls in the
+expand editor. The hide-keyboard key applies to non-iOS touch browsers only;
+iOS/iPadOS WebKit omits it in favour of the native Form Input Accessory Bar
+(see [iOS keyboard layout](mobile-ios-keyboard-layout.md)). Keep add, model, approval, dictation, and send controls in the
 bottom toolbar. Hide the width toggle on touch; retain the context-usage
 control when enabled by the host.
 
@@ -62,9 +64,13 @@ when there is a draft; stopping never clears that draft. Voice capture retains
 its existing reduced toolbar and hides the context and editing rows.
 
 The editing row stays permanently single-row (`flex-wrap: nowrap`) across all
-widths without page overflow or horizontally clipped editing keys. Hide
-keyboard reserves its trailing slot so focus changes never shift the row, and
-blurs without returning focus through the composer surface click handler.
+widths without page overflow or horizontally clipped editing keys. On non-iOS
+touch browsers, Hide keyboard reserves its trailing slot so focus changes never
+shift the row, and blurs without returning focus through the composer surface
+click handler. On iOS/iPadOS WebKit that key and its blurred placeholder are
+omitted entirely — the native Form Input Accessory Bar owns dismissal — so the
+focused row carries one fewer key and the trailing slot holds only expand
+editor; see [iOS keyboard layout](mobile-ios-keyboard-layout.md).
 Hosts without Add keep Shell and history-search entries in the bottom toolbar.
 A modal expanded
 editor edits the same controlled draft, preserves its selection when returning,
@@ -191,8 +197,10 @@ Record any runtime limitations separately from mocked browser results.
   below the header. Below roughly 430px of viewport height the composer is
   already at its cap, so the attachments strip shrinks toward a sliver.
 - Stop works with a pending draft and keeps the draft; send still queues it.
-- Hide keyboard blurs the editor; expand/edit/Done preserves text, selection,
-  attachments, and references. Switching sessions cannot leak expanded drafts.
+- Hide keyboard blurs the editor on non-iOS touch browsers (iOS/iPadOS WebKit
+  omits the key and dismisses from the native accessory bar); expand/edit/Done
+  preserves text, selection, attachments, and references. Switching sessions
+  cannot leak expanded drafts.
 - Drawer pages support tap/back/close; native photos/camera/files choose the
   correct destination; cancel leaves text intact. Provider errors and disabled
   actions remain honest, and Plan toggles exactly once.

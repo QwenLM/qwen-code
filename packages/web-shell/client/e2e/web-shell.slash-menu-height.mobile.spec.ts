@@ -10,7 +10,7 @@
 // description. At iPhone size with the keyboard open that buys six fully
 // visible rows where the composer-top-anchored panel showed four.
 
-import { expect, test, type Page } from './utils/test';
+import { expect, isIosMobileProject, test, type Page } from './utils/test';
 import {
   createWebShellDaemonScenario,
   installMockDaemon,
@@ -190,9 +190,9 @@ function measure(page: Page) {
   });
 }
 
-test('keyboard-open slash menu shows six rows and covers the keys row above the input', async ({
+test('keyboard-open slash menu shows six rows and covers the keys row above the input @smoke', async ({
   page,
-}) => {
+}, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await installKeyboard(page);
   await openSlashMenu(page);
@@ -215,10 +215,17 @@ test('keyboard-open slash menu shows six rows and covers the keys row above the 
   // exactly one 44px touch target (row 0 carries the selected description).
   expect(m.rowHeights.slice(1).every((h) => h === 44)).toBe(true);
 
-  // The covered keys are really unreachable: a tap at the hide-keyboard
-  // centre lands on the panel and accepts a row instead of hiding anything.
+  // The covered keys are really unreachable: tapping a covered tail button
+  // lands on the panel and accepts a row instead of activating the key.
+  const isIosProject = isIosMobileProject(testInfo);
+  const coveredButtonName = isIosProject ? 'Expand editor' : 'Hide keyboard';
+  if (isIosProject) {
+    await expect(
+      page.getByRole('button', { name: 'Hide keyboard', exact: true }),
+    ).toHaveCount(0);
+  }
   const covered = await page
-    .getByRole('button', { name: 'Hide keyboard', exact: true })
+    .getByRole('button', { name: coveredButtonName, exact: true })
     .boundingBox();
   expect(covered).not.toBeNull();
   await page.touchscreen.tap(
@@ -231,8 +238,19 @@ test('keyboard-open slash menu shows six rows and covers the keys row above the 
   );
 
   // Accepting restores the editing keys: the cover is menu-scoped.
-  await page.getByRole('button', { name: 'Hide keyboard', exact: true }).tap();
-  await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  if (isIosProject) {
+    await page
+      .getByRole('button', { name: 'Expand editor', exact: true })
+      .tap();
+    await expect(
+      page.locator('[data-web-shell-expanded-editor]'),
+    ).toBeVisible();
+  } else {
+    await page
+      .getByRole('button', { name: 'Hide keyboard', exact: true })
+      .tap();
+    await expect(page.locator(COMPOSER_TEXTAREA)).not.toBeFocused();
+  }
 });
 
 test('a grown multiline draft never lets the panel cover the input', async ({

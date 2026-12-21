@@ -11,8 +11,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import {
   TOUCH_COMPOSER_QUERY,
   isCoarsePointerDevice,
+  isIosBrowser,
   useIsTouchComposer,
 } from './useIsTouchComposer';
+import { isIosMobileDevice } from '../utils/iosBrowser';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -168,5 +170,184 @@ describe('isCoarsePointerDevice', () => {
     installMatchMedia({ [TOUCH_COMPOSER_QUERY]: false });
     setMaxTouchPoints(0);
     expect(isCoarsePointerDevice()).toBe(false);
+  });
+});
+
+describe('isIosBrowser', () => {
+  it('matches iPhone, iPad, iPod, and Playwright iPhone WebKit user agents', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) CriOS/130.0.0.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPhone',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1',
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPad; CPU OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+        platform: 'iPad',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (iPod touch; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148',
+        platform: 'iPod',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+  });
+
+  it('matches desktop-UA iPadOS via Macintosh/MacIntel with multi-touch points', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(true);
+    expect(
+      isIosBrowser({
+        userAgent: 'Mozilla/5.0 Custom',
+        platform: 'MacIntel',
+        maxTouchPoints: 2,
+      }),
+    ).toBe(true);
+  });
+
+  it('returns false for Android, desktop macOS, desktop Linux, and missing navigator', () => {
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent: 'Mozilla/5.0 (Linux; Android 14; like iPhone) Chrome/130.0',
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 0,
+      }),
+    ).toBe(false);
+    expect(
+      isIosBrowser({
+        userAgent:
+          'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
+        platform: 'MacIntel',
+        maxTouchPoints: 1,
+      }),
+    ).toBe(false);
+    expect(isIosBrowser(undefined)).toBe(false);
+  });
+
+  it('returns false when no navigator exists at all (SSR / worker)', () => {
+    // Passing `undefined` explicitly re-selects the default parameter, so the
+    // guard is only reachable by removing the global itself.
+    const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+    try {
+      expect(typeof navigator).toBe('undefined');
+      expect(isIosBrowser()).toBe(false);
+    } finally {
+      if (descriptor) {
+        Object.defineProperty(globalThis, 'navigator', descriptor);
+      } else {
+        delete (globalThis as { navigator?: unknown }).navigator;
+      }
+    }
+    expect(isIosBrowser()).toBe(false);
+  });
+});
+
+describe('isIosMobileDevice', () => {
+  const macUa =
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+  const iphoneUa =
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 15_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.5 Mobile/15E148 Safari/604.1';
+  const pixelUa =
+    'Mozilla/5.0 (Linux; Android 14; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36';
+  const androidWithIphoneUa =
+    'Mozilla/5.0 (Linux; Android 14; like iPhone) Chrome/130.0';
+  it.each<{
+    label: string;
+    device: { userAgent?: string; hasTouch?: boolean };
+    browser: { userAgent: string; platform: string; maxTouchPoints: number };
+    expected: boolean;
+  }>([
+    {
+      label: 'iPhone 13 device',
+      device: { userAgent: iphoneUa, hasTouch: true },
+      browser: { userAgent: iphoneUa, platform: 'iPhone', maxTouchPoints: 5 },
+      expected: true,
+    },
+    {
+      label: 'desktop-UA iPadOS (Macintosh UA + touch)',
+      device: { userAgent: macUa, hasTouch: true },
+      browser: { userAgent: macUa, platform: 'MacIntel', maxTouchPoints: 5 },
+      expected: true,
+    },
+    {
+      label: 'Android UA that mentions iPhone',
+      device: { userAgent: androidWithIphoneUa, hasTouch: true },
+      browser: {
+        userAgent: androidWithIphoneUa,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      },
+      expected: false,
+    },
+    {
+      label: 'Pixel 7 device',
+      device: { userAgent: pixelUa, hasTouch: true },
+      browser: {
+        userAgent: pixelUa,
+        platform: 'Linux armv8l',
+        maxTouchPoints: 5,
+      },
+      expected: false,
+    },
+    {
+      label: 'touchless desktop Safari',
+      device: { userAgent: macUa, hasTouch: false },
+      browser: { userAgent: macUa, platform: 'MacIntel', maxTouchPoints: 0 },
+      expected: false,
+    },
+  ])('agrees with isIosBrowser: $label', ({ device, browser, expected }) => {
+    expect(isIosMobileDevice(device)).toBe(expected);
+    expect(isIosBrowser(browser)).toBe(expected);
   });
 });
