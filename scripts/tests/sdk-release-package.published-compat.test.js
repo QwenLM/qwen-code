@@ -164,9 +164,9 @@ it.skipIf(process.platform === 'win32')(
           .name,
       ).toBe('@qwen-code/sdk');
 
-      // A later stable release cut before this change landed ships ripgrep
-      // only on the same two targets and must stay bundleable too.
-      for (const releasedVersion of ['0.30.8']) {
+      // Later stable releases cut before this change landed ship ripgrep only
+      // on the same two targets and must stay bundleable too.
+      for (const releasedVersion of ['0.30.8', '0.30.9']) {
         const released = seedPublishedCli(releasedVersion, {
           withLateSessionScan: false,
         });
@@ -182,26 +182,26 @@ it.skipIf(process.platform === 'win32')(
       // Negative control: from the first release that can carry the change the
       // same omission must fail closed, both when bundling and when validating
       // the historical shape.
-      const post = seedPublishedCli('0.30.9', { withLateSessionScan: false });
+      const post = seedPublishedCli('0.30.10', { withLateSessionScan: false });
       expect(() =>
         bundleCliFromNpm({ cliDistDir: post.cliDir, sdkRoot: post.sdkRoot }),
       ).toThrow(/Missing required native binary.*session-scan\/x64-darwin/);
       writeFileSync(
         join(pre.sdkRoot, 'dist', 'BUNDLED_CLI_VERSION'),
-        '0.30.9\n',
+        '0.30.10\n',
       );
       expect(() =>
         packSdk(
           pre.sdkRoot,
-          join(pre.sdkRoot, 'handoff-0309'),
+          join(pre.sdkRoot, 'handoff-03010'),
           '1.2.3',
-          '0.30.9',
+          '0.30.10',
         ),
       ).toThrow(
         /SDK tarball is missing dist\/cli\/vendor\/session-scan\/x64-darwin/,
       );
 
-      const complete = seedPublishedCli('0.30.9', {
+      const complete = seedPublishedCli('0.30.10', {
         withLateSessionScan: true,
       });
       bundleCliFromNpm({
@@ -235,6 +235,7 @@ it('keeps the inline session-scan version cutoff aligned with scripts/release-pa
       '0.30.6-nightly.20261220.abc1234',
       '0.30.8',
       '0.30.9',
+      '0.30.10',
       '0.31.0',
       '1.0.0',
     ]) {
