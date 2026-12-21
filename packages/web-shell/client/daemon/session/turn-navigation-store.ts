@@ -52,9 +52,12 @@ const REPLAY_PASSIVE_EVENT_TYPES = new Set([
   'heartbeat',
   'ping',
   'session_snapshot',
-  'session.artifact.changed',
-  'session.source.changed',
-  'session.sub_session_task.changed',
+  // Raw stream spellings: the provider forwards `event.type` straight from
+  // `activeSession.events()`; the `session.*` forms only exist after UI
+  // normalization and never reach this classifier.
+  'artifact_changed',
+  'source_changed',
+  'sub_session_task_changed',
   'model_switched',
   'permission_request',
   'permission_resolved',

@@ -417,11 +417,53 @@ describe('createDaemonTurnNavigationStore replay_complete deduplication', () => 
     await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
     expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
 
-    store.handleSessionEvent('session.artifact.changed', owner);
+    // Raw stream spellings — what DaemonSessionProvider actually forwards.
+    store.handleSessionEvent('artifact_changed', owner);
+    store.handleSessionEvent('source_changed', owner);
+    store.handleSessionEvent('sub_session_task_changed', owner);
     store.handleSessionEvent('model_switched', owner);
     store.handleSessionEvent('replay_complete', owner);
     await Promise.resolve();
     expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps auxiliary frames passive while they are replayed so replay_complete adds no request', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({ sessionId: 'session-1', supported: true, client });
+    await vi.waitFor(() => expect(store.getSnapshot().mode).toBe('ready'));
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+
+    store.handleSessionEvent('artifact_changed', owner, { replaying: true });
+    store.handleSessionEvent('source_changed', owner, { replaying: true });
+    store.handleSessionEvent('sub_session_task_changed', owner, {
+      replaying: true,
+    });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+    await Promise.resolve();
+    expect(getTurnIndexPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('resumes a skipped initial refresh once replay delivers a turn for a fresh session', async () => {
+    const { client, owner, getTurnIndexPage } = createClient();
+    getTurnIndexPage.mockResolvedValue(turnPage(['turn-0']));
+    const store = createDaemonTurnNavigationStore();
+
+    store.configure({
+      sessionId: 'session-1',
+      supported: true,
+      client,
+      skipInitialRefresh: true,
+    });
+    expect(getTurnIndexPage).not.toHaveBeenCalled();
+
+    store.handleSessionEvent('turn_complete', owner, { replaying: true });
+    store.handleSessionEvent('replay_complete', owner, { replaying: false });
+
+    await vi.waitFor(() => expect(getTurnIndexPage).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() => expect(store.getSnapshot().totalTurns).toBe(1));
   });
 
   it('deduplicates concurrent turn-index fetches while isolating includeBookmarks options', async () => {

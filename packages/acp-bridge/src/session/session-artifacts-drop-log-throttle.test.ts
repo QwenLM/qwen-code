@@ -161,4 +161,33 @@ describe('SessionArtifactStore unmatched workspace update drop log throttling', 
     expect(dropLines[0]).toContain('workspacePath="./src/foo.ts"');
     expect(dropLines[1]).toContain('workspacePath="src/bar.ts"');
   });
+
+  it('bounds the throttle key map so an evicted target logs again inside the window', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-22T08:00:00.000Z'));
+
+    const store = createStore('sess-throttle-bound');
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const lines = () =>
+      stderrSpy.mock.calls
+        .map(([chunk]) => String(chunk))
+        .filter((line) => line.includes('reason="unmatched workspace update"'));
+
+    // 257 distinct targets overflow the 256-key bound and evict the oldest.
+    for (let i = 0; i <= 256; i += 1) {
+      await store.upsertMany([
+        updateOnlyWrite(`src/f${i}.ts`, `call-bound-${i}`),
+      ]);
+    }
+    expect(lines()).toHaveLength(257);
+
+    // The evicted first target is no longer suppressed within the same window.
+    await store.upsertMany([updateOnlyWrite('src/f0.ts', 'call-bound-again')]);
+    const after = lines();
+    expect(after).toHaveLength(258);
+    expect(after[257]).toContain('workspacePath="src/f0.ts"');
+    expect(after[257]).not.toContain('suppressed=');
+  });
 });
