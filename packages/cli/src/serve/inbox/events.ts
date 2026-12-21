@@ -250,18 +250,41 @@ export class InboxEvents {
     }
   }
 
+  private readonly observed = new WeakMap<
+    Row,
+    { owner: object; pr: SessionPrInfo }
+  >();
+
+  prBinding(event: InboxEvent, owner: object) {
+    const row = this.rows.get(event.id);
+    if (
+      !row ||
+      row.version !== event.version ||
+      row.kind !== event.kind ||
+      row.workspaceId !== event.workspaceId ||
+      row.sessionId !== event.sessionId
+    )
+      return;
+    const match = this.observed.get(row);
+    return match?.owner === owner ? structuredClone(match.pr) : undefined;
+  }
+
   prs(
     workspaceId: string,
     sessionId: string,
     prs: readonly SessionPrInfo[],
+    owner?: object,
   ): void {
     if (
       !identifier.safeParse(sessionId).success ||
       !identifier.safeParse(workspaceId).success
     )
       return;
-    for (const { url, number, state, activity: a, source } of prs) {
+    for (const pr of prs) {
+      const { url, number, state, activity: a, source } = pr;
       const id = hash([workspaceId, sessionId, 'pr', url]);
+      const previous = this.rows.get(id);
+      if (previous) this.observed.delete(previous);
       const fields = { workspaceId, sessionId, pr: number };
       if (source === 'review' || state === 'closed') this.remove(id);
       else if (state === 'merged')
@@ -301,9 +324,19 @@ export class InboxEvents {
           (a.mergeStateStatus === 'clean' || a.mergeStateStatus === 'has_hooks')
         ) {
           this.put(id, 'pr_ready_to_merge', a.headSha, fields);
-        } else if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
-          this.remove(id);
-      }
+        } else {
+          if (fresh || this.rows.get(id)?.kind === 'pr_ready_to_merge')
+            this.remove(id);
+          continue;
+        }
+      } else continue;
+      const row = this.rows.get(id);
+      if (
+        owner &&
+        row?.pr === number &&
+        prs.filter((p) => p.url === url).length === 1
+      )
+        this.observed.set(row, { owner, pr: structuredClone(pr) });
     }
   }
 }
