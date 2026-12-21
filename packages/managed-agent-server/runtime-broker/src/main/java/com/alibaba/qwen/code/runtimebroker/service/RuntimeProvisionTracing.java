@@ -18,7 +18,6 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.s
 final class RuntimeProvisionTracing {
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private volatile ManagedMetrics metrics = ManagedMetrics.NOOP;
-    private volatile boolean phaseTimingsPersistenceEnabled = true;
 
     void configureTracer(ManagedTracer value, RuntimeProvisioner provisioner) {
         ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
@@ -30,14 +29,6 @@ final class RuntimeProvisionTracing {
 
     void configureMetrics(ManagedMetrics value) {
         this.metrics = value == null ? ManagedMetrics.NOOP : value;
-    }
-
-    void configurePhaseTimingsPersistence(boolean enabled) {
-        this.phaseTimingsPersistenceEnabled = enabled;
-    }
-
-    boolean isPhaseTimingsPersistenceEnabled() {
-        return phaseTimingsPersistenceEnabled;
     }
 
     ManagedTracer tracer() {

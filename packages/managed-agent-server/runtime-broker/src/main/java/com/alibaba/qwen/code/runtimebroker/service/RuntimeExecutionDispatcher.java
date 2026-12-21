@@ -74,7 +74,6 @@ final class RuntimeExecutionDispatcher {
     private final Set<String> invocations = ConcurrentHashMap.newKeySet();
     private final RuntimeExecutionPhaseTimings phaseTimings =
             new RuntimeExecutionPhaseTimings();
-    private final RuntimeProvisionTracing tracing;
 
     RuntimeExecutionDispatcher(RuntimeBindingRegistry bindingRegistry,
             RuntimeExecutionState executionState,
@@ -112,8 +111,7 @@ final class RuntimeExecutionDispatcher {
         this.provisioner = provisioner;
         this.transport = transport;
         this.publicationVerifier = publicationVerifier;
-        this.tracing = tracing == null ? new RuntimeProvisionTracing() : tracing;
-        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository, this.tracing);
+        this.externalShellLane = new RuntimeExecutionExternalShell(publicationVerifier, executionRepository, tracing);
         this.acknowledgements = new RuntimeToolAcknowledgements(sessionRepository, transport);
         this.brokerOwnerId = brokerOwnerId;
         this.dispatchLeaseDuration = dispatchLeaseDuration;
@@ -223,9 +221,7 @@ final class RuntimeExecutionDispatcher {
         if (existing != null) {
             return;
         }
-        if (tracing.isPhaseTimingsPersistenceEnabled()) {
-            phaseTimings.markWaitStart(prepared.getExecutionCallId());
-        }
+        phaseTimings.markWaitStart(prepared.getExecutionCallId());
         CompletionStage<Void> operation;
         try {
             operation = dispatch(context, prepared, payload, grant, verifiedPayload, externalChannelId);
@@ -330,24 +326,20 @@ final class RuntimeExecutionDispatcher {
         AtomicLong invokeDoneNanos = new AtomicLong(-1L);
         AtomicBoolean settledSuccessfully = new AtomicBoolean(false);
         CompletionStage<Map<String, Object>> invocation = channel.thenCompose(id -> {
-            if (tracing.isPhaseTimingsPersistenceEnabled()) {
-                runtimeWaitMs.compareAndSet(null,
-                        phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
-                invokeStartNanos.set(System.nanoTime());
-            }
+            runtimeWaitMs.compareAndSet(null,
+                    phaseTimings.consumeRuntimeWaitMs(executing.getExecutionCallId()));
+            invokeStartNanos.set(System.nanoTime());
             return invoke(context, executing, payload, grant, asyncInitialRpcMs);
         });
         return invocation
                 .thenCompose(result -> {
-                    if (tracing.isPhaseTimingsPersistenceEnabled()) {
-                        long doneAt = System.nanoTime();
-                        invokeDoneNanos.set(doneAt);
-                        long startedAt = invokeStartNanos.get();
-                        if (startedAt >= 0L) {
-                            long roundTripMs = RuntimeExecutionPhaseTimings.toMillis(doneAt - startedAt);
-                            brokerDispatchMs.set(RuntimeExecutionPhaseTimings.computeBrokerDispatchMs(
-                                    roundTripMs, result, asyncInitialRpcMs.get()));
-                        }
+                    long doneAt = System.nanoTime();
+                    invokeDoneNanos.set(doneAt);
+                    long startedAt = invokeStartNanos.get();
+                    if (startedAt >= 0L) {
+                        long roundTripMs = RuntimeExecutionPhaseTimings.toMillis(doneAt - startedAt);
+                        brokerDispatchMs.set(RuntimeExecutionPhaseTimings.computeBrokerDispatchMs(
+                                roundTripMs, result, asyncInitialRpcMs.get()));
                     }
                     return result == null
                             ? CompletableFuture.<Map<String, Object>>completedFuture(null)
@@ -394,21 +386,19 @@ final class RuntimeExecutionDispatcher {
                     }
                 }).whenComplete((ignored, error) -> {
                     try {
-                        if (tracing.isPhaseTimingsPersistenceEnabled()) {
-                            Long deliveryMs = settledSuccessfully.get() && invokeDoneNanos.get() >= 0L
-                                    ? RuntimeExecutionPhaseTimings.toMillis(
-                                            System.nanoTime() - invokeDoneNanos.get())
-                                    : null;
-                            Long waitMs = runtimeWaitMs.get();
-                            if (waitMs == null) {
-                                waitMs = phaseTimings.consumeRuntimeWaitMs(
-                                        executing.getExecutionCallId());
-                            }
-                            ToolPhaseTimings timings = new ToolPhaseTimings(
-                                    null, waitMs, brokerDispatchMs.get(), deliveryMs);
-                            RuntimeExecutionPhaseTimings.recordBestEffort(
-                                    executionRepository, executing.getExecutionCallId(), timings);
+                        Long deliveryMs = settledSuccessfully.get() && invokeDoneNanos.get() >= 0L
+                                ? RuntimeExecutionPhaseTimings.toMillis(
+                                        System.nanoTime() - invokeDoneNanos.get())
+                                : null;
+                        Long waitMs = runtimeWaitMs.get();
+                        if (waitMs == null) {
+                            waitMs = phaseTimings.consumeRuntimeWaitMs(
+                                    executing.getExecutionCallId());
                         }
+                        ToolPhaseTimings timings = new ToolPhaseTimings(
+                                null, waitMs, brokerDispatchMs.get(), deliveryMs);
+                        RuntimeExecutionPhaseTimings.recordBestEffort(
+                                executionRepository, executing.getExecutionCallId(), timings);
                     } finally {
                         phaseTimings.clear(executing.getExecutionCallId());
                         renewal.close();

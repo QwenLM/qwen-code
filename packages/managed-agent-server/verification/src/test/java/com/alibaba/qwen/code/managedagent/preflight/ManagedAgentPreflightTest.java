@@ -1728,28 +1728,4 @@ class ManagedAgentPreflightTest {
     private static String encoded(int bytes) {
         return Base64.getEncoder().encodeToString(new byte[bytes]);
     }
-
-    @Test
-    void schemaCheckHonorsDisabledPhaseTimingsValidationOptions() throws Exception {
-        JdbcDataSource source = new JdbcDataSource();
-        source.setURL("jdbc:h2:mem:preflight-phase-timings-" + UUID.randomUUID()
-                + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1");
-        ManagedSchema.initialize(source);
-        try (Connection connection = source.getConnection(); Statement statement = connection.createStatement()) {
-            statement.execute("ALTER TABLE ma_turn DROP COLUMN phase_timings_json");
-            statement.execute("CREATE TABLE flyway_schema_history ("
-                    + "installed_rank INT PRIMARY KEY, version VARCHAR(50), success BOOLEAN)");
-            statement.execute("INSERT INTO flyway_schema_history VALUES (1, '7', TRUE)");
-
-            var strict = ManagedAgentPreflight.schemaCheck(connection, "7");
-            assertEquals(ManagedAgentPreflight.Status.FAIL, strict.status());
-            assertTrue(strict.detail().contains("Managed schema column is missing"));
-
-            var disabled = ManagedAgentPreflight.schemaCheck(
-                    connection,
-                    "7",
-                    ManagedSchema.ValidationOptions.forPhaseTimingsPersistence(false));
-            assertEquals(ManagedAgentPreflight.Status.PASS, disabled.status());
-        }
-    }
 }

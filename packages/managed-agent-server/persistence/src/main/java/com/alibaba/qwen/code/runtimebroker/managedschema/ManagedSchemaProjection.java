@@ -223,25 +223,4 @@ public enum ManagedSchemaProjection {
     public String columns(String alias) {
         return alias + "." + columns.replace(", ", ", " + alias + ".");
     }
-
-    public String columnsWithout(String excludedColumn) {
-        return columnsWithout(null, excludedColumn);
-    }
-
-    public String columnsWithout(String alias, String excludedColumn) {
-        StringBuilder result = new StringBuilder(columns.length());
-        for (String column : columns.split(", ")) {
-            if (column.equals(excludedColumn)) {
-                continue;
-            }
-            if (!result.isEmpty()) {
-                result.append(", ");
-            }
-            if (alias != null) {
-                result.append(alias).append('.');
-            }
-            result.append(column);
-        }
-        return result.toString();
-    }
 }

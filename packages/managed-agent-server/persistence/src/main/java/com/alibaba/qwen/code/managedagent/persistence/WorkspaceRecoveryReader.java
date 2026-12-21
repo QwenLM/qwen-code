@@ -7,7 +7,6 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceRecoveryP
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -298,10 +297,7 @@ final class WorkspaceRecoveryReader {
     }
 
     private void verifyExecution(JsonNode binding) {
-        var executions = WorkspaceOperations.rows(jdbc, "SELECT "
-                        + ManagedSchemaProjection.TOOL_EXECUTION.columnsWithout(
-                                "e", ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON)
-                        + ", b.tenant_id AS original_tenant, b.workspace_id AS original_workspace,"
+        var executions = WorkspaceOperations.rows(jdbc, "SELECT " + ManagedSchemaProjection.TOOL_EXECUTION.columns("e") + ", b.tenant_id AS original_tenant, b.workspace_id AS original_workspace,"
                 + " b.runtime_generation AS original_generation FROM ma_tool_execution e JOIN ma_runtime_binding b"
                 + " ON b.binding_id = e.binding_id WHERE e.execution_call_id = ? AND b.binding_id = ?",
                 text(binding, "executionCallId"), text(binding, "runtimeBindingId"));

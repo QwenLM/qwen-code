@@ -11,7 +11,6 @@ import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolHoldRow;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.alibaba.qwen.code.runtimebroker.transport.ManagedHoldFamily;
 
 import javax.sql.DataSource;
@@ -58,26 +57,19 @@ public final class JdbcToolExecutionRepository
     private final JdbcToolExecutionPhaseTimings phaseTimings;
 
     public JdbcToolExecutionRepository(DataSource dataSource) {
-        this(dataSource, true);
-    }
-
-    public JdbcToolExecutionRepository(DataSource dataSource, boolean phaseTimingsPersistenceEnabled) {
-        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        this.holds = new JdbcToolExecutionHolds(this.dataSource);
-        this.phaseTimings = new JdbcToolExecutionPhaseTimings(
-                this.dataSource, phaseTimingsPersistenceEnabled);
+        this(dataSource, null, true);
     }
 
     public JdbcToolExecutionRepository(
             DataSource dataSource, JdbcRuntimeBindingRepository csiBindings) {
-        this(dataSource, true);
+        this(dataSource, csiBindings, true);
     }
 
-    public JdbcToolExecutionRepository(
-            DataSource dataSource,
-            JdbcRuntimeBindingRepository csiBindings,
-            boolean phaseTimingsPersistenceEnabled) {
-        this(dataSource, phaseTimingsPersistenceEnabled);
+    public JdbcToolExecutionRepository(DataSource dataSource,
+            JdbcRuntimeBindingRepository csiBindings, boolean phaseTimingsPersistenceEnabled) {
+        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.holds = new JdbcToolExecutionHolds(this.dataSource);
+        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource, phaseTimingsPersistenceEnabled);
     }
 
     static void abandonByBinding(Connection connection, RuntimeBindingRecord binding)
@@ -130,10 +122,7 @@ public final class JdbcToolExecutionRepository
         List<ToolExecutionRecord> result = new ArrayList<>();
         try (PreparedStatement statement =
                 connection.prepareStatement(
-                        "SELECT "
-                                + ManagedSchemaProjection.TOOL_EXECUTION.columnsWithout(
-                                        "e", ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON)
-                                + ", b.isolation_class, b.isolation_key, "
+                        "SELECT " + ManagedSchemaProjection.TOOL_EXECUTION.columns("e") + ", b.isolation_class, b.isolation_key, "
                                 + JdbcRuntimeBindingRepository.REQUEST_COLUMNS_AS_B
                                 + " FROM ma_tool_execution e JOIN ma_runtime_binding b ON b.binding_id = e.binding_id WHERE b.tenant_id = ? AND e.harness_session_id = ? ORDER BY e.execution_call_id FOR UPDATE")) {
             JdbcRepositorySupport.setIdentity(statement, 1, tenantId);

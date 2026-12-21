@@ -145,7 +145,7 @@ Managed Agent 服务端的顶层设置：内置 agent 的修订号、存储的 A
 | 属性 | 环境变量 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | 布尔 | `true` | 只读 Turn、Tool 与组件耗时诊断响应是否暴露从持久化 `traceparent` 元数据中提取并校验过的 32 位小写十六进制 W3C `traceId`（以及据此渲染的 `traceUrl`）。设为 false 时 `traceId` 与 `traceUrl` 一律返回 `null`；`tracestate` 与 `spanId` 永远不会暴露。 |
-| `phase-timings-persistence-enabled` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED` | 布尔 | `true` | 是否在执行热路径持久化 Turn 与 Tool 阶段耗时（`ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`）并由 Turn 与 Tool 诊断接口读取。默认 `true`。当外部 OpenTelemetry 后端已承接耗时拆解、希望避免额外阶段耗时 SQL 时可设为 `false`：OpenTelemetry Span、属性、指标及持久化 `traceparent` 传播仍由各自配置独立控制。关闭后，在 `qwen.managed-agent.schema.initialize-enabled=false` 校验外部管理的数据库结构时允许缺失任一或全部 `phase_timings_json` 列（已存在的列仍按严格规则校验，其他无关结构不匹配仍拒绝），保留 V7 迁移、Flyway 历史与已有数据；Turn 与 Tool 诊断接口不再查询 `phase_timings_json` 并一致返回 `phaseTimings: null`（Turn 诊断在存在可见 `traceId` 时返回 `availability: "partial"`，否则返回 `"unsupported"`，同时保持会话权限校验与 `expose-trace-id` 规则）；Web Shell Trajectory 平滑降级为 P0 粗粒度 Turn 阶段、执行器实测工具 `executionDurationMs` 以及可选 `traceId` 钻取。若需在外部管理的数据库上重新启用该开关，须先补齐 V7 结构列（`ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`，可空 `VARCHAR(1024)`）。 |
+| `phase-timings-persistence-enabled` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED` | 布尔 | `true` | 是否在执行过程中将 Turn 与 Tool 阶段耗时写入 `ma_turn.phase_timings_json` 与 `ma_tool_execution.phase_timings_json`（包括审批等待耗时回填）。已由外部 OpenTelemetry 后端提供耗时拆解时可设为 `false`，省去这部分 SQL；OpenTelemetry Span、指标与 `traceparent` 传播不受影响。关闭期间，Turn 与 Tool 诊断接口对新的 Turn 与 Tool 返回 `phaseTimings: null`，此前已记录的耗时仍可查看。这两列仍是必需的数据库结构。 |
 
 ## `qwen.managed-agent.dispatch`
 

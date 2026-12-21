@@ -218,16 +218,6 @@ final class ManagedSchemaCatalog {
     static void validate(
             Connection connection, ParsedDdl parsed, Set<String> expectedTables)
             throws SQLException {
-        validate(connection, parsed, expectedTables, ManagedSchema.ValidationOptions.STRICT);
-    }
-
-    static void validate(
-            Connection connection,
-            ParsedDdl parsed,
-            Set<String> expectedTables,
-            ManagedSchema.ValidationOptions options)
-            throws SQLException {
-        Objects.requireNonNull(options, "options");
         Map<String, String> actual = tables(connection);
         if (!actual.keySet().equals(expectedTables)
                 || actual.values().stream()
@@ -267,7 +257,7 @@ final class ManagedSchemaCatalog {
         ManagedSchemaCatalogSnapshot snapshot = ManagedSchemaCatalogSnapshot.load(
                 connection, expectedTables, schema, product, mariaDb);
         for (TableSpec table : parsed.tables().values()) {
-            validateColumns(snapshot, table, options);
+            validateColumns(snapshot, table);
             verifyGeneratedColumns(table.name(), table.columns(), snapshot.generatedExpressions(table.name()));
             validateKeys(snapshot, table, externalIndexes.getOrDefault(table.name(), List.of()));
             verifyChecks(product, table.name(), table.checks(), snapshot.checks(table.name()));
@@ -277,10 +267,7 @@ final class ManagedSchemaCatalog {
         }
     }
 
-    private static void validateColumns(
-            ManagedSchemaCatalogSnapshot snapshot,
-            TableSpec table,
-            ManagedSchema.ValidationOptions options)
+    private static void validateColumns(ManagedSchemaCatalogSnapshot snapshot, TableSpec table)
             throws SQLException {
         String name = table.name();
         Map<String, ColumnMeta> actual = snapshot.columns(name);
@@ -305,10 +292,6 @@ final class ManagedSchemaCatalog {
             }
             ColumnMeta meta = actual.get(key);
             if (meta == null) {
-                if (!options.requirePhaseTimingsColumns() && isPhaseTimingsColumn(name, key)) {
-                    expected.remove(key);
-                    continue;
-                }
                 throw new SQLException("Managed schema column is missing: " + name + "." + key);
             }
             if (!compatibleType(column.type(), meta.dataType())) {
@@ -356,11 +339,6 @@ final class ManagedSchemaCatalog {
                             + " actual="
                             + actual.keySet());
         }
-    }
-
-    private static boolean isPhaseTimingsColumn(String table, String column) {
-        return ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON.equals(column)
-                && ("ma_turn".equals(table) || "ma_tool_execution".equals(table));
     }
 
     private static void validateKeys(

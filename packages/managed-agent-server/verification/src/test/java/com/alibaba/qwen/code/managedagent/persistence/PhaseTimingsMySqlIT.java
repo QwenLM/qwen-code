@@ -1,12 +1,9 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
-import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolExecutionPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ToolPhaseTimings;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseDiagnostics;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
-import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessRules;
-import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
@@ -28,8 +25,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
-import java.sql.Connection;
-import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -37,8 +32,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.Mockito.mock;
 
 class PhaseTimingsMySqlIT {
     private static final ObjectMapper JSON = new ObjectMapper();
@@ -270,186 +263,6 @@ class PhaseTimingsMySqlIT {
         assertThat(executions.listPhaseDiagnosticsBySession(" ", SESSION)).isEmpty();
         assertThat(executions.listPhaseDiagnosticsByToolCalls("unknown-tenant", SESSION, List.of("call-shared")))
                 .isEmpty();
-    }
-
-    @Test
-    void externallyManagedMysqlSchemaFourColumnMatrixAndDisabledReadsWithoutFlywayHistory()
-            throws Exception {
-        ManagedSchema.ValidationOptions disabledValidation =
-                ManagedSchema.ValidationOptions.forPhaseTimingsPersistence(false);
-        for (boolean hasTurnCol : new boolean[] {true, false}) {
-            for (boolean hasToolCol : new boolean[] {true, false}) {
-                try (var externalDb = new IsolatedManagedSchemaMySqlTestDatabase()) {
-                    DataSource extSource = externalDb.source();
-                    // Initialize canonical schema directly without Flyway history to simulate externally managed DB.
-                    ManagedSchema.initialize(extSource);
-                    JdbcTemplate extJdbc = new ManagedSchemaJdbcTemplate(extSource);
-                    assertThat(extJdbc.queryForList(
-                            "SELECT TABLE_NAME FROM INFORMATION_SCHEMA.TABLES"
-                                    + " WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'flyway_schema_history'",
-                            String.class)).isEmpty();
-                    if (!hasTurnCol) {
-                        extJdbc.execute("ALTER TABLE ma_turn DROP COLUMN phase_timings_json");
-                    }
-                    if (!hasToolCol) {
-                        extJdbc.execute("ALTER TABLE ma_tool_execution DROP COLUMN phase_timings_json");
-                    }
-
-                    // Disabled mode accepts all four column combinations.
-                    ManagedSchema.validate(extSource, disabledValidation);
-
-                    // Enabled (strict) mode accepts only (present, present) and fails on either missing column.
-                    if (hasTurnCol && hasToolCol) {
-                        ManagedSchema.validate(extSource);
-                    } else {
-                        String missingCol = !hasTurnCol
-                                ? "ma_turn.phase_timings_json"
-                                : "ma_tool_execution.phase_timings_json";
-                        assertThatThrownBy(() -> ManagedSchema.validate(extSource))
-                                .isInstanceOf(IllegalStateException.class)
-                                .rootCause()
-                                .hasMessageContaining("Managed schema column is missing: " + missingCol);
-                    }
-
-                    // Exercise real Turn & Tool reads and diagnostics on the (absent, absent) schema.
-                    if (!hasTurnCol && !hasToolCol) {
-                        verifyDisabledMysqlQueriesWithoutColumns(extSource, extJdbc);
-
-                        // Re-applying V7 columns restores strict validation compatibility.
-                        extJdbc.execute("ALTER TABLE ma_turn ADD COLUMN phase_timings_json VARCHAR(1024)");
-                        extJdbc.execute("ALTER TABLE ma_tool_execution ADD COLUMN phase_timings_json VARCHAR(1024)");
-                        ManagedSchema.validate(extSource);
-                    }
-
-                    // Any present phase_timings_json column with wrong width/nullability must still be rejected.
-                    if (hasTurnCol) {
-                        extJdbc.execute("ALTER TABLE ma_turn MODIFY COLUMN phase_timings_json VARCHAR(256)");
-                        assertThatThrownBy(() -> ManagedSchema.validate(extSource, disabledValidation))
-                                .isInstanceOf(IllegalStateException.class)
-                                .rootCause()
-                                .hasMessageContaining("Managed schema identity width differs: ma_turn.phase_timings_json");
-                        extJdbc.execute("ALTER TABLE ma_turn MODIFY COLUMN phase_timings_json VARCHAR(1024)");
-                    }
-                    if (hasToolCol) {
-                        extJdbc.execute("ALTER TABLE ma_tool_execution MODIFY COLUMN phase_timings_json VARCHAR(1024) NOT NULL");
-                        assertThatThrownBy(() -> ManagedSchema.validate(extSource, disabledValidation))
-                                .isInstanceOf(IllegalStateException.class)
-                                .rootCause()
-                                .hasMessageContaining("Managed schema column nullability differs: ma_tool_execution.phase_timings_json");
-                        extJdbc.execute("ALTER TABLE ma_tool_execution MODIFY COLUMN phase_timings_json VARCHAR(1024) NULL");
-                    }
-
-                    // Unrelated schema mismatches remain rejected in disabled mode.
-                    extJdbc.execute("ALTER TABLE ma_turn DROP COLUMN traceparent");
-                    assertThatThrownBy(() -> ManagedSchema.validate(extSource, disabledValidation))
-                            .isInstanceOf(IllegalStateException.class)
-                            .rootCause()
-                            .hasMessageContaining("Managed schema column is missing: ma_turn.traceparent");
-                }
-            }
-        }
-    }
-
-    @Test
-    void disablingPersistenceOnFlywayManagedMysqlPreservesV7HistoryAndExistingData() {
-        AgentTurnPhaseTimings enabledTurns = new AgentTurnPhaseTimings(jdbc, true);
-        JdbcToolExecutionRepository enabledTools = prepareToolExecution("exec-keep", "call-keep");
-        enabledTurns.mergeTurnPhaseTimings(TENANT, SESSION, "turn",
-                new TurnPhaseTimings(12L, 34L, 56L, null, 1));
-        enabledTools.mergePhaseTimings("exec-keep", new ToolPhaseTimings(15L, 25L, 35L, 45L));
-        jdbc.update("UPDATE ma_turn SET traceparent = ? WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                TRACE_PARENT, TENANT, SESSION, "turn");
-        jdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
-                TRACE_PARENT, "exec-keep");
-
-        // Disabled mode ignores writes and returns phaseTimings=null while keeping traceId and DB rows intact.
-        AgentTurnPhaseTimings disabledTurns = new AgentTurnPhaseTimings(jdbc, false);
-        JdbcToolExecutionRepository disabledTools = new JdbcToolExecutionRepository(source, false);
-        disabledTurns.mergeTurnPhaseTimings(TENANT, SESSION, "turn",
-                new TurnPhaseTimings(999L, 999L, 999L, 999L, 9));
-        disabledTools.mergePhaseTimings("exec-keep", new ToolPhaseTimings(999L, 999L, 999L, 999L));
-
-        TurnPhaseDiagnostics turnDiag = disabledTurns.findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
-                .orElseThrow();
-        assertThat(turnDiag.phaseTimings()).isNull();
-        assertThat(turnDiag.traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
-
-        ToolExecutionPhaseDiagnostics toolDiag = disabledTools.findPhaseDiagnostics("exec-keep")
-                .orElseThrow();
-        assertThat(toolDiag.phaseTimings()).isNull();
-        assertThat(toolDiag.traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
-
-        // Flyway history (V1..V7) and pre-existing persisted timings remain untouched.
-        assertThat(jdbc.queryForList(
-                "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7");
-        assertThat(enabledTurns.findTurnPhaseDiagnostics(TENANT, SESSION, "turn")
-                .orElseThrow().phaseTimings())
-                .isEqualTo(new TurnPhaseTimings(12L, 34L, 56L, null, 1));
-        assertThat(enabledTools.findPhaseDiagnostics("exec-keep").orElseThrow().phaseTimings())
-                .isEqualTo(new ToolPhaseTimings(15L, 25L, 35L, 45L));
-    }
-
-    private static void verifyDisabledMysqlQueriesWithoutColumns(DataSource extSource, JdbcTemplate extJdbc)
-            throws Exception {
-        ManagedAgentProperties disabledProps = new ManagedAgentProperties();
-        disabledProps.getDiagnostics().setPhaseTimingsPersistenceEnabled(false);
-        ManagedAgentStore store = new ManagedAgentStore(
-                extJdbc, JSON, Clock.systemUTC(), events -> {},
-                new JdbcManagedWorkspaceRegistry(extJdbc),
-                disabledProps, mock(HarnessRules.class), null,
-                new JdbcManagedSessionSkills(extJdbc, JSON, new RequestDigests(), null),
-                null, null, null, null, null, null, null, null, null, null);
-        var created = store.insertSessionCommand(
-                TENANT, "actor", "create_session", "idem-mysql-nocol",
-                "req-mysql-nocol", "qwen-code", null, "NoCol",
-                List.of(Map.of("type", "text", "text", "hi")),
-                "payload-mysql-nocol", null);
-        extJdbc.update("UPDATE ma_turn SET traceparent = ? WHERE turn_id = ?",
-                TRACE_PARENT, created.turnId());
-
-        // Non-diagnostic Turn readers (findTurn, findLeasedTurn) work without phase_timings_json.
-        assertThat(store.findTurn(TENANT, created.sessionId(), created.turnId())).isPresent();
-        assertThat(store.findLeasedTurn(TENANT, created.sessionId(), created.turnId())).isPresent();
-        store.mergeTurnPhaseTimings(TENANT, created.sessionId(), created.turnId(),
-                new TurnPhaseTimings(10L, 20L, 30L, 40L, 2));
-        TurnPhaseDiagnostics turnDiag = store.findTurnPhaseDiagnostics(
-                TENANT, created.sessionId(), created.turnId()).orElseThrow();
-        assertThat(turnDiag.phaseTimings()).isNull();
-        assertThat(turnDiag.traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
-        assertThat(store.listTurnPhaseDiagnostics(TENANT, created.sessionId())).hasSize(1);
-
-        // Non-diagnostic Tool readers and diagnostics work without phase_timings_json.
-        JdbcRuntimeBindingRepository bindings = new JdbcRuntimeBindingRepository(
-                extSource, new AesGcmSecretProtector("test", new byte[32]));
-        RuntimeBindingRecord binding = bindings.findOrCreate(new RuntimeProvisionRequest(
-                new RuntimeScope(TENANT, "workspace", "1", "/workspace",
-                        WorkspaceExecutionProfile.MEASURED_CAPABILITY_DIGEST, "workspace"),
-                null, "local-process", "storage-nocol"));
-        JdbcToolExecutionRepository tools = new JdbcToolExecutionRepository(extSource, false);
-        tools.findOrCreate(new ToolExecutionRecord(
-                "exec-nocol", "idem-exec-nocol", binding.getBindingId(), binding.getGeneration(),
-                created.sessionId(), "rt-nocol", created.turnId(), "call-nocol",
-                "sha256:" + "a".repeat(64),
-                Map.of("sessionId", "rt-nocol", "promptId", created.turnId(),
-                        "callId", "call-nocol", "argsDigest", "sha256:" + "a".repeat(64)),
-                ToolExecutionRecord.State.PREPARED, null, null, 0L, false,
-                null, null, 0L, 0L, null));
-        extJdbc.update("UPDATE ma_tool_execution SET traceparent = ? WHERE execution_call_id = ?",
-                TRACE_PARENT, "exec-nocol");
-        tools.mergePhaseTimings("exec-nocol", new ToolPhaseTimings(1L, 2L, 3L, 4L));
-        ToolExecutionPhaseDiagnostics toolDiag = tools.findPhaseDiagnostics("exec-nocol").orElseThrow();
-        assertThat(toolDiag.phaseTimings()).isNull();
-        assertThat(toolDiag.traceId()).isEqualTo("0123456789abcdef0123456789abcdef");
-        assertThat(tools.listPhaseDiagnosticsBySession(TENANT, created.sessionId())).hasSize(1);
-        assertThat(tools.listPhaseDiagnosticsByToolCalls(TENANT, created.sessionId(), List.of("call-nocol")))
-                .hasSize(1);
-        try (Connection connection = extSource.getConnection()) {
-            connection.setAutoCommit(false);
-            assertThat(JdbcToolExecutionRepository.findHarnessExecutions(
-                    connection, TENANT, created.sessionId())).hasSize(1);
-            connection.rollback();
-        }
     }
 
     private JdbcToolExecutionRepository prepareToolExecution(String executionCallId, String callId) {

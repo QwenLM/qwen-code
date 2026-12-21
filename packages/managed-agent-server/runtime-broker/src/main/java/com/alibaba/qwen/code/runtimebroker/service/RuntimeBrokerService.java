@@ -138,10 +138,6 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
         bindingProvisioning.tracing().configureMetrics(metrics);
     }
 
-    public void configurePhaseTimingsPersistence(boolean enabled) {
-        bindingProvisioning.tracing().configurePhaseTimingsPersistence(enabled);
-    }
-
     public RuntimeBindingRecord findLatestBindingByHarnessSession(String tenantId, String harnessSessionId) {
         return bindingRegistry.findLatestBindingByHarnessSession(tenantId, harnessSessionId, true);
     }
@@ -604,7 +600,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
                                 "External Workspace admission is unavailable."));
                     }
                     return bindingProvisioning.ensureBinding(
-                            RuntimeBrokerSupport.provisionExternalWorkspaceRequest(provisioner, scope));
+                            provisionExternalWorkspaceRequest(scope));
                 })
                 .thenApply(BindingContext::record);
     }
@@ -1797,6 +1793,19 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     private RuntimeProvisionRequest provisionRequest(
             RuntimeScope scope, String harnessSessionId) {
         return RuntimeBrokerSupport.provisionRequest(provisioner, scope, harnessSessionId);
+    }
+
+    private RuntimeProvisionRequest provisionExternalWorkspaceRequest(RuntimeScope scope) {
+        RuntimeProvisionRequest request = provisionRequest(scope, null);
+        if (!WorkspaceExecutionProfile.isExternalWorkspaceRequest(request)
+                || !scope.equals(request.getScope())
+                || !"workspace".equals(request.getScope().getIsolationClass())
+                || request.getIsolationKey() != null
+                || !scope.getWorkspaceId().equals(request.getStorageId())) {
+            throw conflict("workspace_unavailable",
+                    "External Workspace placement is unavailable.");
+        }
+        return request;
     }
 
     private String nextExecutionId() {

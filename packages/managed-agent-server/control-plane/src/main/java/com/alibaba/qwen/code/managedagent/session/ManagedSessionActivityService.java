@@ -228,10 +228,9 @@ public class ManagedSessionActivityService {
 
     private ToolPhaseLookup loadToolPhases(String tenant, String sessionId, List<JsonNode> rawItems) {
         boolean exposeTraceId = resolveExposeTraceId();
-        boolean persistPhaseTimings = resolvePhaseTimingsPersistenceEnabled();
         ToolExecutionRepository repository = resolveToolExecutions();
-        if (repository == null || rawItems.isEmpty() || (!persistPhaseTimings && !exposeTraceId)) {
-            return new ToolPhaseLookup(Map.of(), Map.of(), exposeTraceId, persistPhaseTimings);
+        if (repository == null || rawItems.isEmpty()) {
+            return new ToolPhaseLookup(Map.of(), Map.of(), exposeTraceId);
         }
         Set<String> toolCallIds = new LinkedHashSet<>();
         Set<String> expectedExecutionCallIds = new LinkedHashSet<>();
@@ -266,7 +265,7 @@ public class ManagedSessionActivityService {
                     byExecutionCallId,
                     byToolCallId);
         }
-        return new ToolPhaseLookup(byExecutionCallId, byToolCallId, exposeTraceId, persistPhaseTimings);
+        return new ToolPhaseLookup(byExecutionCallId, byToolCallId, exposeTraceId);
     }
 
     private ToolExecutionRepository resolveToolExecutions() {
@@ -277,23 +276,12 @@ public class ManagedSessionActivityService {
     }
 
     private boolean resolveExposeTraceId() {
-        ManagedAgentSettings settings = resolveSettings();
+        ManagedAgentSettings settings = directSettings != null
+                ? directSettings
+                : (settingsProvider == null ? null : settingsProvider.getIfAvailable());
         return settings == null
                 || settings.getDiagnostics() == null
                 || settings.getDiagnostics().isExposeTraceId();
-    }
-
-    private boolean resolvePhaseTimingsPersistenceEnabled() {
-        ManagedAgentSettings settings = resolveSettings();
-        return settings == null
-                || settings.getDiagnostics() == null
-                || settings.getDiagnostics().isPhaseTimingsPersistenceEnabled();
-    }
-
-    private ManagedAgentSettings resolveSettings() {
-        return directSettings != null
-                ? directSettings
-                : (settingsProvider == null ? null : settingsProvider.getIfAvailable());
     }
 
     private static void indexToolDiagnostics(
@@ -329,12 +317,10 @@ public class ManagedSessionActivityService {
     private record ToolPhaseLookup(
             Map<String, ToolExecutionPhaseDiagnostics> byExecutionCallId,
             Map<String, List<ToolExecutionPhaseDiagnostics>> byToolCallId,
-            boolean exposeTraceId,
-            boolean persistPhaseTimings) {
+            boolean exposeTraceId) {
         void applyTo(ObjectNode item) {
             ToolExecutionPhaseDiagnostics matched = match(item);
-            ObjectNode timingsNode = !persistPhaseTimings || matched == null
-                    ? null : toToolPhaseTimingsNode(matched.phaseTimings());
+            ObjectNode timingsNode = matched == null ? null : toToolPhaseTimingsNode(matched.phaseTimings());
             if (timingsNode == null) {
                 item.putNull("phaseTimings");
             } else {

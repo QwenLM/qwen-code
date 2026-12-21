@@ -392,8 +392,6 @@ public class EmbeddedRuntimeBroker implements RuntimeWarmer,
                     transport, bindingRepository, sessionRepository,
                     executionRepository, UUID.randomUUID().toString(), LEASE,
                     LEASE, verifier, v3ResultWindow);
-            this.service.configurePhaseTimingsPersistence(
-                    properties.getDiagnostics().isPhaseTimingsPersistenceEnabled());
             if (jdbc != null) {
                 this.stageStore = new JdbcRuntimeStageStore(jdbc);
                 this.service.configureStageStore(this.stageStore);

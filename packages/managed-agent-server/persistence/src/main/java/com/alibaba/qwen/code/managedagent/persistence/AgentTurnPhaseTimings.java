@@ -82,9 +82,9 @@ final class AgentTurnPhaseTimings {
             return Optional.empty();
         }
         List<TurnPhaseDiagnostics> rows = jdbc.query(
-                "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
+                "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
-                this::mapRow,
+                AgentTurnPhaseTimings::mapRow,
                 tenantId, sessionId, turnId);
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
     }
@@ -94,10 +94,10 @@ final class AgentTurnPhaseTimings {
             return List.of();
         }
         return jdbc.query(
-                "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
+                "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ?"
                         + " ORDER BY gmt_create ASC, turn_id ASC",
-                this::mapRow,
+                AgentTurnPhaseTimings::mapRow,
                 tenantId, sessionId);
     }
 
@@ -129,26 +129,20 @@ final class AgentTurnPhaseTimings {
                 args[i + 2] = chunk.get(i);
             }
             results.addAll(jdbc.query(
-                    "SELECT " + diagnosticsSelectColumns() + " FROM ma_turn"
+                    "SELECT turn_id, prompt_id, phase_timings_json, traceparent FROM ma_turn"
                             + " WHERE tenant_id = ? AND session_id = ? AND prompt_id IN ("
                             + placeholders + ") ORDER BY gmt_create ASC, turn_id ASC",
-                    this::mapRow,
+                    AgentTurnPhaseTimings::mapRow,
                     args));
         }
         return List.copyOf(results);
     }
 
-    private String diagnosticsSelectColumns() {
-        return persistenceEnabled
-                ? "turn_id, prompt_id, phase_timings_json, traceparent"
-                : "turn_id, prompt_id, traceparent";
-    }
-
-    private TurnPhaseDiagnostics mapRow(ResultSet rs, int rowNum) throws SQLException {
+    private static TurnPhaseDiagnostics mapRow(ResultSet rs, int rowNum) throws SQLException {
         return new TurnPhaseDiagnostics(
                 rs.getString("turn_id"),
                 rs.getString("prompt_id"),
-                persistenceEnabled ? TurnPhaseTimings.parseOrNull(rs.getString("phase_timings_json")) : null,
+                TurnPhaseTimings.parseOrNull(rs.getString("phase_timings_json")),
                 TraceContext.extractTraceId(rs.getString("traceparent")));
     }
 }

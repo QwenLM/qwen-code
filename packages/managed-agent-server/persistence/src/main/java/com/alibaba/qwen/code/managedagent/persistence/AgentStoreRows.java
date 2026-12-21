@@ -16,7 +16,6 @@ import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
-import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -146,9 +145,6 @@ final class AgentStoreRows {
 
     static final List<String> ACTIVE_TURN_STATES = List.of(
             "ACCEPTED", "RUNNING", "CANCELLING");
-
-    private static final String TURN_COLUMNS =
-            ManagedSchemaProjection.TURN.columnsWithout(ManagedSchemaContract.COLUMN_PHASE_TIMINGS_JSON);
 
     static final String SESSION_WITH_STREAM =
             "SELECT " + ManagedSchemaProjection.SESSION.columns("ma_session") + ", es.last_sequence AS list_last_sequence, es.replay_floor_sequence AS list_floor_sequence, es.gmt_modified AS list_last_activity FROM ma_session LEFT JOIN ma_event_stream es ON es.tenant_id = ma_session.tenant_id AND es.session_id = ma_session.session_id AND es.stream_kind = 'SESSION' AND es.stream_id = ''";
@@ -285,14 +281,14 @@ final class AgentStoreRows {
     Optional<TurnRecord> findTurn(String tenantId, String sessionId,
             String turnId) {
         List<TurnRecord> rows = jdbc.query(
-                "SELECT " + TURN_COLUMNS + " FROM ma_turn WHERE tenant_id = ? AND"
+                "SELECT " + ManagedSchemaProjection.TURN.columns() + " FROM ma_turn WHERE tenant_id = ? AND"
                         + " session_id = ? AND turn_id = ?",
                 turnMapper, tenantId, sessionId, turnId);
         return rows.stream().findFirst();
     }
 
     Optional<LeasedTurn> findLeasedTurn(String tenantId, String sessionId, String turnId) {
-        return jdbc.query("SELECT " + TURN_COLUMNS + ", dispatch_lease_until >= "
+        return jdbc.query("SELECT " + ManagedSchemaProjection.TURN.columns() + ", dispatch_lease_until >= "
                         + ManagedSchemaTime.SQL_NOW + " AS lease_live FROM ma_turn"
                         + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
                 (result, row) -> new LeasedTurn(turnMapper.mapRow(result, row), result.getBoolean("lease_live")),
@@ -448,7 +444,7 @@ final class AgentStoreRows {
     TurnRecord requireTurnForUpdate(String tenantId,
             String sessionId, String turnId) {
         try {
-            return jdbc.queryForObject("SELECT " + TURN_COLUMNS + " FROM ma_turn"
+            return jdbc.queryForObject("SELECT " + ManagedSchemaProjection.TURN.columns() + " FROM ma_turn"
                             + " WHERE tenant_id = ? AND session_id = ? AND"
                             + " turn_id = ? FOR UPDATE",
                     turnMapper, tenantId, sessionId, turnId);
