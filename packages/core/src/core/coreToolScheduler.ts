@@ -4644,6 +4644,7 @@ export class CoreToolScheduler {
                   );
                 } else if (
                   (outcome.reason === 'external_write' ||
+                    outcome.reason === 'external_read' ||
                     outcome.reason === 'external_directory') &&
                   outcome.message
                 ) {
@@ -9511,6 +9512,7 @@ export class CoreToolScheduler {
                 );
               } else if (
                 outcome.reason === 'external_write' ||
+                outcome.reason === 'external_read' ||
                 outcome.reason === 'external_directory'
               ) {
                 debugLogger.warn(
@@ -9523,6 +9525,7 @@ export class CoreToolScheduler {
                 (isDenialFallbackReason(outcome.reason) ||
                   outcome.reason === 'classifier_unavailable' ||
                   outcome.reason === 'external_write' ||
+                  outcome.reason === 'external_read' ||
                   outcome.reason === 'external_directory' ||
                   (outcome.requiresHumanDecision === true &&
                     outcome.reason === 'safety_check'))
