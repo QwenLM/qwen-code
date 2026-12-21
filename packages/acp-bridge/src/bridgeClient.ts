@@ -1192,6 +1192,7 @@ export class BridgeClient implements Client {
       event: ModelRouteHealthEvent,
     ) => void,
     private readonly onUpdateAutofixWatch?: BridgeOptions['onUpdateAutofixWatch'],
+    private readonly onSessionReference?: BridgeOptions['onSessionReference'],
   ) {}
 
   private readonly subSessionQueries = new Map<string, AbortController>();
@@ -1858,7 +1859,7 @@ export class BridgeClient implements Client {
       const resolve = this.onResolveSubSessionWorkspace;
       if (!resolve) throw RequestError.methodNotFound(method);
 
-      const callerSessionId = this.requireSubSessionCaller(params);
+      const callerSessionId = this.requireCallerSessionId(params);
       const workspace = params['workspace'];
       if (!isSubSessionWorkspaceSelector(workspace)) {
         throw RequestError.invalidParams(
@@ -1880,6 +1881,47 @@ export class BridgeClient implements Client {
     }
     if (method === SERVE_CONTROL_EXT_METHODS.createSubSession) {
       return this.handleCreateSubSession(params);
+    }
+    if (method === SERVE_CONTROL_EXT_METHODS.sessionReference) {
+      if (!this.onSessionReference) throw RequestError.methodNotFound(method);
+      const callerSessionId = this.requireCallerSessionId(params);
+      const { promptId, sessionId, workspaceGeneration, cursor } = params;
+      if (
+        typeof promptId !== 'string' ||
+        !promptId ||
+        typeof sessionId !== 'string' ||
+        !sessionId ||
+        sessionId.toLowerCase() === callerSessionId.toLowerCase() ||
+        (workspaceGeneration !== undefined &&
+          (typeof workspaceGeneration !== 'string' || !workspaceGeneration)) ||
+        (cursor !== undefined &&
+          (!workspaceGeneration || typeof cursor !== 'string' || !cursor))
+      ) {
+        throw RequestError.invalidParams(
+          undefined,
+          'Invalid session reference',
+        );
+      }
+      const entry = this.resolveEntry(callerSessionId);
+      const active = () =>
+        entry?.sessionId === callerSessionId &&
+        this.ownsSession(callerSessionId) &&
+        this.resolveEntry(callerSessionId) === entry &&
+        entry.activePromptId === promptId &&
+        ownsActivePrompt(entry, promptId);
+      if (!active()) return {};
+      const result = await this.onSessionReference({
+        sessionId,
+        ...(workspaceGeneration ? { workspaceGeneration } : {}),
+        ...(cursor ? { cursor } : {}),
+      }).catch(() => undefined);
+      if (!active() || !result) return {};
+      if (!workspaceGeneration) {
+        return 'workspaceGeneration' in result
+          ? { workspaceGeneration: result.workspaceGeneration }
+          : {};
+      }
+      return 'text' in result ? result : {};
     }
     if (
       method === SERVE_CONTROL_EXT_METHODS.createCurrentSessionScheduledTask
@@ -2692,7 +2734,7 @@ export class BridgeClient implements Client {
         `\`name\` exceeds the ${MAX_SUB_SESSION_NAME_CHARS}-character limit`,
       );
     }
-    const callerSessionId = this.requireSubSessionCaller(params);
+    const callerSessionId = this.requireCallerSessionId(params);
     const workspace = params['workspace'];
     const workspaceGeneration = params['workspaceGeneration'];
     const requiresYolo = params['requiresYolo'];
@@ -2909,7 +2951,7 @@ export class BridgeClient implements Client {
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
     if (!this.onQuerySubSessions) throw RequestError.methodNotFound(method);
-    const callerSessionId = this.requireSubSessionCaller(params);
+    const callerSessionId = this.requireCallerSessionId(params);
     const { requestId, taskIds, mode, timeoutMs } = params;
     if (
       typeof requestId !== 'string' ||
@@ -2976,7 +3018,7 @@ export class BridgeClient implements Client {
     }
   }
 
-  private requireSubSessionCaller(params: Record<string, unknown>): string {
+  private requireCallerSessionId(params: Record<string, unknown>): string {
     const callerSessionId = params['callerSessionId'];
     if (
       typeof callerSessionId !== 'string' ||
