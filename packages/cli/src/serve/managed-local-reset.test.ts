@@ -850,5 +850,207 @@ describe.skipIf(process.platform === 'win32')(
         }
       }
     });
+
+    it('recovers from partial deletion of own post-commit displaced DB dir while still rejecting modified, added, foreign, pre-commit, or live-DB subsets', async () => {
+      setServeHost({ getVersion: async () => '0.30.9' });
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-reset-partial-rm-'),
+      );
+      const dataDir = path.join(temporary, 'managed-local');
+      const opened = await openManagedLocalState(dataDir, {
+        cliVersion: '0.30.9',
+      });
+      await opened.release();
+
+      const mvBytes = Buffer.from('MV-DB-CONTENT-V1');
+      const traceBytes = Buffer.from('TRACE-DB-LOG-V1');
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.mv.db'),
+        mvBytes,
+        {
+          mode: 0o600,
+        },
+      );
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+
+      // Perform a real committed reset first to obtain a valid 2-file archive + committed storage-meta.json.
+      const baseReset = await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(baseReset.archivePath).toBeDefined();
+      const archivePath = baseReset.archivePath!;
+      const ownDisplacedName = '.tmp-displaced-db-own-1111';
+      const ownDisplacedDir = path.join(dataDir, ownDisplacedName);
+      const markerPath = path.join(dataDir, '.reset-in-progress.json');
+      const writeMarker = async (displacedDbName?: string) => {
+        await writeFile(
+          markerPath,
+          JSON.stringify({
+            schemaVersion: 1,
+            archivePath,
+            startedAt: new Date().toISOString(),
+            hadDatabase: true,
+            hadWorkspaces: false,
+            ...(displacedDbName ? { displacedDbName } : {}),
+          }),
+          { mode: 0o600 },
+        );
+      };
+
+      // Simulate partial rm: managed.mv.db was already unlinked, only managed.trace.db remains in ownDisplacedDir.
+      await mkdir(ownDisplacedDir, { mode: 0o700 });
+      await writeFile(
+        path.join(ownDisplacedDir, 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+      await writeMarker(ownDisplacedName);
+
+      // Negative 1: same-length modified file inside own displaced dir must still be refused.
+      await writeFile(
+        path.join(ownDisplacedDir, 'managed.trace.db'),
+        Buffer.from('TRACE-DB-LOG-X9'),
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/SHA-256 digest mismatch/u);
+      await writeFile(
+        path.join(ownDisplacedDir, 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+
+      // Negative 2: unexpected extra file inside own displaced dir must still be refused.
+      const extraFile = path.join(ownDisplacedDir, 'unarchived.mv.db');
+      await writeFile(extraFile, 'extra', { mode: 0o600 });
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/unexpected file "unarchived\.mv\.db"/u);
+      await rm(extraFile, { force: true });
+
+      // Negative 3: foreign displaced dir name holding a subset must still require exact file count.
+      const foreignDir = path.join(dataDir, '.tmp-displaced-db-foreign-9999');
+      await mkdir(foreignDir, { mode: 0o700 });
+      await writeFile(path.join(foreignDir, 'managed.trace.db'), traceBytes, {
+        mode: 0o600,
+      });
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/file count differs/u);
+      await rm(foreignDir, { recursive: true, force: true });
+
+      // Negative 4: pre-commit state (storage-meta.json not yet pointing at archivePath) must still reject subset.
+      const committedMetaRaw = await readFile(
+        path.join(dataDir, 'storage-meta.json'),
+        'utf8',
+      );
+      await writeFile(
+        path.join(dataDir, 'storage-meta.json'),
+        JSON.stringify({ schemaVersion: 1 }),
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/file count differs/u);
+      await writeFile(
+        path.join(dataDir, 'storage-meta.json'),
+        committedMetaRaw,
+        { mode: 0o600 },
+      );
+
+      // Negative 5: live database/ holding only a subset (1 of 2 files) must still require exact match.
+      await writeFile(
+        path.join(dataDir, 'database', 'managed.trace.db'),
+        traceBytes,
+        { mode: 0o600 },
+      );
+      await expect(
+        resetManagedLocalStorageBeforeStartup(dataDir),
+      ).rejects.toThrow(/live database\/ diverged from archive/u);
+      await rm(path.join(dataDir, 'database', 'managed.trace.db'), {
+        force: true,
+      });
+
+      // Positive 1: committed reset + intact 1-of-2 subset in own displaced dir succeeds and cleans up.
+      const recoveredSubset =
+        await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(recoveredSubset.archivePath).toBe(archivePath);
+      expect((await readdir(dataDir)).includes(ownDisplacedName)).toBe(false);
+      expect((await readdir(dataDir)).includes('.reset-in-progress.json')).toBe(
+        false,
+      );
+      expect(
+        await readFile(path.join(archivePath, 'database', 'managed.mv.db')),
+      ).toEqual(mvBytes);
+      expect(
+        await readFile(path.join(archivePath, 'database', 'managed.trace.db')),
+      ).toEqual(traceBytes);
+
+      // Positive 2: committed reset + empty own displaced dir (all files unlinked, only rmdir failed) also succeeds.
+      await mkdir(ownDisplacedDir, { mode: 0o700 });
+      await writeMarker(ownDisplacedName);
+      const recoveredEmpty =
+        await resetManagedLocalStorageBeforeStartup(dataDir);
+      expect(recoveredEmpty.archivePath).toBe(archivePath);
+      expect((await readdir(dataDir)).includes(ownDisplacedName)).toBe(false);
+      expect((await readdir(dataDir)).includes('.reset-in-progress.json')).toBe(
+        false,
+      );
+
+      // Positive 3 (macOS real chflags uchg reproduction): only managed.trace.db immutable -> managed.mv.db unlinked, trace returns EPERM -> nouchg -> retry finishes & boots.
+      if (process.platform === 'darwin') {
+        await writeFile(
+          path.join(dataDir, 'database', 'managed.mv.db'),
+          mvBytes,
+          { mode: 0o600 },
+        );
+        const tracePath = path.join(dataDir, 'database', 'managed.trace.db');
+        await writeFile(tracePath, traceBytes, { mode: 0o600 });
+        const lockFlag = spawnSync('chflags', ['uchg', tracePath]);
+        if (lockFlag.status === 0) {
+          let lockedDisplacedTrace: string | undefined;
+          try {
+            await expect(
+              resetManagedLocalStorageBeforeStartup(dataDir),
+            ).rejects.toThrow(/EPERM|EACCES/u);
+            const entries = await readdir(dataDir);
+            expect(entries).toContain('.reset-in-progress.json');
+            const marker = JSON.parse(await readFile(markerPath, 'utf8')) as {
+              archivePath: string;
+              displacedDbName?: string;
+            };
+            expect(marker.displacedDbName).toBeDefined();
+            const displacedPath = path.join(dataDir, marker.displacedDbName!);
+            expect(await readdir(displacedPath)).toEqual(['managed.trace.db']);
+            lockedDisplacedTrace = path.join(displacedPath, 'managed.trace.db');
+            expect(
+              spawnSync('chflags', ['nouchg', lockedDisplacedTrace]).status,
+            ).toBe(0);
+            lockedDisplacedTrace = undefined;
+            const afterUchg =
+              await resetManagedLocalStorageBeforeStartup(dataDir);
+            expect(afterUchg.archivePath).toBe(marker.archivePath);
+            expect(
+              (await readdir(dataDir)).includes(marker.displacedDbName!),
+            ).toBe(false);
+            expect(
+              (await readdir(dataDir)).includes('.reset-in-progress.json'),
+            ).toBe(false);
+            const reopenedAfterUchg = await openManagedLocalState(dataDir, {
+              cliVersion: '0.30.9',
+            });
+            await reopenedAfterUchg.release();
+          } finally {
+            if (lockedDisplacedTrace) {
+              spawnSync('chflags', ['nouchg', lockedDisplacedTrace]);
+            }
+            spawnSync('chflags', ['nouchg', tracePath]);
+          }
+        }
+      }
+    });
   },
 );

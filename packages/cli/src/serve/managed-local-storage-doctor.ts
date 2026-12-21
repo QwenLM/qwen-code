@@ -33,12 +33,15 @@ const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
 const MAX_DIAGNOSTIC_LOG_BYTES = 64 * 1024;
 const MAX_CONTROL_FILE_BYTES = 16 * 1024;
 
+const DISPLACED_DB_DIR_NAME_PATTERN = /^\.tmp-displaced-db-[a-zA-Z0-9-]+$/u;
+
 interface ResetInProgressMarker {
   schemaVersion: 1;
   archivePath: string;
   startedAt: string;
   hadDatabase: boolean;
   hadWorkspaces: boolean;
+  displacedDbName?: string;
 }
 
 export type ManagedLocalBackupKind =
@@ -869,13 +872,17 @@ async function readResetInProgressMarker(
     const startedAt = parsed['startedAt'];
     const hadDatabase = parsed['hadDatabase'];
     const hadWorkspaces = parsed['hadWorkspaces'];
+    const displacedDbName = parsed['displacedDbName'];
     if (
       typeof archivePath !== 'string' ||
       !archivePath.trim() ||
       typeof startedAt !== 'string' ||
       !startedAt.trim() ||
       typeof hadDatabase !== 'boolean' ||
-      typeof hadWorkspaces !== 'boolean'
+      typeof hadWorkspaces !== 'boolean' ||
+      (displacedDbName !== undefined &&
+        (typeof displacedDbName !== 'string' ||
+          !DISPLACED_DB_DIR_NAME_PATTERN.test(displacedDbName)))
     ) {
       return { kind: 'corrupt', markerPath };
     }
@@ -895,6 +902,7 @@ async function readResetInProgressMarker(
         startedAt,
         hadDatabase,
         hadWorkspaces,
+        ...(displacedDbName !== undefined ? { displacedDbName } : {}),
       },
     };
   } catch {
@@ -1868,12 +1876,12 @@ async function replaceDatabaseDirectoryWithRollback(
   stagedDbDir: string,
   commitMetadata: () => Promise<void>,
   rollbackMetadata?: () => Promise<void>,
-  options?: { deferDisplacedCleanup?: boolean },
+  options?: { deferDisplacedCleanup?: boolean; displacedDbName?: string },
 ): Promise<{ displacedDbDir?: string }> {
   const liveDbDir = path.join(canonicalDir, 'database');
   const displacedDbDir = path.join(
     canonicalDir,
-    `.tmp-displaced-db-${randomUUID()}`,
+    options?.displacedDbName ?? `.tmp-displaced-db-${randomUUID()}`,
   );
   const hasLiveDb = await assertNotSymlinkIfExists(liveDbDir);
   if (hasLiveDb) {
@@ -2095,6 +2103,7 @@ async function listDisplacedDatabaseDirs(
 async function compareDatabaseDirectoryToArchive(
   dirPath: string,
   manifest: ManagedLocalBackupManifest,
+  options?: { allowSubset?: boolean },
 ): Promise<{ matches: boolean; reason?: string }> {
   const expected = new Map<string, { bytes: number; sha256: string }>();
   for (const entry of manifest.files) {
@@ -2106,7 +2115,7 @@ async function compareDatabaseDirectoryToArchive(
     }
   }
   const actualEntries = (await readdir(dirPath)).sort();
-  if (actualEntries.length !== expected.size) {
+  if (!options?.allowSubset && actualEntries.length !== expected.size) {
     return {
       matches: false,
       reason: `file count differs (directory has ${actualEntries.length}, archive has ${expected.size})`,
@@ -2255,10 +2264,23 @@ export async function archiveAndResetManagedLocalDatabase(
           );
         }
       }
+      const resetAlreadyCommitted =
+        existingMeta?.lastArchiveResetPath === existingArchive &&
+        dbFiles.length === 0 &&
+        !hasWorkspacesContent;
       for (const displacedDir of displacedDbDirs) {
+        const isOwnDisplacedDir =
+          interruptedMarker.marker.displacedDbName !== undefined &&
+          path.basename(displacedDir) ===
+            interruptedMarker.marker.displacedDbName;
+        // Only allow a verified subset (including empty dir after partial rm)
+        // when the reset was already committed and this directory is the exact
+        // displaced DB recorded for this reset; pre-commit and foreign dirs
+        // still require an exact 1:1 file-set match.
         const displacedMatch = await compareDatabaseDirectoryToArchive(
           displacedDir,
           manifest,
+          { allowSubset: resetAlreadyCommitted && isOwnDisplacedDir },
         );
         if (!displacedMatch.matches) {
           throw new Error(
@@ -2348,6 +2370,12 @@ export async function archiveAndResetManagedLocalDatabase(
     }
 
     lock.assertHeld();
+    const plannedDisplacedDbName =
+      dbFiles.length > 0
+        ? (interruptedMarker.kind === 'valid' &&
+            interruptedMarker.marker.displacedDbName) ||
+          `.tmp-displaced-db-${randomUUID()}`
+        : undefined;
     if (interruptedMarker.kind === 'absent') {
       const marker: ResetInProgressMarker = {
         schemaVersion: 1,
@@ -2355,9 +2383,20 @@ export async function archiveAndResetManagedLocalDatabase(
         startedAt: now.toISOString(),
         hadDatabase: dbFiles.length > 0,
         hadWorkspaces: hasWorkspacesContent,
+        ...(plannedDisplacedDbName
+          ? { displacedDbName: plannedDisplacedDbName }
+          : {}),
       };
       await writeJsonAtomically(markerPath, marker);
       markerWrittenInThisAttempt = true;
+    } else if (
+      plannedDisplacedDbName &&
+      !interruptedMarker.marker.displacedDbName
+    ) {
+      await writeJsonAtomically(markerPath, {
+        ...interruptedMarker.marker,
+        displacedDbName: plannedDisplacedDbName,
+      });
     }
 
     await mkdir(emptyDbDir, { mode: OWNER_DIRECTORY });
@@ -2416,7 +2455,10 @@ export async function archiveAndResetManagedLocalDatabase(
         emptyDbDir,
         commitMetadata,
         rollbackAll,
-        { deferDisplacedCleanup: true },
+        {
+          deferDisplacedCleanup: true,
+          displacedDbName: plannedDisplacedDbName,
+        },
       );
       currentDisplacedDbDir = swapped.displacedDbDir;
     } else {
