@@ -520,6 +520,14 @@ export async function createManagedGitlabClient(
       // into an already-read page. GitLab omits X-Total above 10,000 items,
       // so repeat multi-page scans there and require identical results before
       // committing the cursor.
+      //
+      // Budget / starvation: without X-Total this is ~4N GETs per poll (two
+      // full scans with per-page rechecks). Any churn between the two scans
+      // aborts fail-safe with zero cursor progress, so sustained churn at
+      // >10k scale can starve admission while each attempt spends the full
+      // request budget against the token's rate limit. A persisted
+      // last-committed signature or anomaly-gated confirmation is tracked in
+      // #21810; do not weaken the zero-loss confirmation here.
       if (firstScan.pages > 1 && !firstScan.totalObservedEverywhere) {
         const confirmation = await scan();
         if (confirmation.signature !== firstScan.signature) {

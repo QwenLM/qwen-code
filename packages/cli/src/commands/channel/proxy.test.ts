@@ -98,4 +98,30 @@ describe('createScopedProxyFetch', () => {
     expect(mocks.agentCtor).toHaveBeenCalledTimes(1);
     expect(mocks.destroy).toHaveBeenCalledTimes(1);
   });
+
+  it('still returns a buffered response when dispatcher.destroy rejects', async () => {
+    mocks.destroy.mockRejectedValueOnce(new Error('socket destroy failed'));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{"ok":true}', { status: 201 })),
+    );
+    const proxied = createScopedProxyFetch('http://proxy.internal:8080');
+    const response = await proxied('https://gitlab.example/api/v4/user');
+    expect(response.status).toBe(201);
+    expect(await response.json()).toEqual({ ok: true });
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves null-body responses (204) without reading a body', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { status: 204 })),
+    );
+    const proxied = createScopedProxyFetch('http://proxy.internal:8080');
+    const response = await proxied('https://gitlab.example/api/v4/user');
+    expect(response.status).toBe(204);
+    expect(response.body).toBeNull();
+    expect(await response.text()).toBe('');
+    expect(mocks.destroy).toHaveBeenCalledTimes(1);
+  });
 });

@@ -4,9 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.setConfig({ testTimeout: 20_000, hookTimeout: 20_000 });
@@ -534,6 +540,59 @@ describe('ManagedGitlabAdapter', () => {
     expect(
       logs.filter((line) => line.includes('other/project is not allowed')),
     ).toHaveLength(2);
+    await adapter.disconnect();
+  });
+
+  it('rolls back dedup-branch cursor advancement when persist fails and advances on retry', async () => {
+    const { adapter, logs, todosQueue, plane } = setup({
+      allowedProjects: ['owner/repo'],
+    });
+    mkdirSync(dirname(adapter.stateFile), { recursive: true });
+    writeFileSync(
+      adapter.stateFile,
+      JSON.stringify({
+        version: 1,
+        generation: 1,
+        cursor: {
+          initialized: true,
+          initialTodoId: 0,
+          lastTodoId: 0,
+          dispatchedTodos: ['gitlab:todo:5'],
+          skippedTodos: [],
+        },
+        pending: [],
+        outbound: [],
+      }),
+    );
+    await adapter.connect();
+
+    const storeSave = vi
+      .spyOn(
+        (adapter as unknown as { store: { save: (s: unknown) => void } }).store,
+        'save',
+      )
+      .mockImplementationOnce(() => {
+        throw new Error('ENOSPC');
+      });
+    todosQueue.push([makeTodo(5)]);
+    await adapter.tick();
+    storeSave.mockRestore();
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(0);
+    expect(
+      logs.some((line) =>
+        line.includes('could not persist cursor advancement past todo 5'),
+      ),
+    ).toBe(true);
+    expect(plane.admitted).toHaveLength(0);
+
+    todosQueue.push([makeTodo(5)]);
+    await adapter.tick();
+    expect(
+      JSON.parse(readFileSync(adapter.stateFile, 'utf8')).cursor.lastTodoId,
+    ).toBe(5);
+    expect(plane.admitted).toHaveLength(0);
     await adapter.disconnect();
   });
 

@@ -226,6 +226,18 @@ describe('ManagedGitlabStateStore', () => {
         },
       }),
     ).toBe(false);
+    expect(
+      validManagedGitlabState({
+        ...valid,
+        cursor: {
+          initialized: true,
+          initialTodoId: 5,
+          lastTodoId: 10,
+          dispatchedTodos: [],
+          skippedTodos: [9, 7],
+        },
+      }),
+    ).toBe(false);
 
     // Over-cap pending
     expect(
