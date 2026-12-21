@@ -25,6 +25,7 @@ import type {
   WebShellModelPickerMount,
 } from '../model-picker';
 import { WebShellPortalRootContext } from '../portalRoot';
+import { ModelChannelsEnabledContext } from '../ModelChannelsEnabledContext';
 import { ChatEditor } from './ChatEditor';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -195,6 +196,7 @@ function renderInto(
   root: Root,
   portalRoot: HTMLDivElement,
   props: RenderProps,
+  showModelChannels = true,
 ) {
   const { customization, language = 'en', ...editorProps } = props;
   act(() => {
@@ -202,14 +204,16 @@ function renderInto(
       <WebShellPortalRootContext.Provider value={portalRoot}>
         <WebShellCustomizationProvider value={customization ?? {}}>
           <I18nProvider language={language}>
-            <ChatEditor
-              onSubmit={() => undefined}
-              commands={[]}
-              showChatWidthToggle={false}
-              currentMode="default"
-              currentModel="qwen"
-              {...editorProps}
-            />
+            <ModelChannelsEnabledContext.Provider value={showModelChannels}>
+              <ChatEditor
+                onSubmit={() => undefined}
+                commands={[]}
+                showChatWidthToggle={false}
+                currentMode="default"
+                currentModel="qwen"
+                {...editorProps}
+              />
+            </ModelChannelsEnabledContext.Provider>
           </I18nProvider>
         </WebShellCustomizationProvider>
       </WebShellPortalRootContext.Provider>,
@@ -217,7 +221,7 @@ function renderInto(
   });
 }
 
-function renderChatEditor(props: RenderProps) {
+function renderChatEditor(props: RenderProps, showModelChannels = true) {
   const container = document.createElement('div');
   container.dataset.webShellRoot = '';
   const portalRoot = document.createElement('div');
@@ -225,7 +229,7 @@ function renderChatEditor(props: RenderProps) {
   document.body.append(container, portalRoot);
   const root = createRoot(container);
   mounted.push({ root, container, portalRoot });
-  renderInto(root, portalRoot, props);
+  renderInto(root, portalRoot, props, showModelChannels);
   return container;
 }
 
@@ -272,6 +276,191 @@ describe('ChatEditor model hover card and mobile slider', () => {
     );
   const row = (id: string) =>
     document.querySelector<HTMLButtonElement>(`[data-model-id="${id}"]`)!;
+
+  it('cancels alias editing with Escape without closing the model popover', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'shared-model(openai)',
+      availableModels: [
+        {
+          id: 'shared-model(openai)',
+          label: 'Shared Model',
+          channelKey,
+        },
+      ],
+    });
+    open(container);
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-channel-alias]')!
+        .click(),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-channel-input]',
+    )!;
+    expect(input).toBeTruthy();
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(document.querySelector('[data-channel-input]')).toBeNull();
+    expect(document.activeElement).toBe(
+      document.querySelector('[data-channel-alias]'),
+    );
+    expect(
+      document.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+    expect(localStorage.getItem(`qwen.modelAlias.v1.${channelKey}`)).toBeNull();
+  });
+  it('preserves a composition Escape without closing the model popover', () => {
+    const channelKey = 'a'.repeat(64);
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'shared-model(openai)',
+      availableModels: [
+        {
+          id: 'shared-model(openai)',
+          label: 'Shared Model',
+          channelKey,
+        },
+      ],
+    });
+    open(container);
+    act(() =>
+      document
+        .querySelector<HTMLButtonElement>('[data-channel-alias]')!
+        .click(),
+    );
+    const input = document.querySelector<HTMLInputElement>(
+      '[data-channel-input]',
+    )!;
+    const event = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    Object.defineProperty(event, 'keyCode', { value: 229 });
+    act(() => {
+      input.dispatchEvent(event);
+    });
+    expect(event.defaultPrevented).toBe(false);
+    expect(document.querySelector('[data-channel-input]')).toBe(input);
+    expect(
+      document.querySelector('[data-web-shell-toolbar-popover]'),
+    ).not.toBeNull();
+  });
+  it('keeps channel identity and alias editing when a custom mount falls back', () => {
+    localStorage.clear();
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        {
+          id: 'model-a',
+          label: 'Studio',
+          channelKey: 'a'.repeat(64),
+        },
+        {
+          id: 'model-b',
+          label: 'Studio',
+          channelKey: 'b'.repeat(64),
+        },
+      ],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': () => null },
+        },
+      },
+    });
+    open(container);
+    const first = row('model-a');
+    const second = row('model-b');
+    expect(first.getAttribute('aria-label')).toBeNull();
+    expect(second.getAttribute('aria-label')).toBeNull();
+    expect(first.textContent).toContain('#aaaaaaaa');
+    expect(second.textContent).toContain('#bbbbbbbb');
+    expect(document.querySelectorAll('[data-channel-alias]')).toHaveLength(2);
+  });
+  it('mounts a channel custom row once and keeps channel details in its name', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Blue');
+    const dispose = vi.fn();
+    const mountRow = vi.fn((target: HTMLElement) => {
+      const node = document.createElement('span');
+      node.textContent = 'Custom';
+      target.append(node);
+      return {
+        update: vi.fn(),
+        dispose: () => {
+          node.remove();
+          dispose();
+        },
+      };
+    });
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [{ id: 'model-a', label: 'Studio', channelKey }],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': mountRow },
+        },
+      },
+    };
+    const container = renderChatEditor(props);
+    open(container);
+    expect(mountRow).toHaveBeenCalledTimes(1);
+    expect(dispose).not.toHaveBeenCalled();
+    expect(row('model-a').getAttribute('aria-label')).toContain(
+      'Studio Blue #aaaaaaaa',
+    );
+    rerenderChatEditor(container, props);
+    expect(mountRow).toHaveBeenCalledTimes(1);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+  it('falls back cleanly when a channel custom row update throws', () => {
+    localStorage.clear();
+    const dispose = vi.fn();
+    const mountRow = vi.fn(() => ({
+      update: () => {
+        throw new Error('update failed');
+      },
+      dispose,
+    }));
+    const props: RenderProps = {
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-a',
+      availableModels: [
+        { id: 'model-a', label: 'Studio', channelKey: 'b'.repeat(64) },
+        { id: 'model-b', label: 'Studio', channelKey: 'c'.repeat(64) },
+      ],
+      modelPickerScope: scope,
+      customization: {
+        modelPicker: {
+          displayContentByModelId: { 'model-a': mountRow },
+        },
+      },
+    };
+    const container = renderChatEditor(props);
+    open(container);
+    expect(() =>
+      rerenderChatEditor(container, { ...props, currentModel: 'model-b' }),
+    ).not.toThrow();
+    expect(dispose).toHaveBeenCalled();
+    expect(row('model-a').getAttribute('aria-label')).toBeNull();
+    expect(row('model-a').textContent).toContain('#bbbbbbbb');
+  });
 
   it('uses a single clean model trigger button without splitting effort into a second button', () => {
     const container = renderChatEditor({
@@ -812,5 +1001,128 @@ describe('ChatEditor model hover card and mobile slider', () => {
     expect(
       row(modelA.id).querySelector('[data-web-shell-model-row-effort]'),
     ).toBeNull();
+  });
+  it('keeps channel details and thinking-off text in recent row accessible names', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    const effortKey = `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`;
+    localStorage.setItem(
+      effortKey,
+      JSON.stringify([{ id: 'shared-model(openai)', effort: 'none' }]),
+    );
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'current-model',
+      availableModels: [
+        { id: 'current-model', label: 'Current' },
+        { id: 'shared-model(openai)', label: 'Shared', channelKey },
+      ],
+      modelPickerScope: scope,
+    });
+    open(container);
+    const recent = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-recent-model="shared-model(openai)"]',
+    );
+    expect(recent?.getAttribute('aria-label')).toBeNull();
+    expect(recent?.textContent).toContain('Shared');
+    expect(recent?.textContent).toContain('#aaaaaaaa');
+    expect(recent?.textContent).toContain('Thinking Off');
+    localStorage.clear();
+  });
+  it('hides channel details by default when the setting is off', () => {
+    localStorage.clear();
+    const channelKey = 'a'.repeat(64);
+    localStorage.setItem(`qwen.modelAlias.v1.${channelKey}`, 'Blue');
+    const effortKey = `qwen:composer-effort:${JSON.stringify([scope.daemonBaseUrl, scope.workspaceId, scope.workspaceCwd])}`;
+    localStorage.setItem(
+      effortKey,
+      JSON.stringify([{ id: 'model-b', effort: 'none' }]),
+    );
+    const container = renderChatEditor(
+      {
+        visibleToolbarActions: ['model'],
+        currentModel: 'model-a',
+        availableModels: [
+          { id: 'model-a', label: 'Studio', channelKey },
+          { id: 'model-b', label: 'Peer', channelKey },
+          ...Array.from({ length: 8 }, (_, i) => ({
+            id: `m${i}`,
+            label: `M${i}`,
+          })),
+        ],
+        modelPickerScope: scope,
+      },
+      false,
+    );
+    open(container);
+    const target = row('model-a');
+    expect(target.textContent).toBe('Studio');
+    const recent = document.querySelector<HTMLElement>(
+      '[data-web-shell-recent-model="model-b"]',
+    );
+    expect(recent?.textContent).toBe('Peer');
+    expect(recent?.textContent).not.toContain('#aaaaaaaa');
+    expect(recent?.textContent).not.toContain('Blue');
+    expect(recent?.textContent).not.toContain('samples');
+    expect(document.querySelector('[data-channel-alias]')).toBeNull();
+    expect(document.querySelector('[data-model-channel-key]')).toBeNull();
+    expect(target.textContent).not.toContain('#aaaaaaaa');
+    expect(target.textContent).not.toContain('samples');
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, 'Blue');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-model-id="model-a"]')).toBeNull();
+    localStorage.clear();
+  });
+
+  it('filters models by saved channel aliases and reacts to alias storage updates', () => {
+    localStorage.clear();
+    const channelKey = 'c'.repeat(64);
+    const aliasKey = `qwen.modelAlias.v1.${channelKey}`;
+    const container = renderChatEditor({
+      visibleToolbarActions: ['model'],
+      currentModel: 'model-1',
+      availableModels: [
+        { id: 'channel-model', label: 'Studio', channelKey },
+        ...Array.from({ length: 8 }, (_, i) => ({
+          id: `m${i}`,
+          label: `M${i}`,
+        })),
+      ],
+      modelPickerScope: scope,
+    });
+    open(container);
+    const search = document.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    const setSearch = (value: string) => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(search, value);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    act(() => setSearch('Blue'));
+    expect(
+      document.querySelector('[data-model-id="channel-model"]'),
+    ).toBeNull();
+    localStorage.setItem(aliasKey, 'Blue');
+    act(() =>
+      window.dispatchEvent(
+        new StorageEvent('storage', { key: aliasKey, newValue: 'Blue' }),
+      ),
+    );
+    expect(
+      document.querySelector('[data-model-id="channel-model"]'),
+    ).not.toBeNull();
+    expect(document.querySelectorAll('[data-model-id]')).toHaveLength(1);
+    localStorage.clear();
   });
 });

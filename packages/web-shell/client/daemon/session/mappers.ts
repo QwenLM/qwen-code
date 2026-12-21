@@ -7,6 +7,10 @@
 import type { Dispatch, SetStateAction } from 'react';
 import { readModelBoundary } from './model-selection.js';
 import {
+  recordChannelSample,
+  validChannelKey,
+} from '../../utils/model-channel.js';
+import {
   getSessionUpdatePayload,
   parseDaemonBackgroundTurn,
 } from '@qwen-code/sdk/daemon';
@@ -93,6 +97,7 @@ export function mapProviderStatus(
           : undefined;
       models.push({
         id: model.modelId,
+        channelKey: validChannelKey(model.channelKey),
         baseModelId: model.baseModelId,
         label: model.name || model.modelId,
         ...(description ? { description } : {}),
@@ -180,6 +185,7 @@ export function mapSessionContextModels(
       );
       models.push({
         id: modelId,
+        channelKey: validChannelKey(meta?.['channelKey']),
         baseModelId:
           getString(meta, 'baseModelId') ??
           getString(model, 'baseModelId') ??
@@ -630,6 +636,7 @@ export function updateConnectionFromDaemonEvent(
       update?.['sessionUpdate'] === 'session_info_update' &&
       meta?.['parentToolCallId'] === undefined
     ) {
+      recordChannelSample(getRecord(meta?.['modelChannel']));
       const count = getNumber(meta, 'contextSummaryCount');
       if (count !== undefined && Number.isSafeInteger(count) && count >= 0) {
         setConnection((current) => ({
