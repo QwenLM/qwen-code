@@ -556,9 +556,11 @@ describe('SDK Java self-hosted workflow guards', () => {
     );
     const preludes = runs.map((run) => {
       const start = run.indexOf('lock_setup_fault() {');
-      const end = run.indexOf('\nfi\n', start);
+      const cacheDir = run.indexOf('\ncache_dir=', start);
+      const end = run.indexOf('\nfi\n', cacheDir);
       expect(start).toBeGreaterThan(-1);
-      expect(end).toBeGreaterThan(start);
+      expect(cacheDir).toBeGreaterThan(start);
+      expect(end).toBeGreaterThan(cacheDir);
       return run.slice(start, end + '\nfi\n'.length);
     });
     // The test job alone passes its tier; the prelude must otherwise stay
