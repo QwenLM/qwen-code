@@ -372,7 +372,7 @@ applicable.
   their raw URLs (human authors may also upload directly in the GitHub PR
   editor). Never substitute mockups or local file paths; if the environment
   cannot capture real screenshots (e.g., headless CI), state that honestly and
-  provide alternative real output such as `tmux` captures.
+  provide alternative real output such as `tmux` captures or a short recording.
 - **Line wrapping**: do not hard-wrap the PR body at a fixed column width.
   GitHub renders single newlines as `<br>`, so a wrapped description displays
   as a narrow column. Write each paragraph or list item as one long line.
