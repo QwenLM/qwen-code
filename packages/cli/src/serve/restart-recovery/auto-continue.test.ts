@@ -1034,4 +1034,42 @@ describe('RestartRecoveryAutoContinueController', () => {
     });
     expect(h.continuedCalls).toHaveLength(1);
   });
+
+  it('rejects a client that attaches between assertCanContinue and assertCanDispatch', async () => {
+    let clientCount = 1;
+    const h = createHarness({
+      continueImpl: async (_sessionId, opts) => {
+        opts.assertCanContinue?.();
+        clientCount = 2;
+        opts.assertCanDispatch?.();
+        return { accepted: true, promptId: opts.promptId };
+      },
+    });
+    vi.mocked(h.runtime.bridge.getSessionSummary).mockImplementation(
+      (sessionId: string) =>
+        ({
+          sessionId,
+          workspaceCwd: h.workspaceCwd,
+          createdAt: new Date(NOW).toISOString(),
+          clientCount,
+          hasActivePrompt: false,
+          pendingPromptCount: 0,
+        }) as never,
+    );
+    h.seedSession(SESSION_1, [
+      {
+        v: 1,
+        promptId: 'p-dispatch-race',
+        state: 'in_flight',
+        at: NOW - 1_000,
+      },
+    ]);
+
+    const summary = await h.controller.runWorkspaceNow(h.workspaceCwd);
+    expect(summary.outcomes[0]).toMatchObject({
+      action: 'skipped',
+      reason: 'session_already_active',
+    });
+    expect(h.closedCalls).not.toContain(SESSION_1);
+  });
 });

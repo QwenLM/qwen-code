@@ -1486,6 +1486,17 @@ export class RestartRecoveryCache {
             newestAt: inspected.entry.state.newestAt,
             lastActivityAt: inspected.entry.state.lastActivityAt,
             interruption: inspected.entry.state.interruption,
+            ...(inspected.entry.state.autoContinueCircuitBroken
+              ? {
+                  autoContinueCircuitBroken: true,
+                  ...(inspected.entry.state.unplannedRecoveryCount !== undefined
+                    ? {
+                        unplannedRecoveryCount:
+                          inspected.entry.state.unplannedRecoveryCount,
+                      }
+                    : {}),
+                }
+              : {}),
           });
         }
       },

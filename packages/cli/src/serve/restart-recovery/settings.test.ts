@@ -195,4 +195,40 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
       config.failClosedReason,
     );
   });
+
+  it('fails closed against a corrupt workspace settings file even with user opt-in', () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'rr-auto-ws-corrupt-'));
+    tempDirs.push(root);
+    const homeDir = path.join(root, 'home');
+    const workspaceDir = path.join(root, 'workspace');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(path.join(workspaceDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(homeDir, 'settings.json'),
+      JSON.stringify({
+        $version: 4,
+        serve: { restartRecovery: { autoContinue: true } },
+      }),
+    );
+    fs.writeFileSync(
+      path.join(workspaceDir, '.qwen', 'settings.json'),
+      '{"$version":4, broken',
+    );
+
+    vi.stubEnv('QWEN_HOME', homeDir);
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+      path.join(root, 'missing-system-settings.json'),
+    );
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+      path.join(root, 'missing-system-defaults.json'),
+    );
+
+    const config = resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    expect(config.autoContinue).toBe(false);
+    expect(['settings_load_error', 'settings_decode_error']).toContain(
+      config.failClosedReason,
+    );
+  });
 });

@@ -703,6 +703,9 @@ export function createRestartRecoveryAutoContinueController(
           if (isHiddenCatalogSource(summary.sourceType)) {
             throw new AutoContinueSkipError('ineligible_source');
           }
+          if (summary.clientCount > (restoreAttachment !== undefined ? 1 : 0)) {
+            throw new AutoContinueSkipError('session_already_active');
+          }
           if (
             summary.isWaitingForPermission ||
             summary.isWaitingForUserQuestion ||
