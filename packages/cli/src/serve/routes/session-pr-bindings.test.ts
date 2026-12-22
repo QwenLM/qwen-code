@@ -321,7 +321,11 @@ describe('GET /workspaces/:workspace/pr-links', () => {
           kind: 'binding',
           role: 'review',
           url: 'https://ghe.example:8443/O/R/pull/4',
-          activity: { observedAt: '2026-01-01T00:00:00Z', checks: 'pending' },
+          activity: {
+            observedAt: '2026-01-01T00:00:00Z',
+            checks: 'pending',
+            reviewDecision: null,
+          },
         },
       ],
     });

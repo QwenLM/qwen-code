@@ -24,6 +24,7 @@ export type ManagedChannelAdapter =
   | 'qq'
   | 'aone'
   | 'msteams'
+  | 'gitlab'
   | 'dws'
   | 'telegram';
 
