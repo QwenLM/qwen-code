@@ -11,7 +11,7 @@ import {
   type DaemonGitHubPrFileDiffResponse,
 } from './workspace-pr-file-diff-types.js';
 
-const WORKSPACE_PR_FILE_DIFF_READ_TIMEOUT_MS = 60_000;
+const WORKSPACE_PR_FILE_DIFF_READ_TIMEOUT_MS = 200_000;
 
 export interface DaemonWorkspacePrFileDiffOptions
   extends DaemonWorkspacePrSelectorOptions {

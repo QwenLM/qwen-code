@@ -100,7 +100,7 @@ describe('workspace PR file diff SDK contract', () => {
       'GET /workspaces/:workspace/github/prs/:number/files/diff',
       {
         mode: 'rest',
-        timeoutMs: 60_000,
+        timeoutMs: 200_000,
         signal: controller.signal,
       },
     );
