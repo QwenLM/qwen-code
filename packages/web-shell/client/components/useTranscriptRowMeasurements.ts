@@ -6,9 +6,7 @@
 
 import { useEffect, useRef } from 'react';
 
-function getBorderBoxBlockSize(
-  entry: ResizeObserverEntry,
-): number | undefined {
+function getBorderBoxBlockSize(entry: ResizeObserverEntry): number | undefined {
   const borderBox:
     | readonly ResizeObserverSize[]
     | ResizeObserverSize
