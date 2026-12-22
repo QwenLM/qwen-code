@@ -50,8 +50,26 @@ function hasCustomOpenSslCertEnv(env: NodeJS.ProcessEnv): boolean {
   return Boolean(env['SSL_CERT_FILE']?.trim() || env['SSL_CERT_DIR']?.trim());
 }
 
+function certificateIdentity(certificate: string): string {
+  try {
+    return new X509Certificate(certificate).fingerprint256;
+  } catch {
+    return certificate;
+  }
+}
+
 function uniqueCertificates(...sources: readonly string[][]): string[] {
-  return [...new Set(sources.flat())];
+  const merged: string[] = [];
+  const seen = new Set<string>();
+  for (const source of sources) {
+    for (const certificate of source) {
+      const identity = certificateIdentity(certificate);
+      if (seen.has(identity)) continue;
+      seen.add(identity);
+      merged.push(certificate);
+    }
+  }
+  return merged;
 }
 
 const PEM_CERTIFICATE_PATTERN =
@@ -59,6 +77,7 @@ const PEM_CERTIFICATE_PATTERN =
 
 interface SystemRootSelection {
   readonly roots: string[];
+  readonly rootIdentities: string[];
   readonly certificateCount: number;
   readonly ignoredCertificateCount: number;
   readonly parseFailureCount: number;
@@ -74,6 +93,7 @@ export function selectSystemRoots(
   now: number = Date.now(),
 ): SystemRootSelection {
   const roots: string[] = [];
+  const rootIdentities: string[] = [];
   const seenRoots = new Set<string>();
   let certificateCount = 0;
   let ignoredCertificateCount = 0;
@@ -90,11 +110,18 @@ export function selectSystemRoots(
         const selfSigned =
           certificate.subject === certificate.issuer &&
           certificate.verify(certificate.publicKey);
+        const identity = certificate.fingerprint256;
         // A stale root must not enter the trust set: an expired same-name CA
         // otherwise makes the handshake fail with CERT_HAS_EXPIRED.
-        if (certificate.ca && selfSigned && !expired && !seenRoots.has(pem)) {
-          seenRoots.add(pem);
+        if (
+          certificate.ca &&
+          selfSigned &&
+          !expired &&
+          !seenRoots.has(identity)
+        ) {
+          seenRoots.add(identity);
           roots.push(pem);
+          rootIdentities.push(identity);
         } else {
           ignoredCertificateCount++;
         }
@@ -106,6 +133,7 @@ export function selectSystemRoots(
 
   return {
     roots,
+    rootIdentities,
     certificateCount,
     ignoredCertificateCount,
     parseFailureCount,
@@ -116,19 +144,23 @@ export function selectSystemRoots(
  * Resolve connector-level trust independently of mutable Node TLS APIs.
  *
  * Some supported Node runtimes can read the OS certificate store but cannot
- * replace the process-wide default store, and Bun's native fetch ignores
- * `tls.setDefaultCACertificates()`. Returning an explicit CA collection lets
- * undici connectors and Bun native fetch trust OS-installed roots while
- * preserving `SSL_CERT_FILE`/`SSL_CERT_DIR` overrides on Bun.
+ * replace the process-wide default store. Across Bun versions:
+ * - Bun 1.4.4 omits OS roots absent from its Mozilla bundle, ignores
+ *   `tls.setDefaultCACertificates()` in native `fetch()`, and omits
+ *   `SSL_CERT_FILE`/`SSL_CERT_DIR` from `tls.getCACertificates('default')`.
+ * - Bun 1.5.0 honors `tls.setDefaultCACertificates()` in native `fetch()` and
+ *   already includes Linux OS roots in `default`; when `system` and `extra`
+ *   add no distinct fingerprints beyond `default`, returning `undefined`
+ *   avoids redundant per-request `tls.ca` overrides and store mutation.
  */
 export function resolveCertificateTrust(
   tlsStore: CertificateStore,
   bunRuntime = false,
   env: NodeJS.ProcessEnv = process.env,
 ): CertificateTrustConfiguration {
-  // Bun's native fetch honors SSL_CERT_FILE / SSL_CERT_DIR directly, but
-  // tls.getCACertificates() does not expose them; injecting an explicit ca
-  // list would drop those operator-configured trust overrides.
+  // Preserve explicit SSL_CERT_FILE / SSL_CERT_DIR overrides on Bun: Bun
+  // native fetch honors them directly, while Bun 1.4.4 omits them from
+  // tls.getCACertificates('default').
   if (bunRuntime && hasCustomOpenSslCertEnv(env)) {
     return {
       authorities: undefined,
@@ -219,6 +251,33 @@ export function resolveCertificateTrust(
     };
   }
 
+  if (bunRuntime) {
+    const defaultIdentities = new Set(
+      defaultCertificates.map(certificateIdentity),
+    );
+    const addsDistinctAnchors =
+      systemRoots.rootIdentities.some(
+        (identity) => !defaultIdentities.has(identity),
+      ) ||
+      extraCertificates.some(
+        (cert) => !defaultIdentities.has(certificateIdentity(cert)),
+      );
+    if (!addsDistinctAnchors) {
+      return {
+        authorities: undefined,
+        defaultCertificateCount: defaultCertificates.length,
+        systemCertificateCount: systemRoots.certificateCount,
+        systemRootCertificateCount: systemRoots.roots.length,
+        systemIgnoredCertificateCount: systemRoots.ignoredCertificateCount,
+        systemCertificateParseFailureCount: systemRoots.parseFailureCount,
+        extraCertificateCount: extraCertificates.length,
+        mergedCertificateCount: 0,
+        defaultStoreUpdated: false,
+        reason: 'bun-runtime-default',
+      };
+    }
+  }
+
   const authorities = uniqueCertificates(
     defaultCertificates,
     systemRoots.roots,
@@ -270,9 +329,12 @@ function getRuntimeConfiguration(): CertificateTrustConfiguration {
         `defaultStoreUpdated=${configuration.defaultStoreUpdated}`,
     );
   } else if (configuration.reason === 'bun-runtime-default') {
+    const detail =
+      configuration.systemRootCertificateCount > 0
+        ? 'default store already includes verified OS roots'
+        : 'preserving SSL_CERT_FILE/SSL_CERT_DIR';
     runLogger.log(
-      '[tls] Certificate trust initialized: mode=bun-runtime-default ' +
-        '(preserving SSL_CERT_FILE/SSL_CERT_DIR)',
+      `[tls] Certificate trust initialized: mode=bun-runtime-default (${detail})`,
     );
   } else {
     runLogger.warn(

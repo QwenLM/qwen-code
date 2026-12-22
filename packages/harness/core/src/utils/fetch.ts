@@ -2040,7 +2040,9 @@ function withBunCertificateAuthorities(
   if (!authorities) return init;
   const bunInit = init as BunProxyFetchInit | undefined;
   const existingTls =
-    bunInit?.tls && typeof bunInit.tls === 'object'
+    bunInit?.tls &&
+    typeof bunInit.tls === 'object' &&
+    !Array.isArray(bunInit.tls)
       ? (bunInit.tls as Record<string, unknown>)
       : undefined;
   if (existingTls?.['ca'] !== undefined) {
@@ -2058,9 +2060,10 @@ function withBunCertificateAuthorities(
 /**
  * Bun ignores undici dispatcher timeouts, so cli*TimeoutMs is synthesized via
  * AbortSignal. Requests that declare no deadline keep Bun's native default.
- * Bun's native fetch also ignores `tls.setDefaultCACertificates()`, so resolved
- * system/default/extra CA authorities are forwarded via `init.tls.ca` unless
- * the caller already specified an explicit `tls.ca`.
+ * When OS/extra CA authorities extend the default store (for example on Bun
+ * 1.4.4, where native fetch ignores `tls.setDefaultCACertificates()`), they
+ * are forwarded via `init.tls.ca` unless the caller supplied an explicit
+ * `tls.ca`.
  */
 function invokeBunNativeFetch(
   input: RequestInfo | URL,

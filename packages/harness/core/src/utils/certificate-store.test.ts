@@ -13,6 +13,7 @@ import {
 } from './certificate-store.js';
 
 const systemRoot = rootCertificates[0];
+const secondRoot = rootCertificates[1];
 
 describe('resolveCertificateTrust', () => {
   it('merges a verified system root with default and extra certificates', () => {
@@ -162,6 +163,53 @@ describe('resolveCertificateTrust', () => {
       systemRoot,
       'extra-ca',
     ]);
+  });
+
+  it('deduplicates identical X.509 certificates formatted differently across sources', () => {
+    const crlfSystemRoot = `${systemRoot.replace(/\n/g, '\r\n')}\r\n`;
+    const configuration = resolveCertificateTrust(
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return [secondRoot, systemRoot];
+          if (source === 'system') return [crlfSystemRoot];
+          if (source === 'extra') return [crlfSystemRoot, 'extra-ca'];
+          return [];
+        },
+      },
+      true,
+      {},
+    );
+
+    expect(configuration.authorities).toEqual([
+      secondRoot,
+      systemRoot,
+      'extra-ca',
+    ]);
+    expect(configuration.mergedCertificateCount).toBe(3);
+  });
+
+  it('skips explicit override on Bun when default already includes all OS and extra roots', () => {
+    const setDefaultCACertificates = vi.fn();
+    const crlfSystemRoot = `${systemRoot.replace(/\n/g, '\r\n')}\r\n`;
+    const configuration = resolveCertificateTrust(
+      {
+        getCACertificates: (source) => {
+          if (source === 'default') return [secondRoot, systemRoot];
+          if (source === 'system') return [crlfSystemRoot];
+          if (source === 'extra') return [];
+          return [];
+        },
+        setDefaultCACertificates,
+      },
+      true,
+      {},
+    );
+
+    expect(configuration.authorities).toBeUndefined();
+    expect(configuration.defaultStoreUpdated).toBe(false);
+    expect(configuration.systemRootCertificateCount).toBe(1);
+    expect(configuration.reason).toBe('bun-runtime-default');
+    expect(setDefaultCACertificates).not.toHaveBeenCalled();
   });
 
   it.each([

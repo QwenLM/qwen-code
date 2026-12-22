@@ -7,6 +7,17 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Config } from '../config/config.js';
 import { retryContext } from '../utils/retryContext.js';
+
+const { mockWithBunCertificateAuthorities } = vi.hoisted(() => ({
+  mockWithBunCertificateAuthorities: vi.fn(
+    (init: RequestInit | undefined) => init,
+  ),
+}));
+
+vi.mock('../utils/certificate-store.js', () => ({
+  withBunCertificateAuthorities: mockWithBunCertificateAuthorities,
+}));
+
 import {
   buildSessionAwareFetch,
   buildSessionIdHeaders,
@@ -201,5 +212,51 @@ describe('outbound session ID', () => {
 
     const headers = new Headers(fetchStub.mock.calls[0][1]?.headers);
     expect(headers.get(SESSION_ID_HEADER)).toBe('session-1');
+  });
+
+  it('forwards Bun certificate authorities when falling back to globalThis.fetch under Bun', async () => {
+    const fetchStub = vi.fn(
+      async (_input: string | URL | Request, _init?: RequestInit) =>
+        new Response(),
+    );
+    vi.stubGlobal('fetch', fetchStub);
+    mockWithBunCertificateAuthorities.mockImplementationOnce(
+      (init: RequestInit | undefined) =>
+        ({
+          ...init,
+          tls: { ca: ['bundled-ca', 'system-ca'] },
+        }) as RequestInit,
+    );
+    const originalBunVersion = process.versions['bun'];
+    Object.defineProperty(process.versions, 'bun', {
+      value: '1.5.0',
+      configurable: true,
+    });
+    try {
+      const sessionAwareFetch = buildSessionAwareFetch(undefined, config());
+      await sessionAwareFetch(
+        'https://routify-pub.alibaba-inc.com/protocol/openai/v1',
+      );
+
+      expect(mockWithBunCertificateAuthorities).toHaveBeenCalledTimes(1);
+      const passedInit = fetchStub.mock.calls[0][1] as RequestInit & {
+        tls?: { ca?: string[] };
+      };
+      expect(passedInit.tls).toEqual({ ca: ['bundled-ca', 'system-ca'] });
+      expect(new Headers(passedInit.headers).get(SESSION_ID_HEADER)).toBe(
+        'session-1',
+      );
+    } finally {
+      mockWithBunCertificateAuthorities.mockReset();
+      mockWithBunCertificateAuthorities.mockImplementation((init) => init);
+      if (originalBunVersion === undefined) {
+        delete (process.versions as Record<string, string | undefined>)['bun'];
+      } else {
+        Object.defineProperty(process.versions, 'bun', {
+          value: originalBunVersion,
+          configurable: true,
+        });
+      }
+    }
   });
 });

@@ -11,6 +11,7 @@ import {
   clearGlobalProxy,
   proxiedFetch,
   setGlobalProxy,
+  withFetchTimeouts,
 } from './fetch.js';
 
 vi.mock('./certificate-store.js', () => ({
@@ -73,6 +74,26 @@ describe('Bun native fetch TLS', () => {
       {
         tls: { ca: ['caller-pinned-ca'] },
       },
+    );
+  });
+
+  it('forwards resolved CA authorities on timeout-armed Bun native fetch requests', async () => {
+    await proxiedFetch(
+      'https://example.com/timed',
+      withFetchTimeouts(
+        { method: 'POST' },
+        { requestTimeoutMs: 5_000, bodyIdleTimeoutMs: 5_000 },
+      ),
+    );
+
+    expect(nativeFetch).toHaveBeenLastCalledWith(
+      'https://example.com/timed',
+      expect.objectContaining({
+        method: 'POST',
+        timeout: false,
+        signal: expect.any(AbortSignal),
+        tls: { ca: ['bundled-ca', 'system-ca'] },
+      }),
     );
   });
 });
