@@ -307,6 +307,55 @@ class ManagedSessionModelConfigTest {
                         "ws", "writer", 1, null), lifecycle);
     }
 
+    @Test
+    void generationConfigReasoningEffortValidatesPersistsInheritsAndGatesOlderHarnesses() {
+        when(harness.supportsReasoningEffort()).thenReturn(true);
+        for (String tier : List.of("low", "medium", "high", "xhigh", "max")) {
+            var parsed = configWithEffort("secret-" + tier, tier);
+            assertThat(parsed.reasoningEffort()).isEqualTo(tier);
+            assertThat(parsed.wireValue()).containsKey("generation_config");
+        }
+        for (Object invalid : List.of("none", "default", "HIGH", "med", "", 42)) {
+            assertCode(() -> SessionModelConfig.parse(json.valueToTree(Map.of(
+                    "protocol", "openai", "model", "gpt-5.4",
+                    "base_url", "https://models.example/v1", "api_key", "secret",
+                    "generation_config", Map.of("reasoning_effort", invalid)))), "invalid_model_config");
+        }
+        var high = configWithEffort("secret-effort", "high");
+        var low = configWithEffort("secret-effort", "low");
+        assertThat(high.digest()).isNotEqualTo(low.digest());
+
+        String session = create("effort-create", high);
+        var record = store.requireSession(tenant, session);
+        assertThat(record.modelConfigReasoningEffort()).isTrue();
+        assertThat(configs.read(tenant, session, high.digest()).wireValue()).isEqualTo(high.wireValue());
+        var publicView = service.getWebShellSession(tenant, "actor", session);
+        assertThat(json.valueToTree(publicView).toString()).doesNotContain("secret-effort", "models.example");
+
+        var input = List.<Map<String, Object>>of(Map.of("type", "workflow_launch"));
+        String child = new TransactionTemplate(manager).execute(status -> store.insertChildSessionCommand(
+                tenant, session, "effort-child", "effort-child-digest", "Child", input,
+                com.alibaba.qwen.code.daemon.SubmitHarnessTurn.computePayloadDigest(input),
+                new SessionLineage(session, session, "workflow-run", 1))).sessionId();
+        assertThat(store.requireSession(tenant, child).modelConfigReasoningEffort()).isTrue();
+
+        when(harness.supportsReasoningEffort()).thenReturn(false);
+        assertThat(create("effort-create", high)).isEqualTo(session);
+        assertCode(() -> create("effort-create", low), "idempotency_conflict");
+        assertCode(() -> create("effort-new-old-harness", high), "unsupported_feature");
+        String plain = create("plain-old-harness", config("plain-key"));
+        assertThat(store.requireSession(tenant, plain).modelConfigReasoningEffort()).isFalse();
+        assertCode(() -> new TransactionTemplate(manager).execute(status ->
+                service.changeWebShellSessionModel(tenant, "actor", session, "immutable-effort", "catalog", 0, "low")),
+                "model_config_immutable");
+    }
+
+    private SessionModelConfig configWithEffort(String key, String effort) {
+        return SessionModelConfig.parse(json.valueToTree(Map.of("protocol", "openai", "model", "gpt-5.4",
+                "base_url", "https://models.example/v1", "api_key", key,
+                "generation_config", Map.of("temperature", 0.4, "reasoning_effort", effort))));
+    }
+
     private ManagedSessionModelConfigs repository() {
         return new ManagedSessionModelConfigs(jdbc, json, beans.getBeanProvider(SecretProtector.class), properties);
     }

@@ -133,7 +133,7 @@ import {
 import { OpenTuiVoiceIndicator } from './OpenTuiVoiceIndicator.js';
 import { Command, matchesCommand, toOriginalKey } from './key-map.js';
 import { loadInteractiveCommands } from './slash-dispatch.js';
-import { useSubscriptionCommandVisibility } from '../hooks/use-subscription-command-visibility.js';
+import { usePresentedCommands } from '../hooks/use-presented-commands.js';
 import {
   CompletionMode,
   EscapeClearModel,
@@ -569,10 +569,7 @@ export function OpenTuiInputPrompt(props: InputPromptProps) {
   const restoredQueueDraftRef = useRef<OpenTuiRestoredDraft | null>(null);
   const dismissedUntilChangeRef = useRef<string | null>(null);
   const [commands, setCommands] = useState<readonly SlashCommand[]>([]);
-  const presentedCommands = useSubscriptionCommandVisibility(
-    commands,
-    config ?? null,
-  );
+  const presentedCommands = usePresentedCommands(commands, config ?? null);
   const commandsRef = useRef(presentedCommands);
   useLayoutEffect(() => {
     commandsRef.current = presentedCommands;

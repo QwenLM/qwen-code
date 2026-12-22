@@ -272,10 +272,12 @@ function isUnrecognizedDaemonDebug(
 
 // Resubmitting a prompt the daemon stopped for loop protection tends to
 // re-loop, so no retry affordance is offered for these turn errors.
+// A Goal quota failure is reported to the host, but has no user prompt to replay.
 export function isRetryableTurnErrorKind(
   errorKind: string | undefined,
+  code?: string,
 ): boolean {
-  return errorKind !== 'loop_detected';
+  return errorKind !== 'loop_detected' && code !== 'goal_subscription_quota';
 }
 
 function getErrorDisplayText(
@@ -1500,7 +1502,7 @@ export function transcriptBlocksToDaemonMessages(
           variant: 'error',
           retryable:
             errorBlock.source === 'turn_error' &&
-            isRetryableTurnErrorKind(errorKind),
+            isRetryableTurnErrorKind(errorKind, errorBlock.code),
           ...(backgroundTurn ? { backgroundTurn } : {}),
           timestamp: blockTime,
           sourceBlockIds: [block.id],

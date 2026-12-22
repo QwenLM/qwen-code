@@ -91,7 +91,7 @@ const desktopReleaseWorkflow = readFileSync(
   'utf8',
 );
 const liveHostInstaller = readFileSync(
-  'packages/cli/src/serve/live/live-host-installer.ts',
+  'packages/serve/src/live/live-host-installer.ts',
   'utf8',
 );
 const liveHostCiWorkflow = readFileSync(
