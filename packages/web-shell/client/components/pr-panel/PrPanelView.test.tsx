@@ -881,21 +881,19 @@ describe('PrPanelView', () => {
     );
     remount({
       repo: 'OtherOrg/other-repo',
-      gitCwd: '/repo/wt',
-      gitSessionId: 'sx',
     });
     await flush();
     expect(workspaceJsonRequest).toHaveBeenCalledWith(
       '%2Frepo',
-      expect.stringContaining('repo=OtherOrg%2Fother-repo'),
+      '/github/prs/108/decision?repo=OtherOrg%2Fother-repo',
       'GET /workspaces/:workspace/github/prs/:number/decision',
       expect.anything(),
     );
     await clickId('pr-panel-tab-changes');
     expect(workspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
       108,
-      '/repo/wt',
-      'sx',
+      undefined,
+      undefined,
       'OtherOrg/other-repo',
     );
 
