@@ -853,6 +853,8 @@ export function ChatPane({
     followupState,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
@@ -1024,13 +1026,14 @@ export function ChatPane({
   const { tailContent: followupTailContent, tailKey: followupTailKey } =
     useFollowupTranscriptTail({
       suggestions: followupList.suggestions,
-      groupSource: visibleModelSuggestions,
+      groupSource: followupGroupKey,
       primaryHidden: followupList.primaryHidden,
       hidden: hidePredictions,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
       onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const artifactsByTurn = useMemo(
     () =>
