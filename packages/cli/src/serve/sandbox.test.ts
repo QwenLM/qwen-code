@@ -680,6 +680,7 @@ describe('getSandboxPassthroughEnvArgs', () => {
         QWEN_CODE_ENABLE_WORKFLOWS: '1',
         QWEN_CODE_DISABLE_WORKFLOWS: '1',
         QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH: '0',
+        QWEN_CODE_MEMORY_LOCAL: '1',
       }),
     ).toEqual([
       '--env',
@@ -706,6 +707,8 @@ describe('getSandboxPassthroughEnvArgs', () => {
       'QWEN_CODE_DISABLE_WORKFLOWS=1',
       '--env',
       'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH=0',
+      '--env',
+      'QWEN_CODE_MEMORY_LOCAL=1',
     ]);
   });
 });

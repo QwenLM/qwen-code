@@ -178,7 +178,11 @@ export class CommitBatcher {
     // Building the body awaited: a Store request may have sent the held
     // commits meanwhile, and this commit must not overtake that batch.
     if (this.inFlight !== undefined)
-      return this.inFlight.then(() => this.offer(entry, exclusive, options));
+      return this.inFlight.then(async () => {
+        if (this.client.pendingAppend !== undefined)
+          await this.client.settleAppend();
+        return this.offer(entry, exclusive, options);
+      });
     const batchable =
       this.client.grant?.commitBatches === true &&
       !exclusive &&
