@@ -538,9 +538,10 @@ final class AgentStoreRows {
         return false;
     }
 
+    /** Leads with the creation time, as UUIDv7 does, so global indexes append new ids instead of scattering them. */
     static String publicId(String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString()
-                .replace("-", "");
+        return prefix + "_" + String.format("%012x", System.currentTimeMillis())
+                + UUID.randomUUID().toString().replace("-", "").substring(12);
     }
 
     record StreamCounters(long lastSequence, long floorSequence, Long lastActivity) {}

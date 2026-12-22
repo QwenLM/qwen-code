@@ -4017,6 +4017,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.restartEntries': (v) =>
     `已重啟 ${v?.name ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 個條目${v?.failedReasons ? `（失敗：${v.failedReasons}）` : ''}`,
   'mcp.source': '來源',
+  'mcp.source.bundled': '內建',
   'mcp.source.extension': '擴充',
   'mcp.source.project': '專案 MCP（.mcp.json）',
   'mcp.source.workspace': '工作區設定',
@@ -4029,6 +4030,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.status.needsApproval': '待審批',
   'mcp.status.rejected': '已拒絕',
   'mcp.status.connected': '已連線',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '連線中',
   'mcp.status.disconnected': '未連線',
   'mcp.status.disconnectedTitle': '已斷開',

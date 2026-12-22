@@ -4157,6 +4157,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.restartEntries': (v) =>
     `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Source',
+  'mcp.source.bundled': 'Built-in',
   'mcp.source.extension': 'Extension',
   'mcp.source.project': 'Project MCP (.mcp.json)',
   'mcp.source.workspace': 'Workspace Settings',
@@ -4169,6 +4170,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.status.needsApproval': 'Needs approval',
   'mcp.status.rejected': 'Rejected',
   'mcp.status.connected': 'connected',
+  'mcp.status.standby': 'standby',
   'mcp.status.connecting': 'connecting',
   'mcp.status.disconnected': 'disconnected',
   'mcp.status.disconnectedTitle': 'Disconnected',
