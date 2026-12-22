@@ -255,7 +255,7 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
       ).not.toBeNull();
       expect(
         dialog.querySelector(
-          `[data-web-shell-session-pr-actions-trigger="${pr.url}"]`,
+          `[data-web-shell-session-pr-update-branch="${pr.url}"]`,
         ),
       ).not.toBeNull();
       expect(
@@ -382,7 +382,10 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
         dialog.querySelector('[data-web-shell-session-pr-refresh]'),
       ).toBeNull();
       expect(
-        dialog.querySelector('[data-web-shell-session-pr-actions-trigger]'),
+        dialog.querySelector('[data-web-shell-session-pr-update-branch]'),
+      ).toBeNull();
+      expect(
+        dialog.querySelector('[data-web-shell-session-pr-quick-actions]'),
       ).toBeNull();
       expect(dialog.querySelector('[data-web-shell-followup-chip]')).toBeNull();
     } finally {
