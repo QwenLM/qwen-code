@@ -5,12 +5,14 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.config.SshRuntimeSettings;
 import com.alibaba.qwen.code.managedagent.contracts.session.TurnExecutionStore;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.workspace.SessionWorktreeService;
 import com.alibaba.qwen.code.managedagent.workspace.SshSessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -21,9 +23,12 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.net.URI;
 import java.time.Clock;
@@ -37,11 +42,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
-import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
 class SshSessionWorktreeTest {
     private static final String TENANT = "tenant-ssh-wt";
@@ -58,6 +59,7 @@ class SshSessionWorktreeTest {
     private SessionWorktreeService worktreeService;
     private JdbcManagedWorkspaceRegistry registry;
     private WorkspaceStorageGuard guard;
+    private LocalWorktreeFiles files;
     private DataSourceTransactionManager txManager;
 
     @BeforeEach
@@ -66,7 +68,7 @@ class SshSessionWorktreeTest {
                 "jdbc:h2:mem:ssh-wt-" + UUID.randomUUID() + ";MODE=MySQL;DATABASE_TO_LOWER=TRUE;DB_CLOSE_DELAY=-1",
                 "sa", "");
         ManagedSchema.initialize(dataSource);
-        this.jdbc = new JdbcTemplate(dataSource);
+        this.jdbc = new ManagedSchemaJdbcTemplate(dataSource);
         this.txManager = new DataSourceTransactionManager(dataSource);
         this.properties = new ManagedAgentProperties();
         this.properties.getHarness().setWorkspaceFilesEnabled(true);
@@ -98,18 +100,23 @@ class SshSessionWorktreeTest {
 
         this.registry = new JdbcManagedWorkspaceRegistry(jdbc);
         this.registry.configureSsh(properties);
-        this.guard = mock(WorkspaceStorageGuard.class);
-        var files = new LocalWorktreeFiles();
+        this.guard = new WorkspaceStorageGuard(jdbc, txManager, properties,
+                path -> new StorageIdentityReader.Identity(path.toString(), "host-build-01", "100", "0", "0"));
+        this.guard.configureSsh(sshStore, properties);
+        var sshWorktrees = new SshSessionWorktreeOperations(sshService);
+        this.files = new LocalWorktreeFiles((plan, savedIdentity) ->
+                TransactionSynchronizationManager.isActualTransactionActive()
+                        ? LocalWorktreeFiles.verifyRemoteIdentity(savedIdentity)
+                        : sshWorktrees.verify(SessionWorktreeStore.storageBinding(plan), plan, savedIdentity));
         this.worktreeStore = new JdbcSessionWorktreeStore(jdbc, txManager, registry, guard);
         this.worktreeStore.configureWorktreeFiles(files);
 
-        var execution = mock(WorkspaceExecutionStore.class);
-        when(execution.holdForMaintenance(any(ContextBinding.class), anyString(), anyLong()))
-                .thenReturn("step-1");
+        var execution = new JdbcWorkspaceExecutionStore(jdbc, txManager, guard);
+        execution.configureWorktreeFiles(files);
         var turns = mock(TurnExecutionStore.class);
         this.worktreeService = new SessionWorktreeService(worktreeStore, execution, properties, turns);
         this.worktreeService.configureWorktreeFiles(files, mock(SessionWorktreeOperations.Factory.class));
-        this.worktreeService.configureSshWorktrees(new SshSessionWorktreeOperations(sshService));
+        this.worktreeService.configureSshWorktrees(sshWorktrees);
     }
 
     @AfterEach
@@ -117,8 +124,10 @@ class SshSessionWorktreeTest {
         sshService.close();
     }
 
-    @Test
-    void fullSshSessionWorktreeLifecycleFromOptionsToCleanup() {
+    @ParameterizedTest
+    @ValueSource(strings = {"local-process", "ssh-process"})
+    void fullSshSessionWorktreeLifecycleFromOptionsToCleanup(String provisioner) {
+        properties.getRuntimeBroker().setProvisioner(provisioner);
         var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
         var options = worktreeService.options(TENANT, ACTOR, selection, null);
         assertThat(options.supported()).isTrue();
@@ -179,6 +188,47 @@ class SshSessionWorktreeTest {
     }
 
     @Test
+    void readySessionVerifiesRemoteCheckoutAndBlocksReplacedTarget() {
+        var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
+        var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
+        var source = worktreeStore.source(TENANT, ACTOR, selection);
+        worktreeStore.admit(TENANT, ACTOR, SESSION_ID, plan, source.resolved());
+        worktreeService.drive(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false));
+        connections.operations.clear();
+
+        connections.verifyBranch = "remote-moved";
+        var described = JdbcSessionWorktreeStore.descriptor(files, jdbc, TENANT, SESSION_ID);
+        assertThat(described.state()).isEqualTo("ready");
+        assertThat(described.branch()).isEqualTo("remote-moved");
+        assertThat(connections.operations).contains("worktree-verify");
+        assertThat(connections.lastRequest.get("savedIdentity")).isNotNull();
+
+        connections.verifyExists = false;
+        assertThatThrownBy(() -> JdbcSessionWorktreeStore.requireReady(files, jdbc, TENANT, SESSION_ID))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting(error -> ((ManagedAgentException) error).getCode())
+                .isEqualTo("worktree_identity_conflict");
+        var blocked = worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false);
+        assertThat(blocked.state()).isEqualTo("BLOCKED");
+        assertThat(blocked.errorCode()).isEqualTo("worktree_identity_conflict");
+    }
+
+    @Test
+    void sshOutcomeUnknownKeepsMaintenanceHoldAndBlocksRetry() {
+        var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
+        var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
+        var source = worktreeStore.source(TENANT, ACTOR, selection);
+        worktreeStore.admit(TENANT, ACTOR, SESSION_ID, plan, source.resolved());
+        connections.failure = new RuntimeBrokerException(503, "ssh_runtime_outcome_unknown", "lost", true);
+        worktreeService.drive(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false));
+        var blocked = worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false);
+        assertThat(blocked.state()).isEqualTo("BLOCKED");
+        assertThat(blocked.errorCode()).isEqualTo("maintenance_stop_unverified");
+        var held = jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE holder_id IS NOT NULL", Long.class);
+        assertThat(held).isEqualTo(1L);
+    }
+
+    @Test
     void sshSessionWorktreeForwardsSessionFileScopeToRemoteFilesAndUpload() {
         var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
         var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
@@ -189,7 +239,7 @@ class SshSessionWorktreeTest {
                 plan.cwdRelative(), TENANT, SESSION_ID);
 
         var fileStore = new WorkspaceFileStore(registry, guard, sshService, properties, jdbc, txManager, new ObjectMapper());
-        fileStore.configureWorktreeFiles(new LocalWorktreeFiles());
+        fileStore.configureWorktreeFiles(files);
         var scope = fileStore.readScope(TENANT, ACTOR, new WorkspaceFileStore.Locator(SESSION_ID, null, null));
         assertThat(scope.kind()).isEqualTo("SSH_LOCAL");
         assertThat(scope.sessionFileScope()).isNotNull();
@@ -287,12 +337,18 @@ class SshSessionWorktreeTest {
         final List<String> operations = new ArrayList<>();
         Map<String, Object> lastRequest;
         String cleanupBlocker;
+        boolean verifyExists = true;
+        String verifyBranch;
+        RuntimeException failure;
 
         @Override
         public Map<String, Object> bootstrap(SshRuntimeNode node, Map<String, Object> request) {
             this.lastRequest = new LinkedHashMap<>(request);
             String op = String.valueOf(request.get("operation"));
             operations.add(op);
+            if (failure != null) {
+                throw failure;
+            }
             return switch (op) {
                 case "worktree-current-branch" -> Map.of("branch", "main");
                 case "worktree-source" -> Map.of(
@@ -314,6 +370,21 @@ class SshSessionWorktreeTest {
                                     "inode", "999",
                                     "birthTime", "0",
                                     "canonicalPath", "/data/work/repo/.qwen-managed-worktrees/" + wtId));
+                }
+                case "worktree-verify" -> {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> plan = (Map<String, Object>) request.get("plan");
+                    String wtId = String.valueOf(plan.get("worktreeId"));
+                    yield verifyExists ? Map.of(
+                            "exists", true,
+                            "gitdir", "/data/work/repo/.git/worktrees/" + wtId,
+                            "branch", verifyBranch != null ? verifyBranch : String.valueOf(plan.get("branch")),
+                            "target", Map.of(
+                                    "device", "100",
+                                    "inode", "999",
+                                    "birthTime", "0",
+                                    "canonicalPath", "/data/work/repo/.qwen-managed-worktrees/" + wtId))
+                            : Map.of("exists", false);
                 }
                 case "worktree-cleanup-blocker" -> {
                     Map<String, Object> response = new LinkedHashMap<>();

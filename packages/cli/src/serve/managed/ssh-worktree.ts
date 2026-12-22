@@ -227,25 +227,7 @@ async function configEntries(
   return entries;
 }
 
-async function requireSafeConfig(
-  repoTop: string,
-  commonDir: string,
-): Promise<void> {
-  const entries = await configEntries(path.join(commonDir, 'config'));
-  const worktreeConfig = entries.some(
-    ([key, value]) =>
-      key === 'extensions.worktreeconfig' && configTruthy(value),
-  );
-  if (worktreeConfig) {
-    const gitDirRaw = await runGit(repoTop, [
-      'rev-parse',
-      '--absolute-git-dir',
-    ]);
-    const gitDir = await fs.realpath(gitDirRaw);
-    entries.push(
-      ...(await configEntries(path.join(gitDir, 'config.worktree'))),
-    );
-  }
+function requireSafeEntries(entries: Array<[string, string | null]>): void {
   for (const [key, value] of entries) {
     if (deniedConfigKey(key)) {
       throw new SshWorktreeError(
@@ -263,6 +245,50 @@ async function requireSafeConfig(
       );
     }
   }
+}
+
+function worktreeConfigEnabled(
+  entries: Array<[string, string | null]>,
+): boolean {
+  return entries.some(
+    ([key, value]) =>
+      key === 'extensions.worktreeconfig' && configTruthy(value),
+  );
+}
+
+async function requireSafeConfig(
+  repoTop: string,
+  commonDir: string,
+): Promise<void> {
+  const entries = await configEntries(path.join(commonDir, 'config'));
+  if (worktreeConfigEnabled(entries)) {
+    const gitDirRaw = await runGit(repoTop, [
+      'rev-parse',
+      '--absolute-git-dir',
+    ]);
+    const gitDir = await fs.realpath(gitDirRaw);
+    entries.push(
+      ...(await configEntries(path.join(gitDir, 'config.worktree'))),
+    );
+  }
+  requireSafeEntries(entries);
+}
+
+async function requireSafeCommonConfig(commonDir: string): Promise<boolean> {
+  const entries = await configEntries(path.join(commonDir, 'config'));
+  requireSafeEntries(entries);
+  return worktreeConfigEnabled(entries);
+}
+
+async function requireSafeWorktreeConfig(
+  commonDir: string,
+  gitDir: string,
+): Promise<void> {
+  const entries = await configEntries(path.join(commonDir, 'config'));
+  if (!worktreeConfigEnabled(entries)) {
+    return;
+  }
+  requireSafeEntries(await configEntries(path.join(gitDir, 'config.worktree')));
 }
 
 function requireSeparateRepository(
@@ -731,6 +757,7 @@ async function verifyTarget(
   canonicalRoot: string,
   plan: WorktreePlan,
   savedIdentity?: unknown,
+  checkWorktreeConfig = false,
 ): Promise<{
   exists: boolean;
   gitdir?: string;
@@ -807,6 +834,10 @@ async function verifyTarget(
     );
   }
 
+  if (checkWorktreeConfig) {
+    await requireSafeWorktreeConfig(commonDir, gitdir);
+  }
+
   if ((await directoryIdentity(commonDir)) !== plan.commonIdentity) {
     throw new SshWorktreeError(
       'worktree_identity_conflict',
@@ -857,11 +888,65 @@ async function verifyTarget(
   return { exists: true, gitdir, branch, target };
 }
 
+async function worktreeRegistered(
+  canonicalRoot: string,
+  plan: WorktreePlan,
+): Promise<boolean> {
+  const targetPath = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
+  const registered = await runGit(
+    canonicalRoot,
+    [
+      `--git-dir=${plan.commonDirectory}`,
+      'worktree',
+      'list',
+      '--porcelain',
+      '-z',
+    ],
+    false,
+  );
+  return registered.split('\0').includes(`worktree ${targetPath}`);
+}
+
+// A worktree that never reached `git worktree add` has no target directory,
+// no completion record, no Git registration and no saved identity. It is
+// reported as absent instead of blocking a session that closed before the
+// first prepare; a directory without ownership proof still refuses.
+async function neverCreated(
+  canonicalRoot: string,
+  plan: WorktreePlan,
+  savedIdentity?: unknown,
+): Promise<boolean> {
+  if (savedIdentity !== undefined && savedIdentity !== null) {
+    return false;
+  }
+  if (
+    await existsNoFollow(resolveContainedPath(canonicalRoot, plan.worktreeRoot))
+  ) {
+    return false;
+  }
+  if (await existsNoFollow(completionPath(canonicalRoot, plan))) {
+    return false;
+  }
+  return !(await worktreeRegistered(canonicalRoot, plan));
+}
+
+async function removeIfPresent(file: string): Promise<void> {
+  try {
+    await fs.unlink(file);
+  } catch {
+    // Absent already.
+  }
+}
+
 async function computeCleanupBlocker(
   canonicalRoot: string,
   plan: WorktreePlan,
   savedIdentity?: unknown,
+  checkWorktreeConfig = false,
 ): Promise<string | null> {
+  if (await neverCreated(canonicalRoot, plan, savedIdentity)) {
+    return null;
+  }
   try {
     await requireMarker(canonicalRoot, plan);
   } catch (error) {
@@ -871,7 +956,12 @@ async function computeCleanupBlocker(
   }
   let verified: Awaited<ReturnType<typeof verifyTarget>>;
   try {
-    verified = await verifyTarget(canonicalRoot, plan, savedIdentity);
+    verified = await verifyTarget(
+      canonicalRoot,
+      plan,
+      savedIdentity,
+      checkWorktreeConfig,
+    );
   } catch (error) {
     if (error instanceof SshWorktreeError) {
       return error.code;
@@ -879,19 +969,7 @@ async function computeCleanupBlocker(
     return 'worktree_identity_conflict';
   }
   if (!verified.exists || !verified.target || !verified.gitdir) {
-    const registered = await runGit(
-      canonicalRoot,
-      [
-        `--git-dir=${plan.commonDirectory}`,
-        'worktree',
-        'list',
-        '--porcelain',
-        '-z',
-      ],
-      false,
-    );
-    const targetPath = resolveContainedPath(canonicalRoot, plan.worktreeRoot);
-    return registered.split('\0').includes(`worktree ${targetPath}`)
+    return (await worktreeRegistered(canonicalRoot, plan))
       ? 'worktree_registration_incomplete'
       : null;
   }
@@ -1102,24 +1180,36 @@ export async function executeSshWorktreeOperation(
   }
 
   const plan = parsePlan(request['plan']);
-  const repoDir = resolveContainedPath(canonicalRoot, plan.repositoryRelative);
-  const repoTopReal = await fs.realpath(repoDir);
-  requireSeparateRepository(canonicalRoot, repoTopReal);
-  const planCommonDir = await fs.realpath(plan.commonDirectory);
+  let planCommonDir: string;
+  try {
+    planCommonDir = await fs.realpath(plan.commonDirectory);
+  } catch {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Original Git common directory is unavailable.',
+    );
+  }
   if (!isWithin(canonicalRoot, planCommonDir)) {
     throw new SshWorktreeError(
       'worktree_layout_unsupported',
       'Git common directory must stay inside registered storage root.',
     );
   }
-  await requireSafeConfig(repoTopReal, planCommonDir);
+  let checkWorktreeConfig = false;
+  if (operation !== 'worktree-prepare') {
+    checkWorktreeConfig = await requireSafeCommonConfig(planCommonDir);
+  }
 
   if (operation === 'worktree-verify') {
+    if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
+      return { exists: false };
+    }
     await requireMarker(canonicalRoot, plan);
     const verified = await verifyTarget(
       canonicalRoot,
       plan,
       request['savedIdentity'],
+      checkWorktreeConfig,
     );
     if (verified.exists) {
       await requireCompletion(canonicalRoot, plan, verified);
@@ -1128,6 +1218,13 @@ export async function executeSshWorktreeOperation(
   }
 
   if (operation === 'worktree-prepare') {
+    const repoDir = resolveContainedPath(
+      canonicalRoot,
+      plan.repositoryRelative,
+    );
+    const repoTopReal = await fs.realpath(repoDir);
+    requireSeparateRepository(canonicalRoot, repoTopReal);
+    await requireSafeConfig(repoTopReal, planCommonDir);
     const containerDir = resolveContainedPath(
       canonicalRoot,
       WORKTREE_CONTAINER,
@@ -1233,15 +1330,21 @@ export async function executeSshWorktreeOperation(
       canonicalRoot,
       plan,
       request['savedIdentity'],
+      checkWorktreeConfig,
     );
     return { blocker };
   }
 
   if (operation === 'worktree-cleanup') {
+    if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
+      await removeIfPresent(markerPath(canonicalRoot, plan));
+      return { removed: true };
+    }
     const blocker = await computeCleanupBlocker(
       canonicalRoot,
       plan,
       request['savedIdentity'],
+      checkWorktreeConfig,
     );
     if (blocker) {
       return { removed: false, blocker };
@@ -1252,7 +1355,15 @@ export async function executeSshWorktreeOperation(
     }
     // No `worktree prune`: it is repository-wide and would drop other
     // sessions' registrations. A dangling registration is reported instead.
-    await runGit(repoDir, ['worktree', 'remove', '--', targetDir]);
+    // Removal runs against the original common directory so it still works
+    // after the source checkout has been removed.
+    await runGit(canonicalRoot, [
+      `--git-dir=${planCommonDir}`,
+      'worktree',
+      'remove',
+      '--',
+      targetDir,
+    ]);
     return { removed: true };
   }
 

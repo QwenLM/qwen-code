@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.adapters.workspace;
 
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.SshWorktreeVerifier;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -12,11 +13,21 @@ import java.util.Map;
 
 public final class LocalWorktreeFiles implements WorktreeFiles {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private final SshWorktreeVerifier sshVerifier;
+
+    public LocalWorktreeFiles() {
+        this(null);
+    }
+
+    public LocalWorktreeFiles(SshWorktreeVerifier sshVerifier) {
+        this.sshVerifier = sshVerifier;
+    }
 
     @Override
     public String verify(Plan plan, String savedIdentity) {
         if (plan != null && plan.isSsh()) {
-            return verifyRemoteIdentity(savedIdentity);
+            return sshVerifier != null ? sshVerifier.verify(plan, savedIdentity)
+                    : verifyRemoteIdentity(savedIdentity);
         }
         return SessionWorktreeGit.verify(plan, savedIdentity);
     }
@@ -60,7 +71,7 @@ public final class LocalWorktreeFiles implements WorktreeFiles {
         return SessionWorktreeGit.reattest(plan, savedIdentity, volumeUuid);
     }
 
-    private static String verifyRemoteIdentity(String savedIdentity) {
+    public static String verifyRemoteIdentity(String savedIdentity) {
         if (isBlank(savedIdentity)) {
             throw SessionWorktreeOperations.error("worktree_identity_conflict",
                     "Remote SSH worktree identity is missing.");

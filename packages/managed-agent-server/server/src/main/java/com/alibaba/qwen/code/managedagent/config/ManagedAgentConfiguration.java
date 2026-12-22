@@ -16,6 +16,8 @@ import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOpe
 import com.alibaba.qwen.code.managedagent.contracts.workspace.StorageIdentityReader;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorktreeFiles;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
+import com.alibaba.qwen.code.managedagent.workspace.SshSessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelDeliveryRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelRouteRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcChannelSegmentRepository;
@@ -48,6 +50,7 @@ import org.springframework.scheduling.annotation.EnableScheduling;
 import org.springframework.stereotype.Controller;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.EnableTransactionManagement;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.bind.annotation.ControllerAdvice;
 
 import java.net.URI;
@@ -128,8 +131,17 @@ import java.util.Optional;
         })
 public class ManagedAgentConfiguration {
     @Bean
-    public WorktreeFiles managedWorktreeFiles() {
-        return new LocalWorktreeFiles();
+    public WorktreeFiles managedWorktreeFiles(
+            ObjectProvider<SshSessionWorktreeOperations> sshWorktrees) {
+        SshSessionWorktreeOperations operations = sshWorktrees.getIfAvailable();
+        if (operations == null) {
+            return new LocalWorktreeFiles();
+        }
+        return new LocalWorktreeFiles((plan, savedIdentity) ->
+                TransactionSynchronizationManager.isActualTransactionActive()
+                        ? LocalWorktreeFiles.verifyRemoteIdentity(savedIdentity)
+                        : operations.verify(SessionWorktreeStore.storageBinding(plan), plan,
+                                savedIdentity));
     }
 
     @Bean

@@ -9,13 +9,14 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
 import { pinHostMachineId } from '../managed-runtime-bootstrap.test-helper.js';
 
 const tempDirs: string[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     await fs.rm(dir, { recursive: true, force: true });
@@ -801,5 +802,168 @@ describe('managed-ssh-worktree', () => {
     const listed = git(repoDir, ['worktree', 'list', '--porcelain']);
     expect(listed).toContain('wt_dangling_0001');
     expect(listed).toContain('wt_dangling_0002');
+  });
+
+  it('treats a worktree closed before its first prepare as absent and cleans it idempotently', async () => {
+    const { rootsDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-never-');
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'repo',
+    });
+    const plan = {
+      worktreeId: 'wt_never_0001',
+      worktreeRoot: '.qwen-managed-worktrees/wt_never_0001',
+      cwdRelative: '.qwen-managed-worktrees/wt_never_0001',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: 'worktree-managed-wt_never_0001',
+    };
+
+    const verified = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-verify',
+      plan,
+    });
+    expect(verified['exists']).toBe(false);
+    const blocker = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup-blocker',
+      plan,
+    });
+    expect(blocker['blocker']).toBeNull();
+    const cleanup = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan,
+    });
+    expect(cleanup['removed']).toBe(true);
+
+    // A directory without ownership proof is still refused, never treated as
+    // an uncreated worktree.
+    const foreignRoot = '.qwen-managed-worktrees/wt_never_0002';
+    await fs.mkdir(path.join(rootsDir, foreignRoot), { recursive: true });
+    const plan2 = {
+      ...plan,
+      worktreeId: 'wt_never_0002',
+      worktreeRoot: foreignRoot,
+      cwdRelative: foreignRoot,
+      branch: 'worktree-managed-wt_never_0002',
+    };
+    await expect(
+      executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-verify',
+        plan: plan2,
+      }),
+    ).rejects.toMatchObject({ code: 'worktree_identity_conflict' });
+    const cleanup2 = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan: plan2,
+    });
+    expect(cleanup2['removed']).toBe(false);
+    expect(cleanup2['blocker']).toBe('worktree_identity_conflict');
+    await expect(
+      fs.lstat(path.join(rootsDir, foreignRoot)),
+    ).resolves.toBeDefined();
+  });
+
+  it('verifies and cleans up a checkout after the source linked worktree is removed', async () => {
+    const { repoDir, rootsDir, headCommit, baseRequest } =
+      await setupRegisteredRepo('qwen-ssh-srcgone-');
+    const linked = path.join(rootsDir, 'src-linked');
+    git(repoDir, [
+      'worktree',
+      'add',
+      '-b',
+      'linked-source',
+      '--',
+      linked,
+      headCommit,
+    ]);
+    const source = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-source',
+      cwdRelative: 'src-linked',
+    });
+    expect(source['repositoryRelative']).toBe('src-linked');
+    const plan = {
+      worktreeId: 'wt_srcgone_0001',
+      worktreeRoot: '.qwen-managed-worktrees/wt_srcgone_0001',
+      cwdRelative: '.qwen-managed-worktrees/wt_srcgone_0001',
+      repositoryRelative: source['repositoryRelative'],
+      sourceOffset: source['offset'],
+      commonDirectory: source['commonDirectory'],
+      commonIdentity: source['commonIdentity'],
+      baseCommit: headCommit,
+      branch: 'worktree-managed-wt_srcgone_0001',
+    };
+    const prepared = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-prepare',
+      plan,
+    });
+    expect(
+      (
+        await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-verify',
+          plan,
+          savedIdentity: prepared,
+        })
+      )['exists'],
+    ).toBe(true);
+    expect(
+      (
+        await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-cleanup-blocker',
+          plan,
+          savedIdentity: prepared,
+        })
+      )['blocker'],
+    ).toBeNull();
+
+    git(repoDir, ['worktree', 'remove', '--', linked]);
+
+    expect(
+      (
+        await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-verify',
+          plan,
+          savedIdentity: prepared,
+        })
+      )['exists'],
+    ).toBe(true);
+    expect(
+      (
+        await executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-cleanup-blocker',
+          plan,
+          savedIdentity: prepared,
+        })
+      )['blocker'],
+    ).toBeNull();
+    const cleanup = await executeSshBootstrap({
+      ...baseRequest,
+      operation: 'worktree-cleanup',
+      plan,
+      savedIdentity: prepared,
+    });
+    expect(cleanup['removed']).toBe(true);
+    expect(
+      git(repoDir, [
+        'for-each-ref',
+        '--format=%(refname:short)',
+        `refs/heads/${plan.branch}`,
+      ]),
+    ).toBe(plan.branch);
   });
 });

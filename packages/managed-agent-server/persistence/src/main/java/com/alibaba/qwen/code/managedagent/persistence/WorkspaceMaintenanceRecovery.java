@@ -213,7 +213,7 @@ public final class WorkspaceMaintenanceRecovery {
     }
 
     private static Map<String, Object> owner(JdbcTemplate jdbc, ContextBinding binding, boolean lock) {
-        var rows = WorkspaceOperations.rows(jdbc, "SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns() + " FROM ma_storage_owner WHERE physical_id = ? AND storage_kind = 'LOCAL'"
+        var rows = WorkspaceOperations.rows(jdbc, "SELECT " + ManagedSchemaProjection.STORAGE_OWNER.columns() + " FROM ma_storage_owner WHERE physical_id = ? AND storage_kind IN ('LOCAL', 'SSH_LOCAL')"
                 + (lock ? " FOR UPDATE" : ""), JdbcWorkspaceExecutionStore.storageKey(jdbc, binding));
         return rows.size() == 1 ? rows.getFirst() : null;
     }

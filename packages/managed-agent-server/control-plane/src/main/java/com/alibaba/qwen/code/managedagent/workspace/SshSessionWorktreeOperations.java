@@ -1,8 +1,10 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
+import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.SessionWorktreeOperations.Source;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore.Plan;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -46,8 +48,13 @@ public class SshSessionWorktreeOperations {
     }
 
     public String prepare(ContextBinding binding, Plan plan) {
-        Map<String, Object> result = ssh.bootstrapWorktree(binding, "worktree-prepare",
-                Map.of("plan", planPayload(plan)));
+        Map<String, Object> result;
+        try {
+            result = ssh.bootstrapWorktree(binding, "worktree-prepare",
+                    Map.of("plan", planPayload(plan)));
+        } catch (RuntimeBrokerException error) {
+            throw outcomeUnknown(error);
+        }
         return encodeIdentity(result);
     }
 
@@ -56,6 +63,21 @@ public class SshSessionWorktreeOperations {
                 Map.of("plan", planPayload(plan)));
         if (!Boolean.TRUE.equals(result.get("exists"))) {
             return null;
+        }
+        return encodeIdentity(result);
+    }
+
+    /** Verifies a READY checkout against its saved identity; refusals block use. */
+    public String verify(ContextBinding binding, Plan plan, String savedIdentity) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("plan", planPayload(plan));
+        if (savedIdentity != null && !savedIdentity.isBlank()) {
+            payload.put("savedIdentity", parseJsonObject(savedIdentity));
+        }
+        Map<String, Object> result = ssh.bootstrapWorktree(binding, "worktree-verify", payload);
+        if (!Boolean.TRUE.equals(result.get("exists"))) {
+            throw SessionWorktreeOperations.error("worktree_identity_conflict",
+                    "Remote Session worktree is missing or was replaced.");
         }
         return encodeIdentity(result);
     }
@@ -77,12 +99,26 @@ public class SshSessionWorktreeOperations {
         if (savedIdentity != null && !savedIdentity.isBlank()) {
             payload.put("savedIdentity", parseJsonObject(savedIdentity));
         }
-        Map<String, Object> result = ssh.bootstrapWorktree(binding, "worktree-cleanup", payload);
+        Map<String, Object> result;
+        try {
+            result = ssh.bootstrapWorktree(binding, "worktree-cleanup", payload);
+        } catch (RuntimeBrokerException error) {
+            throw outcomeUnknown(error);
+        }
         if (Boolean.FALSE.equals(result.get("removed"))) {
             Object blocker = result.get("blocker");
             String code = blocker instanceof String text && !text.isBlank() ? text : "worktree_git_failed";
             throw SessionWorktreeOperations.error(code, "Remote Session worktree could not be cleaned up.");
         }
+    }
+
+    private static RuntimeException outcomeUnknown(RuntimeBrokerException error) {
+        if ("ssh_runtime_outcome_unknown".equals(error.getCode())
+                || "ssh_runtime_protocol_invalid".equals(error.getCode())) {
+            return new ChildWorkspaceException(ChildWorkspaceException.STOP_UNVERIFIED, false,
+                    "The SSH worktree operation outcome is unknown; its maintenance hold is retained.", error);
+        }
+        return error;
     }
 
     private static Map<String, Object> planPayload(Plan plan) {

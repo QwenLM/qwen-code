@@ -186,9 +186,21 @@ public class JdbcSessionWorktreeStore
     }
 
     private static Descriptor verifiedDescriptor(WorktreeFiles worktreeFiles, JdbcTemplate jdbc, Row row) {
-        if (row != null && "READY".equals(row.state())) {
+        for (int attempt = 0; attempt < 2 && row != null && "READY".equals(row.state()); attempt++) {
             try {
-                return row.descriptor(worktreeFiles.currentBranch(worktreeFiles.verify(row.plan(), row.identityJson())));
+                String verified = worktreeFiles.verify(row.plan(), row.identityJson());
+                // Verification may call a remote node outside a SQL transaction.
+                // Re-read the row before use so a concurrent state or revision
+                // change is never ignored.
+                Row current = find(jdbc, row.tenantId(), row.sessionId());
+                if (current == null) {
+                    return null;
+                }
+                if (!"READY".equals(current.state()) || current.revision() != row.revision()) {
+                    row = current;
+                    continue;
+                }
+                return row.descriptor(worktreeFiles.currentBranch(verified));
             } catch (ManagedAgentException exception) {
                 long revision = blockIdentity(jdbc, row, exception.getCode());
                 return new Descriptor(row.worktreeId(), row.sessionId(), row.workspaceId(), "blocked", row.plan().branch(),

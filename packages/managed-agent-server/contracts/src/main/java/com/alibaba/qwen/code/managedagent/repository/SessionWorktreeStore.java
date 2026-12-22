@@ -5,6 +5,7 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry.ResolvedBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -17,7 +18,8 @@ public interface SessionWorktreeStore {
             String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
             String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
             String baseRef, String baseCommit, String worktreeId, String worktreeRoot, String cwdRelative, String branch,
-            String storageIdentity, String sshNodeId) {
+            String storageIdentity,
+            @JsonInclude(JsonInclude.Include.NON_NULL) String sshNodeId) {
         public Plan(String tenantId, String workspaceId, long workspaceGeneration, String storageId,
                 String sourceCwdRelative, String contextConfigRef, long contextRevision, String root, String rootIdentity,
                 String repositoryRelative, String sourceOffset, String commonDirectory, String commonIdentity,
