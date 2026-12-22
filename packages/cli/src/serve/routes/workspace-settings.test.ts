@@ -847,6 +847,7 @@ describe('POST /workspace/settings', () => {
         userSettings: {
           visionModel: AUX_VALUE,
           imageModel: AUX_VALUE,
+          videoModel: AUX_VALUE,
           advisorModel: AUX_VALUE,
           fastModel: AUX_VALUE,
         },
@@ -864,6 +865,7 @@ describe('POST /workspace/settings', () => {
       for (const key of [
         'visionModel',
         'imageModel',
+        'videoModel',
         'advisorModel',
         'fastModel',
       ]) {

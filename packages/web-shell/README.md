@@ -382,7 +382,7 @@ Tailwind 或额外引入全局 CSS。
 
 ## 外观与主题
 
-独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。高级选项可单独恢复当前主题，或重新沿用共享的 `ui.theme`。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
+独立网页的「设置 → 界面 → 外观」可选择跟随系统、浅色或深色，并为每种模式选择预设。强调色、背景、前景和菜单字体按预设保存在本浏览器。首次加载时，若浏览器没有偏好，会一次性导入已保存的浅色或深色设置，否则默认跟随系统。高级选项可单独恢复当前主题或重置为跟随系统。CLI 明暗模式仍使用 `ui.theme`，与浏览器单独保存。侧栏和 `/theme light`、`/theme dark` 仍可直接指定明暗模式。
 
 嵌入时，`theme` 仍只取 `light` 或 `dark`。可为 `WebShell`、`ManagedAgentWebShell` 和 `WebShellTranscript` 指定 `themePresets={{ light: 'classic-light', dark: 'ink-dark' }}`。缺省或模式不匹配时分别使用 `graphite-light` 和 `qwen-dark`。交互式 `WebShell` 设置 `onThemePresetChange(mode, id)` 后才显示选择器，宿主收到选择后需更新 `themePresets`。可通过 `builtin:appearance` 控制外观设置项的可见性。独立代码高亮支持可选的 `presetId`。
 
