@@ -716,4 +716,43 @@ describe('watch-fleet-batch-merge', () => {
     );
     expect(protSummary.results[1]?.affectedByMergedPrKey).toBeUndefined();
   });
+  it('does not attribute unknown mergeability state to an earlier merged sibling', async () => {
+    const withCollision = (prNumber: number): BatchMergeTarget => ({
+      ...makeTarget(prNumber, HEAD_1),
+      collision: {
+        collisionGroupId:
+          'github.com/acme/widgets#910,github.com/acme/widgets#911',
+        collisionSize: 2,
+        sharedFiles: ['src/core.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [910, 911]
+          .filter((n) => n !== prNumber)
+          .map((n) => `github.com/acme/widgets#${n}`),
+      },
+    });
+    const client = makeClient({
+      getMergeInfo: vi.fn(async (target) =>
+        target.prNumber === 911
+          ? makeMergeInfo(911, {
+              mergeable: 'unknown',
+              mergeStateStatus: 'unknown',
+            })
+          : makeMergeInfo(target.prNumber),
+      ),
+      merge: vi.fn(async (target, opts) => ({
+        merged: true,
+        method: opts.method,
+        sha: `merged-${target.prNumber}`,
+        message: 'Merged',
+      })),
+    });
+    const summary = await runWatchFleetBatchMerge(
+      [withCollision(910), withCollision(911)],
+      client,
+    );
+    expect(summary.results[0]?.status).toBe('merged');
+    expect(summary.results[1]?.status).toBe('failed');
+    expect(summary.results[1]?.reason).toContain('still being calculated');
+    expect(summary.results[1]?.affectedByMergedPrKey).toBeUndefined();
+  });
 });

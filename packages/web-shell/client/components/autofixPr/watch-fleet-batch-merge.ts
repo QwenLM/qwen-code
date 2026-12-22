@@ -464,7 +464,11 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (info.mergeable === 'unknown' || info.mergeStateStatus === 'unknown') {
-      fail(i, target, 'Mergeability is still being calculated by GitHub', true);
+      emit(i, {
+        target,
+        status: 'failed',
+        reason: 'Mergeability is still being calculated by GitHub',
+      });
       continue;
     }
 
