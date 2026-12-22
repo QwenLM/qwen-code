@@ -50,6 +50,24 @@ async function realOrResolved(targetPath: string): Promise<string> {
   }
 }
 
+async function withPlatform<T>(
+  platform: NodeJS.Platform,
+  run: () => Promise<T>,
+): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {
+    value: platform,
+    configurable: true,
+  });
+  try {
+    return await run();
+  } finally {
+    if (original) {
+      Object.defineProperty(process, 'platform', original);
+    }
+  }
+}
+
 describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
   let tmpRoot: string;
   let runtimeBase: string;
@@ -521,6 +539,67 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
         p.endsWith('alias-dead.runtime.json'),
       ),
     ).toHaveLength(1);
+  });
+
+  it('keeps distinct case-sensitive runtime base directories on darwin and win32', async () => {
+    const upperBase = path.join(tmpRoot, 'Storage');
+    const lowerBase = path.join(tmpRoot, 'storage');
+    await fs.mkdir(upperBase, { recursive: true });
+    await fs.mkdir(lowerBase, { recursive: true });
+    const [upperStat, lowerStat] = await Promise.all([
+      fs.stat(upperBase),
+      fs.stat(lowerBase),
+    ]);
+    if (upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino) {
+      return;
+    }
+
+    const caseRepo = path.join(tmpRoot, 'case-repo');
+    const caseWorktree = path.join(tmpRoot, 'case-worktree');
+    await fs.mkdir(caseRepo, { recursive: true });
+    await fs.mkdir(caseWorktree, { recursive: true });
+    await fs.symlink(upperBase, path.join(caseRepo, '.runtime'));
+    await fs.symlink(lowerBase, path.join(caseWorktree, '.runtime'));
+
+    const lowerChats = path.join(
+      lowerBase,
+      'projects',
+      '-tmp-lower-only',
+      'chats',
+    );
+    await fs.mkdir(lowerChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(lowerChats, 'case-sensitive-live.runtime.json'),
+      {
+        sessionId: 'case-sensitive-live',
+        pid: process.pid,
+        pidNs: null,
+        workDir: caseWorktree,
+      },
+    );
+
+    const repoRuntimeBase = path.join(caseRepo, '.runtime');
+    const scan = async (useIndex: boolean) =>
+      Storage.runWithRuntimeBaseDir(repoRuntimeBase, caseRepo, async () =>
+        inspectSessionRuntimeLiveness(
+          'case-sensitive-live',
+          [caseRepo, caseWorktree],
+          {
+            scanProjectRoots: false,
+            ...(useIndex
+              ? { runtimeBaseIndex: createSessionRuntimeBaseIndex() }
+              : {}),
+          },
+        ),
+      );
+
+    await withPlatform('darwin', async () => {
+      await expect(scan(true)).resolves.toBe('active');
+      await expect(scan(false)).resolves.toBe('active');
+    });
+    await withPlatform('win32', async () => {
+      await expect(scan(true)).resolves.toBe('active');
+    });
   });
 
   it('evicts the oldest per-base project entry when maxEntriesPerBase is exceeded', async () => {

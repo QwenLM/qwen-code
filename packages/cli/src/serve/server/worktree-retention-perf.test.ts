@@ -60,7 +60,9 @@ describe('worktree retention performance, idle backoff, and symlink resilience',
     clearRuntimeBaseCacheForTesting();
     readdirObserver.enabled = false;
     readdirObserver.paths = [];
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-retention-perf-'));
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-retention-perf-')),
+    );
     coordinator = new SessionArchiveCoordinator();
   });
 

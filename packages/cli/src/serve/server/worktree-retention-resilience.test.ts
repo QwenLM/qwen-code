@@ -44,6 +44,24 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+async function withPlatform<T>(
+  platform: NodeJS.Platform,
+  run: () => Promise<T>,
+): Promise<T> {
+  const original = Object.getOwnPropertyDescriptor(process, 'platform');
+  Object.defineProperty(process, 'platform', {
+    value: platform,
+    configurable: true,
+  });
+  try {
+    return await run();
+  } finally {
+    if (original) {
+      Object.defineProperty(process, 'platform', original);
+    }
+  }
+}
+
 describe('worktree retention liveness and prune regressions', () => {
   let root: string;
   let coordinator: SessionArchiveCoordinator;
@@ -52,8 +70,8 @@ describe('worktree retention liveness and prune regressions', () => {
     clearRuntimeBaseCacheForTesting();
     readdirObserver.enabled = false;
     readdirObserver.paths = [];
-    root = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-wt-retention-resilience-'),
+    root = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-wt-retention-resilience-')),
     );
     coordinator = new SessionArchiveCoordinator();
   });
@@ -203,6 +221,69 @@ describe('worktree retention liveness and prune regressions', () => {
     expect(reportB.removed).toEqual([]);
     expect(fs.existsSync(oldB.worktreePath)).toBe(true);
     expect(fs.existsSync(newB.worktreePath)).toBe(true);
+  });
+
+  it('keeps a session active when only the second case-distinct runtime base holds its record', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    const caseDir = path.join(root, 'CaseStorage');
+    const upperBase = path.join(caseDir, 'Storage');
+    const lowerBase = path.join(caseDir, 'storage');
+    fs.mkdirSync(upperBase, { recursive: true });
+    fs.mkdirSync(lowerBase, { recursive: true });
+    const upperStat = fs.statSync(upperBase);
+    const lowerStat = fs.statSync(lowerBase);
+    if (upperStat.dev === lowerStat.dev && upperStat.ino === lowerStat.ino) {
+      return;
+    }
+    target.service = new SessionService(target.repo, {
+      runtimeBaseDir: upperBase,
+    });
+    configureRetention(target, 1);
+    const oldSession = await makeRetainedSession(target, {
+      slug: 'case-old',
+      sessionId: '00000000-0000-4000-8000-000000000051',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    const newSession = await makeRetainedSession(target, {
+      slug: 'case-new',
+      sessionId: '00000000-0000-4000-8000-000000000052',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    fs.symlinkSync(upperBase, path.join(target.repo, '.runtime'));
+    fs.symlinkSync(lowerBase, path.join(oldSession.worktreePath, '.runtime'));
+    fs.symlinkSync(lowerBase, path.join(newSession.worktreePath, '.runtime'));
+    Object.assign(target.runtime, {
+      sessionRuntimeBaseDir: path.join(target.repo, '.runtime'),
+    });
+    const lowerChats = path.join(
+      lowerBase,
+      'projects',
+      '-tmp-case-lower-owner',
+      'chats',
+    );
+    fs.mkdirSync(lowerChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(lowerChats, `${oldSession.id}.runtime.json`),
+      {
+        sessionId: oldSession.id,
+        pid: process.pid,
+        pidNs: null,
+        workDir: oldSession.worktreePath,
+      },
+    );
+
+    const registry = createWorkspaceRegistry([target.runtime]);
+    await withPlatform('darwin', async () => {
+      const report = await sweepWorktreeRetentionOnce(
+        target.runtime,
+        registry,
+        coordinator,
+      );
+      expect(report.issues).toEqual([]);
+      expect(report.removed).toEqual([]);
+      expect(fs.existsSync(oldSession.worktreePath)).toBe(true);
+      expect(fs.existsSync(newSession.worktreePath)).toBe(true);
+    });
   });
 
   it('treats missing chats directories as a completed prune check and allows idle skip', async () => {

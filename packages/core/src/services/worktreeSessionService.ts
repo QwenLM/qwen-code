@@ -872,12 +872,8 @@ function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
   const seen = new Set<string>();
   for (const candidate of candidates) {
     const canonical = resolveExistingOrAncestor(candidate);
-    const key =
-      process.platform === 'win32' || process.platform === 'darwin'
-        ? canonical.toLowerCase()
-        : canonical;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
     deduped.push(path.resolve(candidate));
   }
   return deduped;
