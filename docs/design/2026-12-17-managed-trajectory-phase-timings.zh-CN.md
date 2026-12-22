@@ -119,6 +119,10 @@ ALTER TABLE ma_tool_execution
 - **配置开关（`qwen.managed-agent.diagnostics.expose-trace-id`，默认 `true`）：**
   - 在 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml` 中声明；同时同步 `packages/managed-agent-server/configuration-descriptions.json` 与中英文配置参考文档。
   - 为 `false` 时，Turn 与 Tool 诊断响应中的 `traceId` 一律返回 `null`，且组件耗时诊断接口（`component-timings` / `session-component-timings/query`）中的 `recentTurns[].traceId`、`recentTurns[].traceUrl` 与 `slowCalls[].traceId` 同步脱敏为 `null`（其余耗时字段保留）；对于仅记录了 `traceId` 而无阶段耗时的 Turn 页，`availability` 返回 `not_recorded` 以避免侧信道泄露隐藏的 `traceId`。为 `true` 时仅返回通过 `TraceContext.normalizeTraceId` 校验的非全零 32 位小写十六进制 `traceId`，永不返回 `tracestate` 或 `spanId`。
+- **持久化开关（`qwen.managed-agent.diagnostics.phase-timings-persistence-enabled`，默认 `true`，后续增量 #21706）：**
+  - 与 `expose-trace-id` 并列声明于 `ManagedAgentSettings.Diagnostics`、`ManagedAgentProperties.Diagnostics` 与 `application.yml`（环境变量 `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED`），并同步 `configuration-descriptions.json` 与中英文配置参考文档。
+  - 设为 `false` 时，三个写入点在持久化层直接返回：`AgentTurnPhaseTimings.mergeTurnPhaseTimings`（Turn 派发与重试）、`JdbcToolExecutionPhaseTimings.merge*`（Tool 执行）以及 `JdbcManagedActionStore` 中的审批等待耗时回填，均不再执行任何 `phase_timings_json` SQL。调用方仍在内存中采集耗时，因此 OpenTelemetry Span、Span 属性、Micrometer 指标与 `traceparent` 传播不变。
+  - 结构校验与诊断读取不变：两列 V7 列仍为必需；关闭前已记录的耗时仍可查看；新的 Turn 与 Tool 返回 `phaseTimings: null`，Web Shell Trajectory 对它们只展示 P0 Turn 阶段、执行器实测 `executionDurationMs` 与可选 `traceId`。
 - **双面 Turn 阶段耗时只读接口（`Cache-Control: private, no-store`，复用 `sessions.requireReadableSession` 强隔离，跨租户/越权统一 404）：**
   - Public：`GET /v1/agents/sessions/{sessionId}/turn-timings`（支持可选 `turn_id` 单值过滤，或 subject-bound `cursor` + `limit`（1..100，默认 20）分页；`cursor` 与 `turn_id` 互斥，同时传入返回 HTTP 400 `invalid_cursor`）。
   - WebShell：`POST /api/agent/web-shell/v1/session-turn-timings/query`（`WebShellTurnTimingsQueryRequest`：`sessionId` 必填，可选 `turnIds`（最多 100 条）、与 `turnIds` 互斥的 `cursor`（同时传入返回 HTTP 400 `invalid_cursor`）、`limit`（1..100：无 `turnIds` 分页时默认 `20`；传 `turnIds` 且省去 `limit` 时返回全部匹配项，最多 100 条；同时传 `turnIds` 与 `limit` 时按 `limit` 截断、省略 `nextCursor`，且仅当匹配数超过 `limit` 时 `hasMore` 为 `true`），拒绝未知字段）。
@@ -168,6 +172,12 @@ ALTER TABLE ma_tool_execution
 3. `session-activity/query`（`kind=tools`）精确合并工具 `phaseTimings` 与 `traceId`，不破坏既有 `measurements.executionDurationMs`，无 `ToolExecutionRepository` 时优雅降级为 `null`，`kind=files|skills` 零变更。
 4. `ManagedAgentApiContractTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ModuleArchitectureTest`、`ClassSizeRatchetTest`、双套 Checkstyle、SpotBugs 与 `packages/cli` `capability-parity.test.ts` 全部通过。
 5. `packages/web-shell` 重生成 `managed-agent-api.ts` 无漂移，Provider/Client 导出契约与聚焦单测、typecheck/build 通过，且旧服务端无新字段时平滑兼容。
+
+### 后续增量 #21706 验收标准（阶段耗时持久化开关）
+
+1. 未配置 `qwen.managed-agent.diagnostics.phase-timings-persistence-enabled` 或显式设为 `true` 时，持久化与诊断行为不变。
+2. 设为 `false` 时，Turn 耗时合并、Tool 耗时合并与审批等待耗时回填都不执行任何 `phase_timings_json` SQL，新行中这两列保持 `NULL`。
+3. 该开关不改变结构校验，也不改动已持久化的耗时数据。
 
 ### S1 / S3 / S5 验收标准（已本地验证）
 
