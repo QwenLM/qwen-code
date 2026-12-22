@@ -73,6 +73,8 @@ function appendArchiveSessions(
   ];
 }
 
+const SNIPPET_PREFIX_CHARS = 12;
+
 function HighlightArchivedSnippet({
   snippet,
   matchStart,
@@ -84,6 +86,8 @@ function HighlightArchivedSnippet({
   matchEnd?: number;
   pattern: RegExp | undefined;
 }) {
+  let start: number | undefined;
+  let end: number | undefined;
   if (
     typeof matchStart === 'number' &&
     typeof matchEnd === 'number' &&
@@ -93,24 +97,26 @@ function HighlightArchivedSnippet({
     matchEnd > matchStart &&
     matchEnd <= snippet.length
   ) {
-    return (
-      <>
-        {snippet.slice(0, matchStart)}
-        <mark className="bg-transparent font-semibold text-foreground">
-          {snippet.slice(matchStart, matchEnd)}
-        </mark>
-        {snippet.slice(matchEnd)}
-      </>
-    );
+    start = matchStart;
+    end = matchEnd;
+  } else if (pattern) {
+    const match = pattern.exec(snippet);
+    if (match) {
+      start = match.index;
+      end = start + match[0].length;
+    }
   }
-  if (!pattern) return snippet;
-  const match = pattern.exec(snippet);
-  if (!match) return snippet;
-  const start = match.index;
-  const end = start + match[0].length;
+  if (start === undefined || end === undefined) return snippet;
+  // Keep the highlighted range inside the visible single-line truncation even
+  // when the server prefixes the snippet with its full lookbehind budget.
+  const windowStart = Math.max(0, start - SNIPPET_PREFIX_CHARS);
+  const prefix =
+    windowStart > 0
+      ? `…${snippet.slice(windowStart, start)}`
+      : snippet.slice(0, start);
   return (
     <>
-      {snippet.slice(0, start)}
+      {prefix}
       <mark className="bg-transparent font-semibold text-foreground">
         {snippet.slice(start, end)}
       </mark>

@@ -284,11 +284,11 @@ export function matchesManagedSearchQuery(
   },
   query: string,
 ): boolean {
-  const normalized = query.trim().toLocaleLowerCase();
+  const normalized = query.trim().toLowerCase();
   if (!normalized) return true;
   if (
     `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
-      .toLocaleLowerCase()
+      .toLowerCase()
       .includes(normalized)
   ) {
     return true;
@@ -296,7 +296,7 @@ export function matchesManagedSearchQuery(
   if (!candidate.snippet) return false;
   const collapsed = normalized.replace(/\s+/g, ' ');
   return candidate.snippet
-    .toLocaleLowerCase()
+    .toLowerCase()
     .replace(/\s+/g, ' ')
     .includes(collapsed);
 }

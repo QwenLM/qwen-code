@@ -651,6 +651,36 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     ).toEqual([]);
   });
 
+  it('matches ISTANBUL case-insensitively independent of Turkish locale folding', () => {
+    vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(
+      function (this: string) {
+        return this.replace(/I/g, 'ı').toLowerCase();
+      },
+    );
+    expect(
+      matchesManagedSearchQuery(
+        { sessionId: 's', title: 'ISTANBUL plan' },
+        'istanbul',
+      ),
+    ).toBe(true);
+    const session = makeSession(
+      'arch-tr',
+      'Weekly Notes',
+      'ws-alpha',
+      'archived',
+    );
+    const searchMatches = new Map<string, ManagedSessionSearchMatch>([
+      ['arch-tr', { field: 'content', snippet: 'ISTANBUL rollout canary' }],
+    ]);
+    expect(
+      filterManagedArchivedSessions([session], {
+        searchQuery: 'istanbul',
+        workspaceFilter: 'all',
+        searchMatches,
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-tr']);
+  });
+
   it('falls back seamlessly on HTTP 404 with real createJavaManagedAgentProvider in ManagedArchivedSessions', async () => {
     vi.useFakeTimers();
     const requests: Array<{ path: string; body: Record<string, unknown> }> = [];

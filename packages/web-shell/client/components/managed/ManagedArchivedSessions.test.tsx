@@ -897,6 +897,9 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
   const snippet = '…first cirrus-veil-7 then second cirrus-veil-7 recovery…';
   const secondStart = snippet.lastIndexOf('cirrus-veil-7');
   const secondEnd = secondStart + 'cirrus-veil-7'.length;
+  const fallbackSnippet = 'long prefix context before CIRRUS-VEIL-7 note';
+  const fallbackStart = fallbackSnippet.indexOf('CIRRUS-VEIL-7');
+  const fallbackEnd = fallbackStart + 'CIRRUS-VEIL-7'.length;
   searchSessions
     .mockResolvedValueOnce({
       hits: [
@@ -913,9 +916,9 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
           session: summary('arch-fallback', { title: 'Runbook Draft' }),
           match: {
             field: 'content',
-            snippet: 'fallback CIRRUS-VEIL-7 hit',
-            matchStart: 99,
-            matchEnd: 120,
+            snippet: fallbackSnippet,
+            matchStart: 999,
+            matchEnd: 1020,
           },
         },
         {
@@ -935,7 +938,6 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
       ],
       truncated: false,
     });
-
   await renderSearch('');
   expect(loadMoreButton()).toBeTruthy();
 
@@ -962,11 +964,13 @@ it('uses searchSessions for archived content hits, highlights exact and fallback
     ...container.querySelectorAll('[data-managed-search-snippet]'),
   ];
   expect(snippets).toHaveLength(2);
-  expect(snippets[0]?.textContent).toBe(snippet);
-  expect(snippets[0]?.childNodes[0]?.textContent).toBe(
-    snippet.slice(0, secondStart),
+  expect(snippets[0]?.textContent).toBe(
+    `…${snippet.slice(secondStart - 12, secondStart)}cirrus-veil-7${snippet.slice(secondEnd)}`,
   );
   expect(snippets[0]?.querySelector('mark')?.textContent).toBe('cirrus-veil-7');
+  expect(snippets[1]?.textContent).toBe(
+    `…${fallbackSnippet.slice(fallbackStart - 12, fallbackStart)}CIRRUS-VEIL-7${fallbackSnippet.slice(fallbackEnd)}`,
+  );
   expect(snippets[1]?.querySelector('mark')?.textContent).toBe('CIRRUS-VEIL-7');
   expect(onStatusChange).toHaveBeenLastCalledWith(
     expect.objectContaining({
