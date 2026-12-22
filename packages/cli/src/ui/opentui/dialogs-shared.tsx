@@ -181,7 +181,7 @@ export function DialogTabBar(props: {
                   ? 'screen-reader-selected-tab'
                   : 'screen-reader-unselected-tab'
               }
-              fg={active ? '#000000' : C.dim}
+              fg={active ? C.hover : C.dim}
               bg={active ? C.accent : undefined}
               attributes={active ? 1 : undefined}
             >

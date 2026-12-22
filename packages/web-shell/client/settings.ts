@@ -92,6 +92,7 @@ const SETTING_KEYS = {
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
   'setting:image-model': 'imageModel',
+  'setting:video-model': 'videoModel',
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
