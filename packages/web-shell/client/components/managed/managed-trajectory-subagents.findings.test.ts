@@ -483,10 +483,10 @@ describe('PR review findings: concrete Managed tool invocations', () => {
   it('keeps cross-page reuse of a call id independent while preserving same-item cross-page dedup', async () => {
     const older = pageOf([
       userEv(1, 'item-u1', 'turn one', T + 100),
-      ...toolPair(2, 'item-t1-tool', 'call_shared', 'read_file', {
-        title: 'Older read',
+      ...toolPair(2, 'item-t1-tool', 'call_shared', 'workflow', {
+        title: 'Older workflow',
         startAt: T + 300,
-        endAt: T + 380,
+        endAt: T + 430,
       }),
     ]);
     const latest = pageOf(
@@ -500,18 +500,35 @@ describe('PR review findings: concrete Managed tool invocations', () => {
       ],
       'cur-old',
     );
-    const child = childTranscriptWithTool('child-latest', 'Latest child reply');
+    const childLatest = childTranscriptWithTool(
+      'child-latest',
+      'Latest child reply',
+    );
+    const childOlder = childTranscriptWithTool(
+      'child-older',
+      'Older child reply',
+    );
     const listAgentTrace = vi.fn(async () =>
       agentTrace([
         agentInvocation('task-latest', 'child-latest', 'Latest worker'),
       ]),
     );
+    const getTask = vi.fn(async (_sid: string, taskId: string) =>
+      taskId === 'task-older'
+        ? {
+            id: 'task-older',
+            kind: 'workflow',
+            state: 'settled',
+            childSessionId: 'child-older',
+          }
+        : undefined,
+    ) as unknown as NonNullable<ManagedAgentProvider['tasks']>['get'];
     const getTranscript = vi.fn(
       async (sid: string, opts?: { before?: string }) => {
         if (sid === 'sess-parent') {
           return opts?.before === 'cur-old' ? older : latest;
         }
-        return child;
+        return sid === 'child-latest' ? childLatest : childOlder;
       },
     );
     const listActivity = vi.fn(async (sid: string) =>
@@ -530,14 +547,14 @@ describe('PR review findings: concrete Managed tool invocations', () => {
               },
             }),
             invocation('call_shared', {
-              invocationId: 'inv-read',
-              toolName: 'read_file',
-              taskId: null,
+              invocationId: 'inv-workflow',
+              toolName: 'workflow',
+              taskId: 'task-older',
               requestedAt: T + 300,
               measurements: {
                 sourceSequence: '9',
                 availability: 'available',
-                executionDurationMs: '80',
+                executionDurationMs: '130',
                 file: null,
               },
             }),
@@ -552,9 +569,14 @@ describe('PR review findings: concrete Managed tool invocations', () => {
           ? stats('child-latest', [
               { executionId: 'c1', at: T + 1600, durationMs: 300 },
             ])
-          : stats(sid, []),
+          : sid === 'child-older'
+            ? stats('child-older', [
+                { executionId: 'c0', at: T + 700, durationMs: 200 },
+              ])
+            : stats(sid, []),
       ),
       listAgentTrace,
+      getTask,
     });
 
     const client = createManagedTrajectoryTranscriptClient(provider, {
@@ -565,11 +587,14 @@ describe('PR review findings: concrete Managed tool invocations', () => {
       cursor: pageLatest.nextCursor,
     });
 
-    // Latest page projects the agent child once; older read_file occurrence neither reuses the task nor re-fetches the child.
     expect(
       getTranscript.mock.calls.filter(([sid]) => sid === 'child-latest'),
     ).toHaveLength(1);
-    expect(listAgentTrace).toHaveBeenCalledTimes(1);
+    expect(
+      getTranscript.mock.calls.filter(([sid]) => sid === 'child-older'),
+    ).toHaveLength(1);
+    expect(listAgentTrace).toHaveBeenCalledTimes(2);
+    expect(getTask).toHaveBeenCalledTimes(1);
 
     const olderTrajectory = buildTrajectory(
       projectTrajectoryWindow(pageOlder.events),
@@ -578,36 +603,56 @@ describe('PR review findings: concrete Managed tool invocations', () => {
       (r): r is TrajectoryToolRow => r.kind === 'tool',
     );
     expect(olderTools).toHaveLength(1);
-    expect(olderTools[0]?.block.subagentType).toBeUndefined();
-    expect(olderTools[0]?.subagentSummary).toBeUndefined();
-    expect(olderTools[0]?.timing?.durationMs).toBe(80);
-    expect(olderTrajectory.rows.some((r) => r.depth > 0)).toBe(false);
+    expect(olderTools[0]?.block.subagentType).toBe('workflow');
+    expect(olderTools[0]?.subagentSummary).toEqual({
+      requests: 1,
+      tools: 0,
+      requestMs: 200,
+    });
+    expect(olderTools[0]?.timing?.durationMs).toBe(130);
+    expect(
+      olderTrajectory.rows.filter(
+        (r): r is TrajectoryMessageRow => r.kind === 'message' && r.depth === 1,
+      ),
+    ).toMatchObject([{ block: { text: 'Older child reply' }, turnIndex: 1 }]);
+    expect([
+      ...buildTrajectoryLayout(olderTrajectory).unresolvedParents,
+    ]).toEqual([]);
 
     const combined = buildTrajectory(
       projectTrajectoryWindow([...pageOlder.events, ...pageLatest.events]),
     );
-    const readTool = combined.rows.find(
+    const olderTool = combined.rows.find(
       (r): r is TrajectoryToolRow =>
-        r.kind === 'tool' && r.block.title === 'Older read',
+        r.kind === 'tool' && r.block.title === 'Older workflow',
     );
-    const agentTool = combined.rows.find(
+    const latestTool = combined.rows.find(
       (r): r is TrajectoryToolRow =>
         r.kind === 'tool' && r.block.title === 'Latest agent',
     );
-    expect(readTool?.block.subagentType).toBeUndefined();
-    expect(readTool?.subagentSummary).toBeUndefined();
-    expect(readTool?.timing?.durationMs).toBe(80);
-    expect(agentTool?.block.subagentType).toBe('Latest worker');
-    expect(agentTool?.subagentSummary).toMatchObject({
+    expect(olderTool?.block.subagentType).toBe('workflow');
+    expect(olderTool?.subagentSummary).toEqual({
+      requests: 1,
+      tools: 0,
+      requestMs: 200,
+    });
+    expect(olderTool?.timing?.durationMs).toBe(130);
+    expect(latestTool?.block.subagentType).toBe('Latest worker');
+    expect(latestTool?.subagentSummary).toMatchObject({
       requests: 1,
       tools: 0,
       requestMs: 300,
     });
+    expect(latestTool?.timing?.durationMs).toBe(500);
     const childMsgs = combined.rows.filter(
       (r): r is TrajectoryMessageRow => r.kind === 'message' && r.depth === 1,
     );
-    expect(childMsgs.map((r) => r.block.text)).toEqual(['Latest child reply']);
-    expect(childMsgs[0]?.turnIndex).toBe(2);
+    expect(
+      childMsgs.map((r) => ({ text: r.block.text, turn: r.turnIndex })),
+    ).toEqual([
+      { text: 'Older child reply', turn: 1 },
+      { text: 'Latest child reply', turn: 2 },
+    ]);
     expect([...buildTrajectoryLayout(combined).unresolvedParents]).toEqual([]);
   });
 
