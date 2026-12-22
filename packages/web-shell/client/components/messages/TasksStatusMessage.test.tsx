@@ -358,6 +358,29 @@ describe('TasksStatusMessage monitor details', () => {
     expect(container.textContent).not.toContain('tail -f server.log');
   });
 
+  it('labels an MCP event subscription by its source', () => {
+    const container = renderPanel(
+      [
+        monitorTask({
+          description: 'new issues',
+          source: { type: 'mcp_events', server: 'tracker', event: 'created' },
+        }),
+      ],
+      { embedded: false },
+    );
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="button"]'),
+    ).find((candidate) =>
+      candidate.textContent?.includes('[mcp events] new issues'),
+    );
+    expect(row).toBeDefined();
+
+    act(() => row!.click());
+
+    expect(container.textContent).toContain('MCP events › new issues');
+    expect(container.textContent).not.toContain('Monitor ›');
+  });
+
   it('keeps the existing inline detail when no panel callback is provided', () => {
     const container = renderPanel([monitorTask()], { embedded: true });
     const label = Array.from(container.querySelectorAll('span')).find(
