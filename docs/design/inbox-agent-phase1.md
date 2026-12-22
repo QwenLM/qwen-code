@@ -47,7 +47,7 @@ Wire notation: `?` means optional, `[]` an array, `id` an opaque string, timesta
 
 ## Events and case ownership (S2, S3)
 
-Extend `packages/cli/src/serve/inbox/collector.ts` to notify the runner on changes. Coalesce for 5 seconds per key; use `events.ts` snapshots for restart reconciliation, not as a durable queue. Do not call a model on unchanged scans. On first enable baseline existing events without dispatch; offer preview for backlog. Persist admitted versions before acknowledging them. Report missing coverage; eviction is not success.
+Extend `packages/serve/src/inbox/collector.ts` to notify the runner on changes. Coalesce for 5 seconds per key; use `events.ts` snapshots for restart reconciliation, not as a durable queue. Do not call a model on unchanged scans. On first enable baseline existing events without dispatch; offer preview for backlog. Persist admitted versions before acknowledging them. Report missing coverage; eviction is not success.
 
 `InboxCase` = `{id, correlationKey, workspaceId, eventRefs, sessionId?, policyIds, state, title, summary, revision, attempts, createdAt, updatedAt, decision?}`. `eventRefs` is a nonempty array of unique `{id, version}` string pairs. `policyIds` is an id array. One open case per workspace, canonical repository identity and PR number; head changes invalidate evidence, not ownership. For non-PR work use session and turn identity. Ambiguous ownership or daemon-only issues remain human decisions; never guess a project. New evidence during execution marks the case for recheck, not another concurrent send.
 
