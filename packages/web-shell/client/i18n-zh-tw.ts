@@ -437,7 +437,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.permissionRules.description':
     '規則僅屬於當前會話，空閒時可編輯。拒絕優先，顯式詢問始終需要人工確認，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；每類最多 32 條，合計 64 條。',
+    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；允許最多 64 條，詢問與拒絕各最多 32 條，合計 64 條。',
   'managed.permissionRules.allow': '允許',
   'managed.permissionRules.ask': '每次詢問',
   'managed.permissionRules.deny': '拒絕',
@@ -4017,6 +4017,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.restartEntries': (v) =>
     `已重啟 ${v?.name ?? ''} 的 ${v?.restarted ?? 0}/${v?.total ?? 0} 個條目${v?.failedReasons ? `（失敗：${v.failedReasons}）` : ''}`,
   'mcp.source': '來源',
+  'mcp.source.bundled': '內建',
   'mcp.source.extension': '擴充',
   'mcp.source.project': '專案 MCP（.mcp.json）',
   'mcp.source.workspace': '工作區設定',
@@ -4029,6 +4030,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'mcp.status.needsApproval': '待審批',
   'mcp.status.rejected': '已拒絕',
   'mcp.status.connected': '已連線',
+  'mcp.status.standby': '待命',
   'mcp.status.connecting': '連線中',
   'mcp.status.disconnected': '未連線',
   'mcp.status.disconnectedTitle': '已斷開',
