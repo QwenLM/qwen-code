@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
+import { normalizeWorkspaceRelativePath } from './managed-workspace-binding.js';
 import {
   ManagedToolExecutor,
   realpathDeepestExisting,

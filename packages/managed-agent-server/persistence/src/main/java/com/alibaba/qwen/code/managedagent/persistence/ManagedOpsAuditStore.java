@@ -273,6 +273,14 @@ public class ManagedOpsAuditStore implements ManagedOpsAuditPort {
         return admission;
     }
 
+    static Admission admitSessionCreation(
+            JdbcTemplate jdbc, String tenantId, List<?> input, Supplier<Admission> insertAction) {
+        if (input == null || input.isEmpty()) {
+            return insertAction.get();
+        }
+        return admitTurnUnderTenantThrottle(jdbc, tenantId, insertAction);
+    }
+
     private static Integer lockActiveTenantThrottleCap(JdbcTemplate jdbc, String tenantId) {
         if (tenantId == null || tenantId.isBlank()) {
             return null;

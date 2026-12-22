@@ -367,6 +367,95 @@ function buildJavaWireFixtures(role: 'OPERATOR' | 'READER') {
   return { session, summary, usage, performance, sessions, incidents };
 }
 
+type StatusFixtures = ReturnType<typeof buildJavaWireFixtures>;
+type SummaryOverride = (body: Record<string, unknown> | null) => {
+  status?: number;
+  json: unknown;
+};
+
+async function installManagedStatusRoutes(
+  page: Page,
+  fixtures: StatusFixtures,
+  opts: {
+    onRequest?: (urlPath: string, body: Record<string, unknown> | null) => void;
+    summary?: SummaryOverride;
+  } = {},
+) {
+  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
+    const urlPath = new URL(route.request().url()).pathname;
+    const body = route.request().postDataJSON() as Record<
+      string,
+      unknown
+    > | null;
+    opts.onRequest?.(urlPath, body);
+    if (urlPath.endsWith('/status/summary')) {
+      const res = opts.summary?.(body) ?? { json: fixtures.summary };
+      return route.fulfill({ status: res.status ?? 200, json: res.json });
+    }
+    if (urlPath.endsWith('/status/usage/query'))
+      return route.fulfill({ json: fixtures.usage });
+    if (urlPath.endsWith('/status/performance/query'))
+      return route.fulfill({ json: fixtures.performance });
+    if (urlPath.endsWith('/status/sessions/query'))
+      return route.fulfill({ json: fixtures.sessions });
+    if (urlPath.endsWith('/status/incidents/query'))
+      return route.fulfill({ json: fixtures.incidents });
+    if (urlPath.endsWith('/status/channel-deliveries/retry'))
+      return route.fulfill({
+        json: {
+          channelId: 'ch-feishu-etl',
+          acceptedCount: 3,
+          skippedCount: 0,
+          replayed: false,
+        },
+      });
+    if (urlPath.endsWith('/session-recovery/recheck'))
+      return route.fulfill({ json: { status: 'rechecked' } });
+    if (urlPath.endsWith('/turns/cancel'))
+      return route.fulfill({
+        json: {
+          sessionId: body?.['sessionId'] ?? 'sess-op-1',
+          turnId: body?.['turnId'] ?? 'turn-op-1',
+          operationId: 'op-cancel-1',
+          status: 'cancelling',
+        },
+      });
+    if (urlPath.endsWith('/user-messages/command'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    if (urlPath.endsWith('/sessions/query'))
+      return route.fulfill({
+        json: { data: [fixtures.session], hasMore: false },
+      });
+    if (urlPath.endsWith('/sessions/get'))
+      return route.fulfill({ json: fixtures.session });
+    if (urlPath.endsWith('/workspaces/query'))
+      return route.fulfill({ json: { data: [], hasMore: false } });
+    if (urlPath.endsWith('/runtime-nodes/query'))
+      return route.fulfill({ json: { supported: false, data: [] } });
+    if (urlPath.endsWith('/user-messages/query'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    if (urlPath.endsWith('/transcript/query'))
+      return route.fulfill({
+        json: {
+          items: [],
+          events: [],
+          lastSequence: 0,
+          coveredSequence: 0,
+          hasMore: false,
+        },
+      });
+    if (urlPath.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
+    if (urlPath.endsWith('/session-stats/query'))
+      return route.fulfill({ json: {} });
+    if (urlPath.endsWith('/events/stream'))
+      return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    return route.fulfill({ json: {} });
+  });
+}
+
 test('Managed Service Status desktop & mobile E2E through Java wire JSON adapter', async ({
   page,
 }) => {
@@ -378,98 +467,21 @@ test('Managed Service Status desktop & mobile E2E through Java wire JSON adapter
 
   const fixtures = buildJavaWireFixtures('OPERATOR');
 
-  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
-    const urlPath = new URL(route.request().url()).pathname;
-    const body = route.request().postDataJSON();
-    calledPaths.push(urlPath);
-
-    if (urlPath.endsWith('/status/summary')) {
-      return route.fulfill({ json: fixtures.summary });
-    }
-    if (urlPath.endsWith('/status/usage/query')) {
-      usageRequests.push(body as Record<string, unknown>);
-      return route.fulfill({ json: fixtures.usage });
-    }
-    if (urlPath.endsWith('/status/performance/query')) {
-      return route.fulfill({ json: fixtures.performance });
-    }
-    if (urlPath.endsWith('/status/sessions/query')) {
-      return route.fulfill({ json: fixtures.sessions });
-    }
-    if (urlPath.endsWith('/status/incidents/query')) {
-      return route.fulfill({ json: fixtures.incidents });
-    }
-    if (urlPath.endsWith('/status/channel-deliveries/retry')) {
-      recordedActions.push({ path: urlPath, body });
-      return route.fulfill({
-        json: {
-          channelId: 'ch-feishu-etl',
-          acceptedCount: 3,
-          skippedCount: 0,
-          replayed: false,
-        },
-      });
-    }
-    if (urlPath.endsWith('/session-recovery/recheck')) {
-      recordedActions.push({ path: urlPath, body });
-      return route.fulfill({ json: { status: 'rechecked' } });
-    }
-    if (urlPath.endsWith('/turns/cancel')) {
-      recordedActions.push({ path: urlPath, body });
-      const req = body as { sessionId?: string; turnId?: string };
-      return route.fulfill({
-        json: {
-          sessionId: req.sessionId ?? 'sess-op-1',
-          turnId: req.turnId ?? 'turn-op-1',
-          operationId: 'op-cancel-1',
-          status: 'cancelling',
-        },
-      });
-    }
-    if (urlPath.endsWith('/user-messages/command')) {
-      recordedActions.push({ path: urlPath, body });
-      return route.fulfill({ json: { paused: false, messages: [] } });
-    }
-    if (urlPath.endsWith('/sessions/query')) {
-      return route.fulfill({
-        json: { data: [fixtures.session], hasMore: false },
-      });
-    }
-    if (urlPath.endsWith('/sessions/get')) {
-      return route.fulfill({ json: fixtures.session });
-    }
-    if (urlPath.endsWith('/workspaces/query')) {
-      return route.fulfill({ json: { data: [], hasMore: false } });
-    }
-    if (urlPath.endsWith('/runtime-nodes/query')) {
-      return route.fulfill({ json: { supported: false, data: [] } });
-    }
-    if (urlPath.endsWith('/user-messages/query')) {
-      return route.fulfill({ json: { paused: false, messages: [] } });
-    }
-    if (urlPath.endsWith('/transcript/query')) {
-      return route.fulfill({
-        json: {
-          items: [],
-          events: [],
-          lastSequence: 0,
-          coveredSequence: 0,
-          hasMore: false,
-        },
-      });
-    }
-    if (urlPath.endsWith('/deliverables/query')) {
-      return route.fulfill({
-        json: { data: [], nextCursor: null, hasMore: false },
-      });
-    }
-    if (urlPath.endsWith('/session-stats/query')) {
-      return route.fulfill({ json: {} });
-    }
-    if (urlPath.endsWith('/events/stream')) {
-      return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    }
-    return route.fulfill({ json: {} });
+  await installManagedStatusRoutes(page, fixtures, {
+    onRequest: (urlPath, body) => {
+      calledPaths.push(urlPath);
+      if (urlPath.endsWith('/status/usage/query')) {
+        usageRequests.push(body as Record<string, unknown>);
+      }
+      if (
+        urlPath.endsWith('/status/channel-deliveries/retry') ||
+        urlPath.endsWith('/session-recovery/recheck') ||
+        urlPath.endsWith('/turns/cancel') ||
+        urlPath.endsWith('/user-messages/command')
+      ) {
+        recordedActions.push({ path: urlPath, body });
+      }
+    },
   });
 
   // 1. Desktop (1280x800, zh-CN)
@@ -614,44 +626,7 @@ test('READER role hides workspace mutations on other actors sessions', async ({
   page.on('pageerror', (err) => errors.push(err.message));
 
   const fixtures = buildJavaWireFixtures('READER');
-  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
-    const urlPath = new URL(route.request().url()).pathname;
-    if (urlPath.endsWith('/status/summary'))
-      return route.fulfill({ json: fixtures.summary });
-    if (urlPath.endsWith('/status/sessions/query'))
-      return route.fulfill({ json: fixtures.sessions });
-    if (urlPath.endsWith('/status/incidents/query'))
-      return route.fulfill({ json: fixtures.incidents });
-    if (urlPath.endsWith('/sessions/query'))
-      return route.fulfill({
-        json: { data: [fixtures.session], hasMore: false },
-      });
-    if (urlPath.endsWith('/sessions/get'))
-      return route.fulfill({ json: fixtures.session });
-    if (urlPath.endsWith('/workspaces/query'))
-      return route.fulfill({ json: { data: [], hasMore: false } });
-    if (urlPath.endsWith('/runtime-nodes/query'))
-      return route.fulfill({ json: { supported: false, data: [] } });
-    if (urlPath.endsWith('/user-messages/query'))
-      return route.fulfill({ json: { paused: false, messages: [] } });
-    if (urlPath.endsWith('/transcript/query'))
-      return route.fulfill({
-        json: {
-          items: [],
-          events: [],
-          lastSequence: 0,
-          coveredSequence: 0,
-          hasMore: false,
-        },
-      });
-    if (urlPath.endsWith('/deliverables/query'))
-      return route.fulfill({
-        json: { data: [], nextCursor: null, hasMore: false },
-      });
-    if (urlPath.endsWith('/events/stream'))
-      return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    return route.fulfill({ json: {} });
-  });
+  await installManagedStatusRoutes(page, fixtures);
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(
@@ -699,14 +674,10 @@ test('later unsupported summary hides stale workspace actions until recovery', a
 
   const fixtures = buildJavaWireFixtures('OPERATOR');
   let unsupported: { status: number; code: string } | null = null;
-  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
-    const urlPath = new URL(route.request().url()).pathname;
-    const body = route.request().postDataJSON() as {
-      workspaceId?: string;
-    } | null;
-    if (urlPath.endsWith('/status/summary')) {
-      if (body?.workspaceId === 'ws-etl' && unsupported) {
-        return route.fulfill({
+  await installManagedStatusRoutes(page, fixtures, {
+    summary: (body) => {
+      if (body?.['workspaceId'] === 'ws-etl' && unsupported) {
+        return {
           status: unsupported.status,
           json: {
             error: {
@@ -714,43 +685,10 @@ test('later unsupported summary hides stale workspace actions until recovery', a
               message: 'Unsupported status endpoint.',
             },
           },
-        });
+        };
       }
-      return route.fulfill({ json: fixtures.summary });
-    }
-    if (urlPath.endsWith('/status/sessions/query'))
-      return route.fulfill({ json: fixtures.sessions });
-    if (urlPath.endsWith('/status/incidents/query'))
-      return route.fulfill({ json: fixtures.incidents });
-    if (urlPath.endsWith('/sessions/query'))
-      return route.fulfill({
-        json: { data: [fixtures.session], hasMore: false },
-      });
-    if (urlPath.endsWith('/sessions/get'))
-      return route.fulfill({ json: fixtures.session });
-    if (urlPath.endsWith('/workspaces/query'))
-      return route.fulfill({ json: { data: [], hasMore: false } });
-    if (urlPath.endsWith('/runtime-nodes/query'))
-      return route.fulfill({ json: { supported: false, data: [] } });
-    if (urlPath.endsWith('/user-messages/query'))
-      return route.fulfill({ json: { paused: false, messages: [] } });
-    if (urlPath.endsWith('/transcript/query'))
-      return route.fulfill({
-        json: {
-          items: [],
-          events: [],
-          lastSequence: 0,
-          coveredSequence: 0,
-          hasMore: false,
-        },
-      });
-    if (urlPath.endsWith('/deliverables/query'))
-      return route.fulfill({
-        json: { data: [], nextCursor: null, hasMore: false },
-      });
-    if (urlPath.endsWith('/events/stream'))
-      return route.fulfill({ contentType: 'text/event-stream', body: '' });
-    return route.fulfill({ json: {} });
+      return { json: fixtures.summary };
+    },
   });
 
   await page.setViewportSize({ width: 1280, height: 800 });
