@@ -5,6 +5,7 @@
  */
 
 import {
+  useCallback,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -32,10 +33,23 @@ import {
 } from '../components/ChatEditor.js';
 import type { EditorHandle } from '../hooks/useComposerCore.js';
 import { useI18n } from '../i18n.js';
+import {
+  buildReplyQuoteSearchMatch,
+  type ReplyQuote,
+} from '../utils/reply-quote.js';
 import type { QuestionAnswer, SessionChatController } from './contract.js';
 import styles from './ChatSurface.module.css';
 
 const EMPTY_TOOLBAR_ACTIONS: readonly ComposerToolbarAction[] = [];
+
+function assignRef<T>(ref: Ref<T> | undefined, value: T | null): void {
+  if (!ref) return;
+  if (typeof ref === 'function') {
+    ref(value);
+  } else {
+    (ref as { current: T | null }).current = value;
+  }
+}
 
 type SurfaceOwnedTranscriptKeys =
   | 'ref'
@@ -243,6 +257,59 @@ export function ChatSurface({
   visibleToolbarActions = EMPTY_TOOLBAR_ACTIONS,
 }: ChatSurfaceProps) {
   const { t } = useI18n();
+  const internalTranscriptRef = useRef<MessageListHandle | null>(null);
+  const internalComposerRef = useRef<EditorHandle | null>(null);
+  const boundTranscriptRef = useCallback(
+    (handle: MessageListHandle | null) => {
+      internalTranscriptRef.current = handle;
+      assignRef(transcriptRef, handle);
+    },
+    [transcriptRef],
+  );
+  const boundComposerRef = useCallback(
+    (handle: EditorHandle | null) => {
+      internalComposerRef.current = handle;
+      assignRef(composerRef, handle);
+    },
+    [composerRef],
+  );
+  const composerNoticeRef = useRef(composerProps?.onImageIngestionNotice);
+  composerNoticeRef.current = composerProps?.onImageIngestionNotice;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const handleQuoteReply = useCallback((quote: ReplyQuote) => {
+    internalComposerRef.current?.addReplyQuote?.(quote);
+  }, []);
+  const handleLocateReplyQuote = useCallback(
+    (quote: ReplyQuote) => {
+      const located =
+        internalTranscriptRef.current?.scrollToMessage(
+          quote.messageId,
+          undefined,
+          buildReplyQuoteSearchMatch(quote),
+          quote.recordId ? [quote.recordId] : undefined,
+        ) ?? false;
+      if (!located) {
+        composerNoticeRef.current?.(
+          'warning',
+          t('replyQuote.sourceUnavailable'),
+        );
+      }
+    },
+    [t],
+  );
+  const handleComposerNotice = useCallback(
+    (tone: 'warning' | 'error', message: string) => {
+      if (composerNoticeRef.current) {
+        composerNoticeRef.current(tone, message);
+      } else if (tone === 'error') {
+        onErrorRef.current?.(new Error(message), message);
+      }
+    },
+    [],
+  );
+  const canQuoteIntoComposer =
+    composerVisible && composerEditorVisible && !composerProps?.disabled;
   const activeApproval = controller.pendingApprovals.find(
     (approval) => approval.status === 'pending',
   );
@@ -608,7 +675,11 @@ export function ChatSurface({
               <ChatEditor
                 {...composerProps}
                 key={composerKey}
-                ref={composerRef}
+                ref={boundComposerRef}
+                onImageIngestionNotice={handleComposerNotice}
+                onLocateReplyQuote={
+                  composerProps?.onLocateReplyQuote ?? handleLocateReplyQuote
+                }
                 commands={editorCommands}
                 sessionId={
                   composerProps && 'sessionId' in composerProps
@@ -684,8 +755,15 @@ export function ChatSurface({
           ) : (
             <TranscriptViewport
               {...transcriptProps}
-              ref={transcriptRef}
+              ref={boundTranscriptRef}
               messages={[...controller.messages]}
+              onQuoteReply={
+                transcriptProps?.onQuoteReply ??
+                (canQuoteIntoComposer ? handleQuoteReply : undefined)
+              }
+              onLocateReplyQuote={
+                transcriptProps?.onLocateReplyQuote ?? handleLocateReplyQuote
+              }
               pendingApproval={activeApproval?.request ?? null}
               approvalOverlayActive={cardActive}
               sessionViewportEnabled={sessionViewportEnabled}

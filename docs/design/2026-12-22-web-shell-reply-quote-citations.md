@@ -1,0 +1,66 @@
+# Web Shell Assistant Reply Selection Quote Chips & Source Jump
+
+[中文版本](./2026-12-22-web-shell-reply-quote-citations.zh-CN.md)
+
+Status: Implemented locally on `feat/web-shell-reply-quote-citations`.
+
+## Background & Motivation
+
+Web Shell already ships a scoped selection popover (`SelectionCopyMenu`) for assistant replies and an imperative message locator (`useMessageLocate` + `MessageList.scrollToMessage`) with virtual-scroll support, collapsed-turn expansion, and CSS Custom Highlight API range highlighting. However, following up on a specific span of a long assistant reply still forces users to copy text manually, paste raw `>` blockquotes into the composer, and scroll back manually when reviewing earlier turns.
+
+## Goals & Scope
+
+Deliver a lightweight, self-contained, single-PR loop inside `packages/web-shell` with zero backend protocol changes and zero daemon runtime dependencies in the managed-host bundle:
+
+1. **Selection "Quote" action**: Extend `SelectionCopyMenu` (reusing Shadow DOM selection resolution, table filtering, and Markdown/plain-text extraction) with a compact **Quote** button that inserts the selected excerpt as a compact quote chip in the active session composer and focuses the input.
+   - Desktop (`mouse`): shows **Quote** alongside **Copy plain text** and **Copy Markdown** in the existing floating popover.
+   - Mobile (`touch`/`pen`): when quoting is enabled, shows a single compact **Quote** pill below the selection (`side="bottom"`) so it never duplicates or obscures the native OS Copy callout; when quoting is disabled, touch/pen selections remain untouched.
+2. **Compact quote chips in composer drafts & sent user messages**:
+   - In the composer, quoted excerpts appear as compact removable/clickable chips above the input only when present (zero resting height, `max-height` bounded, shared by desktop CodeMirror and mobile textarea without exposing raw protocol syntax).
+   - Before sending to the model, quotes expand deterministically into a self-contained plain-text blockquote structure followed by the user's follow-up text; input length validation checks the **expanded** prompt text (preserving the draft and reporting a localized error if exceeded).
+   - Sent user messages decode valid leading quote blocks back into compact clickable chips so long `>` blocks do not flood the transcript, while older clients, plain-text copy, exported HTML, and model turns remain completely readable even if the original message is deleted or mutated.
+3. **Click-to-locate & highlight source excerpt**:
+   - Clicking a quote chip (in either the composer draft or a sent user message) reuses and extends `useMessageLocate` + `conversation-search-range` to scroll to the source assistant message, expand collapsed turns/groups, resolve virtualized rows, and highlight the quoted span with surrounding prefix/suffix disambiguation and whitespace-normalized fallback.
+   - Dismissing or completing a locate highlight cancels pending animation frames and clears highlight state so virtual-row remounts cannot resurrect the flash; missing source messages degrade gracefully with no runtime errors.
+
+## Design Decisions & Simplicity Trade-offs
+
+- **Self-contained plain-text wire format (no backend schema or global store)**:
+  - Each expanded quote is emitted as a leading Markdown blockquote:
+    ```markdown
+    > [Quoted reply](qwen-quote://v1/<encodedMessageId>?p=...&s=...&m=...&r=...)
+    > <original quoted lines>
+    ```
+    Multiple quotes are separated by a blank line, followed by `\n\n` and the user's follow-up text.
+  - The full quoted excerpt stays in the blockquote body (never stuffed into query parameters), keeping the anchor URL short (`<= 2,048` chars), LLM-friendly, and readable in older clients.
+  - We intentionally avoid a polymorphic `t3-context://` protocol, a global `ComposerContextRecords` state layer, and custom clipboard MIME formats.
+- **Strict decoding & invalid-link rejection**:
+  - Only leading quote blocks at the start of a message are parsed (up to 10 quotes). Any non-leading quote block, ordinary user `>` blockquote, wrong protocol/version (`javascript:`, `https:`, `qwen-quote://v2/`), empty or over-length `messageId`, extra path segment, `#fragment`, malformed percent-encoding, control character, duplicate or unknown query key (strict allowlist: `p`, `s`, `m`, `r`), missing/blank quote body, or missing blank-line separator before trailing text fails parsing and renders verbatim as normal text.
+- **Input annotations & downstream surfaces**:
+  - When expanding quotes before submit, `inputAnnotations` offsets are shifted by the exact prepended prefix length; when rendering `UserMessage`, offsets are shifted back by the stripped header/quote length so `@file` chips remain aligned.
+  - Plain-text copy strips only the `> [Quoted reply](qwen-quote://...)` metadata header line while keeping `> <excerpt>\n\n<follow-up>`.
+  - Session auto-title generation (`sessionTitleFromPrompt`) and queued prompt previews strip leading quote blocks so raw `qwen-quote://` links never leak into sidebar titles or queue rows.
+- **Locale catalog & transcript bundle budget**:
+  - New interactive quote strings live in a dedicated five-locale module (`reply-quote-messages.ts`) with an empty transcript stub wired in `TRANSCRIPT_STUBS` (`vite.lib.config.ts`), adding zero locale bytes to `/export html`. Static transcript exports render decoded quote chips as non-interactive spans with full-text `title` tooltips.
+- **Locate lifecycle & non-resurrection**:
+  - `useMessageLocate` tracks and cancels its pending `requestAnimationFrame` on re-trigger, explicit `clearFlash()`, Escape dismissal, and unmount, and guards against replaying an already-revealed or dismissed target across virtual-item updates and row remounts.
+
+## Constraints & Bounds
+
+| Constraint                                                               | Value                                                 |
+| ------------------------------------------------------------------------ | ----------------------------------------------------- |
+| Max quotes per message                                                   | `10`                                                  |
+| Max single quote body                                                    | `8,000` chars (surrogate-safe truncation with `…`)    |
+| Max anchor URL length                                                    | `2,048` chars                                         |
+| Max `messageId` / `recordId` length                                      | `256` chars                                           |
+| Max `prefix` / `suffix` context                                          | `24` chars each                                       |
+| Max `matchText` DOM hint (only when Markdown differs from rendered text) | `160` chars                                           |
+| Default expanded prompt length guard (when quotes are attached)          | `60,000` chars (or caller-supplied `maxPromptLength`) |
+
+## Acceptance Criteria
+
+1. Selecting text inside a completed assistant reply shows **Quote** on desktop (alongside copy actions) and a compact **Quote** pill below the selection on touch/pen; clicking it inserts a compact chip into the composer and focuses the editor.
+2. Sending expands attached quotes into `> [Quoted reply](qwen-quote://v1/...)` + original lines + follow-up text, shifts `inputAnnotations` accurately, and blocks submission (preserving the draft) when the expanded text exceeds the length limit.
+3. Sent user messages render valid leading quote blocks as compact clickable chips and render malformed, non-leading, or disallowed-protocol links verbatim without misparsing.
+4. Clicking a quote chip locates and highlights the source span (including repeated phrases via prefix/suffix disambiguation, multi-paragraph whitespace differences, virtualized rows, and collapsed turns); dismissing or finishing the highlight prevents resurrection on remount; missing targets degrade gracefully without throwing.
+5. `packages/web-shell` managed-host bundle retains zero daemon runtime dependencies, and all unit, i18n, typecheck, lint, and build checks pass.

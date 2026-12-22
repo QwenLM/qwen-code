@@ -83,6 +83,10 @@ import {
   splitStandaloneToolGroups,
 } from './messages/compactToolGroups';
 import { OpenTrajectoryScope } from '../trajectory/TrajectoryLink';
+import {
+  buildReplyQuoteSearchMatch,
+  type ReplyQuote,
+} from '../utils/reply-quote';
 import type { ChatTarget } from '../trajectory/trajectory-links';
 import type { SessionContentGenerator } from './messages/AssistantMessage';
 import type { HookStatisticsTurn } from './messages/hook-statistics-context';
@@ -277,6 +281,10 @@ export interface MessageListProps {
   onToolResultOpen?: (itemId: string) => void;
   onError?: (error: unknown, fallback: string) => void;
   generateContent?: SessionContentGenerator;
+  /** Quote selected text from an assistant reply into the session composer. */
+  onQuoteReply?: (quote: ReplyQuote) => void;
+  /** Locate and highlight the source assistant reply when clicking a quote chip. */
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 function sameIdentities(
@@ -3721,6 +3729,8 @@ export const MessageList = memo(
       onToolResultOpen,
       onError,
       generateContent,
+      onQuoteReply,
+      onLocateReplyQuote,
     },
     ref,
   ) {
@@ -5933,6 +5943,22 @@ export const MessageList = memo(
       [cancelTranscriptBottomScrollFrames, setShouldFollow, expandContainer],
     );
 
+    const handleLocateReplyQuote = useCallback(
+      (quote: ReplyQuote) => {
+        if (onLocateReplyQuote) {
+          onLocateReplyQuote(quote);
+          return;
+        }
+        scrollToMessage(
+          quote.messageId,
+          undefined,
+          buildReplyQuoteSearchMatch(quote),
+          quote.recordId ? [quote.recordId] : undefined,
+        );
+      },
+      [onLocateReplyQuote, scrollToMessage],
+    );
+
     useImperativeHandle(
       ref,
       () => ({ scrollToMessage, scrollToBottom: resumeBottomFollow }),
@@ -6948,6 +6974,8 @@ export const MessageList = memo(
               }
               onSourceOpen={onSourceOpen}
               generateContent={generateContent}
+              onQuoteReply={onQuoteReply}
+              onLocateReplyQuote={handleLocateReplyQuote}
             />
           );
         };
@@ -7028,6 +7056,8 @@ export const MessageList = memo(
         sourcesByTurn,
         onSourceOpen,
         onError,
+        onQuoteReply,
+        handleLocateReplyQuote,
       ],
     );
 

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { expect, it } from 'vitest';
+import { extractSelectionQuoteContext } from '../utils/selectionClipboard';
 import { findConversationSearchRange } from './conversation-search-range';
 
 it('locates rendered text across inline nodes and skips hidden copies', () => {
@@ -73,4 +74,47 @@ it('returns no range when the raw Markdown syntax is absent from the rendering',
       matchEnd: 8,
     }),
   ).toBeUndefined();
+});
+
+it('locates cross-paragraph quoted selections via whitespace-normalized fallback and disambiguates duplicates', () => {
+  const root = document.createElement('div');
+  root.innerHTML =
+    '<p>Intro block.</p><p>First line</p><p>Second line</p><p>Later block.</p><p>First line</p><p>Second line</p><p>Tail.</p>';
+  const prefix = 'Later block.';
+  const quote = 'First line\n\nSecond line';
+  const suffix = 'Tail.';
+  const range = findConversationSearchRange(root, {
+    snippet: `${prefix}${quote}${suffix}`,
+    matchStart: prefix.length,
+    matchEnd: prefix.length + quote.length,
+  });
+  expect(range?.toString()).toBe('First lineSecond line');
+  expect(range?.startContainer.parentElement).toBe(root.children[4]);
+  expect(range?.endContainer.parentElement).toBe(root.children[5]);
+});
+
+it('extracts renderedText, prefix, and suffix around a DOM Range spanning inline elements', () => {
+  const root = document.createElement('div');
+  root.innerHTML =
+    '<p>Before target: use <code>exponential backoff</code> with jitter after retry.</p>';
+  const p = root.firstElementChild!;
+  const codeText = p.querySelector('code')!.firstChild!;
+  const trailingText = p.lastChild!;
+  const range = document.createRange();
+  range.setStart(codeText, 0);
+  range.setEnd(trailingText, ' with jitter'.length);
+
+  const ctx = extractSelectionQuoteContext(root, range);
+  expect(ctx).toEqual({
+    renderedText: 'exponential backoff with jitter',
+    prefix: 'Before target: use ',
+    suffix: ' after retry.',
+  });
+
+  const located = findConversationSearchRange(root, {
+    snippet: `${ctx!.prefix ?? ''}${ctx!.renderedText}${ctx!.suffix ?? ''}`,
+    matchStart: (ctx!.prefix ?? '').length,
+    matchEnd: (ctx!.prefix ?? '').length + ctx!.renderedText.length,
+  });
+  expect(located?.toString()).toBe('exponential backoff with jitter');
 });

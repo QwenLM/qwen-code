@@ -4,6 +4,7 @@ import { plural } from './utils/plural.js';
 import { ACTIVITY_MESSAGES_EN } from './components/sidebar/activity-messages.js';
 import { MESSAGE_DELETION_MESSAGES_EN } from './components/message-deletion-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_EN } from './components/turn-bookmarks-messages.js';
+import { REPLY_QUOTE_MESSAGES_EN } from './utils/reply-quote-messages.js';
 import { TRAJECTORY_EXECUTION_MESSAGES_EN } from './trajectory/execution-messages.js';
 import { FILES_MESSAGES_EN } from './components/artifacts/files-messages.js';
 import { TOKEN_USAGE_MESSAGES_EN } from './components/artifacts/token-usage-messages.js';
@@ -5080,6 +5081,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'message.moreActions': 'More message actions',
   ...MESSAGE_DELETION_MESSAGES_EN,
   ...TURN_BOOKMARKS_MESSAGES_EN,
+  ...REPLY_QUOTE_MESSAGES_EN,
   'userMessage.editSubmit': 'Send',
   'userMessage.editSending': 'Sending…',
   'userMessage.editBusy': 'Wait for the current turn to finish before editing.',

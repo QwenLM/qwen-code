@@ -1,4 +1,6 @@
 import TurndownService from 'turndown';
+import { collectVisibleTextNodes } from '../components/conversation-search-range';
+import { MAX_REPLY_QUOTE_CONTEXT_LENGTH } from './reply-quote';
 
 const IGNORED =
   '[data-selection-copy-ignore], [hidden], .markdown-chart-data-notice, [data-footnote-backref], [data-markdown-chart-loading], .markdown-chart-error, [aria-hidden="true"]:not(.katex-html), .katex-mathml, button:not([data-selection-copy-include]), select, input, textarea, svg, style, script';
@@ -344,4 +346,60 @@ export function getSelectedReplyContent(body: HTMLElement, range: Range) {
   const formatted = markdown.turndown(selected);
   if (!text.trim() && !formatted.trim()) return null;
   return { text, markdown: formatted };
+}
+
+export interface SelectionQuoteContext {
+  renderedText: string;
+  prefix?: string;
+  suffix?: string;
+}
+
+export function extractSelectionQuoteContext(
+  body: HTMLElement,
+  range: Range,
+): SelectionQuoteContext | null {
+  if (range.collapsed) return null;
+  const doc = body.ownerDocument;
+  const { nodes, text } = collectVisibleTextNodes(body);
+  if (nodes.length === 0) return null;
+
+  const nodeRange = doc.createRange();
+  let minStart = Number.POSITIVE_INFINITY;
+  let maxEnd = -1;
+
+  for (const entry of nodes) {
+    nodeRange.selectNodeContents(entry.node);
+    // Stop once nodes are strictly after the selection end.
+    if (range.compareBoundaryPoints(Range.START_TO_END, nodeRange) <= 0) {
+      break;
+    }
+    // Skip nodes strictly before the selection start.
+    if (range.compareBoundaryPoints(Range.END_TO_START, nodeRange) >= 0) {
+      continue;
+    }
+    const localStart =
+      range.startContainer === entry.node ? range.startOffset : 0;
+    const localEnd =
+      range.endContainer === entry.node ? range.endOffset : entry.node.length;
+    if (localEnd > localStart) {
+      minStart = Math.min(minStart, entry.start + localStart);
+      maxEnd = Math.max(maxEnd, entry.start + localEnd);
+    }
+  }
+
+  if (maxEnd <= minStart || !Number.isFinite(minStart)) return null;
+  const renderedText = text.slice(minStart, maxEnd);
+  if (!renderedText.trim()) return null;
+
+  const prefix = text.slice(
+    Math.max(0, minStart - MAX_REPLY_QUOTE_CONTEXT_LENGTH),
+    minStart,
+  );
+  const suffix = text.slice(maxEnd, maxEnd + MAX_REPLY_QUOTE_CONTEXT_LENGTH);
+
+  return {
+    renderedText,
+    ...(prefix.trim() ? { prefix } : {}),
+    ...(suffix.trim() ? { suffix } : {}),
+  };
 }

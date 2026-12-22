@@ -64,8 +64,16 @@ import {
 import { cssUrlVar } from '../../utils/cssUrlVar';
 import { workspaceBasename } from '../../utils/workspace';
 import { useMessageSender } from '../../messageSenderContext';
+import {
+  expandPromptWithReplyQuotes,
+  formatReplyQuotePreview,
+  parseReplyQuotesFromMessage,
+  type ReplyQuote,
+} from '../../utils/reply-quote';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './UserMessage.module.css';
+
+const EMPTY_REPLY_QUOTES: readonly ReplyQuote[] = [];
 
 interface UserMessageImage {
   data: string;
@@ -108,6 +116,8 @@ interface UserMessageProps {
   sentFrom?: DaemonInputSourceAnnotation;
   /** Set when the user sent this message to another session with `/send`. */
   sentTo?: SessionMessageTarget;
+  /** Locate and highlight the quoted assistant reply when clicking a quote chip. */
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
 }
 
 interface ScheduledTaskRunContent {
@@ -453,6 +463,7 @@ export const UserMessage = memo(function UserMessage({
   author,
   sentFrom,
   sentTo,
+  onLocateReplyQuote,
 }: UserMessageProps) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -468,51 +479,6 @@ export const UserMessage = memo(function UserMessage({
   const contentRef = useRef<HTMLDivElement>(null);
   const [expanded, setExpanded] = useState(false);
   const [heightOverflowing, setHeightOverflowing] = useState(false);
-  // The draft lives here so opening the editor always starts from the message
-  // as recorded, not from a stale keystroke the user cancelled earlier.
-  const [draft, setDraft] = useState(content);
-  useEffect(() => {
-    if (editing) setDraft(content);
-  }, [editing, content]);
-  const submitEdit = useCallback(() => {
-    const next = draft.trim();
-    if ((!next && !images?.length && !files?.length) || submittingEdit) return;
-    onEditSubmit?.(next);
-  }, [draft, files?.length, images?.length, onEditSubmit, submittingEdit]);
-  const handleEditKeyDown = useCallback(
-    (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-      if (submittingEdit) return;
-      // An IME candidate window owns Enter and Escape while composing.
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
-        return;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onEditCancel?.();
-        return;
-      }
-      if (event.key === 'Enter' && !event.shiftKey) {
-        event.preventDefault();
-        submitEdit();
-      }
-    },
-    [onEditCancel, submitEdit, submittingEdit],
-  );
-  const handleComposerTagClick = useCallback<ComposerTagClickHandler>(
-    (info) => {
-      if (isPreviewableFileComposerTag(info.tag)) {
-        onAttachmentPreview?.({
-          name: info.tag.value.split(/[\\/]/).pop() ?? info.tag.value,
-          workspacePath: info.tag.value,
-        });
-      }
-      onComposerTagClick?.(info);
-    },
-    [onAttachmentPreview, onComposerTagClick],
-  );
-  const fileTagClick =
-    onAttachmentPreview || onComposerTagClick
-      ? handleComposerTagClick
-      : undefined;
   const scheduledTaskRun = useMemo(
     () => parseScheduledTaskRunContent(content),
     [content],
@@ -548,6 +514,110 @@ export const UserMessage = memo(function UserMessage({
     !content.trimStart().startsWith('/autofix-pr')
       ? null
       : parseAutofixPrCommand(content);
+  const parseReplyQuotesEnabled =
+    !scheduledTaskRun && !automaticTriggerSource && !autofixPrCommand;
+  const parsedReplyQuotes = useMemo(() => {
+    if (!parseReplyQuotesEnabled) {
+      return {
+        quotes: EMPTY_REPLY_QUOTES,
+        body: content,
+        bodyStartOffset: 0,
+      };
+    }
+    const parsed = parseReplyQuotesFromMessage(content);
+    if (parsed.quotes.length === 0) {
+      return {
+        quotes: EMPTY_REPLY_QUOTES,
+        body: content,
+        bodyStartOffset: 0,
+      };
+    }
+    return parsed;
+  }, [content, parseReplyQuotesEnabled]);
+  const hasReplyQuotes = parsedReplyQuotes.quotes.length > 0;
+  const effectiveContent = hasReplyQuotes ? parsedReplyQuotes.body : content;
+  const effectiveInputAnnotations = useMemo(() => {
+    if (!hasReplyQuotes || !inputAnnotations?.length) return inputAnnotations;
+    const offset = parsedReplyQuotes.bodyStartOffset;
+    const shifted = inputAnnotations
+      .map((annotation) => ({
+        ...annotation,
+        start: annotation.start - offset,
+        end: annotation.end - offset,
+      }))
+      .filter(
+        (annotation) =>
+          annotation.start >= 0 && annotation.end <= effectiveContent.length,
+      );
+    return shifted.length > 0 ? shifted : undefined;
+  }, [
+    effectiveContent.length,
+    hasReplyQuotes,
+    inputAnnotations,
+    parsedReplyQuotes.bodyStartOffset,
+  ]);
+  const initialEditDraft = hasReplyQuotes ? parsedReplyQuotes.body : content;
+  // The draft lives here so opening the editor always starts from the message
+  // as recorded, not from a stale keystroke the user cancelled earlier.
+  const [draft, setDraft] = useState(initialEditDraft);
+  useEffect(() => {
+    if (editing) setDraft(initialEditDraft);
+  }, [editing, initialEditDraft]);
+  const submitEdit = useCallback(() => {
+    const next = draft.trim();
+    if (
+      (!next && !hasReplyQuotes && !images?.length && !files?.length) ||
+      submittingEdit
+    ) {
+      return;
+    }
+    const submitted = hasReplyQuotes
+      ? expandPromptWithReplyQuotes(parsedReplyQuotes.quotes, next)
+      : next;
+    onEditSubmit?.(submitted);
+  }, [
+    draft,
+    files?.length,
+    hasReplyQuotes,
+    images?.length,
+    onEditSubmit,
+    parsedReplyQuotes.quotes,
+    submittingEdit,
+  ]);
+  const handleEditKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (submittingEdit) return;
+      // An IME candidate window owns Enter and Escape while composing.
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
+        return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onEditCancel?.();
+        return;
+      }
+      if (event.key === 'Enter' && !event.shiftKey) {
+        event.preventDefault();
+        submitEdit();
+      }
+    },
+    [onEditCancel, submitEdit, submittingEdit],
+  );
+  const handleComposerTagClick = useCallback<ComposerTagClickHandler>(
+    (info) => {
+      if (isPreviewableFileComposerTag(info.tag)) {
+        onAttachmentPreview?.({
+          name: info.tag.value.split(/[\\/]/).pop() ?? info.tag.value,
+          workspacePath: info.tag.value,
+        });
+      }
+      onComposerTagClick?.(info);
+    },
+    [onAttachmentPreview, onComposerTagClick],
+  );
+  const fileTagClick =
+    onAttachmentPreview || onComposerTagClick
+      ? handleComposerTagClick
+      : undefined;
   const expansionGeneration = {
     // Replay aliases do not change the automatic variant or hide its details.
     automatic: automaticTriggerSource !== undefined,
@@ -592,63 +662,136 @@ export const UserMessage = memo(function UserMessage({
       inputAnnotations,
     });
     if (explicit !== undefined && explicit !== null) return explicit;
-    if (inputAnnotations && inputAnnotations.length > 0) {
-      return (
-        <DefaultUserMessageContent
-          composerTagIcons={composerTagIcons}
-          content={content}
-          inputAnnotations={inputAnnotations}
-          onComposerTagClick={onComposerTagClick}
-          onFileTagClick={fileTagClick}
-          renderComposerTag={renderComposerTag}
-          renderComposerTagTooltip={renderComposerTagTooltip}
-        />
+
+    const renderBody = (): ReactNode => {
+      if (hasReplyQuotes && effectiveContent.trim().length === 0) return null;
+      if (effectiveInputAnnotations && effectiveInputAnnotations.length > 0) {
+        return (
+          <DefaultUserMessageContent
+            composerTagIcons={composerTagIcons}
+            content={effectiveContent}
+            inputAnnotations={effectiveInputAnnotations}
+            onComposerTagClick={onComposerTagClick}
+            onFileTagClick={fileTagClick}
+            renderComposerTag={renderComposerTag}
+            renderComposerTagTooltip={renderComposerTagTooltip}
+          />
+        );
+      }
+      const parts = parseUserMessageContentSafely(
+        effectiveContent,
+        parseUserMessageContent,
+        '[WebShell] failed to parse user message content',
       );
-    }
-    const parts = parseUserMessageContentSafely(
-      content,
-      parseUserMessageContent,
-      '[WebShell] failed to parse user message content',
-    );
-    if (!parts) return renderUserMessageText(content);
-    const mergedParts: Array<(typeof parts)[number]> = [];
-    for (const part of parts) {
-      const previous = mergedParts.at(-1);
-      if (part.type === 'text' && previous?.type === 'text') {
-        mergedParts[mergedParts.length - 1] = {
-          type: 'text',
-          text: previous.text + part.text,
-        };
-      } else {
-        mergedParts.push(part);
+      if (!parts) return renderUserMessageText(effectiveContent);
+      const mergedParts: Array<(typeof parts)[number]> = [];
+      for (const part of parts) {
+        const previous = mergedParts.at(-1);
+        if (part.type === 'text' && previous?.type === 'text') {
+          mergedParts[mergedParts.length - 1] = {
+            type: 'text',
+            text: previous.text + part.text,
+          };
+        } else {
+          mergedParts.push(part);
+        }
       }
-    }
-    return mergedParts.map((part, index) => {
-      if (part.type === 'text') {
-        return renderUserMessageText(part.text, index > 0);
-      }
-      return (
-        <ReadonlyComposerTag
-          key={`${part.tag.id}-${index}`}
-          tag={part.tag}
-          composerTagIcons={composerTagIcons}
-          renderComposerTag={renderComposerTag}
-          renderComposerTagTooltip={renderComposerTagTooltip}
-          onComposerTagClick={
-            part.tag.kind === 'file'
-              ? isPreviewableFileComposerTag(part.tag)
-                ? fileTagClick
+      return mergedParts.map((part, index) => {
+        if (part.type === 'text') {
+          return renderUserMessageText(part.text, index > 0);
+        }
+        return (
+          <ReadonlyComposerTag
+            key={`${part.tag.id}-${index}`}
+            tag={part.tag}
+            composerTagIcons={composerTagIcons}
+            renderComposerTag={renderComposerTag}
+            renderComposerTagTooltip={renderComposerTagTooltip}
+            onComposerTagClick={
+              part.tag.kind === 'file'
+                ? isPreviewableFileComposerTag(part.tag)
+                  ? fileTagClick
+                  : onComposerTagClick
                 : onComposerTagClick
-              : onComposerTagClick
-          }
-        />
-      );
-    });
+            }
+          />
+        );
+      });
+    };
+
+    const bodyNode = renderBody();
+    if (!hasReplyQuotes) return bodyNode;
+
+    return (
+      <>
+        <div
+          className={`${styles.replyQuoteList}${
+            bodyNode ? ` ${styles.replyQuoteListWithBody}` : ''
+          }`}
+          data-user-message-quotes=""
+        >
+          {parsedReplyQuotes.quotes.map((quote, index) => {
+            const preview = formatReplyQuotePreview(quote.text, 72);
+            const icon = (
+              <svg
+                className={styles.replyQuoteIcon}
+                viewBox="0 0 16 16"
+                width="11"
+                height="11"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M6.5 6H4a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1h2.5V6Zm0 0V5a2 2 0 0 1 2-2m4.5 3h-2.5a1 1 0 0 0-1 1v2.5a1 1 0 0 0 1 1H13V6Zm0 0V5a2 2 0 0 1 2-2" />
+              </svg>
+            );
+            if (onLocateReplyQuote && !documentMode) {
+              return (
+                <button
+                  key={`${quote.messageId}:${index}`}
+                  type="button"
+                  className={styles.replyQuoteChip}
+                  data-user-quote-chip=""
+                  onClick={() => onLocateReplyQuote(quote)}
+                  title={quote.text}
+                  aria-label={t('replyQuote.jumpToSource', { preview })}
+                >
+                  {icon}
+                  <span className={styles.replyQuotePreview}>{preview}</span>
+                </button>
+              );
+            }
+            return (
+              <span
+                key={`${quote.messageId}:${index}`}
+                className={styles.replyQuoteChipStatic}
+                data-user-quote-chip=""
+                title={quote.text}
+              >
+                {icon}
+                <span className={styles.replyQuotePreview}>{preview}</span>
+              </span>
+            );
+          })}
+        </div>
+        {bodyNode}
+      </>
+    );
   }, [
     content,
     images,
     files,
     inputAnnotations,
+    hasReplyQuotes,
+    effectiveContent,
+    effectiveInputAnnotations,
+    parsedReplyQuotes.quotes,
+    onLocateReplyQuote,
+    documentMode,
+    t,
     fileTagClick,
     onComposerTagClick,
     parseUserMessageContent,
@@ -936,7 +1079,10 @@ export const UserMessage = memo(function UserMessage({
                         onClick={submitEdit}
                         disabled={
                           submittingEdit ||
-                          (!draft.trim() && !images?.length && !files?.length)
+                          (!draft.trim() &&
+                            !hasReplyQuotes &&
+                            !images?.length &&
+                            !files?.length)
                         }
                       >
                         {submittingEdit

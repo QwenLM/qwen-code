@@ -1,0 +1,180 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createRef, forwardRef, useImperativeHandle } from 'react';
+import type { MessageListHandle } from '../components/MessageList.js';
+import type { EditorHandle } from '../hooks/useComposerCore.js';
+import {
+  buildReplyQuoteSearchMatch,
+  createReplyQuote,
+  type ReplyQuote,
+} from '../utils/reply-quote.js';
+import type { SessionChatController } from './contract.js';
+import { regionsToCapabilities } from './capabilities.js';
+
+const captured = vi.hoisted(() => ({
+  transcript: undefined as Record<string, unknown> | undefined,
+  editor: undefined as Record<string, unknown> | undefined,
+  scrollToMessage: vi.fn<MessageListHandle['scrollToMessage']>(() => true),
+  scrollToBottom: vi.fn(),
+  addReplyQuote: vi.fn<(quote: ReplyQuote) => void>(),
+}));
+
+vi.mock('../components/TranscriptViewport.js', () => ({
+  TranscriptViewport: forwardRef(function MockTranscriptViewport(
+    props: Record<string, unknown>,
+    ref,
+  ) {
+    captured.transcript = props;
+    useImperativeHandle(ref, () => ({
+      scrollToMessage: captured.scrollToMessage,
+      scrollToBottom: captured.scrollToBottom,
+    }));
+    return <div data-testid="transcript-viewport" />;
+  }),
+}));
+
+vi.mock('../components/ChatEditor.js', () => ({
+  ChatEditor: forwardRef(function MockChatEditor(
+    props: Record<string, unknown>,
+    ref,
+  ) {
+    captured.editor = props;
+    useImperativeHandle(ref, () => ({
+      addReplyQuote: captured.addReplyQuote,
+    }));
+    return <div data-testid="chat-editor" />;
+  }),
+}));
+
+vi.mock('../i18n.js', () => ({
+  useI18n: () => ({ t: (key: string) => `localized:${key}` }),
+}));
+
+import { ChatSurface } from './ChatSurface.js';
+import { cleanupReact, mountReact } from '../test/reactHarness.js';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+function fakeController(): SessionChatController {
+  return {
+    kind: 'managed',
+    sessionId: 's-quote',
+    storageKey: 'draft:s-quote',
+    operations: [],
+    messages: [],
+    transcriptState: 'ready',
+    phase: 'idle',
+    submit: vi.fn(async () => ({ admission: 'accepted' as const })),
+    cancel: vi.fn(async () => {}),
+    loadOlder: vi.fn(async () => {}),
+    hasOlderHistory: false,
+    loadingOlderHistory: false,
+    historyPaginationError: false,
+    historyCapacityReached: false,
+    pendingApprovals: [],
+    pendingQuestions: [],
+    respondApproval: vi.fn(async () => {}),
+    respondQuestion: vi.fn(async () => {}),
+    capabilities: regionsToCapabilities([]),
+  } as unknown as SessionChatController;
+}
+
+describe('ChatSurface reply-quote wiring', () => {
+  beforeEach(() => {
+    captured.transcript = undefined;
+    captured.editor = undefined;
+    captured.scrollToMessage.mockReset().mockReturnValue(true);
+    captured.scrollToBottom.mockReset();
+    captured.addReplyQuote.mockReset();
+  });
+
+  afterEach(() => {
+    cleanupReact();
+  });
+
+  it('wires selection quoting into composer and chip locate back into transcript while preserving external refs', () => {
+    const transcriptRef = createRef<MessageListHandle>();
+    const composerRef = createRef<EditorHandle>();
+    const onNotice = vi.fn();
+    const quote = createReplyQuote({
+      messageId: 'assistant-5',
+      text: 'Exponential backoff',
+      prefix: 'Use ',
+      suffix: ' here',
+      recordId: 'rec-5',
+    })!;
+
+    mountReact(
+      <ChatSurface
+        controller={fakeController()}
+        transcriptRef={transcriptRef}
+        composerRef={composerRef}
+        composerProps={{ onImageIngestionNotice: onNotice }}
+      />,
+    );
+
+    expect(transcriptRef.current?.scrollToMessage).toBe(
+      captured.scrollToMessage,
+    );
+    expect(composerRef.current?.addReplyQuote).toBe(captured.addReplyQuote);
+
+    const onQuoteReply = captured.transcript?.onQuoteReply as
+      | ((q: ReplyQuote) => void)
+      | undefined;
+    expect(onQuoteReply).toBeTypeOf('function');
+    onQuoteReply!(quote);
+    expect(captured.addReplyQuote).toHaveBeenCalledWith(quote);
+
+    const onLocateFromEditor = captured.editor?.onLocateReplyQuote as
+      | ((q: ReplyQuote) => void)
+      | undefined;
+    expect(onLocateFromEditor).toBeTypeOf('function');
+    onLocateFromEditor!(quote);
+    expect(captured.scrollToMessage).toHaveBeenCalledWith(
+      'assistant-5',
+      undefined,
+      buildReplyQuoteSearchMatch(quote),
+      ['rec-5'],
+    );
+    expect(onNotice).not.toHaveBeenCalled();
+
+    // Missing source message degrades gracefully with warning notice and no throw.
+    captured.scrollToMessage.mockReturnValueOnce(false);
+    const onLocateFromTranscript = captured.transcript?.onLocateReplyQuote as
+      | ((q: ReplyQuote) => void)
+      | undefined;
+    expect(() => onLocateFromTranscript!(quote)).not.toThrow();
+    expect(onNotice).toHaveBeenCalledWith(
+      'warning',
+      'localized:replyQuote.sourceUnavailable',
+    );
+  });
+
+  it('disables quoting when composer is hidden or disabled and routes error notices to onError', () => {
+    const onError = vi.fn();
+    mountReact(
+      <ChatSurface
+        controller={fakeController()}
+        composerVisible={false}
+        onError={onError}
+      />,
+    );
+    expect(captured.transcript?.onQuoteReply).toBeUndefined();
+
+    cleanupReact();
+
+    mountReact(<ChatSurface controller={fakeController()} onError={onError} />);
+    const noticeHandler = captured.editor?.onImageIngestionNotice as
+      | ((tone: 'warning' | 'error', message: string) => void)
+      | undefined;
+    expect(noticeHandler).toBeTypeOf('function');
+    noticeHandler!('error', 'Too long');
+    expect(onError).toHaveBeenCalledWith(expect.any(Error), 'Too long');
+  });
+});

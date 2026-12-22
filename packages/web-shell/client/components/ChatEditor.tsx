@@ -187,12 +187,14 @@ import {
   KeyboardIcon,
   Maximize2Icon,
   LoaderCircleIcon,
+  QuoteIcon,
   SlashIcon,
   TextCursorInputIcon,
   UploadIcon,
   XIcon,
 } from 'lucide-react';
 import { FileTypeIcon } from './FileTypeIcon';
+import { formatReplyQuotePreview, type ReplyQuote } from '../utils/reply-quote';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
@@ -501,6 +503,8 @@ interface ChatEditorProps {
   voiceStatusRevision?: VoiceStatusRevision;
   composerIntegrations?: ComposerIntegrations;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
+  maxPromptLength?: number;
+  onLocateReplyQuote?: (quote: ReplyQuote) => void;
   preparePastedImage?: PreparePastedImage;
   /** Click a pasted image in the composer to preview it in the right panel. */
   onImagePreview?: (src: string, alt?: string) => void;
@@ -2032,6 +2036,8 @@ export const ChatEditor = memo(
       voiceStatusRevision,
       composerIntegrations,
       onImageIngestionNotice,
+      maxPromptLength,
+      onLocateReplyQuote,
       preparePastedImage,
       onImagePreview,
       onAttachmentPreview,
@@ -2244,6 +2250,7 @@ export const ChatEditor = memo(
       onComposerTagClick,
       onFileTagClick: handleComposerTagClick,
       onImageIngestionNotice,
+      maxPromptLength,
       preparePastedImage,
       onFileUploadRequest: uploadEnabled ? triggerFilePicker : undefined,
       workspaceUploadBusy: fileUpload.isBusy,
@@ -3189,11 +3196,14 @@ export const ChatEditor = memo(
     const composerPreparing = cancelPreparing || core.submitPreparing;
     const simpleIdle =
       isSimple && !core.hasContent && !isRunning && !composerPreparing;
+    const replyQuotes = core.replyQuotes ?? [];
     const simpleEditing =
       isSimple &&
       isMobile &&
       !voiceActive &&
-      (mobileFocused || Boolean(core.mobileComposer?.value));
+      (mobileFocused ||
+        Boolean(core.mobileComposer?.value) ||
+        replyQuotes.length > 0);
     const canHold =
       simpleIdle &&
       core.mobileComposer?.value === '' &&
@@ -5084,11 +5094,61 @@ export const ChatEditor = memo(
                 })}
               </div>
             )}
-            {(core.composerTags.length > 0 || core.pastedFiles.length > 0) && (
+            {(replyQuotes.length > 0 ||
+              core.composerTags.length > 0 ||
+              core.pastedFiles.length > 0) && (
               <div
                 className={styles.attachments}
                 data-web-shell-composer-attachments
               >
+                {replyQuotes.length > 0 && (
+                  <div
+                    className={styles.replyQuotes}
+                    data-web-shell-composer-quotes=""
+                  >
+                    {replyQuotes.map((quote, index) => {
+                      const preview = formatReplyQuotePreview(quote.text, 64);
+                      return (
+                        <span
+                          key={`${quote.messageId}:${index}`}
+                          className={styles.replyQuoteChip}
+                          data-reply-quote-chip=""
+                        >
+                          <button
+                            type="button"
+                            className={styles.replyQuoteChipMain}
+                            onClick={() => onLocateReplyQuote?.(quote)}
+                            title={quote.text}
+                            aria-label={t('replyQuote.jumpToSource', {
+                              preview,
+                            })}
+                          >
+                            <QuoteIcon
+                              size={11}
+                              strokeWidth={1.75}
+                              className={styles.replyQuoteIcon}
+                              aria-hidden="true"
+                            />
+                            <span className={styles.replyQuotePreview}>
+                              {preview}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={styles.replyQuoteRemove}
+                            onClick={() => {
+                              core.removeReplyQuote?.(index);
+                              core.focus();
+                            }}
+                            aria-label={t('replyQuote.remove')}
+                          >
+                            <XIcon size={11} aria-hidden="true" />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
                 {core.composerTags.length > 0 && (
                   <TooltipPrimitive.Provider
                     delayDuration={0}

@@ -1,0 +1,378 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { act, useRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { I18nProvider } from '../i18n';
+import {
+  createReplyQuote,
+  expandPromptWithReplyQuotes,
+  MAX_QUOTED_PROMPT_LENGTH,
+  MAX_REPLY_QUOTES_PER_MESSAGE,
+  type ReplyQuote,
+} from '../utils/reply-quote';
+import type { WebShellComposerTag } from '../customization';
+import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
+import {
+  useComposerCore,
+  type EditorHandle,
+  type UseComposerCoreReturn,
+} from './useComposerCore';
+import { ChatEditor } from '../components/ChatEditor';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const originalMatchMedia = window.matchMedia;
+const originalMaxTouchPoints = Object.getOwnPropertyDescriptor(
+  Navigator.prototype,
+  'maxTouchPoints',
+);
+
+function setTouchMode(enabled: boolean) {
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: enabled && query === TOUCH_COMPOSER_QUERY,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => true,
+  })) as unknown as typeof window.matchMedia;
+  Object.defineProperty(navigator, 'maxTouchPoints', {
+    value: enabled ? 5 : 0,
+    configurable: true,
+  });
+}
+
+describe('useComposerCore & ChatEditor reply quotes', () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+
+  afterEach(() => {
+    if (root) {
+      act(() => root!.unmount());
+      root = null;
+    }
+    container?.remove();
+    container = null;
+    window.matchMedia = originalMatchMedia;
+    if (originalMaxTouchPoints) {
+      Object.defineProperty(
+        Navigator.prototype,
+        'maxTouchPoints',
+        originalMaxTouchPoints,
+      );
+    }
+    vi.restoreAllMocks();
+  });
+
+  function mountCore(
+    options: {
+      sessionId?: string;
+      maxPromptLength?: number;
+      touch?: boolean;
+      onSubmit?: ReturnType<typeof vi.fn>;
+      onNotice?: ReturnType<typeof vi.fn>;
+    } = {},
+  ) {
+    setTouchMode(Boolean(options.touch));
+    const onSubmit = options.onSubmit ?? vi.fn(() => true);
+    const onNotice = options.onNotice ?? vi.fn();
+    let latest!: UseComposerCoreReturn;
+
+    function Harness({
+      sessionId,
+      maxPromptLength,
+    }: {
+      sessionId: string;
+      maxPromptLength?: number;
+    }) {
+      latest = useComposerCore({
+        sessionId,
+        commands: [],
+        onSubmit,
+        onImageIngestionNotice: onNotice,
+        maxPromptLength,
+      });
+      return options.touch ? (
+        <textarea
+          ref={latest.mobileComposer?.textareaRef}
+          value={latest.mobileComposer?.value ?? ''}
+          onChange={latest.mobileComposer?.onChange}
+        />
+      ) : (
+        <div ref={latest.containerRef} />
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const render = (sessionId = options.sessionId ?? 'sess-a') => {
+      act(() => {
+        root!.render(
+          <I18nProvider language="en">
+            <Harness
+              sessionId={sessionId}
+              maxPromptLength={options.maxPromptLength}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    render();
+    return {
+      getLatest: () => latest,
+      render,
+      onSubmit,
+      onNotice,
+      container,
+    };
+  }
+
+  it('expands quotes before submit, shifts inputAnnotations past quote prefix, and clears on commit', () => {
+    const h = mountCore({ touch: true });
+    const quote = createReplyQuote({
+      messageId: 'a-1',
+      text: 'Check @src/foo.ts before retrying.',
+      prefix: 'Hint: ',
+    })!;
+    const fileTag: WebShellComposerTag = {
+      kind: 'file',
+      id: 'file:src/foo.ts',
+      label: 'foo.ts',
+      value: 'src/foo.ts',
+      serialized: '@src/foo.ts',
+    };
+
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().addTags([fileTag]);
+      h.getLatest().handle.setText('Please update it');
+    });
+
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
+    expect(document.activeElement).toBe(h.container.querySelector('textarea'));
+
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText, , , , metadata] = h.onSubmit.mock.calls[0]!;
+    const expectedText = expandPromptWithReplyQuotes(
+      [quote],
+      '@src/foo.ts\n\nPlease update it',
+    );
+    expect(submittedText).toBe(expectedText);
+
+    // Annotation must point to the top tag AFTER the quote prefix, not the identical text inside the quote body.
+    expect(metadata?.inputAnnotations).toHaveLength(1);
+    const ann = metadata!.inputAnnotations![0]!;
+    expect(submittedText.slice(ann.start, ann.end)).toBe('@src/foo.ts');
+    expect(ann.start).toBeGreaterThan(
+      submittedText.indexOf('Check @src/foo.ts'),
+    );
+    expect(h.getLatest().replyQuotes).toEqual([]);
+  });
+
+  it('enforces length limit on the expanded prompt text and preserves draft when exceeded', () => {
+    const quote = createReplyQuote({
+      messageId: 'a-long',
+      text: 'x'.repeat(200),
+    })!;
+    const h = mountCore({ touch: true, maxPromptLength: 220 });
+
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText('Short question');
+    });
+
+    // Unexpanded user text is only 14 chars, but expanded prompt exceeds 220 chars.
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+
+    expect(h.onSubmit).not.toHaveBeenCalled();
+    expect(h.onNotice).toHaveBeenCalledWith(
+      'error',
+      expect.stringContaining('/220'),
+    );
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
+    expect(h.getLatest().mobileComposer?.value).toBe('Short question');
+  });
+
+  it('enforces the default MAX_QUOTED_PROMPT_LENGTH cap when quotes are attached', () => {
+    const h = mountCore({ touch: true });
+    const quote = createReplyQuote({
+      messageId: 'a-big',
+      text: 'q'.repeat(5_000),
+    })!;
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+      h.getLatest().handle.setText(
+        'u'.repeat(MAX_QUOTED_PROMPT_LENGTH - 4_000),
+      );
+    });
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).not.toHaveBeenCalled();
+    expect(h.onNotice).toHaveBeenCalledWith(
+      'error',
+      expect.stringContaining(`/${MAX_QUOTED_PROMPT_LENGTH}`),
+    );
+  });
+
+  it('deduplicates identical quotes, enforces max quote count, and isolates quotes per session draft', () => {
+    const h = mountCore({ touch: true, sessionId: 'sess-quote-1' });
+    const q1 = createReplyQuote({ messageId: 'm-1', text: 'Same snippet' })!;
+
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(q1);
+      h.getLatest().handle.addReplyQuote?.({ ...q1 });
+    });
+    expect(h.getLatest().replyQuotes).toHaveLength(1);
+
+    for (let i = 1; i < MAX_REPLY_QUOTES_PER_MESSAGE; i++) {
+      act(() => {
+        h.getLatest().handle.addReplyQuote?.(
+          createReplyQuote({ messageId: `m-${i + 1}`, text: `Snippet ${i}` })!,
+        );
+      });
+    }
+    expect(h.getLatest().replyQuotes).toHaveLength(
+      MAX_REPLY_QUOTES_PER_MESSAGE,
+    );
+
+    // 11th quote triggers warning and keeps existing quotes intact.
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(
+        createReplyQuote({ messageId: 'm-overflow', text: 'Overflow' })!,
+      );
+    });
+    expect(h.getLatest().replyQuotes).toHaveLength(
+      MAX_REPLY_QUOTES_PER_MESSAGE,
+    );
+    expect(h.onNotice).toHaveBeenCalledWith(
+      'warning',
+      expect.stringContaining(String(MAX_REPLY_QUOTES_PER_MESSAGE)),
+    );
+
+    // Switching to a fresh session must not leak quotes from sess-quote-1.
+    h.render('sess-quote-2');
+    expect(h.getLatest().replyQuotes).toEqual([]);
+
+    // Switching back restores sess-quote-1 quotes.
+    h.render('sess-quote-1');
+    expect(h.getLatest().replyQuotes).toHaveLength(
+      MAX_REPLY_QUOTES_PER_MESSAGE,
+    );
+  });
+
+  it('renders removable and clickable compact quote chips inside ChatEditor', () => {
+    setTouchMode(true);
+    const onLocateReplyQuote = vi.fn();
+    let editorHandle: EditorHandle | null = null;
+    const quote: ReplyQuote = createReplyQuote({
+      messageId: 'assistant-99',
+      text: 'Selected reply snippet to inspect',
+    })!;
+
+    function EditorHost() {
+      const ref = useRef<EditorHandle | null>(null);
+      return (
+        <ChatEditor
+          ref={(handle) => {
+            ref.current = handle;
+            editorHandle = handle;
+          }}
+          sessionId="sess-editor-quote"
+          commands={[]}
+          onSubmit={vi.fn(() => true)}
+          onLocateReplyQuote={onLocateReplyQuote}
+        />
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <EditorHost />
+        </I18nProvider>,
+      );
+    });
+
+    // No quote chip row is rendered when no quotes are attached.
+    expect(
+      container.querySelector('[data-web-shell-composer-quotes]'),
+    ).toBeNull();
+
+    act(() => {
+      editorHandle?.addReplyQuote?.(quote);
+    });
+
+    const chipRow = container.querySelector('[data-web-shell-composer-quotes]');
+    expect(chipRow).not.toBeNull();
+    const jumpButton = chipRow!.querySelector<HTMLButtonElement>(
+      'button[aria-label^="Jump to quoted reply"]',
+    )!;
+    expect(jumpButton).not.toBeNull();
+    expect(jumpButton.textContent).toContain(
+      'Selected reply snippet to inspect',
+    );
+
+    act(() => jumpButton.click());
+    expect(onLocateReplyQuote).toHaveBeenCalledWith(quote);
+
+    const removeButton = chipRow!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove quote"]',
+    )!;
+    act(() => removeButton.click());
+    expect(
+      container.querySelector('[data-web-shell-composer-quotes]'),
+    ).toBeNull();
+  });
+
+  it('adds quotes and exits shell mode on desktop CodeMirror composer', () => {
+    const h = mountCore({ touch: false, sessionId: 'sess-desktop-quote' });
+    const quote = createReplyQuote({
+      messageId: 'assistant-cm',
+      text: 'Desktop quoted span',
+    })!;
+
+    act(() => {
+      h.getLatest().setShellMode(true);
+    });
+    expect(h.getLatest().shellMode).toBe(true);
+
+    act(() => {
+      h.getLatest().handle.addReplyQuote?.(quote);
+    });
+    expect(h.getLatest().shellMode).toBe(false);
+    expect(h.getLatest().replyQuotes).toEqual([quote]);
+    expect(h.container.contains(document.activeElement)).toBe(true);
+
+    act(() => {
+      h.getLatest().handle.setText('Explain this');
+    });
+
+    act(() => {
+      h.getLatest().handle.submit();
+    });
+    expect(h.onSubmit).toHaveBeenCalledTimes(1);
+    const [submittedText] = h.onSubmit.mock.calls[0]!;
+    expect(submittedText).toBe(
+      expandPromptWithReplyQuotes([quote], 'Explain this'),
+    );
+  });
+});
