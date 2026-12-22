@@ -29,6 +29,7 @@ export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  internalUrl?: string;
   databaseEngine?: 'h2' | 'mysql';
   databaseTarget?: string;
   databasePasswordProtected?: boolean;
@@ -445,6 +446,7 @@ export function mountManagedLocalWeb(
       '/v1/agents',
       '/internal/managed-session-store',
       '/internal/runtime-broker',
+      '/internal/managed-channels',
     ],
     (_req, res) => {
       res.status(404).json({ error: 'not_found' });

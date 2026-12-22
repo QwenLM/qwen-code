@@ -16,6 +16,7 @@ import type { ManagedExtensionToolSetBuilder } from './managed-extension-context
 import type { ManagedExtensionRuntime } from './managed-extension-runtime.js';
 import { readCurrentProcessGroupId } from './managed-process-group.js';
 import type { ManagedToolSetCache } from './managed-tool-set-cache.js';
+import { normalizeWorkspaceRelativePath } from './managed-workspace-binding.js';
 
 import {
   constants,
@@ -585,17 +586,11 @@ export function registerManagedContextRoutes(
   const ensureToolSetCache = async (): Promise<
     ManagedToolSetCache | undefined
   > => {
-    const { ManagedToolSetCache: Cache } =
+    const { ManagedToolSetCache: Cache, createAssetKeyPruner } =
       await loadManagedToolSetCacheModule();
     if (toolSetCacheClosed) return undefined;
     toolSetCache ??= new Cache({
-      onEvict: (evictedKey) => {
-        for (const [sid, keys] of extensionAssetKeysBySession) {
-          if (keys.delete(evictedKey) && keys.size === 0) {
-            extensionAssetKeysBySession.delete(sid);
-          }
-        }
-      },
+      onEvict: createAssetKeyPruner(extensionAssetKeysBySession),
     });
     return toolSetCache;
   };
