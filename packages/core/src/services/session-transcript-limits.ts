@@ -45,3 +45,10 @@ export class SessionTranscriptTooLargeError extends Error {
     }
   }
 }
+
+export function isIndexBudgetRefusal(error: unknown): boolean {
+  return (
+    error instanceof SessionTranscriptTooLargeError &&
+    error.dimension === 'index'
+  );
+}

@@ -5,10 +5,12 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isIndexBudgetRefusal } from './session-transcript-limits.js';
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
 const COLD_NATIVE_SELECT_SEEN_MAX_ENTRIES = 256;
+const COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES = 256;
 const COLD_NATIVE_WARM_MAX_QUEUED = 8;
 
 export interface ColdNativeFileIdentity {
@@ -43,6 +45,7 @@ interface ActiveColdNativeWarm {
 }
 
 const coldNativeSelectSeen = new Map<string, number>();
+const coldNativeIndexRefused = new Set<string>();
 const pendingQueue = new Map<string, QueuedColdNativeWarm>();
 let activeWarm: ActiveColdNativeWarm | undefined;
 let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -68,6 +71,7 @@ export function hasColdNativeSelectAccess(
   now = Date.now(),
 ): boolean {
   const key = makeFileKey(filePath, fileIdentity);
+  if (coldNativeIndexRefused.has(key)) return false;
   const expiresAt = coldNativeSelectSeen.get(key);
   if (expiresAt === undefined) {
     return false;
@@ -97,6 +101,24 @@ export function noteColdNativeSelectAccess(
     const oldest = coldNativeSelectSeen.keys().next().value;
     if (oldest === undefined) break;
     coldNativeSelectSeen.delete(oldest);
+  }
+}
+
+// An index refused by its hard byte budget refuses every later build for the
+// same file, so the marker must stop diverting reads from the native reader.
+export function noteColdNativeIndexRefusal(
+  error: unknown,
+  filePath: string,
+  fileIdentity: ColdNativeFileIdentity,
+): void {
+  if (!isIndexBudgetRefusal(error)) return;
+  const key = makeFileKey(filePath, fileIdentity);
+  coldNativeSelectSeen.delete(key);
+  coldNativeIndexRefused.add(key);
+  while (coldNativeIndexRefused.size > COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES) {
+    const oldest = coldNativeIndexRefused.values().next().value;
+    if (oldest === undefined) break;
+    coldNativeIndexRefused.delete(oldest);
   }
 }
 
@@ -234,6 +256,7 @@ export async function flushColdNativeIndexWarmsForTest(): Promise<void> {
 
 export function resetColdNativeSelectWarmStateForTest(): void {
   coldNativeSelectSeen.clear();
+  coldNativeIndexRefused.clear();
   if (scheduleTimer !== undefined) {
     clearTimeout(scheduleTimer);
     scheduleTimer = undefined;

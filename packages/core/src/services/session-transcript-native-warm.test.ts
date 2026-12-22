@@ -16,6 +16,7 @@ import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   setSessionTranscriptIndexBuildModeHookForTest,
+  setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   type TranscriptIndexBuildModeEvent,
 } from './session-transcript-reader.js';
@@ -27,10 +28,12 @@ import {
 import {
   flushColdNativeIndexWarmsForTest,
   hasColdNativeSelectAccess,
+  noteColdNativeIndexRefusal,
   noteColdNativeSelectAccess,
   resetColdNativeSelectWarmStateForTest,
   scheduleColdNativeIndexWarm,
 } from './session-transcript-native-warm.js';
+import { SessionTranscriptTooLargeError } from './session-transcript-limits.js';
 import { resolveSessionScanner } from './session-scanner.js';
 
 function makeTranscriptLines(sessionId: string, count: number): string[] {
@@ -74,6 +77,30 @@ describe('session-transcript-native-warm scheduler', () => {
     expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 5999)).toBe(true);
     expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idB, 1000)).toBe(false);
     expect(hasColdNativeSelectAccess('/tmp/a.jsonl', idA, 6000)).toBe(false);
+  });
+
+  it('stops diverting reads from native select once an index build was refused', () => {
+    const id = { dev: 1, ino: 200 };
+    const file = '/tmp/refused.jsonl';
+    const refused = new SessionTranscriptTooLargeError('refused', 4096, 1024, {
+      dimension: 'index',
+      measuredBytes: 2048,
+    });
+    noteColdNativeSelectAccess(file, id, 5000, 1000);
+    expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(true);
+
+    noteColdNativeIndexRefusal(new Error('unrelated'), file, id);
+    expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(true);
+
+    noteColdNativeIndexRefusal(refused, file, id);
+    expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(false);
+
+    noteColdNativeSelectAccess(file, id, 5000, 1500);
+    expect(hasColdNativeSelectAccess(file, id, 1600)).toBe(false);
+
+    resetColdNativeSelectWarmStateForTest();
+    noteColdNativeSelectAccess(file, id, 5000, 1000);
+    expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(true);
   });
 
   it('serializes background warms to one active task at a time', async () => {
@@ -453,6 +480,86 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
           mode: 'incremental',
         }),
       ]);
+    });
+
+    it('keeps serving repeated cold page reads when the index build exceeds its hard budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000006';
+      await writeTranscript(sid, makeTranscriptLines(sid, 30));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+
+      const page1 = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      expect(page1.records).toHaveLength(6);
+      const page2 = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page1.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(page2.records).toHaveLength(6);
+      const page3 = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page2.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(page3.records).toHaveLength(6);
+
+      expect(events.map((e) => e.op)).toEqual(['page', 'page', 'page']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+    });
+
+    it('keeps native paging available after a background warm is refused by the index budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000007';
+      await writeTranscript(sid, makeTranscriptLines(sid, 30));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(restore?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      const page = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      expect(page.records).toHaveLength(6);
+
+      expect(events.map((e) => e.op)).toEqual(['restore', 'page']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+    });
+
+    it('unpins a diverted read from the index path once the build was refused', async () => {
+      const sid = '21840000-0000-4000-8000-000000000008';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 30));
+      const stats = await fs.stat(filePath);
+      const identity = { dev: stats.dev, ino: stats.ino };
+      noteColdNativeSelectAccess(filePath, identity, 5 * 60 * 1000);
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(true);
+      setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+
+      // Served natively where the helper runs and refused where it does not;
+      // either way the read must not stay pinned to an index it cannot build.
+      await reader.readPage(sid, { limit: 6 }).catch(() => undefined);
+
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(false);
     });
   },
 );

@@ -111,6 +111,7 @@ import {
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
+  isIndexBudgetRefusal,
   type SessionTranscriptLimitDimension,
 } from './session-transcript-limits.js';
 import {
@@ -285,6 +286,7 @@ import {
 } from './session-transcript-native-select.js';
 import {
   hasColdNativeSelectAccess,
+  noteColdNativeIndexRefusal,
   noteColdNativeRestoreAndWarm,
   noteColdNativeSelectAccess,
   resetColdNativeSelectWarmStateForTest,
@@ -3356,8 +3358,7 @@ async function canUseColdNativeSelect(
   if (
     snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES ||
     !isNativeTranscriptSelectEligible(snapshotSize) ||
-    computeIndexHeapBudgets().maxIndexBuildBytes <
-      SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES
+    computeIndexHeapBudgets().maxIndexBuildBytes < getMaxIndexEstimateBytes()
   ) {
     return false;
   }
@@ -3743,6 +3744,7 @@ async function getCachedIndexOnce(params: {
       return value;
     } catch (error) {
       clearIfOwned();
+      noteColdNativeIndexRefusal(error, params.filePath, params.fileIdentity);
       debugLogger.debug(
         `index cache completion rejected ${key}: ${
           error instanceof Error ? error.message : String(error)
@@ -7156,6 +7158,7 @@ export class SessionTranscriptReader {
       }
     }
 
+    const divertedByMarker = hasColdNativeSelectAccess(filePath, fileIdentity);
     const physicalIndex = await getCachedIndex({
       filePath,
       fileIdentity,
@@ -7164,7 +7167,12 @@ export class SessionTranscriptReader {
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
+    }).catch((error: unknown) => {
+      // The refusal note cleared the diverting marker: retry once natively.
+      if (!divertedByMarker || !isIndexBudgetRefusal(error)) throw error;
+      return undefined;
     });
+    if (physicalIndex === undefined) return this.readPage(sessionId, options);
     options.signal?.throwIfAborted();
     if (options.validateFirstRecord) {
       const [first] = await readAggregatedRecords(
