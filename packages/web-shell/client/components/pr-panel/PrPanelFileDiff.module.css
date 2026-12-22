@@ -36,6 +36,9 @@
 }
 
 .diffScroll {
+  /* Pin the horizontal scroll origin to the left even in RTL shells so long
+     diff lines still begin at the old/new line-number column. */
+  direction: ltr;
   width: 100%;
   max-width: 100%;
   max-height: 460px;

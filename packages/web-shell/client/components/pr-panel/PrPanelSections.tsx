@@ -616,11 +616,11 @@ function PrPanelChangesFileList({
       const current = diffByPathRef.current.get(filePath);
       const consumeRefresh = pendingServerRefreshRef.current;
       if (consumeRefresh) pendingServerRefreshRef.current = false;
-      loadFileDiff(
-        filePath,
-        consumeRefresh || current?.kind === 'error',
-        consumeRefresh,
-      );
+      const forceRefresh =
+        current?.kind === 'error' &&
+        !current.notFound &&
+        !current.cliUnavailable;
+      loadFileDiff(filePath, consumeRefresh || forceRefresh, consumeRefresh);
     },
     [loadFileDiff],
   );

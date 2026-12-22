@@ -44,6 +44,7 @@ import {
   type UsePrPanelIntegrationOptions,
 } from './use-pr-panel-integration';
 import {
+  SAMPLE_HEAD_SHA,
   SAMPLE_PR_URL,
   makeSampleDecisionResponse,
   makeSampleDiscussionResponse,
@@ -429,6 +430,34 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     expect(diffCall?.[1]).toContain('repo=org%2Frepo');
     expect(diffCall?.[1]).toContain('cwd=%2Frepo%2Fworktree');
     expect(diffCall?.[1]).toContain('sessionId=sess-1');
+    expect(diffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);
+
+    // Manual refresh collapses rows and arms refresh=1 on the next expand,
+    // while the diff request still carries the files-list headSha.
+    fireEvent.click(screen.getByTestId('pr-panel-refresh'));
+    await waitFor(() =>
+      expect(mockWorkspaceGitHubPullRequestFiles).toHaveBeenCalledTimes(2),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByTestId('pr-panel-file-toggle')).toHaveLength(3),
+    );
+    fireEvent.click(screen.getAllByTestId('pr-panel-file-toggle')[0]!);
+    await waitFor(() =>
+      expect(
+        mockWorkspaceJsonRequest.mock.calls.filter(
+          (c) =>
+            c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
+        ),
+      ).toHaveLength(2),
+    );
+    const refreshDiffCall = mockWorkspaceJsonRequest.mock.calls
+      .filter(
+        (c) =>
+          c[2] === 'GET /workspaces/:workspace/github/prs/:number/files/diff',
+      )
+      .at(-1);
+    expect(refreshDiffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);
+    expect(refreshDiffCall?.[1]).toContain('refresh=1');
     unmount();
 
     // Legacy fallback without discussion or file-diff capability + tab icon states.

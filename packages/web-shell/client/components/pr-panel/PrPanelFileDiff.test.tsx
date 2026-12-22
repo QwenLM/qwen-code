@@ -443,4 +443,57 @@ describe('PrPanelView S3 per-file unified diff', () => {
     await click(toggleAfter);
     expect(byId('pr-panel-file-diff')).not.toBeNull();
   });
+
+  it('maps daemon error codes for CLI unavailable, missing files, and head mismatch, and retries permanent errors without refresh', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+    const fetchFileDiff = vi
+      .fn<PrFileDiffFetcher>()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('gh missing'), {
+          body: {
+            code: 'github_cli_unavailable',
+            error: 'raw gh missing detail',
+          },
+        }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('missing'), {
+          body: { code: 'pr_file_not_found', error: 'missing file' },
+        }),
+      )
+      .mockRejectedValueOnce(
+        Object.assign(new Error('moved'), {
+          body: { code: 'pr_head_mismatch', error: 'head moved' },
+        }),
+      );
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    await click(allById<HTMLButtonElement>('pr-panel-file-toggle')[0]!);
+    const cliErrorText = byId('pr-panel-file-diff-error')?.textContent ?? '';
+    expect(cliErrorText).toContain('GitHub CLI (gh) is not installed');
+    expect(cliErrorText).not.toContain('raw gh missing detail');
+
+    // Retrying a permanent CLI error must not evict the server cache with refresh=1.
+    await click(byId('pr-panel-file-diff-retry')!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(2);
+    expect(fetchFileDiff.mock.calls[1]?.[1]?.refresh).toBeUndefined();
+    expect(byId('pr-panel-file-diff-error')?.textContent).toContain(
+      'no longer available',
+    );
+
+    // Retrying a missing-file error likewise skips refresh; a daemon
+    // pr_head_mismatch maps to the Refresh action instead of Retry.
+    await click(byId('pr-panel-file-diff-retry')!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(3);
+    expect(fetchFileDiff.mock.calls[2]?.[1]?.refresh).toBeUndefined();
+    expect(byId('pr-panel-file-diff-error')?.textContent).toContain(
+      'newer commits',
+    );
+    expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
+    expect(byId('pr-panel-file-diff-retry')).toBeNull();
+  });
 });

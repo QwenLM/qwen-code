@@ -14,7 +14,6 @@ import {
   dismissWorkspaceGitHubPrReview,
   enableWorkspaceGitHubPrAutoMerge,
   fetchWorkspaceGitHubPrDecision,
-  fetchWorkspaceGitHubPrFileDiff,
   getWorkspaceGitHubPrMergeInfo,
   listWorkspaceGitHubPrBlockingReviews,
   mergeWorkspaceGitHubPr,
@@ -676,26 +675,8 @@ export function PrPanelView({
     }
   }, [workspaceCwd, prNumber, gitCwd, gitSessionId, repo]);
 
-  const defaultFetchFileDiff = useCallback<PrFileDiffFetcher>(
-    (filePath, opts) =>
-      fetchWorkspaceGitHubPrFileDiff(
-        clientRef.current,
-        workspaceCwd,
-        prNumber,
-        filePath,
-        {
-          ...(repo ? { repo } : {}),
-          ...(gitCwd ? { cwd: gitCwd } : {}),
-          ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-          ...(opts?.headSha ? { headSha: opts.headSha } : {}),
-          ...(opts?.refresh ? { refresh: true } : {}),
-          ...(opts?.signal ? { signal: opts.signal } : {}),
-        },
-      ),
-    [workspaceCwd, prNumber, repo, gitCwd, gitSessionId],
-  );
   const activeFileDiffFetcher = effectiveFileDiffSupported
-    ? (fetchFileDiff ?? defaultFetchFileDiff)
+    ? fetchFileDiff
     : undefined;
 
   useEffect(() => {
