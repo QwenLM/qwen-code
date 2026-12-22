@@ -21,6 +21,8 @@ import {
   resolveSidebarResourceSummary,
   SidebarHealthStrips,
 } from './SidebarHealthStrips';
+import { getFastModelCopy } from './fast-model-copy';
+import type { DaemonFastModelIssue } from '../../daemon/index.js';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -122,6 +124,9 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(loadBtn.getAttribute('aria-label')).toBe(
       copy.loadTooltip(headroom.load!),
     );
+    expect(loadBtn.getAttribute('title')).toContain(
+      'Load admission: 0.60x / 2.0x · p99 10ms — open Metrics charts',
+    );
     expect(memBtn.getAttribute('title')).toBe(
       copy.memoryTooltip(headroom.memory!),
     );
@@ -137,6 +142,9 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
     expect(diskBtn.getAttribute('aria-label')).toBe(
       copy.diskTooltip(headroom.disk!),
     );
+    expect(diskBtn.getAttribute('title')).toContain(
+      'Lowest monitored disk headroom: 250G / 1000G (25%) · inodes 50% used',
+    );
 
     act(() => loadBtn.click());
     act(() => memBtn.click());
@@ -146,6 +154,50 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
       ['overview'],
       ['overview'],
     ]);
+  });
+
+  it('wires non-English localized group label and pill tooltips without echoing copy helpers', () => {
+    const headroom = buildDaemonResourceHeadroom(healthySnapshots);
+    const el = renderNode(
+      <DaemonResourcePills
+        headroom={headroom}
+        language="zh-CN"
+        variant="toolbar"
+        onInspect={vi.fn()}
+      />,
+    );
+
+    const loadBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="load"]',
+    )!;
+    const memBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="memory"]',
+    )!;
+    const diskBtn = el.querySelector<HTMLButtonElement>(
+      '[data-daemon-resource-pill="disk"]',
+    )!;
+
+    expect(el.querySelector('[role="group"]')?.getAttribute('aria-label')).toBe(
+      'Daemon 资源余量',
+    );
+    expect(loadBtn.getAttribute('title')).toBe(
+      '负载准入：0.60x / 2.0x · p99 10ms — 打开指标图表',
+    );
+    expect(loadBtn.getAttribute('aria-label')).toBe(
+      '负载准入：0.60x / 2.0x · p99 10ms — 打开指标图表',
+    );
+    expect(memBtn.getAttribute('title')).toBe(
+      '宿主机内存：50%（32G / 64G，剩余 32G） — 打开 Daemon 状态',
+    );
+    expect(memBtn.getAttribute('aria-label')).toBe(
+      '宿主机内存：50%（32G / 64G，剩余 32G） — 打开 Daemon 状态',
+    );
+    expect(diskBtn.getAttribute('title')).toBe(
+      '最紧挂载点磁盘余量：250G / 1000G（剩余 25%） · inode 已用 50% — 打开 Daemon 状态',
+    );
+    expect(diskBtn.getAttribute('aria-label')).toBe(
+      '最紧挂载点磁盘余量：250G / 1000G（剩余 25%） · inode 已用 50% — 打开 Daemon 状态',
+    );
   });
 
   it('keeps SidebarHealthStrips empty when healthy and showResourceStrip is off, and pins pills when on', () => {
@@ -648,6 +700,115 @@ describe('DaemonResourcePills & SidebarHealthStrips resource headroom', () => {
         );
       }
     }
+  });
+
+  it('shows a fast-model warning strip only for an invalid diagnostic and opens settings on click', () => {
+    const onOpenFastModelSettings = vi.fn();
+    const invalidDiagnostic = {
+      state: 'invalid' as const,
+      issue: 'missing_credential' as const,
+      model: 'openai:fast-model',
+    };
+    const summary = resolveSidebarResourceSummary({
+      overloadPaused: false,
+      ...healthySnapshots,
+      fastModelDiagnostic: invalidDiagnostic,
+      showResourceStrip: false,
+      language: 'zh-CN',
+    });
+    expect(summary.hasRailAlert).toBe(true);
+    expect(summary.hasStrips).toBe(true);
+    expect(summary.railStripCount).toBe(1);
+
+    const el = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={invalidDiagnostic}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    const strip = el.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fast-model-strip]',
+    )!;
+    expect(strip).not.toBeNull();
+    expect(strip.dataset.issue).toBe('missing_credential');
+    expect(strip.textContent).toContain('快速模型不可用');
+    expect(strip.getAttribute('aria-label')).toContain('openai:fast-model');
+    expect(strip.getAttribute('aria-label')).toContain('缺少 API Key');
+    act(() => strip.click());
+    expect(onOpenFastModelSettings).toHaveBeenCalledTimes(1);
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const unmatched = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={{ state: 'invalid', issue: 'model_not_found' }}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    const unmatchedStrip = unmatched.querySelector<HTMLButtonElement>(
+      '[data-web-shell-fast-model-strip]',
+    )!;
+    expect(unmatchedStrip.getAttribute('aria-label')).toContain('模型未配置');
+    expect(unmatchedStrip.getAttribute('aria-label')).not.toContain('(');
+
+    act(() => root!.unmount());
+    root = null;
+    container?.remove();
+    container = null;
+
+    const healthy = renderNode(
+      <SidebarHealthStrips
+        overloadPaused={false}
+        overloadLabel="系统过载"
+        onInspectOverload={vi.fn()}
+        loadAdmission={healthySnapshots.loadAdmission}
+        hostMemory={healthySnapshots.hostMemory}
+        diskSpace={healthySnapshots.diskSpace}
+        fastModelDiagnostic={{ state: 'ok', model: 'openai:fast-model' }}
+        onOpenFastModelSettings={onOpenFastModelSettings}
+        onInspectDiskSpace={vi.fn()}
+        showResourceStrip={false}
+        language="zh-CN"
+        showLabel={true}
+        styles={{}}
+      />,
+    );
+    expect(healthy.innerHTML).toBe('');
+  });
+
+  it('falls back to the malformed-selector reason for an unknown fast-model issue code', () => {
+    const copy = getFastModelCopy('en');
+    const detail = copy.issueDetail({
+      state: 'invalid',
+      issue: 'future_issue' as DaemonFastModelIssue,
+    });
+    expect(detail).toContain('invalid selector format');
+    expect(detail).not.toContain('future_issue');
   });
 
   it('isolates Arabic summary numerals with LRI/PDI while leaving LTR locales bare', () => {

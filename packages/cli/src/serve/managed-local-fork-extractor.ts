@@ -1222,7 +1222,38 @@ export async function extractLocalSessionForkSummary(
       });
     } else {
       sourceWindowed = true;
-      const headEnd = Math.min(HEAD_METADATA_READ_BYTES, fileSize);
+      let tailStart = Math.max(0, fileSize - maxSourceReadBytes);
+      if (tailStart > 0 && !(await isPrecededByNewline(handle, tailStart))) {
+        const scan = Buffer.allocUnsafe(4096);
+        let cursor = tailStart;
+        while (cursor > 0) {
+          const start = Math.max(0, cursor - scan.length);
+          const toRead = cursor - start;
+          let filled = 0;
+          while (filled < toRead) {
+            const { bytesRead } = await handle.read(
+              scan,
+              filled,
+              toRead - filled,
+              start + filled,
+            );
+            if (bytesRead <= 0) break;
+            filled += bytesRead;
+          }
+          if (filled <= 0) break;
+          const nl = scan.subarray(0, filled).lastIndexOf(0x0a);
+          if (nl !== -1) {
+            tailStart = start + nl + 1;
+            break;
+          }
+          cursor = start;
+          if (cursor === 0) {
+            tailStart = 0;
+            break;
+          }
+        }
+      }
+      const headEnd = Math.min(HEAD_METADATA_READ_BYTES, tailStart);
       const headRead = await scanHandleRange(handle, 0, headEnd, {
         maxLineBytes,
         skipFirstPartialLine: false,
@@ -1232,7 +1263,6 @@ export async function extractLocalSessionForkSummary(
           acc.skippedOversizedLines += 1;
         },
       });
-      const tailStart = Math.max(0, fileSize - maxSourceReadBytes);
       const tailStartsAtLineBoundary =
         tailStart === 0 || (await isPrecededByNewline(handle, tailStart));
       const tailRead = await scanHandleRange(handle, tailStart, fileSize, {

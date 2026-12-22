@@ -4,14 +4,15 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// The CLI, the settings package and acp-bridge each keep a copy of the stderr
-// line writer (packages/settings/src/utils/stderr-line.ts says why). These
-// cases keep the copies writing the same bytes. The safe writers of the CLI and
-// the settings package also run the decorator that `qwen serve` registers on
-// both; the comparison runs with none registered.
+// The CLI's stdio helpers, which now live in the serve package, hold the
+// stderr line writer that the settings package and acp-bridge copy
+// (packages/settings/src/utils/stderr-line.ts says why). These cases keep the
+// copies writing the same bytes. The safe writers of the CLI and the settings
+// package also run the decorator that `qwen serve` registers on both; the
+// comparison runs with none registered.
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as cli from '../../packages/cli/src/utils/stdioHelpers.js';
+import * as cli from '../../packages/serve/src/support/utils/stdioHelpers.js';
 import * as settings from '../../packages/settings/src/utils/stderr-line.js';
 import * as bridge from '../../packages/acp-bridge/src/internal/stderrLine.js';
 

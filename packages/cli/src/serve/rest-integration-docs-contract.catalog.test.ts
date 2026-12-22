@@ -10,12 +10,18 @@ import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge';
 import {
+  SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH,
+  SESSION_PR_VERIFICATION_ASSERTION_MAX,
+  SESSION_PR_VERIFICATION_REASONS,
+  SESSION_PR_VERIFICATION_STATUSES,
   toSessionPrInfo,
   type SessionPr,
   type SessionPrActivity,
   type SessionPrCommentActivity,
+  type SessionPrVerification,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import type { BridgeSessionSummary } from './acp-session-bridge.js';
+import type { CatalogSession } from './server/session-family-sort.js';
 import { SESSION_CATALOG_SORT_KEYS } from './routes/session-catalog.js';
 import { projectListSummary } from './server/session-list-live-fingerprint.js';
 
@@ -53,6 +59,7 @@ const LIST_FIELDS: Record<keyof BridgeSessionSummary, true> = {
   hasTurnError: true,
   needsContinuation: true,
   turnError: true,
+  retryStatus: true,
   pendingInteractions: true,
   isArchived: true,
   archivedAt: true,
@@ -96,8 +103,11 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     // Populate every declared field so the projection exercises its full set.
     const populated = Object.fromEntries(
-      Object.keys(LIST_FIELDS).map((field) => [field, null]),
-    ) as unknown as BridgeSessionSummary;
+      [...Object.keys(LIST_FIELDS), 'groupSortAt'].map((field) => [
+        field,
+        null,
+      ]),
+    ) as unknown as CatalogSession;
     const emitted = Object.keys(projectListSummary(populated)).sort();
 
     expect(Object.keys(summary.properties!).sort()).toEqual(emitted);
@@ -110,7 +120,19 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       'SessionCatalogRequest'
     ] as unknown as {
       properties: {
-        options: { properties: { sortBy: { enum: string[] } } };
+        options: {
+          properties: Record<string, unknown> & {
+            sortBy: { enum: string[]; description?: string };
+          };
+          if?: {
+            properties?: { sortBy?: { const?: string } };
+            required?: string[];
+          };
+          then?: {
+            properties?: { archiveState?: { const?: string } };
+            required?: string[];
+          };
+        };
       };
     };
     const page = doc.components.schemas['SessionCatalogPage']!;
@@ -122,6 +144,18 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
 
     const sortKeys = request.properties.options.properties.sortBy.enum;
     expect([...sortKeys].sort()).toEqual([...SESSION_CATALOG_SORT_KEYS].sort());
+    expect(request.properties.options.properties).toHaveProperty(
+      'groupByParent',
+      expect.objectContaining({ type: 'boolean' }),
+    );
+    expect(request.properties.options.if).toEqual({
+      properties: { sortBy: { const: 'archivedAt' } },
+      required: ['sortBy'],
+    });
+    expect(request.properties.options.then).toEqual({
+      properties: { archiveState: { const: 'archived' } },
+      required: ['archiveState'],
+    });
     for (const key of SESSION_CATALOG_SORT_KEYS) {
       const summaryField = key === 'alphabetical' ? 'displayName' : key;
       expect(summary.properties!).toHaveProperty(summaryField);
@@ -150,6 +184,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: true,
       createdAt: true,
       author: true,
+      excerpt: true,
+    };
+    const verificationFields: Record<keyof SessionPrVerification, true> = {
+      status: true,
+      reason: true,
+      headSha: true,
+      assertionsPassed: true,
+      assertionsFailed: true,
+      assertionsTotal: true,
+      updatedAt: true,
+      commentId: true,
     };
     const activityFields: Record<keyof SessionPrActivity, true> = {
       observedAt: true,
@@ -167,6 +212,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: true,
       approvedByTotal: true,
       latestComment: true,
+      verification: true,
       unresolvedReviewThreads: true,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -174,6 +220,17 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       id: 'IC_1',
       createdAt: '2026-12-12T00:00:00Z',
       author: 'reviewer',
+      excerpt: 'Looks good once the verification assertion passes.',
+    };
+    const fullVerification: SessionPrVerification = {
+      status: 'failed',
+      reason: 'flaky',
+      headSha: 'a'.repeat(40),
+      assertionsPassed: 4,
+      assertionsFailed: 1,
+      assertionsTotal: 5,
+      updatedAt: '2026-12-12T00:00:00Z',
+      commentId: 'IC_verify_1',
     };
     const fullActivity: SessionPrActivity = {
       observedAt: '2026-12-12T00:00:00Z',
@@ -191,6 +248,7 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       approvedBy: ['reviewer'],
       approvedByTotal: 1,
       latestComment: fullComment,
+      verification: fullVerification,
       unresolvedReviewThreads: 1,
       unresolvedReviewThreadsTruncated: true,
     };
@@ -262,5 +320,46 @@ describe('POST /sessions/catalog OpenAPI list-summary contract', () => {
       Object.keys(commentFields).sort(),
     );
     expect(commentSchema.additionalProperties).toBe(false);
+
+    const verificationRef = (
+      activitySchema.properties!['verification'] as { $ref: string }
+    ).$ref
+      .split('/')
+      .pop()!;
+    const verificationSchema = doc.components.schemas[verificationRef]!;
+    expect(Object.keys(verificationSchema.properties!).sort()).toEqual(
+      Object.keys(verificationFields).sort(),
+    );
+    expect(verificationSchema.additionalProperties).toBe(false);
+    expect(
+      (commentSchema.properties!['excerpt'] as { maxLength?: number })
+        .maxLength,
+    ).toBe(SESSION_PR_COMMENT_EXCERPT_MAX_LENGTH);
+    expect(
+      (verificationSchema.properties!['status'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_STATUSES]);
+    expect(
+      (verificationSchema.properties!['reason'] as { enum?: string[] }).enum,
+    ).toEqual([...SESSION_PR_VERIFICATION_REASONS]);
+    expect(
+      (
+        verificationSchema.properties!['assertionsTotal'] as {
+          maximum?: number;
+        }
+      ).maximum,
+    ).toBe(SESSION_PR_VERIFICATION_ASSERTION_MAX);
+    // The runtime validators require the assertion triple all-or-none; the
+    // schema must not accept a spec-conformant partial triple.
+    expect(
+      (
+        verificationSchema as {
+          dependentRequired?: Record<string, string[]>;
+        }
+      ).dependentRequired,
+    ).toEqual({
+      assertionsPassed: ['assertionsFailed', 'assertionsTotal'],
+      assertionsFailed: ['assertionsPassed', 'assertionsTotal'],
+      assertionsTotal: ['assertionsPassed', 'assertionsFailed'],
+    });
   });
 });

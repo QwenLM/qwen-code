@@ -6,6 +6,7 @@
  */
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { checkMenuEscape } from './useComposerCore.followup-escape.test-utils';
 import type React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -57,6 +58,8 @@ async function mount({
   attachmentsEnabled,
   followupState,
   onAcceptFollowup,
+  onDismissFollowup,
+  hasFollowupGroup,
 }: {
   composerInput?: WebShellComposerInput;
   onSubmit?: ReturnType<typeof vi.fn>;
@@ -76,6 +79,8 @@ async function mount({
   attachmentsEnabled?: boolean;
   followupState?: UseComposerCoreOptions['followupState'];
   onAcceptFollowup?: UseComposerCoreOptions['onAcceptFollowup'];
+  onDismissFollowup?: UseComposerCoreOptions['onDismissFollowup'];
+  hasFollowupGroup?: UseComposerCoreOptions['hasFollowupGroup'];
 } = {}) {
   let currentSessionId = sessionId;
   let currentWorkspaceCwd = atWorkspaceCwd;
@@ -111,6 +116,8 @@ async function mount({
     attachmentsEnabled: currentAttachmentsEnabled,
     followupState: currentFollowupState,
     onAcceptFollowup,
+    onDismissFollowup,
+    hasFollowupGroup,
     onComposer: (composer) => {
       latest = composer;
     },
@@ -1541,7 +1548,7 @@ describe('touch editing-row keys', () => {
     expect(onAcceptFollowup).not.toHaveBeenCalled();
   });
 
-  it('still accepts a typed prefix through the right key', async () => {
+  it('leaves a typed prefix intact and accepts only after clearing', async () => {
     mockTouchDevice();
     const onAcceptFollowup = vi.fn();
     await mount({
@@ -1550,6 +1557,10 @@ describe('touch editing-row keys', () => {
     });
     typeText('cont');
     textarea().setSelectionRange(4, 4);
+    act(() => latest!.pressEditingKey('right'));
+    expect(latest!.mobileComposer!.value).toBe('cont');
+    expect(onAcceptFollowup).not.toHaveBeenCalled();
+    typeText('');
     act(() => latest!.pressEditingKey('right'));
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
@@ -1904,11 +1915,11 @@ describe('touch editing-row keys', () => {
     await mount({ sessionId: 'chip-admission', onSubmit });
     const commit = vi.fn();
     act(() => {
-      latest!.selectFollowupChip('sync', commit);
+      expect(latest!.selectFollowupChip('sync', commit)).toBe(true);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
-      latest!.selectFollowupChip('deferred', commit);
+      expect(latest!.selectFollowupChip('deferred', commit)).toBe(false);
     });
     expect(commit).toHaveBeenCalledOnce();
     act(() => {
@@ -1991,6 +2002,11 @@ describe('touch editing-row keys', () => {
     expect(latest!.handle.hasAttachments()).toBe(true);
     expect(latest!.pastedImages).toHaveLength(1);
     expect(latest!.pastedFiles).toHaveLength(1);
+  });
+
+  it('closes the slash menu before dismissing the follow-up group on Escape', async () => {
+    mockTouchDevice();
+    await checkMenuEscape(mount, () => latest!, { textarea, typeText });
   });
 
   it('cycles prompt history and restores the unsent draft via touch up/down keys', async () => {

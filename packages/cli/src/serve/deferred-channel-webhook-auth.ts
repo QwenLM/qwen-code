@@ -7,13 +7,13 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { Request, Response } from 'express';
 import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { ChannelWebhookConfigSource } from './types.js';
 
 export type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
+  loadChannelsConfig: typeof import('@qwen-code/serve/support/commands/channel/runtime.js').loadChannelsConfig;
+  parseChannelWebhookConfig: typeof import('@qwen-code/serve/support/commands/channel/config-utils.js').parseChannelWebhookConfig;
 };
 
 export type DeferredChannelWebhookAuthenticator = (
@@ -27,8 +27,8 @@ let channelWebhookConfigRuntimePromise:
 
 export function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
   channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
+    import('@qwen-code/serve/support/commands/channel/runtime.js'),
+    import('@qwen-code/serve/support/commands/channel/config-utils.js'),
   ])
     .then(([channelRuntime, configUtils]) => ({
       loadChannelsConfig: channelRuntime.loadChannelsConfig,

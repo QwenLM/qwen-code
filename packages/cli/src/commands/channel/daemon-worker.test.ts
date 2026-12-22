@@ -267,7 +267,7 @@ vi.mock(
   }),
 );
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLineSafe,
   writeStdoutLine: mockWriteStdoutLine,
@@ -286,7 +286,7 @@ vi.mock('./proxy.js', () => ({
   resolveProxyUrl: mockResolveProxyUrl,
 }));
 
-vi.mock('./runtime.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/channel/runtime.js', () => ({
   createChannel: mockCreateChannel,
   daemonChannelLoopPath: mockDaemonChannelLoopPath,
   daemonChannelStateDir: mockDaemonChannelStateDir,
@@ -304,10 +304,13 @@ vi.mock('./runtime.js', () => ({
   sessionsPath: mockSessionsPath,
 }));
 
-vi.mock('./observed-contact-store.js', () => ({
-  OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
-  ObservedChannelContactStore: mockObservedContactStore,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/observed-contact-store.js',
+  () => ({
+    OBSERVED_CONTACT_MAX_FRESH_WITHIN_SECONDS: 365 * 24 * 60 * 60,
+    ObservedChannelContactStore: mockObservedContactStore,
+  }),
+);
 
 vi.mock('@qwen-code/channel-base', async (importOriginal) => {
   const actual =

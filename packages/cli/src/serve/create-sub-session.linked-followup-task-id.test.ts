@@ -11,7 +11,7 @@ import type { DaemonLink } from './daemon-links.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
 import { makeFakeBridge } from './__tests__/create-sub-session-fakes.js';
 
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: () => {},
 }));
 

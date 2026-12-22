@@ -869,40 +869,69 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     }
   });
 
-  it('keeps workspace header actions unhidden and converged to WorkspaceMenu on mobileOpen', async () => {
+  it('keeps workspace header actions unhidden with inline New session on mobileOpen and collapses only on ultra-narrow hosts', async () => {
     const onNewSession = vi.fn(() => true);
+    const workspaces = [
+      {
+        id: 'ws-primary',
+        cwd: '/repo',
+        primary: true,
+        trusted: true,
+        removable: false,
+      },
+      {
+        id: 'ws-other',
+        cwd: '/repo/other',
+        primary: false,
+        trusted: true,
+        removable: true,
+      },
+    ];
     renderSidebar({
       mobileOpen: true,
+      containerWidth: 390,
       onNewSession,
-      workspaces: [
-        {
-          id: 'ws-primary',
-          cwd: '/repo',
-          primary: true,
-          trusted: true,
-          removable: false,
-        },
-        {
-          id: 'ws-other',
-          cwd: '/repo/other',
-          primary: false,
-          trusted: true,
-          removable: true,
-        },
-      ],
+      workspaces,
     });
     await flushSidebar();
 
     const actionContainers = container.querySelectorAll<HTMLElement>(
       '[data-workspace-actions]',
     );
-    expect(actionContainers.length).toBeGreaterThan(0);
+    expect(actionContainers).toHaveLength(2);
     for (const box of actionContainers) {
       // No inline visibility: hidden lock on touch/mobile drawer.
       expect(box.style.visibility).not.toBe('hidden');
       const buttons = box.querySelectorAll('button');
-      expect(buttons).toHaveLength(1);
-      expect(buttons[0]!.getAttribute('aria-label')).toBe('Workspace actions');
+      expect(
+        Array.from(buttons, (btn) => btn.getAttribute('aria-label')),
+      ).toEqual(['New session', 'Workspace actions']);
+    }
+    const secondNewSession =
+      actionContainers[1]!.querySelector<HTMLButtonElement>(
+        'button[aria-label="New session"]',
+      )!;
+    act(() => {
+      click(secondNewSession);
+    });
+    expect(onNewSession).toHaveBeenCalledWith('/repo/other');
+
+    // Ultra-narrow hosts (<= 280px) keep the header converged to WorkspaceMenu.
+    renderSidebar({
+      mobileOpen: true,
+      containerWidth: 260,
+      onNewSession,
+      workspaces,
+    });
+    await flushSidebar();
+
+    for (const box of container.querySelectorAll<HTMLElement>(
+      '[data-workspace-actions]',
+    )) {
+      const buttons = box.querySelectorAll('button');
+      expect(
+        Array.from(buttons, (btn) => btn.getAttribute('aria-label')),
+      ).toEqual(['Workspace actions']);
     }
   });
 

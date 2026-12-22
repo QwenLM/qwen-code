@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { extractErrorDetail } from '../../utils/errorDetail';
+import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
+import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
 import {
   isArtifactContentReadBlocked,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
-import { extractErrorDetail } from '../../utils/errorDetail';
-import { useOptionalWorkspaceRuntime } from '../../utils/workspace-context.js';
-import type { ArtifactWorkspaceActions } from './artifact-workspace-target.js';
 import {
   savedWebPreviewFilename,
   triggerBlobDownload,
@@ -91,45 +91,30 @@ export function useArtifactCardDownload({
     canReadSnapshot;
 
   const downloadable =
-    canCustomDownload ||
-    (canDownloadWorkspaceArtifact(artifact) && Boolean(workspaceActions)) ||
-    snapshotDownloadable;
+    !isArtifactContentReadBlocked(artifact) &&
+    (canCustomDownload ||
+      (canDownloadWorkspaceArtifact(artifact) && Boolean(workspaceActions)) ||
+      snapshotDownloadable);
 
   const handleDownload = useCallback(async () => {
-    if (downloadingRef.current) return;
-    if (canCustomDownload && onDownloadArtifact) {
+    if (downloadingRef.current || !downloadable) return;
+    if (
+      canCustomDownload ||
+      (workspaceActions && canDownloadWorkspaceArtifact(artifact))
+    ) {
       downloadingRef.current = true;
       setDownloading(true);
       try {
-        await onDownloadArtifact(artifact);
-      } catch (error) {
-        if (!mountedRef.current) return;
-        const message = t('common.downloadFailed', {
-          message: extractErrorDetail(error),
-        });
-        if (onError) {
-          onError(new Error(message, { cause: error }), message);
-        } else {
-          console.error(message, error);
+        if (canCustomDownload && onDownloadArtifact) {
+          await onDownloadArtifact(artifact);
+        } else if (workspaceActions && canDownloadWorkspaceArtifact(artifact)) {
+          await downloadWorkspaceFile(
+            workspaceActions,
+            artifact.workspacePath,
+            artifact.mimeType,
+            () => !mountedRef.current,
+          );
         }
-      } finally {
-        downloadingRef.current = false;
-        if (mountedRef.current) {
-          setDownloading(false);
-        }
-      }
-      return;
-    }
-    if (workspaceActions && canDownloadWorkspaceArtifact(artifact)) {
-      downloadingRef.current = true;
-      setDownloading(true);
-      try {
-        await downloadWorkspaceFile(
-          workspaceActions,
-          artifact.workspacePath,
-          artifact.mimeType,
-          () => !mountedRef.current,
-        );
       } catch (error) {
         if (!mountedRef.current) return;
         const message = t('common.downloadFailed', {
@@ -204,6 +189,7 @@ export function useArtifactCardDownload({
   }, [
     artifact,
     canCustomDownload,
+    downloadable,
     onDownloadArtifact,
     onError,
     snapshotDownloadable,

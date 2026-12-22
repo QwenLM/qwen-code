@@ -2,7 +2,7 @@
 
 [English](daemon-resource-headroom.md) | [简体中文](daemon-resource-headroom.zh-CN.md)
 
-Status: Proposed & Implementing (2026-12-15)
+Status: Implemented (2026-12-16, [#20820](https://github.com/QwenLM/qwen-code/pull/20820))
 
 ## Problem Statement
 

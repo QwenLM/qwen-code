@@ -10,6 +10,7 @@ import type { ConversationRuntimeActivityGate } from '../conversations/conversat
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   detectFromLoopback,
+  isLocalDesktopRequest,
   parseClientIdHeader,
   parsePermissionVoteBody,
 } from '../server/request-helpers.js';
@@ -57,6 +58,7 @@ export function registerPermissionRoutes(
     const context = {
       ...(clientId !== undefined ? { clientId } : {}),
       fromLoopback,
+      localDesktopRequest: isLocalDesktopRequest(req),
     };
     let accepted: boolean;
     try {
@@ -115,6 +117,7 @@ export function registerPermissionRoutes(
     const context = {
       ...(clientId !== undefined ? { clientId } : {}),
       fromLoopback,
+      localDesktopRequest: isLocalDesktopRequest(req),
     };
     let accepted: boolean;
     try {

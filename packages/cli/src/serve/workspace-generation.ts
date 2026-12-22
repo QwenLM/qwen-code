@@ -10,7 +10,7 @@ import {
   GENERATION_PREFLIGHT_ERRORS,
   parseWorkspaceGenerationOptions,
 } from '@qwen-code/serve/support/acp-integration/generation.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { DaemonLogger } from './daemon-logger.js';
 import type { SseAdmissionCaps } from './daemon-status.js';
 import {

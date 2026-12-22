@@ -27,7 +27,7 @@ import { createHash } from 'node:crypto';
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   canSettleHostedFileHistory,
   HOSTED_UUID,

@@ -31,7 +31,13 @@ interface FleetMockState {
 async function setupFleetScenario(
   page: Page,
   testInfo: TestInfo,
-  options: { legacy404?: boolean; staleReadyComments?: boolean } = {},
+  options: {
+    legacy404?: boolean;
+    staleReadyComments?: boolean;
+    fail405Once?: boolean;
+    strict?: boolean;
+    rejectStart?: boolean;
+  } = {},
 ): Promise<{
   scenario: WebShellDaemonScenario;
   daemon: MockDaemonController;
@@ -139,6 +145,7 @@ async function setupFleetScenario(
         watches: [
           {
             pr: 401,
+            strict: options.strict,
             repo: 'acme/widgets',
             host: 'github.com',
             url: 'https://github.com/acme/widgets/pull/401',
@@ -292,6 +299,17 @@ async function setupFleetScenario(
   );
 
   const fleetBody = () => ({
+    strictSupported: options.strict,
+    auditStates: options.strict
+      ? {
+          'github.com/acme/widgets#402': {
+            strict: true,
+            sessionId: scenario.sessionId,
+            phase: 'real_verification',
+            realEnv: { status: 'blocked', evidence: 'Chromium unavailable' },
+          },
+        }
+      : undefined,
     paused: state.paused,
     running: state.paused ? 0 : 2,
     maxConcurrent: 4,
@@ -351,8 +369,15 @@ async function setupFleetScenario(
       const req = route.request();
       const url = new URL(req.url());
       const body = (req.postDataJSON() ?? {}) as Record<string, unknown>;
+      const fail =
+        options.fail405Once &&
+        body['prNumber'] === 405 &&
+        !state.startPosts.some((p) => p.body['prNumber'] === 405);
       state.startPosts.push({ path: url.pathname, body });
-      if (options.legacy404) {
+      if (fail) {
+        return route.fulfill({ status: 409, json: { error: 'Session busy' } });
+      }
+      if (options.legacy404 || options.rejectStart) {
         return route.fulfill({ status: 404, body: 'Cannot POST start' });
       }
       return route.fulfill({
@@ -400,6 +425,58 @@ async function openPrWatchesPage(
     .click();
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
 }
+
+async function selectBoth(page: Page) {
+  const bar = page.getByTestId('autofix-pr-fleet-bar');
+  const start = bar.getByTestId('watch-fleet-start-selected');
+  await expect(start).toBeDisabled();
+  const select = bar.getByRole('checkbox', {
+    name: 'Select all (2)',
+    exact: true,
+  });
+  await select.check();
+  await expect(start).toHaveText('Watch selected (2)');
+  await expect(start).toBeEnabled();
+  return start;
+}
+
+test('Strict gates an unaudited watch and posts independently of Ask in a batch', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo, {
+    strict: true,
+  });
+  await openPrWatchesPage(page, scenario, daemon, false);
+  const toggle = page.getByTestId('watch-fleet-strict-toggle');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'false');
+  await expect(
+    page.getByTestId('watch-fleet-filter-ready_to_merge'),
+  ).toContainText('0');
+  await expect(
+    page.getByText('Verifying in a real environment').first(),
+  ).toBeVisible();
+  await expect(
+    page.getByText('Chromium unavailable', { exact: false }).first(),
+  ).toBeVisible();
+  await toggle.click();
+  await expect(page.getByTestId('autofix-pr-add-watch')).toBeDisabled();
+  expect(
+    await page.evaluate(() =>
+      localStorage.getItem('qwen-web-shell:autofix-pr-fleet-prefs:v1'),
+    ),
+  ).toContain('"strict":true');
+  await page.getByTestId('watch-fleet-mode-ask').click();
+  const start = await selectBoth(page);
+  await start.click();
+  await expect.poll(() => state.startPosts.length).toBe(2);
+  for (const post of state.startPosts)
+    expect(post.body).toMatchObject({
+      strict: true,
+      autonomous: false,
+      auditOnStart: false,
+    });
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
 
 test('desktop fleet controls: filters, non-preemptive batch watch, mode persistence, and pause/resume', async ({
   page,
@@ -455,8 +532,9 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
     auditOnStart: true,
   });
 
-  // Batch Watch all open PRs stays on PR Watches page (non-preemptive!)
-  await fleetBar.getByTestId('watch-fleet-watch-all').click();
+  // Starting all selected PRs must not take over the current session.
+  const start = await selectBoth(page);
+  await start.click();
   await expect(fleetBar.getByTestId('watch-fleet-notice')).toContainText(
     'Started watching 2 open PRs (1 queued)',
   );
@@ -467,6 +545,7 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
     405, 406,
   ]);
   for (const post of state.startPosts) {
+    expect(post.body).not.toHaveProperty('strict');
     expect(post.body).toMatchObject({
       mode: 'auto',
       autonomous: false,
@@ -485,6 +564,58 @@ test('desktop fleet controls: filters, non-preemptive batch watch, mode persiste
   await fleetBar.getByTestId('watch-fleet-pause-resume').click();
   await expect(fleetBar.getByTestId('watch-fleet-paused-badge')).toBeHidden();
   expect(state.resumePosts).toBe(1);
+});
+
+test('only dispatches PRs still visible after filtering a selection', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo);
+  await openPrWatchesPage(page, scenario, daemon);
+  const view = page.getByTestId('pr-watches-page');
+  const start = await selectBoth(page);
+  for (const pr of [405, 406]) {
+    await expect(
+      view.locator(`[data-pr-key$="#${pr}"]`).getByRole('checkbox'),
+    ).toBeChecked();
+  }
+  await view.getByRole('searchbox').fill('#405');
+  await expect(view.locator('[data-pr-key]')).toHaveCount(1);
+  await expect(view.locator('[data-pr-key]')).toContainText('#405');
+  await expect(start).toHaveText('Watch selected (1)');
+  await start.click();
+  await expect(view.getByTestId('watch-fleet-notice')).toContainText(
+    'Started watching 1 open PR.',
+  );
+  expect(state.startPosts.map((p) => p.body['prNumber'])).toEqual([405]);
+  expect(state.startPosts[0]!.path).toContain('/sessions/sess-405/');
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('retries only the failed PR after a partial batch', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo, {
+    fail405Once: true,
+  });
+  await openPrWatchesPage(page, scenario, daemon);
+  await page.getByTestId('watch-fleet-filter-unwatched').click();
+  const start = await selectBoth(page);
+  await start.click();
+  const notice = page.getByTestId('watch-fleet-notice');
+  await expect(notice).toContainText('Started 1/2 PRs; 1 failed.');
+  await expect(notice.getByTestId('watch-fleet-notice-failures')).toContainText(
+    '#405',
+  );
+  expect(state.startPosts.map((p) => p.body['prNumber']).sort()).toEqual([
+    405, 406,
+  ]);
+  await page.getByRole('button', { name: /Retry failed.*1/ }).click();
+  await expect(notice).toContainText('Started watching 1 open PR.');
+  expect(state.startPosts.slice(2).map((p) => p.body['prNumber'])).toEqual([
+    405,
+  ]);
+  await expect(page.getByTestId('watch-fleet-retry-failed')).toHaveCount(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
 });
 
 test('stale comment observation keeps wire-omitted threads out of Ready to Merge', async ({
@@ -520,6 +651,74 @@ test('stale comment observation keeps wire-omitted threads out of Ready to Merge
   ).toHaveCount(0);
 });
 
+test('manual refresh retains the last good list on failure and retries', async ({
+  page,
+}, testInfo) => {
+  const { scenario, daemon, state } = await setupFleetScenario(page, testInfo);
+  await openPrWatchesPage(page, scenario, daemon);
+  const status = page.getByTestId('watch-refresh-status');
+  const refresh = page.getByTestId('watch-refresh-button');
+  await expect(status).toContainText('List synced');
+  await expect(refresh).toHaveText('Refresh');
+  const watched = page.locator('article[data-kind="watch"]');
+  await expect(watched).toHaveCount(3);
+  await page.route(
+    '**/autofix-pr/watches',
+    (route) =>
+      route.fulfill({ status: 503, json: { error: 'List unavailable' } }),
+    { times: 1 },
+  );
+  await refresh.click();
+  await expect(status).toHaveText(/Refresh failed: .+Last synced/);
+  await expect(watched).toHaveCount(3);
+  await expect(refresh).toHaveText('Retry');
+  const response = page.waitForResponse(
+    (r) => new URL(r.url()).pathname === '/autofix-pr/watches' && r.ok(),
+  );
+  await refresh.click();
+  await response;
+  await expect(status).toContainText('List synced');
+  await expect(refresh).toHaveText('Refresh');
+  await expect(watched).toHaveCount(3);
+  expect(state.startPosts).toHaveLength(0);
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
+test('1440px shows all three compact row kinds without horizontal overflow', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { scenario, daemon } = await setupFleetScenario(page, testInfo);
+  await openPrWatchesPage(page, scenario, daemon);
+  const view = page.getByTestId('pr-watches-page');
+  await expect(view.locator('article[data-kind="watch"]')).toHaveCount(3);
+  await expect(view.locator('article[data-kind="link-only"]')).toHaveCount(2);
+  await expect(view.locator('article[data-kind="catalog-only"]')).toHaveCount(
+    1,
+  );
+  await expect(view.locator('article[data-expanded="false"]')).toHaveCount(6);
+  await expect(view.getByTestId('watch-compact-details')).toHaveCount(0);
+  expect(
+    await view.evaluate((el) =>
+      Math.max(
+        document.documentElement.scrollWidth - window.innerWidth,
+        ...[
+          el,
+          ...el.querySelectorAll(
+            'article[data-pr-key], [data-testid="autofix-pr-fleet-bar"]',
+          ),
+        ].map((node) => node.scrollWidth - node.clientWidth),
+      ),
+    ),
+  ).toBeLessThanOrEqual(1);
+  const queued = view.locator('article[data-kind="catalog-only"]');
+  await expect(queued).toContainText('#404');
+  await queued.getByTestId('watch-compact-toggle').click();
+  await expect(queued.getByTestId('watch-compact-details')).toContainText(
+    'Queued #1',
+  );
+});
+
 test('mobile viewport keeps every fleet interactive control >= 44px with zero horizontal overflow', async ({
   page,
 }, testInfo) => {
@@ -529,6 +728,37 @@ test('mobile viewport keeps every fleet interactive control >= 44px with zero ho
 
   const fleetBar = page.getByTestId('autofix-pr-fleet-bar');
   await expect(fleetBar).toBeVisible();
+
+  const rows = page
+    .getByTestId('pr-watches-page')
+    .locator('article[data-pr-key][data-expanded="false"]');
+  await expect(rows).toHaveCount(6);
+  for (let i = 0; i < 6; i++) {
+    if (i < 5) {
+      await expect(rows.nth(i)).toBeVisible();
+      await expect(rows.nth(i)).toBeInViewport({ ratio: 0.999 });
+    }
+    const toggle = rows.nth(i).getByTestId('watch-compact-toggle');
+    expect(
+      await toggle.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeGreaterThanOrEqual(43.5);
+    const prLink = rows.nth(i).locator('a').first();
+    await expect(prLink).toHaveCount(1);
+    expect(
+      await prLink.evaluate((el) => el.getBoundingClientRect().height),
+    ).toBeGreaterThanOrEqual(43.5);
+    if (i < 5) {
+      const box = await prLink.boundingBox();
+      const href = await prLink.getAttribute('href');
+      const hitHref = await page.evaluate(
+        ({ x, y }) =>
+          document.elementFromPoint(x, y)?.closest('a')?.getAttribute('href') ??
+          null,
+        { x: box!.x + 8, y: box!.y + box!.height - 2 },
+      );
+      expect(hitHref).toBe(href);
+    }
+  }
 
   const buttons = fleetBar.locator('button:visible');
   const count = await buttons.count();
@@ -580,6 +810,7 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
     .getByTestId('pr-watches-page')
     .locator('[data-pr-link="github.com/acme/widgets#405"]');
   await expect(unwatchedCard).toBeVisible();
+  await unwatchedCard.getByTestId('watch-compact-toggle').click();
   await unwatchedCard.getByTestId('autofix-pr-action').click();
   await expect.poll(() => state.startPosts.length).toBe(1);
   await expect.poll(() => daemon.promptRequests().length).toBe(1);
@@ -599,31 +830,27 @@ test('gracefully degrades when legacy daemon returns 404 on fleet and direct-sta
     'started PR #405 via session fallback',
   );
 
-  // Watch all open PRs in the legacy-404 mode dispatches remaining targets
-  // sequentially through session fallback without switching views.
-  const watchAll = fleetBar.getByTestId('watch-fleet-watch-all');
-  await expect(watchAll).toBeEnabled();
-  await expect(watchAll).toContainText('Watch all open PRs (2)');
-  await watchAll.click();
-  await expect.poll(() => daemon.promptRequests().length).toBe(3);
+  // The already-started PR is locally admitted and must not be dispatched a
+  // second time while the legacy daemon has not yet reported a watch.
+  const selectRemaining = fleetBar.getByRole('checkbox', {
+    name: 'Select all (1)',
+    exact: true,
+  });
+  await expect(selectRemaining).toBeVisible();
+  await selectRemaining.check();
+  const start = fleetBar.getByTestId('watch-fleet-start-selected');
+  await expect(start).toHaveText('Watch selected (1)');
+  await start.click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(2);
   expect(state.startPosts.length).toBe(1);
-  const batchPrompts = [promptText(1), promptText(2)];
-  expect(
-    batchPrompts.filter((prompt) =>
-      prompt.includes(
-        '/autofix-pr https://github.com/acme/widgets/pull/406 --in-place --watch',
-      ),
-    ),
-  ).toHaveLength(1);
-  expect(
-    batchPrompts.filter((prompt) =>
-      prompt.includes(
-        '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
-      ),
-    ),
-  ).toHaveLength(1);
+  expect(promptText(1)).toContain(
+    '/autofix-pr https://github.com/acme/widgets/pull/406 --in-place --watch',
+  );
+  expect(promptText(1)).not.toContain(
+    '/autofix-pr https://github.com/acme/widgets/pull/405 --in-place --watch',
+  );
   await expect(fleetBar.getByTestId('watch-fleet-notice')).toContainText(
-    'dispatched 2/2 PRs sequentially via session fallback',
+    'dispatched 1/1 PRs sequentially via session fallback',
   );
   await expect(page.getByTestId('pr-watches-page')).toBeVisible();
   expect(pageErrors).toEqual([]);

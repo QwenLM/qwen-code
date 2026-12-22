@@ -26,7 +26,6 @@ import {
   runExitPlanModeApprovalPrompt,
   enableSessionWorkflowRevisionContext,
   setTestSession,
-  pinLegacyLoop,
   hookBus,
   allowOutput,
 } from './__tests__/session-test-fixture.js';
@@ -226,7 +225,10 @@ describe('Session', () => {
             update.toolCallId === 'call-1' &&
             update.status === 'in_progress' &&
             'rawInput' in update &&
-            update.rawInput?.['file_path'] === 'a.sql',
+            typeof update.rawInput === 'object' &&
+            update.rawInput !== null &&
+            'file_path' in update.rawInput &&
+            update.rawInput.file_path === 'a.sql',
         );
 
         expect(preparingIndex).toBeGreaterThanOrEqual(0);
@@ -2152,7 +2154,7 @@ describe('Session', () => {
         core.ToolConfirmationOutcome.ProceedOnce,
         core.ToolConfirmationOutcome.Cancel,
       ]);
-      expect(permissionRequest.toolCall.content[0]).toMatchObject({
+      expect(permissionRequest.toolCall.content?.[0]).toMatchObject({
         content: {
           text: expect.stringContaining('exact invocation once'),
         },
@@ -3502,9 +3504,6 @@ describe('Session', () => {
     );
 
     it('rechecks a revision-bound plan exit after the invocation guard', async () => {
-      // The shared loop rechecks the revision before the invocation guard,
-      // not after it (#20918).
-      pinLegacyLoop();
       enableSessionWorkflowRevisionContext();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
       let resolveGuard!: (decision: { allowed: boolean }) => void;
@@ -3559,6 +3558,7 @@ describe('Session', () => {
           executionStatus: 'not_started',
         }),
       );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     });
 
     it('clears the captured revision when enter_plan_mode execution enters plan mode', async () => {

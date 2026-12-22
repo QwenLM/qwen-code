@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { composerWorkspaceSelectorProps } from './composerWorkspaceSelector';
+import {
+  composerWorkspaceSelectorProps,
+  resolveComposerWorkspaceTarget,
+} from './composerWorkspaceSelector';
 
 const WORKSPACES = [
   {
@@ -115,5 +118,50 @@ describe('composerWorkspaceSelectorProps', () => {
     expect(result.workspaces).toBeUndefined();
     expect(result.onSelectWorkspace).toBeUndefined();
     expect(result.workspaceSelectionDisabled).toBe(true);
+  });
+});
+
+describe('resolveComposerWorkspaceTarget', () => {
+  const workspaces = [
+    { cwd: '/repo/primary', primary: true, trusted: true },
+    { cwd: '/repo/secondary', primary: false, trusted: true },
+  ];
+
+  it('treats the primary cwd and an omitted primary as the same target', () => {
+    expect(
+      resolveComposerWorkspaceTarget('/repo/primary', undefined, workspaces),
+    ).toEqual({
+      targetCwd: '/repo/primary',
+      sameTarget: true,
+    });
+    expect(
+      resolveComposerWorkspaceTarget(undefined, '/repo/primary', workspaces),
+    ).toEqual({
+      targetCwd: '/repo/primary',
+      sameTarget: true,
+    });
+  });
+
+  it('distinguishes secondary workspace targets', () => {
+    expect(
+      resolveComposerWorkspaceTarget(
+        '/repo/primary',
+        '/repo/secondary',
+        workspaces,
+      ),
+    ).toEqual({
+      targetCwd: '/repo/secondary',
+      sameTarget: false,
+    });
+    expect(
+      resolveComposerWorkspaceTarget(
+        '/repo/secondary',
+        '/repo/secondary',
+        workspaces,
+      ),
+    ).toEqual({
+      targetCwd: '/repo/secondary',
+      sameTarget: true,
+    });
   });
 });

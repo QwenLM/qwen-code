@@ -8,7 +8,7 @@ import {
   readWorkspaceActivity,
   type WorkspaceRemovalActivity,
 } from '../workspace-activity.js';
-import { prepareSshWorkspace } from '../ssh-workspace-store.js';
+import { prepareSshWorkspace } from '@qwen-code/serve/support/serve/ssh-workspace-store.js';
 import { readdir, stat } from 'node:fs/promises';
 import {
   translateAndCheckAbsoluteWorkspacePath,
@@ -18,8 +18,11 @@ import { lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path';
 import type { Application, Request, Response } from 'express';
 import { isWithinRoot } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { MAX_REGISTERED_WORKSPACES } from '../workspace-inputs.js';
+import { previewDesktopProject } from '../desktop-project-proposal.js';
+import type { BridgeOptions } from '@qwen-code/acp-bridge/bridgeOptions';
+import type { DesktopProjectResult } from '@qwen-code/acp-bridge/bridgeTypes';
 import {
   WorkspaceMemoryPathCollisionError,
   type WorkspaceRegistry,
@@ -280,7 +283,12 @@ export interface WorkspaceRetentionDrainOptions {
   bridgeShutdownErrors: readonly unknown[];
 }
 
+type WorkspaceResponse = {
+  status(code: number): { json(body: Record<string, unknown>): unknown };
+};
+
 export interface WorkspaceManagementHandle {
+  previewDesktopProject: NonNullable<BridgeOptions['previewDesktopProject']>;
   sealAndWait(): Promise<void>;
   hasPendingForgetClaims?(): boolean;
   finishDrain?(options?: WorkspaceRetentionDrainOptions): Promise<unknown[]>;
@@ -466,13 +474,16 @@ export function registerWorkspaceManagementRoutes(
     for (const resolveIdle of idleWaiters) resolveIdle();
     idleWaiters.clear();
   };
-  const sendSealed = (res: Response): void => {
+  const sendSealed = (res: WorkspaceResponse): void => {
     res.status(503).json({
       error: 'Daemon is shutting down',
       code: 'daemon_shutting_down',
     });
   };
-  const sendStoreCapacityError = (res: Response, error: unknown): boolean => {
+  const sendStoreCapacityError = (
+    res: WorkspaceResponse,
+    error: unknown,
+  ): boolean => {
     if (error instanceof WorkspaceRegistrationStoreLimitError) {
       res.status(409).json({
         error: 'Workspace registration limit reached',
@@ -1491,370 +1502,248 @@ export function registerWorkspaceManagementRoutes(
         await createScratchWorkspace(res);
         return;
       }
-      const requestedCwd = body['cwd'];
-      const persist = body['persist'] ?? false;
-      const hasDisplayName = Object.hasOwn(body, 'displayName');
-      let displayName: string | undefined;
-      if (hasDisplayName) {
-        try {
-          displayName = normalizeWorkspaceDisplayName(body['displayName']);
-        } catch (err) {
-          if (!(err instanceof WorkspaceDisplayNameValidationError)) throw err;
-          res.status(400).json({
-            error: err.message,
-            code: 'invalid_display_name',
-          });
-          return;
-        }
-      }
-      if (
-        typeof requestedCwd !== 'string' ||
-        requestedCwd.trim().length === 0
-      ) {
-        res.status(400).json({
-          error: '`cwd` must be a non-empty string',
-          code: 'invalid_path',
-        });
-        return;
-      }
-      let cwd: string = requestedCwd;
-      if (typeof persist !== 'boolean') {
-        res.status(400).json({
-          error: '`persist` must be a boolean',
-          code: 'invalid_persist_flag',
-        });
-        return;
-      }
-      if (persist && !workspaceRegistrationStore) {
-        res.status(501).json({
-          error: 'Persistent workspace registration is not available',
-          code: 'persistence_not_available',
-        });
-        return;
-      }
-      if (!createWorkspaceRuntime && !persist) {
-        res.status(501).json({
-          error: 'Dynamic workspace registration is not available',
-          code: 'not_implemented',
-        });
-        return;
-      }
+      await registerLocalWorkspace(body, res);
+    },
+  );
 
-      // Bound the input before any filesystem work, matching the limit other
-      // workspace routes enforce (memory-amplification guard). Must run
-      // before the sandbox translation below — its existence probe is a
-      // filesystem call.
-      if (cwd.length > MAX_WORKSPACE_PATH_LENGTH) {
-        res.status(400).json({
-          error: `\`cwd\` exceeds the ${MAX_WORKSPACE_PATH_LENGTH}-character limit`,
-          code: 'invalid_path',
-        });
-        return;
-      }
-
-      if (cwd.startsWith('ssh://')) {
-        if (sealed) {
-          sendSealed(res);
-          return;
-        }
-        operationStarted();
-        try {
-          const prepared = await prepareSshWorkspace(
-            cwd,
-            AbortSignal.timeout(30_000),
-          );
-          cwd = prepared.cwd;
-        } catch (error) {
-          res.status(400).json({
-            error: error instanceof Error ? error.message : String(error),
-            code: 'ssh_workspace_connection_failed',
-          });
-          return;
-        } finally {
-          operationFinished();
-        }
-      }
-
-      // #7139: the shared helper maps a Windows-shaped cwd to its container
-      // bind mount before the absolute-path check.
-      const sandboxCwd = translateAndCheckAbsoluteWorkspacePath(cwd);
-      if (sandboxCwd === null) {
-        res.status(400).json({
-          error: '`cwd` must be an absolute path',
-          code: 'invalid_path',
-        });
-        return;
-      }
-
-      if (isReservedWorkspacePath(sandboxCwd)) {
-        res.status(409).json({
-          error: 'Workspace path is reserved for Conversations.',
-          code: 'conversation_workspace_reserved',
-        });
-        return;
-      }
-
-      // Canonicalize with the OS-native syscall, the same call startup
-      // registration uses (canonicalizeWorkspace -> realpathSync.native). The
-      // POSIX JS realpath() can differ on case-insensitive filesystems
-      // (APFS/NTFS), which would let the same physical directory register under
-      // two distinct canonical strings and defeat the duplicate check.
-      let canonical: string;
+  async function registerLocalWorkspace(
+    body: Record<string, unknown>,
+    res: WorkspaceResponse,
+    desktop?: ReturnType<typeof previewDesktopProject> & {
+      assertActive(): void;
+      registrationUnresolved?: boolean;
+    },
+  ): Promise<void> {
+    const requestedCwd = body['cwd'];
+    const persist = body['persist'] ?? false;
+    const hasDisplayName = Object.hasOwn(body, 'displayName');
+    let displayName: string | undefined;
+    if (hasDisplayName) {
       try {
-        canonical = realpathSync.native(resolve(sandboxCwd));
-      } catch {
+        displayName = normalizeWorkspaceDisplayName(body['displayName']);
+      } catch (err) {
+        if (!(err instanceof WorkspaceDisplayNameValidationError)) throw err;
         res.status(400).json({
-          error: 'Path does not exist or is not accessible',
-          code: 'invalid_path',
+          error: err.message,
+          code: 'invalid_display_name',
         });
         return;
       }
+    }
+    if (typeof requestedCwd !== 'string' || requestedCwd.trim().length === 0) {
+      res.status(400).json({
+        error: '`cwd` must be a non-empty string',
+        code: 'invalid_path',
+      });
+      return;
+    }
+    let cwd: string = requestedCwd;
+    if (typeof persist !== 'boolean') {
+      res.status(400).json({
+        error: '`persist` must be a boolean',
+        code: 'invalid_persist_flag',
+      });
+      return;
+    }
+    if (persist && !workspaceRegistrationStore) {
+      res.status(501).json({
+        error: 'Persistent workspace registration is not available',
+        code: 'persistence_not_available',
+      });
+      return;
+    }
+    if (!createWorkspaceRuntime && !persist) {
+      res.status(501).json({
+        error: 'Dynamic workspace registration is not available',
+        code: 'not_implemented',
+      });
+      return;
+    }
 
-      if (isReservedWorkspacePath(canonical)) {
-        res.status(409).json({
-          error: 'Workspace path is reserved for Conversations.',
-          code: 'conversation_workspace_reserved',
-        });
-        return;
-      }
+    // Bound the input before any filesystem work, matching the limit other
+    // workspace routes enforce (memory-amplification guard). Must run
+    // before the sandbox translation below — its existence probe is a
+    // filesystem call.
+    if (cwd.length > MAX_WORKSPACE_PATH_LENGTH) {
+      res.status(400).json({
+        error: `\`cwd\` exceeds the ${MAX_WORKSPACE_PATH_LENGTH}-character limit`,
+        code: 'invalid_path',
+      });
+      return;
+    }
 
-      if (
-        managedScratchRoot &&
-        !isScratchRootCompatible(canonical, managedScratchRoot.canonicalRoot)
-      ) {
-        res.status(409).json({
-          error: 'Workspace path conflicts with the managed scratch root',
-          code: 'scratch_root_conflict',
-        });
-        return;
-      }
-
+    if (cwd.startsWith('ssh://')) {
       if (sealed) {
         sendSealed(res);
         return;
       }
-
+      operationStarted();
       try {
-        const s = await stat(canonical);
-        if (!s.isDirectory()) {
-          res.status(400).json({
-            error: 'Path is not a directory',
-            code: 'invalid_path',
-          });
-          return;
-        }
-      } catch {
+        const prepared = await prepareSshWorkspace(
+          cwd,
+          AbortSignal.timeout(30_000),
+        );
+        cwd = prepared.cwd;
+      } catch (error) {
         res.status(400).json({
-          error: 'Path does not exist or is not accessible',
+          error: error instanceof Error ? error.message : String(error),
+          code: 'ssh_workspace_connection_failed',
+        });
+        return;
+      } finally {
+        operationFinished();
+      }
+    }
+
+    // #7139: the shared helper maps a Windows-shaped cwd to its container
+    // bind mount before the absolute-path check.
+    const sandboxCwd = translateAndCheckAbsoluteWorkspacePath(cwd);
+    if (sandboxCwd === null) {
+      res.status(400).json({
+        error: '`cwd` must be an absolute path',
+        code: 'invalid_path',
+      });
+      return;
+    }
+
+    if (isReservedWorkspacePath(sandboxCwd)) {
+      res.status(409).json({
+        error: 'Workspace path is reserved for Conversations.',
+        code: 'conversation_workspace_reserved',
+      });
+      return;
+    }
+
+    // Canonicalize with the OS-native syscall, the same call startup
+    // registration uses (canonicalizeWorkspace -> realpathSync.native). The
+    // POSIX JS realpath() can differ on case-insensitive filesystems
+    // (APFS/NTFS), which would let the same physical directory register under
+    // two distinct canonical strings and defeat the duplicate check.
+    let canonical: string;
+    try {
+      canonical =
+        desktop?.request.path ?? realpathSync.native(resolve(sandboxCwd));
+    } catch {
+      res.status(400).json({
+        error: 'Path does not exist or is not accessible',
+        code: 'invalid_path',
+      });
+      return;
+    }
+
+    if (isReservedWorkspacePath(canonical)) {
+      res.status(409).json({
+        error: 'Workspace path is reserved for Conversations.',
+        code: 'conversation_workspace_reserved',
+      });
+      return;
+    }
+
+    if (
+      managedScratchRoot &&
+      !isScratchRootCompatible(canonical, managedScratchRoot.canonicalRoot)
+    ) {
+      res.status(409).json({
+        error: 'Workspace path conflicts with the managed scratch root',
+        code: 'scratch_root_conflict',
+      });
+      return;
+    }
+
+    if (sealed) {
+      sendSealed(res);
+      return;
+    }
+
+    try {
+      if (!desktop && !(await stat(canonical)).isDirectory()) {
+        res.status(400).json({
+          error: 'Path is not a directory',
           code: 'invalid_path',
         });
         return;
       }
+    } catch {
+      res.status(400).json({
+        error: 'Path does not exist or is not accessible',
+        code: 'invalid_path',
+      });
+      return;
+    }
 
-      // `stat` yields. Shutdown may seal management after the earlier fast
-      // check, so re-check immediately before claiming the cwd operation.
-      if (sealed) {
-        sendSealed(res);
+    // `stat` yields. Shutdown may seal management after the earlier fast
+    // check, so re-check immediately before claiming the cwd operation.
+    if (sealed) {
+      sendSealed(res);
+      return;
+    }
+
+    // The duplicate / in-flight / nesting checks and `inFlight.add` below run
+    // synchronously (no `await` between them), so concurrent POSTs for the
+    // same canonical cwd can't race past registration. Error messages stay
+    // generic and never echo a resolved path (which could reveal symlink
+    // targets or another workspace's location).
+    if (desktop) {
+      const conflict = validateGitCloneTarget(canonical);
+      if (conflict) {
+        res
+          .status(conflict.status)
+          .json({ error: conflict.message, code: conflict.code });
         return;
       }
-
-      // The duplicate / in-flight / nesting checks and `inFlight.add` below run
-      // synchronously (no `await` between them), so concurrent POSTs for the
-      // same canonical cwd can't race past registration. Error messages stay
-      // generic and never echo a resolved path (which could reveal symlink
-      // targets or another workspace's location).
-      const activeOperation = inFlight.get(canonical);
-      if (activeOperation === 'removal') {
+    }
+    const activeOperation = inFlight.get(canonical);
+    if (activeOperation === 'removal') {
+      res.status(409).json({
+        error: 'Workspace removal is in progress',
+        code: 'workspace_removal_in_progress',
+      });
+      return;
+    }
+    const existingRuntime =
+      workspaceRegistry.getManagedByWorkspaceCwd(canonical);
+    if (existingRuntime?.primary && persist) {
+      res.status(400).json({
+        error: 'Primary workspace cannot be persisted',
+        code: 'invalid_persist_target',
+      });
+      return;
+    }
+    if (
+      persist &&
+      [...committedRemovalRuntimes.values()].some(
+        (candidate) =>
+          canonicalizeIfPresent(candidate.workspaceCwd) === canonical,
+      )
+    ) {
+      res.status(409).json({
+        error: 'Workspace removal is in progress',
+        code: 'workspace_removal_in_progress',
+      });
+      return;
+    }
+    if (existingRuntime && persist && !existingRuntime.primary) {
+      if (committedRemovals.has(existingRuntime)) {
         res.status(409).json({
           error: 'Workspace removal is in progress',
           code: 'workspace_removal_in_progress',
         });
         return;
       }
-      const existingRuntime =
-        workspaceRegistry.getManagedByWorkspaceCwd(canonical);
-      if (existingRuntime?.primary && persist) {
-        res.status(400).json({
-          error: 'Primary workspace cannot be persisted',
-          code: 'invalid_persist_target',
-        });
-        return;
-      }
-      if (
-        persist &&
-        [...committedRemovalRuntimes.values()].some(
-          (candidate) =>
-            canonicalizeIfPresent(candidate.workspaceCwd) === canonical,
-        )
-      ) {
+      if (activeOperation) {
         res.status(409).json({
-          error: 'Workspace removal is in progress',
-          code: 'workspace_removal_in_progress',
+          error: 'Workspace registration is in progress',
+          code: 'workspace_registration_in_progress',
         });
         return;
       }
-      if (existingRuntime && persist && !existingRuntime.primary) {
-        if (committedRemovals.has(existingRuntime)) {
-          res.status(409).json({
-            error: 'Workspace removal is in progress',
-            code: 'workspace_removal_in_progress',
-          });
-          return;
-        }
-        if (activeOperation) {
-          res.status(409).json({
-            error: 'Workspace registration is in progress',
-            code: 'workspace_registration_in_progress',
-          });
-          return;
-        }
-        const nested =
-          conflictsWithRegisteredWorkspace(canonical) ||
-          conflictsWithActiveClone(canonical) ||
-          [...inFlight].some(
-            ([cwd, operation]) =>
-              cwd !== canonical &&
-              (operation === 'addition' || operation === 'promotion') &&
-              (isWithinRoot(canonical, cwd) || isWithinRoot(cwd, canonical)),
-          );
-        if (nested) {
-          res.status(409).json({
-            error: 'Workspace path nests with an existing workspace',
-            code: 'workspace_nested',
-          });
-          return;
-        }
-        inFlight.set(canonical, 'promotion');
-        operationStarted();
-        try {
-          const snapshot = await workspaceRegistrationStore!.read();
-          const persistedWorkspaces = snapshot.workspaces.filter(
-            (stored) =>
-              existingRuntime.registrationIds?.includes(
-                workspaceRegistrationId(stored),
-              ) === true ||
-              (process.platform === 'win32'
-                ? stored.toLowerCase() === canonical.toLowerCase()
-                : stored === canonical),
-          );
-          const alreadyPersisted = persistedWorkspaces.length > 0;
-          if (
-            !alreadyPersisted &&
-            snapshot.workspaces.length >= maxRegisteredWorkspaces - 1
-          ) {
-            res.status(409).json({
-              error: 'Workspace registration limit reached',
-              code: 'workspace_limit_reached',
-            });
-            return;
-          }
-          if (alreadyPersisted) {
-            attachRegistrationIds(
-              existingRuntime,
-              persistedWorkspaces.map(workspaceRegistrationId),
-            );
-            const storedDisplayName = persistedWorkspaces
-              .map(
-                (stored) =>
-                  snapshot.displayNames?.[workspaceRegistrationId(stored)],
-              )
-              .find((name) => name !== undefined);
-            if (storedDisplayName === undefined) {
-              delete existingRuntime.displayName;
-            } else {
-              existingRuntime.displayName = storedDisplayName;
-            }
-          } else {
-            let added = false;
-            try {
-              const persistedDisplayName = hasDisplayName
-                ? displayName
-                : existingRuntime.displayName;
-              added = await workspaceRegistrationStore!.add(
-                canonical,
-                persistedDisplayName,
-                maxRegisteredWorkspaces,
-              );
-            } catch (err) {
-              if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
-                throw err;
-              }
-              added = true;
-              try {
-                writeStderrLine(`qwen serve: ${err.message}`);
-              } catch {
-                // The registration is committed; diagnostics are best-effort.
-              }
-            }
-            if (added) {
-              attachRegistrationIds(existingRuntime, [
-                workspaceRegistrationId(canonical),
-              ]);
-            }
-            if (added && hasDisplayName) {
-              if (displayName === undefined) {
-                delete existingRuntime.displayName;
-              } else {
-                existingRuntime.displayName = displayName;
-              }
-            } else if (!added) {
-              await restorePersistedDisplayName(existingRuntime, canonical);
-            }
-          }
-          workspaceRegistry.syncRuntimeMetadata(existingRuntime);
-          await retireForgottenWorkspaceClaims(existingRuntime);
-          res.status(200).json({
-            id: existingRuntime.workspaceId,
-            cwd: existingRuntime.workspaceCwd,
-            ...(existingRuntime.displayName !== undefined
-              ? { displayName: existingRuntime.displayName }
-              : {}),
-            primary: existingRuntime.primary,
-            trusted: existingRuntime.trusted,
-            persisted: true,
-          });
-        } catch (err) {
-          writeStderrLine(
-            `qwen serve: failed to persist existing workspace registration: ${
-              err instanceof Error ? err.message : String(err)
-            }`,
-          );
-          if (sendStoreCapacityError(res, err)) return;
-          res.status(500).json({
-            error: 'Failed to persist workspace registration',
-            code: 'workspace_registration_store_error',
-          });
-        } finally {
-          inFlight.delete(canonical);
-          operationFinished();
-        }
-        return;
-      }
-      if (existingRuntime || activeOperation) {
-        res.status(409).json({
-          error: 'Workspace already registered',
-          code: 'workspace_exists',
-        });
-        return;
-      }
-      if (!createWorkspaceRuntime) {
-        res.status(501).json({
-          error: 'Dynamic workspace registration is not available',
-          code: 'not_implemented',
-        });
-        return;
-      }
-
-      // Nesting guard checks registered workspaces AND in-flight registrations,
-      // so two concurrent POSTs for parent/child paths (e.g. /project and
-      // /project/sub) can't both pass while neither is in the registry yet.
       const nested =
         conflictsWithRegisteredWorkspace(canonical) ||
         conflictsWithActiveClone(canonical) ||
         [...inFlight].some(
           ([cwd, operation]) =>
             cwd !== canonical &&
-            operation === 'addition' &&
+            (operation === 'addition' || operation === 'promotion') &&
             (isWithinRoot(canonical, cwd) || isWithinRoot(cwd, canonical)),
         );
       if (nested) {
@@ -1864,198 +1753,367 @@ export function registerWorkspaceManagementRoutes(
         });
         return;
       }
-
-      if (projectedWorkspaceCount() >= maxRegisteredWorkspaces) {
-        res.status(409).json({
-          error: 'Workspace registration limit reached',
-          code: 'workspace_limit_reached',
-        });
-        return;
-      }
-
-      inFlight.set(canonical, 'addition');
+      inFlight.set(canonical, 'promotion');
       operationStarted();
-      let releaseConsumerIntent: WorkspaceSnapshotConsumerIntent | undefined;
-      let persistenceFailed = false;
       try {
-        releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
-          workspaceRegistry,
-          canonical,
+        const snapshot = await workspaceRegistrationStore!.read();
+        const persistedWorkspaces = snapshot.workspaces.filter(
+          (stored) =>
+            existingRuntime.registrationIds?.includes(
+              workspaceRegistrationId(stored),
+            ) === true ||
+            (process.platform === 'win32'
+              ? stored.toLowerCase() === canonical.toLowerCase()
+              : stored === canonical),
         );
-        let runtime = await createWorkspaceRuntime(canonical, {
-          provenance: 'existing',
-        });
-        if (!persist && displayName !== undefined) {
-          runtime.displayName = displayName;
+        const alreadyPersisted = persistedWorkspaces.length > 0;
+        if (
+          !alreadyPersisted &&
+          snapshot.workspaces.length >= maxRegisteredWorkspaces - 1
+        ) {
+          res.status(409).json({
+            error: 'Workspace registration limit reached',
+            code: 'workspace_limit_reached',
+          });
+          return;
         }
-        let persistedRecordAdded = false;
-        try {
-          if (persist) {
-            try {
-              try {
-                persistedRecordAdded = await workspaceRegistrationStore!.add(
-                  canonical,
-                  displayName,
-                  maxRegisteredWorkspaces,
-                );
-              } catch (err) {
-                if (
-                  !(err instanceof WorkspaceRegistrationStoreCommittedError)
-                ) {
-                  // This failure precedes directory recording. Retain the
-                  // candidate's repository-scoped intent instead of letting it
-                  // disappear, without invalidating other repositories' history.
-                  if (
-                    retainWorkspaceSnapshotConsumerIntent(
-                      workspaceRegistry,
-                      canonical,
-                      releaseConsumerIntent!,
-                    )
-                  ) {
-                    releaseConsumerIntent = undefined;
-                  }
-                  throw err;
-                }
-                persistedRecordAdded = true;
-                try {
-                  writeStderrLine(`qwen serve: ${err.message}`);
-                } catch {
-                  // The registration is committed; diagnostics are best-effort.
-                }
-              }
-              if (persistedRecordAdded) {
-                attachRegistrationIds(runtime, [
-                  workspaceRegistrationId(canonical),
-                ]);
-                if (displayName !== undefined) {
-                  runtime.displayName = displayName;
-                }
-              } else {
-                await restorePersistedDisplayName(runtime, canonical);
-              }
-            } catch (err) {
-              persistenceFailed = true;
+        if (alreadyPersisted) {
+          attachRegistrationIds(
+            existingRuntime,
+            persistedWorkspaces.map(workspaceRegistrationId),
+          );
+          const storedDisplayName = persistedWorkspaces
+            .map(
+              (stored) =>
+                snapshot.displayNames?.[workspaceRegistrationId(stored)],
+            )
+            .find((name) => name !== undefined);
+          if (storedDisplayName === undefined) {
+            delete existingRuntime.displayName;
+          } else {
+            existingRuntime.displayName = storedDisplayName;
+          }
+        } else {
+          let added = false;
+          try {
+            const persistedDisplayName = hasDisplayName
+              ? displayName
+              : existingRuntime.displayName;
+            added = await workspaceRegistrationStore!.add(
+              canonical,
+              persistedDisplayName,
+              maxRegisteredWorkspaces,
+            );
+          } catch (err) {
+            if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
               throw err;
             }
-          }
-          const publishRuntime = async () => {
-            if (validateWorkspaceRuntimeForPublication) {
-              runtime = await validateWorkspaceRuntimeForPublication(runtime);
-            }
-            await withWorkspaceRegistrationContainment(
-              runtime.workspaceCwd,
-              () =>
-                withWorkspaceSnapshotConsumerMutation(
-                  workspaceRegistry,
-                  runtime,
-                  undefined,
-                  () => workspaceRegistry.add(runtime),
-                  { registration: true },
-                ),
-            );
-            await retireForgottenWorkspaceClaims(runtime);
+            added = true;
             try {
-              await runtimeRemoval?.runtimeAdded?.(runtime);
-            } catch (err) {
-              try {
-                writeStderrLine(
-                  `qwen serve: workspace runtime adapter notification failed after registry add: ${
-                    err instanceof Error ? err.message : String(err)
-                  }`,
-                );
-              } catch {
-                // The runtime is registered; diagnostics are best-effort.
-              }
-            }
-          };
-          if (runWorkspaceTrustOperation) {
-            await runWorkspaceTrustOperation(publishRuntime);
-          } else {
-            await publishRuntime();
-          }
-          const requestTrustReconcile = (
-            req.app.locals as {
-              requestTrustReconcile?: () => Promise<void>;
-            }
-          ).requestTrustReconcile;
-          if (requestTrustReconcile) {
-            void requestTrustReconcile().catch(() => {
-              // The policy monitor reports reconciliation failures separately.
-            });
-          }
-        } catch (err) {
-          if (persistedRecordAdded) {
-            try {
-              await workspaceRegistrationStore!.removeById(
-                workspaceRegistrationId(canonical),
-              );
-            } catch (rollbackErr) {
-              writeStderrLine(
-                `qwen serve: failed to roll back workspace persistence after runtime registration failure: ${
-                  rollbackErr instanceof Error
-                    ? rollbackErr.message
-                    : String(rollbackErr)
-                }`,
-              );
+              writeStderrLine(`qwen serve: ${err.message}`);
+            } catch {
+              // The registration is committed; diagnostics are best-effort.
             }
           }
-          if (runtimeRemoval) {
-            await runtimeRemoval
-              .disposeRuntime(runtime, 'workspace_removed')
-              .catch(() => {
-                try {
-                  runtime.bridge.killAllSync();
-                } catch {
-                  // Preserve the original registration failure.
-                }
-              });
-          } else {
-            await runtime.bridge.shutdown().catch(() => undefined);
+          if (added) {
+            attachRegistrationIds(existingRuntime, [
+              workspaceRegistrationId(canonical),
+            ]);
           }
-          throw err;
+          if (added && hasDisplayName) {
+            if (displayName === undefined) {
+              delete existingRuntime.displayName;
+            } else {
+              existingRuntime.displayName = displayName;
+            }
+          } else if (!added) {
+            await restorePersistedDisplayName(existingRuntime, canonical);
+          }
         }
-        res.status(201).json({
-          id: runtime.workspaceId,
-          cwd: runtime.workspaceCwd,
-          ...(runtime.displayName !== undefined
-            ? { displayName: runtime.displayName }
+        workspaceRegistry.syncRuntimeMetadata(existingRuntime);
+        await retireForgottenWorkspaceClaims(existingRuntime);
+        res.status(200).json({
+          id: existingRuntime.workspaceId,
+          cwd: existingRuntime.workspaceCwd,
+          ...(existingRuntime.displayName !== undefined
+            ? { displayName: existingRuntime.displayName }
             : {}),
-          primary: runtime.primary,
-          trusted: runtime.trusted,
-          ...(persist ? { persisted: true } : {}),
+          primary: existingRuntime.primary,
+          trusted: existingRuntime.trusted,
+          persisted: true,
         });
       } catch (err) {
-        // Log the full error server-side but return a generic message so the
-        // response can't leak internal filesystem paths / implementation detail.
         writeStderrLine(
-          `qwen serve: POST /workspaces failed for ${canonical}: ${
+          `qwen serve: failed to persist existing workspace registration: ${
             err instanceof Error ? err.message : String(err)
           }`,
         );
-        if (err instanceof WorkspaceMemoryPathCollisionError) {
-          res.status(409).json({
-            error: err.message,
-            code: 'workspace_memory_path_collision',
-          });
-        } else if (persistenceFailed) {
-          if (sendStoreCapacityError(res, err)) return;
-          res.status(500).json({
-            error: 'Failed to persist workspace registration',
-            code: 'workspace_registration_store_error',
-          });
-        } else {
-          res.status(500).json({
-            error: 'Failed to register workspace',
-            code: 'runtime_creation_failed',
-          });
-        }
+        if (sendStoreCapacityError(res, err)) return;
+        res.status(500).json({
+          error: 'Failed to persist workspace registration',
+          code: 'workspace_registration_store_error',
+        });
       } finally {
         inFlight.delete(canonical);
         operationFinished();
-        releaseConsumerIntent?.();
       }
-    },
-  );
+      return;
+    }
+    if (existingRuntime || activeOperation) {
+      res.status(409).json({
+        error: 'Workspace already registered',
+        code: 'workspace_exists',
+      });
+      return;
+    }
+    if (!createWorkspaceRuntime) {
+      res.status(501).json({
+        error: 'Dynamic workspace registration is not available',
+        code: 'not_implemented',
+      });
+      return;
+    }
+
+    // Nesting guard checks registered workspaces AND in-flight registrations,
+    // so two concurrent POSTs for parent/child paths (e.g. /project and
+    // /project/sub) can't both pass while neither is in the registry yet.
+    const nested =
+      conflictsWithRegisteredWorkspace(canonical) ||
+      conflictsWithActiveClone(canonical) ||
+      [...inFlight].some(
+        ([cwd, operation]) =>
+          cwd !== canonical &&
+          operation === 'addition' &&
+          (isWithinRoot(canonical, cwd) || isWithinRoot(cwd, canonical)),
+      );
+    if (nested) {
+      res.status(409).json({
+        error: 'Workspace path nests with an existing workspace',
+        code: 'workspace_nested',
+      });
+      return;
+    }
+
+    if (projectedWorkspaceCount() >= maxRegisteredWorkspaces) {
+      res.status(409).json({
+        error: 'Workspace registration limit reached',
+        code: 'workspace_limit_reached',
+      });
+      return;
+    }
+
+    inFlight.set(canonical, 'addition');
+    operationStarted();
+    let releaseConsumerIntent: WorkspaceSnapshotConsumerIntent | undefined;
+    let persistenceFailed = false;
+    const assertDesktopReady =
+      desktop &&
+      (() => {
+        desktop.assertActive();
+        desktop.assertUnchanged();
+        if (sealed) throw new Error('Workspace management is shutting down.');
+      });
+    try {
+      if (desktop) {
+        try {
+          desktop.assertActive();
+          desktop.prepare();
+        } catch {
+          res.status(409).json({
+            error:
+              'The project folder is no longer available. Preview it again.',
+          });
+          return;
+        }
+      }
+      releaseConsumerIntent = await acquireWorkspaceSnapshotConsumerIntent(
+        workspaceRegistry,
+        canonical,
+      );
+      assertDesktopReady?.();
+      let runtime = await createWorkspaceRuntime(canonical, {
+        provenance: 'existing',
+      });
+      if (!persist && displayName !== undefined) {
+        runtime.displayName = displayName;
+      }
+      let persistedRecordAdded = false;
+      try {
+        assertDesktopReady?.();
+        if (desktop && runtime.workspaceCwd !== canonical) {
+          throw new Error('The workspace moved after the project preview.');
+        }
+        if (persist) {
+          try {
+            try {
+              persistedRecordAdded = await workspaceRegistrationStore!.add(
+                canonical,
+                displayName,
+                maxRegisteredWorkspaces,
+                ...(assertDesktopReady ? ([assertDesktopReady] as const) : []),
+              );
+            } catch (err) {
+              if (!(err instanceof WorkspaceRegistrationStoreCommittedError)) {
+                // This failure precedes directory recording. Retain the
+                // candidate's repository-scoped intent instead of letting it
+                // disappear, without invalidating other repositories' history.
+                if (
+                  retainWorkspaceSnapshotConsumerIntent(
+                    workspaceRegistry,
+                    canonical,
+                    releaseConsumerIntent!,
+                  )
+                ) {
+                  releaseConsumerIntent = undefined;
+                }
+                throw err;
+              }
+              persistedRecordAdded = true;
+              try {
+                writeStderrLine(`qwen serve: ${err.message}`);
+              } catch {
+                // The registration is committed; diagnostics are best-effort.
+              }
+            }
+            if (persistedRecordAdded) {
+              attachRegistrationIds(runtime, [
+                workspaceRegistrationId(canonical),
+              ]);
+              if (displayName !== undefined) {
+                runtime.displayName = displayName;
+              }
+            } else {
+              await restorePersistedDisplayName(runtime, canonical);
+            }
+          } catch (err) {
+            persistenceFailed = true;
+            throw err;
+          }
+        }
+        const publishRuntime = async () => {
+          if (validateWorkspaceRuntimeForPublication) {
+            runtime = await validateWorkspaceRuntimeForPublication(runtime);
+          }
+          if (desktop && runtime.workspaceCwd !== canonical) {
+            throw new Error('The workspace moved after the project preview.');
+          }
+          await withWorkspaceRegistrationContainment(runtime.workspaceCwd, () =>
+            withWorkspaceSnapshotConsumerMutation(
+              workspaceRegistry,
+              runtime,
+              undefined,
+              () => {
+                assertDesktopReady?.();
+                return workspaceRegistry.add(runtime);
+              },
+              { registration: true },
+            ),
+          );
+          await retireForgottenWorkspaceClaims(runtime);
+          try {
+            await runtimeRemoval?.runtimeAdded?.(runtime);
+          } catch (err) {
+            try {
+              writeStderrLine(
+                `qwen serve: workspace runtime adapter notification failed after registry add: ${
+                  err instanceof Error ? err.message : String(err)
+                }`,
+              );
+            } catch {
+              // The runtime is registered; diagnostics are best-effort.
+            }
+          }
+        };
+        if (runWorkspaceTrustOperation) {
+          await runWorkspaceTrustOperation(publishRuntime);
+        } else {
+          await publishRuntime();
+        }
+        const requestTrustReconcile = (
+          app.locals as {
+            requestTrustReconcile?: () => Promise<void>;
+          }
+        ).requestTrustReconcile;
+        if (requestTrustReconcile) {
+          void requestTrustReconcile().catch(() => {
+            // The policy monitor reports reconciliation failures separately.
+          });
+        }
+      } catch (err) {
+        if (persistedRecordAdded) {
+          try {
+            await workspaceRegistrationStore!.removeById(
+              workspaceRegistrationId(canonical),
+            );
+          } catch (rollbackErr) {
+            // The persisted registration may still exist, so the caller must
+            // not delete the folder it points at.
+            if (desktop) desktop.registrationUnresolved = true;
+            writeStderrLine(
+              `qwen serve: failed to roll back workspace persistence after runtime registration failure: ${
+                rollbackErr instanceof Error
+                  ? rollbackErr.message
+                  : String(rollbackErr)
+              }`,
+            );
+          }
+        }
+        if (runtimeRemoval) {
+          await runtimeRemoval
+            .disposeRuntime(runtime, 'workspace_removed')
+            .catch(() => {
+              try {
+                runtime.bridge.killAllSync();
+              } catch {
+                // Preserve the original registration failure.
+              }
+            });
+        } else {
+          await runtime.bridge.shutdown().catch(() => undefined);
+        }
+        throw err;
+      }
+      res.status(201).json({
+        id: runtime.workspaceId,
+        cwd: runtime.workspaceCwd,
+        ...(runtime.displayName !== undefined
+          ? { displayName: runtime.displayName }
+          : {}),
+        primary: runtime.primary,
+        trusted: runtime.trusted,
+        ...(persist ? { persisted: true } : {}),
+      });
+    } catch (err) {
+      // Log the full error server-side but return a generic message so the
+      // response can't leak internal filesystem paths / implementation detail.
+      writeStderrLine(
+        `qwen serve: POST /workspaces failed for ${canonical}: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+      if (err instanceof WorkspaceMemoryPathCollisionError) {
+        res.status(409).json({
+          error: err.message,
+          code: 'workspace_memory_path_collision',
+        });
+      } else if (persistenceFailed) {
+        if (sendStoreCapacityError(res, err)) return;
+        res.status(500).json({
+          error: 'Failed to persist workspace registration',
+          code: 'workspace_registration_store_error',
+        });
+      } else {
+        res.status(500).json({
+          error: 'Failed to register workspace',
+          code: 'runtime_creation_failed',
+        });
+      }
+    } finally {
+      inFlight.delete(canonical);
+      operationFinished();
+      releaseConsumerIntent?.();
+    }
+  }
 
   const workspaceActivity = (
     runtime: WorkspaceRuntime,
@@ -2878,6 +2936,76 @@ export function registerWorkspaceManagementRoutes(
   );
 
   return {
+    previewDesktopProject(input) {
+      if (sealed || !workspaceRegistrationStore || !createWorkspaceRuntime) {
+        throw new Error('Desktop project registration is not available.');
+      }
+      const proposal = previewDesktopProject(input);
+      const { path: cwd, name } = proposal.request;
+      const conflict = validateGitCloneTarget(cwd);
+      if (conflict) throw new Error(conflict.message);
+      return {
+        request: proposal.request,
+        async commit(assertActive) {
+          let result: DesktopProjectResult = {
+            error: 'Failed to register workspace.',
+          };
+          const desktop = {
+            ...proposal,
+            assertActive,
+            registrationUnresolved: false,
+          };
+          try {
+            await registerLocalWorkspace(
+              {
+                cwd,
+                persist: true,
+                ...(name !== undefined ? { displayName: name } : {}),
+              },
+              {
+                status: (code) => ({
+                  json: (body) => {
+                    if (code < 400 && body['cwd'] === cwd) {
+                      const effectiveDisplayName =
+                        typeof body['displayName'] === 'string' &&
+                        body['displayName'].length > 0
+                          ? body['displayName']
+                          : undefined;
+                      result =
+                        effectiveDisplayName !== undefined
+                          ? { cwd, displayName: effectiveDisplayName }
+                          : { cwd };
+                    } else if (typeof body['error'] === 'string') {
+                      result = { error: body['error'] };
+                    }
+                  },
+                }),
+              },
+              desktop,
+            );
+          } catch (error) {
+            result = {
+              error:
+                error instanceof Error
+                  ? error.message
+                  : 'Failed to register workspace.',
+            };
+          }
+          if ('error' in result) {
+            if (desktop.registrationUnresolved) {
+              result = {
+                error: `${result.error} The project registration could not be rolled back, so the folder at ${cwd} was left in place.`,
+              };
+            } else if (proposal.cleanupCreatedDirectory() === 'remains') {
+              result = {
+                error: `${result.error} The folder was created at ${cwd} and remains on disk; use create_project with kind "existing" to register it.`,
+              };
+            }
+          }
+          return result;
+        },
+      };
+    },
     publishOwnedRuntime,
     quarantineOwnedRuntime,
     async finishDrain(options?: WorkspaceRetentionDrainOptions) {

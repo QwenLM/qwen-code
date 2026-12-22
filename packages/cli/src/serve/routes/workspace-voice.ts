@@ -36,8 +36,8 @@ import {
   type WorkspaceVoiceSettingsWrite,
   type WorkspaceVoiceTranscriptionInput,
   type WorkspaceVoiceTranscriptionResult,
-} from '../../services/voice-service.js';
-import { sanitizeVoiceErrorMessage } from '../../services/voice-transcriber.js';
+} from '@qwen-code/serve/support/services/voice-service.js';
+import { sanitizeVoiceErrorMessage } from '@qwen-code/serve/support/services/voice-transcriber.js';
 import {
   isVoiceEnabled,
   isVoiceMode,
@@ -47,7 +47,7 @@ import {
   MAX_VOICE_LANGUAGE_LENGTH,
   MAX_VOICE_MODEL_LENGTH,
 } from '../validation-limits.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   WorkspaceSettingsPartialPersistError,
   type WorkspaceSettingsWrites,

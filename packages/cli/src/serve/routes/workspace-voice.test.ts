@@ -22,6 +22,7 @@ import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscript
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SUBSCRIPTION_MODELS_UNAVAILABLE } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   loadSettings,
   SettingScope,
@@ -47,7 +48,7 @@ import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 
 const mockWriteStderrLine = vi.hoisted(() => vi.fn());
 
-vi.mock('../../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
 }));
 
@@ -488,6 +489,12 @@ describe('workspace voice routes', () => {
         name: 'Qwen ASR',
         baseUrl: 'https://dashscope.example/compatible-mode/v1',
         contextWindow: 65536,
+        channelKey: modelChannelKey(
+          'openai',
+          'qwen3-asr-flash',
+          baseUrl,
+          'DASHSCOPE_API_KEY',
+        ),
         transport: 'qwen-asr-chat',
       },
     ]);

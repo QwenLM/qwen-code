@@ -50,7 +50,7 @@ import type {
   ChannelWorkerSnapshot,
   CreateChannelWorkerSupervisorOptions,
 } from './channel-worker-supervisor.js';
-import type { ServiceInfo } from '../commands/channel/pidfile.js';
+import type { ServiceInfo } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import type { WorkspaceRegistrationStore } from './workspace-registration-store.js';
 
 // Same isolation as run-qwen-serve.test.ts: discovery records must never

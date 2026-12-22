@@ -2,6 +2,8 @@ package com.alibaba.qwen.code.runtimebroker.managedschema;
 
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
@@ -24,12 +26,12 @@ import java.util.regex.Pattern;
 
 /** Explicit initializer and migration-chain validator for the Managed database. */
 public final class ManagedSchema {
+    private static final Logger LOG = LoggerFactory.getLogger(ManagedSchema.class);
     public static final String FLYWAY_LOCATION = "classpath:db/managed-schema";
     public static final String RESOURCE = "/db/managed-schema/V1__managed_schema.sql";
-    // Re-pinned to the V1 extended by #20668 before this guard landed in #20604;
-    // the two merged in parallel, so the original pin matched the pre-#20668 V1.
+    // Do not edit V1 in place; add incremental V2+ migrations so shipped H2/MySQL catalogs upgrade cleanly.
     public static final String FROZEN_V1_SHA256 =
-            "59130f23a0b183db236a33f1930a4b87ee7017b6293e4ead2d99e7acc0d6da93";
+            "6042773fcd44c7d73bb144e8e868061b21494531e12120805021cb15e35a7c66";
 
     private static final String MIGRATION_PATTERN = "classpath*:db/managed-schema/**";
     private static final Pattern MIGRATION_NAME =
@@ -77,18 +79,18 @@ public final class ManagedSchema {
         Objects.requireNonNull(expectedTables, "expectedTables");
         try (Connection connection = source.getConnection()) {
             var parsed = parseScripts(ordered);
-            var tables = ManagedSchemaCatalog.tables(connection);
-            if (!tables.isEmpty()) {
-                ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
+            var catalog = ManagedSchemaCatalog.catalogTables(connection);
+            if (!catalog.tables().isEmpty()) {
+                validateCatalog(connection, ordered, parsed, expectedTables, catalog);
                 return;
             }
-            if (ManagedSchemaCatalog.hasHistory(connection)) {
+            if (catalog.hasHistory()) {
                 throw new SQLException("A history-only catalog is not a fresh Managed database");
             }
             for (MigrationScript script : ordered) {
                 execute(connection, script.sql());
             }
-            ManagedSchemaCatalog.validate(connection, parsed, expectedTables);
+            ManagedSchemaCatalog.validate(connection, parsed, expectedTables, false);
         } catch (SQLException exception) {
             throw new IllegalStateException(
                     "Fresh Managed schema initialization failed", exception);
@@ -121,16 +123,33 @@ public final class ManagedSchema {
         Objects.requireNonNull(connection, "connection");
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Objects.requireNonNull(expectedTables, "expectedTables");
-        ManagedSchemaCatalog.validate(connection, parseScripts(ordered), expectedTables);
+        validateCatalog(
+                connection,
+                ordered,
+                parseScripts(ordered),
+                expectedTables,
+                ManagedSchemaCatalog.catalogTables(connection));
     }
 
-    public static void validatePreMigrationCatalog(
+    /**
+     * Whether history records migrations newer than {@code latestVersion} and every one of them
+     * succeeded and is marked compatible ({@code V<n>__compat_<description>.sql}).
+     */
+    public static boolean newerMigrationsCompatible(Connection connection, String latestVersion)
+            throws SQLException {
+        return ManagedSchemaCatalog.newerMigrationsCompatible(
+                Objects.requireNonNull(connection, "connection"),
+                Objects.requireNonNull(latestVersion, "latestVersion"));
+    }
+
+    /** Returns whether newer compatible migrations were admitted. */
+    public static boolean validatePreMigrationCatalog(
             Connection connection,
             Set<String> allowedTables,
             Set<String> knownVersions,
             String latestVersion)
             throws SQLException {
-        ManagedSchemaCatalog.validatePreMigrationCatalog(
+        return ManagedSchemaCatalog.validatePreMigrationCatalog(
                 Objects.requireNonNull(connection, "connection"),
                 Objects.requireNonNull(allowedTables, "allowedTables"),
                 Objects.requireNonNull(knownVersions, "knownVersions"),
@@ -140,11 +159,11 @@ public final class ManagedSchema {
     public static Set<String> canonicalTargetTables(List<MigrationScript> scripts) {
         List<MigrationScript> ordered = requireNonEmptyOrdered(scripts);
         Set<String> baselineTables = targetTables(List.of(ordered.getFirst()));
-        if (!baselineTables.equals(ManagedSchemaContract.TABLES)) {
+        if (!baselineTables.equals(ManagedSchemaContract.TABLES_V1)) {
             throw new IllegalStateException(
-                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES");
+                    "V1 baseline table declarations differ from ManagedSchemaContract.TABLES_V1");
         }
-        return ordered.size() == 1 ? ManagedSchemaContract.TABLES : targetTables(ordered);
+        return ordered.size() == 1 ? ManagedSchemaContract.TABLES_V1 : targetTables(ordered);
     }
 
     public static Set<String> targetTables(List<MigrationScript> scripts) {
@@ -196,8 +215,10 @@ public final class ManagedSchema {
                             + FROZEN_V1_SHA256
                             + ", got "
                             + actual
-                            + ". Do not edit V1__managed_schema.sql in place; add an"
-                            + " incremental V2__<description>.sql migration instead.");
+                            + ". Do not edit V1__managed_schema.sql in place; add an incremental"
+                            + " V<next>__*.sql migration instead (an intentional reset requires"
+                            + " the breaking-managed-schema-reset PR label and re-pinning"
+                            + " FROZEN_V1_SHA256).");
         }
     }
 
@@ -256,6 +277,28 @@ public final class ManagedSchema {
             }
         }
         return 0;
+    }
+
+    private static void validateCatalog(
+            Connection connection,
+            List<MigrationScript> ordered,
+            ManagedSchemaDdlParser.ParsedDdl parsed,
+            Set<String> expectedTables,
+            ManagedSchemaCatalog.CatalogTables catalog)
+            throws SQLException {
+        String latest = latestVersion(ordered);
+        var future = catalog.hasHistory()
+                ? ManagedSchemaCatalog.inspectFutureHistory(connection, latest)
+                : ManagedSchemaCatalog.FutureHistory.NONE;
+        if (future.incompatible()) {
+            throw new SQLException(future.message());
+        }
+        ManagedSchemaCatalog.validate(
+                connection, parsed, expectedTables, future.compatible(), catalog.tables());
+        if (future.compatible()) {
+            LOG.warn("Managed schema has compatible migrations newer than {}; validated only the"
+                    + " schema this distribution ships", latest);
+        }
     }
 
     private static ManagedSchemaDdlParser.ParsedDdl parseScripts(List<MigrationScript> scripts)

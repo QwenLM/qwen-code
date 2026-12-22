@@ -16,9 +16,11 @@ export function formatCompressionDiagnostic(
       ? `accumulated enough tool screenshots to trigger compaction for ${model}`
       : info.triggerReason === 'payload_overflow'
         ? `exceeded the endpoint request-body limit for ${model}`
-        : info.triggerReason === 'repetitive_tool_calls'
-          ? `was rejected for repetitive tool calls by ${model} and was automatically compacted to recover`
-          : `approached the input token limit for ${model}`;
+        : info.triggerReason === 'stalled_tool_calls'
+          ? 'was automatically compacted because repeated tool calls made no progress'
+          : info.triggerReason === 'repetitive_tool_calls'
+            ? `was rejected for repetitive tool calls by ${model} and was automatically compacted to recover`
+            : `approached the input token limit for ${model}`;
   const warningSuffix = info.warning ? `\n⚠️ ${info.warning}` : '';
   // Estimated counts (#9309) get a '~' prefix so the notice doesn't read as an
   // API-reported figure on a different scale than a later banner.
