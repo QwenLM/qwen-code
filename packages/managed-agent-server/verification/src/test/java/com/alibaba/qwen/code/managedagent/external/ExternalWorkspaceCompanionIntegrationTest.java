@@ -1056,8 +1056,9 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 "Shared Developer", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
                 devBinding, "default", WorkspaceToolProfiles.SHELL, null, 1);
         assertThat(resolver.isExternalBinding(devBinding)).isTrue();
-        assertThat(resolver.terminalCapable(devSession)).isTrue();
-        assertThat(resolver.externalUserShellCapable(devSession)).isTrue();
+        var devHints = resolver.externalTerminalHints(devSession);
+        assertThat(devHints.terminal()).isTrue();
+        assertThat(devHints.userShell()).isTrue();
 
         String filesWs = "ws-shared-files-" + UUID.randomUUID().toString().substring(0, 8);
         String filesMount = "/shared/" + filesWs;
@@ -1074,13 +1075,15 @@ class ExternalWorkspaceCompanionIntegrationTest {
         SessionRecord filesSession = new SessionRecord(tenant, "sess-files-" + filesWs, "qwen-code", "1",
                 "Shared Files", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
                 filesBinding, "default", WorkspaceToolProfiles.EXTERNAL_FILES, null, 1);
-        assertThat(resolver.terminalCapable(filesSession)).isFalse();
-        assertThat(resolver.externalUserShellCapable(filesSession)).isFalse();
+        var filesHints = resolver.externalTerminalHints(filesSession);
+        assertThat(filesHints.terminal()).isFalse();
+        assertThat(filesHints.userShell()).isFalse();
         SessionRecord developerOnFiles = new SessionRecord(tenant, "sess-dev-files-" + filesWs, "qwen-code", "1",
                 "Dev on Files", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
                 filesBinding, "default", WorkspaceToolProfiles.SHELL, null, 1);
-        assertThat(resolver.terminalCapable(developerOnFiles)).isFalse();
-        assertThat(resolver.externalUserShellCapable(developerOnFiles)).isFalse();
+        var developerOnFilesHints = resolver.externalTerminalHints(developerOnFiles);
+        assertThat(developerOnFilesHints.terminal()).isFalse();
+        assertThat(developerOnFilesHints.userShell()).isFalse();
     }
 
     private String insertExternalSession(String tenant, String wsId, String owner, String toolProfile) {

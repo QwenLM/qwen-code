@@ -232,17 +232,6 @@ public final class WorkspaceRuntimeResolver {
         return authority.isExternal(binding);
     }
 
-    public boolean terminalCapable(SessionRecord session) {
-        ContextBinding binding = session.workspace();
-        if (binding == null) {
-            return false;
-        }
-        if (authority.isExternal(binding)) {
-            return externalTerminalHints(session).terminal();
-        }
-        return localTerminalCapable(session);
-    }
-
     public boolean localTerminalCapable(SessionRecord session) {
         ContextBinding binding = session.workspace();
         if (binding == null) {
@@ -273,10 +262,6 @@ public final class WorkspaceRuntimeResolver {
         var latest = latestReadyBinding(repository, session);
         return latest != null && WorkspaceExecutionProfile.TERMINAL_CAPABILITY_DIGEST.equals(
                 latest.getRequest().getScope().getCapabilityDigest());
-    }
-
-    public boolean externalUserShellCapable(SessionRecord session) {
-        return externalTerminalHints(session).userShell();
     }
 
     /** Both external terminal capability hints from one binding lookup. */

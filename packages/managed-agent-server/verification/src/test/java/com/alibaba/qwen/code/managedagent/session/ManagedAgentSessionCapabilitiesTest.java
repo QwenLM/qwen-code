@@ -324,8 +324,6 @@ class ManagedAgentSessionCapabilitiesTest {
         verify(resolver, never()).isExternalBinding(any());
         verify(resolver, never()).localTerminalCapable(any());
         verify(resolver, never()).externalTerminalHints(any());
-        verify(resolver, never()).terminalCapable(any());
-        verify(resolver, never()).externalUserShellCapable(any());
 
         when(brokerSettings.isWebTerminal()).thenReturn(!external);
         when(brokerSettings.isExternalUserShell()).thenReturn(external);

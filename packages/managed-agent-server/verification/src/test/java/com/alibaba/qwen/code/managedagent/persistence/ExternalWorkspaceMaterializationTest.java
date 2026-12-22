@@ -1206,6 +1206,48 @@ class ExternalWorkspaceMaterializationTest {
     }
 
     @Test
+    void malformedRegistrationStaysListedWhileBindRefusesAndNullRegistrationStaysHidden() {
+        try (var context = new org.springframework.context.annotation.AnnotationConfigApplicationContext()) {
+            configureExternalFiles(context);
+            jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                            + " VALUES ('tenant', 'workspace', ?, 'OWNER')",
+                    "granted".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = 'workspace'");
+
+            assertThat(ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, "tenant", "granted", "workspace")).isTrue();
+            assertThat(registry.listReadable("tenant", "granted", null, 10))
+                    .filteredOn(row -> "workspace".equals(row.workspaceId()))
+                    .singleElement().satisfies(row -> assertThat(row.canCreateSession()).isFalse());
+            assertThatThrownBy(() -> new TransactionTemplate(manager).executeWithoutResult(status ->
+                    registry.resolveForCreation("tenant", "granted", new WorkspaceSelection("workspace", "."))))
+                    .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                        assertThat(error.getStatus()).isEqualTo(409);
+                        assertThat(error.getCode()).isEqualTo("workspace_unavailable");
+                    });
+
+            jdbc.update("UPDATE ma_storage SET registration_state = 'FENCE_ONLY', registration_json = NULL"
+                    + " WHERE storage_id = 'workspace'");
+            assertThat(ExternalPrivateWorkspaceGuard.admitsStorage(jdbc, "tenant", "granted", "workspace")).isFalse();
+            assertThat(registry.listReadable("tenant", "granted", null, 10))
+                    .noneMatch(row -> "workspace".equals(row.workspaceId()));
+        }
+    }
+
+    @Test
+    void recoveryEligibilityPropagatesRetryable503ForCorruptRegistration() {
+        store.materialize("tenant", "workspace", "Name", "alice", "recovery-key", null);
+        jdbc.update("UPDATE ma_storage SET registration_json = 'not-json' WHERE storage_id = 'workspace'");
+        var recovery = new JdbcExternalOwnerRecoveryRepository(jdbc, registrations, manager);
+
+        assertThatThrownBy(() -> recovery.isOwnerSelfRecoveryEligible("tenant", "alice", "workspace"))
+                .isInstanceOfSatisfying(RuntimeBrokerException.class, error -> {
+                    assertThat(error.getStatusCode()).isEqualTo(503);
+                    assertThat(error.getCode()).isEqualTo("runtime_external_unavailable");
+                    assertThat(error.isRetryable()).isTrue();
+                });
+    }
+
+    @Test
     void ephemeralWorkspaceAdmitsFilesAndRefusesForegroundShell() {
         properties.getHarness().setWorkspaceFilesEnabled(true);
         properties.getHarness().setExternalWorkspaceShellEnabled(true);
