@@ -187,6 +187,11 @@ export async function matchesColdRestrictedCreate(
     if (!(await service.sessionExists(sessionId))) {
       return false;
     }
+    if (
+      (await service.getMaintainableSessionLocation(sessionId)) !== 'active'
+    ) {
+      return false;
+    }
   } catch {
     return false;
   }

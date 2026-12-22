@@ -50,7 +50,10 @@ interface Options {
     'getByWorkspaceId' | 'resolveLiveSessionOwner'
   >;
   stateDir: string;
-  supportsCreate?: (workspaceId: string) => boolean;
+  supportsCreate?: (
+    workspaceId: string,
+    options?: { reserved?: boolean },
+  ) => boolean;
   /** Trusted create-only primitive, never spawnOrAttach. Must reserve globally,
    * suppress workspace activation and recheck at any deferred commit. */
   createThread?: (request: {
@@ -272,17 +275,25 @@ export function createInboxRestrictedAdmission({
       );
       return row.id;
     },
-    supports(workspaceId, action, sessionId, playbookId) {
+    supports(workspaceId, action, sessionId, playbookIdOrOptions, options) {
       const rt = current(workspaceId);
       if (!rt) return false;
       if (action === 'create_session') {
+        const reserved =
+          typeof playbookIdOrOptions === 'object'
+            ? playbookIdOrOptions
+            : options;
         return (
           sessionId === undefined &&
           !!createThread &&
-          (!supportsCreate || supportsCreate(workspaceId))
+          (!supportsCreate || supportsCreate(workspaceId, reserved))
         );
       }
       if (action === 'dispatch_playbook') {
+        const playbookId =
+          typeof playbookIdOrOptions === 'string'
+            ? playbookIdOrOptions
+            : undefined;
         if (
           playbookId !== RESTRICTED_READONLY_PLAYBOOK_ID ||
           !sessionId ||
