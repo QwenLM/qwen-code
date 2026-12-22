@@ -13,7 +13,10 @@ import {
 } from './case-plan.js';
 import { inspectCaseResult, type InboxPrSnapshot } from './case-result.js';
 import type { InboxCase, InboxCaseStore } from './case-store.js';
-import type { InboxAgentExecutor } from './executor.js';
+import type {
+  InboxAgentExecutor,
+  InboxArchiveAdmissionPhase,
+} from './executor.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
 import {
@@ -342,7 +345,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const rt = runtime(workspaceId);
     let key: string | undefined;
     let attempted = false;
-    const guard = () => {
+    const guard = (phase: InboxArchiveAdmissionPhase = 'before_close') => {
       signal.throwIfAborted();
       const live = store.get(id);
       check(
@@ -355,7 +358,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       );
       const ctx = context(c, revision);
       const { settings, policy, result, allowed, archive } = ctx;
-      if (action !== 'complete_case')
+      // Archiving closes the target before moving its transcript, so the
+      // target can no longer satisfy S4's online-ownership probe afterwards.
+      if (action !== 'complete_case' && phase !== 'after_close')
         check(deps.targetCurrent(ctx.request, action, target) === true);
       check(
         c.attempts === row.attempts &&
@@ -446,10 +451,15 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 issuedAt: Date.now(),
               },
               () => reserve(target),
-              () => {
-                guard();
+              (phase) => {
+                guard(phase);
               },
             );
+            if (audit?.status === 'failed') {
+              check(key);
+              store.notDelivered(id, key);
+              return;
+            }
             check(
               audit?.status === 'succeeded' &&
                 key &&
@@ -576,16 +586,17 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     if (action === 'archive_session') {
       const audit = executor.archiveProof(decisionId);
       if (
-        !audit ||
-        audit.sessionId !== target ||
-        audit.workspaceId !== c.workspaceId
+        (audit &&
+          (audit.sessionId !== target ||
+            audit.workspaceId !== c.workspaceId)) ||
+        (!audit && !intent.receipt)
       )
         return;
-      if (audit.status === 'failed') {
+      if (audit?.status === 'failed') {
         if (!intent.receipt) store.notDelivered(id, key);
         return;
       }
-      if (!intent.receipt)
+      if (!intent.receipt && audit)
         c = store.acknowledge(id, key, {
           id: audit.executionId,
           sessionId: target,
@@ -598,7 +609,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           journal.review ? 'awaiting_user' : 'completed',
         );
       if (
-        audit.status === 'undone' &&
+        audit?.status === 'undone' &&
         !journal.feedback.some(
           (f) => f.feedback === 'undo' && f.decisionId === decisionId,
         )

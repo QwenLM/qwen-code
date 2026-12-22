@@ -151,6 +151,55 @@ function pick({
 }) {
   return { revision, decisionId };
 }
+it('rejects stale approvals but allows replanning or cancelling after settings change', () => {
+  const p = propose();
+  settings++;
+  expect(() => store.decide(p.id, { ...pick(p), choice: 'accept' })).toThrow(
+    '409',
+  );
+  const retried = store.decide(p.id, { revision: p.revision, choice: 'retry' });
+  expect(retried).toMatchObject({ state: 'pending' });
+  expect(retried.decision).toBeUndefined();
+  expect(store.journal(p.id).feedback.at(-1)).toMatchObject({
+    feedback: 'retry',
+    outcome: 'pending',
+  });
+});
+it('allows cancelling a stale proposal by revision without a decision id', () => {
+  const p = propose();
+  settings++;
+  expect(
+    store.decide(p.id, { revision: p.revision, choice: 'cancel' }).state,
+  ).toBe('cancelled');
+});
+it('recovers held cases without a decision through retry or cancel', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  expect(held.decision).toBeUndefined();
+  const retried = store.decide(c.id, {
+    revision: held.revision,
+    choice: 'retry',
+  });
+  expect(retried.state).toBe('pending');
+});
+it('allows cancelling a held case that has no decision', () => {
+  const c = store.ingest(signal).case;
+  const analysis = store.analyze(c.id, c.revision);
+  const held = store.hold(c.id, analysis.revision, 'planning_unavailable');
+  expect(
+    store.decide(c.id, { revision: held.revision, choice: 'cancel' }).state,
+  ).toBe('cancelled');
+});
+it('keeps retry blocked while delivery is unconfirmed', () => {
+  const p = dispatch();
+  store = open();
+  const uncertain = store.get(p.id).case;
+  expect(uncertain.state).toBe('awaiting_user');
+  expect(() =>
+    store.decide(p.id, { revision: uncertain.revision, choice: 'retry' }),
+  ).toThrow('409');
+});
 it('does not publish failed writes or replace corrupt state', () => {
   const p = propose('resume_session', 'automatic');
   renameSync(file, file + '.saved');
@@ -305,13 +354,6 @@ it('cancels human-review and pending cases without a decision', () => {
     },
     true,
   ).case;
-  expect(() =>
-    store.decide(other.id, {
-      revision: other.revision,
-      choice: 'cancel',
-      decisionId: 'placeholder',
-    }),
-  ).toThrow('409');
   expect(() =>
     store.decide(other.id, {
       revision: other.revision + 1,
