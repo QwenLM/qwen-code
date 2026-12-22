@@ -283,7 +283,7 @@ import {
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
 import { assembleMcpServers } from '../config/mcpServers.js';
-import { bareSafeMcpGating, recomputeMcpGating } from '../config/hot-reload.js';
+import { recomputeMcpGating } from '../config/hot-reload.js';
 import {
   REDACTED_MCP_SECRET,
   redactMcpServerSecrets,
@@ -4607,15 +4607,13 @@ class QwenAgent implements Agent {
                 config.getTopTierMcpServers(),
               );
           const bootAllowed = config.getCliAllowedMcpServerNames();
-          const bootExcluded = config.getCliExcludedMcpServerNames();
           const gating = isBareOrSafe
-            ? bareSafeMcpGating(bootAllowed, bootExcluded)
+            ? { allowed: bootAllowed ? [...bootAllowed] : undefined }
             : recomputeMcpGating(
                 settings,
                 mcpServers,
                 cwd,
                 bootAllowed,
-                bootExcluded,
                 config.getApprovalMode() === ApprovalMode.YOLO,
               );
           config.setExcludedMcpServers(gating.excluded ?? []);
