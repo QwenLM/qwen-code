@@ -731,6 +731,8 @@ jobs:
       has_runtime: '${{ steps.build.outputs.has_runtime }}'
       artifact_id: '${{ steps.upload.outputs.artifact-id }}'
       asset_sha256: '${{ steps.build.outputs.asset_sha256 }}'
+      asset_size: '${{ steps.build.outputs.asset_size }}'
+      input_key: '${{ steps.build.outputs.managed_runtime_input_key }}'
 
     steps:
       - name: 'Checkout'
@@ -987,8 +989,13 @@ jobs:
       - name: 'Pin Managed runtime manifest'
         if: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' || needs.prepare.outputs.managed_runtime_reuse_version != '' }}"
         env:
+          GITHUB_TOKEN: '${{ github.token }}'
+          RELEASE_TAG: '${{ needs.prepare.outputs.release_tag }}'
+          RELEASE_VERSION: '${{ needs.prepare.outputs.release_version }}'
+          REUSE_RUNTIME_VERSION: '${{ needs.prepare.outputs.managed_runtime_reuse_version }}'
           RUNTIME_VERSION: "${{ needs.prepare.outputs.managed_runtime_reuse_version != '' && needs.prepare.outputs.managed_runtime_reuse_version || needs.prepare.outputs.release_version }}"
           RUNTIME_SHA256: "${{ needs.prepare.outputs.managed_runtime_reuse_sha256 != '' && needs.prepare.outputs.managed_runtime_reuse_sha256 || needs.build_managed_runtime.outputs.asset_sha256 }}"
+          RUNTIME_SIZE: "${{ needs.prepare.outputs.managed_runtime_reuse_size != '' && needs.prepare.outputs.managed_runtime_reuse_size || needs.build_managed_runtime.outputs.asset_size }}"
         run: '.release-workflow/.github/scripts/run-release-step.sh pin-managed-runtime-manifest'
 
       - name: 'Build Bundle and Prepare Package'
@@ -1093,6 +1100,7 @@ jobs:
           IS_PREVIEW: '${{ needs.prepare.outputs.is_preview }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh stage-github-release-draft'
 
       - name: 'Publish npm packages'
@@ -1123,6 +1131,8 @@ jobs:
           DRAFT_MANIFEST_SHA256: '${{ steps.stage_github_release_draft.outputs.draft_manifest_sha256 }}'
           HAS_MANAGED_RUNTIME: "${{ needs.build_managed_runtime.outputs.has_runtime == 'true' && 'true' || 'false' }}"
           MANAGED_RUNTIME_DIR: '${{ runner.temp }}/managed-runtime'
+          MANAGED_RUNTIME_INPUT_KEY: '${{ needs.build_managed_runtime.outputs.input_key }}'
+          MANAGED_RUNTIME_SHA256: '${{ needs.build_managed_runtime.outputs.asset_sha256 }}'
         run: '.release-workflow/.github/scripts/run-release-step.sh create-github-release'
 
       - name: 'Verify Managed runtime public download channels'

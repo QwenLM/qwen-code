@@ -31,7 +31,7 @@ const EXACT_SEMVER_RE =
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
 const REPO_SLUG_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const MAX_CHECKSUM_BYTES = 1024;
-const MAX_JAR_BYTES = 512 * 1024 * 1024;
+export const MAX_INSTALLABLE_JAR_BYTES = 256 * 1024 * 1024;
 const MAX_WAIT_SECONDS = 600;
 const INITIAL_RETRY_DELAY_MS = 2_000;
 const MAX_RETRY_DELAY_MS = 15_000;
@@ -64,6 +64,48 @@ export function sha256Text(text) {
 
 export function runtimeAssetName(version) {
   return `qwen-managed-agent-server-${version}.jar`;
+}
+
+export function buildRuntimePinMarker({ version, inputKey, jarSha256 }) {
+  if (!isExactSemver(version)) {
+    throw new Error(`Invalid runtime pin marker version '${version}'.`);
+  }
+  if (!isSha256Hex(inputKey)) {
+    throw new Error(`Invalid runtime pin marker input key '${inputKey}'.`);
+  }
+  if (!isSha256Hex(jarSha256)) {
+    throw new Error(`Invalid runtime pin marker jar SHA-256 '${jarSha256}'.`);
+  }
+  return `<!-- qwen-managed-runtime-pin: version=${version} input-key=${inputKey} jar-sha256=${jarSha256} -->`;
+}
+
+export function parseRuntimePinMarker(body, expectedVersion) {
+  if (typeof body !== 'string' || !isExactSemver(expectedVersion)) {
+    return null;
+  }
+  const pattern =
+    /<!--\s*qwen-managed-runtime-pin:\s*version=([^\s]+)\s+input-key=([0-9a-f]{64})\s+jar-sha256=([0-9a-f]{64})\s*-->/g;
+  const matches = [...body.matchAll(pattern)];
+  if (matches.length !== 1) return null;
+  const [, version, inputKey, jarSha256] = matches[0];
+  if (version !== expectedVersion) return null;
+  return { version, inputKey, jarSha256 };
+}
+
+export function assertUnpinnedRuntimeManifest({ manifestPath }) {
+  if (!existsSync(manifestPath)) {
+    return { checked: false, reason: 'manifest-absent' };
+  }
+  const manifest = parseManifestObject(
+    readFileSync(manifestPath, 'utf8'),
+    manifestPath,
+  );
+  if (manifest.runtimeVersion !== null || manifest.serverSha256 !== null) {
+    throw new Error(
+      `${manifestPath} is already manually pinned to runtimeVersion=${manifest.runtimeVersion} serverSha256=${manifest.serverSha256}; automatic release pinning refuses to override a manual pin. Revert the manual pin before running a release.`,
+    );
+  }
+  return { checked: true, protocolVersion: manifest.protocolVersion };
 }
 
 export function parseChecksumFile(content, expectedFileName) {
@@ -323,7 +365,16 @@ async function fetchPublicChecksum(url, expectedFileName, fetchImpl) {
     err.retryable = response.status >= 500 || response.status === 429;
     throw err;
   }
-  const buf = Buffer.from(await response.arrayBuffer());
+  let buf;
+  try {
+    buf = Buffer.from(await response.arrayBuffer());
+  } catch (error) {
+    const wrapped = new Error(
+      `Network error reading checksum body from ${url}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    wrapped.retryable = true;
+    throw wrapped;
+  }
   if (buf.length === 0 || buf.length > MAX_CHECKSUM_BYTES) {
     throw new Error(`Checksum file at ${url} has invalid size ${buf.length}.`);
   }
@@ -392,39 +443,58 @@ async function verifyPublicJarStream(
     throw err;
   }
   const rawLength = response.headers.get('content-length');
-  if (rawLength && Number(rawLength) > MAX_JAR_BYTES) {
-    await response.body.cancel();
-    throw new Error(`JAR at ${url} exceeds safety size ceiling.`);
+  if (rawLength !== null) {
+    const trimmedLength = rawLength.trim();
+    if (
+      !/^[1-9]\d*$/.test(trimmedLength) ||
+      Number(trimmedLength) !== expectedSize
+    ) {
+      await response.body.cancel();
+      throw new Error(
+        `JAR Content-Length mismatch at ${url}: expected ${expectedSize}, got '${rawLength}'.`,
+      );
+    }
   }
   const digest = createHash('sha256');
   const headerChunks = [];
   let headerBytes = 0;
   let received = 0;
-  const maxAllowed = Math.min(expectedSize, MAX_JAR_BYTES);
+  const maxAllowed = Math.min(expectedSize, MAX_INSTALLABLE_JAR_BYTES);
 
-  await pipeline(
-    Readable.fromWeb(response.body),
-    new Transform({
-      transform(chunk, _encoding, callback) {
-        received += chunk.length;
-        if (received > maxAllowed) {
-          callback(
-            new Error(
+  try {
+    await pipeline(
+      Readable.fromWeb(response.body),
+      new Transform({
+        transform(chunk, _encoding, callback) {
+          received += chunk.length;
+          if (received > maxAllowed) {
+            const overflow = new Error(
               `JAR stream at ${url} exceeded expected size ${expectedSize}.`,
-            ),
-          );
-          return;
-        }
-        if (headerBytes < 4) {
-          const need = Math.min(4 - headerBytes, chunk.length);
-          headerChunks.push(chunk.subarray(0, need));
-          headerBytes += need;
-        }
-        callback(null, chunk);
-      },
-    }),
-    digest,
-  );
+            );
+            overflow.retryable = false;
+            callback(overflow);
+            return;
+          }
+          if (headerBytes < 4) {
+            const need = Math.min(4 - headerBytes, chunk.length);
+            headerChunks.push(chunk.subarray(0, need));
+            headerBytes += need;
+          }
+          callback(null, chunk);
+        },
+      }),
+      digest,
+    );
+  } catch (error) {
+    if (error && typeof error === 'object' && error.retryable === false) {
+      throw error;
+    }
+    const wrapped = new Error(
+      `Network error streaming JAR from ${url}: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    wrapped.retryable = true;
+    throw wrapped;
+  }
 
   if (received !== expectedSize) {
     throw new Error(
@@ -470,10 +540,14 @@ export async function verifyReusedRuntimeChannels({
   if (
     typeof expectedSize !== 'number' ||
     !Number.isSafeInteger(expectedSize) ||
-    expectedSize <= 0 ||
-    expectedSize > MAX_JAR_BYTES
+    expectedSize <= 0
   ) {
     throw new Error(`Invalid expectedSize '${expectedSize}'.`);
+  }
+  if (expectedSize > MAX_INSTALLABLE_JAR_BYTES) {
+    throw new Error(
+      `Expected JAR size ${expectedSize} bytes exceeds the CLI download limit of ${MAX_INSTALLABLE_JAR_BYTES} bytes (256 MiB).`,
+    );
   }
   if (typeof repo !== 'string' || !REPO_SLUG_RE.test(repo)) {
     throw new Error(`Invalid repo slug '${repo}'.`);
@@ -584,7 +658,6 @@ export async function resolveReusableManagedRuntime({
   forceRebuild = false,
   maxCandidates = DEFAULT_MAX_REUSE_CANDIDATES,
   fetchImpl = fetch,
-  fetchTagRefImpl = null,
   logger = console.error,
 }) {
   if (forceRebuild) {
@@ -631,7 +704,15 @@ export async function resolveReusableManagedRuntime({
     );
     return null;
   }
-  const releases = await response.json();
+  let releases;
+  try {
+    releases = await response.json();
+  } catch (error) {
+    logger(
+      `Warning: GitHub Releases lookup returned invalid JSON (${error instanceof Error ? error.message : String(error)}); falling back to fresh Managed runtime build.`,
+    );
+    return null;
+  }
   if (!Array.isArray(releases)) {
     logger(
       'Warning: GitHub Releases API returned unexpected payload; falling back to fresh build.',
@@ -639,9 +720,10 @@ export async function resolveReusableManagedRuntime({
     return null;
   }
 
-  // Resume safety: if a draft for the current RELEASE_TAG already carries a
-  // fresh JAR for RELEASE_VERSION, keep fresh-build mode so resuming never
-  // strips an already-staged runtime asset from a partially published release.
+  // Best-effort resume guard when the caller token can see drafts. GitHub hides
+  // draft releases from read-only tokens, so publish also enforces authoritative
+  // draft-JAR guards with contents:write before pinning and before
+  // stage-github-release-draft deletes any stale draft.
   if (releaseTag && releaseVersion) {
     const currentJar = runtimeAssetName(releaseVersion);
     const currentSha = `${currentJar}.sha256`;
@@ -663,153 +745,112 @@ export async function resolveReusableManagedRuntime({
     }
   }
 
-  const scratchRef = 'refs/tmp/managed-runtime-reuse-candidate';
   let inspected = 0;
+  for (const release of releases) {
+    if (inspected >= maxCandidates) break;
+    if (
+      !release ||
+      release.draft === true ||
+      typeof release.tag_name !== 'string'
+    ) {
+      continue;
+    }
+    if (!release.tag_name.startsWith('v')) continue;
+    const candidateVersion = release.tag_name.slice(1);
+    if (
+      !isCandidateVersionAllowedForChannel(
+        candidateVersion,
+        Boolean(release.prerelease),
+        npmTag,
+      )
+    ) {
+      continue;
+    }
+    const jarName = runtimeAssetName(candidateVersion);
+    const shaName = `${jarName}.sha256`;
+    const assets = Array.isArray(release.assets) ? release.assets : [];
+    const jarAsset = assets.find((a) => a && a.name === jarName);
+    const shaAsset = assets.find((a) => a && a.name === shaName);
+    if (
+      !jarAsset ||
+      !shaAsset ||
+      typeof jarAsset.size !== 'number' ||
+      jarAsset.size <= 0 ||
+      typeof shaAsset.size !== 'number' ||
+      shaAsset.size <= 0 ||
+      shaAsset.size > MAX_CHECKSUM_BYTES
+    ) {
+      continue;
+    }
+    if (jarAsset.size > MAX_INSTALLABLE_JAR_BYTES) {
+      logger(
+        `Warning: candidate ${release.tag_name} JAR size ${jarAsset.size} exceeds the CLI download limit of ${MAX_INSTALLABLE_JAR_BYTES} bytes; skipping.`,
+      );
+      continue;
+    }
 
-  try {
-    for (const release of releases) {
-      if (inspected >= maxCandidates) break;
-      if (
-        !release ||
-        release.draft === true ||
-        typeof release.tag_name !== 'string'
-      ) {
-        continue;
-      }
-      if (!release.tag_name.startsWith('v')) continue;
-      const candidateVersion = release.tag_name.slice(1);
-      if (
-        !isCandidateVersionAllowedForChannel(
-          candidateVersion,
-          Boolean(release.prerelease),
-          npmTag,
-        )
-      ) {
-        continue;
-      }
-      const jarName = runtimeAssetName(candidateVersion);
-      const shaName = `${jarName}.sha256`;
-      const assets = Array.isArray(release.assets) ? release.assets : [];
-      const jarAsset = assets.find((a) => a && a.name === jarName);
-      const shaAsset = assets.find((a) => a && a.name === shaName);
-      if (
-        !jarAsset ||
-        !shaAsset ||
-        typeof jarAsset.size !== 'number' ||
-        jarAsset.size <= 0 ||
-        typeof shaAsset.size !== 'number' ||
-        shaAsset.size <= 0 ||
-        shaAsset.size > MAX_CHECKSUM_BYTES
-      ) {
-        continue;
-      }
+    inspected += 1;
+    const marker = parseRuntimePinMarker(release.body, candidateVersion);
+    if (!marker || marker.inputKey !== target.key) {
+      continue;
+    }
 
-      inspected += 1;
-      const candidateRef = fetchTagRefImpl
-        ? await fetchTagRefImpl(release.tag_name)
-        : (() => {
-            const refspec = `+refs/tags/${release.tag_name}:${scratchRef}`;
-            let fetched = runGit(
-              root,
-              [
-                'fetch',
-                '--no-tags',
-                '--filter=blob:none',
-                '--depth=1',
-                'origin',
-                refspec,
-              ],
-              { allowFailure: true },
-            );
-            if (fetched === null) {
-              fetched = runGit(
-                root,
-                ['fetch', '--no-tags', '--depth=1', 'origin', refspec],
-                { allowFailure: true },
-              );
-            }
-            return fetched === null ? null : scratchRef;
-          })();
-      if (!candidateRef) {
-        logger(
-          `Warning: could not fetch candidate tag ${release.tag_name}; skipping.`,
-        );
-        continue;
-      }
+    const ghShaUrl = `${githubServerUrl.replace(/\/+$/, '')}/${repo}/releases/download/${release.tag_name}/${shaName}`;
+    let candidateSha;
+    try {
+      candidateSha = await fetchPublicChecksum(ghShaUrl, jarName, fetchImpl);
+    } catch (error) {
+      logger(
+        `Warning: candidate ${release.tag_name} failed GitHub checksum fetch (${error instanceof Error ? error.message : String(error)}); skipping.`,
+      );
+      continue;
+    }
+    if (marker.jarSha256 !== candidateSha) {
+      logger(
+        `Warning: candidate ${release.tag_name} pin marker jar-sha256 '${marker.jarSha256}' mismatches .sha256 '${candidateSha}'; skipping.`,
+      );
+      continue;
+    }
 
-      let candidateKey;
-      try {
-        candidateKey = computeManagedRuntimeInputKey({
-          root,
-          ref: candidateRef,
-          workflowRoot: null,
-          requireUnpinned: false,
-        });
-      } catch (error) {
-        logger(
-          `Warning: skipping candidate ${release.tag_name} (${error instanceof Error ? error.message : String(error)}).`,
-        );
-        continue;
-      }
-      if (!candidateKey.eligible || candidateKey.key !== target.key) {
-        continue;
-      }
+    if (
+      typeof jarAsset.digest === 'string' &&
+      jarAsset.digest.length > 0 &&
+      jarAsset.digest !== `sha256:${candidateSha}`
+    ) {
+      logger(
+        `Warning: candidate ${release.tag_name} JAR asset digest '${jarAsset.digest}' mismatches .sha256 '${candidateSha}'; skipping.`,
+      );
+      continue;
+    }
 
-      const ghShaUrl = `${githubServerUrl.replace(/\/+$/, '')}/${repo}/releases/download/${release.tag_name}/${shaName}`;
-      let candidateSha;
-      try {
-        candidateSha = await fetchPublicChecksum(ghShaUrl, jarName, fetchImpl);
-      } catch (error) {
-        logger(
-          `Warning: candidate ${release.tag_name} failed GitHub checksum fetch (${error instanceof Error ? error.message : String(error)}); skipping.`,
-        );
-        continue;
-      }
-
-      if (
-        typeof jarAsset.digest === 'string' &&
-        jarAsset.digest.length > 0 &&
-        jarAsset.digest !== `sha256:${candidateSha}`
-      ) {
-        logger(
-          `Warning: candidate ${release.tag_name} JAR asset digest '${jarAsset.digest}' mismatches .sha256 '${candidateSha}'; skipping.`,
-        );
-        continue;
-      }
-
-      try {
-        await verifyReusedRuntimeChannels({
-          runtimeVersion: candidateVersion,
-          expectedSha256: candidateSha,
-          expectedSize: jarAsset.size,
-          repo,
-          ossBucket,
-          verifyOss,
-          githubServerUrl,
-          streamJar: false,
-          waitSeconds: 0,
-          fetchImpl,
-          logger,
-        });
-      } catch (error) {
-        logger(
-          `Warning: candidate ${release.tag_name} failed live channel check (${error instanceof Error ? error.message : String(error)}); skipping.`,
-        );
-        continue;
-      }
-
-      return {
+    try {
+      await verifyReusedRuntimeChannels({
         runtimeVersion: candidateVersion,
-        serverSha256: candidateSha,
-        assetSize: jarAsset.size,
-        sourceTag: release.tag_name,
-        inputKey: target.key,
-      };
+        expectedSha256: candidateSha,
+        expectedSize: jarAsset.size,
+        repo,
+        ossBucket,
+        verifyOss,
+        githubServerUrl,
+        streamJar: false,
+        waitSeconds: 0,
+        fetchImpl,
+        logger,
+      });
+    } catch (error) {
+      logger(
+        `Warning: candidate ${release.tag_name} failed live channel check (${error instanceof Error ? error.message : String(error)}); skipping.`,
+      );
+      continue;
     }
-  } finally {
-    if (!fetchTagRefImpl) {
-      runGit(root, ['update-ref', '-d', scratchRef], { allowFailure: true });
-    }
+
+    return {
+      runtimeVersion: candidateVersion,
+      serverSha256: candidateSha,
+      assetSize: jarAsset.size,
+      sourceTag: release.tag_name,
+      inputKey: target.key,
+    };
   }
 
   logger(
@@ -818,16 +859,110 @@ export async function resolveReusableManagedRuntime({
   return null;
 }
 
+export async function assertNoDraftRuntimeConflict({
+  repo,
+  releaseTag,
+  releaseVersion,
+  githubToken,
+  githubApiUrl = 'https://api.github.com',
+  fetchImpl = fetch,
+}) {
+  if (typeof repo !== 'string' || !REPO_SLUG_RE.test(repo)) {
+    throw new Error(`Invalid repo slug '${repo}'.`);
+  }
+  if (typeof releaseTag !== 'string' || releaseTag.length === 0) {
+    throw new Error('A non-empty releaseTag is required.');
+  }
+  if (!isExactSemver(releaseVersion)) {
+    throw new Error(`Invalid releaseVersion '${releaseVersion}'.`);
+  }
+  if (typeof githubToken !== 'string' || githubToken.length === 0) {
+    throw new Error(
+      'GITHUB_TOKEN is required to authoritatively check draft releases for reuse conflicts.',
+    );
+  }
+  const releasesUrl = `${githubApiUrl.replace(/\/+$/, '')}/repos/${repo}/releases?per_page=100`;
+  let response;
+  try {
+    response = await fetchImpl(releasesUrl, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'qwen-code-release-workflow',
+        Authorization: `Bearer ${githubToken}`,
+      },
+      signal: AbortSignal.timeout(60_000),
+    });
+  } catch (error) {
+    throw new Error(
+      `Failed to query releases for draft conflict check: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(
+      `Failed to query releases for draft conflict check: HTTP ${response.status}.`,
+    );
+  }
+  let releases;
+  try {
+    releases = await response.json();
+  } catch (error) {
+    throw new Error(
+      `Failed to parse releases response for draft conflict check: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  }
+  if (!Array.isArray(releases)) {
+    throw new Error(
+      'Failed to parse releases response for draft conflict check: expected an array.',
+    );
+  }
+  const currentJar = runtimeAssetName(releaseVersion);
+  const currentSha = `${currentJar}.sha256`;
+  const conflict = releases.find(
+    (r) =>
+      r &&
+      r.draft === true &&
+      r.tag_name === releaseTag &&
+      Array.isArray(r.assets) &&
+      r.assets.some(
+        (a) => a && (a.name === currentJar || a.name === currentSha),
+      ),
+  );
+  if (conflict) {
+    const assetNames = conflict.assets
+      .filter((a) => a && (a.name === currentJar || a.name === currentSha))
+      .map((a) => a.name)
+      .join(', ');
+    throw new Error(
+      `Existing draft GitHub Release ${conflict.id ?? '<unknown>'} for ${releaseTag} already carries ${assetNames}; refusing to reuse an older Managed runtime for this release. Preserve the draft and retry with force_rebuild_managed_runtime=true.`,
+    );
+  }
+  return { checked: true };
+}
+
 export function pinManagedRuntimeManifest({
   manifestPath,
   runtimeVersion,
   serverSha256,
+  assetSize,
 }) {
   if (!isExactSemver(runtimeVersion)) {
     throw new Error(`Invalid runtimeVersion '${runtimeVersion}'.`);
   }
   if (!isSha256Hex(serverSha256)) {
     throw new Error(`Invalid serverSha256 '${serverSha256}'.`);
+  }
+  if (
+    typeof assetSize !== 'number' ||
+    !Number.isSafeInteger(assetSize) ||
+    assetSize <= 0
+  ) {
+    throw new Error(`Invalid assetSize '${assetSize}'.`);
+  }
+  if (assetSize > MAX_INSTALLABLE_JAR_BYTES) {
+    throw new Error(
+      `Managed runtime JAR size ${assetSize} bytes exceeds the CLI download limit of ${MAX_INSTALLABLE_JAR_BYTES} bytes (256 MiB).`,
+    );
   }
   if (!existsSync(manifestPath)) {
     return { pinned: false, reason: 'manifest-absent' };
@@ -934,6 +1069,11 @@ export function verifyPinnedManagedRuntimeBundle({
     throw new Error(`No bundled JavaScript files found under ${distDir}.`);
   }
 
+  // Relies on esbuild's minified object literal emitting these four keys
+  // consecutively in order (schemaVersion, protocolVersion, runtimeVersion,
+  // serverSha256), with or without quotes and optional whitespace. Update
+  // this pattern and the bundle-shape fixtures together if bundler output
+  // formatting changes.
   const pinnedPattern = new RegExp(
     `["']?schemaVersion["']?\\s*:\\s*1\\s*,\\s*["']?protocolVersion["']?\\s*:\\s*${sourceManifest.protocolVersion}\\s*,\\s*["']?runtimeVersion["']?\\s*:\\s*["']${escapeRegExp(expectedRuntimeVersion)}["']\\s*,\\s*["']?serverSha256["']?\\s*:\\s*["']${escapeRegExp(expectedServerSha256)}["']`,
   );
@@ -1033,11 +1173,24 @@ async function runCli(argv) {
   }
 
   if (command === 'pin-manifest') {
+    if (flags['reuse-runtime-version']) {
+      await assertNoDraftRuntimeConflict({
+        repo: flags.repo ?? process.env.GITHUB_REPOSITORY ?? '',
+        releaseTag: flags['release-tag'] ?? '',
+        releaseVersion: flags['release-version'] ?? '',
+        githubToken: process.env.GITHUB_TOKEN ?? '',
+        githubApiUrl:
+          flags['github-api-url'] ??
+          process.env.GITHUB_API_URL ??
+          'https://api.github.com',
+      });
+    }
     const manifestPath = path.resolve(flags.manifest ?? MANIFEST_RELATIVE_PATH);
     const result = pinManagedRuntimeManifest({
       manifestPath,
       runtimeVersion: flags['runtime-version'] ?? '',
       serverSha256: flags['server-sha256'] ?? '',
+      assetSize: Number(flags['asset-size']),
     });
     if (result.pinned) {
       process.stdout.write(
@@ -1046,6 +1199,44 @@ async function runCli(argv) {
     } else {
       process.stdout.write(
         `Skipped pinning ${manifestPath} (${result.reason}).\n`,
+      );
+    }
+    return;
+  }
+
+  if (command === 'compute-input-key') {
+    const result = computeManagedRuntimeInputKey({
+      root: path.resolve(flags.root ?? '.'),
+      ref: flags.ref ?? 'HEAD',
+      workflowRoot: flags['workflow-root']
+        ? path.resolve(flags['workflow-root'])
+        : null,
+      requireUnpinned: flags['require-unpinned'] === 'true',
+    });
+    if (!result.eligible) {
+      throw new Error(
+        `Managed runtime input key unavailable: ${result.reason}`,
+      );
+    }
+    const line = `managed_runtime_input_key=${result.key}`;
+    if (flags['github-output']) {
+      writeFileSync(flags['github-output'], `${line}\n`, { flag: 'a' });
+    } else {
+      process.stdout.write(`${line}\n`);
+    }
+    return;
+  }
+
+  if (command === 'assert-unpinned') {
+    const manifestPath = path.resolve(flags.manifest ?? MANIFEST_RELATIVE_PATH);
+    const result = assertUnpinnedRuntimeManifest({ manifestPath });
+    if (result.checked) {
+      process.stdout.write(
+        `Verified ${manifestPath} is unpinned (protocolVersion=${result.protocolVersion}).\n`,
+      );
+    } else {
+      process.stdout.write(
+        `Skipped unpinned manifest check (${result.reason}).\n`,
       );
     }
     return;
@@ -1098,7 +1289,7 @@ async function runCli(argv) {
   }
 
   throw new Error(
-    `Unknown command '${command ?? ''}'. Expected resolve-reuse | pin-manifest | verify-pinned-bundle | verify-reused-channels.`,
+    `Unknown command '${command ?? ''}'. Expected resolve-reuse | pin-manifest | compute-input-key | assert-unpinned | verify-pinned-bundle | verify-reused-channels.`,
   );
 }
 

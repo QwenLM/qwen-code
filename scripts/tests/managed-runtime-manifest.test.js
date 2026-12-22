@@ -19,6 +19,8 @@ import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   MANIFEST_RELATIVE_PATH,
+  MAX_INSTALLABLE_JAR_BYTES,
+  buildRuntimePinMarker,
   computeManagedRuntimeInputKey,
   extractBuildManagedRuntimeRecipe,
   isCandidateVersionAllowedForChannel,
@@ -350,6 +352,33 @@ esac
       }).key,
     ).not.toBe(baseKey.key);
 
+    // Restore build recipe, change staging script -> MUST invalidate.
+    git(
+      dir,
+      'checkout',
+      '-q',
+      pureTsSha,
+      '--',
+      '.github/scripts/run-release-step.sh',
+      'scripts/managed-runtime-release.js',
+    );
+    writeFileDeep(
+      dir,
+      'scripts/managed-runtime-release.js',
+      '// staging v2 changed\n',
+    );
+    git(dir, 'add', '.');
+    git(dir, 'commit', '-q', '--no-verify', '-m', 'staging script change');
+    const stagingSha = git(dir, 'rev-parse', 'HEAD');
+    expect(
+      computeManagedRuntimeInputKey({
+        root: dir,
+        ref: stagingSha,
+        workflowRoot: dir,
+        requireUnpinned: true,
+      }).key,
+    ).not.toBe(baseKey.key);
+
     // Already-pinned manifest in git must block auto-reuse.
     git(
       dir,
@@ -407,6 +436,12 @@ esac
     const sha10 = sha256(jar10);
     const jarName10 = 'qwen-managed-agent-server-0.30.10.jar';
     const shaLine10 = `${sha10}  ${jarName10}\n`;
+    const targetKey = computeManagedRuntimeInputKey({
+      root: dir,
+      ref: sha03012,
+      workflowRoot: dir,
+      requireUnpinned: true,
+    }).key;
 
     const releases = [
       // Pure-TS release v0.30.11 has NO JAR assets — skipped automatically.
@@ -432,11 +467,16 @@ esac
           },
         ],
       },
-      // Stable v0.30.10 with matching JAR + .sha256 + GitHub digest.
+      // Stable v0.30.10 with matching JAR + .sha256 + GitHub digest + pin marker.
       {
         tag_name: 'v0.30.10',
         draft: false,
         prerelease: false,
+        body: `Release notes\n\n${buildRuntimePinMarker({
+          version: '0.30.10',
+          inputKey: targetKey,
+          jarSha256: sha10,
+        })}\n`,
         assets: [
           {
             name: jarName10,
@@ -470,7 +510,6 @@ esac
       releaseVersion: '0.30.12',
       repo: 'QwenLM/qwen-code',
       fetchImpl: makeMockFetch(routes),
-      fetchTagRefImpl: async (tag) => tag,
       logger: () => {},
     });
     expect(resolved).toMatchObject({
@@ -492,7 +531,6 @@ esac
         repo: 'QwenLM/qwen-code',
         forceRebuild: true,
         fetchImpl: makeMockFetch(routes),
-        fetchTagRefImpl: async (tag) => tag,
         logger: () => {},
       }),
     ).toBeNull();
@@ -523,7 +561,6 @@ esac
           'GET https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100':
             { json: releasesWithDraftJar },
         }),
-        fetchTagRefImpl: async (tag) => tag,
         logger: () => {},
       }),
     ).toBeNull();
@@ -544,7 +581,6 @@ esac
             body: `${'0'.repeat(64)}  ${jarName10}\n`,
           },
         }),
-        fetchTagRefImpl: async (tag) => tag,
         logger: () => {},
       }),
     ).toBeNull();
@@ -577,7 +613,6 @@ esac
           'GET https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100':
             { json: badDigestReleases },
         }),
-        fetchTagRefImpl: async (tag) => tag,
         logger: () => {},
       }),
     ).toBeNull();
@@ -595,129 +630,9 @@ esac
         fetchImpl: async () => {
           throw new TypeError('fetch failed');
         },
-        fetchTagRefImpl: async (tag) => tag,
         logger: () => {},
       }),
     ).toBeNull();
-  });
-
-  it('fetches multiple non-fast-forward and annotated tags from a real shallow clone remote and cleans up scratch refs', async () => {
-    const { dir: srcDir } = initReleaseRepo();
-    git(srcDir, 'tag', '-a', 'v0.30.10', '-m', 'annotated stable 0.30.10');
-
-    // v0.30.11 changes Java (newer candidate that will NOT match HEAD after revert).
-    writeFileDeep(
-      srcDir,
-      'packages/managed-agent-server/src/Main.java',
-      'class Main { int diverged = 1; }',
-    );
-    git(srcDir, 'add', '.');
-    git(srcDir, 'commit', '-q', '--no-verify', '-m', 'java diverged');
-    git(srcDir, 'tag', 'v0.30.11');
-
-    // HEAD reverts Java back to v0.30.10 and edits TS only.
-    writeFileDeep(
-      srcDir,
-      'packages/managed-agent-server/src/Main.java',
-      'class Main {}',
-    );
-    writeFileDeep(
-      srcDir,
-      'packages/cli/src/index.ts',
-      'export const v = 99;\n',
-    );
-    git(srcDir, 'add', '.');
-    git(srcDir, 'commit', '-q', '--no-verify', '-m', 'revert java + ts');
-    const headSha = git(srcDir, 'rev-parse', 'HEAD');
-
-    // Create a bare remote and a depth-1 shallow clone (matching release.yml prepare).
-    const bareDir = makeTempDir('p3-bare-remote-');
-    git(bareDir, 'init', '--bare', '-q');
-    git(bareDir, 'config', 'core.hooksPath', join(bareDir, '.no-hooks'));
-    git(srcDir, 'remote', 'add', 'origin', bareDir);
-    git(srcDir, 'push', '-q', 'origin', 'HEAD:refs/heads/main', '--tags');
-
-    const shallowDir = makeTempDir('p3-shallow-clone-');
-    git(
-      shallowDir,
-      'clone',
-      '-q',
-      '-c',
-      `core.hooksPath=${join(shallowDir, '.no-hooks')}`,
-      '--depth=1',
-      '--no-tags',
-      '--branch',
-      'main',
-      `file://${bareDir}`,
-      '.',
-    );
-
-    const jar10 = makeFakeJarBytes('0.30.10-annotated');
-    const sha10 = sha256(jar10);
-    const jarName10 = 'qwen-managed-agent-server-0.30.10.jar';
-    const shaLine10 = `${sha10}  ${jarName10}\n`;
-    const jar11 = makeFakeJarBytes('0.30.11-diverged');
-    const sha11 = sha256(jar11);
-    const jarName11 = 'qwen-managed-agent-server-0.30.11.jar';
-    const shaLine11 = `${sha11}  ${jarName11}\n`;
-
-    const ghBase10 =
-      'https://github.com/QwenLM/qwen-code/releases/download/v0.30.10';
-    const ossBase10 =
-      'https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/releases/qwen-code/v0.30.10';
-    const releases = [
-      {
-        tag_name: 'v0.30.11',
-        draft: false,
-        prerelease: false,
-        assets: [
-          { name: jarName11, size: jar11.length },
-          { name: `${jarName11}.sha256`, size: shaLine11.length },
-        ],
-      },
-      {
-        tag_name: 'v0.30.10',
-        draft: false,
-        prerelease: false,
-        assets: [
-          { name: jarName10, size: jar10.length, digest: `sha256:${sha10}` },
-          { name: `${jarName10}.sha256`, size: shaLine10.length },
-        ],
-      },
-    ];
-
-    const resolved = await resolveReusableManagedRuntime({
-      root: shallowDir,
-      ref: headSha,
-      workflowRoot: shallowDir,
-      npmTag: 'latest',
-      releaseTag: 'v0.30.12',
-      releaseVersion: '0.30.12',
-      repo: 'QwenLM/qwen-code',
-      fetchImpl: makeMockFetch({
-        'GET https://api.github.com/repos/QwenLM/qwen-code/releases?per_page=100':
-          { json: releases },
-        [`GET ${ghBase10}/${jarName10}.sha256`]: { body: shaLine10 },
-        [`HEAD ${ghBase10}/${jarName10}`]: { body: jar10 },
-        [`GET ${ossBase10}/${jarName10}.sha256`]: { body: shaLine10 },
-        [`HEAD ${ossBase10}/${jarName10}`]: { body: jar10 },
-      }),
-      logger: () => {},
-    });
-    expect(resolved).toMatchObject({
-      runtimeVersion: '0.30.10',
-      serverSha256: sha10,
-      assetSize: jar10.length,
-      sourceTag: 'v0.30.10',
-    });
-
-    // Scratch ref must be cleaned up after resolution.
-    const leftoverRef = spawnSync(
-      'git',
-      ['show-ref', '--verify', 'refs/tmp/managed-runtime-reuse-candidate'],
-      { cwd: shallowDir, encoding: 'utf8' },
-    );
-    expect(leftoverRef.status).not.toBe(0);
   });
 
   it('streams and cryptographically verifies reused JAR bytes on both channels, rejecting same-length tampering, bad ZIP magic, and retrying transient 404s', async () => {
@@ -829,6 +744,7 @@ esac
         manifestPath: sourceManifest,
         runtimeVersion: '0.30.10',
         serverSha256: digest,
+        assetSize: 1024,
       }),
     ).toEqual({ pinned: false, reason: 'manifest-absent' });
 
@@ -857,6 +773,7 @@ esac
           MANAGED_RUNTIME_MANIFEST_PATH: sourceManifest,
           RUNTIME_VERSION: '0.30.10',
           RUNTIME_SHA256: digest,
+          RUNTIME_SIZE: '1024',
         },
       },
     );
@@ -874,6 +791,7 @@ esac
         manifestPath: sourceManifest,
         runtimeVersion: '0.30.10',
         serverSha256: digest,
+        assetSize: 1024,
       }).pinned,
     ).toBe(true);
     expect(() =>
@@ -881,8 +799,26 @@ esac
         manifestPath: sourceManifest,
         runtimeVersion: '0.30.11',
         serverSha256: digest,
+        assetSize: 1024,
       }),
     ).toThrow(/already pinned/);
+    // Size boundary: exactly 256 MiB passes, 256 MiB + 1 byte fails closed.
+    expect(
+      pinManagedRuntimeManifest({
+        manifestPath: sourceManifest,
+        runtimeVersion: '0.30.10',
+        serverSha256: digest,
+        assetSize: MAX_INSTALLABLE_JAR_BYTES,
+      }).pinned,
+    ).toBe(true);
+    expect(() =>
+      pinManagedRuntimeManifest({
+        manifestPath: sourceManifest,
+        runtimeVersion: '0.30.10',
+        serverSha256: digest,
+        assetSize: MAX_INSTALLABLE_JAR_BYTES + 1,
+      }),
+    ).toThrow(/exceeds the CLI download limit/);
 
     // Bundle verification rejects missing dist manifest, unpinned bundle, and mismatched chunk.
     writeFileDeep(

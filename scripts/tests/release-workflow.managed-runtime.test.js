@@ -175,6 +175,8 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
       has_runtime: '${{ steps.build.outputs.has_runtime }}',
       artifact_id: '${{ steps.upload.outputs.artifact-id }}',
       asset_sha256: '${{ steps.build.outputs.asset_sha256 }}',
+      asset_size: '${{ steps.build.outputs.asset_size }}',
+      input_key: '${{ steps.build.outputs.managed_runtime_input_key }}',
     });
   });
 
@@ -297,6 +299,25 @@ describe('release.yml Managed runtime P1 workflow structure & security boundarie
     );
     // Pre-build reused channel check streams the full JAR bytes before pinning.
     expect(steps[verifyReusedPreBuild].env.STREAM_JAR).toBe('true');
+    // Pin step passes write-scoped token and size/reuse inputs so reuse mode
+    // can authoritatively check draft conflicts and both paths enforce the CLI size limit.
+    expect(steps[pinManifest].env.GITHUB_TOKEN).toBe('${{ github.token }}');
+    expect(steps[pinManifest].env.REUSE_RUNTIME_VERSION).toBe(
+      '${{ needs.prepare.outputs.managed_runtime_reuse_version }}',
+    );
+    expect(steps[pinManifest].env.RUNTIME_SIZE).toContain(
+      'needs.build_managed_runtime.outputs.asset_size',
+    );
+    // Draft staging and final publish verify the runtime pin marker.
+    expect(steps[stageDraft].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
+      '${{ needs.build_managed_runtime.outputs.input_key }}',
+    );
+    expect(steps[ghPublish].env.MANAGED_RUNTIME_INPUT_KEY).toBe(
+      '${{ needs.build_managed_runtime.outputs.input_key }}',
+    );
+    expect(steps[ghPublish].env.MANAGED_RUNTIME_SHA256).toBe(
+      '${{ needs.build_managed_runtime.outputs.asset_sha256 }}',
+    );
     // OIDC step uses exact sts.aliyuncs.com audience and is scoped to official non-dry-run fresh builds.
     expect(steps[ossAuth].with.audience).toBe('sts.aliyuncs.com');
     expect(steps[ossAuth].if).toContain(
