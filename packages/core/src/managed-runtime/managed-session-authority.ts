@@ -144,6 +144,7 @@ import {
   managedSessionActivationStateFrom,
   managedSessionCommandKey,
   type ManagedSessionActivationState,
+  type ManagedSessionAppendOptions,
   type ManagedSessionCommitProof,
   type ManagedSessionCommitReceipt,
   type ManagedSessionCommittedTransaction,
@@ -1378,9 +1379,16 @@ export class LocalManagedSessionAuthority {
     command: ManagedSessionCommand,
     event: (sequence: number) => unknown,
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionCommitReceipt> {
     return this.runSerial(() =>
-      this.commit(command, [event(this.committed + 1)], [actor]),
+      this.commit(
+        command,
+        [event(this.committed + 1)],
+        [actor],
+        undefined,
+        options,
+      ),
     );
   }
 
@@ -3770,6 +3778,14 @@ export class LocalManagedSessionAuthority {
     return this.runSerial(async () => undefined);
   }
 
+  /**
+   * Sends commits the store holds for a later one. A caller about to act
+   * outside the Harness on what it committed calls this first.
+   */
+  async sendHeldCommits(): Promise<void> {
+    await this.journal.sendHeldCommits?.();
+  }
+
   private runSerial<T>(operation: () => Promise<T>): Promise<T> {
     if (this.retirementPreparation) {
       return Promise.reject(
@@ -3859,6 +3875,7 @@ export class LocalManagedSessionAuthority {
     values: readonly unknown[],
     actors: readonly ManagedSessionActor[],
     extension?: { readonly eventId: string; readonly apply: () => void },
+    options?: ManagedSessionAppendOptions,
   ): Promise<ManagedSessionCommitReceipt> {
     this.assertCommandWritable(command);
     const key = managedSessionCommandKey(command.operation, command.commandId);
@@ -4014,7 +4031,7 @@ export class LocalManagedSessionAuthority {
     // Events first, marker last: a crash before the marker leaves the
     // transaction invisible rather than half applied.
     try {
-      await this.journal.appendTransaction(records, parsed);
+      await this.journal.appendTransaction(records, parsed, options);
       this.lastRecordUuid = lastRecordUuid;
     } catch (cause) {
       if (

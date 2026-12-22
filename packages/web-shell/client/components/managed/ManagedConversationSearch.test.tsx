@@ -432,6 +432,76 @@ it('prevents Escape from arming or cancelling an active turn while the search di
   expect(onCancel).not.toHaveBeenCalled();
 });
 
+it('scrolls the active result only when the active descendant changes and invalidates cached matches on content or role updates', async () => {
+  const scrollIntoView = vi.fn();
+  const descriptor = Object.getOwnPropertyDescriptor(
+    Element.prototype,
+    'scrollIntoView',
+  );
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    writable: true,
+    value: scrollIntoView,
+  });
+  try {
+    const messages = [
+      userMessage('m-1', 'alpha target'),
+      assistantMessage('m-2', 'beta target'),
+      assistantMessage('m-3', 'gamma pending'),
+    ];
+    await renderSearch({ messages });
+    await openDialog();
+    await setQuery('target');
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Assistantbeta target',
+    ]);
+    expect(scrollIntoView).toHaveBeenCalled();
+    scrollIntoView.mockClear();
+
+    await renderSearch({
+      messages: [
+        messages[0]!,
+        { ...messages[1]!, content: 'beta target streaming delta' },
+        { ...messages[2]!, content: 'gamma target arrived' },
+      ],
+    });
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Assistantbeta target streaming delta',
+      'Assistantgamma target arrived',
+    ]);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    await renderSearch({
+      messages: [
+        messages[0]!,
+        { ...messages[1]!, content: 'beta rewritten without keyword' },
+        userMessage('m-3', 'gamma target arrived'),
+      ],
+    });
+    expect(getResultOptions().map((option) => option.textContent)).toEqual([
+      'Youalpha target',
+      'Yougamma target arrived',
+    ]);
+    expect(scrollIntoView).not.toHaveBeenCalled();
+
+    const input = getSearchInput()!;
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    expect(scrollIntoView).toHaveBeenCalled();
+  } finally {
+    if (descriptor) {
+      Object.defineProperty(Element.prototype, 'scrollIntoView', descriptor);
+    } else {
+      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    }
+  }
+});
+
 it('debounces older-page scans, merges multi-page transcript events in chronological order, and aborts stale scans', async () => {
   const page1 = deferred<ManagedAgentSessionTranscript>();
   const page2 = deferred<ManagedAgentSessionTranscript>();

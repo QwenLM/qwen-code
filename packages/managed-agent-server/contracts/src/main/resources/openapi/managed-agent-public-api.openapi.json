@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Qwen Managed Agent Public and WebShell API",
-    "version": "1.151.0",
+    "version": "1.155.0",
     "description": "Canonical first-release contract for the public Managed Agent resources and the WebShell adapter. Implemented routes and fields describe the current matching Server, Broker, Harness and WebShell build. Partial entries have remaining implementation or contract-test work; planned entries are not current server capabilities and must be excluded from production SDKs. REST Turn submission and cancellation return the durable operation identifier and its persisted admission and delivery state. Session-list cursors are bound to the normalized archive state and title query. Earlier development API shapes, checkpoints and database catalogs are unsupported; initialize fresh state for this build. Runtime feature capabilities and deployment policy still govern optional execution modes. Public conversation history reads directly from mutable message projections; persisted conversation snapshots and fixed-content paging are no longer provided. Retained removed MCP-management entries stay in the response snapshot: only non-removed entries count toward the 32-server selection capacity, so the servers array may exceed 32 while preserving tombstones."
   },
   "servers": [
@@ -1665,6 +1665,47 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/WebShellSessionPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLarge"
+          }
+        }
+      }
+    },
+    "/api/agent/web-shell/v1/sessions/search": {
+      "post": {
+        "tags": ["WebShell"],
+        "operationId": "webShellSearchSessions",
+        "x-qwen-implementation-status": "implemented",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WebShellSessionSearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Authorized WebShell sessions matching the query by title or message content.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WebShellSessionSearchResponse"
                 }
               }
             }
@@ -6610,6 +6651,62 @@
           }
         },
         "x-qwen-implementation-status": "partial"
+      }
+    },
+    "/v1/agents/sessions/{sessionId}/user-messages/{messageId}": {
+      "get": {
+        "operationId": "getUserMessage",
+        "tags": ["Public Resources"],
+        "summary": "Look up the read-only consumption receipt of a queued user message",
+        "description": "Read-only, side-effect-free lookup of a single queued user message receipt by Session ID and message ID, including consumed and withdrawn records that have left the active queue. Returns the latest persisted state (reporting recovery_blocked for unconfirmed claims whose Turn reached COMPLETED, FAILED, or CANCELLED without mutating the queue), queue sequence, revision, associated Turn ID when known, and committed journal event sequence when consumed. Omits the message body. Requires an authenticated actor with tenant and Session read access (including closed and archived Sessions); returns 404 session_not_found when the Session is missing, deleted, or unreadable, and 404 user_message_not_found when the message ID does not exist in the Session.",
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Read-only consumption receipt for the queued user message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserMessageReceipt"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        },
+        "x-qwen-implementation-status": "implemented"
       }
     },
     "/api/agent/web-shell/v1/user-messages/query": {
@@ -13410,6 +13507,100 @@
             "type": ["string", "null"],
             "maxLength": 512,
             "description": "Case-insensitive literal title substring, with surrounding whitespace stripped. Empty means no title filter; %, _ and backslash are literal. Applied before pagination. Cursors are bound to the stripped query and archiveState; listing is not a snapshot across title or archive changes."
+          }
+        }
+      },
+      "WebShellSessionSearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["query"],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "Case-insensitive literal search query matched against session titles and user/assistant message text."
+          },
+          "archiveState": {
+            "type": ["string", "null"],
+            "enum": ["unarchived", "archived", "all", null],
+            "default": "all",
+            "description": "Filter by session archive state. Omission defaults to all readable, undeleted sessions."
+          },
+          "workspaceId": {
+            "type": ["string", "null"],
+            "maxLength": 512,
+            "description": "Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly."
+          },
+          "unassignedOnly": {
+            "type": ["boolean", "null"],
+            "default": false,
+            "description": "When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId."
+          },
+          "limit": {
+            "type": ["integer", "null"],
+            "minimum": 1,
+            "maximum": 50,
+            "default": 20
+          }
+        }
+      },
+      "WebShellSessionSearchMatch": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field"],
+        "properties": {
+          "field": {
+            "type": "string",
+            "enum": ["title", "content"]
+          },
+          "snippet": {
+            "type": ["string", "null"],
+            "description": "Plain-text excerpt around the content match, or null for title matches."
+          },
+          "matchStart": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Inclusive UTF-16 char offset of the match start within snippet, or null for title matches."
+          },
+          "matchEnd": {
+            "type": ["integer", "null"],
+            "minimum": 0,
+            "description": "Exclusive UTF-16 char offset of the match end within snippet, or null for title matches."
+          },
+          "role": {
+            "type": ["string", "null"],
+            "enum": ["user", "assistant", null],
+            "description": "Message role for content matches, or null for title matches."
+          }
+        }
+      },
+      "WebShellSessionSearchHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["session", "match"],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/WebShellSession"
+          },
+          "match": {
+            "$ref": "#/components/schemas/WebShellSessionSearchMatch"
+          }
+        }
+      },
+      "WebShellSessionSearchResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["data", "truncated"],
+        "properties": {
+          "data": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WebShellSessionSearchHit"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },
@@ -21521,6 +21712,56 @@
           }
         }
       },
+      "UserMessageReceipt": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Read-only consumption receipt for a single queued user message, without the message body.",
+        "required": [
+          "id",
+          "sequence",
+          "revision",
+          "state",
+          "turnId",
+          "consumedSequence"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "sequence": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 1
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "claimed",
+              "recovery_blocked",
+              "consumed",
+              "withdrawn"
+            ]
+          },
+          "turnId": {
+            "type": ["string", "null"],
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "consumedSequence": {
+            "type": ["integer", "null"],
+            "format": "int64",
+            "minimum": 1
+          }
+        }
+      },
       "UserMessageSnapshot": {
         "type": "object",
         "required": ["paused", "messages"],
@@ -22808,6 +23049,24 @@
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 9007199254740991
+              },
+              "totalTimedGenerationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs."
+              },
+              "totalOutputSpeedTokens": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed."
+              },
+              "totalOutputSpeedDurationMs": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991,
+                "description": "Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed."
               }
             }
           },
@@ -22864,7 +23123,7 @@
         "properties": {
           "version": {
             "type": "integer",
-            "const": 1
+            "enum": [1, 2]
           },
           "snapshotRevision": {
             "type": "integer",
@@ -23499,6 +23758,12 @@
           },
           "rollup": {
             "$ref": "#/components/schemas/ManagedDiagnosticStatsRollup"
+          },
+          "promptCount": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991,
+            "description": "Authoritative user turn count recorded for this Session in ma_turn."
           },
           "statistics": {
             "anyOf": [
@@ -24180,7 +24445,7 @@
             ]
           },
           "limit": {
-            "description": "Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with hasMore set and nextCursor omitted.",
+            "description": "Maximum items to return. Defaults to 20 when paginating without turnIds. When turnIds is supplied and limit is omitted, all matching requested turnIds (up to 100) are returned; when both turnIds and limit are provided, results are capped at limit with nextCursor omitted and hasMore set to true only when matches exceed limit.",
             "anyOf": [
               {
                 "type": "integer",

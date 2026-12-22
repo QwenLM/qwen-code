@@ -43,6 +43,7 @@ import {
   readManagedBranchCheckpoint,
 } from './managed-session-resources.js';
 import type {
+  ManagedSessionAppendOptions,
   ManagedSessionJournalScan,
   ManagedSessionResourceStore,
 } from './managed-session-storage.js';
@@ -371,6 +372,7 @@ export class ManagedSessionMessageProjection {
       diagnostics?: readonly ManagedInvocationObservation[];
     },
     actor: ManagedSessionActor,
+    options?: ManagedSessionAppendOptions,
   ): Promise<{ receipt: ManagedSessionCommitReceipt; messageId: string }> {
     const record = input.record;
     if (typeof record.uuid !== 'string' || record.uuid.length === 0) {
@@ -422,6 +424,7 @@ export class ManagedSessionMessageProjection {
         },
       }),
       actor,
+      options,
     );
     return { receipt, messageId: record.uuid };
   }

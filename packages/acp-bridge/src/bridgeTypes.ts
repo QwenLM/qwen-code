@@ -54,7 +54,7 @@ import type {
   SessionReplaySnapshot,
   SubscribeOptions,
 } from './eventBus.js';
-import type { PermissionPolicy } from './permission.js';
+import type { PermissionPolicy } from './permission/permission.js';
 import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
@@ -63,11 +63,11 @@ import type {
   SessionArtifactListFilter,
   SessionArtifactMutationResult,
   SessionArtifactsEnvelope,
-} from './sessionArtifacts.js';
+} from './session/sessionArtifacts.js';
 import type {
   SessionAttachmentReference,
   SessionAttachmentUploadMetadata,
-} from './sessionAttachments.js';
+} from './session/sessionAttachments.js';
 import type {
   BridgeModRowAnswer,
   ServeSessionAgentsStatus,
@@ -95,7 +95,7 @@ import type {
 import type {
   SessionStartupConfig,
   SessionStartupConfigApplied,
-} from './session-startup-config.js';
+} from './session/session-startup-config.js';
 
 export interface RewindSnapshotInfo {
   promptId: string;
@@ -1505,6 +1505,20 @@ export interface BridgeSessionCatalogVersion {
 }
 
 /**
+ * In-memory equality token for live workspace session-list summaries.
+ * Unlike {@link BridgeSessionCatalogVersion}, `revision` advances on EVERY
+ * change that can alter `listWorkspaceSessions(workspaceCwd)` output —
+ * including volatile runtime fields (`hasActivePrompt`, `pendingInteractions`,
+ * `activeWorkState`, `clientCount`, `retryStatus`, `turnError`, `artifactCount`,
+ * etc.) and wall-clock `activeWorkState` freshness expiry.
+ */
+export interface BridgeLiveSessionSummaryVersion {
+  readonly generation: string;
+  readonly revision: number;
+  readonly workspaceMatched: boolean;
+}
+
+/**
  * A session's live canonical Goal state, as reported by the `qwen --acp`
  * child. `active` remains as a compatibility projection for existing hosts.
  */
@@ -1655,11 +1669,11 @@ export interface SessionMetadataUpdate {
 export type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 import type {
   SessionRetirementIdentity,
   SessionRetirementReceipt,
-} from './session-retirement.js';
+} from './session/session-retirement.js';
 
 export interface CloseSessionOpts {
   cause?: 'workspace_runtime_stop';
@@ -1707,6 +1721,8 @@ export interface BridgeClientRequestContext {
   shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
+  /** Set only by the authenticated local Desktop HTTP admission path. */
+  localDesktopRequest?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1865,6 +1881,20 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
  */
 export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
   'qwen.daemon.permissionCancelReason';
+
+export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
+
+export interface DesktopProjectRequest {
+  kind: 'empty' | 'existing';
+  path: string;
+  name?: string;
+}
+
+export type DesktopProjectResult =
+  | { cwd: string; displayName?: string }
+  | { error: string };
 /**
  * Request `_meta` key on the child-bound `session/load` / `session/resume`
  * telling the child NOT to emit the restore hint and NOT to skip finalizing
@@ -2996,6 +3026,15 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * call never mutates a previously returned version.
    */
   getSessionCatalogVersion(): BridgeSessionCatalogVersion;
+  /**
+   * Current live-summary revision token for `workspaceCwd`. Callers caching
+   * derived fingerprints of `listWorkspaceSessions(workspaceCwd)` may reuse a
+   * cached value only when the full `(generation, revision, workspaceMatched)`
+   * tuple matches before and after the snapshot read.
+   */
+  getLiveSessionSummaryVersion?(
+    workspaceCwd: string,
+  ): BridgeLiveSessionSummaryVersion;
 
   /**
    * Advance the session-catalog revision. Marks daemon-observed catalog

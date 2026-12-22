@@ -19,6 +19,7 @@ import {
   parseManagedLocalApprovalMode,
   resolveManagedLocalFrontDoorToken,
   validateManagedLocalFlags,
+  validateManagedLocalFrontDoorConfig,
   type ManagedLocalCliArgv,
 } from './managed-local-frontdoor-options.js';
 
@@ -144,7 +145,6 @@ describe('managed-local front-door flag validation', () => {
       '--join=https://example.invalid/join',
       '--agent-host-server=https://example.invalid',
       '--agent-host-workspace-id=ws-1',
-      '--channel=feishu',
       '--enable-session-shell',
       '--external-tool-guard-mode=required',
     ]) {
@@ -427,6 +427,13 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       ['tls-key', ['/k1.pem', '/k2.pem']],
       ['managed-approval-mode', ['default', 'auto-edit']],
       ['managed-data-dir', ['/d1', '/d2']],
+      [
+        'managed-db-url',
+        ['jdbc:mysql://127.0.0.1:3306/a', 'jdbc:mysql://127.0.0.1:3306/b'],
+      ],
+      ['managed-db-username', ['u1', 'u2']],
+      ['managed-db-password', ['p1', 'p2']],
+      ['managed-db-password-file', ['/f1', '/f2']],
     ] as const) {
       expect(() =>
         buildManagedLocalServeOptionsFromArgv(
@@ -434,6 +441,32 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         ),
       ).toThrow(new RegExp(`pass --${flag} once\\.`, 'u'));
     }
+  });
+
+  it('accepts --managed-db-* flags and forwards them into ManagedLocalServeOptions', () => {
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-db-url=jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        '--managed-db-username',
+        'qwen',
+        '--managed-db-password-file',
+        '/private/mysql.pw',
+      ]),
+    ).not.toThrow();
+
+    const mapped = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({
+        'managed-db-url': 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        'managed-db-username': 'qwen',
+        'managed-db-password-file': '/private/mysql.pw',
+      }),
+    );
+    expect(mapped).toMatchObject({
+      databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      databaseUsername: 'qwen',
+      databasePasswordFile: '/private/mysql.pw',
+    });
   });
 
   it('resolves rate-limit env vars through the shared validation pipeline', () => {
@@ -468,6 +501,10 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         '--managed-only',
         '--managed-data-dir=/private/data',
         '--managed-approval-mode=auto-edit',
+        '--managed-db-url=jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        '--managed-db-username=qwen_user',
+        '--managed-db-password=secret',
+        '--managed-db-password-file=/private/data/mysql.pw',
         '--port=8443',
         '--hostname=0.0.0.0',
         '--tls-cert=/etc/tls/cert.pem',
@@ -571,6 +608,10 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         hostname: '0.0.0.0',
         'managed-data-dir': '/private/data',
         'managed-approval-mode': 'auto-edit',
+        'managed-db-url': 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        'managed-db-username': 'qwen_user',
+        'managed-db-password': 'secret',
+        'managed-db-password-file': '/private/data/mysql.pw',
         token: 'custom-secret',
         'tls-cert': '/etc/ssl/cert.pem',
         'tls-key': '/etc/ssl/key.pem',
@@ -585,6 +626,10 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
       managedOnly: true,
       approvalMode: 'auto-edit',
       dataDirectory: '/private/data',
+      databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      databaseUsername: 'qwen_user',
+      databasePassword: 'secret',
+      databasePasswordFile: '/private/data/mysql.pw',
       token: 'custom-secret',
       tlsCert: '/etc/ssl/cert.pem',
       tlsKey: '/etc/ssl/key.pem',
@@ -608,5 +653,49 @@ describe('buildManagedLocalServeOptionsFromArgv & buildFrontDoorRunQwenServeOpti
         /not supported with --managed-only.*legacy Local Daemon/u,
       );
     }
+  });
+
+  it('accepts --channel in both --managed and --managed --managed-only without forwarding it to the legacy daemon', () => {
+    expect(() =>
+      validateManagedLocalFlags(['--managed', '--channel=feishu']),
+    ).not.toThrow();
+    expect(() =>
+      validateManagedLocalFlags([
+        '--managed',
+        '--managed-only',
+        '--channel',
+        'all',
+      ]),
+    ).not.toThrow();
+
+    const defaultManaged = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({ channel: ['feishu', 'ding'] }),
+    );
+    expect(defaultManaged.channelSelection).toEqual({
+      mode: 'names',
+      names: ['feishu', 'ding'],
+    });
+    const validated = validateManagedLocalFrontDoorConfig(
+      defaultManaged,
+      '/workspace',
+    );
+    const frontDoorOptions = buildFrontDoorRunQwenServeOptions(
+      defaultManaged,
+      'tok',
+      '/workspace',
+      validated,
+    );
+    expect(frontDoorOptions.channelSelection).toBeUndefined();
+
+    const managedOnly = buildManagedLocalServeOptionsFromArgv(
+      baseArgv({
+        'managed-only': true,
+        'event-ring-size': DEFAULT_RING_SIZE,
+        'event-ring-max-bytes': DEFAULT_RING_MAX_BYTES,
+        'compacted-replay-max-bytes': DEFAULT_COMPACTED_REPLAY_MAX_BYTES,
+        channel: ['all'],
+      }),
+    );
+    expect(managedOnly.channelSelection).toEqual({ mode: 'all' });
   });
 });

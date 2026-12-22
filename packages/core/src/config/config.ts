@@ -22,7 +22,10 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
-import { getToolApprovalMode } from '../core/permissionFlow.js';
+import {
+  createSessionPermissionManager,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -86,6 +89,8 @@ import type { TeamContext } from '../agents/team/types.js';
 import { BaseLlmClient } from '../core/baseLlmClient.js';
 import { LlmClient } from '../core/client.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+import { registerMcpEventTools } from '../mcp/events/register-event-tools.js';
+import { registerStructuredOutputTool } from '../tools/structured-output-registration.js';
 import type { OutputStyleDefinition } from '../core/output-styles.js';
 import {
   WorkflowModeContext,
@@ -189,6 +194,7 @@ import {
   getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
+  type PermissionRuleSettings,
 } from './approval-mode.js';
 
 // Other modules
@@ -204,9 +210,9 @@ import {
   skillRestrictionNames,
   type SkillLevel,
 } from '../skills/types.js';
-import {
+import type {
   PermissionManager,
-  type ToolRegistrationStatus,
+  ToolRegistrationStatus,
 } from '../permissions/permission-manager.js';
 import {
   type AutoModeDenialState,
@@ -1187,13 +1193,7 @@ export interface ConfigParameters {
    */
   toolSearchThreshold?: number;
   /** Merged permission rules from all sources (settings + CLI args). */
-  permissions?: {
-    allow?: string[];
-    ask?: string[];
-    deny?: string[];
-    /** Settings consumed by the AUTO approval mode classifier. */
-    autoMode?: AutoModeSettings;
-  };
+  permissions?: PermissionRuleSettings;
   /**
    * Optional host policy evaluated with final tool arguments immediately
    * before execution. A configured guard fails closed.
@@ -1361,6 +1361,7 @@ export interface ConfigParameters {
   sessionWorkflowEnabled?: boolean;
   /** Consent gate for the propose_goal tool; see ProposeGoalTool. */
   modelProposedGoals?: ModelProposedGoalsMode;
+  mcpEvents?: boolean;
   artifactEnabled?: boolean;
   /**
    * False for hosts that expose no `record_artifact` tool and forward no
@@ -2856,6 +2857,7 @@ export class Config {
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
+  readonly permissionsAllowOnly: readonly string[];
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -3116,6 +3118,7 @@ export class Config {
   private readonly executionShutdown = new AbortController();
   private executionCleanupPromise?: Promise<void>;
   private readonly modelProposedGoals: ModelProposedGoalsMode;
+  readonly mcpEvents: boolean;
   private asyncUserQuestionHostSupported = false;
   private asyncUserQuestionWaiter?: interaction.Waiter;
   private goalProposalHostSupported = false;
@@ -3398,6 +3401,7 @@ export class Config {
     this.permissionsAllow = params.permissions?.allow || [];
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
+    this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
@@ -3598,6 +3602,7 @@ export class Config {
       params.workflowKeywordTriggerEnabled ?? true;
     this.sessionWorkflowEnabled = params.sessionWorkflowEnabled ?? false;
     this.modelProposedGoals = params.modelProposedGoals ?? 'alwaysAsk';
+    this.mcpEvents = params.mcpEvents ?? false;
     this.skipWorkflowUsageWarning = params.skipWorkflowUsageWarning ?? false;
     this.workflowSizeGuideline = isWorkflowSizeGuideline(
       params.workflowSizeGuideline,
@@ -4385,7 +4390,7 @@ export class Config {
       this.memoryPressureConfig,
     );
 
-    this.permissionManager = new PermissionManager(this);
+    this.permissionManager = createSessionPermissionManager(this);
     this.permissionManager.initialize();
     if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
       this.permissionManager.stripDangerousRulesForAutoMode();
@@ -14049,6 +14054,7 @@ export class Config {
       this,
       this.eventEmitter,
       sendSdkMcpMessage,
+      { forSubAgent: options?.forSubAgent },
     );
     if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
@@ -14073,34 +14079,12 @@ export class Config {
       load: () => Promise<new (config: Config) => T>,
     ) => registerLazy(toolName, async () => new (await load())(this));
 
-    // The synthetic structured_output tool is the terminal contract for
-    // --json-schema runs. It must be registered in BOTH the bare-mode
-    // branch and the regular branch — without it the model can't finish
-    // a structured run, so omitting either branch causes
-    // `qwen [--bare] --json-schema X -p "..."` to loop until
-    // maxSessionTurns and exit via the "plain text" failure path. Hoisted
-    // out of the two branches so the dynamic-import factory shape stays
-    // in sync between them.
-    //
-    // Skipped when building a subagent-context registry. `this.jsonSchema`
-    // propagates through Config derivation, but only `runNonInteractive`'s
-    // main and drain loops detect a successful structured_output call as
-    // terminal. A subagent that called the tool would receive the
-    // "Session will end now" llmContent, then keep running because its
-    // own loop has no termination handler — wasted tokens with no
-    // structured payload surfacing on stdout. Strip the registration in
-    // those contexts.
-    const registerStructuredOutputIfRequested = async (): Promise<void> => {
-      if (!this.jsonSchema) return;
-      if (options?.forSubAgent) return;
-      const schema = this.jsonSchema;
-      await registerLazy(ToolNames.STRUCTURED_OUTPUT, async () => {
-        const { SyntheticOutputTool } = await import(
-          '../tools/syntheticOutput.js'
-        );
-        return new SyntheticOutputTool(schema);
-      });
-    };
+    const registerStructuredOutputIfRequested = () =>
+      registerStructuredOutputTool(
+        this.jsonSchema,
+        options?.forSubAgent,
+        registerLazy,
+      );
 
     const registerGoalWorkerTools = async (): Promise<void> => {
       if (options?.forSubAgent) return;
@@ -14136,6 +14120,7 @@ export class Config {
     };
 
     const registerHostSessionTools = async (): Promise<void> => {
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
       if (this.isTodoWriteEnabled()) {
         await registerLazy(ToolNames.TODO_WRITE, async () => {
           const { TodoWriteTool } = await import('../tools/todoWrite.js');

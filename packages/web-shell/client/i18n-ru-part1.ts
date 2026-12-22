@@ -1,11 +1,13 @@
 import { ruPlural } from './utils/plural.js';
 import { OAUTH_SESSION_MESSAGES_RU } from './components/oauth-session-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_RU } from './components/remote-access-approval-messages.js';
 
 export const RU_PART1: Record<
   string,
   string | ((vars?: Record<string, string | number>) => string)
 > = {
   ...OAUTH_SESSION_MESSAGES_RU,
+  ...REMOTE_ACCESS_APPROVAL_MESSAGES_RU,
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
       `Недельный лимит кредитов исчерпан.${v?.['reset'] ?? ''} Можно подождать или выполнить /upgrade, чтобы получить больше кредитов.`,
@@ -208,6 +210,8 @@ export const RU_PART1: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'цитата', 'цитаты', 'цитат')}`,
   'daemon.connection.paused':
     'Сервис недоступен. Автообновление приостановлено на время переподключения.',
+  'daemon.connection.offline':
+    'Нет подключения к сети. Соединение восстановится автоматически, когда сеть появится.',
   'daemon.connection.authRequired':
     'Ошибка аутентификации сервиса. Проверьте учётные данные; автообновление приостановлено.',
   'daemon.connection.unavailable': 'Сервис недоступен.',
@@ -250,6 +254,8 @@ export const RU_PART1: Record<
   'managed.more': 'Загрузить ещё',
   'managed.titleSearch': 'Поиск по заголовкам сессий',
   'managed.titleSearchPlaceholder': 'Фильтр по заголовку…',
+  'managed.searchTruncated':
+    'Показаны первые совпадения. Уточните запрос, чтобы увидеть больше.',
   'managed.prompt': 'Сообщение управляемому агенту',
   'managed.queue.title': 'Сообщения в очереди',
   'managed.queue.paused': 'Пауза',

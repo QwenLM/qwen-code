@@ -5,6 +5,8 @@
  */
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export { previewSessionBundle } from './session-portability/session-bundle.js';
+export type * from './session-portability/types.js';
 export {
   SESSION_SUPERVISOR_CATEGORIES,
   SESSION_SUPERVISOR_LIMIT,
@@ -18,8 +20,11 @@ export type {
   DaemonInboxAnalysis,
   DaemonInboxAuditEntry,
   DaemonInboxAuditStatus,
+  DaemonInboxAutopilotResult,
+  DaemonInboxAutopilotStatus,
   DaemonInboxEvent,
   DaemonInboxExecuteResult,
+  DaemonInboxExecutionSource,
   DaemonInboxPlanStats,
   DaemonInboxProposedAction,
   DaemonInboxUndoResult,
@@ -162,6 +167,7 @@ export {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   createDaemonAuthState,
   createDaemonSessionViewState,
   isDaemonEventType,
@@ -178,10 +184,14 @@ export {
   reduceDaemonSessionEvents,
 } from './events.js';
 export {
+  DaemonSseIdleTimeoutError,
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type NamedSseFrame,
+  type SseStreamOptions,
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
@@ -440,6 +450,7 @@ export type {
   DaemonPendingPromptCompletedData,
   DaemonPendingPromptCompletedEvent,
   DaemonPendingPromptEvent,
+  DaemonWorkspaceRegistrationChangedEvent,
   DaemonSessionUpdateData,
   DaemonSessionUpdateEvent,
   DaemonSessionViewState,
@@ -774,6 +785,8 @@ export type {
   DaemonSessionPrEnableAutoMergeOptions,
   DaemonSessionPrEnableAutoMergeResult,
   DaemonSessionPrInfo,
+  DaemonSessionPrMergeCommitDefault,
+  DaemonSessionPrMergeDefaultCommitMessages,
   DaemonSessionPrMergeInfo,
   DaemonSessionPrMergeMethod,
   DaemonSessionPrMergeOptions,
@@ -822,6 +835,8 @@ export type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
+  DaemonWorkspaceSessionContext,
+  DaemonWorkspaceSessionGoal,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,
@@ -1246,6 +1261,7 @@ export {
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
 } from './capabilities.js';
 export {
   isDaemonPrAutomationReport,
@@ -1305,6 +1321,22 @@ export {
   type DaemonWorkspacePrDecisionOptions,
   type DaemonWorkspacePrSelectorOptions,
 } from './workspace-pr-decision.js';
+export {
+  isDaemonGitHubPrDiscussionResponse,
+  isDaemonWorkspacePrCreateCommentResult,
+  type DaemonGitHubPrDiscussion,
+  type DaemonGitHubPrDiscussionComment,
+  type DaemonGitHubPrDiscussionResponse,
+  type DaemonGitHubPrReviewThread,
+  type DaemonGitHubPrReviewThreadComment,
+  type DaemonWorkspacePrCreateCommentRequest,
+  type DaemonWorkspacePrCreateCommentResult,
+} from './workspace-pr-discussion-types.js';
+export {
+  createWorkspaceGitHubPrComment,
+  fetchWorkspaceGitHubPrDiscussion,
+  type DaemonWorkspacePrDiscussionOptions,
+} from './workspace-pr-discussion.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,

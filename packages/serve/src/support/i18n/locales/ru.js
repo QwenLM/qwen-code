@@ -2624,6 +2624,8 @@ export default {
   'toolDisplayName.ExitWorktree': 'Выйти из Worktree',
   'toolDisplayName.Workflow': 'Рабочий процесс',
   'toolDisplayName.ReadMcpResource': 'Чтение ресурса MCP',
+  'toolDisplayName.McpEvents': 'Просмотр событий MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Подписка на событие MCP',
   'toolDisplayName.ImageGen': 'Генерация изображения',
   'toolDisplayName.DownsampleImage': 'Понизить разрешение изображения',
   'toolDisplayName.DownscaleVideo': 'Понизить разрешение видео',
