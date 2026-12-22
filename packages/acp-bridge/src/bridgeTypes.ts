@@ -388,7 +388,6 @@ export interface BridgeSpawnRequest {
    * with a freshly stamped id.
    */
   clientId?: string;
-  /** Server-derived SHA-256 digest of `X-Qwen-Client-Proof`. Never read from JSON body. */
   /**
    * Per-request override for `sessionScope`. When set, takes precedence
    * over the bridge-wide default (`BridgeOptions.sessionScope`). When

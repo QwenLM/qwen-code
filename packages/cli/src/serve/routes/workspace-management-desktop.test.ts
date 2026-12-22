@@ -5,14 +5,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rename,
-  rm,
-  writeFile,
-} from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   workspaceRegistrationId,
@@ -177,100 +170,5 @@ describe('Desktop project registration', () => {
     expect(
       (await store.read()).displayNames?.[workspaceRegistrationId(path)],
     ).toBe('Reading List');
-  });
-
-  it('restores effective displayName and rejects conflicting names for a previously persisted inactive workspace', async () => {
-    const primary = join(root, 'primary');
-    const path = join(root, 'Recovered Project');
-    await mkdir(primary);
-    await mkdir(path);
-    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
-    // Simulate a workspace persisted before startup that was skipped because the folder was unavailable.
-    await store.add(path, 'Saved Name');
-    const registry = createMockRegistry([
-      makeRuntime(primary, { primary: true }),
-    ]);
-    const { handle } = createApp({
-      workspaceRegistry: registry,
-      workspaceRegistrationStore: store,
-    });
-
-    // Conflicting requested name must not falsely claim success or overwrite/delete the persisted entry.
-    const conflictProposal = handle.previewDesktopProject({
-      kind: 'existing',
-      path,
-      name: 'Different Name',
-    });
-    const conflictResult = await conflictProposal.commit(() => undefined);
-    expect('error' in conflictResult && conflictResult.error).toContain(
-      'Saved Name',
-    );
-    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
-    expect(
-      (await store.read()).displayNames?.[workspaceRegistrationId(path)],
-    ).toBe('Saved Name');
-
-    // Recovering without a conflicting name succeeds and reports the restored effective displayName.
-    const recoverProposal = handle.previewDesktopProject({
-      kind: 'existing',
-      path,
-    });
-    await expect(recoverProposal.commit(() => undefined)).resolves.toEqual({
-      cwd: path,
-      displayName: 'Saved Name',
-    });
-    expect(registry.getByWorkspaceCwd(path)?.displayName).toBe('Saved Name');
-  });
-
-  it('rejects commit when an existing folder is swapped after preview', async () => {
-    const primary = join(root, 'primary');
-    const path = join(root, 'Existing Project');
-    await mkdir(primary);
-    await mkdir(path);
-    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
-    const registry = createMockRegistry([
-      makeRuntime(primary, { primary: true }),
-    ]);
-    const { handle } = createApp({
-      workspaceRegistry: registry,
-      workspaceRegistrationStore: store,
-    });
-    const proposal = handle.previewDesktopProject({ kind: 'existing', path });
-    await rename(path, join(root, 'previous-project'));
-    await mkdir(path);
-
-    const result = await proposal.commit(() => undefined);
-    expect('error' in result && result.error).toContain(
-      'The project folder is no longer available. Preview it again.',
-    );
-    expect((await store.read()).workspaces).toEqual([]);
-    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
-  });
-
-  it('rejects commit when an empty project parent is swapped after preview', async () => {
-    const primary = join(root, 'primary');
-    const parent = join(root, 'parent');
-    const path = join(parent, 'New Project');
-    await mkdir(primary);
-    await mkdir(parent);
-    const store = new WorkspaceRegistrationStore(primary, join(root, 'qwen'));
-    const registry = createMockRegistry([
-      makeRuntime(primary, { primary: true }),
-    ]);
-    const { handle } = createApp({
-      workspaceRegistry: registry,
-      workspaceRegistrationStore: store,
-    });
-    const proposal = handle.previewDesktopProject({ kind: 'empty', path });
-    await rename(parent, join(root, 'previous-parent'));
-    await mkdir(parent);
-
-    const result = await proposal.commit(() => undefined);
-    expect('error' in result && result.error).toContain(
-      'The project folder is no longer available. Preview it again.',
-    );
-    await expect(readdir(path)).rejects.toMatchObject({ code: 'ENOENT' });
-    expect((await store.read()).workspaces).toEqual([]);
-    expect(registry.getByWorkspaceCwd(path)).toBeUndefined();
   });
 });

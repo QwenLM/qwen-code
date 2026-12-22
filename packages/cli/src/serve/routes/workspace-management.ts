@@ -287,10 +287,6 @@ type WorkspaceResponse = {
   status(code: number): { json(body: Record<string, unknown>): unknown };
 };
 
-// Only thrown on the in-process Desktop path, which needs the persisted name to
-// retry with; the generic mapping below would hide it behind a store error.
-class DesktopProjectNameConflictError extends Error {}
-
 export interface WorkspaceManagementHandle {
   previewDesktopProject: NonNullable<BridgeOptions['previewDesktopProject']>;
   sealAndWait(): Promise<void>;
@@ -1988,17 +1984,6 @@ export function registerWorkspaceManagementRoutes(
               }
             } else {
               await restorePersistedDisplayName(runtime, canonical);
-              if (
-                desktop &&
-                displayName !== undefined &&
-                runtime.displayName !== displayName
-              ) {
-                throw new DesktopProjectNameConflictError(
-                  runtime.displayName !== undefined
-                    ? `Workspace is already registered as "${runtime.displayName}". Retry without a conflicting name to restore it.`
-                    : 'Workspace already has a persisted registration without a custom name. Retry without a name to restore it.',
-                );
-              }
             }
           } catch (err) {
             persistenceFailed = true;
@@ -2110,11 +2095,6 @@ export function registerWorkspaceManagementRoutes(
         res.status(409).json({
           error: err.message,
           code: 'workspace_memory_path_collision',
-        });
-      } else if (err instanceof DesktopProjectNameConflictError) {
-        res.status(409).json({
-          error: err.message,
-          code: 'workspace_display_name_conflict',
         });
       } else if (persistenceFailed) {
         if (sendStoreCapacityError(res, err)) return;
