@@ -1510,10 +1510,23 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
       : [];
     const replayedInputAnnotations =
       savedInputAnnotationList.filter(isObjectRecord);
+    const omitted = payload?.['omittedArtifacts'];
+    const sessionArtifacts = Array.isArray(omitted)
+      ? omitted.flatMap((item: unknown) => {
+          if (!isObjectRecord(item)) return [];
+          const { title, artifactId, reason } = item;
+          return typeof title === 'string' &&
+            typeof artifactId === 'string' &&
+            typeof reason === 'string'
+            ? [{ title, metadata: { artifactId, portableStatus: reason } }]
+            : [];
+        })
+      : [];
     const userMeta: UpdateMetaOptions = {
       ...meta,
       extra: {
         ...meta.extra,
+        ...(sessionArtifacts.length ? { sessionArtifacts } : {}),
         ...(typeof record.daemonPromptId === 'string' &&
         record.daemonPromptId.trim().length > 0
           ? { promptId: record.daemonPromptId }
@@ -1884,6 +1897,9 @@ class DefaultTranscriptReplayMachine implements TranscriptReplayMachine {
           ? { agent: agentIdentityFromTaskExecution(resultDisplay) }
           : {}),
         ...meta,
+        ...(result?.['status'] === 'cancelled' && toolName.startsWith('mcp__')
+          ? { extra: { ...meta.extra, wasCancelled: true } }
+          : {}),
       }),
     );
 
