@@ -15,6 +15,23 @@ describe('Hosted Turn model selection', () => {
     ).toEqual({ modelId: 'configured-model', revision: 1 });
   });
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'accepts canonical reasoningEffort=%s alongside modelId and revision',
+    (reasoningEffort) => {
+      expect(
+        parseHostedModelSelection({
+          modelId: 'configured-model',
+          revision: 2,
+          reasoningEffort,
+        }),
+      ).toEqual({
+        modelId: 'configured-model',
+        revision: 2,
+        reasoningEffort,
+      });
+    },
+  );
+
   it.each([
     null,
     [],
@@ -28,6 +45,13 @@ describe('Hosted Turn model selection', () => {
     { modelId: '\nmodel', revision: 1 },
     { modelId: '中'.repeat(171), revision: 1 },
     { modelId: 'model', revision: 1, apiKey: 'unexpected' },
+    { modelId: 'model', revision: 1, reasoningEffort: null },
+    { modelId: 'model', revision: 1, reasoningEffort: '' },
+    { modelId: 'model', revision: 1, reasoningEffort: 'none' },
+    { modelId: 'model', revision: 1, reasoningEffort: 'default' },
+    { modelId: 'model', revision: 1, reasoningEffort: 'HIGH' },
+    { modelId: 'model', revision: 1, reasoningEffort: 'med' },
+    { modelId: 'model', revision: 1, reasoningEffort: 1 },
   ])('rejects malformed selections (%j)', (value) => {
     expect(() => parseHostedModelSelection(value)).toThrow(
       'Invalid Hosted model selection',
