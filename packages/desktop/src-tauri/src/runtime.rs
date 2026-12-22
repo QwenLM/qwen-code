@@ -1,4 +1,6 @@
 use command_group::{CommandGroup, GroupChild};
+#[cfg(unix)]
+use command_group::{Signal, UnixChildExt};
 use rand::RngCore;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -18,6 +20,7 @@ const LISTEN_PREFIX: &str = "qwen serve listening on ";
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(45);
 const HEALTH_RETRY_INTERVAL: Duration = Duration::from_millis(100);
 const HEALTH_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const STOP_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const FAILURE_OUTPUT_LIMIT: usize = 16 * 1024;
 static NEXT_RUNTIME_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
@@ -128,12 +131,39 @@ impl DesktopRuntime {
         stop_runtime_handle(&self.child);
     }
 
+    pub fn stop_gracefully(
+        &self,
+        graceful_timeout: Duration,
+        exit_verify_timeout: Duration,
+    ) -> bool {
+        self.stopping.store(true, Ordering::SeqCst);
+        graceful_stop_runtime_handle(&self.child, graceful_timeout, exit_verify_timeout)
+    }
+
     pub fn base_url(&self) -> &Url {
         &self.base_url
     }
 
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     pub fn authenticated_web_url(&self) -> Url {
         let mut url = self.base_url.clone();
+        url.set_fragment(Some(&format!("token={}", self.token)));
+        url
+    }
+
+    pub fn authenticated_session_url(&self, session_id: &str, workspace_id: Option<&str>) -> Url {
+        let mut url = self.base_url.clone();
+        if let Ok(mut segments) = url.path_segments_mut() {
+            segments.clear();
+            segments.push("session");
+            segments.push(session_id);
+        }
+        if let Some(id) = workspace_id.filter(|value| !value.is_empty()) {
+            url.query_pairs_mut().append_pair("workspace", id);
+        }
         url.set_fragment(Some(&format!("token={}", self.token)));
         url
     }
@@ -324,6 +354,97 @@ fn stop_runtime_child(child: &mut GroupChild) {
     let _ = child.wait();
 }
 
+#[cfg(unix)]
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return false;
+    }
+    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    if result == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+#[cfg(unix)]
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if !is_pid_alive(pid) {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return !is_pid_alive(pid);
+        }
+        thread::sleep(STOP_POLL_INTERVAL.min(deadline - now));
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    const SYNCHRONIZE: u32 = 0x0010_0000;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const WAIT_OBJECT_0: u32 = 0x0000_0000;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(
+            desired_access: u32,
+            inherit_handle: i32,
+            process_id: u32,
+        ) -> *mut std::ffi::c_void;
+        fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    if pid == 0 {
+        return true;
+    }
+    let handle = unsafe { OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return true;
+    }
+    let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+    let waited = unsafe { WaitForSingleObject(handle, wait_ms) };
+    unsafe {
+        CloseHandle(handle);
+    }
+    waited == WAIT_OBJECT_0
+}
+
+#[cfg(unix)]
+fn stop_runtime_child_gracefully(child: &mut GroupChild, graceful_timeout: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    if child.signal(Signal::SIGTERM).is_ok() {
+        let deadline = Instant::now() + graceful_timeout;
+        while Instant::now() < deadline {
+            match child.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
+                    thread::sleep(STOP_POLL_INTERVAL.min(remaining));
+                }
+                Err(_) => break,
+            }
+        }
+    }
+    stop_runtime_child(child);
+}
+
+#[cfg(windows)]
+fn stop_runtime_child_gracefully(child: &mut GroupChild, _graceful_timeout: Duration) {
+    if matches!(child.try_wait(), Ok(Some(_))) {
+        return;
+    }
+    stop_runtime_child(child);
+}
+
 // Kills and reaps the child behind a shared startup/runtime handle. The
 // `Option::take` makes concurrent stops (pending stop vs `DesktopRuntime::stop`)
 // idempotent: whichever runs first owns the kill.
@@ -335,6 +456,25 @@ pub(crate) fn stop_runtime_handle(child: &Mutex<Option<GroupChild>>) {
     if let Some(mut child) = taken {
         stop_runtime_child(&mut child);
     }
+}
+
+// Gracefully stops the bundled daemon and polls OS process liveness to confirm
+// the PID has exited (releasing binary/file locks before an update install).
+pub(crate) fn graceful_stop_runtime_handle(
+    child: &Mutex<Option<GroupChild>>,
+    graceful_timeout: Duration,
+    exit_verify_timeout: Duration,
+) -> bool {
+    let taken = match child.lock() {
+        Ok(mut guard) => guard.take(),
+        Err(poisoned) => poisoned.into_inner().take(),
+    };
+    let Some(mut child) = taken else {
+        return true;
+    };
+    let pid = child.id();
+    stop_runtime_child_gracefully(&mut child, graceful_timeout);
+    wait_for_pid_exit(pid, exit_verify_timeout)
 }
 
 fn append_log(log: &Mutex<File>, stream: &str, line: &str) {
@@ -625,10 +765,12 @@ mod tests {
         parse_listening_url, resolve_workspace, runtime_arguments, DesktopRuntime, RuntimeStopped,
         FAILURE_OUTPUT_LIMIT,
     };
+    #[cfg(unix)]
+    use super::{
+        graceful_stop_runtime_handle, is_pid_alive, stop_runtime_handle, wait_for_listening,
+    };
     #[cfg(windows)]
     use super::{layout_from_root, spawn_runtime_group};
-    #[cfg(unix)]
-    use super::{stop_runtime_handle, wait_for_listening};
     use std::path::Path;
     #[cfg(windows)]
     use std::path::PathBuf;
@@ -764,6 +906,17 @@ mod tests {
             "http://127.0.0.1:49152/#token=secret-token"
         );
         assert_eq!(runtime.base_url().as_str(), "http://127.0.0.1:49152/");
+        assert_eq!(runtime.token(), "secret-token");
+        assert_eq!(
+            runtime
+                .authenticated_session_url("sess/1 2", Some("ws_alpha"))
+                .as_str(),
+            "http://127.0.0.1:49152/session/sess%2F1%202?workspace=ws_alpha#token=secret-token"
+        );
+        assert_eq!(
+            runtime.authenticated_session_url("sess-1", None).as_str(),
+            "http://127.0.0.1:49152/session/sess-1#token=secret-token"
+        );
     }
 
     #[test]
@@ -1014,5 +1167,115 @@ mod tests {
             "unexpected startup error: {error}"
         );
         stopper_thread.join().expect("stopper thread joins");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_sends_sigterm_and_verifies_pid_exit() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-sigterm-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let caught_file = marker_dir.join("caught");
+        let script = format!(
+            "trap 'echo caught > \"{}\"; exit 0' TERM; echo ready > \"{}\"; while true; do sleep 1; done",
+            caught_file.display(),
+            ready_file.display(),
+        );
+        let child = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn trap shell");
+        let pid = child.id();
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(ready_file.exists(), "trap shell never became ready");
+        assert!(is_pid_alive(pid));
+
+        let handle = Arc::new(Mutex::new(Some(child)));
+        let exited = graceful_stop_runtime_handle(
+            &handle,
+            std::time::Duration::from_secs(3),
+            std::time::Duration::from_secs(2),
+        );
+        let caught = std::fs::read_to_string(&caught_file).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert!(exited, "expected PID exit confirmation after SIGTERM");
+        assert!(!is_pid_alive(pid));
+        assert!(
+            caught.contains("caught"),
+            "expected process to run its SIGTERM trap before exiting"
+        );
+        assert!(handle.lock().expect("handle").is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn graceful_stop_escalates_to_kill_when_sigterm_is_ignored() {
+        use command_group::CommandGroup;
+        let marker_dir = std::env::temp_dir().join(format!(
+            "qwen-desktop-sigkill-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("unix epoch")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&marker_dir).expect("create marker dir");
+        let ready_file = marker_dir.join("ready");
+        let script = format!(
+            "trap '' TERM; echo ready > \"{}\"; sleep 30",
+            ready_file.display(),
+        );
+        let child = std::process::Command::new("sh")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .group_spawn()
+            .expect("spawn term-ignoring shell");
+        let pid = child.id();
+        let ready_deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !ready_file.exists() && std::time::Instant::now() < ready_deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(
+            ready_file.exists(),
+            "term-ignoring shell never became ready"
+        );
+
+        let handle = Arc::new(Mutex::new(Some(child)));
+        let started = std::time::Instant::now();
+        let exited = graceful_stop_runtime_handle(
+            &handle,
+            std::time::Duration::from_millis(200),
+            std::time::Duration::from_secs(2),
+        );
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&marker_dir);
+
+        assert!(
+            exited,
+            "expected PID exit confirmation after SIGKILL escalation"
+        );
+        assert!(!is_pid_alive(pid));
+        assert!(
+            elapsed >= std::time::Duration::from_millis(180),
+            "expected graceful window before SIGKILL escalation, elapsed: {elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(5));
     }
 }

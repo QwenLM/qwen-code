@@ -1,11 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod desktop_state;
+mod lifecycle_gate;
 mod runtime;
+mod tray;
 
 use command_group::GroupChild;
 use desktop_state::{default_window_size, restore_window, zoom_after, SettingsStore, DEFAULT_ZOOM};
-use runtime::{resolve_workspace, stop_runtime_handle, DesktopRuntime};
+use runtime::{
+    graceful_stop_runtime_handle, resolve_workspace, stop_runtime_handle, DesktopRuntime,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -20,7 +24,7 @@ use tauri::{
     AppHandle, Emitter, Listener, Manager, RunEvent, State, WebviewUrl, WebviewWindow,
     WindowEvent,
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tauri_plugin_updater::{Update, UpdaterExt};
 use url::Url;
 
@@ -178,21 +182,31 @@ impl PendingRuntime {
         self.stopping.store(true, Ordering::SeqCst);
         stop_runtime_handle(&self.child);
     }
+
+    fn stop_gracefully(&self, graceful_timeout: Duration, exit_verify_timeout: Duration) -> bool {
+        self.stopping.store(true, Ordering::SeqCst);
+        graceful_stop_runtime_handle(&self.child, graceful_timeout, exit_verify_timeout)
+    }
 }
 
-struct ApplicationState {
-    runtime: Mutex<Option<DesktopRuntime>>,
+pub(crate) struct ApplicationState {
+    pub(crate) runtime: Mutex<Option<DesktopRuntime>>,
     pending_runtime: Mutex<Option<PendingRuntime>>,
     settings: SettingsStore,
     log_path: PathBuf,
-    origin: Arc<Mutex<Option<Url>>>,
+    pub(crate) origin: Arc<Mutex<Option<Url>>>,
     preview_origins: Arc<Mutex<HashMap<String, Url>>>,
-    last_error: Mutex<Option<RuntimeFailure>>,
-    last_workspace: Mutex<Option<(PathBuf, bool)>>,
+    pub(crate) last_error: Mutex<Option<RuntimeFailure>>,
+    pub(crate) last_workspace: Mutex<Option<(PathBuf, bool)>>,
     last_conversations_dir: Mutex<Option<PathBuf>>,
     window_dirty: AtomicBool,
     start_generation: AtomicU64,
-    starting: AtomicU64,
+    pub(crate) starting: AtomicU64,
+    pub(crate) manually_stopped: AtomicBool,
+    pub(crate) exit_confirmed: AtomicBool,
+    pub(crate) exit_prompt_open: AtomicBool,
+    pub(crate) update_in_progress: AtomicBool,
+    pub(crate) tray: Mutex<Option<Arc<tray::TrayController>>>,
     is_rosetta: bool,
 }
 
@@ -243,39 +257,37 @@ fn main() {
             WindowEvent::CloseRequested { api, .. } => {
                 save_window_state(app_handle);
                 api.prevent_close();
-                if let Some(window) = app_handle.get_webview_window("main") {
-                    if FULLSCREEN_HIDE_PENDING.load(Ordering::Acquire) {
-                        return;
-                    }
-                    if window.is_fullscreen().unwrap_or(false) {
-                        if window.set_fullscreen(false).is_err() {
-                            FULLSCREEN_HIDE_PENDING.store(false, Ordering::Release);
-                            return;
-                        }
-                        let hide_generation =
-                            FULLSCREEN_HIDE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-                        FULLSCREEN_HIDE_PENDING.store(true, Ordering::Release);
-                        let app = app_handle.clone();
-                        let win = window.clone();
-                        // ponytail: remove this delay when Tauri exposes fullscreen-exit events.
-                        std::thread::spawn(move || {
-                            std::thread::sleep(std::time::Duration::from_secs(2));
-                            let _ = app.run_on_main_thread(move || {
-                                if take_pending_fullscreen_hide(hide_generation) {
-                                    let _ = win.hide();
-                                }
-                            });
-                        });
-                    } else {
-                        let _ = window.hide();
-                    }
-                }
+                hide_main_window(app_handle);
             }
             #[cfg(not(target_os = "macos"))]
-            WindowEvent::CloseRequested { .. } => save_window_state(app_handle),
+            WindowEvent::CloseRequested { api, .. } => {
+                save_window_state(app_handle);
+                let state = app_handle.state::<ApplicationState>();
+                if !state.exit_confirmed.load(Ordering::SeqCst)
+                    && (lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some())
+                {
+                    api.prevent_close();
+                    lifecycle_gate::request_app_exit(app_handle.clone());
+                }
+            }
             _ => {}
         },
-        RunEvent::Exit | RunEvent::ExitRequested { .. } => {
+        RunEvent::ExitRequested { api, code, .. } => {
+            let state = app_handle.state::<ApplicationState>();
+            if code.is_none()
+                && !state.exit_confirmed.load(Ordering::SeqCst)
+                && (lock(&state.runtime).is_some() || lock(&state.pending_runtime).is_some())
+            {
+                api.prevent_exit();
+                lifecycle_gate::request_app_exit(app_handle.clone());
+                return;
+            }
+            tray::shutdown(app_handle);
+            save_window_state(app_handle);
+            stop_runtime(app_handle);
+        }
+        RunEvent::Exit => {
+            tray::shutdown(app_handle);
             save_window_state(app_handle);
             stop_runtime(app_handle);
         }
@@ -329,6 +341,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         *lock(&state.last_error) = Some(failure.clone());
         let _ = navigate_to_bootstrap(&runtime_exit_handle);
         let _ = runtime_exit_handle.emit("runtime-failed", failure);
+        tray::request_refresh(&runtime_exit_handle);
     });
     let (width, height) = default_window_size();
 
@@ -401,8 +414,22 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         window_dirty: AtomicBool::new(false),
         start_generation: AtomicU64::new(0),
         starting: AtomicU64::new(0),
+        manually_stopped: AtomicBool::new(false),
+        exit_confirmed: AtomicBool::new(false),
+        exit_prompt_open: AtomicBool::new(false),
+        update_in_progress: AtomicBool::new(false),
+        tray: Mutex::new(None),
         is_rosetta: is_running_under_rosetta(),
     });
+
+    match tray::init_tray(&handle) {
+        Ok(controller) => {
+            *lock(&handle.state::<ApplicationState>().tray) = Some(controller);
+        }
+        Err(error) => {
+            eprintln!("Qwen Code desktop: continuing without system tray: {error}");
+        }
+    }
 
     match initial_workspace(&handle) {
         Ok((workspace, create_if_missing)) => {
@@ -415,6 +442,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             };
             *lock(&handle.state::<ApplicationState>().last_error) = Some(failure.clone());
             let _ = handle.emit("runtime-failed", failure);
+            tray::request_refresh(&handle);
         }
     }
     check_updates_silently(handle.clone());
@@ -430,6 +458,7 @@ fn bootstrap_state(
     require_bootstrap_origin(&webview)?;
     let starting = state.starting.load(Ordering::SeqCst) != 0;
     let running = lock(&state.runtime).is_some();
+    let manually_stopped = state.manually_stopped.load(Ordering::SeqCst);
     let workspace = bootstrap_workspace(
         lock(&state.last_workspace).clone(),
         state.settings.workspace(),
@@ -441,6 +470,8 @@ fn bootstrap_state(
             "ready"
         } else if starting {
             "starting"
+        } else if manually_stopped && last_error.is_none() {
+            "stopped"
         } else {
             "idle"
         },
@@ -655,40 +686,16 @@ async fn install_update(webview: WebviewWindow, app: AppHandle) -> Result<(), St
     let update = check_for_update(&app)
         .await?
         .ok_or_else(|| "No desktop update is available.".to_string())?;
-    let version = update.version.clone();
-    let confirmed = tauri::async_runtime::spawn_blocking({
-        let app = app.clone();
-        move || {
-            app.dialog()
-                .message(format!(
-                    "Install Qwen Code Desktop {version} and restart now?"
-                ))
-                .title("Qwen Code update")
-                .kind(MessageDialogKind::Info)
-                .buttons(MessageDialogButtons::OkCancelCustom(
-                    "Install and restart".to_string(),
-                    "Cancel".to_string(),
-                ))
-                .blocking_show()
-        }
-    })
-    .await
-    .map_err(|error| format!("Failed to show update confirmation: {error}"))?;
-    if !confirmed {
-        return Ok(());
-    }
-    update
-        .download_and_install(|_, _| {}, || {})
-        .await
-        .map_err(|error| format!("Failed to install update: {error}"))?;
-    app.request_restart();
+    tray::set_available_update(&app, Some(update.version.clone()));
+    let _ = lifecycle_gate::confirm_and_install_update(&app, update, true).await?;
     Ok(())
 }
 
-fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bool) {
+pub(crate) fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bool) {
     stop_runtime(&app);
     let generation = {
         let state = app.state::<ApplicationState>();
+        state.manually_stopped.store(false, Ordering::SeqCst);
         *lock(&state.last_workspace) = Some((workspace.clone(), create_if_missing));
         let generation = state.start_generation.fetch_add(1, Ordering::SeqCst) + 1;
         state.starting.store(generation, Ordering::SeqCst);
@@ -696,6 +703,7 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
     };
     *lock(&app.state::<ApplicationState>().last_error) = None;
     let _ = app.emit("runtime-starting", workspace.to_string_lossy().into_owned());
+    tray::request_refresh(&app);
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<ApplicationState>();
         // Read the persisted root inside the start task so a restart always
@@ -801,6 +809,7 @@ fn start_runtime_async(app: AppHandle, workspace: PathBuf, create_if_missing: bo
                     // report the pending choice as in use.
                     *lock(&state.last_conversations_dir) = conversations_dir.clone();
                     let _ = app.emit("runtime-ready", canonical.to_string_lossy().into_owned());
+                    tray::request_refresh(&app);
                 }
             }
             Err(error) => {
@@ -838,6 +847,14 @@ fn emit_runtime_failure(app: &AppHandle, generation: u64, error: String, is_runt
     *lock(&state.last_error) = Some(failure.clone());
     let _ = navigate_to_bootstrap(app);
     let _ = app.emit("runtime-failed", failure);
+    tray::request_refresh(app);
+}
+
+pub(crate) fn runtime_credentials(app: &AppHandle) -> Option<(Url, String)> {
+    let state = app.try_state::<ApplicationState>()?;
+    let guard = lock(&state.runtime);
+    let runtime = guard.as_ref()?;
+    Some((runtime.base_url().clone(), runtime.token().to_string()))
 }
 
 fn stop_runtime(app: &AppHandle) {
@@ -858,6 +875,27 @@ fn stop_runtime(app: &AppHandle) {
     }
 }
 
+pub(crate) fn stop_runtime_gracefully(
+    app: &AppHandle,
+    graceful_timeout: Duration,
+    exit_verify_timeout: Duration,
+) -> bool {
+    let state = app.state::<ApplicationState>();
+    state.start_generation.fetch_add(1, Ordering::SeqCst);
+    state.starting.store(0, Ordering::SeqCst);
+    lock(&state.preview_origins).clear();
+    let mut exited = true;
+    let runtime = lock(&state.runtime).take();
+    if let Some(runtime) = runtime {
+        exited &= runtime.stop_gracefully(graceful_timeout, exit_verify_timeout);
+    }
+    let pending = lock(&state.pending_runtime).take();
+    if let Some(pending) = pending {
+        exited &= pending.stop_gracefully(graceful_timeout, exit_verify_timeout);
+    }
+    exited
+}
+
 fn clear_pending_runtime(state: &ApplicationState, generation: u64) {
     let mut pending = lock(&state.pending_runtime);
     if pending.as_ref().map(|runtime| runtime.generation) == Some(generation) {
@@ -869,7 +907,7 @@ fn clear_pending_runtime(state: &ApplicationState, generation: u64) {
 // default that must be created before starting the runtime. Path resolution
 // only: directory creation happens off the main thread in start_runtime_async
 // because the first touch of ~/Documents can trigger the macOS TCC prompt.
-fn initial_workspace(app: &AppHandle) -> Result<(PathBuf, bool), String> {
+pub(crate) fn initial_workspace(app: &AppHandle) -> Result<(PathBuf, bool), String> {
     if let Some(workspace) = std::env::var_os("QWEN_DESKTOP_WORKSPACE") {
         return Ok((PathBuf::from(workspace), false));
     }
@@ -927,7 +965,7 @@ fn desktop_log_path(app: &AppHandle) -> Result<PathBuf, String> {
         .map_err(|error| format!("Failed to resolve desktop log directory: {error}"))
 }
 
-fn save_window_state(app: &AppHandle) {
+pub(crate) fn save_window_state(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = app
             .state::<ApplicationState>()
@@ -946,13 +984,51 @@ fn spawn_window_state_flusher(app: AppHandle) {
     });
 }
 
-fn focus_main_window(app: &AppHandle) {
+pub(crate) fn focus_main_window(app: &AppHandle) {
     #[cfg(target_os = "macos")]
     cancel_pending_fullscreen_hide();
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn hide_main_window(app: &AppHandle) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    if FULLSCREEN_HIDE_PENDING.load(Ordering::Acquire) {
+        return;
+    }
+    if window.is_fullscreen().unwrap_or(false) {
+        if window.set_fullscreen(false).is_err() {
+            FULLSCREEN_HIDE_PENDING.store(false, Ordering::Release);
+            return;
+        }
+        let hide_generation = FULLSCREEN_HIDE_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+        FULLSCREEN_HIDE_PENDING.store(true, Ordering::Release);
+        let app = app.clone();
+        let win = window.clone();
+        // ponytail: remove this delay when Tauri exposes fullscreen-exit events.
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let _ = app.run_on_main_thread(move || {
+                if take_pending_fullscreen_hide(hide_generation) {
+                    let _ = win.hide();
+                }
+            });
+        });
+    } else {
+        let _ = window.hide();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn hide_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
     }
 }
 
@@ -973,7 +1049,7 @@ fn should_restore_main_window(has_visible_windows: bool, main_needs_restore: boo
     !has_visible_windows || main_needs_restore || FULLSCREEN_HIDE_PENDING.load(Ordering::Relaxed)
 }
 
-fn navigate_to_bootstrap(app: &AppHandle) -> Result<(), String> {
+pub(crate) fn navigate_to_bootstrap(app: &AppHandle) -> Result<(), String> {
     let url = Url::parse(BOOTSTRAP_URL)
         .map_err(|error| format!("Failed to construct bootstrap URL: {error}"))?;
     app.get_webview_window("main")
@@ -1120,7 +1196,7 @@ fn is_bootstrap_url(url: &Url) -> bool {
         && url.host_str() == Some("tauri.localhost")
 }
 
-fn origin_of(url: &Url) -> Result<Url, String> {
+pub(crate) fn origin_of(url: &Url) -> Result<Url, String> {
     let mut origin = url.clone();
     origin.set_path("/");
     origin.set_query(None);
@@ -1131,13 +1207,13 @@ fn origin_of(url: &Url) -> Result<Url, String> {
     Ok(origin)
 }
 
-fn is_same_origin(url: &Url, origin: &Url) -> bool {
+pub(crate) fn is_same_origin(url: &Url, origin: &Url) -> bool {
     url.scheme() == origin.scheme()
         && url.host_str() == origin.host_str()
         && url.port_or_known_default() == origin.port_or_known_default()
 }
 
-fn updates_disabled() -> bool {
+pub(crate) fn updates_disabled() -> bool {
     updates_disabled_value(std::env::var_os(DISABLE_UPDATES_ENV).as_deref())
 }
 
@@ -1153,33 +1229,12 @@ fn check_updates_silently(app: AppHandle) {
         let Ok(Some(update)) = check_for_update(&app).await else {
             return;
         };
-        let _ = app.emit("update-available", update.version.clone());
         let version = update.version.clone();
-        let confirmed = tauri::async_runtime::spawn_blocking({
-            let app = app.clone();
-            let version = version.clone();
-            move || {
-                app.dialog()
-                    .message(format!(
-                        "Qwen Code Desktop {version} is available. Install and restart now?"
-                    ))
-                    .title("Qwen Code update")
-                    .kind(MessageDialogKind::Info)
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Install and restart".to_string(),
-                        "Later".to_string(),
-                    ))
-                    .blocking_show()
-            }
-        })
-        .await;
-        if !matches!(confirmed, Ok(true)) {
-            return;
-        }
-        if let Err(error) = update.download_and_install(|_, _| {}, || {}).await {
+        let _ = app.emit("update-available", version.clone());
+        tray::set_available_update(&app, Some(version.clone()));
+        if let Err(error) = lifecycle_gate::confirm_and_install_update(&app, update, true).await {
             let _ = tauri::async_runtime::spawn_blocking({
                 let app = app.clone();
-                let version = version.clone();
                 move || {
                     app.dialog()
                         .message(format!(
@@ -1191,9 +1246,7 @@ fn check_updates_silently(app: AppHandle) {
                 }
             })
             .await;
-            return;
         }
-        app.request_restart();
     });
 }
 
@@ -1237,7 +1290,7 @@ fn resolve_update_endpoints(configured: Option<Vec<String>>) -> Vec<String> {
     }
 }
 
-async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
+pub(crate) async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let app = app.clone();
     let endpoints = resolve_update_endpoints(configured_updater_endpoints(&app));
     if endpoints.is_empty() {
@@ -1324,7 +1377,7 @@ fn is_rosetta_sysctl_output(stdout: &[u8]) -> bool {
     String::from_utf8_lossy(stdout).trim() == "1"
 }
 
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     match mutex.lock() {
         Ok(guard) => guard,
         Err(poisoned) => poisoned.into_inner(),
