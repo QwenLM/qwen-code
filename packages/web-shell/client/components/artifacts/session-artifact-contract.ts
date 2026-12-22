@@ -16,6 +16,23 @@ export type WebShellArtifactContentStatus =
 
 export type WebShellArtifactRole = 'deliverable' | 'reference';
 
+export type WebShellLinkedSourceState = 'current' | 'changed' | 'missing';
+
+export interface WebShellLinkedSourceArtifact {
+  /** Registered workspace source artifact, when still present in the session list. */
+  artifact?: WebShellSessionArtifact;
+  /** Canonical workspace path recorded at publish time. */
+  workspacePath: string;
+  /** Registered workspace artifact id recorded at publish time, when present. */
+  sourceArtifactId?: string;
+  /** Registered workspace revision recorded at publish time, when present. */
+  sourceRevision?: number;
+  /** Source content SHA-256 recorded at publish time, when present. */
+  sourceSha256?: string;
+  /** Relationship between the current workspace source and the published revision. */
+  state: WebShellLinkedSourceState;
+}
+
 /**
  * Forward-compatible structural superset of `DaemonSessionArtifact` carrying
  * optional turn-attribution, content-availability, and role metadata aligned
@@ -31,6 +48,11 @@ export interface WebShellSessionArtifact extends DaemonSessionArtifact {
   contentStatus?: WebShellArtifactContentStatus;
   canReadContent?: boolean;
   role?: WebShellArtifactRole;
+  /**
+   * Client-side turn-output projection pairing a saved `web_preview_snapshot`
+   * with its explicitly linked workspace source file on a single card.
+   */
+  linkedSource?: WebShellLinkedSourceArtifact;
 }
 
 export interface WebShellArtifactsListParams {

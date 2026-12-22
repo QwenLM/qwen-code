@@ -2887,6 +2887,15 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     v?.path
       ? `File not found in the workspace · ${v.path}`
       : 'File not found in the workspace',
+  'turnOutputs.sourceChanged': 'Source modified since published',
+  'turnOutputs.sourceMissing': 'Source file missing',
+  'turnOutputs.downloadCurrentSource': 'Download current source',
+  'turnOutputs.downloadSourceChanged': (v) =>
+    `Download ${v?.name ?? ''} (workspace file modified since published)`,
+  'turnOutputs.downloadSourceMissing': (v) =>
+    v?.path
+      ? `Source file not found in the workspace: ${v.path}`
+      : 'Source file not found in the workspace',
   'sidebar.label': 'Workspace sidebar',
   'sidebar.home': 'Home',
   'sidebar.channelSettings': 'Settings',

@@ -149,6 +149,39 @@ export function buildWorkspaceArtifactCandidateForDir(
   };
 }
 
+/**
+ * Resolves a file path to its canonical workspace artifact path if it stays
+ * inside the bound workspace, is not under a skipped directory, and passes the
+ * store's path safety checks.
+ */
+export function resolveWorkspaceArtifactPath(
+  config: Config,
+  filePath: string,
+): string | undefined {
+  const recorded = resolveRecordedWorkspaceFileForDir(
+    config.getTargetDir(),
+    filePath,
+    config.getWorktreeRoot?.(),
+    Boolean(config.getFileSystemService().textFileIo),
+    undefined,
+  );
+  if (!recorded) {
+    return undefined;
+  }
+  const title = path.basename(recorded.filePath);
+  if (
+    title.length > ARTIFACT_TITLE_MAX_LENGTH ||
+    hasControlCharacter(title) ||
+    hasUnsafeDisplayPayload(title) ||
+    recorded.workspacePath.length > ARTIFACT_WORKSPACE_PATH_MAX_LENGTH ||
+    hasControlCharacter(recorded.workspacePath) ||
+    hasUnsafeDisplayPayload(recorded.workspacePath)
+  ) {
+    return undefined;
+  }
+  return recorded.workspacePath;
+}
+
 /** The candidate for an artifact-like file, or null for any other file. */
 export function buildWorkspaceArtifactMetadata(
   config: Config,

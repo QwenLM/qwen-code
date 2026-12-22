@@ -20,6 +20,7 @@ import {
   isSamePath,
   normalizeArtifactMimeType,
   stripWorkspacePath,
+  workspaceFileName,
 } from './artifactUtils';
 import { useArtifactCardDownload } from './turn-output-snapshot-download';
 import { LineStats, sumLineStats } from './LineStats';
@@ -202,15 +203,31 @@ function TurnOutputsComponent({
 }: TurnOutputsProps) {
   const { t } = useI18n();
   const { filterArtifact } = useWebShellCustomization();
-  const artifacts = useMemo(
-    () =>
-      filterArtifact
-        ? allArtifacts.filter((artifact) =>
-            filterArtifact(artifact, { turnId, sourceSessionId }),
-          )
-        : allArtifacts,
-    [allArtifacts, filterArtifact, turnId, sourceSessionId],
-  );
+  const artifacts = useMemo(() => {
+    if (!filterArtifact) return allArtifacts;
+    const context = { turnId, sourceSessionId };
+    const filtered: WebShellSessionArtifact[] = [];
+    for (const artifact of allArtifacts) {
+      const keepPrimary = filterArtifact(artifact, context);
+      if (keepPrimary) {
+        if (
+          artifact.linkedSource?.artifact &&
+          !filterArtifact(artifact.linkedSource.artifact, context)
+        ) {
+          const { linkedSource: _dropped, ...standalone } = artifact;
+          filtered.push(standalone);
+        } else {
+          filtered.push(artifact);
+        }
+      } else if (
+        artifact.linkedSource?.artifact &&
+        filterArtifact(artifact.linkedSource.artifact, context)
+      ) {
+        filtered.push(artifact.linkedSource.artifact);
+      }
+    }
+    return filtered;
+  }, [allArtifacts, filterArtifact, turnId, sourceSessionId]);
   const workspace = useOptionalWorkspaceRuntime();
   const workspaceTarget = useArtifactWorkspaceTargetFromRuntime(
     workspace,
@@ -232,7 +249,7 @@ function TurnOutputsComponent({
         onOpenRequest({
           id: `artifact:${artifact.id}`,
           kind: 'artifact',
-          title: artifactDisplayName(artifact),
+          title: getTurnArtifactDisplayName(artifact),
           turnId,
           artifactId: artifact.id,
           ...(artifact.managedId ? { managedId: artifact.managedId } : {}),
@@ -505,10 +522,14 @@ const ArtifactCard = memo(function ArtifactCard({
       onError,
     },
   );
-  const size = formatArtifactSize(artifact.sizeBytes);
+  const linkedSource = artifact.linkedSource;
+  const linkedSourceArtifact = linkedSource?.artifact;
+  const size = formatArtifactSize(
+    linkedSourceArtifact?.sizeBytes ?? artifact.sizeBytes,
+  );
   const blockedReason = getWorkspaceArtifactOpenBlockReason(artifact, t);
   const displayName =
-    resolvedMeta?.title?.trim() || artifactDisplayName(artifact);
+    resolvedMeta?.title?.trim() || getTurnArtifactDisplayName(artifact);
   const hostClickable = resolvedMeta?.clickable;
   const canOpenInternal =
     hostClickable !== false &&
@@ -564,17 +585,46 @@ const ArtifactCard = memo(function ArtifactCard({
     (artifact.storage !== 'managed' || hostOwnsArtifactPreview) &&
     (artifact.storage !== 'published' ||
       artifact.metadata?.['artifactType'] === 'web_preview_snapshot');
+  const missingDownloadReason =
+    !downloadable &&
+    linkedSource?.state === 'missing' &&
+    (Boolean(workspaceActions) || Boolean(onDownloadArtifact))
+      ? t('turnOutputs.downloadSourceMissing', {
+          path: linkedSource.workspacePath,
+        })
+      : undefined;
+  const downloadTitle =
+    linkedSource?.state === 'changed'
+      ? t('turnOutputs.downloadSourceChanged', { name: displayName })
+      : `${t('common.download')} ${displayName}`;
+  const downloadLabel = downloading
+    ? t('common.downloading')
+    : linkedSource?.state === 'changed'
+      ? t('turnOutputs.downloadCurrentSource')
+      : t('common.download');
   const defaultDownloadAction = downloadable ? (
     <button
       type="button"
       className={styles.reviewButton}
       onClick={() => void handleDownload()}
-      title={`${t('common.download')} ${displayName}`}
+      title={downloadTitle}
       disabled={downloading}
     >
       <DownloadIcon size={16} strokeWidth={1.8} aria-hidden="true" />
-      {t(downloading ? 'common.downloading' : 'common.download')}
+      {downloadLabel}
     </button>
+  ) : missingDownloadReason ? (
+    <span className={styles.openButtonWrapper} title={missingDownloadReason}>
+      <button
+        type="button"
+        className={styles.reviewButton}
+        disabled
+        aria-label={`${t('common.download')} ${displayName}`}
+      >
+        <DownloadIcon size={16} strokeWidth={1.8} aria-hidden="true" />
+        {t('common.download')}
+      </button>
+    </span>
   ) : null;
   const defaultOpenAction =
     hostClickable === false ||
@@ -673,7 +723,7 @@ const ArtifactCard = memo(function ArtifactCard({
       >
         <span className={styles.icon} aria-hidden="true">
           <ArtifactIcon
-            artifact={artifact}
+            artifact={linkedSourceArtifact ?? artifact}
             iconKey={resolvedMeta?.iconKey}
             className={styles.iconSvg}
           />
@@ -685,18 +735,31 @@ const ArtifactCard = memo(function ArtifactCard({
           <div className={styles.artifactMeta}>
             {[
               resolvedMeta?.badge ||
-                (artifact.metadata?.['artifactType'] === 'web_preview_snapshot'
-                  ? t('webPreview.saved')
-                  : getArtifactTypeLabel(artifact)),
+                (linkedSource
+                  ? getArtifactTypeLabel(linkedSourceArtifact ?? artifact)
+                  : artifact.metadata?.['artifactType'] ===
+                      'web_preview_snapshot'
+                    ? t('webPreview.saved')
+                    : getArtifactTypeLabel(artifact)),
+              !resolvedMeta?.badge && linkedSource && t('webPreview.saved'),
               !resolvedMeta?.badge &&
-                artifact.role === 'reference' &&
+                (linkedSourceArtifact?.role ?? artifact.role) === 'reference' &&
                 t('turnOutputs.artifactReference'),
               resolvedMeta?.subtitle,
               size,
-              artifact.status === 'changed' && t('turnOutputs.artifactChanged'),
-              artifact.contentStatus === 'oversized' &&
+              linkedSource
+                ? linkedSource.state === 'changed'
+                  ? t('turnOutputs.sourceChanged')
+                  : linkedSource.state === 'missing'
+                    ? t('turnOutputs.sourceMissing')
+                    : undefined
+                : artifact.status === 'changed' &&
+                  t('turnOutputs.artifactChanged'),
+              (linkedSourceArtifact?.contentStatus ??
+                artifact.contentStatus) === 'oversized' &&
                 t('turnOutputs.artifactOversized'),
-              artifact.contentStatus === 'unavailable' &&
+              !linkedSource &&
+                artifact.contentStatus === 'unavailable' &&
                 t('turnOutputs.artifactContentUnavailable'),
             ]
               .filter(Boolean)
@@ -902,6 +965,17 @@ export function getWorkspaceArtifactOpenBlockReason(
   return artifact.workspacePath
     ? t('turnOutputs.artifactUnavailable', { path: artifact.workspacePath })
     : t('turnOutputs.artifactMissing');
+}
+
+function getTurnArtifactDisplayName(artifact: WebShellSessionArtifact): string {
+  if (artifact.linkedSource) {
+    if (artifact.linkedSource.artifact) {
+      return artifactDisplayName(artifact.linkedSource.artifact);
+    }
+    const filename = workspaceFileName(artifact.linkedSource.workspacePath);
+    if (filename) return filename;
+  }
+  return artifactDisplayName(artifact);
 }
 
 export function displayPath(path: string, workspaceCwd?: string) {

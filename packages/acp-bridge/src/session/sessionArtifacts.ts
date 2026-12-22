@@ -12,11 +12,19 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   isPrototypeMetadataKey,
   isAdoptableContentFingerprintKey,
+  isPublishedSourceLinkMetadataEntry,
+  isPublishedSourceLinkMetadataKey,
+  isPublisherSuppliedSourceMetadataKey,
   isReservedWorkspaceMetadataKey,
+  isStoreOwnedPublishedSourceMetadataKey,
   getWebPreviewSnapshotId,
   isNonSnapshotPublishedFileUrl,
   MAX_PERSISTED_TURN_ATTRIBUTIONS,
   PUBLISHED_CONTENT_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY,
+  PUBLISHED_SOURCE_REVISION_METADATA_KEY,
+  PUBLISHED_SOURCE_SHA256_METADATA_KEY,
+  PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY,
   metadataBudgetBytes,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
   sessionArtifactIdentityKey,
@@ -575,7 +583,15 @@ export class SessionArtifactStore {
         await this.reclaimSnapshotFiles(rollbackArtifacts);
       };
       try {
-        for (const normalized of coalesceByIdentity(normalizedResults)) {
+        const coalescedResults = coalesceByIdentity(normalizedResults);
+        const snapshotLinkedWorkspacePaths = new Set<string>();
+        for (const item of coalescedResults) {
+          const linkedPath = getTrustedSnapshotSourceWorkspacePath(item);
+          if (linkedPath) {
+            snapshotLinkedWorkspacePaths.add(linkedPath);
+          }
+        }
+        for (const normalized of coalescedResults) {
           const artifact = this.applyStickyEphemeralOverride(normalized);
           if (this.shouldSuppressTombstonedUpsert(artifact)) {
             writeStderrLine(
@@ -585,7 +601,10 @@ export class SessionArtifactStore {
           }
           const existing =
             this.artifacts.get(artifact.id) ??
-            this.findPublishedUpgradeTarget(artifact) ??
+            this.findPublishedUpgradeTarget(
+              artifact,
+              snapshotLinkedWorkspacePaths,
+            ) ??
             this.findPublishedWorkspaceTarget(artifact);
           if (!existing) {
             for (const prior of this.findSameTurnSupersededSnapshots(
@@ -619,7 +638,10 @@ export class SessionArtifactStore {
             }
             const stored: StoredArtifact = {
               ...artifact,
-              metadata: stripDerivedFromTitleMarker(artifact.metadata),
+              metadata: this.withLinkedWorkspaceSourceMetadata(
+                artifact,
+                stripDerivedFromTitleMarker(artifact.metadata),
+              ),
               insertSeq: ++this.insertSeq,
             };
             this.artifacts.set(stored.id, stored);
@@ -836,6 +858,7 @@ export class SessionArtifactStore {
 
   private findPublishedUpgradeTarget(
     artifact: NormalizedArtifact,
+    snapshotLinkedWorkspacePaths?: ReadonlySet<string>,
   ): StoredArtifact | undefined {
     if (
       artifact.storage !== 'published' ||
@@ -859,6 +882,7 @@ export class SessionArtifactStore {
       if (
         (existing.storage === 'workspace' &&
           existing.workspacePath &&
+          !snapshotLinkedWorkspacePaths?.has(existing.workspacePath) &&
           artifact.managedId ===
             managedIdForWorkspacePath(
               this.workspaceCwd,
@@ -872,6 +896,80 @@ export class SessionArtifactStore {
     }
 
     return undefined;
+  }
+
+  private withLinkedWorkspaceSourceMetadata(
+    artifact: NormalizedArtifact,
+    metadata: Record<string, string | number | boolean | null> | undefined,
+  ): Record<string, string | number | boolean | null> | undefined {
+    const sourceWorkspacePath = getTrustedSnapshotSourceWorkspacePath(artifact);
+    if (!sourceWorkspacePath) {
+      return metadata;
+    }
+    const stripSourceLink = ():
+      | Record<string, string | number | boolean | null>
+      | undefined => {
+      if (!metadata) return undefined;
+      const next = Object.fromEntries(
+        Object.entries(metadata).filter(
+          ([key]) => !isPublishedSourceLinkMetadataKey(key),
+        ),
+      );
+      return Object.keys(next).length > 0 ? next : undefined;
+    };
+    const sourceSha256 = metadata?.[PUBLISHED_SOURCE_SHA256_METADATA_KEY];
+    if (
+      typeof sourceSha256 !== 'string' ||
+      !/^[0-9a-f]{64}$/.test(sourceSha256)
+    ) {
+      return stripSourceLink();
+    }
+    const sourceId = stableSessionArtifactId(
+      this.sessionId,
+      buildIdentityKey({ workspacePath: sourceWorkspacePath }),
+    );
+    const source = this.artifacts.get(sourceId);
+    if (
+      !source ||
+      source.storage !== 'workspace' ||
+      source.workspacePath !== sourceWorkspacePath ||
+      source.status !== 'available'
+    ) {
+      return stripSourceLink();
+    }
+    if (
+      artifact.turnId &&
+      source.turnId !== artifact.turnId &&
+      !source.turnAttributions?.some(
+        (entry) =>
+          entry.turnId === artifact.turnId && entry.action !== 'removed',
+      )
+    ) {
+      return stripSourceLink();
+    }
+    const recordedSourceSha256 =
+      source.metadata?.[WORKSPACE_CONTENT_SHA256_METADATA_KEY];
+    if (recordedSourceSha256 !== sourceSha256) {
+      return stripSourceLink();
+    }
+    return {
+      ...(metadata ?? {}),
+      [PUBLISHED_SOURCE_ARTIFACT_ID_METADATA_KEY]: source.id,
+      [PUBLISHED_SOURCE_REVISION_METADATA_KEY]: source.revision ?? 1,
+    };
+  }
+
+  private hasLinkedSnapshotForWorkspacePath(workspacePath: string): boolean {
+    for (const existing of this.artifacts.values()) {
+      if (
+        getWebPreviewSnapshotId(existing) !== undefined &&
+        existing.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY] ===
+          workspacePath
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
 
   private findSameTurnSupersededSnapshots(
@@ -939,7 +1037,11 @@ export class SessionArtifactStore {
   private findPublishedWorkspaceTarget(
     artifact: Pick<NormalizedArtifact, 'storage' | 'workspacePath'>,
   ): StoredArtifact | undefined {
-    if (artifact.storage !== 'workspace' || !artifact.workspacePath) {
+    if (
+      artifact.storage !== 'workspace' ||
+      !artifact.workspacePath ||
+      this.hasLinkedSnapshotForWorkspacePath(artifact.workspacePath)
+    ) {
       return undefined;
     }
     const managedId = managedIdForWorkspacePath(
@@ -3784,6 +3886,33 @@ function getNonEmptyPublishedUrl(
     : undefined;
 }
 
+function getTrustedSnapshotSourceWorkspacePath(
+  artifact: Pick<
+    NormalizedArtifact,
+    | 'trustedPublisher'
+    | 'kind'
+    | 'storage'
+    | 'managedId'
+    | 'url'
+    | 'source'
+    | 'toolName'
+    | 'metadata'
+  >,
+): string | undefined {
+  if (
+    !artifact.trustedPublisher ||
+    getWebPreviewSnapshotId(artifact) === undefined
+  ) {
+    return undefined;
+  }
+  const sourceWorkspacePath =
+    artifact.metadata?.[PUBLISHED_SOURCE_WORKSPACE_PATH_METADATA_KEY];
+  return typeof sourceWorkspacePath === 'string' &&
+    sourceWorkspacePath.length > 0
+    ? sourceWorkspacePath
+    : undefined;
+}
+
 function isExpectedExpiredLocalPublishedArtifact(
   sessionId: string,
   artifact: Partial<PersistedSessionArtifact>,
@@ -4332,9 +4461,12 @@ function normalizeMetadata(
       continue;
     }
     if (options.budget !== 'persisted') {
-      // Content fingerprints are stamped by the store or by the artifact tool,
-      // never by whoever supplied the input.
-      if (isReservedWorkspaceMetadataKey(key)) {
+      // Content fingerprints and source links are stamped by the store or by
+      // the artifact tool, never by untrusted callers.
+      if (
+        isReservedWorkspaceMetadataKey(key) ||
+        isStoreOwnedPublishedSourceMetadataKey(key)
+      ) {
         continue;
       }
       if (
@@ -4343,6 +4475,24 @@ function normalizeMetadata(
       ) {
         continue;
       }
+      if (
+        isPublisherSuppliedSourceMetadataKey(key) &&
+        (options.trustedPublisher !== true ||
+          !isPublishedSourceLinkMetadataEntry(
+            key,
+            value as string | number | boolean | null,
+          ))
+      ) {
+        continue;
+      }
+    } else if (
+      isPublishedSourceLinkMetadataKey(key) &&
+      !isPublishedSourceLinkMetadataEntry(
+        key,
+        value as string | number | boolean | null,
+      )
+    ) {
+      continue;
     }
     if (!key) {
       throw new SessionArtifactValidationError(

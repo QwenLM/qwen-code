@@ -53,6 +53,9 @@ export function useArtifactCardDownload({
   const abortRef = useRef<AbortController | undefined>(undefined);
   const ownerRef = useRef<object | undefined>(undefined);
 
+  const linkedSource = artifact.linkedSource;
+  const downloadTarget = linkedSource ? linkedSource.artifact : artifact;
+
   useEffect(() => {
     const owner = {};
     ownerRef.current = owner;
@@ -69,7 +72,7 @@ export function useArtifactCardDownload({
       abortRef.current?.abort();
       abortRef.current = undefined;
     };
-  }, [artifact.id, sourceSessionId]);
+  }, [artifact.id, downloadTarget?.id, sourceSessionId]);
 
   const workspaceClient = workspace?.client;
   const snapshotWorkspaceAllowed =
@@ -81,9 +84,17 @@ export function useArtifactCardDownload({
     typeof workspaceClient?.readSessionArtifactContent === 'function';
   const canCustomDownload =
     Boolean(onDownloadArtifact) &&
-    artifact.canReadContent === true &&
-    !isArtifactContentReadBlocked(artifact);
+    downloadTarget !== undefined &&
+    downloadTarget.canReadContent === true &&
+    !isArtifactContentReadBlocked(downloadTarget) &&
+    linkedSource?.state !== 'missing';
+  const canWorkspaceDownload =
+    downloadTarget !== undefined &&
+    canDownloadWorkspaceArtifact(downloadTarget) &&
+    Boolean(workspaceActions) &&
+    linkedSource?.state !== 'missing';
   const snapshotDownloadable =
+    !linkedSource &&
     !isArtifactContentReadBlocked(artifact) &&
     artifact.storage === 'published' &&
     artifact.status === 'available' &&
@@ -91,27 +102,28 @@ export function useArtifactCardDownload({
     canReadSnapshot;
 
   const downloadable =
-    !isArtifactContentReadBlocked(artifact) &&
-    (canCustomDownload ||
-      (canDownloadWorkspaceArtifact(artifact) && Boolean(workspaceActions)) ||
-      snapshotDownloadable);
+    canCustomDownload || canWorkspaceDownload || snapshotDownloadable;
 
   const handleDownload = useCallback(async () => {
     if (downloadingRef.current || !downloadable) return;
     if (
-      canCustomDownload ||
-      (workspaceActions && canDownloadWorkspaceArtifact(artifact))
+      downloadTarget &&
+      (canCustomDownload ||
+        (workspaceActions && canDownloadWorkspaceArtifact(downloadTarget)))
     ) {
       downloadingRef.current = true;
       setDownloading(true);
       try {
         if (canCustomDownload && onDownloadArtifact) {
-          await onDownloadArtifact(artifact);
-        } else if (workspaceActions && canDownloadWorkspaceArtifact(artifact)) {
+          await onDownloadArtifact(downloadTarget);
+        } else if (
+          workspaceActions &&
+          canDownloadWorkspaceArtifact(downloadTarget)
+        ) {
           await downloadWorkspaceFile(
             workspaceActions,
-            artifact.workspacePath,
-            artifact.mimeType,
+            downloadTarget.workspacePath,
+            downloadTarget.mimeType,
             () => !mountedRef.current,
           );
         }
@@ -189,6 +201,7 @@ export function useArtifactCardDownload({
   }, [
     artifact,
     canCustomDownload,
+    downloadTarget,
     downloadable,
     onDownloadArtifact,
     onError,
