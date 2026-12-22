@@ -389,6 +389,117 @@ describe('useManagedStatusSummary polling discipline', () => {
     expect(latest?.summaryScope).toBe('ws-1');
     expect(latest?.error).toBeNull();
   });
+
+  for (const failure of [
+    { status: 404, code: 'not_found' },
+    { status: 405, code: 'method_not_allowed' },
+  ]) {
+    it(`clears a loaded summary on later unsupported ${failure.status} and stops polling`, async () => {
+      vi.useFakeTimers();
+      let calls = 0;
+      const getSummary = vi.fn(async () => {
+        calls += 1;
+        if (calls === 2) {
+          throw new JavaManagedAgentHttpError(
+            failure.status,
+            failure.code,
+            'Unsupported status endpoint.',
+          );
+        }
+        return makeSummary();
+      });
+      const statusProvider = {
+        getSummary,
+      } as unknown as ManagedStatusProvider;
+
+      let latest: ManagedStatusSummaryState | undefined;
+      function Harness() {
+        latest = useManagedStatusSummary({
+          statusProvider,
+          clientId: 'client-1',
+          workspaceId: 'ws-1',
+          enabled: true,
+          suspended: false,
+        });
+        return null;
+      }
+
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      await act(async () => {
+        root!.render(<Harness />);
+      });
+      expect(latest?.summary).toBeDefined();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS);
+      });
+      expect(getSummary).toHaveBeenCalledTimes(2);
+      expect(latest?.summary).toBeUndefined();
+      expect(latest?.summaryScope).toBeUndefined();
+      expect(latest?.unsupported).toBe(true);
+      expect(latest?.error).toBeNull();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS * 2);
+      });
+      expect(getSummary).toHaveBeenCalledTimes(2);
+    });
+  }
+
+  it('treats workspace_not_found code on a non-404 status as an ordinary error', async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const getSummary = vi.fn(async () => {
+      calls += 1;
+      if (calls === 2) {
+        throw new JavaManagedAgentHttpError(
+          500,
+          'workspace_not_found',
+          'Unexpected status for workspace_not_found.',
+        );
+      }
+      return makeSummary();
+    });
+    const statusProvider = { getSummary } as unknown as ManagedStatusProvider;
+
+    let latest: ManagedStatusSummaryState | undefined;
+    function Harness() {
+      latest = useManagedStatusSummary({
+        statusProvider,
+        clientId: 'client-1',
+        workspaceId: 'ws-1',
+        enabled: true,
+        suspended: false,
+      });
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(<Harness />);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(2);
+    expect(latest?.error).not.toBeNull();
+    expect(latest?.unsupported).toBe(false);
+    expect(latest?.summary).toBeDefined();
+    expect(latest?.summaryScope).toBe('ws-1');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(MANAGED_STATUS_SUMMARY_POLL_MS);
+    });
+    expect(getSummary).toHaveBeenCalledTimes(3);
+    expect(latest?.error).toBeNull();
+    expect(latest?.summary).toBeDefined();
+  });
 });
 
 describe('useManagedStatus late settlement in-flight guards', () => {

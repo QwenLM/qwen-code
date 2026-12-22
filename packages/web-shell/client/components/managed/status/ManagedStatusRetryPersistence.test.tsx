@@ -743,6 +743,61 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
     expect(text).not.toContain('Loading service status');
   });
 
+  for (const failure of [
+    { status: 404, code: 'not_found' },
+    { status: 405, code: 'method_not_allowed' },
+  ]) {
+    it(`hides stale workspace actions when a later refresh returns unsupported ${failure.status}`, async () => {
+      const { provider, status } = createProvider();
+      let unsupported = false;
+      status.getSummary.mockImplementation(
+        async (query?: { workspaceId?: string }) => {
+          if (query?.workspaceId === 'ws-other' && unsupported) {
+            throw new JavaManagedAgentHttpError(
+              failure.status,
+              failure.code,
+              'Unsupported status endpoint.',
+            );
+          }
+          return summaryForWorkspace(query?.workspaceId);
+        },
+      );
+      await mount(
+        <ManagedStatusDialog
+          open
+          onOpenChange={vi.fn()}
+          provider={provider}
+          clientId={`client-unsupported-${failure.status}`}
+        />,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      await selectWorkspace('ws-other');
+      expect(
+        host!.querySelector('[data-managed-status-channel="ch-email"]'),
+      ).not.toBeNull();
+
+      unsupported = true;
+      const refreshButton = Array.from(host!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Refresh',
+      );
+      expect(refreshButton).toBeDefined();
+      await act(async () => {
+        refreshButton!.click();
+        await Promise.resolve();
+      });
+
+      const text = host!.textContent ?? '';
+      expect(text).toContain('Unavailable');
+      expect(text).not.toContain('Loading service status');
+      expect(text).not.toContain('Email Bot');
+      expect(
+        host!.querySelector('[data-managed-status-channel="ch-email"]'),
+      ).toBeNull();
+    });
+  }
+
   it('keeps the same pending key and payload after closing and reopening the dialog', async () => {
     const { provider, status } = createProvider();
     status.retryChannelDeliveries.mockRejectedValueOnce(

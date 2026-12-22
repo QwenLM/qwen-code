@@ -150,6 +150,8 @@ export function useManagedStatusSummary({
         if (isUnsupportedStatusError(err)) {
           unsupportedRef.current = true;
           setUnsupported(true);
+          setSummary(undefined);
+          setSummaryScope(undefined);
           setError(null);
           return;
         }

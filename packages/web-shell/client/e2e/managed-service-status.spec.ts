@@ -690,3 +690,102 @@ test('READER role hides workspace mutations on other actors sessions', async ({
   );
   expect(errors).toEqual([]);
 });
+
+test('later unsupported summary hides stale workspace actions until recovery', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  const fixtures = buildJavaWireFixtures('OPERATOR');
+  let unsupported: { status: number; code: string } | null = null;
+  await page.route('**/api/agent/web-shell/v1/**', async (route) => {
+    const urlPath = new URL(route.request().url()).pathname;
+    const body = route.request().postDataJSON() as {
+      workspaceId?: string;
+    } | null;
+    if (urlPath.endsWith('/status/summary')) {
+      if (body?.workspaceId === 'ws-etl' && unsupported) {
+        return route.fulfill({
+          status: unsupported.status,
+          json: {
+            error: {
+              code: unsupported.code,
+              message: 'Unsupported status endpoint.',
+            },
+          },
+        });
+      }
+      return route.fulfill({ json: fixtures.summary });
+    }
+    if (urlPath.endsWith('/status/sessions/query'))
+      return route.fulfill({ json: fixtures.sessions });
+    if (urlPath.endsWith('/status/incidents/query'))
+      return route.fulfill({ json: fixtures.incidents });
+    if (urlPath.endsWith('/sessions/query'))
+      return route.fulfill({
+        json: { data: [fixtures.session], hasMore: false },
+      });
+    if (urlPath.endsWith('/sessions/get'))
+      return route.fulfill({ json: fixtures.session });
+    if (urlPath.endsWith('/workspaces/query'))
+      return route.fulfill({ json: { data: [], hasMore: false } });
+    if (urlPath.endsWith('/runtime-nodes/query'))
+      return route.fulfill({ json: { supported: false, data: [] } });
+    if (urlPath.endsWith('/user-messages/query'))
+      return route.fulfill({ json: { paused: false, messages: [] } });
+    if (urlPath.endsWith('/transcript/query'))
+      return route.fulfill({
+        json: {
+          items: [],
+          events: [],
+          lastSequence: 0,
+          coveredSequence: 0,
+          hasMore: false,
+        },
+      });
+    if (urlPath.endsWith('/deliverables/query'))
+      return route.fulfill({
+        json: { data: [], nextCursor: null, hasMore: false },
+      });
+    if (urlPath.endsWith('/events/stream'))
+      return route.fulfill({ contentType: 'text/event-stream', body: '' });
+    return route.fulfill({ json: {} });
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    '/e2e/fixtures/managed-usability.html?session=sess-op-1&language=zh-CN&status=1',
+  );
+  await page.locator('[data-managed-status-trigger]').click();
+  const dialog = page.locator('[data-managed-status-dialog]');
+  await expect(dialog).toBeVisible();
+  await dialog
+    .locator('[data-managed-status-workspace-select]')
+    .selectOption('ws-etl');
+  const channel = dialog.locator(
+    '[data-managed-status-channel="ch-feishu-etl"]',
+  );
+  await expect(channel).toBeVisible();
+  await expect(channel.locator('button')).toHaveCount(1);
+
+  const refresh = dialog.getByRole('button', { name: '刷新' });
+  unsupported = { status: 404, code: 'not_found' };
+  await refresh.click();
+  await expect(dialog).toContainText('不可用');
+  await expect(channel).toHaveCount(0);
+  await expect(
+    dialog.locator('[data-managed-status-workspace="ws-etl"]'),
+  ).toHaveCount(0);
+
+  unsupported = { status: 405, code: 'method_not_allowed' };
+  await refresh.click();
+  await expect(dialog).toContainText('不可用');
+  await expect(channel).toHaveCount(0);
+
+  unsupported = null;
+  await refresh.click();
+  await expect(channel).toBeVisible();
+  await expect(channel.locator('button')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
