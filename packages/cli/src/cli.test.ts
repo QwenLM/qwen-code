@@ -75,9 +75,12 @@ vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
-vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
-  runSessionSendMcp: mocks.runSessionSendMcp,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/agents/session-send-mcp-server.js',
+  () => ({
+    runSessionSendMcp: mocks.runSessionSendMcp,
+  }),
+);
 
 vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
@@ -183,9 +186,7 @@ describe('resolveBootstrapRoute', () => {
     expect(resolveBootstrapRoute(['mcp', '--version'])).toBe('version');
     expect(resolveBootstrapRoute(['serve', '--help'])).toBe('serve');
     expect(resolveBootstrapRoute(['mcp', '--help'])).toBe('mcp');
-    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe(
-      'managed-runtime-worker',
-    );
+    expect(resolveBootstrapRoute(['managed-runtime-worker'])).toBe('worker');
     expect(
       resolveBootstrapRoute([
         'agents',
@@ -193,7 +194,7 @@ describe('resolveBootstrapRoute', () => {
         '--url',
         'http://127.0.0.1:4170/x/send',
       ]),
-    ).toBe('session-send-mcp');
+    ).toBe('worker');
     expect(
       resolveBootstrapRoute(['agents', 'join', 'https://hub/join/w']),
     ).toBe('default');
@@ -915,6 +916,14 @@ describe('runCliEntry', () => {
   });
 
   it('starts the Runtime worker in standby mode without starting the CLI', async () => {
+    process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'] = 'guard-secret';
+    mocks.runManagedRuntimeAttestationWorker.mockImplementationOnce(
+      async () => {
+        expect(
+          process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN'],
+        ).toBeUndefined();
+      },
+    );
     await runCliEntry(['managed-runtime-worker', '--standby']);
     expect(mocks.runManagedRuntimeAttestationWorker).toHaveBeenCalledWith(
       undefined,
