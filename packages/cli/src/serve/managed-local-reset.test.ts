@@ -428,6 +428,7 @@ describe.skipIf(process.platform === 'win32')(
           username: 'qwen',
           password: 'secret',
           displayTarget: 'mysql://127.0.0.1:3306/qwen_managed',
+          passwordSourceConfigured: true,
         },
       });
       await opened.release();
