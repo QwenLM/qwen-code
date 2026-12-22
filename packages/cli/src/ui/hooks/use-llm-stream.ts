@@ -102,6 +102,7 @@ import {
   interimMonitorWaitMs,
   isProtectedNotification,
   prepareShellNotifications,
+  restoreNotifications,
 } from './use-llm-stream-notifications.js';
 import type {
   AgentLoopRound,
@@ -8193,21 +8194,7 @@ export const useLlmStream = (
             awaitedShellResult.current = result;
             batch.shift();
           }
-          queue.unshift(...batch);
-          while (queue.length > MAX_BACKGROUND_NOTIFICATION_QUEUE) {
-            const admission = decideNotificationAdmission(
-              queue,
-              { ...queue[0]!, interim: false },
-              {
-                max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
-                isProtected: isProtectedNotification,
-              },
-            );
-            const victimIndex =
-              admission.action === 'evict' ? admission.index : queue.length - 1;
-            const [victim] = queue.splice(victimIndex, 1);
-            if (victim) droppedNotificationsRef.current.record(victim);
-          }
+          restoreNotifications(queue, batch, droppedNotificationsRef.current);
         };
 
         // Cron prompts must run as individual turns — each needs its own

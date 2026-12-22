@@ -4,7 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { BackgroundNotificationKind } from '@qwen-code/qwen-code-core/agents/background-notification-queue.js';
+import {
+  type BackgroundNotificationKind,
+  type DroppedNotificationTally,
+  decideNotificationAdmission,
+  MAX_BACKGROUND_NOTIFICATION_QUEUE,
+} from '@qwen-code/qwen-code-core/agents/background-notification-queue.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import {
   backgroundNoticePolicy,
@@ -35,6 +40,25 @@ export function isProtectedNotification(item: QueuedNotification): boolean {
   return (
     item.kind === 'agent' || item.kind === 'workflow' || item.kind === 'cron'
   );
+}
+
+export function restoreNotifications(
+  queue: QueuedNotification[],
+  batch: QueuedNotification[],
+  dropped: DroppedNotificationTally,
+): void {
+  queue.unshift(...batch);
+  while (queue.length > MAX_BACKGROUND_NOTIFICATION_QUEUE) {
+    const admission = decideNotificationAdmission(
+      queue,
+      { ...queue[0]!, interim: false },
+      { isProtected: isProtectedNotification },
+    );
+    const victimIndex =
+      admission.action === 'evict' ? admission.index : queue.length - 1;
+    const [victim] = queue.splice(victimIndex, 1);
+    if (victim) dropped.record(victim);
+  }
 }
 
 /** How long the notification batch at the front of `queue` still waits. */
