@@ -289,6 +289,181 @@ describe('RestSseTransport multi-bucket mux lifecycle', () => {
     transport.dispose();
   });
 
+  it('keeps the timeout bucket when a mux_stream_not_found 404 retries on the same multiplexer', async () => {
+    let muxGets = 0;
+    let posts = 0;
+    const streams = new Map<
+      string,
+      ReadableStreamDefaultController<Uint8Array>
+    >();
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        muxGets += 1;
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            ctrl = c;
+          },
+        });
+        const id = `00000000-0000-4000-8000-0000000008${String(muxGets).padStart(2, '0')}`;
+        streams.set(id, ctrl);
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'Content-Type': 'text/event-stream',
+              'X-Qwen-Sse-Stream-Id': id,
+              'X-Qwen-Mux-Stream-Token': `tok-${muxGets}`,
+            },
+          }),
+        );
+      }
+      const post = url.match(/\/events\/multiplex\/([^/]+)\/subscriptions$/);
+      if (post && init?.method === 'POST') {
+        posts += 1;
+        if (posts === 1) {
+          return Promise.resolve(
+            Response.json({ code: 'mux_stream_not_found' }, { status: 404 }),
+          );
+        }
+        const body = JSON.parse(String(init.body)) as {
+          subscriptionId: string;
+        };
+        const ctrl = streams.get(decodeURIComponent(post[1]!));
+        queueMicrotask(() =>
+          ctrl?.enqueue(
+            new TextEncoder().encode(
+              `event: mux_event\ndata: {"v":1,"type":"mux_event","subscriptionId":${JSON.stringify(body.subscriptionId)},"event":{"v":1,"id":42,"type":"session_ready"}}\n\n`,
+            ),
+          ),
+        );
+        return Promise.resolve(Response.json({ ok: true }));
+      }
+      if (init?.method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    const ctrl = new AbortController();
+    const { first, done } = await openUntilFirstEvent(
+      transport,
+      'stale-404-retry',
+      19_000,
+      ctrl.signal,
+    );
+    expect(first.id).toBe(42);
+    expect(muxGets).toBe(2);
+    expect(posts).toBe(2);
+    // The 404 retry reuses the same multiplexer; its bucket must stay registered.
+    expect(buckets.size).toBe(1);
+    expect(idleCloses).toBe(0);
+    ctrl.abort();
+    await done;
+    transport.dispose();
+  });
+
+  it('fires onIdleClose when the server ends the stream while a subscription POST is in flight', async () => {
+    let releasePost!: (res: Response) => void;
+    const postHeld = new Promise<Response>((resolve) => {
+      releasePost = resolve;
+    });
+    let postStarted!: () => void;
+    const postStartedPromise = new Promise<void>((resolve) => {
+      postStarted = resolve;
+    });
+    let streamCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const fetchFn = ((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith('/events/multiplex')) {
+        const body = new ReadableStream<Uint8Array>({
+          start(c) {
+            streamCtrl = c;
+          },
+        });
+        return Promise.resolve(
+          new Response(body, {
+            headers: {
+              'Content-Type': 'text/event-stream',
+              'X-Qwen-Sse-Stream-Id': '00000000-0000-4000-8000-000000000901',
+              'X-Qwen-Mux-Stream-Token': 'tok-eof-in-flight',
+            },
+          }),
+        );
+      }
+      if (
+        url.match(/\/events\/multiplex\/[^/]+\/subscriptions$/) &&
+        init?.method === 'POST'
+      ) {
+        postStarted();
+        return postHeld;
+      }
+      if (init?.method === 'DELETE') {
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url}`));
+    }) as typeof fetch;
+
+    let idleCloses = 0;
+    const transport = new RestSseTransport(
+      'http://daemon.local',
+      'secret',
+      fetchFn,
+      {
+        idleCloseMs: 60_000,
+        onIdleClose: () => {
+          idleCloses += 1;
+        },
+      },
+    );
+    transport.setMultiplexEnabled(true);
+    const buckets = (
+      transport as unknown as { multiplexers: Map<number, unknown> }
+    ).multiplexers;
+
+    const ctrl = new AbortController();
+    const nextP = transport
+      .subscribeEvents('eof-in-flight', {
+        sseReadIdleTimeoutMs: 18_000,
+        signal: ctrl.signal,
+      })
+      .next();
+    await postStartedPromise;
+
+    // Server ends the SSE stream while the subscription POST is still in flight.
+    streamCtrl.close();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(buckets.size).toBe(1);
+    expect(idleCloses).toBe(0);
+
+    // When the in-flight POST settles, subscribe()'s finally must latch the
+    // deferred idle-close notification and evict the dead bucket exactly once.
+    releasePost(Response.json({ ok: true }));
+    await nextP;
+    await new Promise((r) => setTimeout(r, 10));
+    expect(buckets.size).toBe(0);
+    expect(idleCloses).toBe(1);
+
+    transport.dispose();
+  });
+
   it('closes every timeout bucket on setMultiplexEnabled(false) and dispose()', async () => {
     const h = createMultiBucketHarness();
     const transport = new RestSseTransport(
