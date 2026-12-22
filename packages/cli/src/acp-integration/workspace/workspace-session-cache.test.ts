@@ -392,8 +392,62 @@ describe('workspace session cache review regressions', () => {
       settings,
       workspaceSessionCache: cache,
       settingsSnapshot: snapshot,
-      currentHooksReloadRevision: 0,
+      // A revision mismatch forces the slow path so the memo is populated.
+      currentHooksReloadRevision: 1,
       getModelPreferencesReloadRevision: () => preferencesRevision,
+    });
+
+    const applied: number[] = [];
+    handle.applyModelPreferences((model) => {
+      applied.push(
+        model?.preferences?.['qwen-oauth/qwen3-coder-plus']?.contextWindow ?? 0,
+      );
+    });
+    expect(applied).toEqual([256000]);
+  });
+
+  it('rechecks settings file stamps across the awaited hook reload without a revision bump', async () => {
+    const cache = new AcpWorkspaceSessionCache();
+    const prefs = (contextWindow: number) => ({
+      model: {
+        preferences: { 'qwen-oauth/qwen3-coder-plus': { contextWindow } },
+      },
+    });
+    const settings = settingsWith({ disableAllHooks: false }, prefs(128000));
+    const snapshot = cache.captureSettingsSnapshot(settings, workspace, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+
+    const config = {
+      storage: { getProjectRoot: () => workspace },
+      getHookSystem: () => undefined,
+      isHookSystemInitializing: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      getTopTierMcpServers: () => ({}),
+      setHooksFromSettings: vi.fn(),
+      setProjectHooksApproval: vi.fn(),
+      getDisableAllHooks: () => false,
+      // Direct file save while the hook reload is awaited; no revision bump.
+      setDisableAllHooks: vi.fn(async () => {
+        fs.writeFileSync(
+          path.join(workspace, '.qwen', 'settings.json'),
+          JSON.stringify(prefs(256000)),
+        );
+      }),
+      usesWorkspaceModelPreferences: () => true,
+    } as unknown as Config;
+
+    const handle = await reconcileSessionHooksBeforePublish({
+      config,
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      currentHooksReloadRevision: 1,
+      getModelPreferencesReloadRevision: () => 0,
     });
 
     const applied: number[] = [];

@@ -14,7 +14,8 @@ import {
   AGENT_PLUGIN_MANIFEST,
   getAgentPluginSchemaStatus,
 } from './agent-plugins-v1/index.js';
-import type { HookDefinition } from '../hooks/types.js';
+import { normalizeCommand } from './agent-plugins-v1/mcp.js';
+import type { HookConfig } from '../hooks/types.js';
 import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 import { resolveContainedExistingPath } from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames } from './context-files.js';
@@ -272,6 +273,9 @@ export function collectExtensionSubresourceStamps(
           return null;
         }
       }
+      if (!watchPortableHookExecutables(root, stamps)) {
+        return null;
+      }
       continue;
     }
     for (const subDir of [
@@ -333,14 +337,67 @@ export function collectExtensionSubresourceStamps(
   return [...stamps.entries()];
 }
 
+/**
+ * Records the resolved executable paths referenced by a plugin's hooks.json,
+ * including ones that do not exist yet: `loadAgentPluginHooks()` skips a
+ * handler whose executable is missing, so creating the file later must
+ * invalidate the cached extension.
+ */
+function watchPortableHookExecutables(
+  root: string,
+  stamps: Map<string, string>,
+): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(
+      fs
+        .readFileSync(path.join(root, 'hooks.json'), 'utf8')
+        .replace(/^\uFEFF/, ''),
+    );
+  } catch {
+    return true;
+  }
+  if (!parsed || typeof parsed !== 'object') return true;
+  const hooks = (parsed as { hooks?: unknown }).hooks;
+  if (!hooks || typeof hooks !== 'object') return true;
+  for (const entries of Object.values(hooks as Record<string, unknown>)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const candidates: unknown[] = [(entry as { command?: unknown }).command];
+      const nested = (entry as { hooks?: unknown }).hooks;
+      if (Array.isArray(nested)) {
+        for (const inner of nested) {
+          if (inner && typeof inner === 'object') {
+            candidates.push((inner as { command?: unknown }).command);
+          }
+        }
+      }
+      for (const candidate of candidates) {
+        if (typeof candidate !== 'string') continue;
+        let normalized: string;
+        try {
+          normalized = normalizeCommand(candidate, root);
+        } catch {
+          continue;
+        }
+        if (!path.isAbsolute(normalized)) continue;
+        if (!addWatchedPath(normalized, stamps)) return false;
+      }
+    }
+  }
+  return true;
+}
+
 const ENV_REFERENCE = /\$(?:(\w+)|\{([^}]+)\})/g;
-// Placeholders the loaders expand from plugin/session context, not process.env.
-const NON_ENV_PLACEHOLDERS = new Set([
-  'PLUGIN_ROOT',
-  'PLUGIN_DATA',
-  'EXTENSIONPATH',
-  'SESSION_ID',
-  'QWEN_CODE_SESSION_ID',
+// Exact braced placeholders each loader substitutes itself before env expansion.
+const AGENT_PLUGIN_PLACEHOLDERS = new Set(['PLUGIN_ROOT', 'PLUGIN_DATA']);
+const NATIVE_MANIFEST_PLACEHOLDERS = new Set([
+  'extensionPath',
+  'CLAUDE_PLUGIN_ROOT',
+  'workspacePath',
+  'pathSeparator',
+  '/',
 ]);
 
 /**
@@ -349,16 +406,38 @@ const NON_ENV_PLACEHOLDERS = new Set([
  * active. File stamps cannot see that: an unset variable that later becomes
  * defined changes no watched file. Decline to cache such extensions.
  */
-function declaresEnvironmentVariables(paths: readonly string[]): boolean {
+function declaresEnvironmentVariables(
+  format: Extension['format'],
+  paths: readonly string[],
+): boolean {
   // Only string *values* are env-expanded; scanning raw text would flag JSON
   // keys such as "$schema".
   const visit = (value: unknown): boolean => {
     if (typeof value === 'string') {
       for (const match of value.matchAll(ENV_REFERENCE)) {
-        const name = match[1] ?? match[2] ?? '';
+        const bare = match[1];
+        const braced = match[2];
+        const name = bare ?? braced ?? '';
         if (!name) continue;
-        if (NON_ENV_PLACEHOLDERS.has(name.toUpperCase())) continue;
-        if (isInternalSecretEnvVar(name)) continue;
+        const normalized = name.toUpperCase();
+        if (
+          normalized === 'SESSION_ID' ||
+          normalized === 'QWEN_CODE_SESSION_ID' ||
+          isInternalSecretEnvVar(name)
+        ) {
+          continue;
+        }
+        // Only the braced spelling the matching loader reserves is exempt;
+        // e.g. a bare `$PLUGIN_ROOT` in a native manifest is an env var.
+        if (braced !== undefined) {
+          if (
+            format === 'agent-plugins-v1'
+              ? AGENT_PLUGIN_PLACEHOLDERS.has(braced)
+              : NATIVE_MANIFEST_PLACEHOLDERS.has(braced)
+          ) {
+            continue;
+          }
+        }
         return true;
       }
       return false;
@@ -370,11 +449,22 @@ function declaresEnvironmentVariables(paths: readonly string[]): boolean {
     return false;
   };
   for (const file of paths) {
+    let text: string;
+    try {
+      text = fs.readFileSync(file, 'utf8');
+    } catch (error) {
+      // A missing manifest/mcp file is not read by this extension format; any
+      // other read failure means the guard cannot inspect it, so decline.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return true;
+      continue;
+    }
     let parsed: unknown;
     try {
-      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      // Match the loader's UTF-8 BOM handling; an unparseable file we cannot
+      // inspect must fail closed rather than exempting env references.
+      parsed = JSON.parse(text.replace(/^\uFEFF/, ''));
     } catch {
-      continue;
+      return true;
     }
     if (visit(parsed)) return true;
   }
@@ -422,8 +512,8 @@ function restorePortableHookMarkers(
   ) {
     return;
   }
-  const sourceEvents = source as Record<string, HookDefinition[]>;
-  const targetEvents = target as Record<string, HookDefinition[]>;
+  const sourceEvents = source as Record<string, unknown>;
+  const targetEvents = target as Record<string, unknown>;
   for (const [event, definitions] of Object.entries(sourceEvents)) {
     const clonedDefinitions = targetEvents[event];
     if (!Array.isArray(definitions) || !Array.isArray(clonedDefinitions)) {
@@ -431,13 +521,61 @@ function restorePortableHookMarkers(
     }
     definitions.forEach((definition, definitionIndex) => {
       const clonedDefinition = clonedDefinitions[definitionIndex];
-      if (!clonedDefinition) return;
-      definition.hooks?.forEach((hook, hookIndex) => {
-        const clonedHook = clonedDefinition.hooks?.[hookIndex];
-        if (clonedHook) copyPortableHookMarker(hook, clonedHook);
+      if (
+        !definition ||
+        typeof definition !== 'object' ||
+        !clonedDefinition ||
+        typeof clonedDefinition !== 'object'
+      ) {
+        return;
+      }
+      const sourceHooks = (definition as { hooks?: unknown }).hooks;
+      const clonedHooks = (clonedDefinition as { hooks?: unknown }).hooks;
+      if (!Array.isArray(sourceHooks) || !Array.isArray(clonedHooks)) return;
+      sourceHooks.forEach((hook, hookIndex) => {
+        const clonedHook = clonedHooks[hookIndex];
+        if (
+          hook &&
+          typeof hook === 'object' &&
+          clonedHook &&
+          typeof clonedHook === 'object'
+        ) {
+          copyPortableHookMarker(hook as HookConfig, clonedHook as HookConfig);
+        }
       });
     });
   }
+}
+
+export function captureExtensionRootStamps(
+  rootDir: string,
+): Map<string, string> | null {
+  const stamps = new Map<string, string>();
+  // One level deeper than each subresource walk so every path the collector
+  // can later stamp is already present in the pre-load baseline.
+  return walkWatchedDirectory(
+    path.resolve(rootDir),
+    MAX_SUBRESOURCE_DEPTH + 1,
+    stamps,
+  )
+    ? stamps
+    : null;
+}
+
+export function watchedStampsStableSincePreLoad(
+  rootDir: string,
+  watchedStamps: ReadonlyArray<readonly [string, string]>,
+  preLoadStamps: ReadonlyMap<string, string> | null | undefined,
+): boolean {
+  if (!preLoadStamps) return false;
+  const root = path.resolve(rootDir);
+  const prefix = root + path.sep;
+  for (const [watchedPath, stamp] of watchedStamps) {
+    if (watchedPath !== root && !watchedPath.startsWith(prefix)) continue;
+    if (stamp === 'missing' && !preLoadStamps.has(watchedPath)) continue;
+    if (preLoadStamps.get(watchedPath) !== stamp) return false;
+  }
+  return true;
 }
 
 export function cloneExtensionForSnapshot(extension: Extension): Extension {
@@ -467,7 +605,11 @@ export function cloneExtensionForSnapshot(extension: Extension): Extension {
         }
       : {}),
   };
-  restorePortableHookMarkers(extension.hooks, cloned.hooks);
+  // Only Agent Plugins attach the portable marker; native Qwen hooks can hold
+  // arbitrary shapes (a string or string[]), which must stay untouched.
+  if (extension.format === 'agent-plugins-v1') {
+    restorePortableHookMarkers(extension.hooks, cloned.hooks);
+  }
   return cloned;
 }
 
@@ -488,6 +630,10 @@ export interface ExtensionManagerSnapshotExportState {
   readonly runtimeExtensionMcpServers: WeakMap<
     Extension,
     Record<string, MCPServerConfig>
+  >;
+  readonly preLoadStamps?: ReadonlyMap<
+    string,
+    ReadonlyMap<string, string> | null
   >;
   readonly getWorkspaceEnvFilePath: (
     extensionId: string,
@@ -523,12 +669,16 @@ export function exportExtensionManagerCacheSnapshot(
       return null;
     }
     if (
-      declaresEnvironmentVariables([
-        path.join(extension.path, EXTENSIONS_CONFIG_FILENAME),
-        path.join(extension.path, AGENT_PLUGIN_MANIFEST),
-        path.join(extension.path, 'mcp.json'),
-        path.join(extension.path, '.mcp.json'),
-      ])
+      declaresEnvironmentVariables(
+        extension.format,
+        extension.format === 'agent-plugins-v1'
+          ? [
+              path.join(extension.path, AGENT_PLUGIN_MANIFEST),
+              path.join(extension.path, 'mcp.json'),
+              path.join(extension.path, '.mcp.json'),
+            ]
+          : [path.join(extension.path, EXTENSIONS_CONFIG_FILENAME)],
+      )
     ) {
       return null;
     }
@@ -565,6 +715,14 @@ export function exportExtensionManagerCacheSnapshot(
   );
   if (!watchedStamps) {
     return null;
+  }
+  for (const extension of loaded) {
+    const preLoad = state.preLoadStamps?.get(path.resolve(extension.path));
+    if (
+      !watchedStampsStableSincePreLoad(extension.path, watchedStamps, preLoad)
+    ) {
+      return null;
+    }
   }
   const clonedExtensions: Extension[] = [];
   const runtimeEntries: Array<[number, Record<string, MCPServerConfig>]> = [];

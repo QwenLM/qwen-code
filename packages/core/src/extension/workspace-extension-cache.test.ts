@@ -536,3 +536,179 @@ describe('workspace extension cache review regressions', () => {
     expect(cold.exportCacheSnapshot()).toBeNull();
   });
 });
+
+describe('workspace extension cache review regressions (round 2)', () => {
+  let root: string;
+  let qwenHome: string;
+  let workspace: string;
+  let prevQwenHome: string | undefined;
+  let prevRuntimeBaseDir: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-ext-r2-'));
+    qwenHome = path.join(root, 'qwen-home');
+    workspace = path.join(root, 'ws');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    prevQwenHome = process.env['QWEN_HOME'];
+    prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    process.env['QWEN_HOME'] = qwenHome;
+    Storage.setRuntimeBaseDir(qwenHome);
+  });
+
+  afterEach(() => {
+    Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+    if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = prevQwenHome;
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function manager(): ExtensionManager {
+    return new ExtensionManager({
+      workspaceDir: workspace,
+      isWorkspaceTrusted: true,
+    });
+  }
+
+  function writeQwenExtension(
+    name: string,
+    manifest: Record<string, unknown>,
+    extraFiles: Record<string, string> = {},
+  ): string {
+    const dir = path.join(qwenHome, 'extensions', name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(
+      path.join(dir, 'qwen-extension.json'),
+      JSON.stringify({ name, version: '1.0.0', ...manifest }),
+    );
+    for (const [rel, content] of Object.entries(extraFiles)) {
+      const p = path.join(dir, rel);
+      fs.mkdirSync(path.dirname(p), { recursive: true });
+      fs.writeFileSync(p, content);
+    }
+    return dir;
+  }
+
+  it('does not walk invalid native hook shapes while cloning snapshots', async () => {
+    writeQwenExtension('bad-hooks-string', {
+      hooks: { SessionStart: [{ hooks: 'node' }] },
+    });
+    writeQwenExtension('bad-hooks-array', {
+      hooks: { SessionStart: [{ hooks: ['node'] }] },
+    });
+    const cold = manager();
+    await cold.refreshCache();
+    expect(() => cold.exportCacheSnapshot()).not.toThrow();
+  });
+
+  it('declines caching a BOM manifest that references an environment variable', async () => {
+    const dir = writeQwenExtension('bom-env', {
+      mcpServers: { demo: { command: 'node', args: ['$DEMO'] } },
+    });
+    const manifestPath = path.join(dir, 'qwen-extension.json');
+    fs.writeFileSync(
+      manifestPath,
+      `\uFEFF${fs.readFileSync(manifestPath, 'utf8')}`,
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('exempts only the exact braced placeholders each loader reserves', async () => {
+    for (const bare of ['$PLUGIN_ROOT', '$PLUGIN_DATA', '$EXTENSIONPATH']) {
+      fs.rmSync(path.join(qwenHome, 'extensions'), {
+        recursive: true,
+        force: true,
+      });
+      const name = `bare-${bare.replace('$', '').toLowerCase()}`;
+      writeQwenExtension(name, {
+        mcpServers: { demo: { command: 'node', args: [bare] } },
+      });
+      const cold = manager();
+      await cold.refreshCache();
+      expect(cold.exportCacheSnapshot()).toBeNull();
+    }
+    fs.rmSync(path.join(qwenHome, 'extensions'), {
+      recursive: true,
+      force: true,
+    });
+    writeQwenExtension('braced-extension-path', {
+      mcpServers: {
+        demo: { command: 'node', args: ['${extensionPath}/bin'] },
+      },
+    });
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
+
+  it('declines to export when hooks.json changed after its load read', async () => {
+    const pluginRoot = path.join(qwenHome, 'extensions', 'portable-late-hooks');
+    fs.mkdirSync(pluginRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, 'plugin.json'),
+      JSON.stringify({
+        $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+        name: 'portable-late-hooks',
+        version: '1.0.0',
+      }),
+    );
+    fs.writeFileSync(path.join(pluginRoot, 'run.sh'), '#!/bin/sh\nexit 0\n');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './run.sh', args: ['v1'] }] },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './run.sh', args: ['v2'] }] },
+      }),
+    );
+    // Simulates a rewrite after the load read and before export: the old hook
+    // contents must not be published under the new file stamp.
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('invalidates a snapshot when a missing portable hook executable appears', async () => {
+    const pluginRoot = path.join(
+      qwenHome,
+      'extensions',
+      'portable-missing-bin',
+    );
+    fs.mkdirSync(path.join(pluginRoot, 'bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, 'plugin.json'),
+      JSON.stringify({
+        $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+        name: 'portable-missing-bin',
+        version: '1.0.0',
+      }),
+    );
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './bin/demo', args: [] }] },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(path.join(pluginRoot, 'bin', 'demo'), '#!/bin/sh\n', {
+      mode: 0o755,
+    });
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+});

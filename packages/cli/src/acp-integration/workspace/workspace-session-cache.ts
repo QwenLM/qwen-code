@@ -604,18 +604,28 @@ export async function reconcileSessionHooksBeforePublish(params: {
     canonicalWorkspacePath(workspaceRoot) ===
       canonicalWorkspacePath(settingsSnapshot.settingsLoadDir) &&
     workspaceSessionCache.isSettingsFilesUnchanged(settings, settingsSnapshot);
+  const areSettingsFilesStillUnchanged = () =>
+    canReusePostConfigSettings &&
+    workspaceSessionCache.isSettingsFilesUnchanged(settings, settingsSnapshot);
   let postConfigRequestSettings:
-    | { settings: LoadedSettings; modelPreferencesRevision: number }
+    | {
+        settings: LoadedSettings;
+        modelPreferencesRevision: number;
+        filesValidAtRead: boolean;
+      }
     | undefined;
   const getPostConfigRequestSettings = (): LoadedSettings => {
     const revision = getModelPreferencesReloadRevision();
+    const filesValid = areSettingsFilesStillUnchanged();
     if (
       postConfigRequestSettings === undefined ||
-      postConfigRequestSettings.modelPreferencesRevision !== revision
+      postConfigRequestSettings.modelPreferencesRevision !== revision ||
+      (postConfigRequestSettings.filesValidAtRead && !filesValid)
     ) {
       postConfigRequestSettings = {
         settings: loadRequestSettings(workspaceRoot),
         modelPreferencesRevision: revision,
+        filesValidAtRead: filesValid,
       };
     }
     return postConfigRequestSettings.settings;
@@ -644,8 +654,11 @@ export async function reconcileSessionHooksBeforePublish(params: {
       if (!config.usesWorkspaceModelPreferences?.()) {
         return;
       }
+      // Recheck the file stamp after the awaited hook reload: a direct save can
+      // precede any reload revision increment.
       const modelSettings =
-        canReusePostConfigSettings &&
+        settingsSnapshot !== undefined &&
+        areSettingsFilesStillUnchanged() &&
         getModelPreferencesReloadRevision() ===
           settingsSnapshot.modelPreferencesReloadRevision
           ? settings

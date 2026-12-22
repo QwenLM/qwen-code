@@ -177,6 +177,7 @@ import {
 } from './extension-git-credentials.js';
 import {
   bumpExtensionMutationEpoch,
+  captureExtensionRootStamps,
   computeExtensionDirFingerprint,
   computeExtensionStoreFingerprint,
   exportExtensionManagerCacheSnapshot,
@@ -545,6 +546,9 @@ export class ExtensionManager {
   /** See `sourceFingerprint`. `undefined` until the first refresh commits. */
   private lastSourceFingerprint: string | undefined;
   private inFlightSourceRevalidation: Promise<boolean> | undefined;
+  // Subresource stamps sampled before each extension's async subresource load,
+  // so an export can decline a snapshot whose file changed mid-load.
+  private preLoadStamps = new Map<string, Map<string, string> | null>();
 
   private withNetworkPolicy(
     installMetadata: ExtensionInstallMetadata | undefined,
@@ -2039,6 +2043,9 @@ export class ExtensionManager {
     // Stamping post-load would mask that change until something else moved.
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
+    if (requestedNames.size === 0) {
+      this.preLoadStamps.clear();
+    }
     const manifestResult = this.readTrustedWorkspaceManifest();
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
@@ -2269,6 +2276,7 @@ export class ExtensionManager {
       locale: this.locale,
       enabledExtensionNamesOverride: this.enabledExtensionNamesOverride,
       runtimeExtensionMcpServers: this.runtimeExtensionMcpServers,
+      preLoadStamps: this.preLoadStamps,
       getWorkspaceEnvFilePath: (extensionId, workspaceDir) =>
         this.getWorkspaceEnvFilePath(extensionId, workspaceDir),
       getUserSettingsDirectory: (extensionName) =>
@@ -2709,6 +2717,12 @@ export class ExtensionManager {
         // manifests the full load's catch would reject, so both paths list
         // exactly the same extensions.
         return extension;
+      }
+      if (!options.manifestOnly) {
+        this.preLoadStamps.set(
+          path.resolve(extension.path),
+          captureExtensionRootStamps(extension.path),
+        );
       }
 
       const { loadedManifest } = head;
