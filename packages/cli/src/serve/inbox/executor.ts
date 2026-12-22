@@ -17,6 +17,9 @@ export type InboxArchiveAdmissionPhase = 'before_close' | 'after_close';
 export type InboxArchiveAdmissionAssertion = (
   phase: InboxArchiveAdmissionPhase,
 ) => void;
+export type InboxArchiveSessionResult =
+  | { ok: true; maintenanceError?: string }
+  | { ok: false; reason: string };
 
 export interface InboxActionCandidate {
   actionId: string;
@@ -89,7 +92,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
     runtime: TRuntime,
     sessionId: string,
     assertAdmission?: InboxArchiveAdmissionAssertion,
-  ) => Promise<{ ok: true } | { ok: false; reason: string }>;
+  ) => Promise<InboxArchiveSessionResult>;
   /** Unarchive session for undo; returns ok or error reason. */
   unarchiveSession: (
     runtime: TRuntime,
@@ -1238,6 +1241,12 @@ export function createInboxActionExecutor<TRuntime = unknown>(
               candidate,
               result.ok ? 'succeeded' : 'failed',
               now(),
+              result.ok && result.maintenanceError
+                ? sanitizeDetail(
+                    result.maintenanceError,
+                    'Archive maintenance failed',
+                  )
+                : undefined,
             ),
             true,
           );

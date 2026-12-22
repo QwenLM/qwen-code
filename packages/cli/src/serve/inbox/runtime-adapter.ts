@@ -67,6 +67,7 @@ import {
 import type { InboxEvent } from './events.js';
 import type {
   InboxArchiveAdmissionAssertion,
+  InboxArchiveSessionResult,
   InboxExecutorDeps,
 } from './executor.js';
 import type { PlanInboxOptions } from './plan.js';
@@ -1151,7 +1152,7 @@ export function createInboxRuntimeExecutorDeps(
       runtime: WorkspaceRuntime,
       sessionId: string,
       assertAdmission?: InboxArchiveAdmissionAssertion,
-    ): Promise<{ ok: true } | { ok: false; reason: string }> {
+    ): Promise<InboxArchiveSessionResult> {
       try {
         const assertGeneration = captureRuntimeGenerationAssertion(
           workspaceRegistry,
@@ -1181,7 +1182,27 @@ export function createInboxRuntimeExecutorDeps(
               }),
             ),
         );
-        assertGeneration?.();
+        let generationError: string | undefined;
+        try {
+          assertGeneration?.();
+        } catch (error) {
+          generationError = errorReason(error, 'Runtime generation changed');
+        }
+        if (result.archived.length > 0) {
+          const maintenanceError =
+            result.errors.length > 0
+              ? errorReason(
+                  result.errors[0]!.error,
+                  'Archive maintenance failed',
+                )
+              : generationError;
+          return maintenanceError !== undefined
+            ? { ok: true, maintenanceError }
+            : { ok: true };
+        }
+        if (generationError !== undefined) {
+          return { ok: false, reason: generationError };
+        }
         if (result.errors.length > 0) {
           return {
             ok: false,
@@ -1190,9 +1211,6 @@ export function createInboxRuntimeExecutorDeps(
               'Failed to archive session',
             ),
           };
-        }
-        if (result.archived.length > 0) {
-          return { ok: true };
         }
         if (result.alreadyArchived.length > 0) {
           return { ok: false, reason: 'Session is already archived' };
