@@ -38,6 +38,10 @@ export type { ModelFailureReason, ToolFailureKind };
 import { ApiRequestPhase, recordApiRequestBreakdown } from './metrics.js';
 import { isTelemetrySdkInitialized } from './sdk.js';
 import {
+  mergeLocalLlmSpanIdentity,
+  registerLocalLlmSpanIdentity,
+} from './local-span-identity.js';
+import {
   getCurrentSessionId,
   getSessionIdFromContext,
   setSessionContext,
@@ -892,6 +896,12 @@ export function startLLMRequestSpanWithContext(
     { kind: SpanKind.INTERNAL, attributes },
     sessionContext,
   );
+  registerLocalLlmSpanIdentity(span, {
+    ...(sessionId ? { sessionId } : {}),
+    ...(options?.executionId ? { executionId: options.executionId } : {}),
+    promptId,
+    model,
+  });
 
   const spanId = getSpanId(span);
   const spanContextObj: SpanContext = {
@@ -923,6 +933,21 @@ export function endLLMRequestSpan(
       `endLLMRequestSpan: span ${spanId} already ended (possible TTL sweep race)`,
     );
     return;
+  }
+  if (
+    metadata?.responseModel ||
+    metadata?.executionId ||
+    metadata?.subagentName
+  ) {
+    mergeLocalLlmSpanIdentity(spanCtx.span, {
+      ...(metadata.responseModel ? { model: metadata.responseModel } : {}),
+      ...(metadata.executionId
+        ? { executionId: metadata.executionId }
+        : {}),
+      ...(metadata.subagentName
+        ? { subagentName: metadata.subagentName }
+        : {}),
+    });
   }
 
   spanCtx.ended = true;

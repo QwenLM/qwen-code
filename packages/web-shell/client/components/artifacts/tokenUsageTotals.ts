@@ -135,7 +135,8 @@ export interface SessionUsageHistory {
     readonly startMs: number;
     readonly requests: number;
     readonly errors: number;
-    readonly tools: number;
+    /** Undefined when the backend does not collect tool spans (rendered as —). */
+    readonly tools?: number;
     readonly slowestMs: number;
   }>;
 }

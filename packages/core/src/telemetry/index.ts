@@ -37,6 +37,7 @@ export {
   DEFAULT_FAILURE_SAMPLE_CAP,
   DEFAULT_TIMING_SAMPLE_CAP,
   LEGACY_MIN_THROUGHPUT_WINDOW_MS,
+  managedModelTelemetryKey,
   type AggregatedFailureSample,
   type AggregatedModelFailures,
   type AggregatedTimingSample,

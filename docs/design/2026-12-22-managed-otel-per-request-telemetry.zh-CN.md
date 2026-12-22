@@ -35,7 +35,9 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
 - **纯本地模式（`telemetry.enabled === false` 且 `managed-local-serve.ts` 传入 `QWEN_MANAGED_LOCAL_TELEMETRY_DIR`）：** 启动极简 `NodeSDK`，使用 `AlwaysOnSampler`、`instrumentations: []`（不注入 HTTP/Undici 补丁）、空日志/指标导出器，仅挂 `[SessionIdSpanProcessor, LocalSessionLlmSpanProcessor]`。
 - **共存模式（`telemetry.enabled === true` 且设置了本地目录）：** 保持外部 OTLP/outfile 的 Span、Log、Metric 导出器与 Instrumentation 原样运行，向 `spanProcessors` 追加 `LocalSessionLlmSpanProcessor`，并用 `LocalLlmRecordingSampler` 包装环境变量配置的采样器（仅对 `qwen-code.llm_request` 将 `NOT_RECORD` 提升为 `RECORD`，不置 `TraceFlags.SAMPLED`，远程采样率完全不受影响）。
 - **Turn 结束刷盘：** `hosted-harness-session/turn.ts`（在终态 `wake()` 之前）与 `hosted-context-compression.ts`（`finally`）调用有界且不抛错的 `forceFlushTraces(500)`。
-- **安全与磁盘边界：** 严格校验 `sessionId` 符合 `^[A-Za-z0-9._-]{1,128}$`（拒绝 `.` / `..`）；目录 `0o700`、文件 `0o600`，读写均带 `O_NOFOLLOW` 拒绝符号链接；单会话超过 1,200 次写入或 2 MiB 时经临时文件原子重命名压缩至最新 1,000 条。
+- **截断前保留完整本地标识：** `session-tracing.ts` 在 SDK 属性长度限制（`OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT`）生效前，以 Span 为键的 WeakMap 保存完整的 `sessionId`、`executionId`、`promptId` 与模型名；外部 OTLP 导出仍遵守原有限制，本地分片与模型键哈希保持精确。
+- **终态语义对齐：** 消费方提前结束的流（`streamCompleted === false`）记为失败 Span 而非成功，使本地 OTel 与 Managed 统计保持一致。
+- **安全与磁盘边界：** 严格校验 `sessionId` 符合 `^[A-Za-z0-9._-]{1,128}$`（拒绝 `.` / `..`）；目录 `0o700`、文件 `0o600`，读写均带 `O_NOFOLLOW` 拒绝符号链接；单会话行数（含留存行）达到 1,200 或大小超过 2 MiB 时经临时文件原子重命名压缩，从最新记录向前同时按条数（1,000）与 UTF-8 字节预算（2 MiB）裁剪并保留完整行。
 - **Fast-path 打包隔离：** 读侧 JSONL 解析置于零 OTel 依赖的 `local-session-llm-store.ts`，确保 `managed-local-telemetry.ts` 不会把 `@opentelemetry/*` 拉入 `qwen serve` fast-path bundle。
 
 ## 3. 路由归属与 Web Shell 消费
@@ -44,8 +46,8 @@ PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会�
   - **归属：** 进程级本地 Managed 网关只读路由（与 `/managed/local/ops/*` 同位挂载于 `managed-local-gateway.ts` 与 `server.ts`，受 bearer 鉴权、Host/CORS 与主监听器 `403` 守卫保护；外部 `--managed-web-config` 网关绝不挂载）。
   - **语义：** 非法 `sessionId` 返回 `400 invalid_session_id`；缺失文件或符号链接返回空聚合 `200`；响应头带 `Cache-Control: no-store`。
 - **`/managed/boot`：** 仅当 `localOps && dataDirectory` 时下发 `localTelemetryAvailable: true`；`ManagedStandaloneApp` 将其透传给 `createJavaManagedAgentProvider({ enableLocalTelemetry })`。
-- **Usage & Time（`managed-usage-stats.ts` / `ManagedUsageTab.tsx`）：** 在单会话场景（含 `childSessionsIncluded === 0` 的零子会话 rollup）下，用本地 OTel 聚合增强模型 `timingSamples`（上限 200）、`failures`（50 条最近失败 + 全量 `byKind`）与 `usageHistory`（`minutes[]`、`turns[]`）。多子会话子树汇总（`childSessionsIncluded > 0`）绝不混入本会话独享的本地 OTel 数据。
-- **Trajectory P4（`managed-trajectory-stats.ts` / `managed-trajectory.ts`）：** 跨旧页翻页按会话缓存 `getModelTelemetry`，将所有 `main` 逐请求 OTel 记录投影为定位准确的 `_meta.timing` 与 `_meta.usage` 帧（突破 20 条 `recent[]` 窗口，解锁逐请求 Token、`mostTokens` 排行与突增洞察）；云端或历史会话无数据时透明回退至 `statistics.recent[]`。
+- **Usage & Time（`managed-usage-stats.ts` / `ManagedUsageTab.tsx`）：** 在单会话场景（含 `childSessionsIncluded === 0` 的零子会话 rollup）下，用本地 OTel 聚合增强模型 `timingSamples`（上限 200）、`failures`（50 条最近失败与累计 `byKind` 分开合并）与 `usageHistory`（`minutes[]`、`turns[]`）。遥测映射采用与 `ManagedModelStatistics` 一致的稳定模型键，长模型名/截断标签也可匹配；趋势窗口大小按实际选用的样本源计算并单独标记历史不完整；`usageHistory` 的工具次数仅由完整时间线补齐，否则显示 `—`。多子会话子树汇总（`childSessionsIncluded > 0`）绝不混入本会话独享的本地 OTel 数据。
+- **Trajectory P4（`managed-trajectory-stats.ts` / `managed-trajectory.ts`）：** 跨旧页翻页按会话缓存 `getModelTelemetry`，将所有 `main` 逐请求 OTel 记录投影为定位准确的 `_meta.timing` 与 `_meta.usage` 帧（含校验后的 `firstVisibleOffsetMs`，突破 20 条 `recent[]` 窗口，解锁逐请求 Token、`mostTokens` 排行与突增洞察）；云端或历史会话无数据时透明回退至 `statistics.recent[]`。
 
 ## 4. 验证与验收标准
 

@@ -1468,7 +1468,7 @@ export class LoggingContentGenerator implements ContentGenerator {
             ? undefined
             : Math.max(0, firstVisibleAt - startTime);
         endLLMRequestSpan(span, {
-          success: !errorOccurred && !cancelled,
+          success: !errorOccurred && !cancelled && streamCompleted,
           cancelled,
           ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
           ttftMs,

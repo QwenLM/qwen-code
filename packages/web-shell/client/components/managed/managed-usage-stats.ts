@@ -953,12 +953,44 @@ export function managedDiagnosticStatsToPanelSnapshot(
     key: string,
   ): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
 
-  const countFailures = (
-    failures: SessionUsageModelMetrics['failures'] | undefined,
-  ): number =>
-    failures
-      ? Object.values(failures.byKind).reduce((sum, n) => sum + n, 0)
-      : 0;
+  const sumFailureCounts = (byKind: Readonly<Record<string, number>>): number =>
+    Object.values(byKind).reduce(
+      (sum, count) => sum + (Number.isFinite(count) && count > 0 ? count : 0),
+      0,
+    );
+
+  const mergeFailureTelemetry = (
+    base: SessionUsageModelMetrics['failures'] | undefined,
+    incomingByKind: Readonly<Record<string, number>>,
+    incomingRecent: ReadonlyArray<{
+      at: number;
+      kind: string;
+      source?: string;
+    }>,
+  ): SessionUsageModelMetrics['failures'] | undefined => {
+    const baseTotal = base ? sumFailureCounts(base.byKind) : 0;
+    const incomingTotal = sumFailureCounts(incomingByKind);
+    if (incomingTotal === 0 && incomingRecent.length === 0) {
+      return undefined;
+    }
+    const byKind: Record<string, number> =
+      incomingTotal >= baseTotal && incomingTotal > 0
+        ? { ...incomingByKind }
+        : { ...(base?.byKind ?? {}) };
+    const recentByKey = new Map<
+      string,
+      { at: number; kind: string; source?: string }
+    >();
+    for (const item of [...(base?.recent ?? []), ...incomingRecent]) {
+      recentByKey.set(`${item.at}|${item.kind}|${item.source ?? ''}`, {
+        ...item,
+      });
+    }
+    const recent = Array.from(recentByKey.values())
+      .sort((left, right) => left.at - right.at)
+      .slice(-50);
+    return { byKind, recent };
+  };
 
   let enrichedTimingFromTelemetry = false;
   if (usableModelTelemetry) {
@@ -998,19 +1030,11 @@ export function managedDiagnosticStatsToPanelSnapshot(
           }
         }
         mergedRecent.sort((a, b) => a.at - b.at);
-        const mergedFailureTotal = Object.values(mergedByKind).reduce(
-          (sum, n) => sum + n,
-          0,
+        nextFailures = mergeFailureTelemetry(
+          modelRow.failures,
+          mergedByKind,
+          mergedRecent,
         );
-        if (
-          (mergedFailureTotal > 0 || mergedRecent.length > 0) &&
-          mergedFailureTotal >= countFailures(modelRow.failures)
-        ) {
-          nextFailures = {
-            byKind: mergedByKind,
-            recent: mergedRecent.slice(-50),
-          };
-        }
       } else {
         const samples =
           lookupOwn(usableModelTelemetry.timingSamplesByModel, modelKey) ??
@@ -1034,18 +1058,12 @@ export function managedDiagnosticStatsToPanelSnapshot(
           (modelRow.label
             ? lookupOwn(usableModelTelemetry.failuresByModel, modelRow.label)
             : undefined);
-        const otelFailureTotal = failures
-          ? Object.values(failures.byKind).reduce((sum, n) => sum + n, 0)
-          : 0;
-        if (
-          failures &&
-          (otelFailureTotal > 0 || failures.recent.length > 0) &&
-          otelFailureTotal >= countFailures(modelRow.failures)
-        ) {
-          nextFailures = {
-            byKind: { ...failures.byKind },
-            recent: failures.recent.map((item) => ({ ...item })),
-          };
+        if (failures) {
+          nextFailures = mergeFailureTelemetry(
+            modelRow.failures,
+            failures.byKind,
+            failures.recent,
+          );
         }
       }
 
@@ -1071,17 +1089,33 @@ export function managedDiagnosticStatsToPanelSnapshot(
   const telemetryCoversAllRequests =
     usableModelTelemetry !== undefined &&
     usableModelTelemetry.recordCount >= totals.requests.total;
-  const timingTruncationFields =
-    enrichedTimingFromTelemetry && telemetryCoversAllRequests
-      ? usableModelTelemetry.timingSamplesTruncated
-        ? { timingSamplesTruncated: true, timingWindowSize: 200 }
-        : {}
-      : statistics.samplesTruncated
-        ? {
-            timingSamplesTruncated: true,
-            timingWindowSize: statistics.recent.length,
-          }
-        : {};
+  let timingTruncationFields: {
+    timingSamplesTruncated?: true;
+    timingWindowSize?: number;
+  } = {};
+  if (enrichedTimingFromTelemetry && usableModelTelemetry) {
+    const sampleCounts = Object.values(
+      usableModelTelemetry.timingSamplesByModel,
+    ).map((samples) => samples.length);
+    const windowSize = usableModelTelemetry.timingSamplesTruncated
+      ? 200
+      : Math.max(0, ...sampleCounts);
+    if (
+      usableModelTelemetry.timingSamplesTruncated ||
+      !telemetryCoversAllRequests
+    ) {
+      timingTruncationFields = {
+        timingSamplesTruncated: true,
+        timingWindowSize:
+          windowSize > 0 ? windowSize : statistics.recent.length,
+      };
+    }
+  } else if (statistics.samplesTruncated) {
+    timingTruncationFields = {
+      timingSamplesTruncated: true,
+      timingWindowSize: statistics.recent.length,
+    };
+  }
 
   return {
     sessionId: stats.sessionId,

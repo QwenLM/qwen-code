@@ -118,6 +118,7 @@ function attemptTimingFrame(
     nonNegativeSafeInt(attempt.startedAt) ??
     Math.max(0, attempt.at - durationMs);
   const ttftMs = nonNegativeSafeInt(attempt.ttftMs);
+  const firstVisibleOffsetMs = nonNegativeSafeInt(attempt.firstVisibleOffsetMs);
   const status: 'ok' | 'error' = attempt.outcome === 'success' ? 'ok' : 'error';
   return {
     v: 1,
@@ -136,6 +137,10 @@ function attemptTimingFrame(
             durationMs,
             startedAt,
             ...(ttftMs !== undefined ? { ttftMs } : {}),
+            ...(firstVisibleOffsetMs !== undefined &&
+            firstVisibleOffsetMs <= durationMs
+              ? { firstVisibleOffsetMs }
+              : {}),
             status,
           },
         },

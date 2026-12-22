@@ -63,7 +63,7 @@ export function usageHistory(
 }
 
 export type UsageHistoryMinute = Omit<Minute, 'contextAt'>;
-export type UsageHistoryTurn = Turn;
+export type UsageHistoryTurn = Omit<Turn, 'tools'> & { tools?: number };
 export interface UsageHistorySnapshot {
   minutes: UsageHistoryMinute[];
   turns: UsageHistoryTurn[];

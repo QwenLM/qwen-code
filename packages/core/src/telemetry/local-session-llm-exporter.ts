@@ -31,6 +31,7 @@ import {
   resolveSessionTelemetryFilePath,
 } from './local-session-llm-store.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { getLocalLlmSpanIdentity } from './local-span-identity.js';
 
 const debugLogger = createDebugLogger('LOCAL_SESSION_OTEL');
 
@@ -46,6 +47,10 @@ function readStringAttr(attrs: Attributes, key: string): string | undefined {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function readIdentityString(value: string | undefined): string | undefined {
+  return typeof value === 'string' && value.length > 0 ? value : undefined;
 }
 
 function readNonNegativeNumberAttr(
@@ -102,7 +107,9 @@ export function spanToOtelLlmRequestRecord(
     return undefined;
   }
   const attrs = span.attributes;
+  const identity = getLocalLlmSpanIdentity(span);
   const sessionId =
+    readIdentityString(identity?.sessionId) ??
     readStringAttr(attrs, 'session.id') ??
     readStringAttr(attrs, 'gen_ai.conversation.id');
   if (!sessionId || !isSafeSessionTelemetryId(sessionId)) {
@@ -111,9 +118,11 @@ export function spanToOtelLlmRequestRecord(
 
   const spanCtx = span.spanContext();
   const executionId =
+    readIdentityString(identity?.executionId) ??
     readStringAttr(attrs, 'execution_id') ??
     `${spanCtx.traceId}:${spanCtx.spanId}`;
   const model =
+    readIdentityString(identity?.model) ??
     readStringAttr(attrs, 'gen_ai.response.model') ??
     readStringAttr(attrs, 'gen_ai.request.model') ??
     'unknown';
@@ -122,8 +131,12 @@ export function spanToOtelLlmRequestRecord(
   const durationMs =
     readNonNegativeNumberAttr(attrs, 'duration_ms') ??
     Math.max(0, endedAt - startedAt);
-  const promptId = readStringAttr(attrs, 'qwen-code.prompt_id');
-  const subagentName = readStringAttr(attrs, 'subagent_name');
+  const promptId =
+    readIdentityString(identity?.promptId) ??
+    readStringAttr(attrs, 'qwen-code.prompt_id');
+  const subagentName =
+    readIdentityString(identity?.subagentName) ??
+    readStringAttr(attrs, 'subagent_name');
   const ttftMs = readNonNegativeNumberAttr(attrs, 'ttft_ms');
   const generationMs = readNonNegativeNumberAttr(attrs, 'generation_ms');
   const firstVisibleOffsetMs = readNonNegativeNumberAttr(
@@ -348,6 +361,13 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     line: string,
   ): Promise<void> {
     await this.ensureDir();
+    let lineCount = this.writesSinceCompaction.get(sessionId);
+    if (lineCount === undefined) {
+      const existing = await readLocalSessionLlmRecords(this.dir, sessionId, {
+        maxRecords: this.compactionTriggerRecords,
+      });
+      lineCount = existing.records.length;
+    }
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     const flags =
       fsConstants.O_WRONLY |
@@ -363,28 +383,41 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
       await handle.close();
     }
 
-    const writeCount = (this.writesSinceCompaction.get(sessionId) ?? 0) + 1;
+    const nextLineCount = lineCount + 1;
     if (
-      writeCount >= this.compactionTriggerRecords ||
+      nextLineCount >= this.compactionTriggerRecords ||
       fileSize > this.maxFileBytes
     ) {
-      await this.compactSessionFile(sessionId, filePath);
-      this.writesSinceCompaction.set(sessionId, 0);
+      const keptCount = await this.compactSessionFile(sessionId, filePath);
+      this.writesSinceCompaction.set(sessionId, keptCount);
     } else {
-      this.writesSinceCompaction.set(sessionId, writeCount);
+      this.writesSinceCompaction.set(sessionId, nextLineCount);
     }
   }
 
   private async compactSessionFile(
     sessionId: string,
     filePath: string,
-  ): Promise<void> {
+  ): Promise<number> {
     const { records } = await readLocalSessionLlmRecords(this.dir, sessionId, {
       maxRecords: this.maxRecordsPerSession,
+      maxBytes: Math.max(4 * 1024 * 1024, this.maxFileBytes + 64 * 1024),
     });
-    const content =
-      records.map((record) => JSON.stringify(record)).join('\n') +
-      (records.length > 0 ? '\n' : '');
+    const lines: string[] = [];
+    let totalBytes = 0;
+    for (
+      let i = records.length - 1;
+      i >= 0 && lines.length < this.maxRecordsPerSession;
+      i -= 1
+    ) {
+      const line = `${JSON.stringify(records[i])}\n`;
+      const lineBytes = Buffer.byteLength(line, 'utf8');
+      if (totalBytes + lineBytes > this.maxFileBytes) break;
+      lines.push(line);
+      totalBytes += lineBytes;
+    }
+    lines.reverse();
+    const content = lines.join('');
     const tempPath = `${filePath}.tmp.${process.pid}.${Date.now()}.${++this.compactSeq}`;
     const noFollow = fsConstants.O_NOFOLLOW ?? 0;
     const flags =
@@ -402,5 +435,6 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     }
     await handle.close();
     await rename(tempPath, filePath);
+    return lines.length;
   }
 }

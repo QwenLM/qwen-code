@@ -10,6 +10,7 @@ import {
   aggregatePerRequestTelemetry,
   classifyRequestFailureKind,
   createEmptyRequestGenerationTotals,
+  managedModelTelemetryKey,
   type OtelLlmRequestRecord,
 } from './request-telemetry-aggregation.js';
 import { UiTelemetryService, type UiEvent } from './uiTelemetry.js';
@@ -227,17 +228,19 @@ describe('request-telemetry-aggregation', () => {
       'exec-turn-2',
     ]);
 
-    expect(aggregate.failuresByModel['qwen3-coder-plus']).toEqual({
+    const coderKey = managedModelTelemetryKey('qwen3-coder-plus');
+    const maxKey = managedModelTelemetryKey('qwen3-max');
+    expect(aggregate.failuresByModel[coderKey]).toEqual({
       byKind: { '429': 1 },
       recent: [{ at: baseMinute + 1_200, kind: '429' }],
     });
-    expect(aggregate.timingSamplesByModel['qwen3-coder-plus']).toHaveLength(1);
-    expect(aggregate.timingSamplesByModel['qwen3-max']).toHaveLength(1);
+    expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(1);
+    expect(aggregate.timingSamplesByModel[maxKey]).toHaveLength(1);
+    expect(aggregate.generationByModel[maxKey]?.totalOutputSpeedTokens).toBe(
+      200,
+    );
     expect(
-      aggregate.generationByModel['qwen3-max']?.totalOutputSpeedTokens,
-    ).toBe(200);
-    expect(
-      aggregate.generationByModel['qwen3-max']?.totalOutputSpeedDurationMs,
+      aggregate.generationByModel[maxKey]?.totalOutputSpeedDurationMs,
     ).toBe(200);
 
     expect(aggregate.usageHistory.minutes).toHaveLength(2);
@@ -266,7 +269,6 @@ describe('request-telemetry-aggregation', () => {
         startMs: baseMinute + 1_000,
         requests: 2,
         errors: 1,
-        tools: 0,
         slowestMs: 400,
       },
       {
@@ -275,10 +277,10 @@ describe('request-telemetry-aggregation', () => {
         startMs: baseMinute + 65_000,
         requests: 1,
         errors: 0,
-        tools: 0,
         slowestMs: 500,
       },
     ]);
+    expect(aggregate.usageHistory.turns[0]).not.toHaveProperty('tools');
   });
 
   it('caps timing samples, failure samples, and attempts and marks truncation', () => {
@@ -311,15 +313,44 @@ describe('request-telemetry-aggregation', () => {
       maxAttempts: 4,
     });
 
+    const coderKey = managedModelTelemetryKey('qwen3-coder-plus');
     expect(aggregate.timingSamplesTruncated).toBe(true);
-    expect(aggregate.timingSamplesByModel['qwen3-coder-plus']).toHaveLength(3);
-    expect(aggregate.failuresByModel['qwen3-coder-plus']?.byKind['500']).toBe(
-      6,
-    );
-    expect(aggregate.failuresByModel['qwen3-coder-plus']?.recent).toHaveLength(
-      2,
-    );
+    expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(3);
+    expect(aggregate.failuresByModel[coderKey]?.byKind['500']).toBe(6);
+    expect(aggregate.failuresByModel[coderKey]?.recent).toHaveLength(2);
     expect(aggregate.attempts).toHaveLength(4);
     expect(aggregate.truncated).toBe(true);
+  });
+
+  it('keys model maps with the stable model key matching ManagedModelStatistics for long model names', () => {
+    const longModel = 'm'.repeat(130);
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          executionId: 'exec-long-1',
+          model: longModel,
+          startedAt: 1_700_000_000_000,
+          at: 1_700_000_000_500,
+        }),
+        makeRecord({
+          executionId: 'exec-long-err',
+          model: longModel,
+          startedAt: 1_700_000_001_000,
+          at: 1_700_000_001_200,
+          outcome: 'error',
+          errorStatusCode: 500,
+          ttftMs: undefined,
+          generationMs: undefined,
+        }),
+      ],
+      { sessionId: 'sess-long' },
+    );
+
+    const key = managedModelTelemetryKey(longModel);
+    expect(key).toHaveLength(64);
+    expect(key).not.toBe(longModel);
+    expect(aggregate.timingSamplesByModel).toHaveProperty([key]);
+    expect(aggregate.failuresByModel).toHaveProperty([key]);
+    expect(aggregate.generationByModel).toHaveProperty([key]);
   });
 });

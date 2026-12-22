@@ -4,13 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
+import { buildTimeline } from '../../trajectory/buildTimeline';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
 import { summarizeTrajectory } from '../../trajectory/summarizeTrajectory';
 import { createJavaManagedAgentProvider } from './java-managed-agent-provider';
 import { createManagedTrajectoryTranscriptClient } from './managed-trajectory';
 import { planManagedRequestTimingInsertions } from './managed-trajectory-stats';
+import { mergeManagedTimelineIntoPanelSnapshot } from './managed-usage-timeline';
 import { managedDiagnosticStatsToPanelSnapshot } from './managed-usage-stats';
 import type {
   ManagedAgentProvider,
@@ -18,6 +21,12 @@ import type {
   ManagedDiagnosticStats,
   ManagedSessionModelTelemetry,
 } from './managed-agent-provider';
+
+const MODEL = 'qwen3-coder-plus';
+const MODEL_KEY = createHash('sha256').update(MODEL).digest('hex');
+function modelKeyFor(model: string): string {
+  return createHash('sha256').update(model).digest('hex');
+}
 
 function makeBucket(overrides?: {
   total?: number;
@@ -105,8 +114,8 @@ function makeStats(
       },
       models: [
         {
-          key: 'qwen3-coder-plus',
-          name: 'qwen3-coder-plus',
+          key: MODEL_KEY,
+          name: MODEL,
           nameTruncated: false,
           metrics: bucket,
         },
@@ -128,7 +137,9 @@ function makeStats(
 function makeTelemetry(
   sessionId: string,
   count = 25,
+  model = MODEL,
 ): ManagedSessionModelTelemetry {
+  const key = modelKeyFor(model);
   const base = 1_700_000_040_000;
   const attempts = Array.from({ length: count }, (_, i) => ({
     v: 1 as const,
@@ -136,7 +147,7 @@ function makeTelemetry(
     sessionId,
     promptId: i < 12 ? 'prompt-1' : 'prompt-2',
     source: 'main' as const,
-    model: 'qwen3-coder-plus',
+    model,
     startedAt: base + 1_000 + i * 500,
     at: base + 1_300 + i * 500,
     durationMs: 300,
@@ -168,11 +179,11 @@ function makeTelemetry(
     recordCount: attempts.length,
     truncated: false,
     attempts,
-    timingSamplesByModel: { 'qwen3-coder-plus': timingSamples },
+    timingSamplesByModel: { [key]: timingSamples },
     timingSamplesTruncated: false,
     failuresByModel: attempts[2]
       ? {
-          'qwen3-coder-plus': {
+          [key]: {
             byKind: { '429': 1 },
             recent: [{ at: attempts[2].at, kind: '429' }],
           },
@@ -201,7 +212,6 @@ function makeTelemetry(
           startMs: base + 1_000,
           requests: 12,
           errors: 1,
-          tools: 0,
           slowestMs: 300,
         },
       ],
@@ -269,8 +279,8 @@ describe('managed local OTel per-request telemetry integration', () => {
       },
     );
 
-    expect(snapshot.models['qwen3-coder-plus']?.timingSamples).toHaveLength(24);
-    expect(snapshot.models['qwen3-coder-plus']?.failures).toEqual({
+    expect(snapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(24);
+    expect(snapshot.models[MODEL_KEY]?.failures).toEqual({
       byKind: { '429': 1 },
       recent: [{ at: telemetry.attempts[2]!.at, kind: '429' }],
     });
@@ -402,7 +412,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const recentSamples = Array.from({ length: 5 }, (_, i) => ({
       executionId: `legacy-${i + 1}`,
       source: 'main' as const,
-      modelKey: 'qwen3-coder-plus',
+      modelKey: MODEL_KEY,
       at: base + 1_000 + i * 500,
       durationMs: 250,
       ttftMs: 80,
@@ -419,7 +429,7 @@ describe('managed local OTel per-request telemetry integration', () => {
     const panel = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
       modelTelemetry: partialTelemetry,
     });
-    expect(panel.models['qwen3-coder-plus']?.timingSamples).toHaveLength(5);
+    expect(panel.models[MODEL_KEY]?.timingSamples).toHaveLength(5);
     expect(panel.timingSamplesTruncated).toBe(true);
 
     const protoStats = makeStats('sess-upgrade');
@@ -454,5 +464,257 @@ describe('managed local OTel per-request telemetry integration', () => {
       },
     );
     expect(insertions).toHaveLength(7);
+  });
+
+  it('keeps cumulative failure counts while adopting better OTel recent failure samples', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-fail');
+    stats.statistics!.totals.failures = {
+      http: 61,
+      transport: 0,
+      timeout: 0,
+      other: 0,
+    };
+    stats.statistics!.models[0]!.metrics.failures = {
+      http: 61,
+      transport: 0,
+      timeout: 0,
+      other: 0,
+    };
+    const recent = Array.from({ length: 50 }, (_, i) => ({
+      at: base + i * 1_000,
+      kind: '429',
+    }));
+    const telemetry = {
+      ...makeTelemetry('sess-fail', 1),
+      recordCount: 1_000,
+      failuresByModel: {
+        [MODEL_KEY]: { byKind: { '429': 60 }, recent },
+      },
+      timingSamplesByModel: {},
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(snapshot.models[MODEL_KEY]?.failures?.byKind).toEqual({ http: 61 });
+    expect(snapshot.models[MODEL_KEY]?.failures?.recent).toHaveLength(50);
+
+    const totalsStats = makeStats('sess-fail');
+    totalsStats.statistics!.totals.failures = {
+      http: 61,
+      transport: 0,
+      timeout: 0,
+      other: 0,
+    };
+    totalsStats.statistics = { ...totalsStats.statistics!, models: [] };
+    const totalsSnapshot = managedDiagnosticStatsToPanelSnapshot(
+      totalsStats,
+      undefined,
+      { modelTelemetry: telemetry },
+    );
+    expect(totalsSnapshot.models.totals?.failures?.byKind).toEqual({
+      http: 61,
+    });
+    expect(totalsSnapshot.models.totals?.failures?.recent).toHaveLength(50);
+  });
+
+  it('derives trend window size from the selected OTel source and marks incomplete history separately', () => {
+    const base = 1_700_000_040_000;
+    const largeBucket = makeBucket({
+      total: 250,
+      success: 250,
+      failed: 0,
+      prompt: 100_000,
+      candidates: 20_000,
+      cached: 50_000,
+    });
+    const stats = makeStats('sess-window');
+    stats.statistics!.totals = largeBucket;
+    stats.statistics!.models[0]!.metrics = largeBucket;
+    const samples = Array.from({ length: 200 }, (_, i) => ({
+      at: base + i * 1_000,
+      ttftMs: 100,
+      generationMs: 200,
+      outputTokens: 50,
+    }));
+    const telemetry = {
+      ...makeTelemetry('sess-window', 1),
+      recordCount: 225,
+      timingSamplesByModel: { [MODEL_KEY]: samples },
+      timingSamplesTruncated: true,
+      failuresByModel: {},
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(snapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(200);
+    expect(snapshot.timingSamplesTruncated).toBe(true);
+    expect(snapshot.timingWindowSize).toBe(200);
+
+    const partialSnapshot = managedDiagnosticStatsToPanelSnapshot(
+      stats,
+      undefined,
+      {
+        modelTelemetry: {
+          ...telemetry,
+          recordCount: 150,
+          timingSamplesByModel: { [MODEL_KEY]: samples.slice(0, 150) },
+          timingSamplesTruncated: false,
+        },
+      },
+    );
+    expect(partialSnapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(150);
+    expect(partialSnapshot.timingSamplesTruncated).toBe(true);
+    expect(partialSnapshot.timingWindowSize).toBe(150);
+  });
+
+  it('matches long model names via the stable model key even when the snapshot label is truncated', () => {
+    const longModel = 'm'.repeat(130);
+    const key = modelKeyFor(longModel);
+    const stats = makeStats('sess-long');
+    const bucket = makeBucket({
+      total: 25,
+      success: 25,
+      failed: 0,
+      prompt: 40_000,
+      candidates: 5_000,
+      cached: 20_000,
+    });
+    stats.statistics!.totals = bucket;
+    stats.statistics!.models = [
+      {
+        key,
+        name: 'm'.repeat(128),
+        nameTruncated: true,
+        metrics: bucket,
+      },
+    ];
+    const telemetry = makeTelemetry('sess-long', 25, longModel);
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(snapshot.models[key]?.label).toBe(`${'m'.repeat(128)}…`);
+    expect(snapshot.models[key]?.timingSamples).toHaveLength(24);
+  });
+
+  it('forwards valid firstVisibleOffsetMs into Trajectory timing frames and timeline marks', () => {
+    const base = 1_700_000_040_000;
+    const telemetry = {
+      ...makeTelemetry('sess-fvo', 1),
+      attempts: [
+        {
+          v: 1 as const,
+          executionId: 'exec-fvo',
+          sessionId: 'sess-fvo',
+          promptId: 'prompt-fvo',
+          source: 'main' as const,
+          model: MODEL,
+          startedAt: base + 1_000,
+          at: base + 2_000,
+          durationMs: 1_000,
+          ttftMs: 100,
+          firstVisibleOffsetMs: 650,
+          outcome: 'success' as const,
+          attempt: 1,
+          inputTokens: 100,
+          outputTokens: 20,
+        },
+      ],
+      timingSamplesByModel: {},
+    };
+    const insertions = planManagedRequestTimingInsertions(
+      'sess-fvo',
+      makeStats('sess-fvo'),
+      [
+        {
+          sequence: 1,
+          eventId: 'e1',
+          type: 'accepted',
+          turnId: 'turn_1',
+          at: base + 500,
+          text: 'hi',
+        },
+      ],
+      new Map([[0, 0]]),
+      { isLatestPage: true, hasMore: false, modelTelemetry: telemetry },
+    );
+    expect(insertions).toHaveLength(1);
+    const trajectory = buildTrajectory(
+      projectTrajectoryWindow(insertions.flatMap((ins) => [...ins.frames])),
+    );
+    const row = trajectory.rows.find((entry) => entry.kind === 'request');
+    expect(row?.timing?.firstVisibleOffsetMs).toBe(650);
+    const timeline = buildTimeline(trajectory, { mode: 'active' });
+    const span = timeline.spans.find((entry) => entry.row.kind === 'request');
+    expect(span?.ttftEnd).toBe(span!.start + 650);
+  });
+
+  it('fills UsageHistory tool counts from complete timeline spans and keeps them unknown when coverage is incomplete', () => {
+    const base = 1_700_000_040_000;
+    const telemetry = makeTelemetry('sess-tools', 25);
+    const panel = managedDiagnosticStatsToPanelSnapshot(
+      makeStats('sess-tools'),
+      undefined,
+      { modelTelemetry: telemetry },
+    );
+    expect(panel.usageHistory?.turns[0]?.tools).toBeUndefined();
+
+    const makeTimeline = (
+      turnId: string,
+      overrides: Partial<{
+        availability: 'available' | 'partial' | 'not_recorded';
+        truncated: boolean;
+        coverageReasons: string[];
+      }> = {},
+    ) => ({
+      schemaVersion: 1 as const,
+      sessionId: 'sess-tools',
+      availability: 'available' as const,
+      coverageReasons: [] as string[],
+      truncated: false,
+      turns: [
+        {
+          turnId,
+          status: 'completed',
+          createdAt: base,
+          completedAt: base + 30_000,
+          wallMs: 30_000,
+          setupWaitMs: null,
+          approvalWaitMs: null,
+          workMs: 30_000,
+        },
+      ],
+      spans: [
+        {
+          id: 'tool:call-1',
+          kind: 'tool' as const,
+          category: 'tool_call',
+          label: 'read_file',
+          turnId,
+          startMs: base + 2_000,
+          endMs: base + 2_500,
+        },
+      ],
+      ...overrides,
+    });
+
+    const directMatch = mergeManagedTimelineIntoPanelSnapshot(
+      panel,
+      makeTimeline('prompt-1'),
+    );
+    expect(directMatch.usageHistory?.turns[0]?.tools).toBe(1);
+
+    const publicId = 'turn_public_1';
+    const windowMatched = mergeManagedTimelineIntoPanelSnapshot(
+      panel,
+      makeTimeline(publicId),
+    );
+    expect(windowMatched.usageHistory?.turns[0]?.tools).toBe(1);
+
+    const incomplete = mergeManagedTimelineIntoPanelSnapshot(
+      panel,
+      makeTimeline(publicId, { availability: 'partial', truncated: true }),
+    );
+    expect(incomplete.usageHistory?.turns[0]?.tools).toBeUndefined();
   });
 });

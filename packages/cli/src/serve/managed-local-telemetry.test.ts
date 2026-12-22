@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -131,15 +132,17 @@ describe('mountManagedLocalTelemetry', () => {
     expect(populated.status).toBe(200);
     expect(populated.body.recordCount).toBe(2);
     expect(populated.body.attempts).toHaveLength(2);
-    expect(
-      populated.body.timingSamplesByModel['qwen3-coder-plus'],
-    ).toHaveLength(1);
-    expect(populated.body.failuresByModel['qwen3-coder-plus']).toEqual({
+    const modelKey = createHash('sha256')
+      .update('qwen3-coder-plus')
+      .digest('hex');
+    expect(populated.body.timingSamplesByModel[modelKey]).toHaveLength(1);
+    expect(populated.body.failuresByModel[modelKey]).toEqual({
       byKind: { '429': 1 },
       recent: [{ at: baseMinute + 2_100, kind: '429' }],
     });
     expect(populated.body.usageHistory.minutes).toHaveLength(1);
     expect(populated.body.usageHistory.turns).toHaveLength(2);
+    expect(populated.body.usageHistory.turns[0]).not.toHaveProperty('tools');
 
     const outside = path.join(dataDir, 'outside.jsonl');
     await writeFile(outside, `${lines}\n`);

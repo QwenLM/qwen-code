@@ -242,7 +242,6 @@ describe('local-session-llm-exporter', () => {
 
     const compacted = await readLocalSessionLlmRecords(dir, 'sess-compact');
     expect(compacted.records.map((r) => r.executionId)).toEqual([
-      'exec-1',
       'exec-2',
       'exec-3',
       'exec-4',
@@ -251,7 +250,7 @@ describe('local-session-llm-exporter', () => {
     const filePath = resolveSessionTelemetryFilePath(dir, 'sess-compact')!;
     await appendFile(filePath, '{"v":1,"executionId":"truncated', 'utf8');
     const afterPartial = await readLocalSessionLlmRecords(dir, 'sess-compact');
-    expect(afterPartial.records).toHaveLength(4);
+    expect(afterPartial.records).toHaveLength(3);
 
     // Symlink target must be refused via O_NOFOLLOW
     const externalFile = path.join(dir, 'outside.txt');
@@ -261,6 +260,130 @@ describe('local-session-llm-exporter', () => {
     expect(symlinkRead.records).toEqual([]);
 
     await processor.shutdown();
+  });
+
+  it('compacts by both UTF-8 byte budget and line count, counting retained lines toward the trigger', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-bytes-'));
+    dirsToCleanup.push(dir);
+    const longModel = 'm'.repeat(2_056);
+    const maxFileBytes = 8_000;
+    const processor = new LocalSessionLlmSpanProcessor(dir, {
+      maxRecordsPerSession: 1_000,
+      compactionTriggerRecords: 1_000,
+      maxFileBytes,
+    });
+
+    for (let i = 0; i < 12; i++) {
+      processor.onEnd(
+        fakeReadableSpan({
+          attributes: {
+            'session.id': 'sess-bytes',
+            execution_id: `exec-bytes-${i}`,
+            'gen_ai.request.model': longModel,
+            'llm_request.source': 'main',
+            duration_ms: 100,
+            success: true,
+          },
+          startTime: [1_700_000_000 + i, 0],
+          endTime: [1_700_000_000 + i, 100_000_000],
+        }),
+      );
+    }
+    await processor.forceFlush();
+
+    const filePath = resolveSessionTelemetryFilePath(dir, 'sess-bytes')!;
+    const { statSync } = await import('node:fs');
+    const raw = await readFile(filePath, 'utf8');
+    expect(statSync(filePath).size).toBeLessThanOrEqual(maxFileBytes);
+    const lines = raw.trim().split('\n').filter(Boolean);
+    expect(lines.length).toBeGreaterThan(0);
+    expect(lines.length).toBeLessThanOrEqual(3);
+    for (const line of lines) {
+      const parsed = JSON.parse(line) as { model: string };
+      expect(parsed.model).toBe(longModel);
+    }
+
+    const lineDir = await mkdtemp(
+      path.join(tmpdir(), 'qwen-local-otel-lines-'),
+    );
+    dirsToCleanup.push(lineDir);
+    const lineProcessor = new LocalSessionLlmSpanProcessor(lineDir, {
+      maxRecordsPerSession: 3,
+      compactionTriggerRecords: 5,
+    });
+    for (let i = 0; i < 11; i++) {
+      lineProcessor.onEnd(
+        fakeReadableSpan({
+          attributes: {
+            'session.id': 'sess-lines',
+            execution_id: `exec-lines-${i}`,
+            'gen_ai.request.model': 'qwen3-coder-plus',
+            'llm_request.source': 'main',
+            duration_ms: 100,
+            success: true,
+          },
+          startTime: [1_700_000_000 + i, 0],
+          endTime: [1_700_000_000 + i, 100_000_000],
+        }),
+      );
+    }
+    await lineProcessor.forceFlush();
+    const linePath = resolveSessionTelemetryFilePath(lineDir, 'sess-lines')!;
+    const lineFileLines = (await readFile(linePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    expect(lineFileLines.length).toBeLessThanOrEqual(5);
+    await lineProcessor.shutdown();
+    await processor.shutdown();
+  });
+
+  it('preserves full session, execution, prompt, and model identity before SDK attribute truncation', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-limit-'));
+    dirsToCleanup.push(dir);
+    const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+    process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '32';
+    try {
+      await initializeTelemetry(
+        createRuntimeConfig({
+          getTelemetryEnabled: () => false,
+          getLocalSessionTraceDir: () => dir,
+        }),
+      );
+      const sessionId = '12345678-1234-4123-8123-1234567890ab';
+      const executionId = 'abcdefab-cdef-4abc-8def-abcdefabcdef';
+      const promptId = 'p'.repeat(64);
+      const longModel = 'model-'.repeat(24);
+      const { span } = startLLMRequestSpanWithContext(longModel, promptId, {
+        sessionId,
+        executionId,
+        source: 'main',
+      });
+      endLLMRequestSpan(span, {
+        success: true,
+        responseModel: `${longModel}-resp`,
+        inputTokens: 100,
+        outputTokens: 20,
+        ttftMs: 30,
+        generationMs: 25,
+        durationMs: 60,
+      });
+      await forceFlushTraces();
+      const { records } = await readLocalSessionLlmRecords(dir, sessionId);
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        sessionId,
+        executionId,
+        promptId,
+        model: `${longModel}-resp`,
+      });
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+      } else {
+        process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = prevLimit;
+      }
+    }
   });
 
   it('initializes local-only OTel SDK and flushes real LLM request spans to session JSONL', async () => {

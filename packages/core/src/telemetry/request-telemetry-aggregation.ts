@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { GenerateContentResponseUsageMetadata } from '@google/genai';
 import { UsageHistory, type UsageHistorySnapshot } from './usage-history.js';
 
@@ -95,6 +96,13 @@ export interface AggregatePerRequestTelemetryOptions {
   readonly maxFailureSamples?: number;
   readonly maxAttempts?: number;
   readonly turnIdByPromptId?: ReadonlyMap<string, string>;
+}
+
+/**
+ * Stable per-model key matching `ManagedModelStatistics` (`models[].key`).
+ */
+export function managedModelTelemetryKey(model: string): string {
+  return createHash('sha256').update(model).digest('hex');
 }
 
 export function createEmptyRequestGenerationTotals(): RequestGenerationTotals {
@@ -287,7 +295,8 @@ export function aggregatePerRequestTelemetry(
         record.errorStatusCode,
         record.errorType ?? record.failureReason,
       );
-      const modelFailures = (failuresByModel[record.model] ??= {
+      const modelKey = managedModelTelemetryKey(record.model);
+      const modelFailures = (failuresByModel[modelKey] ??= {
         byKind: Object.create(null) as Record<string, number>,
         recent: [],
       });
@@ -313,7 +322,8 @@ export function aggregatePerRequestTelemetry(
       const outputTokens = isNonNegativeSafeInt(record.outputTokens)
         ? record.outputTokens
         : 0;
-      const generation = (generationByModel[record.model] ??=
+      const modelKey = managedModelTelemetryKey(record.model);
+      const generation = (generationByModel[modelKey] ??=
         createEmptyRequestGenerationTotals());
       accumulateGenerationTiming(generation, {
         ttftMs: record.ttftMs,
@@ -321,7 +331,7 @@ export function aggregatePerRequestTelemetry(
         throughputOutputTokens: outputTokens,
         outputSpeedTokens: outputTokens,
       });
-      const samples = (timingSamplesByModel[record.model] ??= []);
+      const samples = (timingSamplesByModel[modelKey] ??= []);
       if (
         pushCapped(
           samples,
@@ -343,7 +353,11 @@ export function aggregatePerRequestTelemetry(
   const attemptsTruncated = sorted.length > maxAttempts;
   const attempts = attemptsTruncated ? sorted.slice(-maxAttempts) : sorted;
 
-  const historySnapshot = history.snapshot().usageHistory;
+  const rawHistorySnapshot = history.snapshot().usageHistory;
+  const historySnapshot: UsageHistorySnapshot = {
+    ...rawHistorySnapshot,
+    turns: rawHistorySnapshot.turns.map(({ tools: _tools, ...turn }) => turn),
+  };
   const truncated =
     Boolean(options.truncated) ||
     attemptsTruncated ||

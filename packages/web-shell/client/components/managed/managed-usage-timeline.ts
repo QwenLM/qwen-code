@@ -6,6 +6,7 @@
 
 import type {
   SessionUsageExecutionSpan,
+  SessionUsageHistory,
   SessionUsagePanelSnapshot,
 } from '../artifacts/tokenUsageTotals';
 import type {
@@ -189,6 +190,89 @@ export function projectManagedTurnTimeline(
   };
 }
 
+function mergeUsageHistoryTools(
+  usageHistory: SessionUsageHistory,
+  timeline: ManagedTurnTimelineSnapshot,
+  executionSpans: readonly SessionUsageExecutionSpan[],
+  executionSpansTruncated: boolean,
+): SessionUsageHistory {
+  if (executionSpansTruncated) {
+    return usageHistory;
+  }
+  const toolCountByTurnId = new Map<string, number>();
+  const spanTurnIds = new Set<string>();
+  for (const span of executionSpans) {
+    if (!span.turnId) continue;
+    spanTurnIds.add(span.turnId);
+    if (span.kind === 'tool') {
+      toolCountByTurnId.set(
+        span.turnId,
+        (toolCountByTurnId.get(span.turnId) ?? 0) + 1,
+      );
+    }
+  }
+
+  const validTurns = Array.isArray(timeline.turns)
+    ? timeline.turns
+        .filter(
+          (turn) =>
+            turn &&
+            typeof turn.turnId === 'string' &&
+            turn.turnId.length > 0 &&
+            isValidTimestamp(turn.createdAt),
+        )
+        .slice()
+        .sort(
+          (left, right) =>
+            left.createdAt - right.createdAt ||
+            left.turnId.localeCompare(right.turnId),
+        )
+    : [];
+  const turnWindows = validTurns.map((turn, index) => {
+    const completedAt =
+      turn.completedAt !== null && isValidTimestamp(turn.completedAt)
+        ? turn.completedAt
+        : undefined;
+    const windowEnd =
+      completedAt !== undefined && completedAt >= turn.createdAt
+        ? completedAt
+        : index + 1 < validTurns.length
+          ? Math.max(turn.createdAt, validTurns[index + 1]!.createdAt)
+          : Number.POSITIVE_INFINITY;
+    return { turnId: turn.turnId, createdAt: turn.createdAt, windowEnd };
+  });
+  const timelineTurnIds = new Set(validTurns.map((turn) => turn.turnId));
+
+  const resolvePublicTurnId = (
+    turn: SessionUsageHistory['turns'][number],
+  ): string | undefined => {
+    if (
+      timelineTurnIds.has(turn.turnId) ||
+      spanTurnIds.has(turn.turnId) ||
+      toolCountByTurnId.has(turn.turnId)
+    ) {
+      return turn.turnId;
+    }
+    const matches = turnWindows.filter(
+      (window) =>
+        turn.startMs >= window.createdAt && turn.startMs <= window.windowEnd,
+    );
+    return matches.length === 1 ? matches[0]!.turnId : undefined;
+  };
+
+  let changed = false;
+  const turns = usageHistory.turns.map((turn) => {
+    const publicTurnId = resolvePublicTurnId(turn);
+    if (publicTurnId === undefined) return turn;
+    changed = true;
+    return {
+      ...turn,
+      tools: toolCountByTurnId.get(publicTurnId) ?? 0,
+    };
+  });
+  return changed ? { ...usageHistory, turns } : usageHistory;
+}
+
 export function mergeManagedTimelineIntoPanelSnapshot(
   base: SessionUsagePanelSnapshot,
   timeline: ManagedTurnTimelineSnapshot | null | undefined,
@@ -203,14 +287,29 @@ export function mergeManagedTimelineIntoPanelSnapshot(
   }
   const { executionSpans, executionSpansTruncated } =
     projectManagedTurnTimeline(timeline, labels);
+  const mergedUsageHistory = base.usageHistory
+    ? mergeUsageHistoryTools(
+        base.usageHistory,
+        timeline,
+        executionSpans,
+        executionSpansTruncated,
+      )
+    : base.usageHistory;
+  const usageHistoryChanged = mergedUsageHistory !== base.usageHistory;
   if (executionSpans.length === 0) {
-    return executionSpansTruncated
-      ? { ...base, executionSpansTruncated: true }
-      : base;
+    if (!executionSpansTruncated && !usageHistoryChanged) {
+      return base;
+    }
+    return {
+      ...base,
+      ...(executionSpansTruncated ? { executionSpansTruncated: true } : {}),
+      ...(usageHistoryChanged ? { usageHistory: mergedUsageHistory } : {}),
+    };
   }
   return {
     ...base,
     executionSpans,
     executionSpansTruncated,
+    ...(usageHistoryChanged ? { usageHistory: mergedUsageHistory } : {}),
   };
 }
