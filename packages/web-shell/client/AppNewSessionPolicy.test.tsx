@@ -148,6 +148,24 @@ function configureWelcomeWithPolicy(
   mockSessionActions.setReasoningEffort.mockClear();
 }
 
+function pinnedPolicy(
+  effortMode: DaemonWorkspaceNewSessionPolicyPreview['effortMode'],
+  overrides: Partial<DaemonWorkspaceNewSessionPolicyPreview> = {},
+): DaemonWorkspaceNewSessionPolicyPreview {
+  return {
+    modelMode: 'pinned',
+    modelId: 'beta(openai)',
+    modelScope: 'workspace',
+    effortMode,
+    ...overrides,
+  };
+}
+
+const PINNED_HIGH = pinnedPolicy('high', {
+  reasoningEffort: 'high',
+  effortScope: 'workspace',
+});
+
 describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -159,14 +177,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('displays the pinned policy model and policy reasoning effort on Welcome and delegates default submission to backend policy', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'high',
-      reasoningEffort: 'high',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(PINNED_HIGH);
 
     renderApp();
     await flush();
@@ -192,14 +203,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('preserves the pinned policy model when the user only adjusts effort on Welcome', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'high',
-      reasoningEffort: 'high',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(PINNED_HIGH);
 
     renderApp();
     await flush();
@@ -233,14 +237,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('keeps an explicit switch back to the agent default model so backend pinned policy does not overwrite it', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'high',
-      reasoningEffort: 'high',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(PINNED_HIGH);
 
     renderApp();
     await flush();
@@ -273,14 +270,12 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('does not leak the pinned model policy effort when the user explicitly selects another model', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'highest',
-      reasoningEffort: 'xhigh',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(
+      pinnedPolicy('highest', {
+        reasoningEffort: 'xhigh',
+        effortScope: 'workspace',
+      }),
+    );
 
     renderApp();
     await flush();
@@ -310,12 +305,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('keeps an explicit re-selection of the pinned policy model via startupConfig', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'default',
-    });
+    configureWelcomeWithPolicy(pinnedPolicy('default'));
 
     renderApp();
     await flush();
@@ -379,14 +369,10 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
 
   it('ignores unsupported policy reasoningEffort on the target preview model', async () => {
     configureWelcomeWithPolicy(
-      {
-        modelMode: 'pinned',
-        modelId: 'beta(openai)',
-        modelScope: 'workspace',
-        effortMode: 'none',
+      pinnedPolicy('none', {
         reasoningEffort: 'none',
         effortScope: 'workspace',
-      },
+      }),
       { betaMandatory: true },
     );
 
@@ -402,12 +388,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('keeps Settings -> Model currentModelId aligned to providers.current rather than the Welcome pinned policy model', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'default',
-    });
+    configureWelcomeWithPolicy(pinnedPolicy('default'));
     testState.providers = mockConnection.providers!.providers;
 
     const { container } = renderApp();
@@ -425,14 +406,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('does not apply newSessionPolicy to an active session', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'high',
-      reasoningEffort: 'high',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(PINNED_HIGH);
     mockConnection.sessionId = 'active-session-1';
     mockConnection.currentModel = 'alpha(openai)';
     mockConnection.context = {
@@ -460,17 +434,9 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('reverts Welcome model to providers.current when a pinned policy is cleared on providers refresh', async () => {
-    configureWelcomeWithPolicy(
-      {
-        modelMode: 'pinned',
-        modelId: 'beta(openai)',
-        modelScope: 'workspace',
-        effortMode: 'high',
-        reasoningEffort: 'high',
-        effortScope: 'workspace',
-      },
-      { connectionCurrentModel: 'beta(openai)' },
-    );
+    configureWelcomeWithPolicy(PINNED_HIGH, {
+      connectionCurrentModel: 'beta(openai)',
+    });
 
     const { rerender } = renderApp();
     await flush();
@@ -499,14 +465,12 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
   });
 
   it('exposes Welcome modelPolicyHint for pinned workspace policy and clears it once the user overrides', async () => {
-    configureWelcomeWithPolicy({
-      modelMode: 'pinned',
-      modelId: 'beta(openai)',
-      modelScope: 'workspace',
-      effortMode: 'lowest',
-      reasoningEffort: 'none',
-      effortScope: 'workspace',
-    });
+    configureWelcomeWithPolicy(
+      pinnedPolicy('lowest', {
+        reasoningEffort: 'none',
+        effortScope: 'workspace',
+      }),
+    );
 
     renderApp();
     await flush();

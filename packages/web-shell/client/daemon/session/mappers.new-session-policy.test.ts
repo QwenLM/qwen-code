@@ -8,6 +8,23 @@ import { describe, expect, it } from 'vitest';
 import type { DaemonWorkspaceProvidersStatus } from '@qwen-code/sdk/daemon';
 import { mapProviderStatus } from './mappers.js';
 
+type PolicyPreview = NonNullable<
+  DaemonWorkspaceProvidersStatus['newSessionPolicy']
+>;
+
+const model = (
+  id: string,
+  name: string,
+  isCurrent: boolean,
+  contextLimit: number,
+) => ({
+  modelId: id,
+  baseModelId: id.split('(')[0],
+  name,
+  isCurrent,
+  contextLimit,
+});
+
 function baseStatus(): DaemonWorkspaceProvidersStatus {
   return {
     v: 1,
@@ -21,25 +38,21 @@ function baseStatus(): DaemonWorkspaceProvidersStatus {
         authType: 'openai',
         current: true,
         models: [
-          {
-            modelId: 'alpha(openai)',
-            baseModelId: 'alpha',
-            name: 'Alpha',
-            isCurrent: true,
-            contextLimit: 128_000,
-          },
-          {
-            modelId: 'beta(openai)',
-            baseModelId: 'beta',
-            name: 'Beta',
-            isCurrent: false,
-            contextLimit: 256_000,
-          },
+          model('alpha(openai)', 'Alpha', true, 128_000),
+          model('beta(openai)', 'Beta', false, 256_000),
         ],
       },
     ],
   };
 }
+
+const policyOf = (overrides: Partial<PolicyPreview> = {}): PolicyPreview => ({
+  modelMode: 'pinned',
+  modelId: 'beta(openai)',
+  modelScope: 'workspace',
+  effortMode: 'default',
+  ...overrides,
+});
 
 describe('mapProviderStatus newSessionPolicy', () => {
   it('omits policyModel and newSessionPolicy when status has no newSessionPolicy', () => {
@@ -50,62 +63,44 @@ describe('mapProviderStatus newSessionPolicy', () => {
     expect('newSessionPolicy' in mapped).toBe(false);
   });
 
-  it('surfaces policyModel and newSessionPolicy for pinned policy without polluting currentModel', () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'beta(openai)',
-      modelScope: 'workspace' as const,
-      effortMode: 'high' as const,
-      reasoningEffort: 'high' as const,
-      effortScope: 'workspace' as const,
-    };
-    const mapped = mapProviderStatus({
-      ...baseStatus(),
-      newSessionPolicy: policy,
-    });
-    expect(mapped.currentModel).toBe('alpha(openai)');
-    expect(mapped.policyModel).toBe('beta(openai)');
-    expect(mapped.newSessionPolicy).toEqual(policy);
-  });
-
-  it('omits policyModel when pinned modelId is absent from the available models list', () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'missing(openai)',
-      modelScope: 'user' as const,
-      effortMode: 'default' as const,
-    };
-    const mapped = mapProviderStatus({
-      ...baseStatus(),
-      newSessionPolicy: policy,
-    });
-    expect(mapped.currentModel).toBe('alpha(openai)');
-    expect(mapped.policyModel).toBeUndefined();
-    expect(mapped.newSessionPolicy).toEqual(policy);
-  });
-
-  it('keeps policyModel undefined for default, last-used, inherit, and unavailable modes', () => {
-    for (const modelMode of [
-      'default',
-      'last-used',
-      'inherit',
-      'unavailable',
-    ] as const) {
-      const policy = {
+  const cases: Array<[PolicyPreview, string | undefined]> = [
+    [
+      policyOf({
+        effortMode: 'high',
+        reasoningEffort: 'high',
+        effortScope: 'workspace',
+      }),
+      'beta(openai)',
+    ],
+    [policyOf({ modelId: 'missing(openai)', modelScope: 'user' }), undefined],
+  ];
+  for (const [modelMode, modelScope] of [
+    ['default', undefined],
+    ['last-used', 'workspace'],
+    ['inherit', 'workspace'],
+    ['unavailable', 'workspace'],
+  ] as const) {
+    cases.push([
+      {
         modelMode,
-        ...(modelMode !== 'default'
-          ? { modelScope: 'workspace' as const }
-          : {}),
-        effortMode: 'balanced' as const,
-        effortScope: 'user' as const,
-      };
+        ...(modelScope ? { modelScope } : {}),
+        effortMode: 'balanced',
+        effortScope: 'user',
+      },
+      undefined,
+    ]);
+  }
+
+  it.each(cases)(
+    'surfaces policyModel and newSessionPolicy without polluting currentModel (%#)',
+    (policy, expectedPolicyModel) => {
       const mapped = mapProviderStatus({
         ...baseStatus(),
         newSessionPolicy: policy,
       });
       expect(mapped.currentModel).toBe('alpha(openai)');
-      expect(mapped.policyModel).toBeUndefined();
+      expect(mapped.policyModel).toBe(expectedPolicyModel);
       expect(mapped.newSessionPolicy).toEqual(policy);
-    }
-  });
+    },
+  );
 });

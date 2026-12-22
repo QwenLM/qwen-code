@@ -560,79 +560,50 @@ describe('resolveEffortPolicyForPreview', () => {
     }?,
   ];
 
+  const FOUR_NO_MEDIUM = makePreview(['low', 'high', 'xhigh', 'max']);
+  const FOUR_WITH_MAX = makePreview(['low', 'medium', 'high', 'max']);
+  const UNSORTED_MANDATORY = makePreview(['xhigh', 'medium', 'high'], {
+    canDisable: false,
+  });
+
   const cases: EffortCase[] = [
     ['default mode', 'default', THREE_TIERS, noneApplied],
     ['missing preview', 'highest', undefined, noneApplied],
     ['lowest (disableable)', 'lowest', THREE_TIERS, ok('none')],
     ['lowest (mandatory tiered)', 'lowest', MANDATORY_PRO, ok('medium')],
-    ['lowest (toggle-only disableable)', 'lowest', TOGGLE_ONLY, ok('none')],
-    ['lowest (toggle-only mandatory)', 'lowest', TOGGLE_MANDATORY, noneApplied],
+    ['lowest (toggle-only)', 'lowest', TOGGLE_ONLY, ok('none')],
+    ['lowest (mandatory toggle)', 'lowest', TOGGLE_MANDATORY, noneApplied],
     ['balanced (prefers medium)', 'balanced', FULL_TIERS, ok('medium')],
-    ['balanced (2 tiers without medium)', 'balanced', TWO_TIERS, ok('low')],
-    [
-      'balanced (4 tiers without medium)',
-      'balanced',
-      makePreview(['low', 'high', 'xhigh', 'max']),
-      ok('high'),
-    ],
+    ['balanced 2 tiers', 'balanced', TWO_TIERS, ok('low')],
+    ['balanced 4 tiers', 'balanced', FOUR_NO_MEDIUM, ok('high')],
     ['balanced (toggle-only)', 'balanced', TOGGLE_ONLY, ok('default')],
-    [
-      'balanced (enableValue=default)',
-      'balanced',
-      ENABLE_DEFAULT_ONLY,
-      ok('default'),
-    ],
+    ['balanced enable default', 'balanced', ENABLE_DEFAULT_ONLY, ok('default')],
     ['highest (tiered)', 'highest', MANDATORY_PRO, ok('xhigh')],
     ['highest (toggle-only)', 'highest', TOGGLE_ONLY, ok('default')],
     ['clamp up to floor', 'low', MANDATORY_PRO, ok('medium', true)],
     ['clamp down to ceiling', 'max', THREE_TIERS, ok('high', true)],
     ['clamp gap medium -> high', 'medium', TWO_TIERS, ok('high', true)],
+    ['clamp xhigh -> max', 'xhigh', FOUR_WITH_MAX, ok('max', true)],
+    ['unsorted efforts', 'lowest', UNSORTED_MANDATORY, ok('medium')],
+    ['none on mandatory tiered', 'none', MANDATORY_PRO, ok('medium', true)],
+    ['none on mandatory toggle', 'none', TOGGLE_MANDATORY, noneApplied],
     [
-      'clamp gap xhigh -> max',
-      'xhigh',
-      makePreview(['low', 'medium', 'high', 'max']),
-      ok('max', true),
-    ],
-    [
-      'unsorted efforts clamp by rank',
-      'lowest',
-      makePreview(['xhigh', 'medium', 'high'], { canDisable: false }),
-      ok('medium'),
-    ],
-    [
-      'none on mandatory tiered clamps to lowest tier',
-      'none',
-      MANDATORY_PRO,
-      ok('medium', true),
-    ],
-    ['none on mandatory toggle-only', 'none', TOGGLE_MANDATORY, noneApplied],
-    [
-      'last-used tier maps to default on toggle-only',
+      'last-used on toggle-only',
       'last-used',
       TOGGLE_ONLY,
       ok('default', true),
       { lastUsedEffort: 'high' },
     ],
     [
-      'inherit default stays default',
+      'inherit default stays',
       'inherit',
       TOGGLE_ONLY,
       ok('default'),
       { inheritedEffort: 'default' },
     ],
     ['last-used missing source', 'last-used', THREE_TIERS, noneApplied],
-    [
-      'canEnable=false blocks enabling when disabled',
-      'high',
-      CANNOT_ENABLE_OFF,
-      noneApplied,
-    ],
-    [
-      'canEnable=false allows none when disableable',
-      'none',
-      CANNOT_ENABLE_OFF,
-      ok('none'),
-    ],
+    ['canEnable blocks enabling', 'high', CANNOT_ENABLE_OFF, noneApplied],
+    ['canEnable allows none', 'none', CANNOT_ENABLE_OFF, ok('none')],
   ];
 
   it.each(cases)(
@@ -660,29 +631,15 @@ describe('resolveEffortPolicyForPreview', () => {
       CANNOT_ENABLE_OFF,
       CANNOT_ENABLE_ON,
     ];
-    const modes: NewSessionEffortPolicyMode[] = [
-      'default',
-      'last-used',
-      'inherit',
-      'lowest',
-      'balanced',
-      'highest',
-      'none',
-      'low',
-      'medium',
-      'high',
-      'xhigh',
-      'max',
-    ];
-    const sources: Array<NewSessionReasoningSelection | undefined> = [
+    const modes =
+      'default last-used inherit lowest balanced highest none low medium high xhigh max'.split(
+        ' ',
+      ) as NewSessionEffortPolicyMode[];
+    const sources = [
       undefined,
-      'none',
-      'default',
-      'low',
-      'medium',
-      'high',
-      'xhigh',
-      'max',
+      ...('none default low medium high xhigh max'.split(
+        ' ',
+      ) as NewSessionReasoningSelection[]),
     ];
 
     for (const preview of previews) {
@@ -723,16 +680,21 @@ describe('resolveWelcomeNewSessionDraft', () => {
       availableModels: MODELS,
       ...overrides,
     });
+  const defaultDraft = {
+    modelId: agentDefaultModelId,
+    modelSource: 'agent-default',
+    requiresExplicitModelSubmit: false,
+    effortSource: 'model-default',
+    effortMode: 'default',
+    requiresExplicitEffortSubmit: false,
+  };
+  const expectedDraft = (overrides: Record<string, unknown> = {}) => ({
+    ...defaultDraft,
+    ...overrides,
+  });
 
   it('returns agent-default / model-default with no explicit submit when unconfigured', () => {
-    expect(draftOf()).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'agent-default',
-      requiresExplicitModelSubmit: false,
-      effortSource: 'model-default',
-      effortMode: 'default',
-      requiresExplicitEffortSubmit: false,
-    });
+    expect(draftOf()).toEqual(expectedDraft());
   });
 
   it('resolves pinned workspace/user policies without forcing explicit submit for server-side effort', () => {
@@ -746,15 +708,15 @@ describe('resolveWelcomeNewSessionDraft', () => {
           effortScope: 'workspace',
         },
       }),
-    ).toEqual({
-      modelId: 'model-pro(anthropic)',
-      modelSource: 'pinned-workspace',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'medium',
-      effortSource: 'policy-workspace',
-      effortMode: 'lowest',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-pro(anthropic)',
+        modelSource: 'pinned-workspace',
+        reasoningEffort: 'medium',
+        effortSource: 'policy-workspace',
+        effortMode: 'lowest',
+      }),
+    );
 
     expect(
       draftOf({
@@ -765,14 +727,12 @@ describe('resolveWelcomeNewSessionDraft', () => {
           effortMode: 'default',
         },
       }),
-    ).toEqual({
-      modelId: 'model-pro(anthropic)',
-      modelSource: 'pinned-user',
-      requiresExplicitModelSubmit: false,
-      effortSource: 'model-default',
-      effortMode: 'default',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-pro(anthropic)',
+        modelSource: 'pinned-user',
+      }),
+    );
   });
 
   it('marks unavailable policy and disabled pinned models as unavailable-fallback', () => {
@@ -784,16 +744,15 @@ describe('resolveWelcomeNewSessionDraft', () => {
           effortScope: 'user',
         },
       }),
-    ).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'unavailable-fallback',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'medium',
-      effortSource: 'policy-user',
-      effortMode: 'balanced',
-      requiresExplicitEffortSubmit: false,
-      policyUnavailable: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelSource: 'unavailable-fallback',
+        reasoningEffort: 'medium',
+        effortSource: 'policy-user',
+        effortMode: 'balanced',
+        policyUnavailable: true,
+      }),
+    );
 
     expect(
       draftOf({
@@ -804,15 +763,12 @@ describe('resolveWelcomeNewSessionDraft', () => {
           effortMode: 'default',
         },
       }),
-    ).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'unavailable-fallback',
-      requiresExplicitModelSubmit: false,
-      effortSource: 'model-default',
-      effortMode: 'default',
-      requiresExplicitEffortSubmit: false,
-      policyUnavailable: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelSource: 'unavailable-fallback',
+        policyUnavailable: true,
+      }),
+    );
   });
 
   it('handles last-used submit flags, effort clamping, and stale route fallback', () => {
@@ -829,16 +785,18 @@ describe('resolveWelcomeNewSessionDraft', () => {
           updatedAt: 100,
         },
       }),
-    ).toEqual({
-      modelId: 'model-pro(anthropic)',
-      modelSource: 'last-used',
-      requiresExplicitModelSubmit: true,
-      reasoningEffort: 'xhigh',
-      effortSource: 'policy-user',
-      effortMode: 'max',
-      requiresExplicitEffortSubmit: true,
-      effortClamped: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-pro(anthropic)',
+        modelSource: 'last-used',
+        requiresExplicitModelSubmit: true,
+        reasoningEffort: 'xhigh',
+        effortSource: 'policy-user',
+        effortMode: 'max',
+        requiresExplicitEffortSubmit: true,
+        effortClamped: true,
+      }),
+    );
 
     expect(
       draftOf({
@@ -850,15 +808,15 @@ describe('resolveWelcomeNewSessionDraft', () => {
           updatedAt: 100,
         },
       }),
-    ).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'last-used',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'high',
-      effortSource: 'last-used',
-      effortMode: 'last-used',
-      requiresExplicitEffortSubmit: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelSource: 'last-used',
+        reasoningEffort: 'high',
+        effortSource: 'last-used',
+        effortMode: 'last-used',
+        requiresExplicitEffortSubmit: true,
+      }),
+    );
 
     expect(
       draftOf({
@@ -870,15 +828,14 @@ describe('resolveWelcomeNewSessionDraft', () => {
           updatedAt: 100,
         },
       }),
-    ).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'agent-default',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'high',
-      effortSource: 'last-used',
-      effortMode: 'last-used',
-      requiresExplicitEffortSubmit: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        reasoningEffort: 'high',
+        effortSource: 'last-used',
+        effortMode: 'last-used',
+        requiresExplicitEffortSubmit: true,
+      }),
+    );
   });
 
   it('resolves inherit mode with workspace guard, plain-model effort drop, and pinned+last-used effort', () => {
@@ -895,14 +852,14 @@ describe('resolveWelcomeNewSessionDraft', () => {
         inherited,
         workspaceCwd: '/repo/a',
       }),
-    ).toEqual({
-      modelId: 'model-plain(openai)',
-      modelSource: 'inherit',
-      requiresExplicitModelSubmit: true,
-      effortSource: 'model-default',
-      effortMode: 'inherit',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-plain(openai)',
+        modelSource: 'inherit',
+        requiresExplicitModelSubmit: true,
+        effortMode: 'inherit',
+      }),
+    );
 
     expect(
       draftOf({
@@ -910,14 +867,7 @@ describe('resolveWelcomeNewSessionDraft', () => {
         inherited,
         workspaceCwd: '/repo/b',
       }),
-    ).toEqual({
-      modelId: agentDefaultModelId,
-      modelSource: 'agent-default',
-      requiresExplicitModelSubmit: false,
-      effortSource: 'model-default',
-      effortMode: 'inherit',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(expectedDraft({ effortMode: 'inherit' }));
 
     expect(
       draftOf({
@@ -929,16 +879,17 @@ describe('resolveWelcomeNewSessionDraft', () => {
         },
         lastUsed: { reasoningEffort: 'none', updatedAt: 50 },
       }),
-    ).toEqual({
-      modelId: 'model-pro(anthropic)',
-      modelSource: 'pinned-workspace',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'medium',
-      effortSource: 'last-used',
-      effortMode: 'last-used',
-      requiresExplicitEffortSubmit: true,
-      effortClamped: true,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-pro(anthropic)',
+        modelSource: 'pinned-workspace',
+        reasoningEffort: 'medium',
+        effortSource: 'last-used',
+        effortMode: 'last-used',
+        requiresExplicitEffortSubmit: true,
+        effortClamped: true,
+      }),
+    );
   });
 
   it('preserves server preview pre-hydration and drops effort once hydrated model lacks reasoning', () => {
@@ -954,15 +905,15 @@ describe('resolveWelcomeNewSessionDraft', () => {
           reasoningEffort: 'xhigh',
         },
       }),
-    ).toEqual({
-      modelId: 'model-pro(anthropic)',
-      modelSource: 'pinned-workspace',
-      requiresExplicitModelSubmit: false,
-      reasoningEffort: 'xhigh',
-      effortSource: 'policy-workspace',
-      effortMode: 'highest',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-pro(anthropic)',
+        modelSource: 'pinned-workspace',
+        reasoningEffort: 'xhigh',
+        effortSource: 'policy-workspace',
+        effortMode: 'highest',
+      }),
+    );
 
     expect(
       draftOf({
@@ -975,13 +926,12 @@ describe('resolveWelcomeNewSessionDraft', () => {
           reasoningEffort: 'high',
         },
       }),
-    ).toEqual({
-      modelId: 'model-plain(openai)',
-      modelSource: 'pinned-user',
-      requiresExplicitModelSubmit: false,
-      effortSource: 'model-default',
-      effortMode: 'highest',
-      requiresExplicitEffortSubmit: false,
-    });
+    ).toEqual(
+      expectedDraft({
+        modelId: 'model-plain(openai)',
+        modelSource: 'pinned-user',
+        effortMode: 'highest',
+      }),
+    );
   });
 });

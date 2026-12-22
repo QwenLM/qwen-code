@@ -225,47 +225,45 @@ describe('resolveEffortForModel & clampEffortForModel', () => {
     }
   });
 
-  it('maps semantic and fixed policies on tiered disableable models and clamps unsupported tiers', () => {
-    expect(resolveEffortForModel('default', gpt54)).toBeUndefined();
-    expect(resolveEffortForModel('model-default', gpt54)).toBeUndefined();
-    expect(resolveEffortForModel('last-used', gpt54)).toBeUndefined();
-    expect(resolveEffortForModel('inherit', gpt54)).toBeUndefined();
-    expect(resolveEffortForModel('lowest', gpt54)).toBe('none');
-    expect(resolveEffortForModel('balanced', gpt54)).toBe('medium');
-    expect(resolveEffortForModel('highest', gpt54)).toBe('xhigh');
-    expect(resolveEffortForModel('none', gpt54)).toBe('none');
-    expect(resolveEffortForModel('max', gpt54)).toBe('xhigh');
-    expect(resolveEffortForModel('balanced', noMedium)).toBe('high');
-    expect(resolveEffortForModel('balanced', twoTiers)).toBe('low');
-    expect(resolveEffortForModel('medium', noMedium)).toBe('high');
+  it.each<
+    [
+      Parameters<typeof resolveEffortForModel>[0],
+      ModelEffortCapabilities,
+      string | undefined,
+    ]
+  >([
+    ['default', gpt54, undefined],
+    ['model-default', gpt54, undefined],
+    ['last-used', gpt54, undefined],
+    ['inherit', gpt54, undefined],
+    ['lowest', gpt54, 'none'],
+    ['balanced', gpt54, 'medium'],
+    ['highest', gpt54, 'xhigh'],
+    ['none', gpt54, 'none'],
+    ['max', gpt54, 'xhigh'],
+    ['balanced', noMedium, 'high'],
+    ['balanced', twoTiers, 'low'],
+    ['medium', noMedium, 'high'],
+    ['lowest', mandatory, 'medium'],
+    ['none', mandatory, 'medium'],
+    ['low', mandatory, 'medium'],
+    ['highest', mandatory, 'xhigh'],
+    ['lowest', toggleOnly, 'none'],
+    ['none', toggleOnly, 'none'],
+    ['balanced', toggleOnly, 'default'],
+    ['highest', toggleOnly, 'default'],
+    ['high', toggleOnly, 'default'],
+    ['lowest', mandatoryToggleOnly, undefined],
+    ['none', mandatoryToggleOnly, undefined],
+    ['balanced', mandatoryToggleOnly, 'default'],
+    ['highest', mandatoryToggleOnly, 'default'],
+  ])('resolveEffortForModel(%s) -> %s (%#)', (policy, caps, expected) => {
+    expect(resolveEffortForModel(policy, caps)).toBe(expected);
   });
 
-  it('maps lowest/none to lowest supported tier on mandatory-thinking models', () => {
-    expect(resolveEffortForModel('lowest', mandatory)).toBe('medium');
-    expect(resolveEffortForModel('none', mandatory)).toBe('medium');
-    expect(resolveEffortForModel('low', mandatory)).toBe('medium');
-    expect(resolveEffortForModel('highest', mandatory)).toBe('xhigh');
+  it('clamps inherited and toggleOnly efforts without emitting invalid tiers', () => {
     expect(clampEffortForModel('none', mandatory)).toBe('medium');
-  });
-
-  it('maps toggleOnly models to none or default without emitting invalid tiers', () => {
-    expect(resolveEffortForModel('lowest', toggleOnly)).toBe('none');
-    expect(resolveEffortForModel('none', toggleOnly)).toBe('none');
-    expect(resolveEffortForModel('balanced', toggleOnly)).toBe('default');
-    expect(resolveEffortForModel('highest', toggleOnly)).toBe('default');
-    expect(resolveEffortForModel('high', toggleOnly)).toBe('default');
     expect(clampEffortForModel('default', toggleOnly)).toBe('default');
-
-    expect(
-      resolveEffortForModel('lowest', mandatoryToggleOnly),
-    ).toBeUndefined();
-    expect(resolveEffortForModel('none', mandatoryToggleOnly)).toBeUndefined();
-    expect(resolveEffortForModel('balanced', mandatoryToggleOnly)).toBe(
-      'default',
-    );
-    expect(resolveEffortForModel('highest', mandatoryToggleOnly)).toBe(
-      'default',
-    );
   });
 });
 
@@ -322,72 +320,58 @@ describe('new-session model and effort policy resolution', () => {
     });
   });
 
-  it('omits startupConfig when effort-only policy targets a non-reasoning or missing default model', async () => {
-    seedSettings({
+  it.each([
+    {
       defaultModel: 'qwen-turbo',
       workspaceServe: { newSessionEffort: 'high' },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
-
-    seedSettings({
+    },
+    {
       userModelProviders: {
         openai: [{ id: 'vision-only', visionOnly: true }],
       },
       workspaceServe: { newSessionEffort: 'high' },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
-
-    seedSettings({
+    },
+    {
       userModelProviders: {},
       workspaceServe: { newSessionEffort: 'high' },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
-  });
+    },
+  ])(
+    'omits startupConfig when effort-only policy targets a non-reasoning or missing default model (%#)',
+    async (opts) => {
+      seedSettings(opts);
+      expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
+    },
+  );
 
-  it('applies effort clamping and stripping on pinned primary models across capability profiles', async () => {
-    seedSettings({
-      workspaceServe: {
-        newSessionModel: gpt54ProChannel,
-        newSessionEffort: 'lowest',
-      },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
-      modelServiceId: 'gpt-5.4-pro(openai)',
-      reasoningEffort: 'medium',
-    });
-
-    seedSettings({
-      workspaceServe: {
-        newSessionModel: qwen4MaxChannel,
-        newSessionEffort: 'balanced',
-      },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
-      modelServiceId: 'qwen4-max(openai)',
-      reasoningEffort: 'high',
-    });
-
-    seedSettings({
-      workspaceServe: {
-        newSessionModel: qwen37PlusChannel,
-        newSessionEffort: 'high',
-      },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
-      modelServiceId: 'qwen3.7-plus(openai)',
-      reasoningEffort: 'default',
-    });
-
-    seedSettings({
-      workspaceServe: {
-        newSessionModel: qwenTurboChannel,
-        newSessionEffort: 'high',
-      },
-    });
-    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
-      modelServiceId: 'qwen-turbo(openai)',
-    });
-  });
+  it.each([
+    [
+      gpt54ProChannel,
+      'lowest',
+      { modelServiceId: 'gpt-5.4-pro(openai)', reasoningEffort: 'medium' },
+    ],
+    [
+      qwen4MaxChannel,
+      'balanced',
+      { modelServiceId: 'qwen4-max(openai)', reasoningEffort: 'high' },
+    ],
+    [
+      qwen37PlusChannel,
+      'high',
+      { modelServiceId: 'qwen3.7-plus(openai)', reasoningEffort: 'default' },
+    ],
+    [qwenTurboChannel, 'high', { modelServiceId: 'qwen-turbo(openai)' }],
+  ])(
+    'applies effort clamping and stripping on pinned primary models across capability profiles (%#)',
+    async (channel, effort, expected) => {
+      seedSettings({
+        workspaceServe: {
+          newSessionModel: channel,
+          newSessionEffort: effort,
+        },
+      });
+      expect(await resolveSessionModelPolicy('/target', {})).toEqual(expected);
+    },
+  );
 });
 
 describe('sub-session effort policy and cross-model P0 clamping', () => {
@@ -397,83 +381,82 @@ describe('sub-session effort policy and cross-model P0 clamping', () => {
     completion: 'first-turn' as const,
   };
 
-  it('clamps parent effort to target model capabilities instead of sending unsupported tiers (P0)', async () => {
-    const { fake, launcher } = makeSubLauncher({
-      callerEffort: 'max',
-      workspaceServe: { subSessionModel: gpt54Channel },
-    });
+  async function launchStartupConfig(
+    opts: Parameters<typeof makeSubLauncher>[0],
+    mode: 'launch' | 'person' = 'launch',
+  ) {
+    const { fake, launcher } = makeSubLauncher(opts);
     try {
-      await launcher.launch(launchInfo);
-      expect(fake.spawns[0]).toMatchObject({
-        startupConfig: {
-          modelServiceId: 'gpt-5.4(openai)',
-          reasoningEffort: 'xhigh',
-        },
-      });
+      if (mode === 'person') {
+        await launcher.launchForPerson({
+          callerSessionId: 'parent',
+          prompt: 'person task',
+        });
+      } else {
+        await launcher.launch(launchInfo);
+      }
+      return fake.spawns[0]?.startupConfig;
     } finally {
       launcher.stop();
     }
+  }
+
+  it('clamps parent effort to target model capabilities instead of sending unsupported tiers (P0)', async () => {
+    expect({
+      startupConfig: await launchStartupConfig({
+        callerEffort: 'max',
+        workspaceServe: { subSessionModel: gpt54Channel },
+      }),
+    }).toMatchObject({
+      startupConfig: {
+        modelServiceId: 'gpt-5.4(openai)',
+        reasoningEffort: 'xhigh',
+      },
+    });
   });
 
   it('omits parent effort when pinned sub-session model does not support reasoning (P0)', async () => {
-    const { fake, launcher } = makeSubLauncher({
-      callerEffort: 'high',
-      workspaceServe: { subSessionModel: qwenTurboChannel },
+    expect(
+      await launchStartupConfig({
+        callerEffort: 'high',
+        workspaceServe: { subSessionModel: qwenTurboChannel },
+      }),
+    ).toEqual({
+      modelServiceId: 'qwen-turbo(openai)',
     });
-    try {
-      await launcher.launch(launchInfo);
-      expect(fake.spawns[0]?.startupConfig).toEqual({
-        modelServiceId: 'qwen-turbo(openai)',
-      });
-    } finally {
-      launcher.stop();
-    }
   });
 
   it('maps parent none to minimum tier on mandatory-thinking child and tier to default on toggleOnly child', async () => {
-    const mandatoryRun = makeSubLauncher({
-      callerEffort: 'none',
-      workspaceServe: { subSessionModel: gpt54ProChannel },
+    expect(
+      await launchStartupConfig({
+        callerEffort: 'none',
+        workspaceServe: { subSessionModel: gpt54ProChannel },
+      }),
+    ).toEqual({
+      modelServiceId: 'gpt-5.4-pro(openai)',
+      reasoningEffort: 'medium',
     });
-    try {
-      await mandatoryRun.launcher.launch(launchInfo);
-      expect(mandatoryRun.fake.spawns[0]?.startupConfig).toEqual({
-        modelServiceId: 'gpt-5.4-pro(openai)',
-        reasoningEffort: 'medium',
-      });
-    } finally {
-      mandatoryRun.launcher.stop();
-    }
-
-    const toggleRun = makeSubLauncher({
-      callerEffort: 'high',
-      workspaceServe: { subSessionModel: qwen37PlusChannel },
+    expect(
+      await launchStartupConfig({
+        callerEffort: 'high',
+        workspaceServe: { subSessionModel: qwen37PlusChannel },
+      }),
+    ).toEqual({
+      modelServiceId: 'qwen3.7-plus(openai)',
+      reasoningEffort: 'default',
     });
-    try {
-      await toggleRun.launcher.launch(launchInfo);
-      expect(toggleRun.fake.spawns[0]?.startupConfig).toEqual({
-        modelServiceId: 'qwen3.7-plus(openai)',
-        reasoningEffort: 'default',
-      });
-    } finally {
-      toggleRun.launcher.stop();
-    }
   });
 
   it('drops caller effort when serve.subSessionEffort is model-default', async () => {
-    const { fake, launcher } = makeSubLauncher({
-      callerModel: 'gpt-5.4(openai)',
-      callerEffort: 'high',
-      workspaceServe: { subSessionEffort: 'model-default' },
+    expect(
+      await launchStartupConfig({
+        callerModel: 'gpt-5.4(openai)',
+        callerEffort: 'high',
+        workspaceServe: { subSessionEffort: 'model-default' },
+      }),
+    ).toEqual({
+      modelServiceId: 'gpt-5.4(openai)',
     });
-    try {
-      await launcher.launch(launchInfo);
-      expect(fake.spawns[0]?.startupConfig).toEqual({
-        modelServiceId: 'gpt-5.4(openai)',
-      });
-    } finally {
-      launcher.stop();
-    }
   });
 
   it('applies fixed/semantic subSessionEffort uniformly to create_sub_session and Web Shell person sends', async () => {
@@ -504,23 +487,19 @@ describe('sub-session effort policy and cross-model P0 clamping', () => {
   });
 
   it('supports subSessionEffort=inherit on person sends with clamping to the default chat model', async () => {
-    const { fake, launcher } = makeSubLauncher({
-      defaultModel: 'gpt-5.4',
-      callerEffort: 'max',
-      workspaceServe: { subSessionEffort: 'inherit' },
+    expect(
+      await launchStartupConfig(
+        {
+          defaultModel: 'gpt-5.4',
+          callerEffort: 'max',
+          workspaceServe: { subSessionEffort: 'inherit' },
+        },
+        'person',
+      ),
+    ).toEqual({
+      modelServiceId: 'gpt-5.4(openai)',
+      reasoningEffort: 'xhigh',
     });
-    try {
-      await launcher.launchForPerson({
-        callerSessionId: 'parent',
-        prompt: 'person inherit',
-      });
-      expect(fake.spawns[0]?.startupConfig).toEqual({
-        modelServiceId: 'gpt-5.4(openai)',
-        reasoningEffort: 'xhigh',
-      });
-    } finally {
-      launcher.stop();
-    }
   });
 
   it('detects user-scope inherit in readsInheritedSubSessionPolicy and respects workspace override', () => {

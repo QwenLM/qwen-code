@@ -57,44 +57,42 @@ it.each([
 
 it('localizes all 4 session policy keys and options across all 5 locales without Simplified glyphs in zh-TW', () => {
   const en = getTranslator('en');
+  const policyKeys = [
+    'serve.newSessionModel',
+    'serve.subSessionModel',
+    'serve.newSessionEffort',
+    'serve.subSessionEffort',
+  ];
+  const effortOptions = [
+    'lowest',
+    'balanced',
+    'highest',
+    'none',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ];
+  const optionKey = (policy: string, option: string) =>
+    `settings.option.${policy}.${option}`;
   const keys = [
-    'settings.label.serve.newSessionModel',
-    'settings.description.serve.newSessionModel',
-    'settings.option.serve.newSessionModel.default',
-    'settings.option.serve.newSessionModel.last-used',
-    'settings.option.serve.newSessionModel.inherit',
-    'settings.label.serve.subSessionModel',
-    'settings.description.serve.subSessionModel',
-    'settings.option.serve.subSessionModel.default',
-    'settings.option.serve.subSessionModel.inherit',
-    'settings.label.serve.newSessionEffort',
-    'settings.description.serve.newSessionEffort',
-    'settings.option.serve.newSessionEffort.default',
-    'settings.option.serve.newSessionEffort.last-used',
-    'settings.option.serve.newSessionEffort.inherit',
-    'settings.option.serve.newSessionEffort.lowest',
-    'settings.option.serve.newSessionEffort.balanced',
-    'settings.option.serve.newSessionEffort.highest',
-    'settings.option.serve.newSessionEffort.none',
-    'settings.option.serve.newSessionEffort.low',
-    'settings.option.serve.newSessionEffort.medium',
-    'settings.option.serve.newSessionEffort.high',
-    'settings.option.serve.newSessionEffort.xhigh',
-    'settings.option.serve.newSessionEffort.max',
-    'settings.label.serve.subSessionEffort',
-    'settings.description.serve.subSessionEffort',
-    'settings.option.serve.subSessionEffort.default',
-    'settings.option.serve.subSessionEffort.model-default',
-    'settings.option.serve.subSessionEffort.inherit',
-    'settings.option.serve.subSessionEffort.lowest',
-    'settings.option.serve.subSessionEffort.balanced',
-    'settings.option.serve.subSessionEffort.highest',
-    'settings.option.serve.subSessionEffort.none',
-    'settings.option.serve.subSessionEffort.low',
-    'settings.option.serve.subSessionEffort.medium',
-    'settings.option.serve.subSessionEffort.high',
-    'settings.option.serve.subSessionEffort.xhigh',
-    'settings.option.serve.subSessionEffort.max',
+    ...policyKeys.flatMap((key) => [
+      `settings.label.${key}`,
+      `settings.description.${key}`,
+    ]),
+    ...['default', 'last-used', 'inherit'].map((option) =>
+      optionKey('serve.newSessionModel', option),
+    ),
+    ...['default', 'inherit'].map((option) =>
+      optionKey('serve.subSessionModel', option),
+    ),
+    ...['default', 'last-used', 'inherit', ...effortOptions].map((option) =>
+      optionKey('serve.newSessionEffort', option),
+    ),
+    ...['default', 'model-default', 'inherit', ...effortOptions].map((option) =>
+      optionKey('serve.subSessionEffort', option),
+    ),
   ] as const;
   for (const lang of WEB_SHELL_LANGUAGES) {
     const translate = getTranslator(lang);

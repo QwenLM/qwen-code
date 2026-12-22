@@ -12,6 +12,7 @@ import {
   NEW_SESSION_POLICY_HINT_KEYS,
   NEW_SESSION_POLICY_HINT_MESSAGES_EN,
   NEW_SESSION_POLICY_HINT_MESSAGES_ZH_CN,
+  type NewSessionPolicyHintInput,
   type NewSessionPolicyHintMessageEntry,
   type NewSessionPolicyTranslate,
 } from './new-session-policy-hint';
@@ -26,6 +27,22 @@ function createTranslatorFromMessages(
   };
 }
 
+function hintInput(
+  modelSource: NewSessionPolicyHintInput['modelSource'],
+  effortSource: NewSessionPolicyHintInput['effortSource'] = 'model-default',
+  effortMode: NewSessionPolicyHintInput['effortMode'] = 'default',
+  reasoningEffort?: NewSessionPolicyHintInput['reasoningEffort'],
+  policyUnavailable?: boolean,
+): NewSessionPolicyHintInput {
+  return {
+    modelSource,
+    effortSource,
+    effortMode,
+    ...(reasoningEffort !== undefined ? { reasoningEffort } : {}),
+    ...(policyUnavailable ? { policyUnavailable: true } : {}),
+  };
+}
+
 describe('buildNewSessionPolicyHint', () => {
   const missingKeysTranslator: NewSessionPolicyTranslate = (key) => key;
 
@@ -33,281 +50,148 @@ describe('buildNewSessionPolicyHint', () => {
     expect(buildNewSessionPolicyHint(undefined)).toBeUndefined();
     expect(
       buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'model-default',
-          effortMode: 'default',
-        },
+        hintInput('agent-default'),
         missingKeysTranslator,
       ),
     ).toBeUndefined();
   });
 
-  it('formats single-source model provenance hints with English fallback when i18n keys are missing', () => {
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-workspace',
-          effortSource: 'model-default',
-          effortMode: 'default',
-        },
-        missingKeysTranslator,
+  it.each<[NewSessionPolicyHintInput, string]>([
+    [hintInput('pinned-workspace'), 'Workspace default'],
+    [hintInput('pinned-user'), 'User default'],
+    [hintInput('last-used'), 'Last used model'],
+    [hintInput('inherit'), 'From active session'],
+    [
+      hintInput(
+        'unavailable-fallback',
+        'model-default',
+        'default',
+        undefined,
+        true,
       ),
-    ).toBe('Workspace default');
+      'Pinned model unavailable · using default',
+    ],
+  ])(
+    'formats single-source model provenance hints with English fallback (%#)',
+    (draft, expected) => {
+      expect(buildNewSessionPolicyHint(draft, missingKeysTranslator)).toBe(
+        expected,
+      );
+    },
+  );
 
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-user',
-          effortSource: 'model-default',
-          effortMode: 'default',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('User default');
+  it.each<[NewSessionPolicyHintInput, string]>([
+    [
+      hintInput('agent-default', 'policy-workspace', 'lowest', 'none'),
+      'Workspace effort: Lowest',
+    ],
+    [
+      hintInput('agent-default', 'policy-user', 'balanced', 'medium'),
+      'User effort: Balanced',
+    ],
+    [
+      hintInput('agent-default', 'last-used', 'last-used', 'xhigh'),
+      'Last used effort: Extra High',
+    ],
+    [
+      hintInput('agent-default', 'inherit', 'inherit', 'none'),
+      'Inherited effort: Off',
+    ],
+  ])(
+    'formats effort-only hints with clear scope/source attribution (%#)',
+    (draft, expected) => {
+      expect(buildNewSessionPolicyHint(draft, missingKeysTranslator)).toBe(
+        expected,
+      );
+    },
+  );
 
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'last-used',
-          effortSource: 'model-default',
-          effortMode: 'default',
-        },
-        missingKeysTranslator,
+  it.each<[NewSessionPolicyHintInput, string]>([
+    [
+      hintInput('pinned-workspace', 'policy-workspace', 'lowest', 'none'),
+      'Workspace default · Effort: Lowest',
+    ],
+    [
+      hintInput('pinned-user', 'policy-user', 'highest', 'xhigh'),
+      'User default · Effort: Highest',
+    ],
+    [
+      hintInput('last-used', 'last-used', 'last-used', 'high'),
+      'Last used model · Effort: High',
+    ],
+    [
+      hintInput('inherit', 'inherit', 'inherit', 'default'),
+      'From active session · Effort: On',
+    ],
+    [
+      hintInput('pinned-user', 'policy-workspace', 'lowest', 'low'),
+      'User default · Workspace effort: Lowest',
+    ],
+    [
+      hintInput('pinned-workspace', 'last-used', 'last-used', 'high'),
+      'Workspace default · Last used effort: High',
+    ],
+    [
+      hintInput(
+        'unavailable-fallback',
+        'policy-workspace',
+        'balanced',
+        'medium',
+        true,
       ),
-    ).toBe('Last used model');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'inherit',
-          effortSource: 'model-default',
-          effortMode: 'default',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('From active session');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'unavailable-fallback',
-          effortSource: 'model-default',
-          effortMode: 'default',
-          policyUnavailable: true,
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Pinned model unavailable · using default');
-  });
-
-  it('formats effort-only hints with clear scope/source attribution', () => {
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'policy-workspace',
-          effortMode: 'lowest',
-          reasoningEffort: 'none',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Workspace effort: Lowest');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'policy-user',
-          effortMode: 'balanced',
-          reasoningEffort: 'medium',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('User effort: Balanced');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'last-used',
-          effortMode: 'last-used',
-          reasoningEffort: 'xhigh',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Last used effort: Extra High');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'inherit',
-          effortMode: 'inherit',
-          reasoningEffort: 'none',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Inherited effort: Off');
-  });
-
-  it('compacts combined hints when model and effort share provenance, and distinguishes mixed scopes', () => {
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-workspace',
-          effortSource: 'policy-workspace',
-          effortMode: 'lowest',
-          reasoningEffort: 'none',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Workspace default · Effort: Lowest');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-user',
-          effortSource: 'policy-user',
-          effortMode: 'highest',
-          reasoningEffort: 'xhigh',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('User default · Effort: Highest');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'last-used',
-          effortSource: 'last-used',
-          effortMode: 'last-used',
-          reasoningEffort: 'high',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Last used model · Effort: High');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'inherit',
-          effortSource: 'inherit',
-          effortMode: 'inherit',
-          reasoningEffort: 'default',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('From active session · Effort: On');
-
-    // Mixed scopes keep explicit effort source so provenance stays unambiguous
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-user',
-          effortSource: 'policy-workspace',
-          effortMode: 'lowest',
-          reasoningEffort: 'low',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('User default · Workspace effort: Lowest');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-workspace',
-          effortSource: 'last-used',
-          effortMode: 'last-used',
-          reasoningEffort: 'high',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Workspace default · Last used effort: High');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'unavailable-fallback',
-          effortSource: 'policy-workspace',
-          effortMode: 'balanced',
-          reasoningEffort: 'medium',
-          policyUnavailable: true,
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe(
       'Pinned model unavailable · using default · Workspace effort: Balanced',
-    );
-  });
+    ],
+  ])(
+    'compacts combined hints when model and effort share provenance, and distinguishes mixed scopes (%#)',
+    (draft, expected) => {
+      expect(buildNewSessionPolicyHint(draft, missingKeysTranslator)).toBe(
+        expected,
+      );
+    },
+  );
 
-  it('uses localized messages from the provided translator (including Chinese reference catalog)', () => {
-    const zhTranslator = createTranslatorFromMessages({
-      ...NEW_SESSION_POLICY_HINT_MESSAGES_ZH_CN,
-      'reasoning.effort.high': '高',
-      'reasoning.effort.none': '关闭',
-    });
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-workspace',
-          effortSource: 'policy-workspace',
-          effortMode: 'lowest',
-          reasoningEffort: 'none',
-        },
-        zhTranslator,
+  it.each<[NewSessionPolicyHintInput, string]>([
+    [
+      hintInput('pinned-workspace', 'policy-workspace', 'lowest', 'none'),
+      '工作区默认 · 思考强度：最低',
+    ],
+    [
+      hintInput('last-used', 'policy-user', 'high', 'high'),
+      '上次使用模型 · 用户思考强度：高',
+    ],
+    [
+      hintInput(
+        'unavailable-fallback',
+        'model-default',
+        'default',
+        undefined,
+        true,
       ),
-    ).toBe('工作区默认 · 思考强度：最低');
+      '默认模型不可用 · 已回退默认',
+    ],
+  ])(
+    'uses localized messages from the provided translator (including Chinese reference catalog) (%#)',
+    (draft, expected) => {
+      const zhTranslator = createTranslatorFromMessages({
+        ...NEW_SESSION_POLICY_HINT_MESSAGES_ZH_CN,
+        'reasoning.effort.high': '高',
+        'reasoning.effort.none': '关闭',
+      });
+      expect(buildNewSessionPolicyHint(draft, zhTranslator)).toBe(expected);
+    },
+  );
 
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'last-used',
-          effortSource: 'policy-user',
-          effortMode: 'high',
-          reasoningEffort: 'high',
-        },
-        zhTranslator,
-      ),
-    ).toBe('上次使用模型 · 用户思考强度：高');
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'unavailable-fallback',
-          effortSource: 'model-default',
-          effortMode: 'default',
-          policyUnavailable: true,
-        },
-        zhTranslator,
-      ),
-    ).toBe('默认模型不可用 · 已回退默认');
-  });
-
-  it('never emits a dangling effort label when synthetic input omits reasoningEffort for dynamic modes', () => {
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'agent-default',
-          effortSource: 'last-used',
-          effortMode: 'last-used',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBeUndefined();
-
-    expect(
-      buildNewSessionPolicyHint(
-        {
-          modelSource: 'pinned-workspace',
-          effortSource: 'inherit',
-          effortMode: 'inherit',
-        },
-        missingKeysTranslator,
-      ),
-    ).toBe('Workspace default');
-  });
+  it.each<[NewSessionPolicyHintInput, string | undefined]>([
+    [hintInput('agent-default', 'last-used', 'last-used'), undefined],
+    [hintInput('pinned-workspace', 'inherit', 'inherit'), 'Workspace default'],
+  ])(
+    'never emits a dangling effort label when synthetic input omits reasoningEffort for dynamic modes (%#)',
+    (draft, expected) => {
+      expect(buildNewSessionPolicyHint(draft, missingKeysTranslator)).toBe(
+        expected,
+      );
+    },
+  );
 
   it('exports complete key list aligned with EN and ZH-CN reference message maps', () => {
     expect(Object.keys(NEW_SESSION_POLICY_HINT_MESSAGES_EN).sort()).toEqual(

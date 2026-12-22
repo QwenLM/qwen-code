@@ -164,20 +164,25 @@ describe('buildNewSessionPolicyPreview', () => {
     ]),
   ];
 
+  const previewFor = (
+    loaded: BuildNewSessionPolicyPreviewInput['loaded'],
+    overrides: Partial<BuildNewSessionPolicyPreviewInput> = {},
+  ) =>
+    buildNewSessionPolicyPreview({
+      loaded,
+      environment: {},
+      models,
+      providers,
+      currentAcpModelId: 'alpha(openai)',
+      ...overrides,
+    });
+
   it('returns undefined when both model and effort policies are unset or default', () => {
-    expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({}),
-        environment: {},
-        models,
-        providers,
-        currentAcpModelId: 'alpha(openai)',
-      }),
-    ).toBeUndefined();
+    expect(previewFor(makeLoaded({}))).toBeUndefined();
 
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             serve: {
               newSessionModel: 'default',
@@ -185,11 +190,7 @@ describe('buildNewSessionPolicyPreview', () => {
             } as Settings['serve'],
           },
         }),
-        environment: {},
-        models,
-        providers,
-        currentAcpModelId: 'alpha(openai)',
-      }),
+      ),
     ).toBeUndefined();
   });
 
@@ -201,8 +202,8 @@ describe('buildNewSessionPolicyPreview', () => {
       'OPENAI_API_KEY',
     );
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           isTrusted: true,
           user: {
             serve: {
@@ -217,11 +218,7 @@ describe('buildNewSessionPolicyPreview', () => {
             } as Settings['serve'],
           },
         }),
-        environment: {},
-        models,
-        providers,
-        currentAcpModelId: 'alpha(openai)',
-      }),
+      ),
     ).toBeUndefined();
   });
 
@@ -240,8 +237,8 @@ describe('buildNewSessionPolicyPreview', () => {
     );
 
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           isTrusted: false,
           workspace: {
             serve: {
@@ -250,16 +247,12 @@ describe('buildNewSessionPolicyPreview', () => {
             } as Settings['serve'],
           },
         }),
-        environment: {},
-        models,
-        providers,
-        currentAcpModelId: 'alpha(openai)',
-      }),
+      ),
     ).toBeUndefined();
 
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           isTrusted: false,
           user: {
             serve: {
@@ -274,11 +267,7 @@ describe('buildNewSessionPolicyPreview', () => {
             } as Settings['serve'],
           },
         }),
-        environment: {},
-        models,
-        providers,
-        currentAcpModelId: 'alpha(openai)',
-      }),
+      ),
     ).toEqual({
       modelMode: 'pinned',
       modelId: 'alpha(openai)',
@@ -297,8 +286,8 @@ describe('buildNewSessionPolicyPreview', () => {
       'OPENAI_API_KEY',
     );
 
-    const preview = buildNewSessionPolicyPreview({
-      loaded: makeLoaded({
+    const preview = previewFor(
+      makeLoaded({
         isTrusted: true,
         user: {
           serve: {
@@ -311,11 +300,7 @@ describe('buildNewSessionPolicyPreview', () => {
           } as Settings['serve'],
         },
       }),
-      environment: {},
-      models,
-      providers,
-      currentAcpModelId: 'alpha(openai)',
-    });
+    );
 
     expect(preview).toEqual({
       modelMode: 'pinned',
@@ -334,8 +319,8 @@ describe('buildNewSessionPolicyPreview', () => {
       ['deadbeef'.repeat(8), 'unavailable'],
     ] as const) {
       expect(
-        buildNewSessionPolicyPreview({
-          loaded: makeLoaded({
+        previewFor(
+          makeLoaded({
             workspace: {
               serve: {
                 newSessionModel: configured,
@@ -343,11 +328,7 @@ describe('buildNewSessionPolicyPreview', () => {
               } as Settings['serve'],
             },
           }),
-          environment: {},
-          models,
-          providers,
-          currentAcpModelId: 'alpha(openai)',
-        }),
+        ),
       ).toEqual({
         modelMode: expectedMode,
         modelScope: 'workspace',
@@ -385,17 +366,15 @@ describe('buildNewSessionPolicyPreview', () => {
 
     for (const model of restrictedModels) {
       const hash = hashFor(model.authType, model.id);
-      const preview = buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      const preview = previewFor(
+        makeLoaded({
           user: {
             security: { auth: { selectedType: AuthType.USE_OPENAI } },
             serve: { newSessionModel: hash },
           },
         }),
-        environment: {},
-        models: restrictedModels,
-        providers: [],
-      });
+        { models: restrictedModels, providers: [] },
+      );
       expect(preview).toEqual({
         modelMode: 'unavailable',
         modelScope: 'user',
@@ -405,8 +384,8 @@ describe('buildNewSessionPolicyPreview', () => {
 
     // Active OAuth and discovered subscription match normally.
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             security: { auth: { selectedType: AuthType.QWEN_OAUTH } },
             serve: {
@@ -414,10 +393,8 @@ describe('buildNewSessionPolicyPreview', () => {
             },
           },
         }),
-        environment: {},
-        models: restrictedModels,
-        providers: [],
-      }),
+        { models: restrictedModels, providers: [] },
+      ),
     ).toEqual({
       modelMode: 'pinned',
       modelId: 'coder-model(qwen-oauth)',
@@ -426,20 +403,21 @@ describe('buildNewSessionPolicyPreview', () => {
     });
 
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             serve: {
               newSessionModel: hashFor(AuthType.QWEN_SUBSCRIPTION, 'qwen-sub'),
             },
           },
         }),
-        environment: {},
-        models: restrictedModels,
-        providers: [],
-        discoveredSubscriptionModelIds: ['qwen-sub'],
-        subscriptionSignedIn: true,
-      }),
+        {
+          models: restrictedModels,
+          providers: [],
+          discoveredSubscriptionModelIds: ['qwen-sub'],
+          subscriptionSignedIn: true,
+        },
+      ),
     ).toEqual({
       modelMode: 'pinned',
       modelId: 'qwen-sub(qwen-subscription)',
@@ -453,25 +431,24 @@ describe('buildNewSessionPolicyPreview', () => {
       effortMode: string,
       option: Record<string, unknown> | undefined,
     ) =>
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             serve: { newSessionEffort: effortMode } as Settings['serve'],
           },
         }),
-        environment: {},
-        models,
-        providers: [
-          makeProvider('openai', [
-            {
-              modelId: 'alpha(openai)',
-              isCurrent: true,
-              configOptions: option ? [option] : [],
-            },
-          ]),
-        ],
-        currentAcpModelId: 'alpha(openai)',
-      });
+        {
+          providers: [
+            makeProvider('openai', [
+              {
+                modelId: 'alpha(openai)',
+                isCurrent: true,
+                configOptions: option ? [option] : [],
+              },
+            ]),
+          ],
+        },
+      );
 
     const threeTier = makeReasoningOption({
       values: ['none', 'low', 'medium', 'high'],
@@ -577,14 +554,12 @@ describe('buildNewSessionPolicyPreview', () => {
       'https://b.example.com/v1',
       'KEY_B',
     );
-    const collidingPreview = buildNewSessionPolicyPreview({
-      loaded: makeLoaded({
+    const collidingPreview = previewFor(
+      makeLoaded({
         workspace: { serve: { newSessionModel: hashB } },
       }),
-      environment: {},
-      models: collidingModels,
-      providers: [],
-    });
+      { models: collidingModels, providers: [] },
+    );
     expect(collidingPreview?.modelMode).toBe('pinned');
     expect(collidingPreview?.modelId?.startsWith('qwen-route:v1:')).toBe(true);
 
@@ -605,14 +580,16 @@ describe('buildNewSessionPolicyPreview', () => {
       'OPENAI_API_KEY',
     );
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: { serve: { newSessionModel: envHash } },
         }),
-        environment: { OPENAI_BASE_URL: 'https://override.example.com/v1' },
-        models: envModels,
-        providers: [],
-      }),
+        {
+          environment: { OPENAI_BASE_URL: 'https://override.example.com/v1' },
+          models: envModels,
+          providers: [],
+        },
+      ),
     ).toEqual({
       modelMode: 'pinned',
       modelId: 'env-model(openai)',
@@ -628,8 +605,8 @@ describe('buildNewSessionPolicyPreview', () => {
       'OPENAI_API_KEY',
     );
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             security: {
               auth: {
@@ -640,10 +617,8 @@ describe('buildNewSessionPolicyPreview', () => {
             serve: { newSessionModel: authBaseUrlHash },
           },
         }),
-        environment: {},
-        models: envModels,
-        providers: [],
-      }),
+        { models: envModels, providers: [] },
+      ),
     ).toEqual({
       modelMode: 'pinned',
       modelId: 'env-model(openai)',
@@ -653,17 +628,19 @@ describe('buildNewSessionPolicyPreview', () => {
 
     // enforcedType excludes models under other auth types.
     expect(
-      buildNewSessionPolicyPreview({
-        loaded: makeLoaded({
+      previewFor(
+        makeLoaded({
           user: {
             security: { auth: { enforcedType: AuthType.USE_ANTHROPIC } },
             serve: { newSessionModel: envHash },
           },
         }),
-        environment: { OPENAI_BASE_URL: 'https://override.example.com/v1' },
-        models: envModels,
-        providers: [],
-      }),
+        {
+          environment: { OPENAI_BASE_URL: 'https://override.example.com/v1' },
+          models: envModels,
+          providers: [],
+        },
+      ),
     ).toEqual({
       modelMode: 'unavailable',
       modelScope: 'user',

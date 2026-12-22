@@ -144,9 +144,28 @@ function makeProvidersWithPolicy(
 describe('DaemonSessionProvider newSessionPolicy', () => {
   let container: HTMLDivElement | null = null;
   let root: Root | null = null;
+  let connection: DaemonConnectionState | undefined;
+
+  function Harness() {
+    connection = useDaemonConnection();
+    return null;
+  }
+
+  const policyOf = (
+    overrides: Partial<
+      NonNullable<DaemonWorkspaceProvidersStatus['newSessionPolicy']>
+    > = {},
+  ): NonNullable<DaemonWorkspaceProvidersStatus['newSessionPolicy']> => ({
+    modelMode: 'pinned',
+    modelId: 'beta(openai)',
+    modelScope: 'workspace',
+    effortMode: 'default',
+    ...overrides,
+  });
 
   beforeEach(() => {
     sdkMocks.reset();
+    connection = undefined;
   });
 
   afterEach(() => {
@@ -188,23 +207,14 @@ describe('DaemonSessionProvider newSessionPolicy', () => {
   }
 
   it('aligns welcome currentModel and contextWindow to pinned newSessionPolicy without mutating providers.current', async () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'beta(openai)',
-      modelScope: 'workspace' as const,
-      effortMode: 'high' as const,
-      reasoningEffort: 'high' as const,
-      effortScope: 'workspace' as const,
-    };
+    const policy = policyOf({
+      effortMode: 'high',
+      reasoningEffort: 'high',
+      effortScope: 'workspace',
+    });
     sdkMocks.workspaceProviders.mockResolvedValue(
       makeProvidersWithPolicy(policy),
     );
-
-    let connection: DaemonConnectionState | undefined;
-    function Harness() {
-      connection = useDaemonConnection();
-      return null;
-    }
 
     await renderWithProvider(<Harness />, {
       sessionId: undefined,
@@ -229,21 +239,10 @@ describe('DaemonSessionProvider newSessionPolicy', () => {
   });
 
   it('falls back to providers.current when pinned policy model is not in the available list', async () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'missing(openai)',
-      modelScope: 'workspace' as const,
-      effortMode: 'default' as const,
-    };
+    const policy = policyOf({ modelId: 'missing(openai)' });
     sdkMocks.workspaceProviders.mockResolvedValue(
       makeProvidersWithPolicy(policy),
     );
-
-    let connection: DaemonConnectionState | undefined;
-    function Harness() {
-      connection = useDaemonConnection();
-      return null;
-    }
 
     await renderWithProvider(<Harness />, {
       sessionId: undefined,
@@ -256,21 +255,10 @@ describe('DaemonSessionProvider newSessionPolicy', () => {
   });
 
   it('clears newSessionPolicy when switching welcome draft to standalone', async () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'beta(openai)',
-      modelScope: 'workspace' as const,
-      effortMode: 'default' as const,
-    };
+    const policy = policyOf();
     sdkMocks.workspaceProviders.mockResolvedValue(
       makeProvidersWithPolicy(policy),
     );
-
-    let connection: DaemonConnectionState | undefined;
-    function Harness() {
-      connection = useDaemonConnection();
-      return null;
-    }
 
     await renderWithProvider(<Harness />, {
       sessionId: undefined,
@@ -299,14 +287,11 @@ describe('DaemonSessionProvider newSessionPolicy', () => {
   });
 
   it('does not override an existing session currentModel with newSessionPolicy', async () => {
-    const policy = {
-      modelMode: 'pinned' as const,
-      modelId: 'beta(openai)',
-      modelScope: 'workspace' as const,
-      effortMode: 'high' as const,
-      reasoningEffort: 'high' as const,
-      effortScope: 'workspace' as const,
-    };
+    const policy = policyOf({
+      effortMode: 'high',
+      reasoningEffort: 'high',
+      effortScope: 'workspace',
+    });
     sdkMocks.workspaceProviders.mockResolvedValue(
       makeProvidersWithPolicy(policy),
     );
@@ -381,12 +366,6 @@ describe('DaemonSessionProvider newSessionPolicy', () => {
           close: vi.fn().mockResolvedValue(undefined),
         }),
       );
-
-      let connection: DaemonConnectionState | undefined;
-      function Harness() {
-        connection = useDaemonConnection();
-        return null;
-      }
 
       await renderWithProvider(<Harness />, {
         sessionId: 'existing-session',
