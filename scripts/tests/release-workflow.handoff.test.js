@@ -95,8 +95,32 @@ describe('release publish gate', () => {
       expectedPublish: false,
     },
     {
-      name: 'skipped managed runtime build',
+      name: 'skipped managed runtime build without reuse outputs',
       managedRuntime: 'skipped',
+      expectedPublish: false,
+    },
+    {
+      name: 'reused managed runtime skips build_managed_runtime',
+      managedRuntime: 'skipped',
+      reuseVersion: '0.30.10',
+      reuseSha256: 'b'.repeat(64),
+      reuseSize: '54000000',
+      expectedPublish: true,
+    },
+    {
+      name: 'reused managed runtime missing sha256 blocks publish',
+      managedRuntime: 'skipped',
+      reuseVersion: '0.30.10',
+      reuseSha256: '',
+      reuseSize: '54000000',
+      expectedPublish: false,
+    },
+    {
+      name: 'reused managed runtime missing size blocks publish',
+      managedRuntime: 'skipped',
+      reuseVersion: '0.30.10',
+      reuseSha256: 'b'.repeat(64),
+      reuseSize: '',
       expectedPublish: false,
     },
     {
@@ -127,7 +151,12 @@ describe('release publish gate', () => {
     const needs = {
       prepare: {
         result: scenario.prepare ?? 'success',
-        outputs: { audio_artifact_id: scenario.artifact ?? '' },
+        outputs: {
+          audio_artifact_id: scenario.artifact ?? '',
+          managed_runtime_reuse_version: scenario.reuseVersion ?? '',
+          managed_runtime_reuse_sha256: scenario.reuseSha256 ?? '',
+          managed_runtime_reuse_size: scenario.reuseSize ?? '',
+        },
       },
       quality: { result: scenario.quality ?? 'success' },
       integration_none: { result: 'success' },
