@@ -1,0 +1,113 @@
+# 定时任务外部 Webhook 触发器、投递日志与开箱自动化模板
+
+> 语言：[English](scheduled-task-webhooks-and-templates.md) | **中文**
+
+## 1. 动机与目标
+
+此前 `qwen serve` 与 Web Shell 中的持久化定时任务仅支持 Cron 定时触发（配合可选 shell gate）与手动触发，实际使用中存在两类高频痛点：
+
+1. **冷启动编写成本高**：用户新建常见工程巡检任务（如每日 PR 巡检、依赖安全审计、文档漂移检查、周报汇总）时，每次都需要从空白表单编写 Prompt 与 Cron 表达式。
+2. **缺少外部事件驱动能力**：希望让定时任务响应 CI、GitHub 或发布系统等外部 HTTP 事件时，用户要么只能靠定时轮询，要么被迫把守护进程的全局操作员 Bearer Token 暴露给第三方系统。
+
+本设计在严守 `qwen serve` + `@qwen-code/sdk` + `@qwen-code/web-shell` 边界的前提下同时补齐这两项能力，不修改 `packages/core` 与 `packages/managed-agent-server` OpenAPI 合同。
+
+## 2. 范围与非目标
+
+### 实施范围
+
+- **开箱自动化预设模板**：集成在 Web Shell「新建定时任务」弹窗内，不在主任务列表页增加任何常驻占位。
+- **按任务隔离的外部 Webhook 触发器**（`qwen serve`）：
+  - 独立高熵密钥（`qwh_...`，256-bit），支持 **Bearer**（`Authorization: Bearer` / `X-Qwen-Webhook-Secret`）与 **HMAC-SHA256**（`X-Qwen-Signature-256` / `X-Hub-Signature-256`）常时间比较鉴权。
+  - 明文密钥仅在**首次生成与轮换时显式返回一次**；列表、读取配置与日志中一律只返回脱敏摘要（`secretPreview`）。
+  - 轻量事件类型与点分路径 JSON 载荷过滤（支持 `equals`、`not_equals`、`contains`、`starts_with`、`ends_with`、`exists`、`not_exists`、`in` 及 `all` / `any` 组合）。
+  - 按任务滑动窗口速率限制、并发上限保护、请求体大小上限（256 KiB）、安全请求头白名单以及递归敏感字段脱敏截断（512 字符）。
+  - 有限条数投递日志持久化（每任务最多保留最近 50 条已鉴权投递），删除任务时自动级联清理。
+- **SDK 契约与客户端方法**（`@qwen-code/sdk/daemon`）及 **Web Shell 界面**（`ScheduledTaskWebhookDialog` + 独立 5 语消息模块与 transcript stub）。
+
+### 非目标
+
+- 不修改 `packages/core`（`cron-tasks.json` 结构零变更，Webhook 密钥不进入 core 的 `cron_list` 等模型工具）。
+- 不修改 `packages/managed-agent-server` 或 Managed OpenAPI 合同（在 `capability-parity.ts` 中显式声明为 `NO_MANAGED_EQUIVALENT`）。
+- 不实现出站 Webhook 推送或第三方平台 OAuth 应用托管。
+
+## 3. 能力声明
+
+- Capability 标识：`scheduled_task_webhooks`（`since: 'v1'`，由 `@qwen-code/sdk/daemon` 导出常量 `SCHEDULED_TASK_WEBHOOKS_CAPABILITY`）。
+- 广告策略：当 `hostedHarness !== true` 时启用，在 `executionSandboxEnabled` 下抑制。
+- 外部触发路由仅在 `!sandboxed && opts.profile !== 'hosted-harness'` 时挂载。
+
+## 4. 路由归属分类与信任边界
+
+所有新增路由均明确声明归属作用域，在工作区解析或信任检查失败时严格 fail-closed，绝不回退到 primary runtime：
+
+| 路由                                                                 | 鉴权边界                                   | 归属分类           | 信任与隔离语义                                                                                                                                                                                                |
+| -------------------------------------------------------------------- | ------------------------------------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /scheduled-tasks/:id/webhook`                                   | Daemon `bearerAuth`                        | `legacy-primary`   | 解析 primary runtime 与 generation 守卫；永不返回明文 `secret`。                                                                                                                                              |
+| `PUT /scheduled-tasks/:id/webhook`                                   | Daemon `bearerAuth` + `mutate()`           | `legacy-primary`   | 拒绝已移除旧模式任务（`409`）；仅首次生成密钥时返回一次明文 `secret`。                                                                                                                                        |
+| `POST /scheduled-tasks/:id/webhook/rotate-secret`                    | Daemon `bearerAuth` + `mutate()`           | `legacy-primary`   | 原子轮换 256-bit 密钥并在本次响应返回一次新明文 `secret`。                                                                                                                                                    |
+| `DELETE /scheduled-tasks/:id/webhook`                                | Daemon `bearerAuth` + `mutate()`           | `legacy-primary`   | 删除 Webhook 配置并级联清空投递历史。                                                                                                                                                                         |
+| `GET /scheduled-tasks/:id/webhook/deliveries`                        | Daemon `bearerAuth`                        | `legacy-primary`   | 返回最多 50 条按时间倒序排列的脱敏投递记录。                                                                                                                                                                  |
+| `POST /scheduled-tasks/:id/webhook/trigger`                          | 位于 `bearerAuth` 之前的独立密钥鉴权       | `legacy-primary`   | Pre-auth IP 限流 → 256 KiB raw body → 常时间 Bearer/HMAC 验签 → 按任务限流与并发守卫 → 任务派发。                                                                                                             |
+| `GET/PUT/DELETE /workspaces/:workspace/scheduled-tasks/:id/webhook*` | Daemon `bearerAuth`（写操作含 `mutate()`） | `selected-runtime` | 复用 `resolveWorkspaceRuntimeWithLiveCompatibilityFromParam` 与 `requireTrustedWorkspaceRuntime`；unknown（`400`）、untrusted（`403`）、draining/bootstrapping/removed（`503`）均直接拒绝，绝不回退 primary。 |
+| `POST /workspaces/:workspace/scheduled-tasks/:id/webhook/trigger`    | 位于 `bearerAuth` 之前的独立密钥鉴权       | `selected-runtime` | 在读取该工作区私有存储前执行相同的 `selected-runtime` 信任边界校验；与 primary 共享进程内按任务守卫，防止通过别名路径绕过限流与并发上限。                                                                     |
+
+## 5. 存储与安全设计
+
+### 5.1 工作区隔离的私有持久化文件
+
+Webhook 配置与投递日志存放在与项目 `cron-tasks.json` 同目录（`path.dirname(getCronFilePath(workspaceCwd))`），所有读写均在 `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)` 上下文内执行：
+
+- `scheduled-task-webhooks.json`（`0o600` 权限、随机临时文件原子 `rename`、按路径串行写锁）
+- `scheduled-task-webhook-deliveries.json`（`0o600` 权限、原子写，每个 `(taskId, sessionId)` 归属键最多保留 50 条最新记录）
+
+将密钥与 `cron-tasks.json` 物理分离可彻底杜绝模型工具读取到 Webhook 凭据。执行 `DELETE .../scheduled-tasks/:id` 删除定时任务时，同步级联清理对应的 Webhook 配置与投递日志。
+
+### 5.2 鉴权、限流与并发保护
+
+- **常时间验签**：
+  - `bearer` 模式：对 `Authorization: Bearer <secret>` 或 `X-Qwen-Webhook-Secret` 取 SHA-256 摘要后执行 `crypto.timingSafeEqual`。
+  - `hmac_sha256` 模式：校验 `X-Qwen-Signature-256` 或 `X-Hub-Signature-256`（严格匹配 `sha256=<64 位十六进制>`），与 `rawBody` 的 HMAC-SHA256 摘要做 `crypto.timingSafeEqual`。
+  - 严禁通过 URL query string 传递密钥。
+  - 鉴权失败统一返回 `401 webhook_unauthorized` 且不写盘投递日志，防止未授权流量刷爆磁盘或挤掉合法日志。
+- **按任务保护**：
+  - 滑动窗口速率限制（默认每 `(workspaceCwd, taskId, sessionId)` 60 秒最多 10 次已鉴权请求），超限返回 `429 webhook_rate_limited` 并附 `Retry-After` 头。
+  - 并发上限保护（默认单任务同时最多 2 个活跃派发）与 persistent 会话待确认交互保护，超限返回 `429 webhook_concurrency_limited`。
+- **载荷过滤安全**：
+  - 字段路径拒绝 `__proto__`、`constructor`、`prototype`，深度上限 8 层，严格通过 `Object.hasOwn` 访问属性。
+- **脱敏与 Prompt Injection 隔离**：
+  - 请求头仅白名单保留非敏感元信息（`content-type`、`user-agent`、`x-github-event`、`x-github-delivery`、`x-qwen-event`、`x-event-type`），鉴权与 Cookie 头一律丢弃。
+  - 载荷预览递归替换敏感键（`secret`、`token`、`password`、`api_key`、`authorization`、`credential`、`cookie`、`signature` 等）及内联凭据串为 `[REDACTED]`，再按码点安全截断至 512 字符。
+  - 派发给模型的 Prompt 将脱敏后的事件元数据与载荷预览包裹在 `<external_webhook_payload untrusted="true">...</external_webhook_payload>` 隔离块内（转义闭合标签），明确声明为不可信外部数据。
+
+### 5.3 任务执行派发
+
+- **`per_run` 任务**：写入 `cron-tasks.json` 运行记录（沿用 `kind: 'manual'` 保持 core 校验零变动），调用 `dispatchTaskToFreshSession` 创建独立子会话执行并关联 `childSessionId`，投递日志记为 `triggered` 并附 `runSessionId`。
+- **`persistent` 任务**：检查绑定会话状态（若会话已休眠且 bridge 支持 `resumeSession` 则先唤醒），校验工作区一致且无活跃执行轮次或待确认交互后通过 `bridge.sendPrompt` 投递 Prompt，更新 `lastFiredAt`/`runs` 并记录 `triggered`。
+
+## 6. Web Shell 交互与开箱模板
+
+### 6.1 开箱自动化预设模板（零常驻占位）
+
+- 仅在「新建定时任务」弹窗（`editingId === null`）顶部展示紧凑的模板快捷区，不占用定时任务列表主界面任何常驻空间。
+- 内置 4 套高频工程模板（`scheduled-task-templates.ts`）：
+  1. **每日 PR 巡检**（`0 9 * * *`）
+  2. **依赖安全审计**（`30 9 * * 1`）
+  3. **文档漂移检查**（`0 10 * * 3`）
+  4. **周报汇总**（`0 17 * * 5`）
+- 点击即填充名称、Prompt 与推荐调度，提交前全部字段均可自由修改。
+
+### 6.2 Webhook 配置与投递日志弹窗
+
+- 当 daemon 广告 `scheduled_task_webhooks` 时，任务卡片既有操作栏内增加紧凑 `Webhook` 图标按钮（不增加额外信息行）。
+- `ScheduledTaskWebhookDialog` 基于 `DialogShell`（内部使用 `useWebShellPortalRoot()`）与共享 shadcn primitives（`Button`、`Input`、`Badge`、`Switch`）构建，复制按钮 `WebhookCopyButton` 使用 `React.forwardRef` 透传引用。
+- 弹窗分为「触发配置」与「投递日志」双标签页：前者支持开关、触发地址复制、鉴权方式切换、一次性密钥与 cURL 示例复制条、带二次确认的轮换/移除及事件与载荷条件编辑；后者支持刷新查看最近 50 条投递状态、展开脱敏载荷/请求头预览与一键跳转关联会话。
+- 所有文案集中维护在独立模块 `scheduled-task-webhook-messages.ts`（覆盖 `en`、`zh-CN`、`zh-TW`、`ru`、`ar` 五语），并在 `vite.lib.config.ts` 中配置 `.transcript-stub.ts` 保证导出 HTML 体积零膨胀。
+
+## 7. 验收标准
+
+1. 新建任务弹窗点击模板可一键填充名称、Prompt 与推荐调度并支持编辑后保存；任务主列表无额外常驻模板区块。
+2. 首次创建或轮换 Webhook 密钥时明文仅返回展示一次；列表、配置读取与投递日志均不泄露明文密钥或敏感请求头。
+3. 外部触发接口在不携带守护进程全局令牌的前提下，支持 Bearer 与 HMAC-SHA256 常时间验签、事件与载荷过滤、原型污染防护、按任务速率与并发限制及请求体大小限制，并可正确派发 `per_run` 与 `persistent` 任务。
+4. Workspace-scoped 路由严格在解析后的可信 runtime 内执行，对未知、未信任或 draining 工作区直接按声明错误码拒绝，绝不回退 primary runtime。
+5. 删除定时任务时自动级联删除其 Webhook 配置与投递历史。
+6. 受影响包的构建、类型检查、Lint 以及单元测试、i18n 守卫、capability 与 sandbox 守卫测试全部通过。

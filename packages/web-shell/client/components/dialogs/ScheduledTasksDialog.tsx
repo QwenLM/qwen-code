@@ -21,6 +21,7 @@ import {
   PencilIcon,
   PlayIcon,
   Trash2Icon,
+  WebhookIcon,
 } from 'lucide-react';
 import {
   useWorkspace,
@@ -53,6 +54,11 @@ import { workspaceLabel, workspaceLabelForCwd } from '../../utils/workspace';
 import { WorkspacePill } from '../WorkspacePill';
 import { DialogShell } from './DialogShell';
 import { ScheduledTaskDeliveryFields } from './ScheduledTaskDeliveryFields';
+import { ScheduledTaskWebhookDialog } from './ScheduledTaskWebhookDialog';
+import {
+  SCHEDULED_TASK_TEMPLATES,
+  type ScheduledTaskTemplate,
+} from './scheduled-task-templates';
 import {
   buildCron,
   describeCron,
@@ -183,6 +189,9 @@ interface ScheduledTasksDialogProps {
   deliveryAvailable?: boolean;
   multiDeliveryAvailable?: boolean;
   observedContactsAvailable?: boolean;
+  /** The daemon advertises `scheduled_task_webhooks`: each task card offers
+   * external webhook trigger configuration and delivery history. */
+  webhooksAvailable?: boolean;
   /** The daemon advertises `autofix_pr_watches`: the card of an
    * `/autofix-pr` watch's task shows the watch's state, and can stop it. */
   autofixPrWatchesAvailable?: boolean;
@@ -693,6 +702,7 @@ export function ScheduledTasksDialog({
   deliveryAvailable = false,
   multiDeliveryAvailable = false,
   observedContactsAvailable = false,
+  webhooksAvailable,
   autofixPrWatchesAvailable = false,
   shouldRefuseManualRun,
   overloadDetail,
@@ -708,6 +718,16 @@ export function ScheduledTasksDialog({
   workspaceClientRef.current = workspace.client;
   const actions = useWorkspaceActions();
   const portalRoot = useWebShellPortalRoot();
+  const effectiveWebhooksAvailable =
+    webhooksAvailable ??
+    workspace.capabilities?.features?.includes('scheduled_task_webhooks') ===
+      true;
+  const [webhookTask, setWebhookTask] = useState<DaemonScheduledTask | null>(
+    null,
+  );
+  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(
+    null,
+  );
 
   // Multi-workspace aggregation. `workspaces` mirrors the daemon capabilities;
   // with more than one the page lists every trusted workspace's tasks together
@@ -1288,6 +1308,7 @@ export function ScheduledTasksDialog({
     setShowForm(false);
     setEditingId(null);
     setEditingSessionId(undefined);
+    setSelectedTemplateId(null);
     setFormWorkspaceId(lockedWorkspaceId);
     resetReferenceState();
   }, [lockedWorkspaceId, resetReferenceState]);
@@ -1796,6 +1817,52 @@ export function ScheduledTasksDialog({
           dismissible={!submitting}
         >
           <div className={styles.formFields}>
+            {editingId === null && (
+              <div
+                className={styles.templateSection}
+                data-testid="scheduled-task-templates"
+              >
+                <div className={styles.templateHeader}>
+                  <span className={styles.fieldLabel}>
+                    {t('scheduledTasks.templates.label')}
+                  </span>
+                  <span className={styles.fieldHint}>
+                    {t('scheduledTasks.templates.hint')}
+                  </span>
+                </div>
+                <div className={styles.templateGrid}>
+                  {SCHEDULED_TASK_TEMPLATES.map(
+                    (template: ScheduledTaskTemplate) => {
+                      const active = selectedTemplateId === template.id;
+                      return (
+                        <button
+                          key={template.id}
+                          type="button"
+                          className={`${styles.templateCard} ${
+                            active ? styles.templateCardActive : ''
+                          }`}
+                          aria-pressed={active}
+                          onClick={() => {
+                            setSelectedTemplateId(template.id);
+                            setName(t(template.nameKey));
+                            setPrompt(t(template.promptKey));
+                            setBuilder(template.buildSchedule());
+                            setFormError(null);
+                          }}
+                        >
+                          <span className={styles.templateTitle}>
+                            {t(template.titleKey)}
+                          </span>
+                          <span className={styles.templateSummary}>
+                            {t(template.summaryKey)}
+                          </span>
+                        </button>
+                      );
+                    },
+                  )}
+                </div>
+              </div>
+            )}
             {isMultiWorkspace ? (
               <label className={styles.field}>
                 <span className={styles.fieldLabel}>
@@ -2353,6 +2420,26 @@ export function ScheduledTasksDialog({
                   >
                     <PlayIcon aria-hidden="true" />
                   </button>
+                  {effectiveWebhooksAvailable && (
+                    <button
+                      type="button"
+                      className={`${styles.iconAction} ${
+                        task.webhook?.enabled ? styles.iconActionActive : ''
+                      }`}
+                      onClick={() => setWebhookTask(task)}
+                      disabled={busy}
+                      title={
+                        task.webhook?.enabled
+                          ? t('scheduledTasks.webhook.badgeEnabled')
+                          : task.webhook
+                            ? t('scheduledTasks.webhook.badgePaused')
+                            : t('scheduledTasks.webhook.action')
+                      }
+                      aria-label={t('scheduledTasks.webhook.action')}
+                    >
+                      <WebhookIcon aria-hidden="true" />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className={styles.iconAction}
@@ -2559,6 +2646,28 @@ export function ScheduledTasksDialog({
           );
         })}
       </div>
+
+      {webhookTask && (
+        <ScheduledTaskWebhookDialog
+          task={webhookTask}
+          baseUrl={workspace.baseUrl}
+          actions={actions}
+          onClose={() => setWebhookTask(null)}
+          onChanged={() => {
+            void reload();
+            onTaskMutated?.({
+              workspaceId: webhookTask.workspaceId,
+              sessionId: webhookTask.sessionId,
+            });
+          }}
+          onOpenSession={
+            onOpenSession
+              ? (sessionId) =>
+                  onOpenSession(sessionId, ...inWorkspace(webhookTask))
+              : undefined
+          }
+        />
+      )}
     </div>
   );
 }

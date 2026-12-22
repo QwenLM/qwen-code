@@ -748,6 +748,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   session_external_records: NO_MANAGED_EQUIVALENT(
     'Managed sessions currently refuse external agent records (managed_session_unsupported)',
   ),
+  scheduled_task_webhooks: NO_MANAGED_EQUIVALENT(
+    'no Managed scheduled-task webhook trigger contract',
+  ),
 };
 
 export interface CapabilityParityMatrix {

@@ -83,7 +83,17 @@ import type {
 } from '@qwen-code/acp-bridge';
 import { parseCallerSuppliedSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import type { DaemonScheduledTaskWebhookSummary } from '@qwen-code/sdk/daemon';
 import type { ChannelDeliveryAuthorizationStore } from '../channel-delivery-authorization.js';
+import {
+  buildWebhookTriggerPath,
+  deleteScheduledTaskWebhookRecord,
+  loadScheduledTaskLatestDeliveries,
+  loadScheduledTaskWebhooks,
+  toWebhookSummary,
+  webhookOwnerStorageKey,
+} from '../scheduled-task-webhooks.js';
+import { registerScheduledTaskWebhookManagementRoutes } from './scheduled-task-webhooks.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -137,6 +147,7 @@ export interface ScheduledTasksSessionBridge {
     signal?: AbortSignal,
     context?: { onPromptAdmitted?: () => void },
   ): Promise<unknown>;
+  resumeSession?(req: { sessionId: string; cwd?: string }): Promise<unknown>;
   closeSession(
     sessionId: string,
     context?: BridgeClientRequestContext,
@@ -519,7 +530,7 @@ export async function createScheduledTaskWithExistingSession(
   return task;
 }
 
-function requireOpenGeneration(
+export function requireOpenGeneration(
   target: ScheduledTaskTarget,
   res: Response,
 ): boolean {
@@ -654,9 +665,10 @@ async function teardownBoundSession(
   }
 }
 
-async function dispatchTaskToFreshSession(
+export async function dispatchTaskToFreshSession(
   target: ScheduledTaskTarget,
   task: DurableCronTask,
+  options?: { promptText?: string },
 ): Promise<string> {
   const { bridge } = target;
   const sendPrompt = bridge?.sendPrompt?.bind(bridge);
@@ -703,15 +715,17 @@ async function dispatchTaskToFreshSession(
         prompt: [
           {
             type: 'text',
-            text: buildScheduledTaskRunPrompt({
-              id: task.id,
-              name: task.name,
-              cron: task.cron,
-              prompt: task.prompt,
-              triggeredAt,
-              trigger: 'manual',
-              ...(task.gate ? { gate: task.gate } : {}),
-            }),
+            text:
+              options?.promptText ??
+              buildScheduledTaskRunPrompt({
+                id: task.id,
+                name: task.name,
+                cron: task.cron,
+                prompt: task.prompt,
+                triggeredAt,
+                trigger: 'manual',
+                ...(task.gate ? { gate: task.gate } : {}),
+              }),
           },
         ],
       },
@@ -815,7 +829,7 @@ interface RegisterWorkspaceQualifiedScheduledTasksRoutesDeps {
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
 }
 
-async function runWithScheduledTaskTarget<T>(
+export async function runWithScheduledTaskTarget<T>(
   target: ScheduledTaskTarget,
   fn: () => T | Promise<T>,
 ): Promise<Awaited<T>> {
@@ -850,6 +864,8 @@ interface ScheduledTaskView {
   gate: string | null;
   /** Summary of the gate's recent runs; null until the gate first ran. */
   gateStatus: CronGateStatus | null;
+  /** Redacted summary of the task's external webhook trigger, when configured. */
+  webhook?: DaemonScheduledTaskWebhookSummary | null;
 }
 
 const GATE_REQUIRES_RECURRING_MESSAGE =
@@ -992,12 +1008,12 @@ function canonicalCron(cron: string): string | null {
   }
 }
 
-interface ExpectedScheduledTaskOwner {
+export interface ExpectedScheduledTaskOwner {
   provided: boolean;
   sessionId: string | null;
 }
 
-function readExpectedScheduledTaskOwner(
+export function readExpectedScheduledTaskOwner(
   req: Request,
   res: Response,
 ): ExpectedScheduledTaskOwner | undefined {
@@ -1032,7 +1048,7 @@ function scheduledTaskDeletionGuardId(
     : cronTaskLegacyDeletionId(id);
 }
 
-function findScheduledTaskIndex(
+export function findScheduledTaskIndex(
   tasks: readonly DurableCronTask[],
   id: string,
   expectedOwner: ExpectedScheduledTaskOwner,
@@ -1053,7 +1069,7 @@ function findScheduledTaskIndex(
   return { index: matches === 1 ? index : -1, ambiguous: matches > 1 };
 }
 
-function sendAmbiguousScheduledTaskIdError(
+export function sendAmbiguousScheduledTaskIdError(
   res: Response,
   ambiguous: boolean,
 ): boolean {
@@ -1065,7 +1081,7 @@ function sendAmbiguousScheduledTaskIdError(
   return true;
 }
 
-function sendScheduledTaskOverload(
+export function sendScheduledTaskOverload(
   res: Response,
   error: SystemOverloadedError,
   route: string,
@@ -1126,13 +1142,49 @@ function registerScheduledTaskCrudRoutes(
   // ── List ──────────────────────────────────────────────────────────
   app.get(
     base,
-    withTarget(async (_req, res, target) => {
+    withTarget(async (req, res, target) => {
       try {
         const tasks = await runWithScheduledTaskTarget(target, () =>
           readCronTasks(target.workspaceCwd),
         );
+        const [webhooks, latestDeliveries] = await runWithScheduledTaskTarget(
+          target,
+          () =>
+            Promise.all([
+              loadScheduledTaskWebhooks(target.workspaceCwd).catch(() => []),
+              loadScheduledTaskLatestDeliveries(target.workspaceCwd).catch(
+                () => new Map(),
+              ),
+            ]),
+        );
         if (!requireOpenGeneration(target, res)) return;
-        res.status(200).json({ v: 1, tasks: tasks.map(toView) });
+        const webhookByOwner = new Map(
+          webhooks.map((entry) => [
+            webhookOwnerStorageKey(entry.taskId, entry.sessionId),
+            entry,
+          ]),
+        );
+        const workspaceParam =
+          typeof req.params['workspace'] === 'string'
+            ? req.params['workspace']
+            : undefined;
+        const views = tasks.map((task) => {
+          const view = toView(task);
+          const ownerKey = webhookOwnerStorageKey(
+            task.id,
+            task.sessionId ?? null,
+          );
+          const record = webhookByOwner.get(ownerKey);
+          if (record) {
+            view.webhook = toWebhookSummary(
+              record,
+              buildWebhookTriggerPath(prefix, workspaceParam, task.id),
+              latestDeliveries.get(ownerKey),
+            );
+          }
+          return view;
+        });
+        res.status(200).json({ v: 1, tasks: views });
       } catch (err) {
         if (sendActivityGateError(res, err)) return;
         // A malformed/corrupt file throws (fix-or-delete contract) rather than
@@ -2305,6 +2357,13 @@ function registerScheduledTaskCrudRoutes(
           id,
         );
       }
+      await runWithScheduledTaskTarget(target, () =>
+        deleteScheduledTaskWebhookRecord(
+          workspaceCwd,
+          id,
+          boundSessionId ?? null,
+        ),
+      ).catch(() => {});
       res.status(200).json({ deleted: true, id });
     }),
   );
@@ -2569,6 +2628,14 @@ function registerScheduledTaskCrudRoutes(
       res.status(200).json(view);
     }),
   );
+
+  registerScheduledTaskWebhookManagementRoutes(app, {
+    prefix,
+    base,
+    mutate,
+    safeBody,
+    withTarget,
+  });
 }
 
 /**

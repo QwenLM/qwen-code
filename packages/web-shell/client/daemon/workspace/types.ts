@@ -41,6 +41,10 @@ import type {
   DaemonDeviceFlowStartResult,
   DaemonDeviceFlowState,
   DaemonModelHealthResponse,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   ExtensionMutationResponse,
   ExtensionInteractionResponse,
   ExtensionInteractionResponseResult,
@@ -417,6 +421,7 @@ export interface DaemonScheduledTask {
    * the capability says whether POST and PATCH accept it. */
   gate?: string | null;
   gateStatus?: DaemonScheduledTaskGateStatus | null;
+  webhook?: DaemonScheduledTaskWebhookSummary | null;
   delivery?: DaemonChannelDelivery;
   deliveries?: DaemonChannelDelivery[];
   createdAt: number;
@@ -905,6 +910,35 @@ export interface DaemonWorkspaceActions
     workspaceId?: string,
     expectedSessionId?: string | null,
   ): Promise<void>;
+  getScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig | null>;
+  upsertScheduledTaskWebhook?(
+    id: string,
+    req: DaemonScheduledTaskWebhookUpsertRequest,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  rotateScheduledTaskWebhookSecret?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<DaemonScheduledTaskWebhookConfig>;
+  deleteScheduledTaskWebhook?(
+    id: string,
+    workspaceId?: string,
+    expectedSessionId?: string | null,
+  ): Promise<void>;
+  listScheduledTaskWebhookDeliveries?(
+    id: string,
+    options?: {
+      workspaceId?: string;
+      expectedSessionId?: string | null;
+      limit?: number;
+    },
+  ): Promise<DaemonScheduledTaskWebhookDeliveriesResponse>;
 
   /** The `/autofix-pr` watches of a workspace's clone; `workspaceId` as for
    * `listScheduledTasks`. Only to a daemon advertising `autofix_pr_watches`. */
@@ -1097,7 +1131,21 @@ export interface DaemonWorkspaceActions
 }
 
 export type {
+  DaemonScheduledTaskWebhookAuthMode,
+  DaemonScheduledTaskWebhookDelivery,
+  DaemonScheduledTaskWebhookDeliveryStatus,
+  DaemonScheduledTaskWebhookFilter,
+  DaemonScheduledTaskWebhookFilterMode,
+  DaemonScheduledTaskWebhookPayloadCondition,
+  DaemonScheduledTaskWebhookPayloadOperator,
+} from '@qwen-code/sdk/daemon';
+
+export type {
   DaemonArtifactLibraryMemberError,
+  DaemonScheduledTaskWebhookConfig,
+  DaemonScheduledTaskWebhookDeliveriesResponse,
+  DaemonScheduledTaskWebhookSummary,
+  DaemonScheduledTaskWebhookUpsertRequest,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
   DaemonChannelQrLoginStartResult,

@@ -1,0 +1,113 @@
+# Scheduled Task External Webhook Triggers, Delivery Logs, and Starter Templates
+
+> Language: **English** | [中文](scheduled-task-webhooks-and-templates.zh-CN.md)
+
+## 1. Motivation & Goals
+
+Durable scheduled tasks in `qwen serve` and Web Shell previously supported only cron-based triggers (with optional shell gates) and manual runs. Two recurring user workflows remained high-friction:
+
+1. **Cold-start authoring**: users creating common repository automation tasks (daily PR patrol, dependency security audit, docs drift check, weekly progress digest) had to author prompts and cron schedules from scratch.
+2. **External event triggers**: users wanting an existing scheduled task to react to external CI, GitHub, or deployment HTTP events had to either poll with cron or expose the daemon's global operator bearer token to third-party callers.
+
+This design adds both capabilities within the `qwen serve` + `@qwen-code/sdk` + `@qwen-code/web-shell` boundary while keeping `packages/core` and `packages/managed-agent-server` OpenAPI contracts untouched.
+
+## 2. Scope & Non-Goals
+
+### In Scope
+
+- **Starter automation templates** inside the Web Shell "New scheduled task" modal (zero permanent footprint on the main task list).
+- **Per-task external webhook triggers** on `qwen serve`:
+  - High-entropy per-task secret (`qwh_...`, 256-bit) supporting **Bearer** (`Authorization: Bearer` / `X-Qwen-Webhook-Secret`) or **HMAC-SHA256** (`X-Qwen-Signature-256` / `X-Hub-Signature-256`) authentication via constant-time comparison.
+  - Plaintext secret displayed **once** on initial secret creation and secret rotation; masked (`secretPreview`) everywhere else (task list, webhook GET, logs).
+  - Lightweight event-type and dot-path JSON payload filtering (`equals`, `not_equals`, `contains`, `starts_with`, `ends_with`, `exists`, `not_exists`, `in`; `all` / `any` combinator).
+  - Per-task sliding-window rate limiting, concurrency protection, payload size cap (256 KiB), sensitive header allowlisting, and recursive payload secret redaction/truncation (512 chars).
+  - Bounded delivery log persistence (up to 50 recent authenticated deliveries per task) and cascade cleanup when a task is deleted.
+- **SDK types & REST helpers** (`@qwen-code/sdk/daemon`) and **Web Shell UI** (`ScheduledTaskWebhookDialog`, localized across all 5 Web Shell languages in a dedicated message module with a transcript stub).
+
+### Non-Goals
+
+- No changes to `packages/core` (`cron-tasks.json` schema stays unchanged; webhook credentials never enter core cron tools).
+- No changes to `packages/managed-agent-server` or Managed OpenAPI contracts (`scheduled_task_webhooks` is registered as `NO_MANAGED_EQUIVALENT` in `capability-parity.ts`).
+- No outbound webhook delivery or third-party OAuth app registration.
+
+## 3. Capability Advertisement
+
+- Capability tag: `scheduled_task_webhooks` (`since: 'v1'`, exported as `SCHEDULED_TASK_WEBHOOKS_CAPABILITY` from `@qwen-code/sdk/daemon`).
+- Advertised conditionally when `hostedHarness !== true` and suppressed under `executionSandboxEnabled`.
+- External trigger endpoints are mounted only when `!sandboxed && opts.profile !== 'hosted-harness'`.
+
+## 4. Route Ownership & Trust Boundaries
+
+Every added route has an explicit ownership class and never falls back to the primary runtime on workspace resolution failure:
+
+| Route                                                                | Auth Gate                                    | Ownership Class    | Trust & Isolation Behavior                                                                                                                                                                                               |
+| -------------------------------------------------------------------- | -------------------------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `GET /scheduled-tasks/:id/webhook`                                   | Daemon `bearerAuth`                          | `legacy-primary`   | Resolves primary runtime + open generation guard. Never returns plaintext `secret`.                                                                                                                                      |
+| `PUT /scheduled-tasks/:id/webhook`                                   | Daemon `bearerAuth` + `mutate()`             | `legacy-primary`   | Rejects legacy-unsupported tasks (`409`). Returns plaintext `secret` only when newly generated.                                                                                                                          |
+| `POST /scheduled-tasks/:id/webhook/rotate-secret`                    | Daemon `bearerAuth` + `mutate()`             | `legacy-primary`   | Rotates 256-bit secret atomically and returns plaintext `secret` once.                                                                                                                                                   |
+| `DELETE /scheduled-tasks/:id/webhook`                                | Daemon `bearerAuth` + `mutate()`             | `legacy-primary`   | Removes webhook config and delivery history.                                                                                                                                                                             |
+| `GET /scheduled-tasks/:id/webhook/deliveries`                        | Daemon `bearerAuth`                          | `legacy-primary`   | Returns up to 50 newest redacted deliveries.                                                                                                                                                                             |
+| `POST /scheduled-tasks/:id/webhook/trigger`                          | Pre-`bearerAuth` per-task secret             | `legacy-primary`   | Pre-auth IP rate limit → 256 KiB raw body → constant-time Bearer/HMAC auth → per-task rate/concurrency guards → dispatch.                                                                                                |
+| `GET/PUT/DELETE /workspaces/:workspace/scheduled-tasks/:id/webhook*` | Daemon `bearerAuth` (+ `mutate()` on writes) | `selected-runtime` | Uses `resolveWorkspaceRuntimeWithLiveCompatibilityFromParam` + `requireTrustedWorkspaceRuntime`; unknown (`400`), untrusted (`403`), draining/bootstrapping/removed (`503`) fail closed without falling back to primary. |
+| `POST /workspaces/:workspace/scheduled-tasks/:id/webhook/trigger`    | Pre-`bearerAuth` per-task secret             | `selected-runtime` | Same strict `selected-runtime` + trust resolution before reading workspace-isolated storage; shares the process-level per-task guard with primary so aliases cannot bypass rate/concurrency caps.                        |
+
+## 5. Storage & Security Architecture
+
+### 5.1 Workspace-Isolated Private Files
+
+Webhook data is stored alongside the project's cron file (`path.dirname(getCronFilePath(workspaceCwd))`), executed inside `Storage.runWithResolvedRuntimeBaseDir(target.runtimeBaseDir, ...)`:
+
+- `scheduled-task-webhooks.json` (`0o600`, atomic temp-file + rename, per-path write serialization)
+- `scheduled-task-webhook-deliveries.json` (`0o600`, atomic write, capped at 50 deliveries per `(taskId, sessionId)` owner key)
+
+Keeping secrets out of `cron-tasks.json` prevents agent-side `cron_list` tools from ever reading webhook credentials. Deleting a scheduled task via `DELETE .../scheduled-tasks/:id` cascades deletion of its webhook config and delivery records.
+
+### 5.2 Authentication, Rate Limits, and Concurrency Guards
+
+- **Constant-time verification**:
+  - `bearer`: SHA-256 digest + `crypto.timingSafeEqual` against `Authorization: Bearer <secret>` or `X-Qwen-Webhook-Secret`.
+  - `hmac_sha256`: `crypto.createHmac('sha256', secret).update(rawBody).digest()` + `crypto.timingSafeEqual` against `X-Qwen-Signature-256` or `X-Hub-Signature-256` (`sha256=<64 hex>`).
+  - Secrets are never accepted via URL query parameters.
+  - Failed credentials return `401 webhook_unauthorized` without writing to the delivery log, preventing unauthenticated callers from evicting legitimate history.
+- **Per-task guards**:
+  - Sliding-window rate limit (default 10 authenticated requests / 60 s per `(workspaceCwd, taskId, sessionId)`), returning `429 webhook_rate_limited` + `Retry-After`.
+  - Concurrency cap (default 2 in-flight triggers per task) plus persistent-session pending-interaction guard, returning `429 webhook_concurrency_limited`.
+- **Payload filtering safety**:
+  - Field paths reject `__proto__`, `constructor`, and `prototype` segments, cap depth at 8, and traverse objects strictly via `Object.hasOwn`.
+- **Redaction & prompt-injection isolation**:
+  - Only allowlisted non-sensitive headers (`content-type`, `user-agent`, `x-github-event`, `x-github-delivery`, `x-qwen-event`, `x-event-type`) are recorded.
+  - Sensitive JSON keys (`secret`, `token`, `password`, `api_key`, `authorization`, `credential`, `cookie`, `signature`, etc.) and inline bearer/token strings are replaced with `[REDACTED]`, then code-point-safely truncated to 512 characters.
+  - Triggered prompts wrap the redacted event metadata and payload preview inside `<external_webhook_payload untrusted="true">...</external_webhook_payload>` (escaping closing tags) with an explicit instruction to treat it strictly as untrusted data.
+
+### 5.3 Execution Dispatch
+
+- **`per_run` tasks**: records a run entry (`kind: 'manual'`, keeping core's `cronTasksFile` schema intact), spawns a fresh thread child session via `dispatchTaskToFreshSession`, annotates the run with `childSessionId`, and records `status: 'triggered'` with `runSessionId`.
+- **`persistent` tasks**: checks the bound session summary (reviving dormant sessions via `bridge.resumeSession` when supported), verifies workspace match and absence of active turns or pending user interactions, sends the webhook prompt via `bridge.sendPrompt`, updates `lastFiredAt`/`runs`, and records `status: 'triggered'`.
+
+## 6. Web Shell UX & Starter Templates
+
+### 6.1 Starter Templates (Zero Permanent Footprint)
+
+- Rendered **only inside the "New scheduled task" dialog** (`editingId === null`), never permanently on the task list view.
+- Four built-in templates (`scheduled-task-templates.ts`):
+  1. **Daily PR patrol** (`0 9 * * *`)
+  2. **Dependency security audit** (`30 9 * * 1`)
+  3. **Docs drift check** (`0 10 * * 3`)
+  4. **Weekly progress digest** (`0 17 * * 5`)
+- Clicking a template populates `name`, `prompt`, and schedule builder state; all fields remain freely editable before creation.
+
+### 6.2 Webhook Configuration & Delivery Log Dialog
+
+- Each task card exposes a compact `Webhook` icon button in the existing card action bar when `scheduled_task_webhooks` is advertised (no extra row added to cards).
+- `ScheduledTaskWebhookDialog` uses `DialogShell` (`useWebShellPortalRoot()`), shared shadcn primitives (`Button`, `Input`, `Badge`, `Switch`), and a `React.forwardRef` `WebhookCopyButton` for copy actions.
+- Two tabs: **Configuration** (enable switch, trigger URL copy, auth mode selector, one-time secret + cURL copy banner, confirmed secret rotation, event-type list + payload condition builder, confirmed removal) and **Deliveries** (refreshable list of up to 50 recent deliveries with status badges, collapsible redacted payload/header preview, and "Open session" shortcut).
+- Localized via dedicated `scheduled-task-webhook-messages.ts` across all 5 Web Shell locales (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) with a `.transcript-stub.ts` entry in `vite.lib.config.ts`.
+
+## 7. Acceptance Criteria
+
+1. Creating a task from a starter template pre-fills name, prompt, and schedule inside the create modal without adding permanent UI to the main list, and edits before save are preserved.
+2. Enabling or rotating a webhook returns the plaintext secret exactly once; `GET /scheduled-tasks`, `GET .../webhook`, and delivery logs never expose plaintext secrets or sensitive headers.
+3. Both Bearer and HMAC-SHA256 triggers authenticate in constant time without the daemon operator token, evaluate event/payload filters accurately, reject prototype-pollution paths, enforce per-task rate/concurrency/body-size limits, and dispatch both `per_run` and `persistent` tasks.
+4. Workspace-scoped webhook routes remain strictly inside the resolved trusted runtime and fail closed on unknown, untrusted, or draining workspaces without falling back to the primary runtime.
+5. Deleting a scheduled task cascades deletion of its webhook configuration and delivery history.
+6. All affected unit, i18n, capability-registry, parity, and execution-sandbox tests pass alongside typecheck and lint.

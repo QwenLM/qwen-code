@@ -817,6 +817,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_search_stream',
   'session_automatic_memory_opt_out',
   'session_external_records',
+  'scheduled_task_webhooks',
 ] as const;
 
 // Issue #4175 PR 15. `require_auth` is registered but conditionally
@@ -967,7 +968,8 @@ const EXPECTED_REGISTERED_FEATURES = [
       f !== 'realtime_voice_web' &&
       f !== 'session_search_stream' &&
       f !== 'session_automatic_memory_opt_out' &&
-      f !== 'session_external_records',
+      f !== 'session_external_records' &&
+      f !== 'scheduled_task_webhooks',
   ),
   'workspace_settings',
   'workspace_model_preferences',
@@ -1086,6 +1088,7 @@ const EXPECTED_REGISTERED_FEATURES = [
   'session_search_stream',
   'session_automatic_memory_opt_out',
   'session_external_records',
+  'scheduled_task_webhooks',
 ] as const;
 
 interface FakeBridgeOpts {
