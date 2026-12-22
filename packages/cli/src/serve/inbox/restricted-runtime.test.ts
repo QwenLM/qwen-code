@@ -314,6 +314,15 @@ describe('resolveInboxRestrictedModel', () => {
         { INBOX_KEY: 'sk-1' },
       ),
     ).toBeUndefined();
+    expect(
+      resolveInboxRestrictedModel(
+        {
+          security: { auth: { selectedType: AuthType.USE_OPENAI } },
+          modelProviders: dupProviders,
+        } as unknown as Settings,
+        { INBOX_KEY: 'sk-1' },
+      ),
+    ).toBeUndefined();
 
     expect(
       resolveInboxRestrictedModel(

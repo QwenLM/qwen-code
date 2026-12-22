@@ -112,6 +112,7 @@ export function resolveInboxRestrictedModel(
   let modelName: string | undefined;
   let fromSettings = false;
   let matchedProvider: ProviderModelConfig | undefined;
+  let primaryProvider: ProviderModelConfig | undefined;
 
   if (rawSettingsModel) {
     modelName = stripRuntimeSnapshotPrefix(rawSettingsModel).trim();
@@ -127,7 +128,7 @@ export function resolveInboxRestrictedModel(
         return undefined;
       }
       modelName = primary.id.trim();
-      matchedProvider = primary;
+      primaryProvider = primary;
     }
   }
 
@@ -175,6 +176,10 @@ export function resolveInboxRestrictedModel(
         matchedProvider = chatMatches[0];
       }
     }
+  }
+
+  if (primaryProvider && matchedProvider !== primaryProvider) {
+    return undefined;
   }
 
   if (matchedProvider && !isUsableChatProvider(matchedProvider)) {

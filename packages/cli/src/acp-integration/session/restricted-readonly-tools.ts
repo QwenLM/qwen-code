@@ -7,10 +7,11 @@
 import {
   closeSync,
   constants,
+  type Dirent,
   fstatSync,
   lstatSync,
   openSync,
-  readdirSync,
+  opendirSync,
   readSync,
   realpathSync,
 } from 'node:fs';
@@ -27,6 +28,7 @@ import type {
 import { Minimatch } from 'minimatch';
 import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { RestrictedTurnCapture } from './tool-ceiling.js';
 
@@ -476,6 +478,24 @@ interface WalkOutcome {
   skippedLargeDirs: number;
 }
 
+function readDirectoryEntriesBounded(
+  dirPath: string,
+  limit: number,
+): { entries: Dirent[]; hasMore: boolean } {
+  const dir = opendirSync(dirPath);
+  try {
+    const entries: Dirent[] = [];
+    while (entries.length < limit) {
+      const entry = dir.readSync();
+      if (entry === null) return { entries, hasMore: false };
+      entries.push(entry);
+    }
+    return { entries, hasMore: dir.readSync() !== null };
+  } finally {
+    dir.closeSync();
+  }
+}
+
 function walkWorkspaceFiles(
   canonicalRoot: string,
   searchRealDir: string,
@@ -493,26 +513,35 @@ function walkWorkspaceFiles(
   while (stack.length > 0) {
     if (signal?.aborted) break;
     const current = stack.pop()!;
-    let entries;
+    const remainingBudget =
+      RESTRICTED_READONLY_LIMITS.maxWalkEntries - visitedEntries;
+    if (remainingBudget <= 0) {
+      truncated = true;
+      return { files, truncated, skippedLargeDirs };
+    }
+    const limit = Math.min(
+      RESTRICTED_READONLY_LIMITS.maxDirScanEntries,
+      remainingBudget - 1,
+    );
+    let read: { entries: Dirent[]; hasMore: boolean };
     try {
-      entries = readdirSync(current.dir, { withFileTypes: true });
+      read = readDirectoryEntriesBounded(current.dir, limit);
     } catch {
       continue;
     }
-    if (entries.length > RESTRICTED_READONLY_LIMITS.maxDirScanEntries) {
-      skippedLargeDirs++;
+    visitedEntries += read.entries.length + (read.hasMore ? 1 : 0);
+    if (read.hasMore) {
       truncated = true;
-      continue;
-    }
-    entries.sort((a, b) => a.name.localeCompare(b.name));
-    const subdirs: Array<{ dir: string; depth: number }> = [];
-    for (const entry of entries) {
-      if (signal?.aborted) break;
-      visitedEntries++;
-      if (visitedEntries > RESTRICTED_READONLY_LIMITS.maxWalkEntries) {
-        truncated = true;
+      if (limit < RESTRICTED_READONLY_LIMITS.maxDirScanEntries) {
         return { files, truncated, skippedLargeDirs };
       }
+      skippedLargeDirs++;
+      continue;
+    }
+    read.entries.sort((a, b) => a.name.localeCompare(b.name));
+    const subdirs: Array<{ dir: string; depth: number }> = [];
+    for (const entry of read.entries) {
+      if (signal?.aborted) break;
       if (entry.isSymbolicLink()) {
         // Never follow symlinks during recursive walks.
         continue;
@@ -604,23 +633,19 @@ function runListDirectory(
   if (resolved.kind === 'missing') {
     return { error: 'Directory not found', path: resolved.relPath };
   }
-  let rawEntries;
+  let listed: { entries: Dirent[]; hasMore: boolean };
   try {
-    rawEntries = readdirSync(resolved.realPath, { withFileTypes: true });
+    listed = readDirectoryEntriesBounded(
+      resolved.realPath,
+      RESTRICTED_READONLY_LIMITS.maxDirScanEntries,
+    );
   } catch {
     throw policyError('Unable to read workspace directory');
   }
-  rawEntries.sort((a, b) => a.name.localeCompare(b.name));
-  let truncated = false;
-  if (rawEntries.length > RESTRICTED_READONLY_LIMITS.maxDirScanEntries) {
-    truncated = true;
-  }
-  const scanSlice = rawEntries.slice(
-    0,
-    RESTRICTED_READONLY_LIMITS.maxDirScanEntries,
-  );
+  listed.entries.sort((a, b) => a.name.localeCompare(b.name));
+  let truncated = listed.hasMore;
   const entries: Array<{ name: string; type: 'file' | 'directory' }> = [];
-  for (const entry of scanSlice) {
+  for (const entry of listed.entries) {
     const entryPath = join(resolved.realPath, entry.name);
     const relFromRoot = toPosix(relative(roots.canonicalRoot, entryPath));
     if (isSensitiveWorkspacePath(relFromRoot)) {
@@ -791,6 +816,7 @@ function runGrepSearch(
   const matches: Array<{ path: string; line: number; text: string }> = [];
   let skippedBinaryFiles = 0;
   let skippedLargeFiles = 0;
+  let limitExceeded = false;
 
   for (const candidate of candidates) {
     if (signal?.aborted) break;
@@ -824,6 +850,7 @@ function runGrepSearch(
       if (regex.test(lineText)) {
         if (matches.length >= RESTRICTED_READONLY_LIMITS.maxGrepMatches) {
           truncated = true;
+          limitExceeded = true;
           break;
         }
         matches.push({
@@ -836,7 +863,7 @@ function runGrepSearch(
         });
       }
     }
-    if (matches.length >= RESTRICTED_READONLY_LIMITS.maxGrepMatches) {
+    if (limitExceeded) {
       break;
     }
   }
@@ -926,6 +953,20 @@ interface ExtractedStepCalls {
   textParts: Part[];
 }
 
+function assertCompletionFinishReason(response: GenerateContentResponse): void {
+  const finishReason = response.candidates?.[0]?.finishReason;
+  if (
+    finishReason === undefined ||
+    finishReason === FinishReason.FINISH_REASON_UNSPECIFIED ||
+    finishReason === FinishReason.STOP
+  ) {
+    return;
+  }
+  throw policyError(
+    `Restricted read-only turn ended abnormally (${finishReason})`,
+  );
+}
+
 function extractStepCalls(
   response: GenerateContentResponse,
 ): ExtractedStepCalls {
@@ -998,6 +1039,7 @@ export async function runReadOnlyWorkspacePrompt(
     );
     if (signal.aborted) return { stopReason: 'cancelled' };
     mergedTokens = mergeUsageMetadata(mergedTokens, response.usageMetadata);
+    assertCompletionFinishReason(response);
 
     const { calls, textParts } = extractStepCalls(response);
     if (calls.length === 0) {

@@ -34,7 +34,7 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 `packages/cli/src/serve/inbox/restricted-runtime.ts` 直接复用 `restricted-thread.ts` 导出的 `assertRestrictedThreadPaths` 与 `connectRestrictedThread`，不复制也不削弱路径、桥与 worker 校验：
 
 - **默认生产接线：** 当调用方未注入 `deps.adapters` 时，`daemon-agent.ts` 创建 `createInboxRestrictedRuntime` 并接通 `createInboxRestrictedAdmission({ registry, stateDir, supportsCreate, createThread })`（保留测试 `adapters` 显式注入），同时继续保留 V2-B `createInboxRestrictedTurns(...).completedTurn` 到 `createInboxPrEvidence` 的接线。
-- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与 `userSettings: loadLiveSettings` 的同时，相对 `45bf62b31465` 的净增行数低于 `+30` 硬门禁。
+- **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与 `userSettings: loadLiveSettings` 的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+24` 行（相对 PR 6 `1b4d1bbc2a17` 为 `-5`），位于 `+30` 棘轮硬门禁以内。
 - **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
 - **暂停、撤权、移除与停止：** 当暂停（`mode: 'off'`）、移出工作区授权、开启 `useWorktree`、设置 `executionModelServiceId`、工作区取消信任/移除/代际关闭、继承模型或凭据变更/失效（以不含明文密钥的 SHA-256 指纹追踪）、或 daemon 停止时，通过 `AbortSignal` 即时中止创建中握手并优雅关闭受影响的私有 worker。
 - **内部 V2-E 边界保留：** `restoreThread` 与 `runToolFreeTurn` 作为内部方法保留并受同一并发、空闲、授权与关闭治理，绝不通过 `supports()` 暴露给生产 `resume_session` 或 `dispatch_playbook`。

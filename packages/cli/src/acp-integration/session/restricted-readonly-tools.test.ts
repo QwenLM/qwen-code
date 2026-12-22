@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { GenerateContentResponse } from '@google/genai';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import {
   executeRestrictedReadOnlyTool,
@@ -121,9 +122,15 @@ function modelResponse(
       }
   >,
   usageMetadata?: GenerateContentResponse['usageMetadata'],
+  finishReason?: FinishReason,
 ): GenerateContentResponse {
   return {
-    candidates: [{ content: { role: 'model', parts } }],
+    candidates: [
+      {
+        content: { role: 'model', parts },
+        ...(finishReason ? { finishReason } : {}),
+      },
+    ],
     ...(usageMetadata ? { usageMetadata } : {}),
   } as unknown as GenerateContentResponse;
 }
@@ -402,6 +409,42 @@ describe('restricted read-only workspace tools', () => {
     );
   });
 
+  it('distinguishes an exact grep match cap from cross-file truncation', () => {
+    const { ws } = createWorkspaceFixture();
+    const matchingLines = Array.from(
+      { length: RESTRICTED_READONLY_LIMITS.maxGrepMatches },
+      (_, i) => `LIMIT_HIT line ${i + 1}`,
+    ).join('\n');
+    writeFileSync(join(ws, 'a.txt'), `${matchingLines}\n`);
+    writeFileSync(join(ws, 'b.txt'), 'no match\n');
+
+    const exact = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'grep_search', {
+        pattern: 'LIMIT_HIT',
+      }),
+    );
+    expect(exact.matches).toHaveLength(
+      RESTRICTED_READONLY_LIMITS.maxGrepMatches,
+    );
+    expect(exact.truncated).toBe(false);
+
+    writeFileSync(join(ws, 'b.txt'), 'LIMIT_HIT extra\n');
+    const overflow = JSON.parse(
+      executeRestrictedReadOnlyTool(ws, 'grep_search', {
+        pattern: 'LIMIT_HIT',
+      }),
+    );
+    expect(overflow.matches).toHaveLength(
+      RESTRICTED_READONLY_LIMITS.maxGrepMatches,
+    );
+    expect(
+      overflow.matches.every(
+        (match: { path: string }) => match.path === 'a.txt',
+      ),
+    ).toBe(true);
+    expect(overflow.truncated).toBe(true);
+  });
+
   it('rejects single files exceeding 64 KiB on read_file while skipping them in grep_search', () => {
     const { ws } = createWorkspaceFixture();
     writeFileSync(
@@ -593,6 +636,63 @@ describe('restricted read-only workspace tools', () => {
       .flatMap((content) => content.parts ?? [])
       .flatMap((part) => (part.functionCall?.id ? [part.functionCall.id] : []));
     expect(callIds).toEqual(['ro_1_0_1', 'ro_1_0_2']);
+  });
+
+  it('fails closed when the model response stops abnormally (MAX_TOKENS) without committing history', async () => {
+    const { ws } = createWorkspaceFixture();
+    const { config, history, generateContent, recording } =
+      createMockConfig(ws);
+    const emitted: string[] = [];
+    const capture: RestrictedTurnCapture = {
+      promptId: 'p-truncated',
+      ceiling: 'read-only-workspace',
+    };
+
+    generateContent
+      .mockResolvedValueOnce(
+        modelResponse(
+          [
+            {
+              functionCall: {
+                id: 'c1',
+                name: 'read_file',
+                args: { path: 'README.md' },
+              },
+            },
+          ],
+          undefined,
+          FinishReason.STOP,
+        ),
+      )
+      .mockResolvedValueOnce(
+        modelResponse(
+          [{ text: 'The cause of the failure is' }],
+          undefined,
+          FinishReason.MAX_TOKENS,
+        ),
+      );
+
+    await expect(
+      runReadOnlyWorkspacePrompt(
+        config,
+        'Diagnose the failing check.',
+        'turn-truncated',
+        new AbortController().signal,
+        async (value) => {
+          emitted.push(value);
+        },
+        capture,
+      ),
+    ).rejects.toMatchObject({
+      code: -32000,
+      message: expect.stringContaining('MAX_TOKENS'),
+    });
+    expect(capture.generated).toBeUndefined();
+    expect(history).toHaveLength(0);
+    expect(emitted).toEqual([]);
+    expect(recording.recordUserMessage).not.toHaveBeenCalled();
+    expect(recording.recordAssistantTurn).not.toHaveBeenCalled();
+    expect(generateContent).toHaveBeenCalledTimes(2);
   });
 
   it.each(['write_file', 'edit', 'run_shell_command', 'web_fetch'])(
