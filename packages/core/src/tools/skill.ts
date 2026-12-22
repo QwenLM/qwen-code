@@ -332,17 +332,29 @@ export class SkillTool extends BaseDeclarativeTool<SkillParams, ToolResult> {
         ) {
           continue;
         }
-        if (
-          !skill ||
-          !this.config.isSkillEnabled(skill) ||
-          loaded?.content !==
-            buildSkillLlmContent(
-              path.dirname(skill.filePath),
-              skill.body,
-              skill,
-              this.config,
-            )
-        ) {
+        if (!skill || !this.config.isSkillEnabled(skill)) {
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        let currentContent: string;
+        try {
+          currentContent = buildSkillLlmContent(
+            path.dirname(skill.filePath),
+            skill.body,
+            skill,
+            this.config,
+          );
+        } catch (error) {
+          debugLogger.warn(
+            `Skipping loaded skill "${name}" after refresh failure:`,
+            error,
+          );
+          this.loadedSkillNames.delete(name);
+          this.loadedSkillContentByName.delete(name);
+          continue;
+        }
+        if (loaded?.content !== currentContent) {
           this.loadedSkillNames.delete(name);
           this.loadedSkillContentByName.delete(name);
         }

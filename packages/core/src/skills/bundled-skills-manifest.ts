@@ -67,11 +67,13 @@ export interface BundledSkillsManifest {
 }
 
 type SkillBodyLoadErrorHandler = (filePath: string, error: SkillError) => void;
+type SkillBodyLoadSuccessHandler = (filePath: string) => void;
 
 interface LazyBodyState {
   filePath: string;
   inFlight?: Promise<string>;
   onLoadError?: SkillBodyLoadErrorHandler;
+  onLoadSuccess?: SkillBodyLoadSuccessHandler;
 }
 
 const LAZY_BODY_STATE = new WeakMap<SkillConfig, LazyBodyState>();
@@ -416,8 +418,9 @@ function attachLazySkillBody(
   skill: SkillConfig,
   filePath: string,
   onLoadError?: SkillBodyLoadErrorHandler,
+  onLoadSuccess?: SkillBodyLoadSuccessHandler,
 ): void {
-  const state: LazyBodyState = { filePath, onLoadError };
+  const state: LazyBodyState = { filePath, onLoadError, onLoadSuccess };
   LAZY_BODY_STATE.set(skill, state);
   Object.defineProperty(skill, 'body', {
     enumerable: true,
@@ -426,6 +429,7 @@ function attachLazySkillBody(
       try {
         const body = readSkillBodySync(filePath);
         defineConcreteBody(skill, body);
+        state.onLoadSuccess?.(filePath);
         return body;
       } catch (error) {
         const skillError =
@@ -457,6 +461,7 @@ export function materializeBundledSkillFromManifest(
   entry: BundledSkillManifestEntry,
   baseDir: string,
   onLoadError?: SkillBodyLoadErrorHandler,
+  onLoadSuccess?: SkillBodyLoadSuccessHandler,
 ): SkillConfig {
   const filePath = path.join(baseDir, entry.dirName, 'SKILL.md');
   const skillRoot = path.dirname(filePath);
@@ -477,17 +482,19 @@ export function materializeBundledSkillFromManifest(
     paths: entry.paths ? [...entry.paths] : undefined,
     priority: entry.priority,
   };
-  attachLazySkillBody(config, filePath, onLoadError);
+  attachLazySkillBody(config, filePath, onLoadError, onLoadSuccess);
   return config;
 }
 
 export function bindSkillBodyErrorHandler(
   skill: SkillConfig,
   onLoadError?: SkillBodyLoadErrorHandler,
+  onLoadSuccess?: SkillBodyLoadSuccessHandler,
 ): void {
   const state = LAZY_BODY_STATE.get(skill);
   if (state) {
     state.onLoadError = onLoadError;
+    state.onLoadSuccess = onLoadSuccess;
   }
 }
 
@@ -542,6 +549,7 @@ export async function ensureSkillBodyLoaded(
     // this read was in flight; only finalize if still lazy.
     if (LAZY_BODY_STATE.has(skill)) {
       defineConcreteBody(skill, body);
+      state.onLoadSuccess?.(state.filePath);
     }
     return skill;
   } finally {
@@ -571,6 +579,6 @@ export function cloneSkillConfig(skill: SkillConfig): SkillConfig {
     metadata[key] = (skill as unknown as Record<string, unknown>)[key];
   }
   const cloned = structuredClone(metadata) as unknown as SkillConfig;
-  attachLazySkillBody(cloned, state.filePath, state.onLoadError);
+  attachLazySkillBody(cloned, state.filePath);
   return cloned;
 }

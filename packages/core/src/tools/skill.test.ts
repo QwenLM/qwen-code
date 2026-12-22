@@ -8,6 +8,8 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { logSkillLaunch, recordSkillInvocation } from '../telemetry/index.js';
 import { SkillTool, type SkillParams } from './skill.js';
 import type { Content, PartListUnion } from '@google/genai';
+import * as fsSync from 'node:fs';
+import * as os from 'node:os';
 import path from 'path';
 import type { ToolResultDisplay } from './tools.js';
 import type { Config } from '../config/config.js';
@@ -856,6 +858,49 @@ describe('SkillTool', () => {
       expectLoadedContents(first);
     });
 
+    it('keeps healthy skills available when a loaded lazy bundled skill becomes unreadable on refresh', async () => {
+      const tempDir = fsSync.mkdtempSync(
+        path.join(os.tmpdir(), 'skill-refresh-lazy-'),
+      );
+      try {
+        const damagedDir = path.join(tempDir, 'damaged-lazy');
+        fsSync.mkdirSync(damagedDir, { recursive: true });
+        const damagedPath = path.join(damagedDir, 'SKILL.md');
+        fsSync.writeFileSync(
+          damagedPath,
+          '---\nname: damaged-lazy\ndescription: Damaged\n---\n\nDamaged body.\n',
+          'utf8',
+        );
+        const entry = {
+          dirName: 'damaged-lazy',
+          relativeFilePath: 'damaged-lazy/SKILL.md',
+          name: 'damaged-lazy',
+          description: 'Damaged',
+        };
+        const initialLazy = materializeBundledSkillFromManifest(entry, tempDir);
+        const healthySkill = { ...mockSkills[0] };
+        setSkills([initialLazy, healthySkill]);
+        const expected = buildSkillLlmContent(
+          path.dirname(initialLazy.filePath),
+          'Damaged body.',
+          initialLazy,
+          config,
+        );
+        await restore(skillPair('lazy-call', 'damaged-lazy', expected));
+        expectLoadedNames('damaged-lazy');
+        expectLoadedContents(expected);
+
+        fsSync.rmSync(damagedPath);
+        const freshLazy = materializeBundledSkillFromManifest(entry, tempDir);
+        setSkills([freshLazy, healthySkill]);
+        await expect(skillTool.refreshSkills()).resolves.toBeUndefined();
+        expect(skillTool.getAvailableSkillNames()).toContain(healthySkill.name);
+        expectLoadedNames();
+      } finally {
+        fsSync.rmSync(tempDir, { recursive: true, force: true });
+      }
+    });
+
     it('invalidates an explicitly disabled skill even when a failed scan leaves the cache empty', async () => {
       const skill = mockSkills[0];
       loads(skill);
@@ -1362,6 +1407,65 @@ describe('SkillTool', () => {
       expectLoadedNames();
       expectLoadedContents();
       expectNoSideEffects();
+    });
+
+    it('restores a healthy lazy bundled skill referenced by history without reading unreferenced ones', async () => {
+      const tempDir = fsSync.mkdtempSync(
+        path.join(os.tmpdir(), 'skill-lazy-restore-'),
+      );
+      try {
+        const referencedDir = path.join(tempDir, 'referenced');
+        const unreferencedDir = path.join(tempDir, 'unreferenced');
+        fsSync.mkdirSync(referencedDir, { recursive: true });
+        fsSync.mkdirSync(unreferencedDir, { recursive: true });
+        fsSync.writeFileSync(
+          path.join(referencedDir, 'SKILL.md'),
+          '---\nname: referenced\ndescription: Referenced\n---\n\nReferenced lazy body.\n',
+          'utf8',
+        );
+        fsSync.writeFileSync(
+          path.join(unreferencedDir, 'SKILL.md'),
+          '---\nname: unreferenced\ndescription: Unreferenced\n---\n\nUnreferenced lazy body.\n',
+          'utf8',
+        );
+        const referenced = materializeBundledSkillFromManifest(
+          {
+            dirName: 'referenced',
+            relativeFilePath: 'referenced/SKILL.md',
+            name: 'referenced',
+            description: 'Referenced',
+          },
+          tempDir,
+        );
+        const unreferenced = materializeBundledSkillFromManifest(
+          {
+            dirName: 'unreferenced',
+            relativeFilePath: 'unreferenced/SKILL.md',
+            name: 'unreferenced',
+            description: 'Unreferenced',
+          },
+          tempDir,
+        );
+        setSkills([referenced, unreferenced]);
+
+        await restore([]);
+        expect(hasUnloadedSkillBody(referenced)).toBe(true);
+        expect(hasUnloadedSkillBody(unreferenced)).toBe(true);
+
+        const expectedOutput = buildSkillLlmContent(
+          path.dirname(referenced.filePath),
+          'Referenced lazy body.',
+          referenced,
+          config,
+        );
+        await restore(skillPair('lazy-call', 'referenced', expectedOutput));
+        expectLoadedNames('referenced');
+        expectLoadedContents(expectedOutput);
+        expect(hasUnloadedSkillBody(referenced)).toBe(false);
+        expect(hasUnloadedSkillBody(unreferenced)).toBe(true);
+      } finally {
+        fsSync.rmSync(tempDir, { recursive: true, force: true });
+      }
     });
 
     it('restores loaded Skill state requested under a pre-rename authored name', async () => {

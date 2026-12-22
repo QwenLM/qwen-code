@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import {
   BUNDLED_SKILLS_MANIFEST_FILENAME,
   BUNDLED_SKILLS_MANIFEST_VERSION,
+  bindSkillBodyErrorHandler,
   cloneSkillConfig,
   ensureSkillBodyLoaded,
   extractSkillBody,
@@ -30,6 +31,7 @@ const spies = vi.hoisted(() => ({
   readFile: vi.fn(),
   readdir: vi.fn(),
   parseYaml: vi.fn(),
+  debugWarn: vi.fn(),
   realReadFile: undefined as typeof import('fs/promises').readFile | undefined,
   realReaddir: undefined as typeof import('fs/promises').readdir | undefined,
   realParseYaml: undefined as
@@ -66,10 +68,28 @@ vi.mock('../utils/yaml-parser.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  return {
+    ...actual,
+    createDebugLogger: (tag?: string) => {
+      const logger = actual.createDebugLogger(tag);
+      return {
+        ...logger,
+        warn: (...args: unknown[]) => {
+          spies.debugWarn(tag, ...args);
+        },
+      };
+    },
+  };
+});
+
 function resetSpies(): void {
   spies.readFile.mockReset();
   spies.readdir.mockReset();
   spies.parseYaml.mockReset();
+  spies.debugWarn.mockReset();
   spies.readFile.mockImplementation(spies.realReadFile!);
   spies.readdir.mockImplementation(spies.realReaddir!);
   spies.parseYaml.mockImplementation(spies.realParseYaml!);
@@ -152,6 +172,9 @@ function writeManifestForDir(
           : {}),
         ...(parsed.paths !== undefined ? { paths: parsed.paths } : {}),
         ...(parsed.priority !== undefined ? { priority: parsed.priority } : {}),
+        ...(parsed.body.trim() === ''
+          ? { warnings: ['Skill body is empty'] }
+          : {}),
       });
     } catch (error) {
       parseErrors.push({
@@ -254,6 +277,29 @@ describe('bundled-skills-manifest unit helpers', () => {
     );
 
     expect(parseBundledSkillsManifest(JSON.stringify(valid))).toEqual(valid);
+
+    const withHook = (hooks: Record<string, unknown>) =>
+      makeManifest([
+        {
+          dirName: 'alpha',
+          relativeFilePath: 'alpha/SKILL.md',
+          name: 'alpha',
+          description: 'invalid hook',
+          hooks: hooks as unknown as BundledSkillManifestEntry['hooks'],
+        },
+      ]);
+    const withEntry = (
+      overrides: Partial<BundledSkillManifestEntry>,
+    ): BundledSkillsManifest =>
+      makeManifest([
+        {
+          dirName: 'alpha',
+          relativeFilePath: 'alpha/SKILL.md',
+          name: 'alpha',
+          description: 'invalid entry',
+          ...overrides,
+        },
+      ]);
 
     const invalidPayloads: unknown[] = [
       null,
@@ -387,6 +433,68 @@ describe('bundled-skills-manifest unit helpers', () => {
           },
         ],
       ),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [{ type: HookType.Command, command: 'echo', once: false }],
+          },
+        ],
+      }),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [
+              { type: HookType.Command, command: 'echo', enabled: 'yes' },
+            ],
+          },
+        ],
+      }),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [{ type: HookType.Command, command: 'echo', timeout: '5' }],
+          },
+        ],
+      }),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [{ type: HookType.Command, command: 'echo', shell: 'zsh' }],
+          },
+        ],
+      }),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: HookType.Http,
+                url: 'https://example.test/hook',
+                headers: { 'x-test': 1 },
+              },
+            ],
+          },
+        ],
+      }),
+      withHook({
+        PreToolUse: [
+          {
+            hooks: [
+              {
+                type: HookType.Http,
+                url: 'https://example.test/hook',
+                allowedEnvVars: ['OK', 1],
+              },
+            ],
+          },
+        ],
+      }),
+      withHook({ PreToolUse: [{ hooks: [] }] }),
+      withEntry({ paths: [] }),
+      withEntry({ allowedTools: ['read_file', 1] as unknown as string[] }),
+      withEntry({ description: '   ' }),
+      withEntry({ disableModelInvocation: false }),
+      withEntry({ userInvocable: 'yes' as unknown as boolean }),
     ];
 
     expect(parseBundledSkillsManifest('{not json')).toBeNull();
@@ -475,6 +583,15 @@ describe('bundled-skills-manifest unit helpers', () => {
     await expect(ensureSkillBodyLoaded(corrupt)).rejects.toMatchObject({
       code: SkillErrorCode.PARSE_ERROR,
     });
+
+    writeSkill(
+      tempRoot,
+      'missing',
+      '---\nname: missing\ndescription: Restored\n---\n\nRecovered body.\n',
+    );
+    await expect(ensureSkillBodyLoaded(missing)).resolves.toBe(missing);
+    expect(hasUnloadedSkillBody(missing)).toBe(false);
+    expect(missing.body).toBe('Recovered body.');
   });
 
   it('throws typed SkillError on synchronous body access for missing or corrupt installed files', () => {
@@ -516,6 +633,112 @@ describe('bundled-skills-manifest unit helpers', () => {
     expect(corruptError).toBeInstanceOf(SkillError);
     expect((corruptError as SkillError).code).toBe(SkillErrorCode.PARSE_ERROR);
     expect(hasUnloadedSkillBody(corrupt)).toBe(true);
+  });
+
+  it('drops creator load handlers on cloned lazy skills and rebinds on demand', () => {
+    const filePath = writeSkill(
+      tempRoot,
+      'clone-handler',
+      '---\nname: clone-handler\ndescription: Clone handler\n---\n\nClone body.\n',
+    );
+    const onError = vi.fn();
+    const onSuccess = vi.fn();
+    const skill = materializeBundledSkillFromManifest(
+      {
+        dirName: 'clone-handler',
+        relativeFilePath: 'clone-handler/SKILL.md',
+        name: 'clone-handler',
+        description: 'Clone handler',
+      },
+      tempRoot,
+      onError,
+      onSuccess,
+    );
+    const clone = cloneSkillConfig(skill);
+
+    fsSync.rmSync(filePath);
+    let thrown: unknown;
+    try {
+      void clone.body;
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SkillError);
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(hasUnloadedSkillBody(clone)).toBe(true);
+
+    const reboundError = vi.fn();
+    bindSkillBodyErrorHandler(clone, reboundError);
+    thrown = undefined;
+    try {
+      void clone.body;
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(SkillError);
+    expect(reboundError).toHaveBeenCalledTimes(1);
+    expect(reboundError.mock.calls[0]?.[0]).toBe(filePath);
+  });
+
+  it('does not overwrite a body replaced or read synchronously while an async load is in flight', async () => {
+    writeSkill(
+      tempRoot,
+      'race',
+      '---\nname: race\ndescription: Race\n---\n\nDisk body.\n',
+    );
+    const makeRaceSkill = () =>
+      materializeBundledSkillFromManifest(
+        {
+          dirName: 'race',
+          relativeFilePath: 'race/SKILL.md',
+          name: 'race',
+          description: 'Race',
+        },
+        tempRoot,
+      );
+
+    const overrideSkill = makeRaceSkill();
+    let releaseOverride!: () => void;
+    const overrideGate = new Promise<void>((resolve) => {
+      releaseOverride = resolve;
+    });
+    spies.readFile.mockImplementation(async (...args: unknown[]) => {
+      await overrideGate;
+      return (spies.realReadFile as (...a: unknown[]) => Promise<string>)(
+        ...args,
+      );
+    });
+    const pendingOverride = ensureSkillBodyLoaded(overrideSkill);
+    await vi.waitFor(() => expect(spies.readFile).toHaveBeenCalledTimes(1));
+    overrideSkill.body = 'override';
+    expect(hasUnloadedSkillBody(overrideSkill)).toBe(false);
+    releaseOverride();
+    await pendingOverride;
+    expect(overrideSkill.body).toBe('override');
+    expect(hasUnloadedSkillBody(overrideSkill)).toBe(false);
+    spies.readFile.mockClear();
+    await ensureSkillBodyLoaded(overrideSkill);
+    expect(spies.readFile).not.toHaveBeenCalled();
+
+    resetSpies();
+    const syncSkill = makeRaceSkill();
+    let releaseSync!: () => void;
+    const syncGate = new Promise<void>((resolve) => {
+      releaseSync = resolve;
+    });
+    spies.readFile.mockImplementation(async () => {
+      await syncGate;
+      return '---\nname: race\ndescription: Race\n---\n\nStale async body.\n';
+    });
+    const pendingSync = ensureSkillBodyLoaded(syncSkill);
+    await vi.waitFor(() => expect(spies.readFile).toHaveBeenCalledTimes(1));
+    expect(syncSkill.body).toBe('Disk body.');
+    expect(hasUnloadedSkillBody(syncSkill)).toBe(false);
+    releaseSync();
+    await pendingSync;
+    expect(syncSkill.body).toBe('Disk body.');
+    expect(hasUnloadedSkillBody(syncSkill)).toBe(false);
   });
 });
 
@@ -950,7 +1173,6 @@ describe('SkillManager bundled manifest integration', () => {
     expect(hasUnloadedSkillBody(firstList[0])).toBe(true);
 
     const filePath = path.join(bundledDir, 'clone-damage', 'SKILL.md');
-    fsSync.rmSync(filePath);
 
     readFileSpy.mockClear();
     const secondList = await sessionIdContext.run('sess-accessor', () =>
@@ -960,6 +1182,7 @@ describe('SkillManager bundled manifest integration', () => {
     expect(readFileSpy).not.toHaveBeenCalled();
     expect(hasUnloadedSkillBody(secondList[0])).toBe(true);
 
+    fsSync.rmSync(filePath);
     let thrown: unknown;
     try {
       void secondList[0].body;
@@ -1010,5 +1233,183 @@ describe('SkillManager bundled manifest integration', () => {
     expect(secondList).toEqual([]);
     expect(readFileSpy).toHaveBeenCalledTimes(1);
     expect(String(readFileSpy.mock.calls[0][0])).toBe(manifestPath);
+  });
+
+  it('drops manifest entries whose SKILL.md is missing like directory discovery', async () => {
+    writeSkill(
+      bundledDir,
+      'present-skill',
+      '---\nname: present-skill\ndescription: Present\n---\n\nPresent body.\n',
+    );
+    fsSync.writeFileSync(
+      path.join(bundledDir, BUNDLED_SKILLS_MANIFEST_FILENAME),
+      `${JSON.stringify(
+        makeManifest([
+          {
+            dirName: 'present-skill',
+            relativeFilePath: 'present-skill/SKILL.md',
+            name: 'present-skill',
+            description: 'Present',
+          },
+          {
+            dirName: 'missing-skill',
+            relativeFilePath: 'missing-skill/SKILL.md',
+            name: 'missing-skill',
+            description: 'Missing',
+          },
+        ]),
+      )}\n`,
+      'utf8',
+    );
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    expect(skills.map((s) => s.name)).toEqual(['present-skill']);
+    expect(manager.hasDiscoveryErrors()).toBe(false);
+    expect(manager.hasDiscoveryReadErrors()).toBe(false);
+    expect(manager.getParseErrors().size).toBe(0);
+  });
+
+  it('surfaces manifest warnings when loading bundled skills', async () => {
+    writeSkill(
+      bundledDir,
+      'empty-manifest-body',
+      '---\nname: empty-manifest-body\ndescription: Empty body\n---\n   \n',
+    );
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    const manifest = writeManifestForDir(bundledDir, manager);
+    expect(manifest.skills[0]?.warnings).toEqual(['Skill body is empty']);
+
+    spies.debugWarn.mockClear();
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    expect(skills.map((s) => s.name)).toEqual(['empty-manifest-body']);
+    expect(spies.debugWarn).toHaveBeenCalledWith(
+      'SKILL_MANAGER',
+      expect.stringContaining(
+        'Bundled skill "empty-manifest-body" warnings: Skill body is empty',
+      ),
+    );
+  });
+
+  it('does not publish a manifest snapshot rewritten between readFile and observe', async () => {
+    writeSkill(
+      bundledDir,
+      'old-skill',
+      '---\nname: old-skill\ndescription: Old\n---\n\nOld body.\n',
+    );
+    writeSkill(
+      bundledDir,
+      'new-skill',
+      '---\nname: new-skill\ndescription: New\n---\n\nNew body.\n',
+    );
+    const manifestPath = path.join(
+      bundledDir,
+      BUNDLED_SKILLS_MANIFEST_FILENAME,
+    );
+    const oldRaw = `${JSON.stringify(
+      makeManifest([
+        {
+          dirName: 'old-skill',
+          relativeFilePath: 'old-skill/SKILL.md',
+          name: 'old-skill',
+          description: 'Old',
+        },
+      ]),
+    )}\n`;
+    const newRaw = `${JSON.stringify(
+      makeManifest([
+        {
+          dirName: 'new-skill',
+          relativeFilePath: 'new-skill/SKILL.md',
+          name: 'new-skill',
+          description: 'New',
+        },
+      ]),
+    )}\n`;
+    fsSync.writeFileSync(manifestPath, oldRaw, 'utf8');
+
+    let intercepted = false;
+    spies.readFile.mockImplementation(async (...args: unknown[]) => {
+      const filePath = String(args[0]);
+      if (filePath === manifestPath && !intercepted) {
+        intercepted = true;
+        const staleRaw = await (
+          spies.realReadFile as (...a: unknown[]) => Promise<string>
+        )(...args);
+        fsSync.writeFileSync(manifestPath, newRaw, 'utf8');
+        return staleRaw;
+      }
+      return (spies.realReadFile as (...a: unknown[]) => Promise<string>)(
+        ...args,
+      );
+    });
+
+    const first = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    const second = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+
+    const firstList = await sessionIdContext.run('sess-gap-1', () =>
+      first.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(firstList.map((s) => s.name)).toEqual(['old-skill']);
+
+    readFileSpy.mockClear();
+    const secondList = await sessionIdContext.run('sess-gap-2', () =>
+      second.manager.listSkills({ level: 'bundled' }),
+    );
+    expect(secondList.map((s) => s.name)).toEqual(['new-skill']);
+  });
+
+  it('clears a recorded parse error once a lazy body loads successfully', async () => {
+    writeSkill(
+      bundledDir,
+      'recover-async',
+      '---\nname: recover-async\ndescription: Recover async\n---\n\nRecover body.\n',
+    );
+    writeSkill(
+      bundledDir,
+      'recover-sync',
+      '---\nname: recover-sync\ndescription: Recover sync\n---\n\nRecover sync body.\n',
+    );
+    const { manager } = createManager({
+      disabledSkillLevels: ['project', 'user', 'extension'],
+    });
+    writeManifestForDir(bundledDir, manager);
+    const skills = await manager.listSkills({ level: 'bundled', force: true });
+    const asyncSkill = skills.find((s) => s.name === 'recover-async')!;
+    const syncSkill = skills.find((s) => s.name === 'recover-sync')!;
+
+    fsSync.rmSync(asyncSkill.filePath);
+    expect(await manager.loadSkill('recover-async', 'bundled')).toBeNull();
+    expect(manager.getParseErrors().get(asyncSkill.filePath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+    writeSkill(
+      bundledDir,
+      'recover-async',
+      '---\nname: recover-async\ndescription: Recover async\n---\n\nRecover body v2.\n',
+    );
+    const loaded = await manager.loadSkill('recover-async', 'bundled');
+    expect(loaded?.body).toBe('Recover body v2.');
+    expect(manager.getParseErrors().has(asyncSkill.filePath)).toBe(false);
+
+    fsSync.rmSync(syncSkill.filePath);
+    expect(() => syncSkill.body).toThrow(SkillError);
+    expect(manager.getParseErrors().get(syncSkill.filePath)?.code).toBe(
+      SkillErrorCode.FILE_ERROR,
+    );
+    writeSkill(
+      bundledDir,
+      'recover-sync',
+      '---\nname: recover-sync\ndescription: Recover sync\n---\n\nRecover sync body v2.\n',
+    );
+    expect(syncSkill.body).toBe('Recover sync body v2.');
+    expect(manager.getParseErrors().has(syncSkill.filePath)).toBe(false);
   });
 });

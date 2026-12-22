@@ -1255,8 +1255,11 @@ export class SkillManager {
       const onBodyError = (filePath: string, error: SkillError) => {
         this.parseErrors.set(filePath, error);
       };
+      const onBodySuccess = (filePath: string) => {
+        this.parseErrors.delete(filePath);
+      };
       for (const skill of skills) {
-        bindSkillBodyErrorHandler(skill, onBodyError);
+        bindSkillBodyErrorHandler(skill, onBodyError, onBodySuccess);
       }
       debugLogger.debug(`Loaded ${skills.length} bundled skills`);
       return skills;
@@ -1428,13 +1431,13 @@ export class SkillManager {
     observe?: (file: string) => Promise<void>,
   ): Promise<SkillConfig[] | null> {
     const manifestPath = path.join(baseDir, BUNDLED_SKILLS_MANIFEST_FILENAME);
+    await observe?.(manifestPath);
     let raw: string;
     try {
       raw = await fs.readFile(manifestPath, 'utf8');
     } catch {
       return null;
     }
-    await observe?.(manifestPath);
 
     const manifest = parseBundledSkillsManifest(raw);
     if (!manifest) {
@@ -1454,20 +1457,53 @@ export class SkillManager {
       onDiscoveryError?.(skillError);
     }
 
-    const skills = manifest.skills.map((entry) => {
+    const onBodyError = (filePath: string, error: SkillError) => {
+      this.parseErrors.set(filePath, error);
+    };
+    const onBodySuccess = (filePath: string) => {
+      this.parseErrors.delete(filePath);
+    };
+    const skills: SkillConfig[] = [];
+    for (const entry of manifest.skills) {
       if (entry.warnings?.length) {
         debugLogger.warn(
           `Bundled skill "${entry.name}" warnings: ${entry.warnings.join(', ')}`,
         );
       }
-      return materializeBundledSkillFromManifest(
-        entry,
+      const skillManifest = path.join(
         baseDir,
-        (filePath, error) => {
-          this.parseErrors.set(filePath, error);
-        },
+        ...entry.relativeFilePath.split('/'),
       );
-    });
+      await observe?.(skillManifest);
+      try {
+        await fs.access(skillManifest);
+      } catch (error) {
+        if (!(isNodeError(error) && error.code === 'ENOENT')) {
+          const skillError = new SkillError(
+            `Failed to read skill file: ${error instanceof Error ? error.message : 'Unknown error'}`,
+            SkillErrorCode.FILE_ERROR,
+          );
+          this.parseErrors.set(skillManifest, skillError);
+          onDiscoveryError?.(skillError);
+          debugLogger.error(
+            `Failed to access bundled skill at ${skillManifest}: ${skillError.message}`,
+          );
+        } else {
+          debugLogger.debug(
+            `Bundled skill file not found for "${entry.name}": ${skillManifest}`,
+          );
+        }
+        continue;
+      }
+      skills.push(
+        materializeBundledSkillFromManifest(
+          entry,
+          baseDir,
+          onBodyError,
+          onBodySuccess,
+        ),
+      );
+    }
     debugLogger.debug(
       `Loaded ${skills.length} bundled skills from manifest: ${manifestPath}`,
     );
@@ -1504,7 +1540,9 @@ export class SkillManager {
     }
 
     try {
-      return await ensureSkillBodyLoaded(skill);
+      const loaded = await ensureSkillBodyLoaded(skill);
+      this.parseErrors.delete(skill.filePath);
+      return loaded;
     } catch (error) {
       const skillError =
         error instanceof SkillError

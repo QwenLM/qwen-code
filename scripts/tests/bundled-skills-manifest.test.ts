@@ -73,10 +73,20 @@ describe('bundled skills manifest generator parity', () => {
   it('pre-parses every shipped bundled SKILL.md identically to SkillManager', async () => {
     const manifest = buildBundledSkillsManifest(REAL_BUNDLED_DIR);
     expect(manifest.parseErrors).toEqual([]);
-    expect(manifest.skills.length).toBeGreaterThan(0);
+    const shipped = fs
+      .readdirSync(REAL_BUNDLED_DIR, { withFileTypes: true })
+      .filter(
+        (d) =>
+          d.isDirectory() &&
+          fs.existsSync(path.join(REAL_BUNDLED_DIR, d.name, 'SKILL.md')),
+      )
+      .map((d) => d.name)
+      .sort();
+    expect(manifest.skills.map((s) => s.dirName).sort()).toEqual(shipped);
 
     const validated = parseBundledSkillsManifest(JSON.stringify(manifest));
     expect(validated).not.toBeNull();
+    expect(validated!.skills.map((s) => s.dirName).sort()).toEqual(shipped);
 
     const manager = new SkillManager(
       makeFakeConfig({
@@ -131,10 +141,21 @@ describe('bundled skills manifest generator parity', () => {
       '          args:',
       '            - continue-ok',
       '          onFailure: continue',
+      '          shell: bash',
+      '          if: "true"',
+      '          statusMessage: msg',
+      '          enabled: true',
+      '        - type: command',
+      '          command: echo',
+      '          args:',
+      '            - sync-block',
+      '          onFailure: block',
       '        - type: http',
       '          url: https://example.test/hook',
       '          headers:',
       '            X-Test: "1"',
+      '          allowedEnvVars:',
+      '            - TOKEN',
       '          onFailure: continue',
       '          timeout: 5000',
       '  UnknownEvent:',
@@ -184,6 +205,41 @@ describe('bundled skills manifest generator parity', () => {
       'boolean-name',
       '---\nname: false\ndescription: boolean scalar name\n---\nbody',
     );
+    writeSkill(
+      tempRoot,
+      'bad-missing-name',
+      '---\ndescription: missing name\n---\nbody',
+    );
+    writeSkill(
+      tempRoot,
+      'bad-missing-desc',
+      '---\nname: bad-missing-desc\n---\nbody',
+    );
+    writeSkill(
+      tempRoot,
+      'bad-model-number',
+      '---\nname: bad-model-number\ndescription: x\nmodel: 42\n---\nbody',
+    );
+    writeSkill(
+      tempRoot,
+      'bad-paths-scalar',
+      '---\nname: bad-paths-scalar\ndescription: x\npaths: read_file\n---\nbody',
+    );
+    writeSkill(
+      tempRoot,
+      'bad-paths-absolute',
+      '---\nname: bad-paths-absolute\ndescription: x\npaths:\n  - "/etc/passwd"\n---\nbody',
+    );
+    writeSkill(
+      tempRoot,
+      'bad-paths-drive',
+      `---\nname: bad-paths-drive\ndescription: x\npaths:\n  - 'C:\\repo\\src\\**'\n---\nbody`,
+    );
+    writeSkill(
+      tempRoot,
+      'string-bools',
+      '---\nname: string-bools\ndescription: String booleans\nuser-invocable: "true"\ndisable-model-invocation: "false"\n---\nbody',
+    );
 
     const manifest = writeBundledSkillsManifest(tempRoot);
     const validated = parseBundledSkillsManifest(
@@ -231,6 +287,25 @@ describe('bundled skills manifest generator parity', () => {
         a.relativeFilePath.localeCompare(b.relativeFilePath),
       );
       expect(actualErrors).toEqual(expectedErrors);
+      const expectedErrorFiles = [
+        'bad-blank-desc/SKILL.md',
+        'bad-missing-desc/SKILL.md',
+        'bad-missing-name/SKILL.md',
+        'bad-model-number/SKILL.md',
+        'bad-name/SKILL.md',
+        'bad-no-fm/SKILL.md',
+        'bad-paths-absolute/SKILL.md',
+        'bad-paths-drive/SKILL.md',
+        'bad-paths-scalar/SKILL.md',
+        'bad-paths/SKILL.md',
+        'bad-tools/SKILL.md',
+      ].sort();
+      expect(actualErrors.map((error) => error.relativeFilePath)).toEqual(
+        expectedErrorFiles,
+      );
+      expect(
+        validated!.skills.some((skill) => skill.name === 'string-bools'),
+      ).toBe(true);
     } finally {
       fs.rmSync(scanDir, { recursive: true, force: true });
     }
@@ -252,6 +327,21 @@ describe('bundled skills manifest generator parity', () => {
       'browser-use',
       '---\nname: browser-use\ndescription: Retired\n---\nRetired.\n',
     );
+    writeSkill(
+      bundledSrc,
+      'computer-use',
+      '---\nname: computer-use\ndescription: Retired\n---\nRetired.\n',
+    );
+    writeSkill(
+      bundledSrc,
+      '.backup-123-456',
+      '---\nname: backup-skill\ndescription: Backup remnant\n---\nBackup.\n',
+    );
+    writeSkill(
+      bundledSrc,
+      '.installing-123-456',
+      '---\nname: installing-skill\ndescription: Installing remnant\n---\nInstalling.\n',
+    );
     fs.writeFileSync(
       path.join(bundledSrc, 'alpha', 'DESIGN.md'),
       '# Design\n',
@@ -264,6 +354,24 @@ describe('bundled skills manifest generator parity', () => {
     expect(fs.existsSync(path.join(bundledSrc, SCRIPT_MANIFEST_FILENAME))).toBe(
       false,
     );
+    expect(
+      fs.existsSync(
+        path.join(fixtureRoot, 'dist', 'bundled', 'alpha', 'DESIGN.md'),
+      ),
+    ).toBe(false);
+    expect(
+      fs.existsSync(
+        path.join(
+          coreDir,
+          'dist',
+          'src',
+          'skills',
+          'bundled',
+          'alpha',
+          'DESIGN.md',
+        ),
+      ),
+    ).toBe(false);
 
     for (const manifestFile of [
       path.join(fixtureRoot, 'dist', 'bundled', SCRIPT_MANIFEST_FILENAME),
@@ -299,5 +407,52 @@ describe('bundled skills manifest generator parity', () => {
         },
       ]);
     }
+  });
+
+  it('matches directory discovery for backup remnants and symlinked skill directories', async () => {
+    const dir = path.join(tempRoot, 'scan-parity');
+    writeSkill(
+      dir,
+      'alpha',
+      '---\nname: alpha\ndescription: Alpha\n---\nAlpha body.\n',
+    );
+    writeSkill(
+      dir,
+      '.backup-123-456',
+      '---\nname: backup\ndescription: Backup\n---\nBackup.\n',
+    );
+    writeSkill(
+      dir,
+      '.installing-123-456',
+      '---\nname: installing\ndescription: Installing\n---\nInstalling.\n',
+    );
+    const externalParent = path.join(tempRoot, 'external');
+    writeSkill(
+      externalParent,
+      'linked-skill',
+      '---\nname: linked-skill\ndescription: Linked\n---\nLinked.\n',
+    );
+    fs.symlinkSync(
+      path.join(externalParent, 'linked-skill'),
+      path.join(dir, 'linked-skill'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+
+    const manifest = buildBundledSkillsManifest(dir);
+    expect(manifest.skills.map((s) => s.dirName).sort()).toEqual([
+      'alpha',
+      'linked-skill',
+    ]);
+
+    const manager = new SkillManager(
+      makeFakeConfig({
+        disabledSkillLevels: ['project', 'user', 'extension'],
+      }),
+    );
+    const scanned = await manager.loadSkillsFromDir(dir, 'bundled');
+    expect(scanned.map((s) => s.name).sort()).toEqual([
+      'alpha',
+      'linked-skill',
+    ]);
   });
 });
