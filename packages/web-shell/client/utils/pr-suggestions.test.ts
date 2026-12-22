@@ -258,6 +258,16 @@ describe('derivePrSuggestionPlan', () => {
   it.each([
     ['conflict', attention({ mergeable: 'conflicting' })],
     ['ci', attention({ checks: 'failing', failingChecks: ['Linux build'] })],
+    [
+      'verify',
+      attention({
+        verification: {
+          status: 'failed',
+          headSha: headSha.slice(0, 7),
+          updatedAt: observedAt,
+        },
+      }),
+    ],
     ['review', attention({ unresolvedReviewThreads: 2 })],
     [
       'changes',
@@ -473,5 +483,18 @@ describe('derivePrSuggestionPlan', () => {
       fixKinds: [],
       reasons: [{ kind: 'watchAbandoned' }, { kind: 'behind' }],
     });
+  });
+
+  it('ignores stale-head or non-failed verification statuses', () => {
+    const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    for (const verification of [
+      { status: 'failed' as const, headSha: '1111111', updatedAt: observedAt },
+      { status: 'passed' as const, headSha: 'abcdef1', updatedAt: observedAt },
+    ]) {
+      expect(
+        derivePrSuggestionPlan(attention({ headSha, verification }), false)
+          .kinds,
+      ).toEqual([]);
+    }
   });
 });

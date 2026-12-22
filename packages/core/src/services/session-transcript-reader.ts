@@ -111,6 +111,7 @@ import {
 import {
   SESSION_TRANSCRIPT_MAX_INDEX_BYTES,
   SessionTranscriptTooLargeError,
+  isIndexBudgetRefusal,
   type SessionTranscriptLimitDimension,
 } from './session-transcript-limits.js';
 import {
@@ -236,7 +237,7 @@ import {
   type PersistedTranscriptNavigationTurnHint as TranscriptNavigationTurnHint,
   type PersistedUuidIndexEntry as UuidIndexEntry,
 } from './session-transcript-index-cache.js';
-import { readPersistedSessionContext } from './session-transcript-context.js';
+import type { PersistedTranscriptReadDeps } from './session-transcript-context.js';
 import {
   buildCompactTurnHookProjectionFromIndex,
   buildHookTurnAggregate,
@@ -283,6 +284,19 @@ import {
   tryReadPageWithRustSelect,
   tryReadRestoreProjectionWithRustSelect,
 } from './session-transcript-native-select.js';
+import {
+  getSessionTranscriptBuildSemaphoreStatsForTest,
+  prefetchTranscriptPromptTime,
+  setSessionTranscriptMaxConcurrentBuildsForTest,
+  transcriptBuildSemaphore,
+} from './session-transcript-build-semaphore.js';
+import {
+  hasColdNativeSelectAccess,
+  noteColdNativeIndexRefusal,
+  noteColdNativeRestoreAndWarm,
+  noteColdNativeSelectAccess,
+  resetColdNativeSelectWarmStateForTest,
+} from './session-transcript-native-warm.js';
 import { readRestoredPageRecords } from './transcript-page-restored-budget.js';
 
 export {
@@ -807,7 +821,6 @@ const pendingIncrementalIndexStates = new WeakMap<
 >();
 
 const MAX_TAIL_HASH_BUFFER_BYTES = 1024 * 1024;
-const DEFAULT_MAX_CONCURRENT_TRANSCRIPT_BUILDS = 2;
 
 export type TranscriptIndexBuildModeEvent = {
   filePath: string;
@@ -898,79 +911,6 @@ function createSharedAbortableTask<T>(
   };
 }
 
-class TranscriptBuildSemaphore {
-  private active = 0;
-  private readonly waiters: Array<{
-    resolve: (release: () => void) => void;
-    reject: (error: unknown) => void;
-    signal?: AbortSignal;
-    onAbort?: () => void;
-  }> = [];
-
-  private limit(): number {
-    return (
-      maxConcurrentTranscriptBuildsForTest ??
-      DEFAULT_MAX_CONCURRENT_TRANSCRIPT_BUILDS
-    );
-  }
-
-  acquire(signal?: AbortSignal): Promise<() => void> {
-    signal?.throwIfAborted();
-    if (this.active < this.limit()) {
-      this.active += 1;
-      return Promise.resolve(this.makeRelease());
-    }
-    return new Promise<() => void>((resolve, reject) => {
-      const waiter: (typeof this.waiters)[number] = {
-        resolve,
-        reject,
-        signal,
-      };
-      if (signal) {
-        const onAbort = () => {
-          const index = this.waiters.indexOf(waiter);
-          if (index >= 0) this.waiters.splice(index, 1);
-          reject(signal.reason);
-        };
-        waiter.onAbort = onAbort;
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      this.waiters.push(waiter);
-    });
-  }
-
-  stats(): { active: number; queued: number } {
-    return { active: this.active, queued: this.waiters.length };
-  }
-
-  private makeRelease(): () => void {
-    let released = false;
-    return () => {
-      if (released) return;
-      released = true;
-      this.active = Math.max(0, this.active - 1);
-      this.drain();
-    };
-  }
-
-  private drain(): void {
-    while (this.active < this.limit() && this.waiters.length > 0) {
-      const next = this.waiters.shift()!;
-      if (next.signal && next.onAbort) {
-        next.signal.removeEventListener('abort', next.onAbort);
-      }
-      if (next.signal?.aborted) {
-        next.reject(next.signal.reason);
-        continue;
-      }
-      this.active += 1;
-      next.resolve(this.makeRelease());
-    }
-  }
-}
-
-const transcriptBuildSemaphore = new TranscriptBuildSemaphore();
-
 interface LastUserPromptCacheEntry {
   fileIdentity: SessionTranscriptFileIdentity;
   size: number;
@@ -1035,7 +975,6 @@ let selectedLineReadHookForTest:
 let indexBuildCompleteHookForTest:
   | ((filePath: string) => void | Promise<void>)
   | undefined;
-let maxConcurrentTranscriptBuildsForTest: number | undefined;
 let indexBuildModeHookForTest:
   | ((event: TranscriptIndexBuildModeEvent) => void)
   | undefined;
@@ -3350,12 +3289,12 @@ async function canUseColdNativeSelect(
   if (
     snapshotSize > SESSION_TRANSCRIPT_MAX_INDEX_BYTES ||
     !isNativeTranscriptSelectEligible(snapshotSize) ||
-    computeIndexHeapBudgets().maxIndexBuildBytes <
-      SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES
+    computeIndexHeapBudgets().maxIndexBuildBytes < getMaxIndexEstimateBytes()
   ) {
     return false;
   }
   const now = Date.now();
+  if (hasColdNativeSelectAccess(filePath, fileIdentity, now)) return false;
   const cached = indexCache.get(
     makeCacheKey(filePath, fileIdentity, snapshotSize, lastUpdated),
   );
@@ -3736,6 +3675,7 @@ async function getCachedIndexOnce(params: {
       return value;
     } catch (error) {
       clearIfOwned();
+      noteColdNativeIndexRefusal(error, params.filePath, params.fileIdentity);
       debugLogger.debug(
         `index cache completion rejected ${key}: ${
           error instanceof Error ? error.message : String(error)
@@ -5910,18 +5850,21 @@ export class SessionTranscriptReader {
     }
     const fileIdentity = fileIdentityFromStats(stats);
     const lastUpdated = new Date(stats.mtimeMs).toISOString();
-    if (
-      await canUseColdNativeSelect(
-        filePath,
-        fileIdentity,
-        stats.size,
-        lastUpdated,
-        this.allowPersistedIndexCache
-          ? this.storage.getRuntimeBaseDir()
-          : undefined,
-      )
-    ) {
-      const nativeResult = await tryReadRestoreProjectionWithRustSelect({
+    const indexBase = {
+      filePath,
+      fileIdentity,
+      snapshotSize: stats.size,
+      lastUpdated,
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
+    };
+    const tryNativeRestore = () =>
+      tryReadRestoreProjectionWithRustSelect({
+        runtimeBaseDir:
+          this.allowPersistedIndexCache &&
+          process.env['QWEN_CODE_SERVE'] === '1'
+            ? indexBase.runtimeBaseDir
+            : undefined,
         sessionId,
         filePath,
         fileIdentity,
@@ -5941,19 +5884,49 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativeResult.kind === 'ok') return nativeResult.projection;
+    let triedNativeRestore = false;
+    if (
+      await canUseColdNativeSelect(
+        filePath,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+        this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
+      )
+    ) {
+      triedNativeRestore = true;
+      const nativeResult = await tryNativeRestore();
+      if (nativeResult.kind === 'ok') {
+        if (nativeResult.projection !== undefined) {
+          noteColdNativeRestoreAndWarm(indexBase, INDEX_CACHE_TTL_MS, (p) =>
+            getCachedIndex(p, { allowAutoCompact: false }),
+          );
+        }
+        return nativeResult.projection;
+      }
     }
+    const nowBeforeIndex = Date.now();
+    const cachedBeforeIndex = indexCache.get(
+      makeCacheKey(filePath, fileIdentity, stats.size, lastUpdated),
+    );
+    const divertedFromNative =
+      !triedNativeRestore &&
+      (hasColdNativeSelectAccess(filePath, fileIdentity, nowBeforeIndex) ||
+        Boolean(
+          cachedBeforeIndex &&
+            cachedBeforeIndex.expiresAt > nowBeforeIndex &&
+            cachedBeforeIndex.value === undefined &&
+            cachedBeforeIndex.pending !== undefined &&
+            !cachedBeforeIndex.task?.aborted(),
+        ));
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
       index = await getCachedIndex(
         {
-          filePath,
-          fileIdentity,
-          snapshotSize: stats.size,
-          lastUpdated,
-          runtimeBaseDir: this.storage.getRuntimeBaseDir(),
-          allowPersistedIndexCache: this.allowPersistedIndexCache,
+          ...indexBase,
           onCacheState: (state) =>
             addDaemonRequestAttribute(
               'qwen-code.daemon.session_restore.index_cache_state',
@@ -5973,6 +5946,20 @@ export class SessionTranscriptReader {
           )
         ) {
           return undefined;
+        }
+      }
+      // If a cold access marker or in-flight warm diverted this restore away
+      // from native selection and the index build exceeded its budget, recover
+      // once via bounded native selection without re-warming.
+      if (
+        divertedFromNative &&
+        isIndexBudgetRefusal(error) &&
+        stats.size <= SESSION_TRANSCRIPT_MAX_INDEX_BYTES &&
+        isNativeTranscriptSelectEligible(stats.size)
+      ) {
+        const nativeFallback = await tryNativeRestore();
+        if (nativeFallback.kind === 'ok') {
+          return nativeFallback.projection;
         }
       }
       throw error;
@@ -6947,12 +6934,13 @@ export class SessionTranscriptReader {
     };
   }
 
-  readPersistedContext(
+  readPersistedWith<T>(
     sessionId: string,
     archiveState: 'active' | 'archived',
     validateFirstRecord: (record: ChatRecord) => boolean | Promise<boolean>,
-  ) {
-    return readPersistedSessionContext({
+    reader: (deps: PersistedTranscriptReadDeps) => Promise<T>,
+  ): Promise<T> {
+    return reader({
       filePath: this.getSessionFilePath(sessionId, archiveState),
       readIndex: (snapshot) =>
         getCachedIndex(snapshot, { allowAutoCompact: false }),
@@ -7113,6 +7101,9 @@ export class SessionTranscriptReader {
         options.direction ??
         (options.beforeRecordId !== undefined ? 'backward' : 'forward');
       const nativePage = await tryReadPageWithRustSelect({
+        runtimeBaseDir: this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
         sessionId,
         filePath,
         fileIdentity,
@@ -7132,9 +7123,13 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
-      if (nativePage.kind === 'ok') return nativePage.page;
+      if (nativePage.kind === 'ok') {
+        noteColdNativeSelectAccess(filePath, fileIdentity, INDEX_CACHE_TTL_MS);
+        return nativePage.page;
+      }
     }
 
+    const divertedByMarker = hasColdNativeSelectAccess(filePath, fileIdentity);
     const physicalIndex = await getCachedIndex({
       filePath,
       fileIdentity,
@@ -7143,7 +7138,12 @@ export class SessionTranscriptReader {
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
+    }).catch((error: unknown) => {
+      // The refusal note cleared the diverting marker: retry once natively.
+      if (!divertedByMarker || !isIndexBudgetRefusal(error)) throw error;
+      return undefined;
     });
+    if (physicalIndex === undefined) return this.readPage(sessionId, options);
     options.signal?.throwIfAborted();
     if (options.validateFirstRecord) {
       const [first] = await readAggregatedRecords(
@@ -7335,6 +7335,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   clearTurnProjectionCache();
   clearSideRecordUnavailableCache();
   resetNativeTranscriptSelectForTest();
+  resetColdNativeSelectWarmStateForTest();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
@@ -7351,7 +7352,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   cooperativeYieldHookForTest = undefined;
   selectedLineReadHookForTest = undefined;
   indexBuildCompleteHookForTest = undefined;
-  maxConcurrentTranscriptBuildsForTest = undefined;
+  setSessionTranscriptMaxConcurrentBuildsForTest(undefined);
   indexBuildModeHookForTest = undefined;
   promptTimeScanModeHookForTest = undefined;
   readStreamBytesHookForTest = undefined;
@@ -7376,11 +7377,11 @@ export {
   type TurnProjectionModeEvent,
 };
 
-export function setSessionTranscriptMaxConcurrentBuildsForTest(
-  maxConcurrent: number | undefined,
-): void {
-  maxConcurrentTranscriptBuildsForTest = maxConcurrent;
-}
+export {
+  getSessionTranscriptBuildSemaphoreStatsForTest,
+  prefetchTranscriptPromptTime,
+  setSessionTranscriptMaxConcurrentBuildsForTest,
+};
 
 export function setSessionTranscriptIndexBuildModeHookForTest(
   hook: ((event: TranscriptIndexBuildModeEvent) => void) | undefined,
@@ -7404,13 +7405,6 @@ export function setSessionTranscriptMaxPromptTailRecordsForTest(
   maxRecords: number | undefined,
 ): void {
   maxPromptTailRecordsForTest = maxRecords;
-}
-
-export function getSessionTranscriptBuildSemaphoreStatsForTest(): {
-  active: number;
-  queued: number;
-} {
-  return transcriptBuildSemaphore.stats();
 }
 
 export function clearSessionTranscriptIndexCacheEntriesForTest(): void {

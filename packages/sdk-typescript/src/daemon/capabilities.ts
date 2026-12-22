@@ -681,6 +681,8 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // This is separate from `session_export` so clients do not infer the plural
   // route from the legacy primary-workspace export capability.
   workspace_session_export: { since: 'v1' },
+  workspace_session_bundle_export_v1: { since: 'v1' },
+  workspace_session_import_v1: { since: 'v1' },
   // Workspace-qualified full session export from archived persisted storage.
   // This remains independent from active export so older daemons cannot ignore
   // archive intent and return an active transcript with the same session id.

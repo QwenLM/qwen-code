@@ -14,6 +14,7 @@ import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_EN } from './voice/messages.js';
 import { LIVE_MESSAGES_EN } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_EN } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_EN } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
@@ -308,6 +309,8 @@ const EN: Messages = {
     `${v?.count ?? 0} ${v?.count === 1 ? 'citation' : 'citations'}`,
   'daemon.connection.paused':
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+  'daemon.connection.offline':
+    'You are currently offline. Connection will resume automatically once you are back online.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
   'daemon.connection.unavailable': 'Cannot reach the service.',
@@ -513,7 +516,7 @@ const EN: Messages = {
   'managed.permissionRules.description':
     'Rules belong to this conversation. Edit while idle. Deny takes priority, and explicit Ask always requires your approval, including in YOLO.',
   'managed.permissionRules.syntax':
-    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 32 per list and 64 in total.',
+    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 64 in Allow, 32 each in Ask and Deny, and 64 in total.',
   'managed.permissionRules.allow': 'Allow',
   'managed.permissionRules.ask': 'Ask every time',
   'managed.permissionRules.deny': 'Deny',
@@ -4415,6 +4418,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
@@ -4844,37 +4855,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'stream.tokens': (v) => `${v?.count ?? 0} tok`,
   'stream.tokensEstimate':
     'Estimated output tokens, derived from streamed characters; includes tool arguments and subagent usage.',
-  'waitingGame.title': 'Juust Relax',
-  'waitingGame.activityTitle': 'Q&A activity',
-  'waitingGame.usageTitle': 'Token usage',
-  'waitingGame.openActivity': 'Open task activity',
-  'waitingGame.startGame': 'Start a random game',
-  'waitingGame.backToHeatmap': 'Back to activity',
-  'waitingGame.heatmap': 'Activity',
-  'waitingGame.tokens': 'Usage',
-  'waitingGame.heatmapTooltip': (v) =>
-    `${v?.time ?? ''} · ${v?.count ?? 0} Q&A`,
-  'waitingGame.jumpToMessage': 'Click to locate',
-  'waitingGame.tokenTotal': 'Total tokens',
-  'waitingGame.tokenInput': 'Input',
-  'waitingGame.tokenOutput': 'Output',
-  'waitingGame.tokenCached': 'Cached',
-  'waitingGame.tokenContext': 'Context',
-  'waitingGame.tokenEmpty': 'No token data yet',
-  'waitingGame.snakeControls': 'Arrows / WASD turn · Space pause · Esc close',
-  'waitingGame.collapse': 'Collapse',
-  'waitingGame.region': 'Waiting minigame',
-  'waitingGame.score': (v) => `Score ${v?.score ?? 0}`,
-  'waitingGame.best': (v) => `Best ${v?.score ?? 0}`,
-  'waitingGame.controls':
-    '↑↓ move · → speed up · ← rotate · Space pause/resume · clear a column +50',
-  'waitingGame.paused': 'Paused',
-  'waitingGame.pausedHint': 'Press Space to resume',
-  'waitingGame.gameOver': 'Game over',
-  'waitingGame.restart': 'Play again',
-  'waitingGame.cleared': (v) => `Cleared ${v?.count ?? 0} · +${v?.score ?? 0}`,
-  'waitingGame.mute': 'Mute game sound',
-  'waitingGame.unmute': 'Unmute game sound',
   'theme.current': (v) => `current: ${v?.theme ?? ''}`,
   'theme.auto': 'Auto',
   'theme.dark': 'Dark',
@@ -5127,6 +5107,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.paused': 'Paused',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
+  'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
   'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
@@ -5326,6 +5307,56 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
       ? `Running ${v?.count ?? 0} tools: ${v?.name ?? 'tool'}`
       : `Running ${v?.name ?? 'tool'}`,
   'toolGroup.runningPrefix': 'Running',
+  'toolSummary.explicitFailed': (v) => `${v?.action ?? 'Action'} failed`,
+  'toolSummary.explicitCancelled': (v) => `Cancelled ${v?.action ?? 'action'}`,
+  'toolSummary.mcp.running': (v) => `Calling ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.completed': (v) => `Called ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.failed': (v) => `Failed ${v?.tool ?? 'tool'}`,
+  'toolSummary.mcp.cancelled': (v) => `Cancelled ${v?.tool ?? 'tool'}`,
+  'toolSummary.browser.open.running': (v) =>
+    v?.target ? `Opening ${v.target}` : 'Opening page',
+  'toolSummary.browser.open.completed': (v) =>
+    v?.target ? `Opened ${v.target}` : 'Opened page',
+  'toolSummary.browser.open.failed': (v) =>
+    v?.target ? `Failed to open ${v.target}` : 'Failed to open page',
+  'toolSummary.browser.open.cancelled': (v) =>
+    v?.target ? `Cancelled opening ${v.target}` : 'Cancelled opening page',
+  'toolSummary.browser.script.running': 'Running page script',
+  'toolSummary.browser.script.completed': 'Ran page script',
+  'toolSummary.browser.script.failed': 'Failed to run page script',
+  'toolSummary.browser.script.cancelled': 'Cancelled page script',
+  'toolSummary.browser.click.running': 'Clicking page element',
+  'toolSummary.browser.click.completed': 'Clicked page element',
+  'toolSummary.browser.click.failed': 'Failed to click page element',
+  'toolSummary.browser.click.cancelled': 'Cancelled clicking page element',
+  'toolSummary.browser.fill.running': 'Filling form',
+  'toolSummary.browser.fill.completed': 'Filled form',
+  'toolSummary.browser.fill.failed': 'Failed to fill form',
+  'toolSummary.browser.fill.cancelled': 'Cancelled filling form',
+  'toolSummary.browser.screenshot.running': 'Taking screenshot',
+  'toolSummary.browser.screenshot.completed': 'Took screenshot',
+  'toolSummary.browser.screenshot.failed': 'Failed to take screenshot',
+  'toolSummary.browser.screenshot.cancelled': 'Cancelled screenshot',
+  'toolSummary.browser.snapshot.running': 'Capturing page snapshot',
+  'toolSummary.browser.snapshot.completed': 'Captured page snapshot',
+  'toolSummary.browser.snapshot.failed': 'Failed to capture page snapshot',
+  'toolSummary.browser.snapshot.cancelled': 'Cancelled page snapshot',
+  'toolSummary.browser.wait.running': 'Waiting for page',
+  'toolSummary.browser.wait.completed': 'Waited for page',
+  'toolSummary.browser.wait.failed': 'Failed waiting for page',
+  'toolSummary.browser.wait.cancelled': 'Cancelled waiting for page',
+  'toolSummary.browser.close.running': 'Closing page',
+  'toolSummary.browser.close.completed': 'Closed page',
+  'toolSummary.browser.close.failed': 'Failed to close page',
+  'toolSummary.browser.close.cancelled': 'Cancelled closing page',
+  'toolSummary.browser.listPages.running': 'Listing open pages',
+  'toolSummary.browser.listPages.completed': 'Listed open pages',
+  'toolSummary.browser.listPages.failed': 'Failed to list open pages',
+  'toolSummary.browser.listPages.cancelled': 'Cancelled listing pages',
+  'toolSummary.browser.selectPage.running': 'Switching page',
+  'toolSummary.browser.selectPage.completed': 'Switched page',
+  'toolSummary.browser.selectPage.failed': 'Failed to switch page',
+  'toolSummary.browser.selectPage.cancelled': 'Cancelled switching page',
   'thinking.expand': 'Expand thinking',
   'thinking.collapse': 'Collapse thinking',
   'thinking.running': (v) => `Thinking${v?.duration ? ` ${v.duration}` : ''}`,
@@ -6113,6 +6144,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
+  ...SHELL_MODE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
   ...COLLAB_MESSAGES_EN,
   ...SETTINGS_MESSAGES_EN,
@@ -6167,6 +6199,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
+
+export const TOOL_SUMMARY_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('toolSummary.'),
+);
 
 /**
  * Every local-files message key, derived from the EN catalog so the

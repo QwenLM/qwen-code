@@ -107,6 +107,7 @@ import {
   scanManagedSessionJournal,
   scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
+  type ManagedSessionAppendOptions,
   type ManagedSessionCommitProof,
   type ManagedSessionCommittedTransaction,
   type ManagedSessionJournalHandle,
@@ -135,12 +136,20 @@ import {
   readBoundedBody,
   readBoundedStoreJson,
   readHttpError,
+  isBootLapsed,
+  isUncertainStoreFailure,
   safeCounter,
   sha256,
   string,
   type RestoreHead,
   type WriterGrant,
 } from './http-managed-session-store-wire.js';
+import {
+  CommitBatcher,
+  type CommitResource,
+  type PendingAppend,
+  type TransactionDescriptor,
+} from './http-managed-session-store-commit-batch.js';
 
 export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
   tenantHeader: 'X-Qwen-Tenant-Id',
@@ -547,31 +556,6 @@ function parseAutomationPage(
 }
 
 /**
- * Failures that leave the commit's outcome unknown: the request may have
- * reached the store. A retry is safe only against a proved head, which the
- * writer re-establishes after its lease lapses.
- */
-/** The Store refused this writer only because its boot's lease lapsed. */
-function isBootLapsed(error: unknown): boolean {
-  return (
-    error instanceof ManagedSessionStoreHttpError &&
-    error.status === 409 &&
-    error.remoteCode === 'managed_session_writer_boot_lapsed'
-  );
-}
-
-function isUncertainStoreFailure(error: unknown): boolean {
-  return (
-    (error instanceof ManagedSessionStoreHttpError &&
-      (error.status === 429 || error.status >= 500)) ||
-    error instanceof ManagedSessionStoreTransportError ||
-    error instanceof TypeError ||
-    (error instanceof DOMException &&
-      ['AbortError', 'TimeoutError'].includes(error.name))
-  );
-}
-
-/**
  * True when the Store refused this seal, with a 4xx other than 429, so it
  * did not land. Any other failure, including one raised after a 2xx answer,
  * may have left the head sealed.
@@ -939,12 +923,17 @@ class HttpManagedSessionJournalHandle implements ManagedSessionJournalHandle {
     return this.client.lookupTransaction(operation, commandId);
   }
 
+  sendHeldCommits(): Promise<void> {
+    return this.client.sendHeldCommits();
+  }
+
   async appendTransaction(
     records: readonly unknown[],
     parsed?: ManagedSessionParsedTransaction,
+    options?: ManagedSessionAppendOptions,
   ): Promise<void> {
     try {
-      await this.client.appendTransaction(records, parsed);
+      await this.client.appendTransaction(records, parsed, options);
     } catch (error) {
       if (
         !(error instanceof ManagedSessionCommitRejectedError) &&
@@ -1351,31 +1340,6 @@ interface NativeSnapshotManifest {
   readonly lastPageDigest: string;
 }
 
-interface CommitResource {
-  readonly resourceId: string;
-  readonly kind: string;
-  readonly schemaVersion: number;
-  readonly byteLength: number;
-  readonly digest: string;
-  readonly bytesBase64?: string;
-}
-
-interface TransactionDescriptor {
-  readonly transactionId: string;
-  readonly operation: string;
-  readonly commandId: string;
-  readonly contentDigest: string;
-  readonly firstSequence: number;
-  readonly lastSequence: number;
-  readonly eventCount: number;
-  readonly eventsDigest: string | null;
-  readonly previousCommitDigest: string | null;
-  readonly commitDigest: string | null;
-  readonly activationEpoch: number;
-  readonly latestCheckpointResourceId: string | null;
-  readonly refs: ManagedSessionDurableRef[];
-}
-
 class ManagedSessionStoreHttpClient {
   supportsExecutionDiagnostics(): boolean {
     return true;
@@ -1424,9 +1388,9 @@ class ManagedSessionStoreHttpClient {
   readonly writerId: string;
   private readonly writerToken: string;
   private readonly leaseDurationMs: number;
-  private readonly requestTimeoutMs: number;
+  readonly requestTimeoutMs: number;
   private readonly fetchFn: typeof fetch;
-  private grant: WriterGrant | undefined;
+  grant: WriterGrant | undefined;
   private renewPromise: Promise<void> | undefined;
   private ownershipRelease?: {
     request: HostedHarnessReleaseRequest;
@@ -1469,20 +1433,8 @@ class ManagedSessionStoreHttpClient {
   private uncertainSeal?: Error;
   private locallyStopped = false;
   private lifecycleAuthority?: ManagedSessionLifecycleAuthority;
-  /**
-   * The commit whose outcome the store could not observe. Its record digest
-   * and the revision it was submitted against are kept so the next attempt
-   * can ask the durable head whether it landed instead of assuming the log is
-   * dead; a lapsed writer lease is re-acquirable, so the answer is knowable.
-   */
-  private pendingAppend:
-    | {
-        readonly recordDigest: string;
-        readonly baseRevision: number;
-        readonly commitResources?: readonly CommitResource[];
-        readonly descriptor?: TransactionDescriptor;
-      }
-    | undefined;
+  private readonly batches = new CommitBatcher(this);
+  pendingAppend: PendingAppend | undefined;
 
   get writerSealed(): boolean {
     return this.sealed;
@@ -1854,16 +1806,13 @@ class ManagedSessionStoreHttpClient {
   }
   private readonly publicationAdmissions = new Map<string, string>();
   private readonly recoveryImages: HttpManagedSessionStoreOptions['recoveryImages'];
-  private images: RecoveryImageTracker | undefined;
+  images: RecoveryImageTracker | undefined;
   private readonly revisionAnchors: Array<{
     readonly firstSequence: number;
     readonly journalRevision: number;
   }> = [];
 
-  private recordRevisionAnchor(
-    firstSequence: number,
-    journalRevision: number,
-  ): void {
+  recordRevisionAnchor(firstSequence: number, journalRevision: number): void {
     if (firstSequence < 1 || journalRevision < 1) return;
     const last = this.revisionAnchors.at(-1);
     if (
@@ -1896,7 +1845,7 @@ class ManagedSessionStoreHttpClient {
 
   constructor(
     options: HttpManagedSessionStoreOptions,
-    private readonly resources: HttpManagedSessionResourceStore,
+    readonly resources: HttpManagedSessionResourceStore,
   ) {
     this.sessionKey = options.sessionKey;
     this.writerId = assertManagedSessionStableId(options.writerId, 'writerId');
@@ -2415,17 +2364,23 @@ class ManagedSessionStoreHttpClient {
         reacquiring = false;
       }
       await this.ensureWriter();
-      const grant = this.requireGrant();
       const leaseMillis = this.leaseMs();
-      const renewed = parseWriterGrant(
-        await this.json('/writers:renew', 'POST', {
+      const [grant, renewed] = await this.batches.alone(async () => {
+        // The authority settles its own lost commits before a renewal, but
+        // not a batch flushed outside it.
+        const pending = this.pendingAppend;
+        if (pending?.batch !== undefined && !pending.batchCarriesAppend)
+          await this.settleAppend();
+        const grant = this.requireGrant();
+        const reply = await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
           leaseMillis,
           activation,
-        }),
-      );
+        });
+        return [grant, parseWriterGrant(reply)] as const;
+      });
       if (
         renewed.writerGeneration !== grant.writerGeneration ||
         renewed.journalRevision !== grant.journalRevision ||
@@ -2440,6 +2395,7 @@ class ManagedSessionStoreHttpClient {
       this.scheduleRenewal();
       return renewed.activationLease;
     } catch (error) {
+      if (error instanceof ManagedSessionAppendUnsettledError) throw error;
       if (
         error instanceof ManagedSessionStoreHttpError &&
         ((error.status === 409 &&
@@ -2671,7 +2627,9 @@ class ManagedSessionStoreHttpClient {
   async appendTransaction(
     records: readonly unknown[],
     parsed?: ManagedSessionParsedTransaction,
+    options?: ManagedSessionAppendOptions,
   ): Promise<void> {
+    this.batches.throwIfFailed();
     if (this.pendingAppend !== undefined) await this.settleAppend();
     try {
       await this.ensureWriter();
@@ -2692,7 +2650,15 @@ class ManagedSessionStoreHttpClient {
       }
       throw error;
     }
-    const grant = this.requireGrant();
+    // A batch that was on its way may have left its outcome unknown.
+    for (;;) {
+      if (this.pendingAppend !== undefined) await this.settleAppend();
+      const flush = this.batches.pendingFlush;
+      if (flush === undefined) break;
+      await flush;
+    }
+    const grant = this.batches.projectedGrant();
+    const body = await this.commitBody(records, grant, parsed);
     const {
       recordBytes,
       descriptor,
@@ -2700,7 +2666,13 @@ class ManagedSessionStoreHttpClient {
       publicationId,
       commitBody,
       needsVersionTwo,
-    } = await this.commitBody(records, grant, parsed);
+    } = body;
+    const offered = this.batches.offer(
+      { body, records, parsed },
+      publicationId !== undefined || this.lifecycleAuthority !== undefined,
+      options,
+    );
+    if (typeof offered === 'boolean' ? offered : await offered) return;
     let committed: unknown;
     // One contention budget shared by the whole commit: the guard retries
     // inside json() and publicationRequest() stop at this deadline and each
@@ -2892,6 +2864,10 @@ class ManagedSessionStoreHttpClient {
       this.publicationAdmissions.delete(ref.resourceId);
   }
 
+  sendHeldCommits(): Promise<void> {
+    return this.batches.sendHeld();
+  }
+
   /** Publishes a recovery image of the head just before the writer seals. */
   async publishRecoveryImage(): Promise<void> {
     if (
@@ -2953,7 +2929,19 @@ class ManagedSessionStoreHttpClient {
         if (head.journalRevision === pending.baseRevision) {
           this.pendingAppend = undefined;
           this.adoptHead(head);
+          this.batches.restore(pending);
           return 'absent';
+        }
+        if (pending.batch !== undefined) {
+          await this.batches.settleLanded(
+            pending.batch,
+            pending.baseRevision,
+            head,
+            parseStoredTransaction,
+          );
+          // Held commits sent ahead of the caller's commit: that commit was
+          // never sent, so its caller must submit it again.
+          return pending.batchCarriesAppend ? 'landed' : 'absent';
         }
         if (
           pending.descriptor === undefined ||
@@ -3023,7 +3011,7 @@ class ManagedSessionStoreHttpClient {
    * already match (the caller checked), so only the log position and the
    * activation epoch move.
    */
-  private adoptHead(head: RestoreHead): void {
+  adoptHead(head: RestoreHead): void {
     this.grant = {
       ...this.requireGrant(),
       journalRevision: head.journalRevision,
@@ -4271,6 +4259,7 @@ class ManagedSessionStoreHttpClient {
         ephemeralTextDeltas: renewed.ephemeralTextDeltas,
         recoveryImages: renewed.recoveryImages,
         bootLease: renewed.bootLease,
+        commitBatches: renewed.commitBatches,
         sessionResourceObjects: renewed.sessionResourceObjects,
         actionParkIdleMs: renewed.actionParkIdleMs,
       };
@@ -4390,7 +4379,7 @@ class ManagedSessionStoreHttpClient {
     }
   }
 
-  private requireGrant(): WriterGrant {
+  requireGrant(): WriterGrant {
     if (this.grant === undefined || this.sealed || this.locallyStopped) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session writer is not active.',
@@ -4594,6 +4583,8 @@ class ManagedSessionStoreHttpClient {
   ): Promise<Response> {
     if (this.ownershipRelease && path !== '/writers:release-ownership')
       throw corrupt('ownership release has fenced this writer.');
+    const flush = this.batches.beforeRequest(path);
+    if (flush !== undefined) await flush;
     if (this.locallyStopped) {
       throw new ManagedSessionRecordError(
         'the HTTP Managed Session writer is locally stopped.',

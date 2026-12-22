@@ -136,6 +136,38 @@ export function WorkspaceMenuSheet({
   }
 
   const primary: ReactNode[] = [];
+  if (actions.newSession) {
+    const newSession = actions.newSession;
+    primary.push(
+      <button
+        key="new"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newSession)}
+      >
+        <SquarePenIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
+      </button>,
+    );
+  }
+  if (actions.newWorktreeSession) {
+    const newWorktreeSession = actions.newWorktreeSession;
+    primary.push(
+      <button
+        key="worktree"
+        type="button"
+        role="menuitem"
+        className={ITEM_BUTTON_CLASS}
+        onClick={() => runAction(newWorktreeSession)}
+      >
+        <GitForkIcon aria-hidden="true" />
+        <span className="min-w-0 flex-1 truncate">
+          {t('sidebar.newWorktreeTask')}
+        </span>
+      </button>,
+    );
+  }
   if (actions.rename) {
     const rename = actions.rename;
     primary.push(
@@ -200,38 +232,6 @@ export function WorkspaceMenuSheet({
         <TerminalIcon aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate">
           {t('sidebar.openWorkspaceTerminal')}
-        </span>
-      </button>,
-    );
-  }
-  if (actions.newSession) {
-    const newSession = actions.newSession;
-    primary.push(
-      <button
-        key="new"
-        type="button"
-        role="menuitem"
-        className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newSession)}
-      >
-        <SquarePenIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">{t('sidebar.newTask')}</span>
-      </button>,
-    );
-  }
-  if (actions.newWorktreeSession) {
-    const newWorktreeSession = actions.newWorktreeSession;
-    primary.push(
-      <button
-        key="worktree"
-        type="button"
-        role="menuitem"
-        className={ITEM_BUTTON_CLASS}
-        onClick={() => runAction(newWorktreeSession)}
-      >
-        <GitForkIcon aria-hidden="true" />
-        <span className="min-w-0 flex-1 truncate">
-          {t('sidebar.newWorktreeTask')}
         </span>
       </button>,
     );

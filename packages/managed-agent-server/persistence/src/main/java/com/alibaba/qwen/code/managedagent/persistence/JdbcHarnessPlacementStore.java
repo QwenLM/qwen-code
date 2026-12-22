@@ -308,15 +308,14 @@ public class JdbcHarnessPlacementStore
         Set<SessionKey> held = new HashSet<>();
         for (int from = 0; from < all.size(); from += BATCH) {
             List<SessionKey> batch = all.subList(from, Math.min(all.size(), from + BATCH));
-            List<Object> arguments = new ArrayList<>(batch.size() * 2);
-            batch.forEach(session -> {
-                arguments.add(session.tenantId());
-                arguments.add(session.sessionId());
-            });
-            // OR equality groups keep the optimizer on the primary key; a wide row-constructor IN may not.
+            Map<String, List<String>> ids = new HashMap<>();
+            batch.forEach(session -> ids.computeIfAbsent(session.tenantId(), tenant -> new ArrayList<>())
+                    .add(session.sessionId()));
+            List<Object> arguments = new ArrayList<>(batch.size() + ids.size());
+            // Per-tenant IN lists keep the optimizer on the business key; a wide row-constructor IN may not.
             jdbc.query("SELECT m.tenant_id, m.session_id FROM ma_session m WHERE m.is_harness_pull_held = 1"
-                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND ("
-                    + String.join(" OR ", Collections.nCopies(batch.size(), "(m.tenant_id = ? AND m.session_id = ?)")) + ")",
+                    + " AND m.harness_placement_state <> 'RELEASED' AND " + LIVE + " = 1 AND "
+                    + AgentStoreRows.keysByTenant("m.tenant_id", "m.session_id", ids, arguments),
                     (RowCallbackHandler) row -> held.add(new SessionKey(row.getString(1), row.getString(2))),
                     arguments.toArray());
         }

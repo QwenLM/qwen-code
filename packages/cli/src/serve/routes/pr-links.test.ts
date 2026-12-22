@@ -77,6 +77,65 @@ it('restores an omitted zero only for a current thread sample', () => {
   expect(count(observedAt, 3)).toBe(3);
   expect(count('2026-11-30T00:00:00.000Z', 3)).toBeUndefined();
   expect(count(undefined, 3)).toBeUndefined();
+  const truncated = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      isDraft: false,
+      unresolvedReviewThreadsTruncated: true,
+    },
+  });
+  expect(truncated?.activity).toMatchObject({
+    isDraft: false,
+    unresolvedReviewThreads: 0,
+    unresolvedReviewThreadsTruncated: true,
+  });
+});
+
+it('forwards headSha, verification, and cleared review decisions in safePrLink activity', () => {
+  const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+  const at = '2026-12-19T00:05:00.000Z';
+  const verification = {
+    status: 'failed' as const,
+    reason: 'findings' as const,
+    headSha: 'a1b2c3d',
+    updatedAt: at,
+  };
+  const link = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: {
+      observedAt: at,
+      commentsObservedAt: at,
+      headSha,
+      isDraft: false,
+      mergeStateStatus: 'clean',
+      reviewDecision: 'approved',
+      checks: 'passing',
+      mergeable: 'mergeable',
+      verification,
+    },
+  });
+  expect(link?.activity).toMatchObject({
+    headSha,
+    isDraft: false,
+    mergeStateStatus: 'clean',
+    reviewDecision: 'approved',
+    commentsObservedAt: at,
+    checks: 'passing',
+    mergeable: 'mergeable',
+    unresolvedReviewThreads: 0,
+    unresolvedReviewThreadsTruncated: false,
+    verification,
+  });
+  const cleared = safePrLink(task.sessionId, {
+    number: 42,
+    url: 'https://github.com/o/r/pull/42',
+    activity: { observedAt: at, checks: 'passing' },
+  });
+  expect(cleared?.activity?.reviewDecision).toBeNull();
 });
 
 describe('Verify-only links', () => {
