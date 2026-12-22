@@ -5162,6 +5162,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.paused': '已暫停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
   'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
@@ -6750,6 +6751,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
+  'settings.models.externalChangeNotice':
+    '此設定已在其他位置更新。你的修改已保留，儲存前請核對。',
   'settings.models.saved': '已儲存',
   'settings.label.advisorModel': '顧問模型',
   'settings.label.serve.newSessionModel': '新主工作階段模型',
@@ -7009,6 +7012,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄語',
   'settings.option.general.displayLanguage.ja': '日語',
+  'settings.option.general.displayLanguage.ko': '韓語',
   'settings.label.general.preventSystemSleep': '執行時防止系統睡眠',
   'settings.description.general.preventSystemSleep':
     '當 Qwen Code 正在流式生成模型回覆或執行工具時防止系統睡眠。空閒輸入狀態和權限確認狀態不會阻止睡眠。',

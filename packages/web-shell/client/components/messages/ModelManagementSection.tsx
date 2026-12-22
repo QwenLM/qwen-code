@@ -733,6 +733,9 @@ export function ModelManagementSection({
   const [openDialogTarget, setOpenDialogTarget] = useState<{
     rowKey: string;
     configKey?: string;
+    authType?: string;
+    modelId?: string;
+    scope?: 'user' | 'workspace';
   } | null>(null);
   const lastDialogEntryRef = useRef<ModelProviderEditDialogEntry | undefined>(
     undefined,
@@ -832,14 +835,32 @@ export function ModelManagementSection({
   })();
   const hasProviderError = normalizedWarnings.some((item) => item.isError);
 
-  const activeDialogEntry = openDialogTarget
-    ? entries.find(
+  const activeDialogEntry = (() => {
+    if (!openDialogTarget) return undefined;
+    const directMatch = entries.find(
+      (entry) =>
+        (openDialogTarget.configKey !== undefined &&
+          entry.configuration?.key === openDialogTarget.configKey) ||
+        entry.rowKey === openDialogTarget.rowKey,
+    );
+    if (directMatch) return directMatch;
+    if (
+      openDialogTarget.configKey !== undefined &&
+      openDialogTarget.authType &&
+      openDialogTarget.modelId
+    ) {
+      const logicalMatches = entries.filter(
         (entry) =>
-          (openDialogTarget.configKey !== undefined &&
-            entry.configuration?.key === openDialogTarget.configKey) ||
-          entry.rowKey === openDialogTarget.rowKey,
-      )
-    : undefined;
+          entry.configuration?.authType === openDialogTarget.authType &&
+          entry.configuration?.modelId === openDialogTarget.modelId &&
+          (!openDialogTarget.scope ||
+            !entry.configuration?.scope ||
+            entry.configuration.scope === openDialogTarget.scope),
+      );
+      if (logicalMatches.length === 1) return logicalMatches[0];
+    }
+    return undefined;
+  })();
   const dialogEntryPayload: ModelProviderEditDialogEntry | undefined =
     activeDialogEntry
       ? {
@@ -1095,6 +1116,9 @@ export function ModelManagementSection({
                   setOpenDialogTarget({
                     rowKey: entry.rowKey,
                     configKey: entry.configuration?.key,
+                    authType: entry.configuration?.authType,
+                    modelId: entry.configuration?.modelId,
+                    scope: entry.configuration?.scope,
                   })
                 }
                 onSelect={() =>

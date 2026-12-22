@@ -20,8 +20,22 @@ import {
   findModelConfiguration,
   findModelConfigurationForDeletion,
   listModelConfigurations,
-  updateModelContextWindow,
 } from './model-configuration.js';
+import { planModelConfigurationPatch } from './model-configuration-edit.js';
+
+function applyContextWindowPatch(
+  loaded: ReturnType<typeof loadSettings>,
+  key: string,
+  contextWindowSize: number | null,
+  assertGenerationOpen?: () => void,
+): 'user' | 'workspace' | undefined {
+  const plan = planModelConfigurationPatch(loaded, key, {
+    contextWindowSize,
+  });
+  if (!plan.ok) return undefined;
+  loaded.setValues(plan.writes, undefined, assertGenerationOpen);
+  return plan.settingScope === SettingScope.Workspace ? 'workspace' : 'user';
+}
 
 let temp: string;
 let previousHome: string | undefined;
@@ -179,7 +193,7 @@ describe('persisted model configuration', () => {
       expect(
         configs.map(({ authType, modelId }) => ({ authType, modelId })),
       ).toEqual([{ authType: 'gemini', modelId: 'g' }]);
-      expect(updateModelContextWindow(load(), configs[0]!.key, 32768)).toBe(
+      expect(applyContextWindowPatch(load(), configs[0]!.key, 32768)).toBe(
         'user',
       );
       expect(read().modelProviders).toEqual({
@@ -348,7 +362,7 @@ describe('persisted model configuration', () => {
           'utf8',
         );
         expect(
-          updateModelContextWindow(loaded, configs[0]!.key, 65536),
+          applyContextWindowPatch(loaded, configs[0]!.key, 65536),
         ).toBeUndefined();
         expect(fs.readFileSync(path.join(temp, 'settings.json'), 'utf8')).toBe(
           before,
@@ -391,7 +405,7 @@ describe('persisted model configuration', () => {
         configs.find((model) => model.baseUrl === models[0]!.baseUrl)?.key,
       );
       expect(key).toBeDefined();
-      expect(updateModelContextWindow(load(), key!, 65536)).toBe('user');
+      expect(applyContextWindowPatch(load(), key!, 65536)).toBe('user');
       expect(
         read().modelProviders.openai[0].generationConfig.contextWindowSize,
       ).toBe(65536);
@@ -423,7 +437,7 @@ describe('persisted model configuration', () => {
       );
       try {
         const key = listModelConfigurations(load())[0]!.key;
-        expect(updateModelContextWindow(load(), key, 65536)).toBe(scope);
+        expect(applyContextWindowPatch(load(), key, 65536)).toBe(scope);
         const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
         expect(saved.modelProviders.openai).toEqual([
           {
@@ -479,7 +493,7 @@ describe('persisted model configuration', () => {
 
   it('edits the exact endpoint and resets only the window field', () => {
     const key = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), key, 65536)).toBe('user');
+    expect(applyContextWindowPatch(load(), key, 65536)).toBe('user');
     expect(read().modelProviders.openai[0]).toEqual({
       ...models[0],
       generationConfig: {
@@ -489,7 +503,7 @@ describe('persisted model configuration', () => {
     });
     expect(read().modelProviders.openai.slice(1)).toEqual(models.slice(1));
     expect(read().env).toEqual({ ONE: 'env-secret' });
-    updateModelContextWindow(load(), key, null);
+    applyContextWindowPatch(load(), key, null);
     expect(read().modelProviders.openai[0].generationConfig).toEqual({
       samplingParams: { max_tokens: 4000 },
       customHeaders: { 'X-Secret': 'private' },
@@ -505,9 +519,9 @@ describe('persisted model configuration', () => {
     );
     load();
     const before = fs.readFileSync(filename, 'utf8');
-    expect(updateModelContextWindow(load(), key, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), key, 1)).toBeUndefined();
     const duplicatedKey = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), duplicatedKey, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), duplicatedKey, 1)).toBeUndefined();
     expect(fs.readFileSync(filename, 'utf8')).toBe(before);
   });
   it('does not load untrusted workspace providers or write after generation closes', () => {
@@ -520,7 +534,7 @@ describe('persisted model configuration', () => {
     expect(configs.map((model) => model.modelId)).not.toContain('untrusted');
     const before = read();
     expect(() =>
-      updateModelContextWindow(load(false), configs[0]!.key, 10, () => {
+      applyContextWindowPatch(load(false), configs[0]!.key, 10, () => {
         throw new Error('closed');
       }),
     ).toThrow('closed');

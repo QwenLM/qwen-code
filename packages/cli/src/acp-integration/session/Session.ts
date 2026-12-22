@@ -47,6 +47,7 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/tool-duration.js';
 import { LoopReason } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { SessionToolSpanState } from './session-tool-span.js';
+import { InterimNoticeGate, queueMonitorNotice } from './monitor-notices.js';
 import { createAgentHostToolInvocationGuard } from '@qwen-code/qwen-code-core/agents/workspace-agents/capability.js';
 import {
   getToolResultErrorMessage,
@@ -1523,12 +1524,8 @@ interface QueuedBackgroundNotification extends BackgroundNotificationQueueItem {
 
 /**
  * Projects a queued notification onto the slice the shared admission rule
- * reads. `interim` marks a monitor pulse, which the rule evicts before a
- * terminal result. ACP drops pulses before they are ever queued (see the
- * monitor callback in `#registerBackgroundNotificationCallbacks`), so today it
- * is always false and eviction is plain oldest-unprotected-first. Both the
- * admission decision and the dropped tally run on this projection, so pulse
- * priority takes effect on its own if that filter is ever relaxed.
+ * reads. `interim` marks a running task's notice (ACP queues only MCP Events
+ * ones), which the rule evicts before a terminal result.
  */
 function toAdmissibleNotification(
   item: QueuedBackgroundNotification,
@@ -2314,6 +2311,7 @@ export class Session implements SessionContext {
   private readonly workflowDeletionSeqByRunId = new Map<string, number>();
   #shellStatusChangeCallback: (() => void) | undefined;
   #monitorStatusChangeCallback: (() => void) | undefined;
+  readonly #noticeGate = new InterimNoticeGate();
   private readonly workflowApprovalAbortController = new AbortController();
   private activeTodoPlanRevision?: {
     planId: string;
@@ -11578,39 +11576,20 @@ export class Session implements SessionContext {
     monitorRegistry.setStatusChangeCallback?.(
       this.#monitorStatusChangeCallback,
     );
-    monitorRegistry.setNotificationCallback((displayText, modelText, meta) => {
-      if (meta.status === 'running') {
-        return;
-      }
-
-      const entry = monitorRegistry.get(meta.monitorId);
-      const monitorLabel = entry
-        ? truncateNotificationLabel(entry.description)
-        : undefined;
-      this.#enqueueBackgroundNotification({
-        displayText,
-        modelText,
-        taskId: meta.monitorId,
-        sourceTurnId: meta.sourceTurnId,
-        status: meta.status,
-        kind: 'monitor',
-        continuesTodoStopGuardWorkChain:
+    monitorRegistry.setNotificationCallback((displayText, modelText, meta) =>
+      queueMonitorNotice(
+        this.notificationQueue,
+        monitorRegistry.get(meta.monitorId),
+        { displayText, modelText },
+        meta,
+        () =>
           this.#monitorContinuesTodoStopGuardWorkChain(
             meta.monitorId,
             meta.ownerAgentId,
           ),
-        toolUseId: meta.toolUseId,
-        label: monitorLabel,
-        todoWorkChainId: meta.todoWorkChainId,
-        structured: entry
-          ? {
-              description: monitorLabel,
-              eventCount: meta.eventCount,
-              droppedLines: entry.droppedLines || undefined,
-            }
-          : undefined,
-      });
-    });
+        (item) => this.#enqueueBackgroundNotification(item),
+      ),
+    );
 
     const shellRegistry = this.config.getBackgroundShellRegistry();
     this.#shellStatusChangeCallback = () => {
@@ -12408,6 +12387,7 @@ export class Session implements SessionContext {
         if (nextIndex < 0 || !this.#admitAutomaticTurn()) break;
         const [item] = this.notificationQueue.splice(nextIndex, 1);
         if (!item) break;
+        this.#noticeGate.started(item);
         const goalTurn = this.#admitAutomaticTurn(true)?.goalTurn;
         this.currentAgentNotificationTaskId =
           item.kind === 'agent' ? item.taskId : null;
@@ -12521,7 +12501,7 @@ export class Session implements SessionContext {
     if (this.midTurnHandoff && channelTasks.length === 0) return -1;
     // Independent admission waits for the parent RPC to settle. Do not let
     // an unrelated queue head block the related results that RPC awaits.
-    return this.notificationQueue.findIndex(
+    const index = this.notificationQueue.findIndex(
       (item) =>
         (!this.todoStopGuard.blocksUnrelatedAutomaticTurns ||
           this.#notificationContinuesTodoStopGuardWorkChain(item)) &&
@@ -12530,6 +12510,11 @@ export class Session implements SessionContext {
             (capture) => capture.workChainId === item.todoWorkChainId,
           )),
     );
+    const retry = () => void this.#drainNotificationQueue();
+    const held =
+      index >= 0 &&
+      this.#noticeGate.holds(this.notificationQueue[index]!, retry);
+    return held ? -1 : index;
   }
 
   async #executeBackgroundNotificationPromptInner(
