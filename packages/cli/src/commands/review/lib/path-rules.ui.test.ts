@@ -1,0 +1,166 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, it, expect } from 'vitest';
+import { pathRulesFor, PATH_RULES } from './path-rules.js';
+
+const UI_TITLE = 'User interfaces — usability and accessibility';
+
+describe('pathRulesFor — the UI usability and accessibility rule', () => {
+  it('attaches for production view and stylesheet files and names only them', () => {
+    const out = pathRulesFor([
+      'packages/web-shell/client/components/Composer.tsx',
+      'packages/web-shell/client/styles/Composer.module.css',
+      'src/pay.ts',
+      'packages/web-shell/client/components/Composer.test.tsx',
+    ]);
+    expect(out).toContain(UI_TITLE);
+    expect(out).toContain('packages/web-shell/client/components/Composer.tsx');
+    expect(out).toContain(
+      'packages/web-shell/client/styles/Composer.module.css',
+    );
+    expect(out).not.toContain('src/pay.ts');
+    expect(out).not.toContain('Composer.test.tsx');
+  });
+
+  it.each([
+    // Supported view & stylesheet extensions across stacks.
+    ['src/components/Button.tsx', true],
+    ['src/components/Button.jsx', true],
+    ['src/views/Settings.vue', true],
+    ['src/routes/Inbox.svelte', true],
+    ['src/pages/Home.astro', true],
+    ['src/styles/app.css', true],
+    ['src/styles/Card.module.css', true],
+    ['src/styles/theme.scss', true],
+    ['src/styles/theme.sass', true],
+    ['src/styles/theme.less', true],
+    ['SRC/COMPONENTS/MODAL.TSX', true],
+    // Real feature directories whose names merely contain excluded substrings
+    // must remain governed (segment boundaries matter).
+    ['src/components/build/BuildStatus.tsx', true],
+    ['src/components/test-panel/Panel.tsx', true],
+    ['src/components/latest/Banner.css', true],
+    ['src/components/contest/Card.tsx', true],
+    ['src/components/myvendor/Modal.tsx', true],
+    // Non-UI code and static HTML stay silent.
+    ['src/utils/format.ts', false],
+    ['src/utils/format.js', false],
+    ['src/App.css.d.ts', false],
+    ['docs/dockerfile.html', false],
+    ['templates/email.html', false],
+    ['README.md', false],
+    // GitHub helper scripts are governed by workflow/lane rules, not UI rules.
+    ['.github/scripts/helper.tsx', false],
+    ['.github/actions/setup/render.jsx', false],
+    // Test, story, snapshot, mock, and E2E files stay silent.
+    ['src/components/Button.test.tsx', false],
+    ['src/components/Button.spec.jsx', false],
+    ['src/components/Button.mobile.spec.tsx', false],
+    ['src/components/Button.stories.tsx', false],
+    ['src/components/Button.story.svelte', false],
+    ['src/components/Button.e2e.tsx', false],
+    ['src/components/Button.cy.tsx', false],
+    ['src/components/Button.mock.tsx', false],
+    ['src/components/Button.mocks.tsx', false],
+    ['src/__tests__/App.tsx', false],
+    ['src/__mocks__/Icon.tsx', false],
+    ['src/__stories__/Button.tsx', false],
+    ['src/__snapshots__/Card.tsx', false],
+    ['.storybook/preview.tsx', false],
+    ['packages/web/test/render.tsx', false],
+    ['packages/web/tests/render.tsx', false],
+    ['packages/web/e2e/App.tsx', false],
+    ['cypress/support/mount.tsx', false],
+    ['playwright/index.tsx', false],
+    // Generated, minified, build output, and vendored trees stay silent.
+    ['src/components/Icons.generated.tsx', false],
+    ['public/bootstrap.min.css', false],
+    ['dist/assets/index.css', false],
+    ['coverage/lcov-report/base.css', false],
+    ['src/generated/theme.css', false],
+    ['vendor/ui/modal.css', false],
+    ['third_party/ui/Button.tsx', false],
+    ['node_modules/pkg/index.css', false],
+    ['test/fixtures/Card.tsx', false],
+    ['src/__fixtures__/Card.tsx', false],
+  ])('%s → UI rule matches: %s', (path, expected) => {
+    const uiRule = PATH_RULES.find((r) => r.title === UI_TITLE);
+    expect(uiRule).toBeDefined();
+    expect(uiRule!.matches(path)).toBe(expected);
+  });
+
+  it('stays completely silent on test-only UI diffs', () => {
+    expect(
+      pathRulesFor([
+        'packages/web-shell/client/components/Composer.test.tsx',
+        'packages/web-shell/client/components/Composer.stories.tsx',
+        'packages/web-shell/client/e2e/composer.spec.tsx',
+      ]),
+    ).toBe('');
+  });
+
+  it('covers L1 blockers, anchored L2 suggestions, static-evidence honesty, and L3 exclusions', () => {
+    const out = pathRulesFor(['src/components/Dialog.tsx']);
+    // Diff-scoped & static-evidence discipline.
+    expect(out).toContain(
+      'You are reviewing this diff, not auditing this file',
+    );
+    expect(out).toContain('do not guess rendered layout from CSS');
+    expect(out).toContain('terminal UI (e.g. Ink)');
+    // L1 blockers.
+    expect(out).toContain('Blockers (Critical)');
+    expect(out).toContain(':hover');
+    expect(out).toContain('<div onClick>');
+    expect(out).toContain('aria-label');
+    expect(out).toContain('Escape');
+    expect(out).toContain('unreachable or unrecoverable');
+    expect(out).toContain('empty, loading, error, disabled');
+    expect(out).toContain('Theme or contrast breakage');
+    // L2 anchored suggestions.
+    expect(out).toContain('Recommendations (Suggestion)');
+    expect(out).toContain('Reinventing an existing shared UI primitive');
+    expect(out).toContain('Persistent chrome or redundant surface');
+    // L3 explicit exclusions (prevents subjective nits & unrequested UI additions).
+    expect(out).toContain('Not a finding, ever');
+    expect(out).toContain('Subjective aesthetic preferences');
+    expect(out).toContain('unrequested UI chrome');
+    expect(out).toContain('Favour precision over recall here');
+  });
+
+  it('keeps matcher cost linear on attacker-shaped near-miss UI paths', () => {
+    const BOUND_MS = 250;
+    const msOf = (fn: () => unknown): number => {
+      const t0 = performance.now();
+      fn();
+      return performance.now() - t0;
+    };
+
+    const nearMissDir = `${'testx/'.repeat(40_000)}App.tsx`;
+    const nearMissFile = `${'a.test.'.repeat(20_000)}App.tsx`;
+    const nearMissVendor = `${'vendorx/'.repeat(40_000)}theme.css`;
+
+    expect(msOf(() => pathRulesFor([nearMissDir]))).toBeLessThan(BOUND_MS);
+    expect(msOf(() => pathRulesFor([nearMissFile]))).toBeLessThan(BOUND_MS);
+    expect(msOf(() => pathRulesFor([nearMissVendor]))).toBeLessThan(BOUND_MS);
+  }, 60_000);
+
+  it('caps the heading path list at 10 files and stacks cleanly with other path rules', () => {
+    const many = Array.from({ length: 14 }, (_, i) => `src/ui/Comp${i}.tsx`);
+    const capped = pathRulesFor(many);
+    expect(capped).toContain('src/ui/Comp0.tsx');
+    expect(capped).toContain('src/ui/Comp9.tsx');
+    expect(capped).not.toContain('src/ui/Comp10.tsx');
+    expect(capped).toContain('…and 4 more');
+
+    const mixed = pathRulesFor([
+      'src/ui/Modal.tsx',
+      'src/main/java/com/x/Service.java',
+    ]);
+    expect(mixed).toContain(UI_TITLE);
+    expect(mixed).toContain('Java / JVM performance');
+  });
+});

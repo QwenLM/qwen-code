@@ -166,17 +166,24 @@ describe('agent-prompt nested project rule scoping', () => {
     const chunk1 = buildChunkAgentPrompt(plan, 1, COMBINED_RULES);
     expect(chunk1).toContain('- root project rule');
     expect(chunk1).toContain('- web-shell ux rule');
+    expect(chunk1).toContain('User interfaces — usability and accessibility');
     expect(chunk1).not.toContain('- managed-agent java rule');
 
     const chunk2 = buildChunkAgentPrompt(plan, 2, COMBINED_RULES);
     expect(chunk2).toContain('- root project rule');
     expect(chunk2).toContain('- managed-agent java rule');
     expect(chunk2).not.toContain('- web-shell ux rule');
+    expect(chunk2).not.toContain(
+      'User interfaces — usability and accessibility',
+    );
 
     const chunk3 = buildChunkAgentPrompt(plan, 3, COMBINED_RULES);
     expect(chunk3).toContain('- root project rule');
     expect(chunk3).not.toContain('- web-shell ux rule');
     expect(chunk3).not.toContain('- managed-agent java rule');
+    expect(chunk3).not.toContain(
+      'User interfaces — usability and accessibility',
+    );
   });
 
   it('scopes invariant and per-chunk reverse-audit briefs while keeping verify unfiltered', () => {
