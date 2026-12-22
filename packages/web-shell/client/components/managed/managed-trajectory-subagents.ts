@@ -79,7 +79,6 @@ export interface ManagedSubagentToolTimingsResult {
 export interface ManagedSubagentProjection {
   readonly framesByParentKey: ReadonlyMap<string, DaemonEvent[]>;
   readonly labelByParentKey: ReadonlyMap<string, string>;
-  readonly childToolTargets: ReadonlyMap<string, ManagedToolDetailsTarget>;
   readonly projectedChildSessionIds: ReadonlySet<string>;
 }
 
@@ -89,10 +88,6 @@ export interface ChildEventProjectionContext {
   readonly parentCallId: string;
   readonly resolvedToolName?: string;
   readonly scopedCallId?: string;
-  readonly onChildToolTarget: (
-    scopedItemId: string,
-    target: ManagedToolDetailsTarget,
-  ) => void;
 }
 
 export interface ProjectManagedSubagentsDeps {
@@ -271,7 +266,7 @@ export function normalizeSubagentLabel(
 }
 
 /**
- * Constructs `<label>-<parentCallId>` so `buildTrajectory.resolveParentToolCallId`
+ * Constructs `<label>-<parentCallId>` so `buildTrajectory.resolveParentTool`
  * always resolves to `parentCallId` even if another tool call on the page shares
  * a hyphenated suffix with `label`.
  */
@@ -485,7 +480,6 @@ async function resolveChildSessions(
 const EMPTY_PROJECTION: ManagedSubagentProjection = {
   framesByParentKey: new Map(),
   labelByParentKey: new Map(),
-  childToolTargets: new Map(),
   projectedChildSessionIds: new Set(),
 };
 
@@ -514,7 +508,6 @@ export async function projectManagedSubagents(
 
   const framesByParentKey = new Map<string, DaemonEvent[]>();
   const labelByParentKey = new Map<string, string>();
-  const childToolTargets = new Map<string, ManagedToolDetailsTarget>();
   const projectedChildSessionIds = new Set<string>();
 
   await runPool(children, SUBAGENT_FETCH_CONCURRENCY, async (child) => {
@@ -621,9 +614,6 @@ export async function projectManagedSubagents(
         parentCallId: child.parentCallId,
         ...(resolvedToolName !== undefined ? { resolvedToolName } : {}),
         ...(scopedCallId !== undefined ? { scopedCallId } : {}),
-        onChildToolTarget: (scopedItemId, target) => {
-          childToolTargets.set(scopedItemId, target);
-        },
       });
       if (produced.length === 0) continue;
       frames.push(...produced);
@@ -728,7 +718,6 @@ export async function projectManagedSubagents(
   return {
     framesByParentKey,
     labelByParentKey,
-    childToolTargets,
     projectedChildSessionIds,
   };
 }

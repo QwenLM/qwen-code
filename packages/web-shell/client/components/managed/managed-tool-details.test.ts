@@ -227,13 +227,7 @@ it('routes scoped child tool targets to the child session and raw item id', asyn
     'parent-1',
     'client-1',
     '[cut]',
-    {
-      stripTurnPrefix: false,
-      resolveTarget: (key) =>
-        key === 'managed-child:item:child-9:item-4'
-          ? { sessionId: 'child-9', itemId: 'item-4' }
-          : undefined,
-    },
+    { stripTurnPrefix: false },
   );
   const signal = new AbortController().signal;
 

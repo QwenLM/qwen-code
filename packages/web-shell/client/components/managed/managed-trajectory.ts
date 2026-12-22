@@ -41,7 +41,6 @@ import type {
   ManagedDiagnosticStats,
   ManagedDiagnosticTurnTimingItem,
 } from './managed-agent-provider';
-import type { ManagedToolDetailsTarget } from './managed-tool-details';
 import {
   childScopedCallId,
   childScopedItemId,
@@ -133,10 +132,6 @@ export interface ManagedTrajectoryOptions {
   subagents?: boolean;
   /** Invoked with the latest stats envelope read alongside a transcript page. */
   onStatsRead?: (stats: ManagedDiagnosticStats | undefined) => void;
-  /** Invoked with scoped child tool targets so on-demand tool-details loads hit the child session. */
-  onChildToolTargets?: (
-    targets: ReadonlyMap<string, ManagedToolDetailsTarget>,
-  ) => void;
 }
 
 export interface ManagedTrajectoryBootstrap {
@@ -212,13 +207,9 @@ function childTranscriptIdentity(
   data: Record<string, unknown>,
   childSessionId: string,
   includePartSegment: boolean,
-): {
-  readonly identity?: Record<string, unknown>;
-  readonly scopedItemId?: string;
-  readonly rawItemId?: string;
-} {
+): Record<string, unknown> | undefined {
   const rawItemId = data['itemId'];
-  if (typeof rawItemId !== 'string' || rawItemId.length === 0) return {};
+  if (typeof rawItemId !== 'string' || rawItemId.length === 0) return undefined;
   const scopedItemId = childScopedItemId(childSessionId, rawItemId);
   const partId = includePartSegment ? data['contentPartId'] : undefined;
   const segment =
@@ -226,12 +217,8 @@ function childTranscriptIdentity(
       ? childScopedSegmentId(childSessionId, rawItemId, partId)
       : scopedItemId;
   return {
-    scopedItemId,
-    rawItemId,
-    identity: {
-      'qwen.session.recordId': scopedItemId,
-      qwenTranscript: { segmentId: segment, sourceRecordIds: [scopedItemId] },
-    },
+    'qwen.session.recordId': scopedItemId,
+    qwenTranscript: { segmentId: segment, sourceRecordIds: [scopedItemId] },
   };
 }
 
@@ -244,7 +231,7 @@ function textFrames(
   const text = data['text'];
   if (typeof text !== 'string' || text.length === 0) return [];
   const identity = child
-    ? childTranscriptIdentity(data, child.childSessionId, true).identity
+    ? childTranscriptIdentity(data, child.childSessionId, true)
     : transcriptIdentity(data);
   const meta = child
     ? { ...(identity ?? {}), parentToolCallId: child.parentCallId }
@@ -303,19 +290,9 @@ function toolFrame(
       : typeof rawToolName === 'string' && rawToolName.length > 0
         ? rawToolName
         : resolvedToolName;
-  let identity: Record<string, unknown> | undefined;
-  if (child) {
-    const scoped = childTranscriptIdentity(data, child.childSessionId, false);
-    identity = scoped.identity;
-    if (scoped.scopedItemId && scoped.rawItemId) {
-      child.onChildToolTarget(scoped.scopedItemId, {
-        sessionId: child.childSessionId,
-        itemId: scoped.rawItemId,
-      });
-    }
-  } else {
-    identity = transcriptIdentity(data);
-  }
+  const identity = child
+    ? childTranscriptIdentity(data, child.childSessionId, false)
+    : transcriptIdentity(data);
   const meta = child
     ? { ...(identity ?? {}), parentToolCallId: child.parentCallId }
     : subagentType
@@ -432,7 +409,7 @@ function contextCompactedFrames(
   const after = `${result.newTokenCountIsEstimated ? '~' : ''}${result.newTokenCount}`;
   const warning = result.warning ? `\n⚠️ ${result.warning}` : '';
   const identity = child
-    ? childTranscriptIdentity(data, child.childSessionId, false).identity
+    ? childTranscriptIdentity(data, child.childSessionId, false)
     : transcriptIdentity(data);
   return [
     sessionUpdateFrame(
@@ -1045,9 +1022,6 @@ async function readManagedTrajectoryPage(
           projectChildEvent: projectChildManagedEvent,
         })
       : undefined;
-  if (subagentProjection && subagentProjection.childToolTargets.size > 0) {
-    options.onChildToolTargets?.(subagentProjection.childToolTargets);
-  }
 
   const resolvedToolNames = new Map<string, string>();
   for (const [key, name] of toolNames) {

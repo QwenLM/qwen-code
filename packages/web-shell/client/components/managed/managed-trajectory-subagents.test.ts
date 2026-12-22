@@ -13,11 +13,10 @@ import {
 import {
   buildSafeSubagentId,
   childScopedCallId,
-  childScopedItemId,
+  decodeChildScopedItemId,
   MAX_SUBAGENT_CHILDREN_PER_PAGE,
   normalizeSubagentLabel,
 } from './managed-trajectory-subagents';
-import type { ManagedToolDetailsTarget } from './managed-tool-details';
 import { buildTrajectory } from '../../trajectory/buildTrajectory';
 import { projectTrajectoryWindow } from '../../trajectory/projectTrajectoryWindow';
 import { buildTimeline } from '../../trajectory/buildTimeline';
@@ -439,16 +438,10 @@ describe('managed trajectory subagent hierarchy projection', () => {
       ),
     });
 
-    const targets = new Map<string, ManagedToolDetailsTarget>();
     const bootstrap = await readManagedTrajectoryBootstrap(
       provider,
       'sess-parent',
       { clientId: 'c1' },
-      {
-        onChildToolTargets: (map) => {
-          for (const [k, v] of map) targets.set(k, v);
-        },
-      },
     );
 
     const trajectory = buildTrajectory(
@@ -505,7 +498,7 @@ describe('managed trajectory subagent hierarchy projection', () => {
     expect(timeline?.spans.filter((s) => s.lane === 2)).toHaveLength(2);
 
     expect(
-      targets.get(childScopedItemId('sess-child-1', 'item-child-read')),
+      decodeChildScopedItemId(childTool.block.sourceRecordIds?.[0] ?? ''),
     ).toEqual({
       sessionId: 'sess-child-1',
       itemId: 'item-child-read',

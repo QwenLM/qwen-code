@@ -15,20 +15,15 @@ export function managedToolDetailsLoader(
   sessionId: string,
   clientId: string,
   truncatedLabel: string,
-  options?: {
-    stripTurnPrefix?: boolean;
-    resolveTarget?: (callId: string) => ManagedToolDetailsTarget | undefined;
-  },
+  options?: { stripTurnPrefix?: boolean },
 ): ToolDetailsLoader {
   const stripTurnPrefix = options?.stripTurnPrefix ?? true;
-  const resolveTarget = options?.resolveTarget;
   return async (callId, signal) => {
-    const decoded = decodeChildScopedItemId(callId);
-    if (!decoded && callId.startsWith('managed-child:')) {
+    const target = decodeChildScopedItemId(callId);
+    if (!target && callId.startsWith('managed-child:')) {
       // Never send a synthetic trajectory ID to the parent session.
       return {};
     }
-    const target = decoded ?? resolveTarget?.(callId);
     const targetSessionId = target ? target.sessionId : sessionId;
     const itemId = target
       ? target.itemId

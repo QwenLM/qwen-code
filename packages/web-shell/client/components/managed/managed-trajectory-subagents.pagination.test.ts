@@ -204,19 +204,21 @@ describe('managed trajectory subagent cross-page and lookup bounds', () => {
     };
 
     const getTranscript = vi.fn(
-      async (sid: string, opts?: { before?: string }) => {
+      async (sid: string, opts?: { before?: string; limit?: number }) => {
         if (sid === 'sess-parent') {
           return opts?.before === 'cur-0' ? olderParent : latestParent;
         }
         return childTranscript;
       },
     );
-    const listAgentTrace = vi.fn(async () => ({
-      items: [traceItem('task-straddle', 'child-straddle', 'Long worker')],
-      hasMore: false,
-      nextCursor: null,
-      partial: false,
-    }));
+    const listAgentTrace = vi.fn(
+      async (_sid: string, _opts?: { limit?: number }) => ({
+        items: [traceItem('task-straddle', 'child-straddle', 'Long worker')],
+        hasMore: false,
+        nextCursor: null,
+        partial: false,
+      }),
+    );
 
     const provider = {
       storageKey: 'straddle',
@@ -246,10 +248,13 @@ describe('managed trajectory subagent cross-page and lookup bounds', () => {
     });
 
     // Older page saw call_straddle was already projected on latest page: zero duplicate fetches.
-    expect(
-      getTranscript.mock.calls.filter(([sid]) => sid === 'child-straddle'),
-    ).toHaveLength(1);
+    const childFetches = getTranscript.mock.calls.filter(
+      ([sid]) => sid === 'child-straddle',
+    );
+    expect(childFetches).toHaveLength(1);
+    expect(childFetches[0]?.[1]?.limit).toBe(100);
     expect(listAgentTrace).toHaveBeenCalledTimes(1);
+    expect(listAgentTrace.mock.calls[0]?.[1]?.limit).toBe(50);
 
     const trajectory = buildTrajectory(
       projectTrajectoryWindow([...pageOlder.events, ...pageLatest.events]),

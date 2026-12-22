@@ -43,17 +43,17 @@
 - 并行读取 `provider.getTranscript(childSessionId, { limit: 100 })` 与（开启 `modelStats` 时的）`readManagedTrajectoryStats(provider, childSessionId)`；若子转录含工具调用且开启 `toolTiming`，再读取 `readToolTimings(provider, childSessionId, ..., pageBudget = 2)`。
 - `listAgentTrace`、`tasks.get` 或任一子会话读取失败时优雅降级，绝不拖垮父会话轨迹页。
 - 仅在具体父发起调用的工具帧（`tool_call` / `tool_call_update`）上标记 `_meta.subagentType = label`，使另一回合复用同一原始 `callId` 的工具不会获得该标签；子工具行本身不标记 `subagentType`，从而保留 `read_file`、`edit`、`run_shell_command` 各自的图标。
-- 标签清洗会折叠空白、去除 `#`（防止破坏 `promptId` 分隔）、截断至 48 字符，缺省回退为 `'workflow'` 或 `'subagent'`；若 `${label}-${parentCallId}` 的任意连字符后缀与同页其他 `parentCallId` 冲突，则将标签中的 `-` 替换为空格，保证 `resolveParentToolCallId` 数学上无歧义。
+- 标签清洗会折叠空白、去除 `#`（防止破坏 `promptId` 分隔）、截断至 48 字符，缺省回退为 `'workflow'` 或 `'subagent'`；若 `${label}-${parentCallId}` 的任意连字符后缀与同页其他 `parentCallId` 冲突，则将标签中的 `-` 替换为空格，保证 `resolveParentTool` 数学上无歧义。
 - 为子会话转录事件统一标记 `_meta.parentToolCallId = parentCallId`：
   - **跳过** `'accepted'` 与 `'user_shell'`，避免子提示词在父轨迹中打开虚假的顶层回合（`sdk-protocol` 对 `user` 块忽略 `parentToolCallId`）。
   - **保留** `assistant_delta`、`assistant_thought`、`context_compacted` 以及 `tool_requested` / `tool_started` / `tool_completed`。
-  - 对子 `transcriptIdentity`（`managed-child:${encodeURIComponent(childSessionId)}:${encodeURIComponent(rawItemId)}`）与子 `toolCallId`（`${encodeURIComponent(childSessionId)}/${encodeURIComponent(rawCallId)}`，当子会话在不同持久化条目间复用调用 ID 时追加 `~${encodeURIComponent(occurrenceKey)}`）做确定性隔离，确保即使父子原始调用 ID 相同或加载更早父页拼接后也绝不碰撞。
+  - 对子 `transcriptIdentity`（`managed-child:item:${encodeURIComponent(childSessionId)}:${encodeURIComponent(rawItemId)}`，文本分片片段用 `managed-child:seg:…:${encodeURIComponent(partId)}`）与子 `toolCallId`（`${encodeURIComponent(childSessionId)}/${encodeURIComponent(rawCallId)}`，当子会话在不同持久化条目间复用调用 ID 时追加 `~${encodeURIComponent(occurrenceKey)}`）做确定性隔离，确保即使父子原始调用 ID 相同或加载更早父页拼接后也绝不碰撞。
 - 从子会话 `stats.statistics.recent[]`（`source === 'main'`）投影子模型请求计时帧：
   - 发出 `kind: 'request'` 计时帧，携带 `subagentId = `${label}-${parentCallId}``与带子会话前缀的`qwen.session.recordId`。
   - 按子转录时间戳锚定位置；若子会话尚未产出任何转录块（例如首次模型请求即失败），锚定到子帧切片头部，仍能在第 2 泳道与 `subagentSummary` 中看到。
   - **绝不**为子请求发出 `singleRequestUsageFrame`，避免子会话 token 污染父会话主请求行。
 - 在每个子工具的最后一帧之后紧随发出子工具计时帧，携带 `callId = scopedCallId`、`subagentId` 与不含 `#` 的 `promptId`。
-- 将每个子会话的投影帧切片插入到对应父工具调用最后一帧之后（`order: 2`，紧随父工具自身计时帧 `order: 1` 之后）。
+- 将每个子会话的投影帧切片插入到对应父工具调用最后一帧之后（`order: 1`，紧随父工具自身计时帧 `order: 0` 之后；父会话主请求插入用 `order: 2`，回合阶段用 `order: -1`）。子切片内部，子工具计时帧用 `order: 0`，子请求插入用 `order: 1`。
 
 ### 3. 共享轨迹与工具详情调整
 

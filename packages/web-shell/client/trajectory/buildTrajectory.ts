@@ -50,9 +50,10 @@ const INJECTED_USER_SOURCES: ReadonlySet<string> = new Set([
  * uses an empty middle (`<session>########<n>`). Same test core applies in
  * `openaiLogger`, kept in step with it.
  *
- * This is the only marker a tool timing frame carries: `logToolCall` does not
- * expand subagent identity, so unlike a request frame there is no
- * `subagentId` field to read.
+ * This is the only marker a daemon tool timing frame carries: `logToolCall`
+ * does not expand subagent identity. Managed projection stamps `subagentId` on
+ * the child tool frames it splices in, so readers prefer that field and fall
+ * back to the prompt id.
  */
 function subagentIdFromPromptId(promptId?: string): string | undefined {
   if (promptId === undefined) return undefined;
