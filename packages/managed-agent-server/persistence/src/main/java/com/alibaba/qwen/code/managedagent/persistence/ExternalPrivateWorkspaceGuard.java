@@ -147,7 +147,11 @@ final class ExternalPrivateWorkspaceGuard {
             String privateOwner = decoded.privateOwnerActorId();
             return privateOwner == null || (actorId != null && privateOwner.equals(actorId));
         } catch (RuntimeException unreadable) {
-            return false;
+            // A registration that cannot be decoded declares no private owner;
+            // keeping it visible lets the admission and decode paths return
+            // their existing non-retryable refusal rather than folding it into
+            // another actor's hidden private Workspace.
+            return true;
         }
     }
 }

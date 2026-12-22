@@ -61,12 +61,18 @@ public class ExternalOwnerRecoveryService {
         if (declarer == null) {
             return false;
         }
-        if (!workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())
-                || !repository.isOwnerSelfRecoveryEligible(session.tenantId(), actorId, binding.getStorageId())) {
+        try {
+            if (!workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())
+                    || !repository.isOwnerSelfRecoveryEligible(session.tenantId(), actorId, binding.getStorageId())) {
+                return false;
+            }
+            return declarer.hasRecoverableExternalBinding(
+                    session.tenantId(), session.sessionId(), binding.getWorkspaceId(), binding.getStorageId());
+        } catch (RuntimeException unavailable) {
+            // The recovery capability projection must never fail the Session
+            // list or recovery query; unreadable state withholds only the action.
             return false;
         }
-        return declarer.hasRecoverableExternalBinding(
-                session.tenantId(), session.sessionId(), binding.getWorkspaceId(), binding.getStorageId());
     }
 
     public ExternalReattachResult confirmReattach(String tenantId, String actorId,

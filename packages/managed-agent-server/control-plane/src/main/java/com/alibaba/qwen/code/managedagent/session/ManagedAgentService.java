@@ -104,6 +104,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -165,8 +166,9 @@ public class ManagedAgentService implements UserMessagePolicy {
     private BooleanSupplier webTerminalEnabled = () -> false;
     private BooleanSupplier externalWebTerminalEnabled = () -> false;
     private BooleanSupplier externalUserShellEnabled = () -> false;
-    private Predicate<SessionRecord> terminalPlacementCapable = session -> false;
-    private Predicate<SessionRecord> externalUserShellPlacementCapable = session -> false;
+    private Predicate<SessionRecord> localTerminalPlacementCapable = session -> false;
+    private Function<SessionRecord, WorkspaceRuntimeResolver.ExternalTerminalHints>
+            externalTerminalHints = session -> new WorkspaceRuntimeResolver.ExternalTerminalHints(false, false);
     private Predicate<SessionRecord> externalBindingPlacement = session -> false;
 
     @Autowired
@@ -196,8 +198,8 @@ public class ManagedAgentService implements UserMessagePolicy {
                     WorkspaceRuntimeResolver> resolvers) {
         var resolver = resolvers.getIfAvailable();
         if (resolver != null) {
-            terminalPlacementCapable = resolver::terminalCapable;
-            externalUserShellPlacementCapable = resolver::externalUserShellCapable;
+            localTerminalPlacementCapable = resolver::localTerminalCapable;
+            externalTerminalHints = resolver::externalTerminalHints;
             externalBindingPlacement = session -> session.workspace() != null
                     && resolver.isExternalBinding(session.workspace());
         }
@@ -2073,19 +2075,29 @@ public class ManagedAgentService implements UserMessagePolicy {
         Boolean terminal = terminalOn ? false : null;
         Boolean userShell = userShellOn ? false : null;
         if (shellAllowed && (terminalOn || userShellOn)) {
-            boolean externalPlacement = externalBindingPlacement.test(session);
-            Boolean terminalCapable = null;
-            if (terminalOn && (externalPlacement ? extTerminalOn : localTerminalOn)) {
-                terminalCapable = terminalPlacementCapable.test(session);
-                terminal = terminalCapable;
-            }
-            if (userShellOn) {
-                boolean localShell = localTerminalOn && !externalPlacement;
-                if (localShell && terminalCapable == null) {
-                    terminalCapable = terminalPlacementCapable.test(session);
+            if (externalBindingPlacement.test(session)) {
+                if ((terminalOn && extTerminalOn) || (userShellOn && extUserShellOn)) {
+                    WorkspaceRuntimeResolver.ExternalTerminalHints hints =
+                            externalTerminalHints.apply(session);
+                    if (terminalOn && extTerminalOn) {
+                        terminal = hints.terminal();
+                    }
+                    if (userShellOn && extUserShellOn) {
+                        userShell = hints.userShell();
+                    }
                 }
-                userShell = (localShell && Boolean.TRUE.equals(terminalCapable))
-                        || (extUserShellOn && externalUserShellPlacementCapable.test(session));
+            } else {
+                Boolean terminalCapable = null;
+                if (terminalOn && localTerminalOn) {
+                    terminalCapable = localTerminalPlacementCapable.test(session);
+                    terminal = terminalCapable;
+                }
+                if (userShellOn && localTerminalOn) {
+                    if (terminalCapable == null) {
+                        terminalCapable = localTerminalPlacementCapable.test(session);
+                    }
+                    userShell = Boolean.TRUE.equals(terminalCapable);
+                }
             }
         }
         return new WebShellSession(

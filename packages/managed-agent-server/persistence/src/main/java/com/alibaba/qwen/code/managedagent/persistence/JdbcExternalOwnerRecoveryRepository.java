@@ -217,15 +217,14 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
         if (tenantId == null || actorId == null || storageId == null || externalRegistrations == null) {
             return false;
         }
-        try {
-            return externalRegistrations.find(tenantId, storageId)
-                    .map(reg -> !reg.ephemeral()
-                            && reg.ownerSelfRecovery()
-                            && actorId.equals(reg.privateOwnerActorId()))
-                    .orElse(false);
-        } catch (RuntimeException unreadable) {
-            return false;
-        }
+        // The registration read translates infrastructure and decode failures
+        // into retryable 503s; propagating them keeps a transient outage from
+        // being reported as a permanent ineligibility.
+        return externalRegistrations.find(tenantId, storageId)
+                .map(reg -> !reg.ephemeral()
+                        && reg.ownerSelfRecovery()
+                        && actorId.equals(reg.privateOwnerActorId()))
+                .orElse(false);
     }
 
     @Override

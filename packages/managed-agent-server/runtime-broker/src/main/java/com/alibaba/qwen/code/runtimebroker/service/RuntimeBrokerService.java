@@ -1034,7 +1034,7 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
             String executionCallId, String payloadJson,
             String publicationId, String publicationToken) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId, "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         CompletionStage<ToolExecutionRecord> started = observationCoordinator.requireRequestSession(harnessSessionId, runtimeSessionId)
                 .thenCompose(context -> {
                     context.lock();
@@ -1809,8 +1809,8 @@ public final class RuntimeBrokerService implements AutoCloseable, RuntimeBrokerO
     }
 
     private String nextExecutionId() {
-        return BrokerValues.requireId(executionIdSupplier.get(),
-                "executionCallId");
+        return TerminalHolds.checkedExecutionCallId(
+                executionIdSupplier.get());
     }
 
     private boolean shouldDriveDispatch(ToolExecutionRecord record) {

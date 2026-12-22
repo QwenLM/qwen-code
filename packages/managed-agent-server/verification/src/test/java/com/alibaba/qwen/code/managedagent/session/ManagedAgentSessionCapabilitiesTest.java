@@ -306,8 +306,11 @@ class ManagedAgentSessionCapabilitiesTest {
         when(properties.getRuntimeBroker()).thenReturn(brokerSettings);
         service.configureTerminal(properties);
         var resolver = mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
-        when(resolver.terminalCapable(session)).thenReturn(!external);
-        when(resolver.externalUserShellCapable(session)).thenReturn(external);
+        when(resolver.isExternalBinding(workspace)).thenReturn(external);
+        when(resolver.localTerminalCapable(session)).thenReturn(!external);
+        when(resolver.externalTerminalHints(session)).thenReturn(
+                new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver
+                        .ExternalTerminalHints(false, external));
         var factory = new StaticListableBeanFactory(Map.of("resolver", resolver));
         service.configureTerminalPlacement(factory.getBeanProvider(
                 com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class));
@@ -319,6 +322,8 @@ class ManagedAgentSessionCapabilitiesTest {
         // page may query the placement type or capability predicates per row.
         service.listWebShellSessions("tenant", "actor", null, 10);
         verify(resolver, never()).isExternalBinding(any());
+        verify(resolver, never()).localTerminalCapable(any());
+        verify(resolver, never()).externalTerminalHints(any());
         verify(resolver, never()).terminalCapable(any());
         verify(resolver, never()).externalUserShellCapable(any());
 
@@ -329,15 +334,21 @@ class ManagedAgentSessionCapabilitiesTest {
             var json = new ObjectMapper().valueToTree(enabled);
             assertThat(json.has("terminal")).isFalse();
             assertThat(json.path("userShell").booleanValue()).isTrue();
+            // Both external capabilities come from the one hints lookup.
+            verify(resolver, times(1)).externalTerminalHints(session);
+            verify(resolver, never()).localTerminalCapable(any());
         } else {
             assertThat(enabled.terminal()).isTrue();
             // Local terminal + userShell share the single capability read.
-            verify(resolver, times(1)).terminalCapable(session);
+            verify(resolver, times(1)).localTerminalCapable(session);
+            verify(resolver, never()).externalTerminalHints(any());
         }
         assertThat(enabled.userShell()).isTrue();
 
-        when(resolver.terminalCapable(session)).thenReturn(false);
-        when(resolver.externalUserShellCapable(session)).thenReturn(false);
+        when(resolver.localTerminalCapable(session)).thenReturn(false);
+        when(resolver.externalTerminalHints(session)).thenReturn(
+                new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver
+                        .ExternalTerminalHints(false, false));
         assertThat(service.getWebShellSession("tenant", "actor", "session")
                 .capabilities().userShell()).isFalse();
     }
@@ -387,8 +398,9 @@ class ManagedAgentSessionCapabilitiesTest {
 
         var resolver = mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
         when(resolver.isExternalBinding(workspace)).thenReturn(true);
-        when(resolver.terminalCapable(session)).thenReturn(true);
-        when(resolver.externalUserShellCapable(session)).thenReturn(true);
+        when(resolver.externalTerminalHints(session)).thenReturn(
+                new com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver
+                        .ExternalTerminalHints(true, true));
         var factory = new StaticListableBeanFactory(Map.of("resolver", resolver));
         service.configureTerminalPlacement(factory.getBeanProvider(
                 com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class));
@@ -398,16 +410,20 @@ class ManagedAgentSessionCapabilitiesTest {
         assertThat(externalOnly.userShell()).isNull();
 
         // Even with local web-terminal also enabled, an external binding still cannot run !cmd
-        // unless external-user-shell is enabled.
+        // unless external-user-shell is enabled. Both external capabilities
+        // still cost only one hints lookup per rendered Session.
         when(brokerSettings.isWebTerminal()).thenReturn(true);
         var mixed = service.getWebShellSession("tenant", "actor", "session").capabilities();
         assertThat(mixed.terminal()).isTrue();
         assertThat(mixed.userShell()).isFalse();
+        verify(resolver, times(2)).externalTerminalHints(session);
 
         when(brokerSettings.isExternalUserShell()).thenReturn(true);
         var withExternalUserShell = service.getWebShellSession("tenant", "actor", "session").capabilities();
         assertThat(withExternalUserShell.terminal()).isTrue();
         assertThat(withExternalUserShell.userShell()).isTrue();
+        verify(resolver, times(3)).externalTerminalHints(session);
+        verify(resolver, never()).localTerminalCapable(any());
     }
 
     @ParameterizedTest

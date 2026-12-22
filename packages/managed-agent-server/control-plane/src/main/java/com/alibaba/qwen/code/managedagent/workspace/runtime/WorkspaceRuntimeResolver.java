@@ -238,22 +238,15 @@ public final class WorkspaceRuntimeResolver {
             return false;
         }
         if (authority.isExternal(binding)) {
-            if (!externalWebTerminal || !externalWorkspaceEnabled
-                    || !(WorkspaceToolProfiles.isPublicShell(session.toolProfile())
-                            || WorkspaceToolProfiles.isExternalShell(session.toolProfile()))) {
-                return false;
-            }
-            var repository = bindingRepository;
-            if (repository == null) {
-                return externalRegistrations != null
-                        && externalRegistrations.find(session.tenantId(), binding.getStorageId()).isPresent();
-            }
-            var latest = latestExternalBinding(repository, session);
-            return latest != null
-                    && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
-                            latest.getRequest().getProvisionerKind())
-                    && WorkspaceTerminalRelayService.isExternalUserShellDigest(
-                            latest.getRequest().getScope().getCapabilityDigest());
+            return externalTerminalHints(session).terminal();
+        }
+        return localTerminalCapable(session);
+    }
+
+    public boolean localTerminalCapable(SessionRecord session) {
+        ContextBinding binding = session.workspace();
+        if (binding == null) {
+            return false;
         }
         if (!webTerminal || !measuredTools || managedExtensions.isEnabled()) {
             return false;
@@ -283,14 +276,43 @@ public final class WorkspaceRuntimeResolver {
     }
 
     public boolean externalUserShellCapable(SessionRecord session) {
+        return externalTerminalHints(session).userShell();
+    }
+
+    /** Both external terminal capability hints from one binding lookup. */
+    public record ExternalTerminalHints(boolean terminal, boolean userShell) {
+    }
+
+    /**
+     * Resolves the terminal and user-shell hints for an external placement from
+     * one registration read and one latest-binding lookup, so a session-list
+     * row does not query the same binding twice when both switches are on.
+     */
+    public ExternalTerminalHints externalTerminalHints(SessionRecord session) {
+        ContextBinding binding = session.workspace();
+        if (binding == null) {
+            return new ExternalTerminalHints(false, false);
+        }
+        boolean terminalEnabled = externalWebTerminal && externalWorkspaceEnabled
+                && (WorkspaceToolProfiles.isPublicShell(session.toolProfile())
+                        || WorkspaceToolProfiles.isExternalShell(session.toolProfile()));
         var repository = bindingRepository;
-        if (repository == null || session.workspace() == null) {
-            return false;
+        if (repository == null) {
+            boolean registered = externalRegistrations != null
+                    && externalRegistrations.find(session.tenantId(), binding.getStorageId()).isPresent();
+            return new ExternalTerminalHints(terminalEnabled && registered, false);
         }
         var latest = latestExternalBinding(repository, session);
-        return latest != null && latest.getLease() != null
-                && WorkspaceTerminalRelayService.isExternalUserShellDigest(
-                        latest.getRequest().getScope().getCapabilityDigest());
+        if (latest == null) {
+            return new ExternalTerminalHints(false, false);
+        }
+        boolean shellDigest = WorkspaceTerminalRelayService.isExternalUserShellDigest(
+                latest.getRequest().getScope().getCapabilityDigest());
+        boolean terminal = terminalEnabled && shellDigest
+                && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
+                        latest.getRequest().getProvisionerKind());
+        boolean userShell = shellDigest && latest.getLease() != null;
+        return new ExternalTerminalHints(terminal, userShell);
     }
 
     /**
