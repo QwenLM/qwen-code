@@ -344,6 +344,7 @@ export interface ManagedAgentSessionSummary {
 export type ManagedAgentSessionEventType =
   | 'accepted'
   | 'user_shell'
+  | 'context_compacted'
   | 'runtime_starting'
   | 'runtime_ready'
   | 'runtime_failed'

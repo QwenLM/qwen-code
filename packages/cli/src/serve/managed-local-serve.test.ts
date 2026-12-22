@@ -977,6 +977,7 @@ describe('Managed local startup supervision', () => {
       password: 'mysql-super-secret',
       displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
       passwordEnvName: 'MY_DB_SECRET_VAR',
+      passwordSourceConfigured: true,
     };
     const mysqlEnv = managedLocalJavaEnvironment(
       state,
@@ -1127,6 +1128,7 @@ describe('Managed local startup supervision', () => {
             localOps: {
               databaseEngine?: string;
               databaseTarget?: string;
+              databasePasswordProtected?: boolean;
               redactedSecrets?: string[];
             };
           };
@@ -1137,6 +1139,9 @@ describe('Managed local startup supervision', () => {
         expect(webOptions.managedLocalWeb.localOps.databaseTarget).toBe(
           'mysql://127.0.0.1:3306/qwen_managed_agent',
         );
+        expect(
+          webOptions.managedLocalWeb.localOps.databasePasswordProtected,
+        ).toBe(true);
         expect(webOptions.managedLocalWeb.localOps.redactedSecrets).toContain(
           'mysql-super-secret',
         );

@@ -5,12 +5,16 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { DaemonSessionPrActivity } from '@qwen-code/sdk/daemon';
 import { useWorkspace } from '@qwen-code/web-shell/daemon-react-sdk';
 import { canonicalSessionPrUrl } from '../../utils/pr-command';
 import {
   appendUniqueSession,
+  indexPrActivitiesFromLinks,
+  indexPrActivitiesFromSessions,
   indexPrLinksFromSessions,
   indexPrSessionLinks,
+  mergePrActivityMaps,
   mergePrSessionLinkMaps,
   shortSessionLabel,
   type LinkedPrSession,
@@ -27,6 +31,9 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
   const listPrLinks = workspace.actions?.listPrLinks;
   const [linksByPrUrl, setLinksByPrUrl] = useState<
     ReadonlyMap<string, readonly LinkedPrSession[]>
+  >(() => new Map());
+  const [activityByPrUrl, setActivityByPrUrl] = useState<
+    ReadonlyMap<string, DaemonSessionPrActivity>
   >(() => new Map());
   const sessionTitlesRef = useRef<Map<string, string>>(new Map());
 
@@ -64,6 +71,16 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
           ? indexPrLinksFromSessions(sessions)
           : new Map<string, LinkedPrSession[]>();
         setLinksByPrUrl(mergePrSessionLinkMaps(fromLinks, fromSessions));
+
+        const activitiesFromLinks = prLinksRes
+          ? indexPrActivitiesFromLinks(prLinksRes.links)
+          : new Map<string, DaemonSessionPrActivity>();
+        const activitiesFromSessions = Array.isArray(sessions)
+          ? indexPrActivitiesFromSessions(sessions)
+          : new Map<string, DaemonSessionPrActivity>();
+        setActivityByPrUrl(
+          mergePrActivityMaps(activitiesFromLinks, activitiesFromSessions),
+        );
       },
     );
 
@@ -91,5 +108,5 @@ export function useWorkspacePrSessionLinks(workspaceCwd: string) {
     });
   }, []);
 
-  return { linksByPrUrl, recordBoundSession };
+  return { linksByPrUrl, activityByPrUrl, recordBoundSession };
 }

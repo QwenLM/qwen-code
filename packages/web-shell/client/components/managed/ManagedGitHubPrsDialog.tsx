@@ -11,6 +11,7 @@ import {
 } from '../dialogs/GitHubPrsDialogContent';
 import {
   appendUniqueSession,
+  indexPrActivitiesFromSessions,
   type LinkedPrSession,
 } from '../dialogs/github-prs-session-links';
 import type {
@@ -111,6 +112,16 @@ export function ManagedGitHubPrsDialog({
     return map;
   }, [sessions, workspaceId]);
 
+  const activityByPrUrl = useMemo(
+    () =>
+      indexPrActivitiesFromSessions(
+        sessions.filter(
+          (session) => session.workspace?.workspaceId === workspaceId,
+        ),
+      ),
+    [sessions, workspaceId],
+  );
+
   const listPullRequests = useCallback<GitHubPrsAdapter['listPullRequests']>(
     (query) => githubPrs.listWorkspacePrs(workspaceId, query, cwdRelative),
     [cwdRelative, githubPrs, workspaceId],
@@ -134,8 +145,14 @@ export function ManagedGitHubPrsDialog({
       supportsRefresh: true,
       readOnly: true,
       linkedSessionsByPrUrl,
+      activityByPrUrl,
     }),
-    [linkedSessionsByPrUrl, listPullRequestFiles, listPullRequests],
+    [
+      activityByPrUrl,
+      linkedSessionsByPrUrl,
+      listPullRequestFiles,
+      listPullRequests,
+    ],
   );
 
   const handleSaveToken = async () => {

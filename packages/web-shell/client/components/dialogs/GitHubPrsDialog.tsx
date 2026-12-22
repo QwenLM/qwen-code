@@ -53,6 +53,7 @@ export function GitHubPrsContent(props: DaemonGitHubPrsContentProps) {
         supportsRefresh={props.adapter.supportsRefresh ?? true}
         readOnly={props.adapter.readOnly ?? true}
         linksByPrUrl={props.adapter.linkedSessionsByPrUrl ?? new Map()}
+        activityByPrUrl={props.adapter.activityByPrUrl ?? new Map()}
       />
     );
   }
@@ -67,9 +68,8 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
     capabilities?.features?.includes(
       WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
     ) === true;
-  const { linksByPrUrl, recordBoundSession } = useWorkspacePrSessionLinks(
-    props.workspaceCwd,
-  );
+  const { linksByPrUrl, activityByPrUrl, recordBoundSession } =
+    useWorkspacePrSessionLinks(props.workspaceCwd);
   const listPullRequests = useCallback(
     (query: DaemonGitHubPullRequestsQuery) =>
       client
@@ -100,6 +100,7 @@ function DaemonGitHubPrsContent(props: DaemonGitHubPrsContentProps) {
       supportsRefresh={supportsRefresh}
       readOnly={false}
       linksByPrUrl={linksByPrUrl}
+      activityByPrUrl={activityByPrUrl}
       recordBoundSession={recordBoundSession}
     />
   );

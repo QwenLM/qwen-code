@@ -30,6 +30,7 @@ import type {
   DaemonGitHubPullRequestFiles,
   DaemonGitHubPullRequestList,
   DaemonGitHubPullRequestsQuery,
+  DaemonSessionPrActivity,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -45,10 +46,13 @@ import {
 import {
   PR_LIST_DEFAULT_LIMIT,
   computePrQuickFilterCounts,
+  enrichGitHubPullRequestsWithActivity,
   filterAndSortPullRequests,
   formatPrBranchDisplay,
   isPrNeedsAttention,
+  isPrVerificationFailed,
   sanitizeServerSearchQuery,
+  type FilterableGitHubPullRequest,
   type GitHubPrQuickFilter,
   type GitHubPrSortOrder,
   type GitHubPrStateFilter,
@@ -207,7 +211,7 @@ function PullRequestRow({
   onOpenDetail,
   onActionTriggered,
 }: {
-  pr: DaemonGitHubPullRequest;
+  pr: FilterableGitHubPullRequest;
   now: number;
   workspaceCwd: string;
   sessionId?: string;
@@ -238,7 +242,10 @@ function PullRequestRow({
         {t('workspacePrsS2.badge.closed')}
       </span>
     ) : null;
+  const isOpenLike = pr.state === 'open' || pr.state === 'draft';
   const needsAutofixAttention = isPrNeedsAttention(pr);
+  const hasConflict = isOpenLike && pr.mergeable === 'conflicting';
+  const hasFailingVerification = isOpenLike && isPrVerificationFailed(pr);
   const hasReviewBadge =
     pr.reviewDecision === 'approved' ||
     pr.reviewDecision === 'changes_requested' ||
@@ -261,9 +268,29 @@ function PullRequestRow({
         <span className={styles.prLine}>
           <PullRequestStateIcon state={pr.state} />
           <span className={styles.prTitle}>{pr.title}</span>
-          {(stateBadge || hasReviewBadge || hasChecks) && (
+          {(stateBadge ||
+            hasConflict ||
+            hasFailingVerification ||
+            hasReviewBadge ||
+            hasChecks) && (
             <span className={styles.prStatus}>
               {stateBadge}
+              {hasConflict && (
+                <span
+                  data-testid={`github-pr-conflict-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.conflict')}
+                </span>
+              )}
+              {hasFailingVerification && (
+                <span
+                  data-testid={`github-pr-verification-failed-badge-${pr.number}`}
+                  className={`${styles.badge} ${styles.badgeChanges}`}
+                >
+                  {t('watchFleet.badge.verificationFailed')}
+                </span>
+              )}
               <ReviewBadge decision={pr.reviewDecision} />
               {hasChecks && <ChecksIcon checks={pr.checks} />}
             </span>
@@ -463,6 +490,7 @@ export interface GitHubPrsAdapter {
   supportsRefresh?: boolean;
   readOnly?: boolean;
   linkedSessionsByPrUrl?: ReadonlyMap<string, readonly LinkedPrSession[]>;
+  activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>;
 }
 
 export interface GitHubPrsContentProps {
@@ -486,6 +514,8 @@ export interface GitHubPrsContentProps {
 
 const EMPTY_LINKS_MAP: ReadonlyMap<string, readonly LinkedPrSession[]> =
   new Map();
+const EMPTY_ACTIVITY_MAP: ReadonlyMap<string, DaemonSessionPrActivity> =
+  new Map();
 
 /**
  * Adapter-driven Pull Requests content. Daemon-free: the per-row Daemon
@@ -502,6 +532,7 @@ export function GitHubPrsContent(props: GitHubPrsContentProps) {
       supportsRefresh={props.adapter.supportsRefresh ?? true}
       readOnly={props.adapter.readOnly ?? true}
       linksByPrUrl={props.adapter.linkedSessionsByPrUrl ?? EMPTY_LINKS_MAP}
+      activityByPrUrl={props.adapter.activityByPrUrl ?? EMPTY_ACTIVITY_MAP}
     />
   );
 }
@@ -525,6 +556,7 @@ export function GitHubPrsContentInner({
   supportsRefresh,
   readOnly,
   linksByPrUrl,
+  activityByPrUrl = EMPTY_ACTIVITY_MAP,
   recordBoundSession,
 }: Omit<GitHubPrsContentProps, 'adapter'> & {
   listPullRequests: (
@@ -540,6 +572,7 @@ export function GitHubPrsContentInner({
   supportsRefresh: boolean;
   readOnly: boolean;
   linksByPrUrl: ReadonlyMap<string, readonly LinkedPrSession[]>;
+  activityByPrUrl?: ReadonlyMap<string, DaemonSessionPrActivity>;
   recordBoundSession?: (prUrl: string, sessionId: string) => void;
 }) {
   const { t } = useI18n();
@@ -639,7 +672,10 @@ export function GitHubPrsContentInner({
     if (nextState === stateFilter) return;
     setStateFilter(nextState);
     setLimit(PR_LIST_DEFAULT_LIMIT);
-    if (nextState !== 'open' && quickFilter === 'draft') {
+    if (
+      nextState !== 'open' &&
+      (quickFilter === 'draft' || quickFilter === 'ready_to_merge')
+    ) {
       setQuickFilter('all');
     }
   };
@@ -807,8 +843,14 @@ export function GitHubPrsContentInner({
   }, [selectedPr]);
 
   const rawPullRequests = useMemo(
-    () => (list?.available ? list.pullRequests : []),
-    [list],
+    () =>
+      list?.available
+        ? enrichGitHubPullRequestsWithActivity(
+            list.pullRequests,
+            activityByPrUrl,
+          )
+        : [],
+    [activityByPrUrl, list],
   );
   const counts = useMemo(
     () => computePrQuickFilterCounts(rawPullRequests, watchIndex),
