@@ -9,6 +9,7 @@ import { lstatSync } from 'node:fs';
 import { constants as zlibConstants, gzipSync } from 'node:zlib';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application } from 'express';
+import { bundleLimits } from '../session-portability/bundle.js';
 import { getShellConfiguration } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
@@ -228,6 +229,9 @@ export function registerCapabilitiesRoutes(
           permission: permissionPolicy,
         },
         limits: {
+          ...(features.includes('workspace_session_bundle_export_v1')
+            ? bundleLimits
+            : {}),
           maxRegisteredWorkspaces: deps.maxRegisteredWorkspaces,
           ...(deps.maxChannelControlWorkspaces !== undefined
             ? { maxChannelControlWorkspaces: deps.maxChannelControlWorkspaces }

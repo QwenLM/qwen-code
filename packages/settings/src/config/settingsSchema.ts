@@ -802,6 +802,7 @@ const SETTINGS_SCHEMA = {
           { value: 'en', label: 'English' },
           { value: 'ru', label: 'Russian' },
           { value: 'ja', label: 'Japanese' },
+          { value: 'ko', label: 'Korean' },
         ],
       },
       terminalBell: {
