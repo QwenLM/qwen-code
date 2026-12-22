@@ -10,7 +10,7 @@ import { vi } from 'vitest';
 import yargs from 'yargs';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
 import { daemonCommand, processStartTime } from './daemon.js';
-import type { DaemonDiscoveryRecord } from '../serve/daemon-discovery.js';
+import type { DaemonDiscoveryRecord } from '@qwen-code/serve/daemon-discovery.js';
 
 export const MYSQL_URL =
   'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true';

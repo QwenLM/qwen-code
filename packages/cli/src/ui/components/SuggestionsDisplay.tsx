@@ -101,7 +101,7 @@ export function SuggestionsDisplay({
   if (isLoading) {
     return (
       <Box width={width}>
-        <Text color="gray">{t('Loading suggestions...')}</Text>
+        <Text color={theme.text.secondary}>{t('Loading suggestions...')}</Text>
       </Box>
     );
   }
@@ -290,9 +290,11 @@ export function SuggestionsDisplay({
           </Box>
         );
       })}
-      {endIndex < filteredSuggestions.length && <Text color="gray">▼</Text>}
+      {endIndex < filteredSuggestions.length && (
+        <Text color={theme.text.secondary}>▼</Text>
+      )}
       {filteredSuggestions.length > MAX_SUGGESTIONS_TO_SHOW && (
-        <Text color="gray">
+        <Text color={theme.text.secondary}>
           ({activeIndex + 1}/{filteredSuggestions.length})
         </Text>
       )}

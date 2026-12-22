@@ -63,20 +63,11 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
     (opts: { refresh?: boolean; before?: string; signal?: AbortSignal }) =>
       fetchWorkspaceGitHubPrDiscussion(client, tab.workspaceCwd, tab.prNumber, {
         ...(tab.repo ? { repo: tab.repo } : {}),
-        ...(tab.gitCwd ? { cwd: tab.gitCwd } : {}),
-        ...(tab.gitSessionId ? { sessionId: tab.gitSessionId } : {}),
         ...(opts.refresh ? { refresh: true } : {}),
         ...(opts.before ? { before: opts.before } : {}),
         ...(opts.signal ? { signal: opts.signal } : {}),
       }),
-    [
-      client,
-      tab.gitCwd,
-      tab.gitSessionId,
-      tab.prNumber,
-      tab.repo,
-      tab.workspaceCwd,
-    ],
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
   );
 
   const createComment = useCallback(
@@ -88,18 +79,9 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
         { body },
         {
           ...(tab.repo ? { repo: tab.repo } : {}),
-          ...(tab.gitCwd ? { cwd: tab.gitCwd } : {}),
-          ...(tab.gitSessionId ? { sessionId: tab.gitSessionId } : {}),
         },
       ),
-    [
-      client,
-      tab.gitCwd,
-      tab.gitSessionId,
-      tab.prNumber,
-      tab.repo,
-      tab.workspaceCwd,
-    ],
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
   );
 
   const handleMetadataLoaded = useCallback(
@@ -163,8 +145,6 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
       initialSection={tab.initialSection}
       initialFragment={tab.initialFragment}
       navigationSeq={tab.navigationSeq}
-      gitCwd={tab.gitCwd}
-      gitSessionId={tab.gitSessionId}
       onMetadataLoaded={handleMetadataLoaded}
       onAddToChatText={insertChatText ?? undefined}
       formatDiscussionAddToChat={formatDiscussion}
