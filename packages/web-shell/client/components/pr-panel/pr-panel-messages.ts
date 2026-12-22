@@ -80,6 +80,18 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Commenting…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter to submit',
   'prPanel.discussion.composer.failed': 'Failed to post comment.',
+  'prPanel.files.viewedCount': (v) =>
+    `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} viewed`,
+  'prPanel.files.markViewedAria': (v) => `Mark ${v?.['path'] ?? ''} as viewed`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Mark ${v?.['path'] ?? ''} as unviewed`,
+  'prPanel.files.viewedTooltip': 'Viewed on GitHub',
+  'prPanel.files.markViewedTooltip': 'Mark as viewed',
+  'prPanel.files.dismissedBadge': 'Changed',
+  'prPanel.files.dismissedTooltip': 'Changed since you last viewed this file',
+  'prPanel.files.viewedSyncFailed': 'Could not update viewed state on GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Permission denied: unable to update viewed state on GitHub.',
 };
 
 export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -152,6 +164,18 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '发表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '发表评论失败。',
+  'prPanel.files.viewedCount': (v) =>
+    `已阅 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `将 ${v?.['path'] ?? ''} 标记为已阅`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已阅标记`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 标为已阅',
+  'prPanel.files.markViewedTooltip': '标为已阅',
+  'prPanel.files.dismissedBadge': '已变更',
+  'prPanel.files.dismissedTooltip': '上次已阅后文件有更新，建议重看',
+  'prPanel.files.viewedSyncFailed': '无法将文件已阅状态同步到 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '无权限更新 GitHub 上的文件已阅状态（当前凭证可能为只读）。',
 };
 
 export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -224,6 +248,18 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': '發表中…',
   'prPanel.discussion.composer.hint': '按 Cmd/Ctrl+Enter 提交',
   'prPanel.discussion.composer.failed': '發表評論失敗。',
+  'prPanel.files.viewedCount': (v) =>
+    `已閱 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `將 ${v?.['path'] ?? ''} 標記為已閱`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `取消 ${v?.['path'] ?? ''} 的已閱標記`,
+  'prPanel.files.viewedTooltip': '已在 GitHub 標為已閱',
+  'prPanel.files.markViewedTooltip': '標為已閱',
+  'prPanel.files.dismissedBadge': '已變更',
+  'prPanel.files.dismissedTooltip': '上次已閱後檔案有更新，建議重看',
+  'prPanel.files.viewedSyncFailed': '無法將檔案已閱狀態同步至 GitHub。',
+  'prPanel.files.viewedForbidden':
+    '無權限更新 GitHub 上的檔案已閱狀態（目前憑證可能為唯讀）。',
 };
 
 export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -300,6 +336,20 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'Отправка…',
   'prPanel.discussion.composer.hint': 'Cmd/Ctrl+Enter для отправки',
   'prPanel.discussion.composer.failed': 'Не удалось отправить комментарий.',
+  'prPanel.files.viewedCount': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) =>
+    `Отметить ${v?.['path'] ?? ''} как просмотренный`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `Снять отметку просмотра с ${v?.['path'] ?? ''}`,
+  'prPanel.files.viewedTooltip': 'Просмотрено на GitHub',
+  'prPanel.files.markViewedTooltip': 'Отметить просмотренным',
+  'prPanel.files.dismissedBadge': 'Изменён',
+  'prPanel.files.dismissedTooltip': 'Файл изменился с последнего просмотра',
+  'prPanel.files.viewedSyncFailed':
+    'Не удалось синхронизировать статус просмотра с GitHub.',
+  'prPanel.files.viewedForbidden':
+    'Недостаточно прав для обновления статуса просмотра на GitHub.',
 };
 
 export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -374,4 +424,16 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.submitting': 'جارٍ النشر…',
   'prPanel.discussion.composer.hint': 'اضغط Cmd/Ctrl+Enter للإرسال',
   'prPanel.discussion.composer.failed': 'فشل نشر التعليق.',
+  'prPanel.files.viewedCount': (v) =>
+    `تمت معاينة ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.markViewedAria': (v) => `تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.unmarkViewedAria': (v) =>
+    `إلغاء تحديد ${v?.['path'] ?? ''} كمُعايَن`,
+  'prPanel.files.viewedTooltip': 'تمت المعاينة على GitHub',
+  'prPanel.files.markViewedTooltip': 'تحديد كمُعايَن',
+  'prPanel.files.dismissedBadge': 'تغيّر',
+  'prPanel.files.dismissedTooltip': 'تغيّر هذا الملف منذ آخر معاينة لك',
+  'prPanel.files.viewedSyncFailed': 'تعذّر تحديث حالة المعاينة على GitHub.',
+  'prPanel.files.viewedForbidden':
+    'تم رفض الإذن: تعذّر تحديث حالة المعاينة على GitHub.',
 };

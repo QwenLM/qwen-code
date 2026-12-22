@@ -45,6 +45,8 @@ export const WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY =
   'workspace_github_pr_actions' as const;
 export const WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY =
   'workspace_github_pr_discussion' as const;
+export const WORKSPACE_GITHUB_PR_VIEWED_FILES_CAPABILITY =
+  'workspace_github_pr_viewed_files' as const;
 
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
@@ -394,6 +396,11 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // threads with cursor pagination), and `POST .../comments` posts a new issue
   // comment in place.
   workspace_github_pr_discussion: { since: 'v1' },
+  // `GET /workspaces/:workspace/github/prs/:number/files` includes GitHub's
+  // per-file `viewedState` (`VIEWED` / `UNVIEWED` / `DISMISSED`), `prNodeId`,
+  // and `viewedStateStatus`, and `POST .../files/viewed` marks or unmarks a
+  // PR file as viewed via GitHub GraphQL within the trusted workspace boundary.
+  workspace_github_pr_viewed_files: { since: 'v1' },
   // `GET /workspaces/:workspace/git/log?exclude=<ref,ref>` excludes commits
   // reachable from the listed single refs from the log window, so the change
   // overview can drop commits already covered by a bound PR. A separate tag

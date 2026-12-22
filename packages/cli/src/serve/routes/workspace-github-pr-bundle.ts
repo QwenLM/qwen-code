@@ -19,6 +19,10 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
+import {
+  createPrNodeIdCache,
+  registerWorkspaceGitHubPrViewedRoutes,
+} from './workspace-github-pr-viewed.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
@@ -46,10 +50,24 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     prWatchUiDirOptions?: PrWatchUiDirOptions;
   },
 ): void {
-  const { invalidatePrsCache } = registerWorkspaceQualifiedGitHubPrsRoutes(
-    app,
-    deps,
-  );
+  const prNodeIdCache = createPrNodeIdCache();
+  const { invalidatePrsCache, invalidatePrFiles } =
+    registerWorkspaceQualifiedGitHubPrsRoutes(app, {
+      ...deps,
+      onViewedFilesResolved: (entry) => {
+        prNodeIdCache.set(
+          entry.rootKey,
+          entry.envFingerprint,
+          entry.repo,
+          entry.prNumber,
+          {
+            url: entry.url,
+            host: entry.host,
+            prNodeId: entry.prNodeId,
+          },
+        );
+      },
+    });
   const decisionCache = createWorkspacePrDecisionCache();
   const discussionCache = createWorkspacePrDiscussionCache();
   const reportCache = new Map<
@@ -211,6 +229,10 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     decisionCache.invalidate(workspaceCwd, prNumber);
     invalidateReportCache(workspaceCwd, prNumber);
     invalidatePrsCache(workspaceCwd, prNumber);
+    prNodeIdCache.invalidateRoot(
+      findGitRoot(workspaceCwd) ?? workspaceCwd,
+      prNumber,
+    );
   };
 
   registerWorkspaceGitHubPrDiscussionRoutes(app, {
@@ -226,5 +248,15 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrViewedRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
+    prNodeIdCache,
+    onPrViewedMutated: (workspaceCwd, prNumber) => {
+      invalidatePrFiles(workspaceCwd, prNumber);
+    },
   });
 }

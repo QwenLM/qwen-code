@@ -33,6 +33,12 @@ export { normalizePendingPromptLimit } from './pending-prompt-limit.js';
 import { postDaemonJsonNoTimeout } from './restJson.js';
 import { turnBookmarkRequest } from './session-turn-bookmarks.js';
 import { WorkspaceSessionHistory } from './session-portability/workspace-session-history.js';
+import {
+  requestWorkspaceGitHubPrFileViewed,
+  type DaemonWorkspacePrFileViewedOptions,
+  type DaemonWorkspacePrFileViewedRequest,
+  type DaemonWorkspacePrFileViewedResult,
+} from './workspace-pr-viewed-files.js';
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
@@ -10134,6 +10140,20 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
       suffix,
       'GET /workspaces/:workspace/github/prs/:number/files',
       { mode: 'rest' },
+    );
+  }
+
+  workspaceGitHubSetPullRequestFileViewed(
+    number: number,
+    request: DaemonWorkspacePrFileViewedRequest,
+    options?: DaemonWorkspacePrFileViewedOptions,
+  ): Promise<DaemonWorkspacePrFileViewedResult> {
+    return requestWorkspaceGitHubPrFileViewed(
+      this.client,
+      this.workspaceSelector,
+      number,
+      request,
+      options,
     );
   }
 

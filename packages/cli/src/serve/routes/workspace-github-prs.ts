@@ -7,6 +7,11 @@
 import type { Application, RequestHandler } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { parseGitHubPullRequestTarget } from '@qwen-code/qwen-code-core/utils/github-pr-actions.js';
+import {
+  fetchWorkspaceGitHubPullRequestViewedFiles,
+  mergeGitHubPullRequestViewedFiles,
+} from '@qwen-code/qwen-code-core/utils/github-pr-viewed-files.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
   GITHUB_PR_LIST_LIMIT,
@@ -45,6 +50,7 @@ import {
   enrichPullRequestsWithPrWatchState,
   resolvePrWatchLookupDirs,
 } from './workspace-github-prs-enrichment.js';
+import { envFingerprintForGh } from './workspace-github-pr-viewed.js';
 import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -231,13 +237,33 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     prWatchDir?: string;
     /** Observation-only UI watch dir options (managed-local scopes use baseDir + scopeKey). */
     prWatchUiDirOptions?: PrWatchUiDirOptions;
+    /** Optional override for viewed-file GraphQL enrichment in tests. */
+    fetchViewedFiles?: typeof fetchWorkspaceGitHubPullRequestViewedFiles;
+    /** Optional override for PR selector host allowlist checks in tests. */
+    isAllowedHost?: typeof isAllowedPrSelectorHost;
+    /** Callback invoked when viewed-file enrichment resolves a verified PR node ID. */
+    onViewedFilesResolved?: (entry: {
+      rootKey: string;
+      envFingerprint: string;
+      repo: string | undefined;
+      prNumber: number;
+      url: string;
+      host: string;
+      prNodeId: string;
+    }) => void;
   },
-): { invalidatePrsCache: (cwd: string, prNumber?: number) => void } {
+): {
+  invalidatePrsCache: (cwd: string, prNumber?: number) => void;
+  invalidatePrFiles: (cwd: string, prNumber?: number) => void;
+} {
   const ttlMs = deps.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
   const maxCacheEntries = Math.max(
     1,
     deps.maxCacheEntries ?? MAX_PR_LIST_CACHE_ENTRIES,
   );
+  const fetchViewedFiles =
+    deps.fetchViewedFiles ?? fetchWorkspaceGitHubPullRequestViewedFiles;
+  const isAllowedHost = deps.isAllowedHost ?? isAllowedPrSelectorHost;
 
   // Closure-scoped, git-root-normalized, per-query PR cache (one daemon per
   // process). `gh pr list` with CI rollup is the slow part (multi-second
@@ -278,14 +304,8 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
   }
   const prFilesInFlight = new Map<string, PrFilesInFlightEntry>();
 
-  const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
+  const invalidatePrFiles = (cwd: string, prNumber?: number): void => {
     const rootKey = resolvePrCacheKey(cwd);
-    const prefix = `${rootKey}\u0000`;
-    for (const key of Array.from(cache.keys())) {
-      if (key === rootKey || key.startsWith(prefix)) {
-        cache.delete(key);
-      }
-    }
     for (const [key, entry] of Array.from(prFilesInFlight.entries())) {
       if (
         (entry.rootKey === rootKey || entry.workspaceCwd === cwd) &&
@@ -294,6 +314,17 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
         prFilesInFlight.delete(key);
       }
     }
+  };
+
+  const invalidatePrsCache = (cwd: string, prNumber?: number): void => {
+    const rootKey = resolvePrCacheKey(cwd);
+    const prefix = `${rootKey}\u0000`;
+    for (const key of Array.from(cache.keys())) {
+      if (key === rootKey || key.startsWith(prefix)) {
+        cache.delete(key);
+      }
+    }
+    invalidatePrFiles(cwd, prNumber);
   };
 
   const evictIfFull = (now: number): void => {
@@ -388,10 +419,62 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     env?: Readonly<Record<string, string | undefined>>,
     repo?: string,
   ): Promise<FetchGitHubPullRequestFilesResult> => {
-    const key = `${cwd}\u0000${number}\u0000${repo ?? ''}`;
+    const envFp = envFingerprintForGh(env);
+    const key = `${cwd}\u0000${envFp}\u0000${number}\u0000${repo ?? ''}`;
     const existing = prFilesInFlight.get(key);
     if (existing) return existing.promise;
-    const promise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
+    const workspaceRootKey = resolvePrCacheKey(workspaceCwd);
+    const promise: Promise<FetchGitHubPullRequestFilesResult> = (async () => {
+      const base = await fetchGitHubPullRequestFiles(cwd, number, env, repo);
+      if (base.kind !== 'ok') return base;
+      const { prUrl: rawPrUrl, ...publicFiles } = base.files;
+      if (publicFiles.viewedStateStatus !== undefined) {
+        return { kind: 'ok', files: publicFiles };
+      }
+      try {
+        const viewed = await fetchViewedFiles(cwd, number, {
+          ...(repo !== undefined ? { repo } : {}),
+          ...(rawPrUrl !== undefined ? { prUrl: rawPrUrl } : {}),
+          ...(env !== undefined ? { env } : {}),
+          isResolvedHostAllowed: (host) => isAllowedHost(host, cwd, env),
+        });
+        if (viewed.kind === 'ok') {
+          const merged = mergeGitHubPullRequestViewedFiles(
+            publicFiles,
+            viewed.snapshot,
+          );
+          const target = parseGitHubPullRequestTarget(viewed.snapshot.url);
+          if (target) {
+            deps.onViewedFilesResolved?.({
+              rootKey: workspaceRootKey,
+              envFingerprint: envFp,
+              repo,
+              prNumber: number,
+              url: viewed.snapshot.url,
+              host: target.host,
+              prNodeId: viewed.snapshot.prNodeId,
+            });
+          }
+          return { kind: 'ok', files: merged };
+        }
+        debugLogger.debug('PR viewed-files lookup unavailable', {
+          prNumber: number,
+          reason: viewed.reason,
+        });
+      } catch (err) {
+        debugLogger.debug('PR viewed-files lookup threw', {
+          prNumber: number,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return {
+        kind: 'ok',
+        files: {
+          ...publicFiles,
+          viewedStateStatus: 'unavailable',
+        },
+      };
+    })();
     const entry: PrFilesInFlightEntry = {
       rootKey: resolvePrCacheKey(cwd),
       workspaceCwd,
@@ -757,6 +840,13 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           // gate above checked so gate and spawn cannot diverge.
           repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
         );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
         switch (result.kind) {
           case 'ok':
             res.status(200).json({
@@ -1004,5 +1094,5 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     }
   });
 
-  return { invalidatePrsCache };
+  return { invalidatePrsCache, invalidatePrFiles };
 }

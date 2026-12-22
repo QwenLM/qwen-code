@@ -16,6 +16,7 @@ import type {
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
+  CheckIcon,
   ClockIcon,
   ExternalLinkIcon,
   MessageSquarePlusIcon,
@@ -439,6 +440,9 @@ export function PrPanelChangesSection({
   onRetry,
   onAddToChatText,
   formatFileAddToChat,
+  viewedSupported = false,
+  pendingViewedPaths,
+  onToggleFileViewed,
 }: {
   prNumber: number;
   filesState: FilesLoadState;
@@ -450,10 +454,20 @@ export function PrPanelChangesSection({
     prNumber: number,
     file: DaemonGitHubPullRequestFile,
   ) => string;
+  viewedSupported?: boolean;
+  pendingViewedPaths?: ReadonlySet<string>;
+  onToggleFileViewed?: (file: DaemonGitHubPullRequestFile) => void;
 }) {
   const { t } = useI18n();
   const hasHidden =
     filesState.kind === 'ready' && filesState.data.hiddenCount > 0;
+  const viewedCount = useMemo(
+    () =>
+      filesState.kind === 'ready'
+        ? filesState.data.files.filter((f) => f.viewedState === 'VIEWED').length
+        : 0,
+    [filesState],
+  );
   const query = fileFilterQuery.trim().toLowerCase();
   const filtered = useMemo(
     () =>
@@ -485,6 +499,18 @@ export function PrPanelChangesSection({
                   filesState.data.files.length + filesState.data.hiddenCount,
               })}
             </span>
+            {viewedCount > 0 && filesState.data.files.length > 0 && (
+              <span
+                className={styles.filesViewedSummary}
+                data-testid="pr-panel-files-viewed-count"
+              >
+                {t('prPanel.files.viewedCount', {
+                  viewed: viewedCount,
+                  total:
+                    filesState.data.files.length + filesState.data.hiddenCount,
+                })}
+              </span>
+            )}
             <span className={styles.statAdded}>
               +{filesState.data.additions}
             </span>
@@ -621,12 +647,47 @@ export function PrPanelChangesSection({
                   {filtered.map((file) => {
                     const meta = FILE_STATUS_META[classifyFileDelta(file)];
                     const label = t(meta.labelKey);
+                    const isViewed = file.viewedState === 'VIEWED';
+                    const isDismissed = file.viewedState === 'DISMISSED';
+                    const isPendingViewed =
+                      pendingViewedPaths?.has(file.path) === true;
                     return (
                       <div
                         key={file.path}
-                        className={styles.fileRow}
+                        className={`${styles.fileRow} ${isViewed ? styles.fileRowViewed : ''}`}
                         data-testid="pr-panel-file-row"
+                        data-viewed-state={file.viewedState ?? 'unknown'}
                       >
+                        {viewedSupported && onToggleFileViewed && (
+                          <button
+                            type="button"
+                            role="checkbox"
+                            aria-checked={isViewed}
+                            aria-busy={isPendingViewed || undefined}
+                            aria-label={t(
+                              isViewed
+                                ? 'prPanel.files.unmarkViewedAria'
+                                : 'prPanel.files.markViewedAria',
+                              { path: file.path },
+                            )}
+                            title={t(
+                              isViewed
+                                ? 'prPanel.files.viewedTooltip'
+                                : 'prPanel.files.markViewedTooltip',
+                            )}
+                            className={`${styles.fileViewedToggle} ${isViewed ? styles.fileViewedToggleChecked : ''}`}
+                            data-testid="pr-panel-file-viewed-toggle"
+                            disabled={isPendingViewed}
+                            onClick={() => onToggleFileViewed(file)}
+                          >
+                            <span
+                              className={styles.fileViewedBox}
+                              aria-hidden="true"
+                            >
+                              {isViewed && <CheckIcon size={11} />}
+                            </span>
+                          </button>
+                        )}
                         <span
                           className={`${styles.fileStatusBadge} ${meta.cls}`}
                           role="img"
@@ -636,6 +697,15 @@ export function PrPanelChangesSection({
                           {meta.symbol}
                         </span>
                         <span className={styles.filePath}>{file.path}</span>
+                        {isDismissed && (
+                          <span
+                            className={styles.fileDismissedBadge}
+                            title={t('prPanel.files.dismissedTooltip')}
+                            data-testid="pr-panel-file-dismissed-badge"
+                          >
+                            {t('prPanel.files.dismissedBadge')}
+                          </span>
+                        )}
                         <span className={styles.fileDelta}>
                           <span className={styles.statAdded}>
                             +{file.additions}

@@ -726,11 +726,26 @@ export interface DaemonGitHubPullRequestList {
   limit?: number;
 }
 
+export type DaemonGitHubPullRequestFileViewedState =
+  | 'VIEWED'
+  | 'UNVIEWED'
+  | 'DISMISSED';
+
+export type DaemonGitHubPullRequestViewedStateStatus =
+  | 'available'
+  | 'partial'
+  | 'unavailable';
+
 /** One changed file within a pull request's file list. */
 export interface DaemonGitHubPullRequestFile {
   path: string;
   additions: number;
   deletions: number;
+  /**
+   * GitHub's native per-viewer file viewed state (`VIEWED` / `UNVIEWED` /
+   * `DISMISSED`). Omitted when unavailable or unrecognized.
+   */
+  viewedState?: DaemonGitHubPullRequestFileViewedState;
 }
 
 /** Response from `GET /workspaces/:workspace/github/prs/:number/files`. */
@@ -747,6 +762,10 @@ export interface DaemonGitHubPullRequestFiles {
   deletions: number;
   /** The PR head commit (`headRefOid`), for scoping commit fallback. */
   headSha: string;
+  /** GraphQL PR node ID (e.g. `PR_kwDO...`) when returned by GitHub. */
+  prNodeId?: string;
+  /** Authoritative read status for per-file `viewedState`. */
+  viewedStateStatus?: DaemonGitHubPullRequestViewedStateStatus;
 }
 
 /** Response from `POST /workspaces/:workspace/github/prs/create`. */
