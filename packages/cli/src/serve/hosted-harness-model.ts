@@ -1722,7 +1722,7 @@ async function runPreparedHostedHarnessTextTurn(
           !input.hooks &&
           calls.length === 0
         ) {
-          const output = client.getHistory().at(-1);
+          const output = client.getHistoryTail(1)[0];
           if (
             output?.role !== 'model' ||
             !output.parts ||
@@ -1808,7 +1808,7 @@ async function runPreparedHostedHarnessTextTurn(
           text = '';
         }
       }
-      const output = client.getHistory().at(-1);
+      const output = client.getHistoryTail(1)[0];
       if (output?.role !== 'model' || !output.parts)
         throw new Error('Hosted model output is unavailable.');
       const parts = structuredClone(output.parts);
