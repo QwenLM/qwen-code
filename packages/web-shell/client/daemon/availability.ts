@@ -12,16 +12,13 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   ServiceUnavailableError,
+  type DaemonUnavailableReason,
   type ServiceAvailabilityController,
   type ServiceAvailabilityState,
 } from '../utils/service-availability.js';
 
 export type DaemonAvailabilityState = ServiceAvailabilityState;
-
-export type DaemonUnavailableReason =
-  | 'offline'
-  | 'unreachable'
-  | 'auth-required';
+export type { DaemonUnavailableReason };
 
 export const DEFAULT_PROBE_TIMEOUTS_MS = [6_000, 10_000, 15_000] as const;
 
@@ -535,12 +532,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         this.recoveredCapabilities === undefined;
       this.pendingFullProbe = false;
       if (!needsCapabilities) {
-        this.browserOffline = false;
-        this.attempt = 0;
-        this.reprobeImmediate = false;
-        this.probeSettling = true;
-        this.publish('available', undefined, false);
-        superseded = generation !== this.generation;
+        superseded = this.markRecovered(generation, false);
         return;
       }
       const sentEtag =
@@ -612,12 +604,7 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       );
       if (!capabilities || !isCurrent()) return;
       this.recoveredCapabilities = capabilities;
-      this.browserOffline = false;
-      this.attempt = 0;
-      this.reprobeImmediate = false;
-      this.probeSettling = true;
-      this.publish('available', undefined, true);
-      superseded = generation !== this.generation;
+      superseded = this.markRecovered(generation, true);
     } catch {
       if (this.reprobeImmediate) return;
       if (!isCurrent()) return;
@@ -653,6 +640,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         }
       }
     }
+  }
+
+  private markRecovered(
+    generation: number,
+    notifyWhenUnchanged: boolean,
+  ): boolean {
+    this.browserOffline = false;
+    this.attempt = 0;
+    this.reprobeImmediate = false;
+    this.probeSettling = true;
+    this.publish('available', undefined, notifyWhenUnchanged);
+    return generation !== this.generation;
   }
 
   dispose() {
