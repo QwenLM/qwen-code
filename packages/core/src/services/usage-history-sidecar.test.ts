@@ -99,6 +99,26 @@ describe('usage-history-sidecar directory prefetch policy', () => {
     expect(updatedTracker.probe(paths[0]!).stamp?.size).toBe(updatedSize);
   });
 
+  it('uses the directory index and collects session ids at the 9-path boundary', async () => {
+    const paths = Array.from({ length: 9 }, (_, i) =>
+      plantTranscript(`boundary-${i}`),
+    );
+    const withSidecar = sessionTelemetrySidecarPathForTranscript(paths[0]!);
+    fs.writeFileSync(withSidecar, `${JSON.stringify({ tokens: 100 })}\n`);
+
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    const tracker = createPassSidecarTracker();
+    const collected = new Set<string>();
+    await tracker.prefetch(paths, collected);
+
+    expect(
+      readdirSpy.mock.calls.filter(([dir]) => String(dir) === chatsDir),
+    ).toHaveLength(1);
+    expect(collected).toEqual(new Set(['boundary-0']));
+    expect(tracker.has(paths[0]!)).toBe(true);
+    expect(tracker.has(paths[1]!)).toBe(false);
+  });
+
   it('classifies missing, regular, and directory sidecar paths fail-closed', async () => {
     const missingTranscript = plantTranscript('missing-sidecar');
     expect(await probeSidecarPathAsync(missingTranscript)).toEqual({

@@ -204,11 +204,21 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
       cacheDir,
       'token-usage-2026-11.v1.json',
     );
+    const malformedZeroMonth = path.join(
+      cacheDir,
+      'token-usage-2026-00.active.v1.json',
+    );
+    const malformedMonth99 = path.join(
+      cacheDir,
+      'token-usage-2025-99.active.v1.json',
+    );
     for (const filePath of [
       staleNovember,
       staleOctober,
       currentDecember,
       completedNovember,
+      malformedZeroMonth,
+      malformedMonth99,
     ]) {
       fs.writeFileSync(filePath, '{}\n', 'utf8');
     }
@@ -221,9 +231,11 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
     expect(fs.existsSync(staleOctober)).toBe(false);
     expect(fs.existsSync(currentDecember)).toBe(true);
     expect(fs.existsSync(completedNovember)).toBe(true);
+    expect(fs.existsSync(malformedZeroMonth)).toBe(true);
+    expect(fs.existsSync(malformedMonth99)).toBe(true);
   });
 
-  it('resumes a growing in-memory active ledger with anchor checks instead of a full-prefix CRC reread', async () => {
+  it('resumes a growing in-memory active ledger after full-prefix CRC validation', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
 
@@ -243,6 +255,7 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
       `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
       'utf8',
     );
+    const initialSize = fs.statSync(file).size;
     const cache: TokenUsageCompletedMonthCache = new Map();
     const initial = await loadTokenUsageDailyByModel('2026-12-01', cache);
     expect(initial.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
@@ -270,13 +283,130 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
     const streamSpy = vi.spyOn(fs, 'createReadStream');
     const resumed = await loadTokenUsageDailyByModel('2026-12-01', cache);
 
-    expect(prefixVerifySpy).not.toHaveBeenCalled();
+    expect(prefixVerifySpy).toHaveBeenCalledTimes(1);
+    expect(prefixVerifySpy.mock.calls[0]?.[0]).toBe(file);
+    expect(prefixVerifySpy.mock.calls[0]?.[2]).toBe(initialSize);
     expect(streamSpy).toHaveBeenCalledTimes(1);
     const streamOpts = streamSpy.mock.calls[0]?.[1] as { start?: number };
-    expect(streamOpts.start).toBeGreaterThan(0);
+    expect(streamOpts.start).toBe(initialSize);
     expect(resumed.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
       5000 * 100 + 300,
     );
+  });
+
+  it('rejects a warm in-memory middle rewrite before an append', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const records = Array.from({ length: 12 }, (_, i) =>
+      makeRecord({
+        id: `m-${i}`,
+        executionId: `em-${i}`,
+        localDate: '2026-12-21',
+        localMonth: month,
+      }),
+    );
+    const lines = records.map((record) => JSON.stringify(record));
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    const initial = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(initial.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(1200);
+
+    const rewrittenLine = JSON.stringify(
+      makeRecord({
+        id: 'm-5',
+        executionId: 'em-5',
+        localDate: '2026-12-21',
+        localMonth: month,
+        inputTokens: 900,
+        totalTokens: 920,
+      }),
+    );
+    expect(rewrittenLine).toHaveLength(lines[5]!.length);
+    lines[5] = rewrittenLine;
+    fs.writeFileSync(file, `${lines.join('\n')}\n`, 'utf8');
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'm-appended',
+          executionId: 'em-appended',
+          localDate: '2026-12-21',
+          localMonth: month,
+        }),
+      )}\n`,
+      'utf8',
+    );
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const refreshed = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const streamOpts = streamSpy.mock.calls[0]?.[1] as { start?: number };
+    expect(streamOpts.start).toBe(0);
+    expect(refreshed.get('2026-12-21')?.get('qwen-max')).toMatchObject({
+      inputTokens: 2100,
+      totalTokens: 2360,
+    });
+  });
+
+  it('verifies anchors when metadata is unchanged on a warm ledger with a trailing partial line', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const records = Array.from({ length: 12 }, (_, i) =>
+      makeRecord({
+        id: `a-${i}`,
+        executionId: `ea-${i}`,
+        localDate: '2026-12-21',
+        localMonth: month,
+      }),
+    );
+    const lines = records.map((record) => JSON.stringify(record));
+    const trailingPartial = '{"schemaVersion":1,"id":"partial';
+    fs.writeFileSync(file, `${lines.join('\n')}\n${trailingPartial}`, 'utf8');
+    const initialStats = await fs.promises.stat(file);
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    const initial = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(initial.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(1200);
+
+    const rewrittenLine = JSON.stringify(
+      makeRecord({
+        id: 'a-0',
+        executionId: 'ea-0',
+        sessionId: 'sess-2',
+        localDate: '2026-12-21',
+        localMonth: month,
+        inputTokens: 900,
+        totalTokens: 920,
+      }),
+    );
+    expect(rewrittenLine).toHaveLength(lines[0]!.length);
+    lines[0] = rewrittenLine;
+    fs.writeFileSync(file, `${lines.join('\n')}\n${trailingPartial}`, 'utf8');
+    const realStat = fs.promises.stat;
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation((async (
+      target: fs.PathLike,
+      options?: fs.StatOptions,
+    ) => {
+      if (String(target) === file) return initialStats;
+      return realStat(target, options);
+    }) as typeof fs.promises.stat);
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const refreshed = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const streamOpts = streamSpy.mock.calls[0]?.[1] as { start?: number };
+    expect(streamOpts.start).toBe(0);
+    expect(refreshed.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
+      2000,
+    );
+    statSpy.mockRestore();
   });
 
   it('rejects active checkpoint when a middle line is rewritten in place before an append', async () => {

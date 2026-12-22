@@ -40,6 +40,7 @@ import {
   readActiveMonthDiskCheckpoint,
   readCompletedMonthDiskSummary,
   readTokenUsageByteRange,
+  verifyActiveMonthPrefixCrcState,
   verifyFileAnchors,
   writeCompletedMonthDiskSummary,
   type ActiveMonthIncrementalState,
@@ -1192,6 +1193,11 @@ async function loadActiveMonthWithIncrementalCache(options: {
   let trailingRecords: TokenUsageRecord[] = [];
   let trailingDropped = false;
   let bytesRead = stats.size;
+  const metadataUnchanged =
+    existing !== undefined &&
+    stats.size === existing.stats.size &&
+    stats.mtimeMs === existing.stats.mtimeMs &&
+    stats.ctimeMs === existing.stats.ctimeMs;
 
   if (existing && canReuseActiveMonthUnchanged(existing, stats, timeZone)) {
     if (hydratedFromDisk) {
@@ -1205,12 +1211,18 @@ async function loadActiveMonthWithIncrementalCache(options: {
     existing &&
     canResumeActiveMonthIncrementally(existing, stats, timeZone) &&
     (hydratedFromDisk ||
-      (await verifyFileAnchors(
-        filePath,
-        existing.headAnchorBytes,
-        existing.tailAnchorOffset,
-        existing.tailAnchorBytes,
-      )))
+      (metadataUnchanged
+        ? await verifyFileAnchors(
+            filePath,
+            existing.headAnchorBytes,
+            existing.tailAnchorOffset,
+            existing.tailAnchorBytes,
+          )
+        : await verifyActiveMonthPrefixCrcState(
+            filePath,
+            existing.prefixCrc,
+            existing.parsedBytes,
+          )))
   ) {
     const expectedStart = existing.parsedBytes;
     const expectedDeltaBytes = stats.size - expectedStart;

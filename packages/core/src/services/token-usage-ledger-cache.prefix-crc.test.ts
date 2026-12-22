@@ -8,10 +8,11 @@ import fs from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   appendActiveMonthPrefixCrcBytes,
   computeActiveMonthPrefixCrcFromFile,
+  computeStableActiveMonthPrefixCrcFromFile,
   verifyActiveMonthPrefixCrcState,
 } from './token-usage-ledger-cache.js';
 
@@ -66,5 +67,52 @@ describe('active-month prefix CRC across chunk boundaries', () => {
     expect(
       await verifyActiveMonthPrefixCrcState(file, state!, state!.hashedBytes),
     ).toBe(false);
+  });
+
+  it('rejects a file that changes between the stability check stats', async () => {
+    const content = Buffer.alloc(1024, 0x42);
+    fs.writeFileSync(file, content);
+    const expected = await fs.promises.stat(file);
+    const realStat = fs.promises.stat;
+    let statCalls = 0;
+    const statSpy = vi.spyOn(fs.promises, 'stat').mockImplementation((async (
+      target: fs.PathLike,
+      options?: fs.StatOptions,
+    ) => {
+      if (String(target) === file) {
+        statCalls++;
+        if (statCalls === 2) {
+          return {
+            ...expected,
+            mtimeMs: expected.mtimeMs + 1,
+          } as fs.Stats;
+        }
+        return expected;
+      }
+      return realStat(target, options);
+    }) as typeof fs.promises.stat);
+
+    expect(
+      await computeStableActiveMonthPrefixCrcFromFile(file, expected),
+    ).toBeUndefined();
+    expect(statCalls).toBe(2);
+
+    statSpy.mockRestore();
+    const stable = await computeStableActiveMonthPrefixCrcFromFile(
+      file,
+      expected,
+    );
+    expect(stable).toBeDefined();
+    expect(
+      await verifyActiveMonthPrefixCrcState(file, stable!, content.length),
+    ).toBe(true);
+
+    const staleExpected = {
+      ...expected,
+      size: expected.size + 1,
+    } as fs.Stats;
+    expect(
+      await computeStableActiveMonthPrefixCrcFromFile(file, staleExpected),
+    ).toBeUndefined();
   });
 });
