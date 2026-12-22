@@ -85,6 +85,10 @@ function isAotArchive(
   return true;
 }
 
+function releaseTag(versionPath: string, aot: boolean): string {
+  return aot ? `bun-aot-preview-${versionPath}` : versionPath;
+}
+
 function archiveFilename(
   target: string,
   runtime: JsRuntime,
@@ -1396,6 +1400,7 @@ export async function prepareStandaloneUpdate(
     standaloneUpdateTarget(standaloneDir);
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
+  const tag = releaseTag(versionPath, aot);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1408,12 +1413,12 @@ export async function prepareStandaloneUpdate(
   process.on('exit', cleanup);
   try {
     const archiveHash = await downloadToFile(
-      versionPath,
+      tag,
       filename,
       path.join(directory, filename),
       baseUrl,
     );
-    await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+    await verifyChecksum(archiveHash, filename, tag, baseUrl);
     return {
       async activate() {
         try {
@@ -1461,6 +1466,7 @@ async function applyStandaloneUpdate(
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
+  const tag = releaseTag(versionPath, aot);
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1531,14 +1537,14 @@ async function applyStandaloneUpdate(
         message: t('Downloading update...'),
       });
       const archiveHash = await downloadToFile(
-        versionPath,
+        tag,
         filename,
         archivePath,
         baseUrl,
       );
 
       debugLogger.info('Verifying checksum...');
-      await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+      await verifyChecksum(archiveHash, filename, tag, baseUrl);
     }
 
     debugLogger.info('Extracting archive...');

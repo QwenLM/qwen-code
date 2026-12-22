@@ -847,23 +847,31 @@ describe('standalone-update', () => {
       expectInstallationPreserved(original);
     });
 
-    it('routes a linux-arm64 AOT preview update to the arm64 archive', async () => {
-      const original = JSON.stringify({
-        runtime: 'bun',
-        flavor: 'bun-aot-preview',
-        target: 'linux-arm64',
-        version: '0.1.0',
-      });
-      fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
-      await serveArchive({ runtime: 'bun', target: 'linux-arm64' });
-      const pending = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
-      try {
-        expect(mockFetch.mock.calls[0][0]).toContain(arm64AotFilename);
+    it.each([prepareStandaloneUpdate, performStandaloneUpdate])(
+      'uses the linux-arm64 AOT preview release for %s',
+      async (update) => {
+        vi.stubEnv('QWEN_UPDATE_BASE_URL', baseUrl);
+        const original = JSON.stringify({
+          runtime: 'bun',
+          flavor: 'bun-aot-preview',
+          target: 'linux-arm64',
+          version: '0.1.0',
+        });
+        fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
+        await serveArchive({ badChecksum: true });
+
+        await expect(update(standaloneDir, '1.2.3')).rejects.toThrow(
+          'Checksum mismatch',
+        );
+        const release = `${baseUrl}/bun-aot-preview-v1.2.3`;
+        expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+          `${release}/${arm64AotFilename}`,
+          `${release}/SHA256SUMS`,
+          `${release}/SHA256SUMS.sig`,
+        ]);
         expectInstallationPreserved(original);
-      } finally {
-        pending.cleanup();
-      }
-    });
+      },
+    );
 
     it('retains the legacy Node fallback when the installed runtime is absent', async () => {
       await serveArchive();
