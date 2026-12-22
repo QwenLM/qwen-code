@@ -26,7 +26,7 @@ export interface PrPanelTabData {
 }
 
 const VALID_PR_STATES = new Set<string>(['open', 'draft', 'merged', 'closed']);
-const VALID_PR_SECTIONS = new Set<string>(['summary', 'changes']);
+const VALID_PR_SECTIONS = new Set<string>(['summary', 'changes', 'guide']);
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {

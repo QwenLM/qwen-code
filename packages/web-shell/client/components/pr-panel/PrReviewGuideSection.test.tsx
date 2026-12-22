@@ -1,0 +1,297 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { DaemonGitHubPrReviewGuideResponse } from '@qwen-code/sdk/daemon';
+import { I18nProvider } from '../../i18n';
+import {
+  PrReviewGuideSection,
+  type PrReviewGuideSectionProps,
+} from './PrReviewGuideSection';
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  useWorkspace: () => ({
+    client: { workspaceJsonRequest: vi.fn() },
+    capabilities: { features: ['workspace_github_pr_review_guide'] },
+  }),
+}));
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+const HEAD_SHA_1 = '1111111111111111111111111111111111111111';
+const HEAD_SHA_2 = '2222222222222222222222222222222222222222';
+
+const SAMPLE_GUIDE_RESPONSE: DaemonGitHubPrReviewGuideResponse = {
+  v: 1,
+  workspaceCwd: '/repo',
+  status: 'ready',
+  stale: false,
+  cached: true,
+  inFlight: false,
+  currentHeadSha: HEAD_SHA_1,
+  guide: {
+    headSha: HEAD_SHA_1,
+    generatedAt: '2026-12-22T12:00:00.000Z',
+    model: 'qwen3-coder',
+    summary: 'Adds on-demand AI review guide with headSha caching.',
+    stops: [
+      {
+        id: 'schema-and-normalizer',
+        title: 'Schema & 100% file coverage normalizer',
+        summary:
+          'Defines guide contract and guarantees no changed file is dropped.',
+        files: [
+          {
+            path: 'packages/core/src/utils/github-pr-review-guide.ts',
+            status: 'added',
+            additions: 240,
+            deletions: 0,
+            note: 'Prompt budget and normalization',
+          },
+        ],
+        changes: [
+          'Add deterministic mechanical file classifier',
+          'Add fallback stop for omitted files',
+        ],
+        lookClosely: {
+          kind: 'contract',
+          note: 'Confirm hallucinated file paths are dropped before caching.',
+        },
+        questions: ['Does the prompt cap stay under 32 KiB with CJK diffs?'],
+      },
+      {
+        id: 'daemon-route',
+        title: 'Daemon single-flight route & cache',
+        summary:
+          'Persists guides under sessionRuntimeBaseDir with single-flight dedup.',
+        files: [
+          {
+            path: 'packages/cli/src/serve/routes/workspace-github-pr-review-guide.ts',
+            status: 'added',
+            additions: 310,
+            deletions: 0,
+          },
+        ],
+        changes: ['Enforce workspace trust and host allowlist'],
+      },
+    ],
+    mechanicalFiles: [
+      {
+        path: 'pnpm-lock.yaml',
+        status: 'modified',
+        additions: 150,
+        deletions: 120,
+        reason: 'lockfile',
+      },
+    ],
+    totalFiles: 3,
+  },
+};
+
+let container: HTMLDivElement;
+let root: Root;
+
+function mount(props: Partial<PrReviewGuideSectionProps> = {}) {
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+  act(() => {
+    root.render(
+      <I18nProvider language="en">
+        <PrReviewGuideSection
+          workspaceCwd="/repo"
+          prNumber={108}
+          prUrl="https://github.com/org/repo/pull/108"
+          repo="org/repo"
+          currentHeadSha={HEAD_SHA_1}
+          supported={true}
+          onOpenFileDiff={vi.fn()}
+          onAddToChatText={vi.fn()}
+          {...props}
+        />
+      </I18nProvider>,
+    );
+  });
+}
+
+const byId = <T extends HTMLElement = HTMLElement>(id: string) =>
+  container.querySelector<T>(`[data-testid="${id}"]`);
+
+const flush = () =>
+  act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+  });
+
+afterEach(() => {
+  act(() => root?.unmount());
+  container?.remove();
+  vi.restoreAllMocks();
+});
+
+describe('PrReviewGuideSection', () => {
+  it('stays on-demand when cache is empty (zero automatic POST) and generates on click', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'empty',
+      stale: false,
+      cached: false,
+      inFlight: false,
+      currentHeadSha: HEAD_SHA_1,
+      guide: null,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const generateGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
+
+    mount({ fetchGuide, generateGuide });
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+    expect(generateGuide).not.toHaveBeenCalled();
+    expect(byId('pr-guide-empty')).not.toBeNull();
+
+    await act(async () => byId('pr-guide-generate-btn')!.click());
+    await flush();
+
+    expect(generateGuide).toHaveBeenCalledTimes(1);
+    expect(byId('pr-guide-active-stop')?.textContent).toContain(
+      'Schema & 100% file coverage normalizer',
+    );
+    expect(byId('pr-guide-look-closely')?.textContent).toContain(
+      'Confirm hallucinated file paths are dropped before caching.',
+    );
+  });
+
+  it('supports stop navigation, collapsible mechanical files, file diff jump, and Ask about this stop without sending', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue(SAMPLE_GUIDE_RESPONSE);
+    const onOpenFileDiff = vi.fn();
+    const onAddToChatText = vi.fn();
+
+    mount({ fetchGuide, onOpenFileDiff, onAddToChatText });
+    await flush();
+
+    // Mechanical changes collapsed by default.
+    expect(byId('pr-guide-mechanical-list')).toBeNull();
+    await act(async () => byId('pr-guide-mechanical-toggle')!.click());
+    await flush();
+    expect(byId('pr-guide-mechanical-list')?.textContent).toContain(
+      'pnpm-lock.yaml',
+    );
+
+    // Clicking a file jumps to Changes diff.
+    await act(async () => byId('pr-guide-file-btn')!.click());
+    expect(onOpenFileDiff).toHaveBeenCalledWith(
+      'packages/core/src/utils/github-pr-review-guide.ts',
+    );
+
+    // Ask about this stop populates composer text via callback (does not send).
+    await act(async () => byId('pr-guide-ask-stop')!.click());
+    expect(onAddToChatText).toHaveBeenCalledTimes(1);
+    const insertedText = onAddToChatText.mock.calls[0]![0] as string;
+    expect(insertedText).toContain('PR #108 — Review Guide (Stop 1/2');
+    expect(insertedText).toContain(
+      'packages/core/src/utils/github-pr-review-guide.ts',
+    );
+    expect(insertedText).toContain('Look closely (contract)');
+
+    // Clicking a suggested question populates that specific question.
+    await act(async () => byId('pr-guide-question-btn')!.click());
+    expect(onAddToChatText).toHaveBeenCalledTimes(2);
+    expect(onAddToChatText.mock.calls[1]![0]).toContain(
+      'Does the prompt cap stay under 32 KiB with CJK diffs?',
+    );
+
+    // Navigate to Stop 2.
+    await act(async () => byId('pr-guide-next-stop')!.click());
+    await flush();
+    expect(byId('pr-guide-active-stop')?.textContent).toContain(
+      'Daemon single-flight route & cache',
+    );
+  });
+
+  it('shows stale banner when currentHeadSha advances and regenerates on demand', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue({
+      ...SAMPLE_GUIDE_RESPONSE,
+      status: 'stale',
+      stale: true,
+      currentHeadSha: HEAD_SHA_2,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const generateGuide = vi.fn().mockResolvedValue({
+      ...SAMPLE_GUIDE_RESPONSE,
+      currentHeadSha: HEAD_SHA_2,
+      guide: {
+        ...SAMPLE_GUIDE_RESPONSE.guide!,
+        headSha: HEAD_SHA_2,
+      },
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+
+    mount({
+      currentHeadSha: HEAD_SHA_2,
+      fetchGuide,
+      generateGuide,
+    });
+    await flush();
+
+    expect(byId('pr-guide-stale-banner')?.textContent).toContain('1111111');
+    expect(byId('pr-guide-stale-banner')?.textContent).toContain('2222222');
+    expect(generateGuide).not.toHaveBeenCalled();
+
+    await act(async () => byId('pr-guide-regenerate-btn')!.click());
+    await flush();
+
+    expect(generateGuide).toHaveBeenCalledWith(
+      expect.objectContaining({ force: true }),
+    );
+    expect(byId('pr-guide-stale-banner')).toBeNull();
+  });
+
+  it('retries POST generation (not GET) when generate fails from empty state', async () => {
+    const fetchGuide = vi.fn().mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      status: 'empty',
+      stale: false,
+      cached: false,
+      inFlight: false,
+      currentHeadSha: HEAD_SHA_1,
+      guide: null,
+    } satisfies DaemonGitHubPrReviewGuideResponse);
+    const generateGuide = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Model timed out'))
+      .mockResolvedValueOnce(SAMPLE_GUIDE_RESPONSE);
+
+    mount({ fetchGuide, generateGuide });
+    await flush();
+
+    await act(async () => byId('pr-guide-generate-btn')!.click());
+    await flush();
+
+    expect(byId('pr-guide-error')?.textContent).toContain('Model timed out');
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+    expect(generateGuide).toHaveBeenCalledTimes(1);
+
+    await act(async () => byId('pr-guide-retry-btn')!.click());
+    await flush();
+
+    expect(fetchGuide).toHaveBeenCalledTimes(1);
+    expect(generateGuide).toHaveBeenCalledTimes(2);
+    expect(byId('pr-guide-active-stop')).not.toBeNull();
+  });
+
+  it('shows unsupported notice when daemon lacks capability', async () => {
+    const fetchGuide = vi.fn();
+    mount({ supported: false, fetchGuide });
+    await flush();
+
+    expect(fetchGuide).not.toHaveBeenCalled();
+    expect(byId('pr-guide-unsupported')).not.toBeNull();
+  });
+});

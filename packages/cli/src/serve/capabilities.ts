@@ -278,6 +278,10 @@ export const CONDITIONAL_SERVE_FEATURES: ReadonlyMap<
     'workspace_generation_options',
     (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
   ],
+  [
+    'workspace_github_pr_review_guide',
+    (toggles) => toggles.workspaceGenerationOptionsAvailable === true,
+  ],
   ['rate_limit', (toggles) => toggles.rateLimit === true],
   ['workspace_reload', (toggles) => toggles.reloadAvailable === true],
   [

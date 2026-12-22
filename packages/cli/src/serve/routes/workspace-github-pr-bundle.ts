@@ -19,6 +19,7 @@ import {
   createWorkspacePrDiscussionCache,
   registerWorkspaceGitHubPrDiscussionRoutes,
 } from './workspace-github-pr-discussion.js';
+import { registerWorkspaceGitHubPrReviewGuideRoutes } from './workspace-github-pr-review-guide.js';
 import { registerWorkspaceQualifiedGitHubPrsRoutes } from './workspace-github-prs.js';
 
 const REPORT_CACHE_TTL_MS = 30_000;
@@ -226,5 +227,11 @@ export function registerWorkspaceGitHubPrRoutesBundle(
     sendBridgeError: deps.sendBridgeError,
     mutate: deps.mutate,
     onPrMutated,
+  });
+
+  registerWorkspaceGitHubPrReviewGuideRoutes(app, {
+    workspaceRegistry: deps.workspaceRegistry,
+    sendBridgeError: deps.sendBridgeError,
+    mutate: deps.mutate,
   });
 }

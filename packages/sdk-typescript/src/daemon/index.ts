@@ -1262,6 +1262,7 @@ export {
   WORKSPACE_GITHUB_PR_ACTIONS_CAPABILITY,
   WORKSPACE_GITHUB_PR_DECISION_CAPABILITY,
   WORKSPACE_GITHUB_PR_DISCUSSION_CAPABILITY,
+  WORKSPACE_GITHUB_PR_REVIEW_GUIDE_CAPABILITY,
 } from './capabilities.js';
 export {
   isDaemonPrAutomationReport,
@@ -1337,6 +1338,25 @@ export {
   fetchWorkspaceGitHubPrDiscussion,
   type DaemonWorkspacePrDiscussionOptions,
 } from './workspace-pr-discussion.js';
+export {
+  isDaemonGitHubPrReviewGuide,
+  isDaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuide,
+  type DaemonGitHubPrReviewGuideFileRef,
+  type DaemonGitHubPrReviewGuideFileStatus,
+  type DaemonGitHubPrReviewGuideLookClosely,
+  type DaemonGitHubPrReviewGuideLookCloselyKind,
+  type DaemonGitHubPrReviewGuideMechanicalFile,
+  type DaemonGitHubPrReviewGuideResponse,
+  type DaemonGitHubPrReviewGuideStatus,
+  type DaemonGitHubPrReviewGuideStop,
+} from './workspace-pr-review-guide-types.js';
+export {
+  fetchWorkspaceGitHubPrReviewGuide,
+  generateWorkspaceGitHubPrReviewGuide,
+  type DaemonWorkspacePrReviewGuideFetchOptions,
+  type DaemonWorkspacePrReviewGuideGenerateOptions,
+} from './workspace-pr-review-guide.js';
 export type {
   ServeCapabilityDescriptor,
   ServeFeature,
