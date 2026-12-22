@@ -257,6 +257,10 @@ export type {
   ManagedReceipt,
   ManagedChannelControlPlane,
 } from './managed-channel.js';
+export type {
+  ManagedChannelAdapterContext,
+  ManagedChannelRuntime,
+} from './types.js';
 export {
   MANAGED_OUTBOUND_LIMIT,
   validManagedReceipt,
@@ -268,6 +272,7 @@ export {
 // module-local so the barrel does not carry API no caller reads.
 export {
   ManagedLedgerStore,
+  acquireManagedChannelLock,
   countUnsettledManagedOutbound,
   isManagedLegacyLedgerShape,
   managedChannelEntryDir,

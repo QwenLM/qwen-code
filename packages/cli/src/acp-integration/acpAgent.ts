@@ -54,6 +54,7 @@ import {
   getDefaultBaseUrlForProtocol,
   getDefaultModelIds,
   getScopedEnvContents,
+  hasSessionWriterFence,
   QwenOAuth2Event,
   qwenOAuth2Events,
   resolveBaseUrl,
@@ -396,6 +397,7 @@ import {
   isSameConversationPath,
   isSameDirectoryIdentity,
 } from '../utils/conversation-directory-identity.js';
+import { OverlayDirectoryPin } from '@qwen-code/serve/support/utils/overlay-directory-pin.js';
 import type { ApprovalModeValue } from './session/types.js';
 import { z } from 'zod';
 import type { CliArgs } from '../config/config.js';
@@ -424,12 +426,14 @@ import {
   refreshWorkspaceRuntimeContext,
 } from './workspace-runtime-change.js';
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
+import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
   getModelPreferenceKey,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { modelChannelKeyForCatalogModel } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -490,6 +494,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '../utils/acpModelUtils.js';
@@ -629,6 +634,7 @@ import {
   DAEMON_USER_PROMPT_META_KEY,
   DAEMON_PROMPT_SOURCE_META_KEY,
   SUBMITTED_PROMPT_META_KEY,
+  DESKTOP_PROJECT_CAPABILITY,
   DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_RESTORE_ASK_USER_QUESTION_META_KEY,
   DAEMON_SUPPRESS_WORKTREE_CONTEXT_RESTORE_META_KEY,
@@ -9550,6 +9556,8 @@ class QwenAgent implements Agent {
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
+          purpose: getModelConfigurationPurpose(model),
+          channelKey: catalogChannelKey(config, model),
           modelId,
           baseModelId: parseAcpBaseModelId(effectiveModelId),
           name: model.label,
@@ -14061,13 +14069,40 @@ class QwenAgent implements Agent {
             await assertManagedConversationDirectoryIdentity(
               conversationDirectoryExpectation,
             );
-            session.installPendingManagedConversationBinding(
-              conversationDirectoryExpectation,
-              () =>
-                assertManagedConversationDirectoryIdentity(
-                  conversationDirectoryExpectation,
-                ),
-            );
+            const { root, child } = conversationDirectoryExpectation;
+            const [rootPin, childPin] = await Promise.all([
+              OverlayDirectoryPin.capture(root.canonicalPath, root),
+              OverlayDirectoryPin.capture(child.canonicalPath, child),
+            ]);
+            const disposePins = () => {
+              rootPin?.close();
+              childPin?.close();
+            };
+            try {
+              session.installPendingManagedConversationBinding(
+                conversationDirectoryExpectation,
+                async (released) => {
+                  if (!released) {
+                    return assertManagedConversationDirectoryIdentity(
+                      conversationDirectoryExpectation,
+                    );
+                  }
+                  const [rootInode, childInode] = await Promise.all([
+                    rootPin?.changedInode(),
+                    childPin?.changedInode(),
+                  ]);
+                  await assertManagedConversationDirectoryIdentity({
+                    ...conversationDirectoryExpectation,
+                    root: rootInode ? { ...root, inode: rootInode } : root,
+                    child: childInode ? { ...child, inode: childInode } : child,
+                  });
+                },
+                disposePins,
+              );
+            } catch (error) {
+              disposePins();
+              throw error;
+            }
           }
           if (relocation.memoryRefreshError) {
             warnings.push(
@@ -16721,6 +16756,8 @@ class QwenAgent implements Agent {
             );
             config.setBaseUrlOverrideLayers?.(reloadedLayers);
             if (config !== this.config) updateSubscriptionCatalog(config);
+            config.setFastModel?.(merged.fastModel);
+            config.setCompactionModel?.(merged.compactionModel);
             await config.setImageModel(merged.imageModel);
             configsRefreshed += 1;
           } catch {
@@ -16953,6 +16990,8 @@ class QwenAgent implements Agent {
                 `reload: setImageModel failed for session ${id}: ${err}`,
               );
             }
+            config.setFastModel?.(newMerged.fastModel);
+            config.setCompactionModel?.(newMerged.compactionModel);
 
             const reloadSwitch = resolveHotReloadModelSwitch(
               changed,
@@ -17776,7 +17815,19 @@ class QwenAgent implements Agent {
       ),
       experimental: {
         ...settings.merged.experimental,
-        sessionWriterLease: this.sessionWriterLeaseEnabledAtStartup,
+        // Older default recorders could leave a sealed deletion lease. Restore
+        // under the normal certified writer before loading a writable projection.
+        sessionWriterLease:
+          this.sessionWriterLeaseEnabledAtStartup ||
+          (resume === true &&
+            sessionId !== undefined &&
+            chatRecording !== false &&
+            !agentHostReadOnly &&
+            this.isTrustedManagedParent() &&
+            (await hasSessionWriterFence(
+              Storage.getRuntimeBaseDir(),
+              sessionId,
+            ))),
         ...(sessionSource?.sourceType === 'channel' || agentHostReadOnly
           ? { cron: false }
           : {}),
@@ -19001,6 +19052,18 @@ class QwenAgent implements Agent {
       // the session is published: the permission check is async, and the tool
       // must be declared before the first prompt can be served.
       await registerCreateSubSessionTool(config);
+      if (
+        this.isTrustedManagedParent() &&
+        this.clientCapabilities?._meta?.[DESKTOP_PROJECT_CAPABILITY] === true &&
+        this.hostExecutionEngine !== 'managed' &&
+        config.getSessionExecutionEngine?.() !== 'managed' &&
+        !config.getShellExecutionSandbox?.() &&
+        !['agent-host', 'channel'].includes(
+          config.getSessionSourceType?.() ?? '',
+        )
+      ) {
+        await registerDesktopProjectTool(config);
+      }
       options.signal?.throwIfAborted();
       let forceAuthenticationRefresh =
         options.deferWorkspaceActivation !== true &&
@@ -19032,6 +19095,8 @@ class QwenAgent implements Agent {
           settings.merged.providerProtocol ?? {},
         );
         baseUrlLayers.syncHostConfig(this, config, settings.merged);
+        config.setFastModel?.(settings.merged.fastModel);
+        config.setCompactionModel?.(settings.merged.compactionModel);
         await config.setImageModel(settings.merged.imageModel);
         if (options.deferWorkspaceActivation !== true) {
           const envReload = reloadWorkspaceEnvironment(
@@ -19168,7 +19233,9 @@ class QwenAgent implements Agent {
       if (agentSessionTitle) {
         const recording = config.getChatRecordingService();
         if (recording && !recording.getCurrentCustomTitle()) {
-          await recording.recordCustomTitle(agentSessionTitle, 'auto');
+          await recording.recordCustomTitle(agentSessionTitle, 'auto', {
+            explicitRename: false,
+          });
         }
       }
 
@@ -19259,6 +19326,7 @@ class QwenAgent implements Agent {
       name: model.label,
       description: model.description ?? null,
       _meta: {
+        channelKey: catalogChannelKey(config, model),
         contextLimit:
           model.contextWindowSize ??
           tokenLimit(model.id, 'input', { baseUrl: model.baseUrl }),
@@ -19342,6 +19410,7 @@ class QwenAgent implements Agent {
         value: modelId,
         name: model.label,
         description: model.description ?? '',
+        _meta: { channelKey: catalogChannelKey(config, model) },
       }),
     );
 
@@ -19602,6 +19671,16 @@ class QwenAgent implements Agent {
         ),
     );
   }
+}
+
+function catalogChannelKey(
+  config: Config,
+  model: ReturnType<Config['getAllConfiguredModels']>[number],
+) {
+  return modelChannelKeyForCatalogModel(
+    model,
+    model.isRuntimeModel ? config.getActiveRuntimeModelSnapshot?.() : undefined,
+  );
 }
 
 function diffSettingsKeys(

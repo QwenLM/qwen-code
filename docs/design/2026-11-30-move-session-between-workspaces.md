@@ -46,7 +46,8 @@ keep working from the wrong directory.
   move the session is listed and resumable only in B, its tools run in B's
   root, and its history, title, goal, PR binding and other sidecars come
   along.
-- Web Shell offers "Move to workspace…" in the session action menu.
+- Web Shell offers "Move to workspace…" in the session action menu and
+  supports dragging a sidebar session onto a workspace header.
 - The daemon exposes the operation as one route that any client can call.
 - The TUI keeps using `/cd`, which already moves the session; no new TUI
   command.
@@ -87,9 +88,10 @@ keep working from the wrong directory.
   workspace.
 - An active Live Voice session is refused with `409 live_session_active`,
   as delete and archive refuse it.
-- Response `200 { sessionId, workspaceCwd }`, where `workspaceCwd` is the
-  target. The route does not open the session in B; the client loads it with
-  the existing `POST /session/:id/load`.
+- A successful response names the selected `sessionId` and target
+  `workspaceCwd`. When multiple sessions move, `movedSessionIds` lists
+  every moved ID, including the selected one. The client can reopen the
+  previously selected child in B with `POST /session/:id/load`.
 
 Ownership class: the route spans two persisted-workspace scopes. It mutates
 the source owner's storage and the target workspace's storage, holds both
@@ -102,20 +104,21 @@ filesystem step.
    registry entry for runtime T. Reject virtual subagent, internal, and SSH
    cases with `400 unsupported_action`. The move does not start internal
    runtimes. Reject moves within the same workspace with `400 invalid_target`.
-2. Take the archive coordinator's exclusive lock on the session id, so no
-   load, archive, delete or handoff can interleave. Resolve the stored spelling
+2. Walk the source's active catalog and live sessions by `parentSessionId`
+   to find the selected session and all its descendants. Leave ancestors,
+   siblings, archived rows and other workspaces alone. Take the archive
+   coordinator's exclusive lock on all selected IDs so no load, archive,
+   delete or handoff can interleave. Resolve the stored spelling
    of older session IDs. Check session type, scheduled tasks, channel origin,
    saved webpage versions across runtime roots, uploads in the source
    attachment store, cross-filesystem storage and conflicts in the target
    before closing a live session.
-3. If the session is live in S, close it with
-   `{ requireAgentClose: true, requireIdle: true }`. A busy session fails
-   with the existing busy error and nothing changes. Attached clients get the
-   normal session-closed event.
-4. Under S's daemon writer lease, recheck scheduled tasks with their store's
-   write lock so any binding already in progress can finish. Recheck
-   attachments and call
-   `SessionService.moveSessionToProject(sessionId, targetService)`.
+3. Close each live member with `{ requireAgentClose: true, requireIdle: true }`.
+   A busy member blocks the entire move. Clients of previously closed members
+   receive the normal session-closed event even if a later close fails.
+4. Hold S's writer leases in stable ID order. Reject changes to the set of
+   descendants, recheck scheduled tasks under their store's write lock and
+   recheck attachments. Call `SessionService.moveSessionsToProject` once.
    - Under the archive write locks, recheck source eligibility and
      destination conflicts. If the target already has the transcript or a
      subagent directory for the session, return
@@ -127,10 +130,10 @@ filesystem step.
      scanner used for archive and move can read the rewritten record. Sync the
      file, check the lease and source identity, and publish the file without
      replacing an existing target.
-   - Sync T's directory entries before advancing S's archive generation and
-     unlinking S's transcript. If either source operation fails, advance T's
-     archive generation under its write lock, remove T's copy, and keep S's
-     transcript.
+   - Publish and sync all target transcripts before removing any source.
+     Keep temporary hard links to the originals until the last unlink.
+     On failure, restore removed sources before discarding their target
+     copies. A process crash can leave duplicates for manual recovery.
    - Then, best effort with warnings as archive does, move every active
      sidecar the archive path already knows (PR, goal, prompt ledger, title,
      branch, artifact summary, prompt-time) and the subagent transcript
@@ -154,7 +157,33 @@ organization cleanup that loses the writer lease) returns an error for a
 move that already happened. The client refreshes both lists either way, so
 the session shows where it actually is.
 
+### Workspaces sharing a chat directory
+
+Sibling names such as `星河` and `月海` can map to the same sanitized project
+directory. Keep that directory readable without migration. For distinct
+workspaces sharing it, only the exact active source filename and its subagent
+directory are exempt from target conflicts. Archived copies and additional
+case variants still block the move.
+
+Take one archive lock per session. Verify the whole group's ownership,
+leases and file identities before publishing. For each member, advance the
+archive generation, atomically replace its transcript and clear its old
+runtime status. Keep temporary hard links to originals that may need to be
+restored. If a replacement or status cleanup fails, restore earlier changes
+in reverse order, including the runtime status used by older sessions.
+Only after the group succeeds, refresh working directory markers and clear
+source organization entries. Other sidecars and subagent transcripts stay
+in place. A process crash between replacements can leave a group split
+across workspaces.
+
+Workspace transcript reads check the current owner before reusing cached pages,
+cursors or snapshots. After a move, only the target can read and resume the
+session. Moving it back must preserve the other sessions in both workspaces.
+
 ### Recovering from an interrupted move
+
+These steps apply only when there are two distinct transcript files. If the
+workspaces share a chat directory, leave the single active transcript in place.
 
 Stop the daemon and every CLI process that can write to either workspace.
 Locate the active `<session-id>.jsonl` in each workspace's
@@ -195,6 +224,14 @@ a new sidecar.
 - The session action menu (sidebar row menu and touch action sheet) gets
   "Move to workspace…", shown only when more than one eligible workspace is
   registered. It opens a picker of the other trusted, active workspaces.
+- To skip the picker, drag an eligible sidebar session onto another workspace's
+  header. Only valid destinations highlight. Dropping there submits the same
+  move as selecting the destination in the picker. Dropping on a session row
+  or cancelling leaves the session in place. A refusal opens the picker with
+  the error so the user can retry.
+- Move and reference permissions are independent. Dropping on the composer
+  still inserts a reference, and dragging a workspace header still reorders
+  workspaces. Both actions retain their existing availability rules.
 - On success the session disappears from A's list and appears in B's. If it
   was the open session, Web Shell switches to B and loads it there through
   the existing open-session path.
@@ -206,8 +243,8 @@ a new sidecar.
 ### SDK
 
 `DaemonClient.moveSession(sessionId, { targetCwd, workspaceCwd? })`, where
-`workspaceCwd` is sent as `cwd`, returning `{ sessionId, workspaceCwd }`,
-mirroring `handoffWorktreeSession`. The method uses daemon REST even when the
+`workspaceCwd` is sent as `cwd`, returning `{ sessionId, workspaceCwd, movedSessionIds? }`.
+The method uses daemon REST even when the
 session transport is ACP.
 
 ## Delivery
@@ -259,8 +296,11 @@ session transport is ACP.
   runs in B's root.
 - Title, goal, PR binding and prompt history survive the move.
 - Every refusal case leaves both workspaces' storage unchanged.
-- Web Shell can move a session from the action menu and follows it into B
-  when it was open.
+- Drag a collapsed parent with two children. Both children stay nested in B.
+  An open child follows the move. A busy descendant blocks the entire move.
+- Web Shell can move a session from the action menu or by dropping it onto
+  B's header and follows it into B when it was open. Verify that dropping
+  on A or an ineligible workspace sends no move request.
 
 ## Open questions
 

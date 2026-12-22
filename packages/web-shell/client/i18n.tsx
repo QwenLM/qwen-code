@@ -14,6 +14,7 @@ import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_EN } from './voice/messages.js';
 import { LIVE_MESSAGES_EN } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_EN } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_EN } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
@@ -28,6 +29,8 @@ import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
@@ -45,6 +48,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_EN } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
@@ -305,6 +309,8 @@ const EN: Messages = {
     `${v?.count ?? 0} ${v?.count === 1 ? 'citation' : 'citations'}`,
   'daemon.connection.paused':
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+  'daemon.connection.offline':
+    'You are currently offline. Connection will resume automatically once you are back online.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
   'daemon.connection.unavailable': 'Cannot reach the service.',
@@ -347,6 +353,8 @@ const EN: Messages = {
   'managed.more': 'Load more',
   'managed.titleSearch': 'Search session titles',
   'managed.titleSearchPlaceholder': 'Filter by title…',
+  'managed.searchTruncated':
+    'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
   'managed.queue.paused': 'Paused',
@@ -2731,6 +2739,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Live page. Opening a link from an earlier message shows its current content, not a saved version.',
   'webPreview.invalidUrl':
     'Use a separate HTTP/HTTPS development address with a hostname or IPv4 address, without login credentials. Web Shell and daemon addresses cannot be previewed.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': 'Inspect',
+        'webPreview.inspectHint':
+          'Click any element in the preview to send its selector and HTML to chat',
+        'webPreview.inspectLoopbackOnly':
+          'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
+        'webPreview.inspectActive':
+          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.diagnostics': 'Console',
+        'webPreview.diagnosticsHint':
+          'Capture console errors and runtime exceptions from this preview',
+        'webPreview.diagnosticsEmpty':
+          'No console warnings or runtime errors captured yet.',
+        'webPreview.sendDiagnostics': 'Send to chat',
+        'webPreview.clearDiagnostics': 'Clear captured diagnostics',
+        'webPreview.bridgeFailed':
+          'Could not start the local preview inspector bridge.',
+        'webPreview.stopCapture': 'Stop capture',
+        'webPreview.stopCaptureHint':
+          'Revoke the inspector bridge session and return to the direct preview',
+      } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
@@ -3110,6 +3141,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.untitledSession': 'Untitled session',
   'user.sentFrom': (v) => `From ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `To ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Parent session · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Parent session · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Sent by person',
   'sidebar.projectFallback': 'Workspace',
   'sidebar.sessionsOverview': 'Session Overview',
   'sidebar.splitView': 'Split View',
@@ -3242,6 +3277,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionPr': (v) => `Pull Request #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `Pull Request #${v?.number ?? ''} (${v?.count ?? 0} total)`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Open pull request #${v?.number ?? ''} on GitHub`,
   'sidebar.sessionGoal': (v) =>
     `Goal: ${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': 'Merged',
@@ -3322,6 +3359,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.cleared': 'Queue cleared.',
   'queue.deleteTip': 'Remove from queue',
   'queue.editTip': 'Remove from queue and edit again',
+  'queue.shellEdit': 'Edit shell command',
+  'queue.shellEditTip': 'Remove from queue and fill into the input',
+  'queue.shellDelete': 'Remove shell command',
+  'queue.shellDeleteTip': 'Remove this queued shell command',
+  'shellHistory.quickLabel': 'Recent shell commands',
+  'shellHistory.quickHint': 'Click to fill into the input for editing',
   'queue.submitting': 'Submitting...',
   'queue.midTurnQueued': 'Queued...',
   'queue.serverQueued': 'Queued on server...',
@@ -4375,6 +4418,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
@@ -5087,6 +5138,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.paused': 'Paused',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
+  'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
   'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
@@ -6073,6 +6125,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
+  ...SHELL_MODE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
   ...COLLAB_MESSAGES_EN,
   ...SETTINGS_MESSAGES_EN,
@@ -6091,6 +6144,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_EN),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : REMOTE_ACCESS_APPROVAL_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,
@@ -6109,6 +6168,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WORKSPACE_PRS_S4_MESSAGES_EN,
+  ...PR_PANEL_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,

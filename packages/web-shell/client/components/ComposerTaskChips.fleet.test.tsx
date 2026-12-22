@@ -154,7 +154,7 @@ describe('ComposerTaskChips unified sub-session fleet', () => {
     );
     expect(chips.map((c) => c.textContent)).toEqual([
       '5 sub-sessions (0/10)',
-      '1 shell',
+      'BG 1 shell',
     ]);
     expect(chips[0]!.getAttribute('data-fleet')).toBe('true');
     expect(chips[0]!.getAttribute('title')).toContain('5 running');

@@ -19,6 +19,7 @@ import { TRAJECTORY_FILTER_MESSAGES_ZH } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_ZH } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_ZH } from './voice/messages.js';
 import { LIVE_MESSAGES_ZH } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_ZH } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_ZH } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_ZH } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_ZH } from './settings/messages.js';
@@ -33,6 +34,8 @@ import { MANAGED_DELIVERABLES_MESSAGES_ZH } from './components/managed/managed-d
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_ZH } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_ZH } from './components/background-status-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_ZH } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_ZH } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_ZH } from './components/dialogs/daemon-status-controls-messages.js';
 import { OAUTH_SESSION_MESSAGES_ZH } from './components/oauth-session-messages.js';
@@ -51,6 +54,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_ZH } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_ZH } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_ZH } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_ZH } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_ZH } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_ZH } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_ZH } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_ZH } from './components/managed/managed-local-ops-messages.js';
@@ -301,6 +305,7 @@ export const ZH: Messages = {
   'footnotes.next': '下一条引用',
   'footnotes.citations': (v) => `${v?.count ?? 0} 个引用`,
   'daemon.connection.paused': '无法连接服务，自动刷新已暂停，正在尝试恢复。',
+  'daemon.connection.offline': '当前网络已离线，恢复连接后将自动重连。',
   'daemon.connection.authRequired':
     '服务认证失败，请检查凭证；自动刷新已暂停。',
   'daemon.connection.unavailable': '无法连接服务。',
@@ -339,6 +344,7 @@ export const ZH: Messages = {
   'managed.more': '加载更多',
   'managed.titleSearch': '搜索会话标题',
   'managed.titleSearchPlaceholder': '按标题筛选…',
+  'managed.searchTruncated': '仅显示最先命中的结果，请输入更具体的关键词。',
   'managed.prompt': '向托管 Agent 发送消息',
   'managed.queue.title': '待发消息',
   'managed.queue.paused': '已暂停',
@@ -892,6 +898,8 @@ export const ZH: Messages = {
   'toolName.list_sub_sessions': '列出子会话',
   'toolName.wait_sub_sessions': '等待子会话',
   'toolName.read_mcp_resource': '读取 MCP 资源',
+  'toolName.mcp_events': '查看 MCP 事件',
+  'toolName.subscribe_mcp_event': '订阅 MCP 事件',
   'toolName.artifact': '制品',
   'toolName.record_artifact': '记录制品',
   'toolName.record_source': '记录来源',
@@ -2644,6 +2652,25 @@ export const ZH: Messages = {
     '实时页面：从历史消息打开链接，也会显示当前内容，不是当时保存的版本。',
   'webPreview.invalidUrl':
     '请使用独立开发服务器的 HTTP/HTTPS 地址，主机名或 IPv4 均可，且不含登录凭据。不能预览 Web Shell 或 daemon 地址。',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': '点选元素',
+        'webPreview.inspectHint':
+          '点击预览中的任意元素，将其选择器和 HTML 带入对话',
+        'webPreview.inspectLoopbackOnly':
+          '点选元素仅支持本地回环开发服务器（localhost / 127.0.0.1）',
+        'webPreview.inspectActive':
+          '点选模式已开启——点击元素即可带入对话（Shift+点击可连续选择，Esc 退出）。',
+        'webPreview.diagnostics': '控制台',
+        'webPreview.diagnosticsHint': '捕获此预览页面的控制台错误与运行时异常',
+        'webPreview.diagnosticsEmpty': '暂未捕获到控制台警告或运行时错误。',
+        'webPreview.sendDiagnostics': '发送到对话',
+        'webPreview.clearDiagnostics': '清空诊断日志',
+        'webPreview.bridgeFailed': '无法启动本地预览审查桥接。',
+        'webPreview.stopCapture': '停止捕获',
+        'webPreview.stopCaptureHint': '撤销审查桥接会话，恢复直连预览',
+      } satisfies Messages)),
   'terminal.title': '终端',
   'terminal.open': '打开终端',
   'terminal.notice.exited': (v) => `进程已退出，退出码 ${v?.exitCode ?? '?'}`,
@@ -2994,6 +3021,10 @@ export const ZH: Messages = {
   'sidebar.untitledSession': '未命名会话',
   'user.sentFrom': (v) => `来自 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `发给 ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `父会话 · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `父会话 · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': '真人转发',
   'sidebar.projectFallback': '工作区',
   'sidebar.sessionsOverview': '会话总览',
   'sidebar.splitView': '分屏',
@@ -3117,6 +3148,8 @@ export const ZH: Messages = {
   'sidebar.sessionPr': (v) => `合并请求 #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `合并请求 #${v?.number ?? ''}（共 ${v?.count ?? 0} 个）`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `在 GitHub 上打开拉取请求 #${v?.number ?? ''}`,
   'sidebar.sessionGoal': (v) =>
     `目标：${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': '已合入',
@@ -3189,6 +3222,12 @@ export const ZH: Messages = {
   'queue.cleared': '队列已清空。',
   'queue.deleteTip': '移出队列',
   'queue.editTip': '移出队列并将内容放回输入框',
+  'queue.shellEdit': '编辑 Shell 命令',
+  'queue.shellEditTip': '移出队列并填回输入框',
+  'queue.shellDelete': '移除 Shell 命令',
+  'queue.shellDeleteTip': '移除这条排队中的 Shell 命令',
+  'shellHistory.quickLabel': '最近的 Shell 命令',
+  'shellHistory.quickHint': '点击填回输入框以编辑',
   'queue.submitting': '提交中...',
   'queue.midTurnQueued': '排队中...',
   'queue.serverQueued': '服务器排队中...',
@@ -4147,6 +4186,14 @@ export const ZH: Messages = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
@@ -4800,6 +4847,7 @@ export const ZH: Messages = {
   'tasks.paused': '已暂停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
   'workflow.graph.notRecorded': '这次运行没有保存执行图。',
@@ -5746,6 +5794,7 @@ export const ZH: Messages = {
   ...READ_ALOUD_MESSAGES_ZH,
   ...MCP_APP_MESSAGES_ZH,
   ...VOICE_MESSAGES_ZH,
+  ...SHELL_MODE_MESSAGES_ZH,
   ...LIVE_MESSAGES_ZH,
   ...COLLAB_MESSAGES_ZH,
   ...SETTINGS_MESSAGES_ZH,
@@ -5764,6 +5813,12 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...SESSION_STACK_MESSAGES_ZH,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_ZH),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : REMOTE_ACCESS_APPROVAL_MESSAGES_ZH),
   ...WORKSPACE_PAGINATION_MESSAGES_ZH,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_ZH,
   ...OAUTH_SESSION_MESSAGES_ZH,
@@ -5782,6 +5837,7 @@ export const ZH: Messages = {
   ...WORKSPACE_PRS_S2_MESSAGES_ZH,
   ...WORKSPACE_PRS_S3_MESSAGES_ZH,
   ...WORKSPACE_PRS_S4_MESSAGES_ZH,
+  ...PR_PANEL_MESSAGES_ZH,
   ...WATCH_FLEET_MESSAGES_ZH,
   ...WATCH_FIX_CHECK_MESSAGES_ZH,
   ...MANAGED_LOCAL_OPS_MESSAGES_ZH,

@@ -19,6 +19,9 @@ import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import type {
   ManagedLocalLogSource,
   ManagedLocalOpsBackupMeta,
+  ManagedLocalOpsControlPlane,
+  ManagedLocalOpsControlPlaneDataSource,
+  ManagedLocalOpsControlPlaneJvm,
   ManagedLocalOpsHarnessSuspension,
   ManagedLocalOpsLogsResponse,
   ManagedLocalOpsRuntimeConfig,
@@ -55,6 +58,7 @@ export const MAX_ACTUATOR_BODY_BYTES = 64 * 1024;
 const MAX_LINE_LENGTH = 4_096;
 const MAX_JSON_RECORD_BYTES = 64 * 1024;
 const JAVA_PROBE_TIMEOUT_MS = 2_000;
+const CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS = 15_000;
 const HARNESS_STALE_THRESHOLD_MS = 60_000;
 const MIN_EXACT_SECRET_LENGTH = 8;
 const MAX_COMPONENT_DETAIL_LENGTH = 200;
@@ -125,23 +129,42 @@ const MANAGED_SECRET_PATTERNS: ReadonlyArray<{
 
 function collectExactSecrets(options: ManagedLocalWebOptions): string[] {
   const seen = new Set<string>();
-  const add = (candidate: string | undefined) => {
+  const add = (candidate: string | undefined, minLength: number) => {
     if (!candidate) return;
     const trimmed = candidate.trim();
-    if (trimmed.length < MIN_EXACT_SECRET_LENGTH) return;
+    if (trimmed.length < minLength) return;
     seen.add(trimmed);
     const encoded = encodeURIComponent(trimmed);
-    if (encoded !== trimmed && encoded.length >= MIN_EXACT_SECRET_LENGTH) {
+    if (encoded !== trimmed && encoded.length >= minLength) {
       seen.add(encoded);
     }
   };
-  add(options.signingKey);
+  add(options.signingKey, MIN_EXACT_SECRET_LENGTH);
+  add(options.localOps?.harnessToken, MIN_EXACT_SECRET_LENGTH);
   if (options.localOps?.redactedSecrets) {
     for (const secret of options.localOps.redactedSecrets) {
-      add(secret);
+      add(secret, 1);
     }
   }
   return [...seen].sort((a, b) => b.length - a.length);
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function redactExactSecret(text: string, secret: string): string {
+  if (secret.length >= MIN_EXACT_SECRET_LENGTH) {
+    return text.replaceAll(secret, REDACTED);
+  }
+  // Short configured secrets (for example a six-character database password)
+  // still must be redacted, but only as a standalone token so a one- or
+  // two-character password cannot rewrite unrelated log text.
+  const pattern = new RegExp(
+    `(?<![\\p{L}\\p{N}_])${escapeRegExp(secret)}(?![\\p{L}\\p{N}_])`,
+    'gu',
+  );
+  return text.replace(pattern, REDACTED);
 }
 
 export function redactManagedLocalLogLine(
@@ -155,8 +178,8 @@ export function redactManagedLocalLogLine(
     .replace(UNSAFE_INVISIBLE_RE, '');
   let result = cleaned;
   for (const secret of exactSecrets) {
-    if (secret.length >= MIN_EXACT_SECRET_LENGTH && result.includes(secret)) {
-      result = result.replaceAll(secret, REDACTED);
+    if (secret && result.includes(secret)) {
+      result = redactExactSecret(result, secret);
     }
   }
   result = redactLogCredentials(result);
@@ -556,6 +579,167 @@ async function probeJavaControlPlane(
   }
 }
 
+function asNonNegativeSafeInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+    ? value
+    : undefined;
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function parseIntFields<K extends string>(
+  raw: unknown,
+  keys: readonly K[],
+): Record<K, number> | undefined {
+  const rec = asRecord(raw);
+  if (!rec) return undefined;
+  const out = {} as Record<K, number>;
+  for (const key of keys) {
+    const num = asNonNegativeSafeInt(rec[key]);
+    if (num === undefined) return undefined;
+    out[key] = num;
+  }
+  return out;
+}
+
+export function parseControlPlaneOpsStatus(
+  raw: unknown,
+): ManagedLocalOpsControlPlane | undefined {
+  const obj = asRecord(raw);
+  if (!obj) return undefined;
+  const result: ManagedLocalOpsControlPlane = {};
+
+  if (
+    typeof obj['capturedAt'] === 'string' &&
+    ISO_TIMESTAMP_RE.test(obj['capturedAt'].trim())
+  ) {
+    const iso = toIsoTimestamp(obj['capturedAt'].trim());
+    if (iso) result.capturedAt = iso;
+  }
+
+  const sessions = parseIntFields(obj['sessions'], ['active', 'harnessPlaced']);
+  if (sessions) result.sessions = sessions;
+
+  const turns = parseIntFields(obj['turns'], [
+    'active',
+    'actionParked',
+    'recoveryBlocked',
+  ]);
+  if (turns) result.turns = turns;
+
+  const pendingActions = asNonNegativeSafeInt(obj['pendingActions']);
+  if (pendingActions !== undefined) result.pendingActions = pendingActions;
+
+  const recoveryBlockedHeads = asNonNegativeSafeInt(
+    obj['recoveryBlockedHeads'],
+  );
+  if (recoveryBlockedHeads !== undefined) {
+    result.recoveryBlockedHeads = recoveryBlockedHeads;
+  }
+
+  const claimBacklog = parseIntFields(obj['claimBacklog'], [
+    'count',
+    'oldestAgeMs',
+  ]);
+  if (claimBacklog) result.claimBacklog = claimBacklog;
+
+  if (obj['workloadUnavailable'] === true) result.workloadUnavailable = true;
+
+  const jvmNums = parseIntFields(obj['jvm'], [
+    'uptimeMs',
+    'heapUsedBytes',
+    'heapCommittedBytes',
+    'nonHeapUsedBytes',
+    'liveThreads',
+    'gcCount',
+    'gcTimeMs',
+  ]);
+  if (jvmNums) {
+    const rawHeapMax = asRecord(obj['jvm'])?.['heapMaxBytes'];
+    const heapMaxBytes =
+      rawHeapMax === null || rawHeapMax === undefined
+        ? null
+        : asNonNegativeSafeInt(rawHeapMax);
+    if (heapMaxBytes !== undefined) {
+      const jvm: ManagedLocalOpsControlPlaneJvm = { ...jvmNums, heapMaxBytes };
+      result.jvm = jvm;
+    }
+  }
+
+  const dataSource = parseIntFields(obj['dataSource'], [
+    'active',
+    'idle',
+    'maxActive',
+    'waitThreads',
+    'connectErrors',
+  ]);
+  if (dataSource) {
+    const ds: ManagedLocalOpsControlPlaneDataSource = dataSource;
+    result.dataSource = ds;
+  }
+
+  const hasSection =
+    result.sessions !== undefined ||
+    result.turns !== undefined ||
+    result.pendingActions !== undefined ||
+    result.recoveryBlockedHeads !== undefined ||
+    result.claimBacklog !== undefined ||
+    result.workloadUnavailable === true ||
+    result.jvm !== undefined ||
+    result.dataSource !== undefined;
+  return hasSection ? result : undefined;
+}
+
+async function probeControlPlaneOpsStatus(
+  javaBaseUrl: URL,
+  harnessToken: string | undefined,
+  fetchImpl: typeof fetch,
+): Promise<ManagedLocalOpsControlPlane | undefined> {
+  const token = harnessToken?.trim();
+  if (!token) return undefined;
+  const opsUrl = new URL('/internal/managed-ops/v1/status', javaBaseUrl);
+  try {
+    const response = await fetchImpl(opsUrl, {
+      method: 'GET',
+      redirect: 'manual',
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(JAVA_PROBE_TIMEOUT_MS),
+    });
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return undefined;
+    }
+    const raw = await readBoundedResponseText(
+      response,
+      MAX_ACTUATOR_BODY_BYTES,
+    );
+    if (!raw.trim().startsWith('{')) return undefined;
+    return parseControlPlaneOpsStatus(JSON.parse(raw));
+  } catch {
+    return undefined;
+  }
+}
+
+function hasControlPlaneDegradation(
+  controlPlane: ManagedLocalOpsControlPlane | undefined,
+): boolean {
+  if (!controlPlane) return false;
+  return (
+    controlPlane.workloadUnavailable === true ||
+    (controlPlane.turns?.recoveryBlocked ?? 0) > 0 ||
+    (controlPlane.recoveryBlockedHeads ?? 0) > 0 ||
+    ((controlPlane.claimBacklog?.count ?? 0) > 0 &&
+      (controlPlane.claimBacklog?.oldestAgeMs ?? 0) >=
+        CONTROL_PLANE_CLAIM_BACKLOG_WARN_MS) ||
+    (controlPlane.dataSource?.waitThreads ?? 0) > 0 ||
+    (controlPlane.dataSource?.connectErrors ?? 0) > 0
+  );
+}
+
 function extractActuatorComponentDetail(
   status: string,
   rawDetails: unknown,
@@ -911,9 +1095,13 @@ async function computeDirectoryBytesNoFollow(
 
 function unavailableStorage(
   error: string,
+  databaseEngine?: 'h2' | 'mysql',
+  databaseTarget?: string,
 ): ManagedLocalOpsStatusResponse['storage'] {
   return {
     status: 'unavailable',
+    ...(databaseEngine ? { databaseEngine } : {}),
+    ...(databaseEngine === 'mysql' && databaseTarget ? { databaseTarget } : {}),
     dataDirectoryBytes: null,
     dataDirectoryBytesTruncated: false,
     databaseBytes: null,
@@ -1004,14 +1192,24 @@ async function readBackupMeta(
 async function readStorageSummary(
   dataDirectory: string | undefined,
   exactSecrets: readonly string[],
+  databaseEngine: 'h2' | 'mysql' = 'h2',
+  databaseTarget?: string,
 ): Promise<ManagedLocalOpsStatusResponse['storage']> {
-  if (!dataDirectory) return unavailableStorage('data_directory_unconfigured');
+  if (!dataDirectory) {
+    return unavailableStorage(
+      'data_directory_unconfigured',
+      databaseEngine,
+      databaseTarget,
+    );
+  }
   const dirCheck = await assertNoSymlinkDir(dataDirectory);
   if (dirCheck !== 'ok') {
     return unavailableStorage(
       dirCheck === 'symlink'
         ? 'data_directory_symlink_refused'
         : 'data_directory_unavailable',
+      databaseEngine,
+      databaseTarget,
     );
   }
 
@@ -1026,9 +1224,11 @@ async function readStorageSummary(
       fsStats,
       backupMeta,
     ] = await Promise.all([
-      computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
-        remaining: STORAGE_WALK_MAX_ENTRIES,
-      }),
+      databaseEngine === 'mysql'
+        ? Promise.resolve(null)
+        : computeDirectoryBytesNoFollow(path.join(dataDirectory, 'database'), {
+            remaining: STORAGE_WALK_MAX_ENTRIES,
+          }),
       computeDirectoryBytesNoFollow(path.join(dataDirectory, 'logs'), {
         remaining: STORAGE_WALK_MAX_ENTRIES,
       }),
@@ -1050,20 +1250,20 @@ async function readStorageSummary(
       statfs(dataDirectory).catch(() => null),
       readBackupMeta(dataDirectory, exactSecrets),
     ]);
-    const databaseBytes = databaseWalk.bytes;
+    const databaseBytes = databaseWalk ? databaseWalk.bytes : null;
     const logsBytes = logsWalk.bytes;
     const backupsBytes = backupsWalk.bytes;
     const workspacesBytes = workspacesWalk.bytes;
     const runtimeBytes = runtimeWalk.bytes;
     const dataDirectoryBytes =
-      databaseBytes +
+      (databaseBytes ?? 0) +
       logsBytes +
       backupsBytes +
       workspacesBytes +
       runtimeBytes +
       otherWalk.bytes;
     const dataDirectoryBytesTruncated =
-      databaseWalk.truncated ||
+      Boolean(databaseWalk?.truncated) ||
       logsWalk.truncated ||
       backupsWalk.truncated ||
       workspacesWalk.truncated ||
@@ -1101,6 +1301,10 @@ async function readStorageSummary(
 
     return {
       status: 'ok',
+      databaseEngine,
+      ...(databaseEngine === 'mysql' && databaseTarget
+        ? { databaseTarget }
+        : {}),
       dataDirectoryBytes,
       dataDirectoryBytesTruncated,
       databaseBytes,
@@ -1114,7 +1318,11 @@ async function readStorageSummary(
       ...(backupMeta ? { backupMeta } : {}),
     };
   } catch (error) {
-    return unavailableStorage(sanitizeErrorText(error, exactSecrets));
+    return unavailableStorage(
+      sanitizeErrorText(error, exactSecrets),
+      databaseEngine,
+      databaseTarget,
+    );
   }
 }
 
@@ -1412,36 +1620,50 @@ export async function collectManagedLocalOpsStatus(
 
   const exactSecrets = collectExactSecrets(options);
   const javaBaseUrl = parseManagedLocalJavaUrl(options.javaUrl);
+  const internalBaseUrl = options.localOps?.internalUrl
+    ? parseManagedLocalJavaUrl(options.localOps.internalUrl)
+    : javaBaseUrl;
   const nowMs = now();
   const dataDirectory = options.dataDirectory;
 
-  const [java, harness, storage, workerResult, logs] = await Promise.all([
-    probeJavaControlPlane(
-      javaBaseUrl,
-      options.localOps?.javaPid,
-      exactSecrets,
-      now,
-      fetchImpl,
-      processAlive,
-    ),
-    readHarnessHealthSummary(
-      dataDirectory,
-      options.localOps?.harnessPid,
-      exactSecrets,
-      nowMs,
-      processAlive,
-    ),
-    readStorageSummary(dataDirectory, exactSecrets),
-    readRuntimeWorkersSummary(
-      dataDirectory,
-      exactSecrets,
-      processAlive,
-      readProcStat,
-      readBootId,
-      readBootTimeSeconds,
-    ),
-    readLogsAvailability(dataDirectory),
-  ]);
+  const [java, controlPlane, harness, storage, workerResult, logs] =
+    await Promise.all([
+      probeJavaControlPlane(
+        javaBaseUrl,
+        options.localOps?.javaPid,
+        exactSecrets,
+        now,
+        fetchImpl,
+        processAlive,
+      ),
+      probeControlPlaneOpsStatus(
+        internalBaseUrl,
+        options.localOps?.harnessToken,
+        fetchImpl,
+      ),
+      readHarnessHealthSummary(
+        dataDirectory,
+        options.localOps?.harnessPid,
+        exactSecrets,
+        nowMs,
+        processAlive,
+      ),
+      readStorageSummary(
+        dataDirectory,
+        exactSecrets,
+        options.localOps?.databaseEngine,
+        options.localOps?.databaseTarget,
+      ),
+      readRuntimeWorkersSummary(
+        dataDirectory,
+        exactSecrets,
+        processAlive,
+        readProcStat,
+        readBootId,
+        readBootTimeSeconds,
+      ),
+      readLogsAvailability(dataDirectory),
+    ]);
 
   const workers = workerResult.summary;
   const pidsToSample: number[] = [];
@@ -1549,6 +1771,7 @@ export async function collectManagedLocalOpsStatus(
       : java.status === 'degraded' ||
           harness.status === 'degraded' ||
           harness.status === 'draining' ||
+          hasControlPlaneDegradation(controlPlane) ||
           (hasConfiguredDataDir &&
             (storage.status === 'unavailable' ||
               workers.status === 'unavailable'))
@@ -1561,6 +1784,7 @@ export async function collectManagedLocalOpsStatus(
     overallStatus,
     dataDirectory: dataDirectory ?? null,
     ...(Object.keys(runtime).length > 0 ? { runtime } : {}),
+    ...(controlPlane ? { controlPlane } : {}),
     java,
     harness,
     storage,
@@ -1734,16 +1958,19 @@ function parseTailLinesParam(raw: unknown): number | null {
 }
 
 /**
- * Mounts process-global authenticated local Managed ops endpoints on the fused
- * front door (`qwen serve --managed`). Never mounted for standalone gateway
- * (`managedOnly: true`) or plain non-managed `qwen serve`.
+ * Mounts process-global authenticated local Managed ops endpoints when the
+ * server owns the local Managed backend (`options.localOps` and
+ * `options.dataDirectory` are both present). External standalone gateways
+ * (`--managed-web-config` / `managed-web-serve.ts`) provide neither and never
+ * mount these routes; local `--managed` and `--managed --managed-only` both
+ * provide them.
  */
 export function mountManagedLocalDiagnostics(
   app: Application,
   options: ManagedLocalWebOptions,
   deps: ManagedLocalDiagnosticsDeps = {},
 ): void {
-  if (options.managedOnly) return;
+  if (!options.localOps || !options.dataDirectory) return;
 
   app.get('/managed/local/ops/status', async (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');

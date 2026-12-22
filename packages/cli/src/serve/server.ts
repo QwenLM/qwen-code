@@ -72,6 +72,10 @@ import {
 import { gzipJsonResponses } from './gzip-response.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import {
+  PrimaryOriginApprovalManager,
+  type RejectedOriginTracker,
+} from './primary-origin-approval.js';
+import {
   CredentialStore,
   listenerIdentityOf,
   LocalControlService,
@@ -167,6 +171,7 @@ import {
 } from './inbox/runtime-adapter.js';
 import { registerInboxAgentRoutes } from './routes/inbox-agent.js';
 import { registerAutofixPrSessionStartRoutes } from './routes/autofix-pr-session-start.js';
+import type { PrRepairModelRouter } from './server/pr-repair-model-router.js';
 import { createHealthRoutes } from './routes/health.js';
 import { registerWorkspaceAuthRoutes } from './routes/workspace-auth.js';
 import { registerWorkspaceSubscriptionRoutes } from './routes/workspace-subscription.js';
@@ -188,6 +193,8 @@ import {
 } from './routes/workspace-trust.js';
 import { registerPermissionRoutes } from './routes/permission.js';
 import { registerSessionRoutes } from './routes/session.js';
+import { registerPortableSessionRoutes } from './session-portability/routes.js';
+import type { SessionPortabilityPolicy } from './session-portability/bundle.js';
 import { registerSessionSupervisorRoutes } from './routes/session-supervisor.js';
 import { createSupervisorScope } from './supervisor/scope.js';
 import {
@@ -454,8 +461,8 @@ import type { ChannelDeliveryAuthorizationStore } from './channel-delivery-autho
 import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
-} from '../commands/channel/config-utils.js';
-import { loadChannelsConfig } from '../commands/channel/runtime.js';
+} from '@qwen-code/serve/support/commands/channel/config-utils.js';
+import { loadChannelsConfig } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
@@ -621,6 +628,7 @@ function getRuntimeEffectiveEnv(
 }
 
 export interface ServeAppDeps extends ServeHealthMonitorDeps {
+  sessionPortabilityPolicy?: SessionPortabilityPolicy;
   managedLocalWeb?: ManagedLocalWebOptions;
   /** Preloaded hosted-harness mounter injected by `runQwenServe` when `profile === 'hosted-harness'`. */
   mountHostedHarnessSubsystem?: typeof MountHostedHarnessSubsystemFn;
@@ -655,6 +663,10 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
    */
   webShellDir?: string;
   remoteOAuth?: RemoteOAuthRuntime;
+  persistedAllowedOrigins?: readonly string[];
+  policyAllowedOrigins?: readonly string[];
+  rejectedTracker?: RejectedOriginTracker;
+  persistAllowedOrigins?: (origins: readonly string[]) => Promise<void>;
   /**
    * Qwen Code version advertised to web/SDK clients. Production passes the
    * resolved CLI package version; tests/direct embeds may omit it.
@@ -818,7 +830,6 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   ) => Promise<void>;
   /** Monotonic invalidation version bumped on daemon-wide settings/env changes. */
   getVoiceCacheVersion?: () => number;
-  updateModelContextWindow?: import('./routes/workspace-models.js').WorkspaceModelsRouteDeps['updateModelContextWindow'];
   sessionArtifactsPersistenceAvailable?: boolean;
   /**
    * Test/embed override for the native directory picker probe. Production
@@ -894,6 +905,7 @@ export interface ServeAppDeps extends ServeHealthMonitorDeps {
   autofixFleet?: AutofixConcurrencyGate;
   readWatchEvidence?: ReadWatchEvidence;
   getAutofixFleetAuditHooks?: () => AutofixPrFleetAuditRouteHooks | undefined;
+  repairModelRouter?: PrRepairModelRouter;
   getPrWatchDiagnostics?: () =>
     | import('./server/pr-watch-store.js').PrWatchDiagnosticsSnapshot
     | Promise<
@@ -2292,7 +2304,14 @@ export function createServeApp(
     standaloneSessionService = new StandaloneSessionService({
       daemonLog,
       exportChannel,
-      ensureRuntime: ensureConversationRuntimeWithLifecycle,
+      ensureRuntime: async (resident) => {
+        if (!resident) return ensureConversationRuntimeWithLifecycle();
+        await serveAppLifecycle.awaitBootAdmission();
+        if (liveCoordinatorSealed || resident !== liveRuntimeBootResult) {
+          throw conversationRuntimeUnavailableError();
+        }
+        return conversationRuntimeManager.assertCurrent(resident);
+      },
       assertRuntimeCurrent: (runtime) => {
         conversationRuntimeManager.assertCurrent(runtime);
       },
@@ -2343,6 +2362,10 @@ export function createServeApp(
         standaloneSessionService?: StandaloneSessionService;
       }
     ).standaloneSessionService = standaloneSessionService;
+    serveAppLifecycle.addAppDrain(async () => {
+      await conversationRuntimeActivity.sealAndWait();
+      standaloneSessionService?.disposeDirectoryPins();
+    });
   }
   const verifyLiveAppshotChannel = (): Promise<void> => {
     if (liveAppshotChannelPromise) return liveAppshotChannelPromise;
@@ -2572,6 +2595,18 @@ export function createServeApp(
   // on and lose it again on disable. Re-registering middleware at that point
   // is not an option: Express fixes middleware order when the app is built.
   const originAllowlist = new MutableOriginAllowlist(parsedAllowOrigins);
+  const primaryOrigins =
+    !isLoopbackBind(opts.hostname) && authConfigured
+      ? new PrimaryOriginApprovalManager({
+          originAllowlist,
+          staticOrigins: opts.allowOrigins ?? [],
+          policyOrigins: deps.policyAllowedOrigins ?? [],
+          initialOrigins: deps.persistedAllowedOrigins ?? [],
+          rejectedTracker: deps.rejectedTracker,
+          environment: deps.daemonEnv,
+          persist: deps.persistAllowedOrigins,
+        })
+      : undefined;
   const credentials = new CredentialStore(
     opts.token,
     deps.remoteOAuth?.authenticator,
@@ -2617,7 +2652,17 @@ export function createServeApp(
   app.use(
     allowOriginCors(
       originAllowlist,
-      deps.managedLocalWeb ? { includeAcpHeaders: true } : undefined,
+      deps.managedLocalWeb || primaryOrigins
+        ? {
+            ...(deps.managedLocalWeb ? { includeAcpHeaders: true } : {}),
+            ...(primaryOrigins
+              ? {
+                  onPrimaryRejectedOrigin: (origin) =>
+                    primaryOrigins.recordRejectedOrigin(origin),
+                }
+              : {}),
+          }
+        : undefined,
     ),
   );
   if (opts.profile === 'hosted-harness') {
@@ -2925,6 +2970,18 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  if (webShellDir && !hostedHarness) {
+    const previewBridgeHandle = mountLazyRoutes(app, {
+      match: (req) =>
+        /^\/api\/preview-bridge\/sessions(?:\/[^/]+)?\/?$/i.test(req.path),
+      register: async (r) =>
+        (await import('./preview-bridge.js')).mountPreviewBridge(r, {
+          getDaemonPort: getPort,
+        }),
+    });
+    (app.locals as { stopPreviewBridge?: () => void }).stopPreviewBridge =
+      previewBridgeHandle.stopSync;
+  }
   // Ahead of the Hosted routes: they answer before anything mounted below, and
   // a Hosted turn takes its trace parent from this request span.
   app.use(
@@ -3160,7 +3217,7 @@ export function createServeApp(
 
   const inbox = app.locals['daemonInbox'] as DaemonInbox | undefined;
   if (inbox) {
-    registerInboxAgentRoutes(app, {
+    const inboxAgentHandle = registerInboxAgentRoutes(app, {
       runtimeToken: opts.token,
       strictGate: mutate({ strict: true }),
       events: inbox.current,
@@ -3184,8 +3241,32 @@ export function createServeApp(
         daemonLog,
         promptDeadlineMs: opts.promptDeadlineMs,
         auditFilePath: resolveInboxAuditFilePath(workspaceRegistry, opts.port),
+        ...(deps.repairModelRouter
+          ? { repairModelRouter: deps.repairModelRouter }
+          : {}),
       }),
+      autopilot: {
+        initialConfig: liveSettingsAtBoot?.serve?.inboxAutopilot,
+        getConfig: () => loadLiveSettings().serve?.inboxAutopilot,
+        ...(deps.persistSetting
+          ? {
+              persistEnabled: async (enabled: boolean) => {
+                await deps.persistSetting!(
+                  primaryBoundWorkspace,
+                  SettingScope.User,
+                  'serve.inboxAutopilot.enabled',
+                  enabled,
+                  undefined,
+                  { throwOnWriteFailure: true },
+                );
+              },
+            }
+          : {}),
+        isClosing: () => runtimeStopsClosing,
+        onLog: (message) => daemonLog?.info(message),
+      },
     });
+    serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
 
   if (conversationRuntimeManager) {
@@ -3239,7 +3320,9 @@ export function createServeApp(
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
     register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+        env: daemonEnv,
+      }),
   });
 
   if (liveVoiceSurfaceAvailable) {
@@ -3442,14 +3525,22 @@ export function createServeApp(
       /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$|pr-template\/?$)/i.test(
         req.path,
       ),
-    register: async (r) =>
-      (
-        await import('./routes/workspace-github-pr-bundle.js')
-      ).registerWorkspaceGitHubPrRoutesBundle(r, {
+    register: async (r) => {
+      const { registerWorkspaceGitHubPrRoutesBundle } = await import(
+        './routes/workspace-github-pr-bundle.js'
+      );
+      const prWatchUiDirOptions = deps.managedLocalWeb
+        ? (
+            await import('./server/pr-watch-deps.js')
+          ).resolveManagedLocalPrWatchUiDirOptions(deps.managedLocalWeb)
+        : undefined;
+      registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
-      }),
+        ...(prWatchUiDirOptions ? { prWatchUiDirOptions } : {}),
+      });
+    },
   });
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.
@@ -3795,8 +3886,8 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSetting,
-      syncImageModel: (scope) =>
-        syncModelProvidersRuntime('POST /workspace/settings imageModel', scope),
+      syncAuxModel: (scope, key, routeLabel) =>
+        syncModelProvidersRuntime(`${routeLabel} ${key}`, scope),
       updateSessionWorkflow: (enabled) =>
         primaryBridge.invokeWorkspaceCommand(
           SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
@@ -3969,12 +4060,15 @@ export function createServeApp(
       mutate,
       safeBody,
       persistSettings: deps.persistSettings,
-      updateModelContextWindow: deps.updateModelContextWindow,
+      allowPrivateAuthBaseUrl: opts.allowPrivateAuthBaseUrl === true,
       broadcastSettingsChanged,
       parseAndValidateClientId: (req, res) =>
         parseAndValidateWorkspaceClientId(req, res, primaryBridge),
-      syncModelProvidersRuntime: (writeScope, method) =>
-        syncModelProvidersRuntime(`${method} /workspace/models`, writeScope),
+      syncModelProvidersRuntime: (writeScope, method, route) =>
+        syncModelProvidersRuntime(
+          route ?? `${method} /workspace/models`,
+          writeScope,
+        ),
     });
   }
 
@@ -4114,7 +4208,21 @@ export function createServeApp(
     sendBridgeError,
     daemonLog,
     promptDeadlineMs: opts.promptDeadlineMs,
+    ...(deps.repairModelRouter
+      ? { repairModelRouter: deps.repairModelRouter }
+      : {}),
   });
+  if (!sandboxed && !hostedHarness) {
+    registerPortableSessionRoutes(
+      app,
+      {
+        workspaceRegistry,
+        archiveCoordinator,
+        policy: deps.sessionPortabilityPolicy,
+      },
+      mutate({ strict: true }),
+    );
+  }
   const { resolveSubagentSessionRuntime } = registerSessionRoutes(app, {
     sessionArtifactsPersistenceAvailable:
       deps.sessionArtifactsPersistenceAvailable !== false,
@@ -4292,6 +4400,7 @@ export function createServeApp(
     conversationRuntimeActivity,
   });
   registerWorkspaceLifecycleRoutes(app, {
+    workspaceRegistry,
     boundWorkspace: primaryBoundWorkspace,
     workspace: primaryWorkspace,
     mutate,
@@ -4816,11 +4925,9 @@ export function createServeApp(
     credentials,
     // Mirror the REST CORS allowlist onto the WS CSRF wall so an
     // explicitly permitted origin (e.g. the extension's
-    // `chrome-extension://<id>`) can open the reverse tool channel.
-    allowedOrigins:
-      opts.allowOrigins && opts.allowOrigins.length > 0
-        ? parseAllowOriginPatterns(opts.allowOrigins)
-        : undefined,
+    // `chrome-extension://<id>`) or an operator-approved primary origin
+    // can open the reverse tool channel without restarting the daemon.
+    allowedOrigins: originAllowlist,
     hostname: opts.hostname,
     sessionShellCommandEnabled,
     workspaceRememberLane,
@@ -5068,6 +5175,7 @@ export function createServeApp(
       app,
       { ...localListenerOptions, credentials },
       {
+        primaryOrigins,
         primaryHostname: opts.hostname,
         trustedLoopbackMode,
         mutate,
@@ -5183,6 +5291,7 @@ export function createServeApp(
       };
       const locals = app.locals as {
         stopMcpAppSandbox?: () => void;
+        stopPreviewBridge?: () => void;
         stopScheduledTaskKeepalive?: () => void;
         stopWorkspaceGitState?: () => void;
         stopExtensionGenerationReconciler?: () => void;
@@ -5190,6 +5299,7 @@ export function createServeApp(
         stopHostedMountHandbacks?: () => void;
       };
       stopAppResource(locals.stopMcpAppSandbox);
+      stopAppResource(locals.stopPreviewBridge);
       stopAppResource(locals.stopWorkspaceGitState);
       stopAppResource(locals.stopExtensionGenerationReconciler);
       stopAppResource(locals.stopSessionAgentOrchestrators);

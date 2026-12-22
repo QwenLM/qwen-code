@@ -512,7 +512,7 @@ test('reopened details yield focus when another title replaces them @smoke', asy
       .filter({
         has: page.getByRole('button', { name: 'Approve fixture', exact: true }),
       })
-      .getByRole('link', { name: /#4567/ }),
+      .getByRole('button', { name: /#4567/ }),
   ).toBeFocused();
 });
 
@@ -713,7 +713,7 @@ test.describe('shadow portal details', () => {
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(title).toBeFocused();
     await page.keyboard.press('Tab');
-    await expect(panel.getByRole('link', { name: /#4567/ })).toBeFocused();
+    await expect(panel.getByRole('button', { name: /#4567/ })).toBeFocused();
     const search = panel.getByRole('textbox', {
       name: 'Search title, branch, PR or ID…',
     });

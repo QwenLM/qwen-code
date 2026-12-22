@@ -566,7 +566,7 @@ async function maybeOpenWebShellBrowser(
     return;
   }
   const { maybeOpenWebShellBrowser: openBrowser } = await import(
-    '../commands/serve.js'
+    './web-shell-browser.js'
   );
   await openBrowser(handle, true, openWithAuth);
 }
