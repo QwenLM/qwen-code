@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readdir } from 'node:fs/promises';
 import {
   withWorktreeSnapshotAnchorOp,
   worktreeSnapshotAnchorKey,
@@ -20,6 +21,7 @@ import {
   SessionTranscriptChangedError,
   SessionWriterUnavailableError,
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type {
   DurableCronTask,
@@ -29,6 +31,7 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
   SessionArchivingError,
+  SessionBusyError,
   SessionConflictError,
   SessionNotArchivedError,
   SessionNotFoundError,
@@ -36,7 +39,7 @@ import {
 import {
   LOG_LINE_UNSAFE_RE,
   writeStderrLine,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import {
@@ -1432,94 +1435,176 @@ export async function archiveDaemonSessions(params: {
   };
 }
 
-/**
- * Moves one idle session from `source`'s workspace storage into `target`'s.
- * Checks move eligibility before closing the source session.
- */
+/** Discover the whole source-workspace subtree, including collapsed and off-page rows. */
+export async function sessionMoveIds(
+  sessionId: string,
+  source: SessionService,
+  bridge: Pick<AcpSessionBridge, 'listWorkspaceSessions'>,
+): Promise<string[]> {
+  const children = new Map<string, string[]>();
+  const add = (item: { sessionId: string; parentSessionId?: string }) => {
+    if (!item.parentSessionId) return;
+    const parent = normalizeSessionIdForLookup(item.parentSessionId);
+    const ids = children.get(parent) ?? [];
+    ids.push(normalizeSessionIdForLookup(item.sessionId));
+    children.set(parent, ids);
+  };
+  // The paged listing silently skips unreadable files. A move must not
+  // mistake a transient read failure for the absence of a child.
+  const names = await readdir(
+    source.getChatsDirForArchiveState('active'),
+  ).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const scratchBuffer = Buffer.alloc(CATALOG_HEAD_WINDOW_BUF_SIZE);
+  for (const name of names) {
+    if (!name.endsWith('.jsonl')) continue;
+    const id = name.slice(0, -'.jsonl'.length);
+    const item = await source.readCatalogSessionItem(id, 'active', {
+      scratchBuffer,
+    });
+    if (item === undefined)
+      throw new SessionMoveError(sessionId, 'unreadable_session');
+    if (
+      item &&
+      normalizeSessionIdForLookup(item.sessionId) ===
+        normalizeSessionIdForLookup(id)
+    )
+      add(item);
+  }
+  for (const item of bridge.listWorkspaceSessions(source.getProjectRoot()))
+    add(item);
+
+  const ids = new Set([normalizeSessionIdForLookup(sessionId)]);
+  for (const id of ids) {
+    for (const child of children.get(id) ?? []) ids.add(child);
+  }
+  return [...ids];
+}
+
+/** The archive coordinator holds every member until the move finishes. */
 export async function moveDaemonSession(params: {
-  sessionId: string;
+  sessionIds: string[];
   source: SessionService;
   target: SessionService;
   bridge: Pick<
     AcpSessionBridge,
-    'closeSession' | 'getSessionSummary' | 'hasSessionAttachments'
+    | 'closeSession'
+    | 'getSessionSummary'
+    | 'hasSessionAttachments'
+    | 'listWorkspaceSessions'
   >;
   assertCanMutate: () => void;
 }): Promise<void> {
-  const { sessionId, source, target, bridge, assertCanMutate } = params;
+  const { sessionIds, source, target, bridge, assertCanMutate } = params;
   const projectRoot = source.getProjectRoot();
+  const selected = new Set(sessionIds);
   const assertNoScheduledTasks = (tasks: readonly DurableCronTask[]) => {
+    for (const task of tasks) {
+      if (!task.sessionId) continue;
+      const id = normalizeSessionIdForLookup(task.sessionId);
+      if (selected.has(id)) throw new SessionMoveError(id, 'scheduled_task');
+    }
+  };
+  const assertNoAttachments = async (id: string, stored: string) => {
     if (
-      tasks.some(
-        (task) =>
-          task.sessionId !== undefined &&
-          normalizeSessionIdForLookup(task.sessionId) === sessionId,
-      )
+      (await bridge.hasSessionAttachments(id)) ||
+      (stored !== id && (await bridge.hasSessionAttachments(stored)))
     ) {
-      throw new SessionMoveError(sessionId, 'scheduled_task');
+      throw new SessionMoveError(id, 'attachments');
     }
   };
   assertNoScheduledTasks(await readCronTasks(projectRoot));
-  const persistedSessionId =
-    (await resolveSessionIdForRestore(source, sessionId)) ?? sessionId;
-  const assertNoAttachments = async () => {
-    if (
-      (await bridge.hasSessionAttachments(sessionId)) ||
-      (persistedSessionId !== sessionId &&
-        (await bridge.hasSessionAttachments(persistedSessionId)))
-    ) {
-      throw new SessionMoveError(sessionId, 'attachments');
+  const storedIds = new Map<string, string>();
+  for (const id of sessionIds) {
+    const persistedId = await resolveSessionIdForRestore(source, id);
+    const stored = persistedId ?? id;
+    storedIds.set(id, stored);
+    source.assertSessionMoveStorageCompatible(stored, target);
+    try {
+      const summary = bridge.getSessionSummary(id);
+      if (summary.sourceType === 'channel')
+        throw new SessionMoveError(id, 'channel');
+      if (
+        summary.hasActivePrompt ||
+        summary.pendingPromptCount ||
+        summary.hasRunningBackgroundTasks ||
+        (summary.activeWorkState !== undefined &&
+          summary.activeWorkState !== 'idle')
+      ) {
+        throw new SessionBusyError(id);
+      }
+    } catch (error) {
+      if (!isSessionNotFoundError(error)) throw error;
+      if ((error as SessionNotFoundError).code === 'session_closing')
+        throw error;
+      if (!persistedId) throw new SessionMoveError(id, 'not_found');
     }
-  };
-  source.assertSessionMoveStorageCompatible(persistedSessionId, target);
-  try {
-    if (bridge.getSessionSummary(sessionId).sourceType === 'channel') {
-      throw new SessionMoveError(sessionId, 'channel');
-    }
-  } catch (error) {
-    if (!isSessionNotFoundError(error)) throw error;
+    await source.assertSessionMoveSupported(stored, target);
+    await assertNoAttachments(id, stored);
   }
-  await source.assertSessionMoveSupported(persistedSessionId, target);
-  await assertNoAttachments();
-  assertCanMutate();
-  try {
-    await bridge.closeSession(sessionId, undefined, {
-      requireAgentClose: true,
-      requireIdle: true,
-    });
-  } catch (error) {
-    if (
-      !isSessionNotFoundError(error) ||
-      (error as SessionNotFoundError).code === 'session_closing'
-    ) {
-      throw error;
+  for (const id of sessionIds) {
+    assertCanMutate();
+    try {
+      await bridge.closeSession(id, undefined, {
+        requireAgentClose: true,
+        requireIdle: true,
+      });
+    } catch (error) {
+      if (
+        !isSessionNotFoundError(error) ||
+        (error as SessionNotFoundError).code === 'session_closing'
+      )
+        throw error;
     }
   }
-  const mutation = await runWithDaemonWriterLease({
-    action: 'move',
-    sessionId: persistedSessionId,
-    service: source,
-    mutate: async (assertOwnedAndUnchanged, assertCleanupOwned) => {
-      // A task binding that already checked the live session can still be
-      // publishing. Read under its write lock after the close has completed.
-      await updateCronTasks(projectRoot, (tasks) => {
-        assertNoScheduledTasks(tasks);
-        return tasks;
-      });
-      await assertNoAttachments();
-      await source.moveSessionToProject(persistedSessionId, target, {
-        assertStorageUnchanged: assertOwnedAndUnchanged,
-        assertCanMutate,
-        assertCleanupOwned,
-      });
-      return { value: undefined, mutationApplied: true };
-    },
-    mutationAppliedAfterError: async () => false,
-    afterMutationApplied: async () => {},
-  });
-  if (mutation.error !== undefined) throw mutation.error;
-}
 
+  const persisted = [...storedIds.values()].sort();
+  const writers: Array<{ check: () => Promise<void>; cleanup: () => void }> =
+    [];
+  const commit = async () => {
+    // A live session can spawn a child or publish a task binding during preflight.
+    const current = await sessionMoveIds(sessionIds[0]!, source, bridge);
+    if (
+      current.length !== selected.size ||
+      current.some((id) => !selected.has(id))
+    ) {
+      throw new SessionBusyError(sessionIds[0]!);
+    }
+    await updateCronTasks(projectRoot, (tasks) => {
+      assertNoScheduledTasks(tasks);
+      return tasks;
+    });
+    for (const [id, stored] of storedIds) await assertNoAttachments(id, stored);
+    await source.moveSessionsToProject(persisted, target, {
+      assertStorageUnchanged: async () => {
+        for (const writer of writers) await writer.check();
+      },
+      assertCanMutate,
+      assertCleanupOwned: () => {
+        for (const writer of writers) writer.cleanup();
+      },
+    });
+  };
+  const withWriter = async (index: number): Promise<void> => {
+    const mutation = await runWithDaemonWriterLease({
+      action: 'move',
+      sessionId: persisted[index]!,
+      service: source,
+      mutate: async (check, cleanup) => {
+        writers.push({ check, cleanup });
+        if (writers.length === persisted.length) await commit();
+        else await withWriter(index + 1);
+        return { value: undefined, mutationApplied: true };
+      },
+      mutationAppliedAfterError: async () => false,
+      afterMutationApplied: async () => {},
+    });
+    if (mutation.error !== undefined) throw mutation.error;
+  };
+  await withWriter(0);
+}
 export async function unarchiveDaemonSessions(params: {
   sessionIds: string[];
   service: SessionService;

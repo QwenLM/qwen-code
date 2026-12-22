@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { remarkCjkAutolinkBoundary } from '../messages/remark-cjk-autolink-boundary';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
@@ -243,7 +244,7 @@ export function renderManagedReadingExport(
               <pre>{block.text}</pre>
             ) : (
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
+                remarkPlugins={[remarkGfm, remarkCjkAutolinkBoundary]}
                 components={{
                   img: ({ alt }) => <span>[{alt || 'Image'}]</span>,
                 }}

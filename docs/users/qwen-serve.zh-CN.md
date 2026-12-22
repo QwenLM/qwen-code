@@ -21,7 +21,7 @@
 - **一个守护进程，一个或多个工作区**——重复传入 `--workspace`，即可在同一个监听器下注册彼此隔离的工作区运行时。第一个工作区为主工作区，也是省略 `cwd` 的请求的默认目标。参见[会话与工作区](./qwen-serve-sessions.zh-CN.md)。
 - **实验性的守护进程托管渠道**——使用 `qwen serve --channel <name>` 启动，或者不带渠道启动，之后再用 `qwen channel set` 选择。工作进程是独立的进程，生命周期归守护进程管理。无需重启守护进程，就可以查询、替换、重新加载和停止所选渠道。参见[守护进程下的渠道](./qwen-serve-channels.zh-CN.md)。
 - **远程运行时控制**——修改会话的审批模式（`POST /session/:id/approval-mode`）、启用或停用工作区工具（`POST /workspace/tools/:name/enable`）、按名称更新工作区 Skill 设置（`POST /workspace/skills/:name/enable`）、生成一个空的 `QWEN.md`（`POST /workspace/init`，仅做机械生成，并不会调用模型；如需 AI 填写，请再调用 `POST /session/:id/prompt`）、经过预算预检后重启单个 MCP 服务器（`POST /workspace/mcp/:server/restart`），或在运行时增删 MCP 服务器而无需重启守护进程（`POST /workspace/mcp/servers`、`DELETE /workspace/mcp/servers/:name`）。默认的免令牌回环监听器可以使用以上全部操作；在其他部署模式下，严格的工作区变更操作还需要运维者凭据。
-- **会话回顾**——获取活动会话的一句话「我上次做到哪了」摘要（`POST /session/:id/recap`，SDK 辅助方法 `client.recapSession(sessionId)`）。摘要是对快速模型的旁路查询，既不改变主聊天历史，也不影响 SSE 流，因此多个客户端可以同时调用而无需协调。每次调用都会消耗模型 token，而且该路由没有速率限制，所以在共享主机上暴露守护进程之前，请先配置令牌（并可选择启用 `--require-auth`）。
+- **会话回顾**——获取活动会话的一句话「我上次做到哪了」摘要（`POST /session/:id/recap`，SDK 辅助方法 `client.recapSession(sessionId)`）。在声明 `session_recap_cached` 的守护进程上，自动请求（`{"trigger":"automatic"}`）会按未变化的可见对话复用最近一次成功结果，并合并并发的相同生成；省略 `trigger` 则通过快速模型的旁路查询重新生成。两条路径都既不改变主聊天历史，也不影响 SSE 流，因此多个客户端可以同时调用而无需协调。未命中缓存的请求与手动刷新都会消耗模型 token，而且该路由没有速率限制，所以在共享主机上暴露守护进程之前，请先配置令牌（并可选择启用 `--require-auth`）。
 
 ## 对外暴露之前
 

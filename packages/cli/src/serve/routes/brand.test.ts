@@ -17,7 +17,7 @@ import type {
   Settings,
   SettingsFile,
 } from '@qwen-code/settings/config/settings.js';
-import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 
 vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
@@ -27,11 +27,16 @@ vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   return { ...actual, loadSettings: vi.fn() };
 });
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('../../utils/stdioHelpers.js')>();
-  return { ...actual, writeStderrLine: vi.fn() };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+      >();
+    return { ...actual, writeStderrLine: vi.fn() };
+  },
+);
 
 // The resolver reads the pre-substitution snapshot, so the stub must carry
 // every field a real SettingsFile has — omitting `originalSettings` hid

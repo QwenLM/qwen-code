@@ -20,6 +20,10 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('./idle-acp-reclamation.js', () => ({
   createIdleAcpReclaimer: () => harness.reclaimIdleAcp,
+  createIdleAcpReclamation: () => ({
+    reclaim: harness.reclaimIdleAcp,
+    sweep: vi.fn(async () => 0),
+  }),
 }));
 
 vi.mock('./acp-session-bridge.js', async (importOriginal) => {

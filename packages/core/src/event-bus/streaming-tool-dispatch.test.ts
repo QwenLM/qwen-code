@@ -390,7 +390,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ request }) => {
           settledOrder.push(request.callId);
@@ -409,56 +408,50 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
     expect(fileReadCache.check(statSync(fileB)).state).toBe('fresh');
   });
 
-  it('does not start any tools early when experimental.streamingToolDispatch is off or useEventBus is false', async () => {
-    for (const scenario of [
-      { streamingEnabled: false, useEventBus: true },
-      { streamingEnabled: true, useEventBus: false },
-    ]) {
-      const { dir, fileA } = makeWorkspace();
-      let streamFinished = false;
-      let startedBeforeStreamEnd = 0;
-      const readTool = new DelayedReadTool(
-        { getFileReadCache: () => new FileReadCache() } as unknown as Config,
-        {
-          onExecute: async () => {
-            if (!streamFinished) startedBeforeStreamEnd++;
-            return { llmContent: 'ok', returnDisplay: 'ok' };
-          },
+  it('does not start any tools early when experimental.streamingToolDispatch is off', async () => {
+    const { dir, fileA } = makeWorkspace();
+    let streamFinished = false;
+    let startedBeforeStreamEnd = 0;
+    const readTool = new DelayedReadTool(
+      { getFileReadCache: () => new FileReadCache() } as unknown as Config,
+      {
+        onExecute: async () => {
+          if (!streamFinished) startedBeforeStreamEnd++;
+          return { llmContent: 'ok', returnDisplay: 'ok' };
         },
-      );
-      const config = makeTestConfig({
-        cwd: dir,
-        tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
-        streamingEnabled: scenario.streamingEnabled,
-      });
-      const client = makeScriptedClient([
-        async function* () {
-          yield {
-            type: LlmEventType.ToolCallRequest,
-            value: makeRequest('c1', ToolNames.READ_FILE, { file_path: fileA }),
-          };
-          await new Promise((r) => setTimeout(r, 30));
-          streamFinished = true;
-          return undefined;
-        },
-        emptyStream,
-      ]);
+      },
+    );
+    const config = makeTestConfig({
+      cwd: dir,
+      tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
+      streamingEnabled: false,
+    });
+    const client = makeScriptedClient([
+      async function* () {
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: makeRequest('c1', ToolNames.READ_FILE, { file_path: fileA }),
+        };
+        await new Promise((r) => setTimeout(r, 30));
+        streamFinished = true;
+        return undefined;
+      },
+      emptyStream,
+    ]);
 
-      const result = await runAgentLoop({
-        client,
-        config,
-        signal: new AbortController().signal,
-        first: {
-          parts: [{ text: 'hi' }],
-          promptId: 'p1',
-          options: { type: SendMessageType.UserQuery },
-        },
-        useEventBus: scenario.useEventBus,
-      });
+    const result = await runAgentLoop({
+      client,
+      config,
+      signal: new AbortController().signal,
+      first: {
+        parts: [{ text: 'hi' }],
+        promptId: 'p1',
+        options: { type: SendMessageType.UserQuery },
+      },
+    });
 
-      expect(result.reason).toBe('completed');
-      expect(startedBeforeStreamEnd).toBe(0);
-    }
+    expect(result.reason).toBe('completed');
+    expect(startedBeforeStreamEnd).toBe(0);
   });
 
   it('keeps non-authoritative (e.g. Chat Completions, streamingReady=false) calls on the end-of-stream path', async () => {
@@ -506,7 +499,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('completed');
@@ -599,7 +591,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ response }) => {
           settledErrors.push(response.error?.message);
@@ -672,7 +663,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
     expect(earlyCount).toBe(0);
 
@@ -704,7 +694,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
     expect(earlyCount).toBe(0);
 
@@ -755,7 +744,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
           promptId: 'p1',
           options: { type: SendMessageType.UserQuery },
         },
-        useEventBus: true,
       });
       expect(earlyCount, `hook ${hookName} must disable early dispatch`).toBe(
         0,
@@ -848,7 +836,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ response }) => {
           const text = JSON.stringify(response.responseParts);
@@ -919,7 +906,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ response }) => {
           outputs.push(JSON.stringify(response.responseParts));
@@ -982,7 +968,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         // Drop c1 via selectCalls; refuse c2 via beforeToolLaunch.
         selectCalls: (calls) => calls.filter((c) => c.callId === 'c2'),
@@ -1064,7 +1049,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
           promptId: 'p1',
           options: { type: SendMessageType.UserQuery },
         },
-        useEventBus: true,
         streamingCleanupTimeoutMs: 80,
       }),
     ).rejects.toBe(originalError);
@@ -1149,7 +1133,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('cancelled');
@@ -1197,7 +1180,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       canDispatchToolEarly: () => false,
     });
     expect(earlyRuns).toBe(0);
@@ -1230,7 +1212,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
     expect(earlyRuns).toBe(0);
   });
@@ -1289,7 +1270,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('completed');
@@ -1408,7 +1388,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ request, response }) => {
           settled.push({
@@ -1474,7 +1453,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p2',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ request, response }) => {
           autoSettled.push({
@@ -1566,7 +1544,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ response }) => {
           outputs.push(JSON.stringify(response.responseParts));
@@ -1631,7 +1608,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('completed');
@@ -1681,7 +1657,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
     expect(fileReadCache.check(statSync(fileA)).state).toBe('unknown');
 
@@ -1713,7 +1688,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p2',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
     expect(accepted.reason).toBe('completed');
     expect(fileReadCache.check(statSync(fileA)).state).toBe('fresh');
@@ -1777,7 +1751,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         beforeToolLaunch: () => {
           // Once the batch is launching and about to claim, abort runSignal
@@ -1846,7 +1819,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       host: {
         onToolResult: ({ response }) => {
           outputs.push(JSON.stringify(response.responseParts));
@@ -1916,7 +1888,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('completed');
@@ -1999,7 +1970,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
           promptId: 'p1',
           options: { type: SendMessageType.UserQuery },
         },
-        useEventBus: true,
       });
 
       expect(result.reason).toBe('completed');
@@ -2092,7 +2062,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
       scheduler: {
         onToolExecutionStarted: () => {
           // Fires right before claimPreDispatchedToolExecution -> awaitResult;
@@ -2251,7 +2220,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
           promptId: 'p1',
           options: { type: SendMessageType.UserQuery },
         },
-        useEventBus: true,
       });
 
       expect(result.reason).toBe('completed');
@@ -2380,7 +2348,6 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
         promptId: 'p1',
         options: { type: SendMessageType.UserQuery },
       },
-      useEventBus: true,
     });
 
     expect(result.reason).toBe('completed');

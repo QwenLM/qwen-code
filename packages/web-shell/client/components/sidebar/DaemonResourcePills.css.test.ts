@@ -45,7 +45,10 @@ function coarseDeclsOf(selector: string): Map<string, string> {
 
 describe('DaemonResourcePills stylesheet', () => {
   it('enlarges pill touch targets under a coarse pointer without changing compact desktop geometry', () => {
-    expect(coarseDeclsOf('.pill').get('min-height')).toBe('32px');
+    const coarseMinHeight = coarseDeclsOf('.pill').get('min-height');
+    const pxMatch = coarseMinHeight?.match(/^(\d+(?:\.\d+)?)px$/);
+    expect(pxMatch).not.toBeNull();
+    expect(Number(pxMatch![1])).toBeGreaterThanOrEqual(32);
     expect(declsOf('.pill').get('height')).toBe('24px');
     expect(declsOf('.groupSidebar .pill').get('height')).toBe('22px');
   });

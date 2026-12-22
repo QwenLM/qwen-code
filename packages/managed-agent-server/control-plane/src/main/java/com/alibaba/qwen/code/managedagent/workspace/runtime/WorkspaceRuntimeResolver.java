@@ -170,7 +170,7 @@ public final class WorkspaceRuntimeResolver {
                     Long.toString(saved.getWorkspaceGeneration()), registered.mountRoot(),
                     executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
                             : externalDigest(session.toolProfile()),
-                    boundSessionIsolationClass)
+                    externalIsolationClass(registered))
                     .withLifecycleAuthority(lifecycle));
         }
         if (lifecycle == null && hook && "CLOSING".equals(session.status())) {
@@ -425,6 +425,76 @@ public final class WorkspaceRuntimeResolver {
             throw WorkspaceExecutionStore.unavailable();
         }
         verifyMountIntact(mount);
+    }
+
+    boolean matchesExternalPackageWorkspace(SessionRecord session, RuntimeScope scope) {
+        var binding = session.workspace();
+        return WorkspaceToolProfiles.SHELL.equals(session.toolProfile()) && session.agentDefinitionDigest() != null
+                && binding != null && session.tenantId().equals(scope.getTenantId())
+                && binding.getWorkspaceId().equals(scope.getWorkspaceId())
+                && Long.toString(binding.getWorkspaceGeneration()).equals(scope.getWorkspaceGeneration())
+                && authority.isExternalPackageWorkspace(binding);
+    }
+
+    /** Resolves and authorizes a shared external Workspace scope without an owning Session. */
+    public RuntimeScope resolveExternalWorkspace(
+            String tenantId, String workspaceId, long workspaceGeneration, String actorId) {
+        if (externalRegistrations == null
+                || !Set.of("session", "workspace").contains(boundSessionIsolationClass)
+                || tenantId == null || workspaceId == null || actorId == null || workspaceGeneration <= 0) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        authority.authorizeExternalWorkspace(tenantId, workspaceId, workspaceGeneration, actorId);
+        var registered = externalRegistrations.find(tenantId, workspaceId)
+                .orElseThrow(WorkspaceExecutionStore::unavailable);
+        if (registered.ephemeral()
+                || !workspaceId.equals(registered.tenantWorkspaceId())
+                || !"workspace".equals(externalIsolationClass(registered))) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        String capabilityDigest = externalExecutionConfigured
+                ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                : WorkspaceExecutionProfile.CAPABILITY_DIGEST;
+        RuntimeScope scope = new RuntimeScope(tenantId, workspaceId,
+                Long.toString(workspaceGeneration), registered.mountRoot(),
+                capabilityDigest, "workspace");
+        requireExternalWorkspaceCurrent(scope, workspaceId, registered);
+        return scope;
+    }
+
+    /** Shared external Workspaces have no owning Session, so verify only the registration and scope continuity. */
+    public void requireExternalWorkspaceCurrent(
+            RuntimeScope scope, String storageId) {
+        if (externalRegistrations == null) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        var registered = externalRegistrations.find(
+                        scope.getTenantId(), storageId)
+                .orElseThrow(WorkspaceExecutionStore::unavailable);
+        requireExternalWorkspaceCurrent(scope, storageId, registered);
+    }
+
+    private void requireExternalWorkspaceCurrent(RuntimeScope scope, String storageId,
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
+        boolean executable = externalExecutionConfigured && ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                .equals(scope.getCapabilityDigest());
+        if (!scope.getWorkspaceId().equals(storageId)
+                || !executable && !WorkspaceExecutionProfile.CAPABILITY_DIGEST.equals(scope.getCapabilityDigest())
+                || !"workspace".equals(scope.getIsolationClass())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+        if (registered.ephemeral() && (!executable || !scope.getTenantId().equals(registered.ephemeralTenantId()))
+                || !storageId.equals(registered.tenantWorkspaceId())
+                || !"workspace".equals(externalIsolationClass(registered))
+                || !scope.getCanonicalCwd().equals(registered.mountRoot())) {
+            throw WorkspaceExecutionStore.unavailable();
+        }
+    }
+
+    private String externalIsolationClass(
+            ExternalStorageRegistry.RegisteredExternalStorage registered) {
+        return registered.isolationClass() == null
+                ? boundSessionIsolationClass : registered.isolationClass();
     }
 
     private Mount mount(ContextBinding binding) {

@@ -15,11 +15,21 @@ import type { Config } from '../config/config.js';
 import { AuthType, type ContentGenerator } from './contentGenerator.js';
 import { LlmChat, StreamEventType, type StreamEvent } from './llm-chat.js';
 import { CompressionStatus } from './turn.js';
+import { attachToolOutputProvenance } from '../tools/tool-output-size.js';
 import { ChatCompressionService } from '../services/chatCompressionService.js';
 import {
   buildRepetitiveCompactionOptions,
+  buildRepetitiveHistoryCommit,
+  createRepetitiveRecoveryError,
+  REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT,
+  REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER,
+  REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
   shouldExcludeTrailingUserForCompaction,
 } from './llm-chat-repetitive-recovery.js';
+import {
+  getApiHistoryPromptId,
+  markApiHistoryPrompt,
+} from '../utils/api-history-metadata.js';
 
 const REPETITIVE_ERROR_TEXT =
   '400 Repetitive tool calls detected in the conversation history. The same tool call with identical name and arguments has been repeated across multiple consecutive rounds.';
@@ -220,6 +230,258 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
   const streamMock = () =>
     vi.mocked(mockContentGenerator.generateContentStream);
 
+  it('offers the transcript only when the search tool is registered', async () => {
+    const path = '/chat/current.jsonl';
+    const recorder = { getExistingTranscriptPath: async () => path };
+    chat = new LlmChat(
+      mockConfig,
+      {},
+      [],
+      recorder as unknown as ConstructorParameters<typeof LlmChat>[3],
+    );
+    const names = ['read_file'];
+    vi.mocked(mockConfig.getToolRegistry).mockReturnValue({
+      getAllToolNames: () => names,
+    } as ReturnType<Config['getToolRegistry']>);
+    const compress = vi
+      .spyOn(ChatCompressionService.prototype, 'compress')
+      .mockResolvedValue({
+        newHistory: null,
+        info: {
+          originalTokenCount: 100,
+          newTokenCount: 100,
+          compressionStatus: CompressionStatus.NOOP,
+        },
+      });
+    await chat.tryCompress('test', true);
+    const resolve = compress.mock.calls[0][1].getExistingTranscriptPath!;
+    await expect(resolve()).resolves.toBeUndefined();
+    names.push('grep_search');
+    await expect(resolve()).resolves.toBe(path);
+  });
+
+  it.each([
+    { answer: 'The summary lacks that detail.', outcome: 'text' },
+    { answer: '(request timeout)', outcome: 'upstream error' },
+    { answer: '', outcome: 'empty' },
+    { answer: '<tool_call>{"name":"read_file"}</tool_call>', outcome: 'tool' },
+  ])(
+    'counts denied batches once and handles a final answer with $outcome',
+    async ({ answer, outcome }) => {
+      const path = '/chat/current.jsonl';
+      const recorder = {
+        getExistingTranscriptPath: vi.fn(async () => path),
+        recordAssistantTurn: vi.fn(),
+      };
+      const tools = [{ functionDeclarations: [{ name: 'read_file' }] }];
+      const calls = (n: number) => [
+        {
+          id: 'read' + n,
+          name: 'read_file',
+          args: { file_path: '/chat/./current.jsonl', offset: n },
+        },
+        {
+          id: 'grep' + n,
+          name: 'grep_search',
+          args: { path: '/chat/', glob: 'current.jsonl', pattern: String(n) },
+        },
+      ];
+      const batch = (n: number) => [
+        { text: 'Checking the transcript.' },
+        ...calls(n).map((functionCall) => ({ functionCall })),
+      ];
+      chat = new LlmChat(
+        mockConfig,
+        { tools },
+        [
+          userText('Resume the prior task using the summary.'),
+          {
+            role: 'model',
+            parts: [{ text: 'Got it. Thanks for the additional context!' }],
+          },
+          userText('Recover the missing detail.'),
+          { role: 'model', parts: batch(0) },
+        ],
+        recorder as unknown as ConstructorParameters<typeof LlmChat>[3],
+      );
+      streamMock()
+        .mockResolvedValueOnce(streamOf(stopResponse(batch(1))))
+        .mockResolvedValueOnce(streamOf(stopResponse(batch(2))))
+        .mockResolvedValueOnce(streamOf(stopResponse([{ text: answer }])))
+        .mockResolvedValueOnce(streamOf(stopResponse([{ text: 'New turn.' }])));
+      for (let n = 0; n < 3; n++) {
+        const message = calls(n)
+          .reverse()
+          .flatMap(({ id, name }) =>
+            attachToolOutputProvenance(
+              [
+                {
+                  functionResponse: { id, name, response: { error: 'denied' } },
+                },
+              ],
+              {
+                callId: id,
+                toolName: name,
+                promptId: 'lookup',
+                toolType: 'native',
+                approvalRequired: true,
+              },
+            ),
+          );
+        if (n === 1) {
+          message.push({
+            text: '<system-reminder>unfinished todo</system-reminder>',
+          });
+        }
+        const response = collect(
+          await chat.sendMessageStream(
+            'qwen3.7-plus',
+            { message },
+            'lookup',
+            undefined,
+            n === 1 ? { toolResultsOnly: true } : undefined,
+          ),
+        );
+        if (n === 2 && outcome !== 'text') {
+          if (outcome === 'upstream error') {
+            await expect(response).rejects.toMatchObject({
+              type: 'UPSTREAM_DEGRADED_RESPONSE',
+            });
+          } else {
+            await expect(response).rejects.toThrow(
+              'Stopped repeated tool calls',
+            );
+          }
+          expect(streamMock()).toHaveBeenCalledTimes(3);
+          return;
+        }
+        const events = await response;
+        if (n === 2) {
+          const text = events.flatMap((event) =>
+            event.type === StreamEventType.CHUNK && event.value.text
+              ? [event.value.text]
+              : [],
+          );
+          expect(text).toEqual(['The summary lacks that detail.']);
+        }
+      }
+      expect(recorder.getExistingTranscriptPath).toHaveBeenCalledTimes(3);
+      const requests = streamMock().mock.calls.map(([req]) => req);
+      expect(
+        JSON.stringify((requests[0].contents as Content[]).at(-1)),
+      ).toContain('Continue from the summary');
+      expect(JSON.stringify(requests[1].contents)).toContain('unfinished todo');
+      expect(requests[1].config?.tools).toEqual(tools);
+      expect(requests[2].config?.tools).toEqual([]);
+      expect(chat.getHistoryShallow().at(-1)?.parts?.[0]?.text).toBe(
+        'The summary lacks that detail.',
+      );
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'New question' },
+          'next',
+        ),
+      );
+      expect(streamMock().mock.calls[3][0].config?.tools).toEqual(tools);
+    },
+  );
+
+  it('warns, folds one stalled sequence and stops continued sliding reads on successful replies', async () => {
+    const checkpoint = vi.fn().mockResolvedValue(undefined);
+    chat.setCompressionObserver(checkpoint);
+    const summarize = vi.fn().mockResolvedValue({
+      text: '<state_snapshot>Both files contain the answer at line 18.</state_snapshot>',
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText: summarize,
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    const requests: Content[][] = [];
+    let offset = 0;
+    let path = '';
+    streamMock().mockImplementation(async (req) => {
+      requests.push(req.contents as Content[]);
+      const index = requests.length - 1;
+      path = index % 2 ? '/b' : '/a';
+      offset = index < 2 ? 0 : 10 + Math.floor((index - 2) / 2);
+      return streamOf(
+        stopResponse([
+          {
+            functionCall: {
+              name: 'read_file',
+              id: String(index),
+              args: { file_path: path, offset, limit: offset ? 2 : 100 },
+            },
+          },
+        ]),
+      );
+    });
+    const run = async () => {
+      await collect(
+        await chat.sendMessageStream(
+          'qwen3.7-plus',
+          { message: 'Compare both files' },
+          'compare',
+        ),
+      );
+      for (let i = 0; i < 18; i++) {
+        const length = offset ? 2 : 100;
+        const lines = Array.from({ length }, (_, j) => path + (offset + j + 1));
+        const output = `Showing lines ${offset + 1}-${offset + length} of 200 total lines.\n\n---\n\n${lines.join('\n')}`;
+        await collect(
+          await chat.sendMessageStream(
+            'qwen3.7-plus',
+            {
+              message: [
+                {
+                  functionResponse: {
+                    id: String(i),
+                    name: 'read_file',
+                    response: { output },
+                  },
+                },
+                { text: '<system-reminder>unfinished todo</system-reminder>' },
+              ],
+            },
+            'compare',
+            undefined,
+            { toolResultsOnly: true },
+          ),
+        );
+      }
+    };
+    await expect(run()).rejects.toThrow('Stopped repeated tool calls');
+    expect(requests).toHaveLength(13);
+    expect(streamMock().mock.calls.at(-1)?.[0].config?.tools).toEqual([]);
+    expect(JSON.stringify(requests.at(-1)?.at(-1))).toContain(
+      'Tool use has ended',
+    );
+    expect(JSON.stringify(requests[8].at(-1))).toContain('unchanged lines');
+    expect(summarize).toHaveBeenCalledTimes(1);
+    expect(checkpoint).toHaveBeenCalledTimes(1);
+    const saved = checkpoint.mock.calls[0][0];
+    expect(saved.info.triggerReason).toBe('stalled_tool_calls');
+    expect(JSON.stringify(saved.compressedHistory)).not.toMatch(
+      /functionCall|functionResponse/,
+    );
+    expect(JSON.stringify(saved.compressedHistory)).toContain(
+      'interrupted a stalled tool sequence',
+    );
+    const summary = summarize.mock.calls[0][0];
+    expect(summary.systemInstruction).toContain('unchanged lines');
+    expect(JSON.stringify(summary.contents)).toContain('Compare both files');
+    expect(JSON.stringify(summary.contents)).toContain('/b15');
+    const resumed = JSON.stringify(requests[10]);
+    expect(resumed).toContain('Both files contain the answer');
+    expect(resumed).toContain('interrupted a stalled tool sequence');
+    expect(resumed).not.toMatch(
+      /functionCall|functionResponse|provider rejected/,
+    );
+    expect(
+      chat.getHistoryShallow().at(-1)?.parts?.[0]?.functionResponse?.id,
+    ).toBe('11');
+  });
+
   it('synthetic regression: recovers after repeated get_status polling, reports done, and never replays a completed tool call', async () => {
     let toolExecutions = 0;
     const statusResults = ['queued', 'running', 'done'];
@@ -227,31 +489,36 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
 
     const generateText = vi
       .fn()
-      .mockImplementation(async (args: { contents: Content[] }) => {
-        summaryRequests.push(args.contents);
-        if (hasRepeatedToolSequence(args.contents)) {
-          throw repetitiveError();
-        }
-        const joined = args.contents
-          .flatMap((c) => c.parts ?? [])
-          .map((p) => p.text ?? '')
-          .join('\n');
-        expect(joined).toContain('queued');
-        expect(joined).toContain('running');
-        expect(joined).toContain('#3 (latest): done');
-        return {
-          text:
-            '<state_snapshot>' +
-            '<overall_goal>Check status of job demo</overall_goal>' +
-            '<current_state>get_status({"job":"demo"}) progressed queued -> running -> done. Latest result: done.</current_state>' +
-            '</state_snapshot>',
-          usage: {
-            promptTokenCount: 180,
-            candidatesTokenCount: 60,
-            totalTokenCount: 240,
-          },
-        };
-      });
+      .mockImplementation(
+        async (args: { contents: Content[]; systemInstruction?: string }) => {
+          summaryRequests.push(args.contents);
+          expect(args.systemInstruction).toContain(
+            REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+          );
+          if (hasRepeatedToolSequence(args.contents)) {
+            throw repetitiveError();
+          }
+          const joined = args.contents
+            .flatMap((c) => c.parts ?? [])
+            .map((p) => p.text ?? '')
+            .join('\n');
+          expect(joined).toContain('queued');
+          expect(joined).toContain('running');
+          expect(joined).toContain('#3 (latest): done');
+          return {
+            text:
+              '<state_snapshot>' +
+              '<overall_goal>Check status of job demo</overall_goal>' +
+              '<current_state>get_status({"job":"demo"}) progressed queued -> running -> done. Latest result: done.</current_state>' +
+              '</state_snapshot>',
+            usage: {
+              promptTokenCount: 180,
+              candidatesTokenCount: 60,
+              totalTokenCount: 240,
+            },
+          };
+        },
+      );
     vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
       generateText,
     } as unknown as ReturnType<Config['getBaseLlmClient']>);
@@ -285,6 +552,7 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
         .join('\n');
       expect(wireText).toContain('Latest result: done');
       expect(wireText).toContain('What is the latest status?');
+      expect(wireText).toContain(REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER);
       return streamOf(
         stopResponse([{ text: 'The latest status of job demo is done.' }]),
       );
@@ -400,6 +668,99 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     );
     await expect(collect(errStream)).rejects.toThrow(/Invalid tool schema/);
     expect(compressSpy).toHaveBeenCalledTimes(2);
+  });
+
+  function mockRecoverySummary(summary: string) {
+    const postCompact = vi.fn();
+    const invalidate = vi.fn();
+    vi.mocked(mockConfig.getHookSystem).mockReturnValue({
+      firePreCompactEvent: vi.fn(),
+      firePostCompactEvent: postCompact,
+    } as unknown as ReturnType<Config['getHookSystem']>);
+    vi.mocked(mockConfig.getMemoryManager).mockReturnValue({
+      invalidatePendingExtract: invalidate,
+    } as unknown as ReturnType<Config['getMemoryManager']>);
+    const generateText = vi.fn().mockResolvedValue({
+      text: `<state_snapshot>${summary}</state_snapshot>`,
+    });
+    vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
+      generateText,
+    } as unknown as ReturnType<Config['getBaseLlmClient']>);
+    return { postCompact, invalidate, generateText };
+  }
+
+  it.each([
+    {
+      source: 'the provider-reported prompt remainder',
+      contextWindowSize: 128_000,
+      summary: 'Job finished.',
+      error: `${REPETITIVE_ERROR_TEXT} maximum context length is 256000 tokens, requested 127900 tokens`,
+    },
+    {
+      source: 'the original request overhead',
+      contextWindowSize: 32_768,
+      summary: 's'.repeat(32_000),
+      lastPromptTokens: 26_000,
+      error: REPETITIVE_ERROR_TEXT,
+    },
+  ])(
+    'rejects the recovery turn before retry or completion effects when it overflows with $source',
+    async ({ contextWindowSize, summary, lastPromptTokens, error }) => {
+      const { postCompact, invalidate, generateText } =
+        mockRecoverySummary(summary);
+      vi.mocked(mockConfig.getContentGeneratorConfig).mockReturnValue({
+        ...mockConfig.getContentGeneratorConfig(),
+        contextWindowSize,
+      });
+      chat.setHistory([
+        userText('Monitor job demo'),
+        { role: 'model', parts: [{ text: 'Finished polling job demo.' }] },
+      ]);
+      if (lastPromptTokens) chat.setLastPromptTokenCount(lastPromptTokens);
+      streamMock().mockRejectedValueOnce(
+        Object.assign(new Error(error), { status: 400 }),
+      );
+
+      const stream = await chat.sendMessageStream(
+        'qwen3.7-plus',
+        { message: 'go' },
+        'retry-budget',
+      );
+      await expect(collect(stream)).rejects.toThrow(
+        /Automatic session compaction did not recover the session/,
+      );
+      expect(generateText).toHaveBeenCalledTimes(1);
+      expect(streamMock()).toHaveBeenCalledTimes(1);
+      expect(postCompact).not.toHaveBeenCalled();
+      expect(invalidate).not.toHaveBeenCalled();
+    },
+  );
+
+  it('only fires completion effects after the entire recovery turn fits', async () => {
+    const { postCompact, invalidate } = mockRecoverySummary('Job finished.');
+    chat.setHistory(buildPollingHistory());
+    const before = chat.getHistory();
+    const compress = (text: string) =>
+      chat.tryCompress('admission', true, undefined, {
+        trigger: 'auto',
+        repetitiveToolCalls: true,
+        trailingNonToolPartsAfterRepetitiveCompaction: [{ text }],
+      });
+    const rejected = await compress('x'.repeat(127_950 * 4));
+    expect(rejected.compressionStatus).toBe(
+      CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT,
+    );
+    expect(chat.getHistory()).toEqual(before);
+    expect(postCompact).not.toHaveBeenCalled();
+    expect(invalidate).not.toHaveBeenCalled();
+
+    const accepted = await compress('Report the outcome.');
+    expect(accepted.compressionStatus).toBe(CompressionStatus.COMPRESSED);
+    expect(postCompact).toHaveBeenCalledTimes(1);
+    expect(invalidate).toHaveBeenCalledTimes(1);
+    expect(chat.getHistory().at(-1)?.parts).toContainEqual({
+      text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER,
+    });
   });
 
   it('respects cancellation during reactive compaction without mutating history', async () => {
@@ -624,19 +985,24 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
     chat.setHistory(buildPollingHistory().slice(0, -2));
     const generateText = vi
       .fn()
-      .mockImplementation(async (args: { contents: Content[] }) => {
-        if (hasRepeatedToolSequence(args.contents)) {
-          throw repetitiveError();
-        }
-        return {
-          text: '<state_snapshot><current_state>call-3 returned done</current_state></state_snapshot>',
-          usage: {
-            promptTokenCount: 150,
-            candidatesTokenCount: 50,
-            totalTokenCount: 200,
-          },
-        };
-      });
+      .mockImplementation(
+        async (args: { contents: Content[]; systemInstruction?: string }) => {
+          expect(args.systemInstruction).toContain(
+            REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+          );
+          if (hasRepeatedToolSequence(args.contents)) {
+            throw repetitiveError();
+          }
+          return {
+            text: '<state_snapshot><current_state>call-3 returned done</current_state></state_snapshot>',
+            usage: {
+              promptTokenCount: 150,
+              candidatesTokenCount: 50,
+              totalTokenCount: 200,
+            },
+          };
+        },
+      );
     vi.mocked(mockConfig.getBaseLlmClient).mockReturnValue({
       generateText,
     } as unknown as ReturnType<Config['getBaseLlmClient']>);
@@ -647,6 +1013,13 @@ describe('LlmChat repetitive tool-call automatic compaction (#20673)', () => {
         const reqContents = req.contents as Content[];
         expect(hasRepeatedToolSequence(reqContents)).toBe(false);
         expect(reqContents.at(-1)?.role).toBe('user');
+        const trailingText = (reqContents.at(-1)?.parts ?? [])
+          .map((p) => p.text ?? '')
+          .join('\n');
+        expect(trailingText).toContain(
+          REPETITIVE_TOOL_CALLS_CONTINUATION_PROMPT,
+        );
+        expect(trailingText).toContain(REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER);
         expect(
           reqContents.some((c) =>
             c.parts?.some((p) => Boolean(p.functionResponse)),
@@ -701,8 +1074,17 @@ describe('buildRepetitiveCompactionOptions (#20673)', () => {
     );
 
     expect(options.repetitiveToolCalls).toBe(true);
+    expect(options.customInstructions).toBe(
+      REPETITIVE_TOOL_CALLS_SUMMARY_INSTRUCTIONS,
+    );
     expect(options.preserveTrailingUserContent).toBe(liveTail);
     expect(shouldExcludeTrailingUserForCompaction(history, options)).toBe(true);
+  });
+
+  it('returns empty options when repetitiveToolCalls is false', () => {
+    expect(
+      buildRepetitiveCompactionOptions(false, userText('hi'), [userText('hi')]),
+    ).toEqual({});
   });
 
   it('does not preserve a trailing turn that is not the pending prompt', () => {
@@ -713,5 +1095,124 @@ describe('buildRepetitiveCompactionOptions (#20673)', () => {
     );
 
     expect(options.preserveTrailingUserContent).toBeUndefined();
+  });
+});
+
+describe('buildRepetitiveHistoryCommit', () => {
+  const baseSummaryHistory = (): Content[] => [
+    userText('<state_snapshot>summary</state_snapshot>'),
+    {
+      role: 'model',
+      parts: [{ text: 'Got it. Thanks for the additional context!' }],
+    },
+  ];
+
+  it('appends the recovery reminder to a preserved user turn without mutating it or losing prompt metadata', () => {
+    const liveTail = userText('What is the latest status?');
+    markApiHistoryPrompt(liveTail, 'prompt-42');
+
+    const { committedHistory } = buildRepetitiveHistoryCommit(
+      baseSummaryHistory(),
+      {
+        repetitiveToolCalls: true,
+        preserveTrailingUserContent: liveTail,
+      },
+      true,
+    );
+
+    expect(liveTail.parts).toHaveLength(1);
+    const tail = committedHistory.at(-1)!;
+    expect(tail).not.toBe(liveTail);
+    expect(getApiHistoryPromptId(tail)).toBe('prompt-42');
+    expect(tail.parts).toEqual([
+      { text: 'What is the latest status?' },
+      { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+    ]);
+  });
+
+  it('appends the recovery reminder alongside non-tool trailing parts', () => {
+    const { committedHistory } = buildRepetitiveHistoryCommit(
+      baseSummaryHistory(),
+      {
+        repetitiveToolCalls: true,
+        trailingNonToolPartsAfterRepetitiveCompaction: [
+          { text: 'Please summarize what failed.' },
+        ],
+      },
+      false,
+    );
+
+    expect(committedHistory.at(-1)?.parts).toEqual([
+      { text: 'Please summarize what failed.' },
+      { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+    ]);
+  });
+
+  it('appends the recovery reminder onto a restored trailing user entry without mutating it', () => {
+    const restoredContext = userText('<restored-files>a.ts</restored-files>');
+    const newHistory = [...baseSummaryHistory(), restoredContext];
+
+    const { committedHistory } = buildRepetitiveHistoryCommit(
+      newHistory,
+      {
+        repetitiveToolCalls: true,
+        trailingNonToolPartsAfterRepetitiveCompaction: [],
+      },
+      false,
+    );
+
+    expect(restoredContext.parts).toHaveLength(1);
+    expect(committedHistory).toHaveLength(newHistory.length);
+    expect(committedHistory.at(-1)?.parts).toEqual([
+      { text: '<restored-files>a.ts</restored-files>' },
+      { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+    ]);
+  });
+
+  it('does not duplicate the recovery reminder when already present', () => {
+    const liveTail: Content = {
+      role: 'user',
+      parts: [
+        { text: 'Check status' },
+        { text: REPETITIVE_TOOL_CALLS_RECOVERY_REMINDER },
+      ],
+    };
+
+    const { committedHistory } = buildRepetitiveHistoryCommit(
+      baseSummaryHistory(),
+      {
+        repetitiveToolCalls: true,
+        preserveTrailingUserContent: liveTail,
+      },
+      true,
+    );
+
+    expect(committedHistory.at(-1)).toBe(liveTail);
+    expect(committedHistory.at(-1)?.parts).toHaveLength(2);
+  });
+});
+
+describe('createRepetitiveRecoveryError', () => {
+  it('includes the allowlisted API error detail in the message', () => {
+    const error = createRepetitiveRecoveryError(
+      {
+        isRepetitiveToolCalls: true,
+        message: '400 Repetitive tool calls detected',
+        status: 400,
+      },
+      new Error('cause'),
+      {
+        compressionStatus: CompressionStatus.COMPRESSION_FAILED_API_ERROR,
+        originalTokenCount: 500,
+        newTokenCount: 500,
+        apiErrorDetail: 'HTTP 429 (rate-limit)',
+      },
+      true,
+      true,
+    );
+
+    expect(error.message).toContain(
+      'Automatic session compaction did not recover the session. (HTTP 429 (rate-limit))',
+    );
   });
 });

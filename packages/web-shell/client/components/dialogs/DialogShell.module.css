@@ -31,6 +31,9 @@
 .themeLight {
   --background: #f8f9fb;
   --foreground: #24272e;
+  /* Mirror App.module.css .themeLight so dialog-embedded tool cards step
+     against their nested code block the same way transcript cards do. */
+  --tool-card-bg: var(--card);
   --muted: #eef1f5;
   --muted-foreground: #595e69;
   --secondary: #eef1f5;
@@ -54,6 +57,20 @@
     calc(14px * var(--web-shell-font-scale, 1))
   );
   line-height: 1.45;
+}
+
+/* Keep legacy unscoped and default dialog colors. A customized shell
+   already copies the owning instance's palette to its portal root. */
+:global([data-web-shell-custom-colors]) :is(.themeLight, .themeDark) {
+  --background: inherit;
+  --foreground: inherit;
+  --muted: inherit;
+  --muted-foreground: inherit;
+  --secondary: inherit;
+  --secondary-foreground: inherit;
+  --border: inherit;
+  --tool-card-bg: inherit;
+  --agent-blue-500: inherit;
 }
 
 .themeDark :global([data-slot='dialog-title']),

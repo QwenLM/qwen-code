@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.contracts.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TurnPhaseTimings;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.DispatchTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.LeasedTurn;
@@ -223,4 +224,12 @@ public interface TurnExecutionStore {
 
     public boolean failRecoveryBlockedTurn(String tenantId, String sessionId,
             String turnId, String owner, String message);
+
+    /**
+     * Merges sanitized Turn phase timings into {@code ma_turn.phase_timings_json} without
+     * altering Turn status, optimistic version, digests, or journal state.
+     */
+    default void mergeTurnPhaseTimings(String tenantId, String sessionId,
+            String turnId, TurnPhaseTimings timings) {
+    }
 }

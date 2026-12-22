@@ -15,7 +15,7 @@ import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-pr
 import { readSettingsSnapshot } from '@qwen-code/settings/config/settings.js';
 import { SessionNotFoundError } from '../acp-session-bridge.js';
 import { parseJsoncObject } from '@qwen-code/settings/utils/jsonc-editor.js';
-import * as stdio from '../../utils/stdioHelpers.js';
+import * as stdio from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   createWorkspaceGenerationGuard,
   createWorkspaceRegistry,

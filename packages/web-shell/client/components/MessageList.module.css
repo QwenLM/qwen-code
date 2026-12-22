@@ -11,7 +11,8 @@
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 12px 20px calc(8px + var(--web-shell-bottom-panel-inset, 0px));
+  padding: 12px var(--chat-gutter, 20px)
+    calc(8px + var(--web-shell-bottom-panel-inset, 0px));
   scroll-padding-bottom: calc(8px + var(--web-shell-bottom-panel-inset, 0px));
   scrollbar-width: thin;
   scrollbar-color: var(--border) transparent;

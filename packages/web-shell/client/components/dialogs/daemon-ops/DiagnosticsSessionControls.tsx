@@ -40,6 +40,8 @@ export interface DiagnosticsSessionControlsProps {
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
   onCancelSession?: (session: DaemonStatusReportSession) => Promise<void>;
   onReleaseSession?: (session: DaemonStatusReportSession) => Promise<void>;
+  /** Requested external filter change; each new `key` applies its filter. */
+  requestedFilter?: { filter: DiagnosticsSessionFilter; key: number };
 }
 
 export function DiagnosticsSessionControls({
@@ -50,6 +52,7 @@ export function DiagnosticsSessionControls({
   onOpenSession,
   onCancelSession,
   onReleaseSession,
+  requestedFilter,
 }: DiagnosticsSessionControlsProps) {
   const { t } = useI18n();
   const mountedRef = useRef(true);
@@ -62,7 +65,16 @@ export function DiagnosticsSessionControls({
       mountedRef.current = false;
     };
   }, []);
-  const [filter, setFilter] = useState<DiagnosticsSessionFilter>('all');
+  const [filter, setFilter] = useState<DiagnosticsSessionFilter>(
+    requestedFilter?.filter ?? 'all',
+  );
+  const lastRequestedFilterKeyRef = useRef(requestedFilter?.key);
+  useEffect(() => {
+    if (!requestedFilter) return;
+    if (lastRequestedFilterKeyRef.current === requestedFilter.key) return;
+    lastRequestedFilterKeyRef.current = requestedFilter.key;
+    setFilter(requestedFilter.filter);
+  }, [requestedFilter]);
   const [confirming, setConfirming] = useState<{
     sessionId: string;
     action: 'cancel' | 'release';

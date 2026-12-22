@@ -7,7 +7,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import {
+  mkdir,
+  mkdtemp,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -34,9 +41,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
+  readManagedLocalRuntimeMetadata: async () => ({}),
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: vi.fn(),
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: () => ({}),
@@ -44,14 +53,20 @@ vi.mock('./managed-local-web.js', () => ({
 vi.mock('./managed-local-models.js', () => ({
   loadManagedLocalModels: mocks.loadModels,
 }));
+// The gateway reaches managed-local-process-rss, which promisifies execFile at
+// module scope — unavailable under the spawn-only child_process mock above.
+vi.mock('./managed-local-gateway.js', () => ({
+  startManagedLocalGateway: vi.fn(),
+}));
 vi.mock('./run-qwen-serve.js', async () => {
-  const { existsSync } = await import('node:fs');
+  const { existsSync, realpathSync } = await import('node:fs');
   const path = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
-    // Mirrors the real validator's boot-relevant contract (absolute path +
-    // existing directory); the full canonicalization/sandbox translation is
-    // covered by run-qwen-serve's own suite.
+    // Mirrors the real validator's boot-relevant contract (absolute path,
+    // existing directory, and realpath canonicalization); sandbox translation
+    // is covered by run-qwen-serve's own suite.
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       if (!path.isAbsolute(raw)) {
         throw new Error(
@@ -63,14 +78,14 @@ vi.mock('./run-qwen-serve.js', async () => {
           `Invalid --workspace "${raw}": directory does not exist.`,
         );
       }
-      return raw;
+      return realpathSync.native(raw);
     },
   };
 });
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: mocks.stdout,
   writeStderrLine: vi.fn(),
 }));
@@ -157,6 +172,41 @@ describe('managedLocalJavaEnvironment front-door isolation and approval mode', (
     expect(springJson['qwen.managed-agent.harness.approval-mode']).toBe(
       'auto-edit',
     );
+    expect(
+      springJson[
+        'qwen.managed-agent.telemetry.session-component-timings-enabled'
+      ],
+    ).toBe(true);
+  });
+
+  it('lets an explicit QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED env (including Spring Boot relaxed forms) override the default', () => {
+    for (const envKey of [
+      'QWEN_MANAGED_AGENT_TELEMETRY_SESSION_COMPONENT_TIMINGS_ENABLED',
+      'qwen.managed_agent.telemetry.session_component_timings_enabled',
+      'qwen.managed-agent.telemetry.session-component-timings-enabled',
+    ]) {
+      vi.unstubAllEnvs();
+      vi.stubEnv(envKey, 'false');
+      const env = managedLocalJavaEnvironment(
+        sampleState(),
+        '/private/data',
+        {
+          java: '/package/jre/bin/java',
+          serverJar: '/package/server.jar',
+          cliEntry: '/package/cli.js',
+        },
+        [],
+        'default',
+      );
+      expect(env[envKey]).toBe('false');
+      const springJson = JSON.parse(env['SPRING_APPLICATION_JSON']!) as Record<
+        string,
+        unknown
+      >;
+      expect(springJson).not.toHaveProperty(
+        'qwen.managed-agent.telemetry.session-component-timings-enabled',
+      );
+    }
   });
 
   it('rejects unsupported approval modes before building Java env', () => {
@@ -237,6 +287,62 @@ describe('runManagedLocalServe front-door parity', () => {
     expect(mocks.resolveRuntime).not.toHaveBeenCalled();
     expect(mocks.openState).not.toHaveBeenCalled();
     expect(mocks.spawn).not.toHaveBeenCalled();
+  });
+
+  it('fails fast on duplicate, symlink-aliased, and parent/child nested workspaces before runtime resolution', async () => {
+    const scratch = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-ws-conflict-')),
+    );
+    const wsAlpha = path.join(scratch, 'ws-alpha');
+    const wsChild = path.join(wsAlpha, 'nested-child');
+    const wsLink = path.join(scratch, 'ws-alpha-link');
+    const wsSibling = path.join(scratch, 'ws-alpha-sibling');
+    const wsDotDot = path.join(scratch, '..config');
+    await mkdir(wsChild, { recursive: true });
+    await mkdir(wsSibling);
+    await mkdir(wsDotDot);
+    await symlink(wsAlpha, wsLink, 'junction');
+
+    try {
+      const expectedDuplicate = `Duplicate --workspace value resolves to ${JSON.stringify(wsAlpha)}.`;
+      const expectedNested =
+        `Nested --workspace values are not supported: ` +
+        `${JSON.stringify(wsChild)} is inside ${JSON.stringify(wsAlpha)}.`;
+
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsAlpha] }),
+      ).rejects.toThrow(expectedDuplicate);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsLink] }),
+      ).rejects.toThrow(expectedDuplicate);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsAlpha, wsChild] }),
+      ).rejects.toThrow(expectedNested);
+      await expect(
+        runManagedLocalServe({ port: 4170, workspace: [wsChild, wsAlpha] }),
+      ).rejects.toThrow(expectedNested);
+
+      expect(mocks.resolveRuntime).not.toHaveBeenCalled();
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+
+      // Distinct sibling prefix and leading `..` folder names pass validation
+      // and reach runtime resolution through the real pre-boot path.
+      mocks.resolveRuntime.mockRejectedValueOnce(
+        new Error('runtime-resolution-reached'),
+      );
+      await expect(
+        runManagedLocalServe({
+          port: 4170,
+          workspace: [wsAlpha, wsSibling, wsDotDot],
+        }),
+      ).rejects.toThrow('runtime-resolution-reached');
+      expect(mocks.resolveRuntime).toHaveBeenCalledTimes(1);
+      expect(mocks.openState).not.toHaveBeenCalled();
+      expect(mocks.spawn).not.toHaveBeenCalled();
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
   });
 
   it('forwards remote bind, TLS, custom token, multi-workspace, tuning, and approval mode while pinning Java and Harness to loopback', async () => {
@@ -491,6 +597,173 @@ describe('runManagedLocalServe front-door parity', () => {
         expect.anything(),
       );
       await handle.close();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('passes -Dspring.aot.enabled=true for AOT-built server JARs and falls back when telemetry is enabled', async () => {
+    const buildStoredZip = (
+      entries: ReadonlyArray<{ name: string; content: string }>,
+    ): Buffer => {
+      const locals: Buffer[] = [];
+      const centrals: Buffer[] = [];
+      let offset = 0;
+      for (const entry of entries) {
+        const name = Buffer.from(entry.name, 'utf8');
+        const data = Buffer.from(entry.content, 'utf8');
+        const local = Buffer.alloc(30);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt32LE(data.length, 18);
+        local.writeUInt32LE(data.length, 22);
+        local.writeUInt16LE(name.length, 26);
+        const central = Buffer.alloc(46);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt32LE(data.length, 20);
+        central.writeUInt32LE(data.length, 24);
+        central.writeUInt16LE(name.length, 28);
+        central.writeUInt32LE(offset, 42);
+        locals.push(local, name, data);
+        centrals.push(central, name);
+        offset += local.length + name.length + data.length;
+      }
+      const cd = Buffer.concat(centrals);
+      const eocd = Buffer.alloc(22);
+      eocd.writeUInt32LE(0x06054b50, 0);
+      eocd.writeUInt16LE(entries.length, 8);
+      eocd.writeUInt16LE(entries.length, 10);
+      eocd.writeUInt32LE(cd.length, 12);
+      eocd.writeUInt32LE(offset, 16);
+      return Buffer.concat([...locals, cd, eocd]);
+    };
+
+    const directory = await realpath(
+      await mkdtemp(path.join(os.tmpdir(), 'managed-local-aot-launch-')),
+    );
+    const aotJar = path.join(directory, 'server.jar');
+    await mkdir(path.join(directory, 'logs'));
+    await writeFile(
+      aotJar,
+      buildStoredZip([
+        {
+          name: 'META-INF/MANIFEST.MF',
+          content:
+            'Manifest-Version: 1.0\r\nQwen-Managed-Local-Aot: true\r\n\r\n',
+        },
+        {
+          name: 'BOOT-INF/classes/com/alibaba/qwen/code/managedagent/ManagedAgentServerApplication__ApplicationContextInitializer.class',
+          content: 'aot',
+        },
+      ]),
+    );
+
+    const runScenario = async (
+      telemetryEnabled: boolean,
+    ): Promise<string[]> => {
+      vi.unstubAllEnvs();
+      for (const key of Object.keys(process.env)) {
+        const canonical = key.replace(/[._-]/g, '').toUpperCase();
+        if (
+          canonical === 'QWENMANAGEDAGENTAOT' ||
+          canonical === 'QWENMANAGEDAGENTTELEMETRYENABLED' ||
+          canonical === 'QWENMANAGEDAGENTTELEMETRYMETRICSEXPORTENABLED'
+        ) {
+          vi.stubEnv(key, undefined);
+        }
+      }
+      if (telemetryEnabled) {
+        vi.stubEnv('QWEN_MANAGED_AGENT_TELEMETRY_ENABLED', 'true');
+      }
+      mocks.spawn.mockReset();
+      mocks.openState.mockReset();
+      mocks.resolveRuntime.mockReset();
+      mocks.startWeb.mockReset();
+      mocks.loadModels.mockReset();
+      const close = vi.fn().mockResolvedValue(undefined);
+      const release = vi.fn().mockResolvedValue(undefined);
+      const children: ChildProcess[] = [];
+      mocks.resolveRuntime.mockResolvedValue({
+        java: '/package/jre/bin/java',
+        serverJar: aotJar,
+        cliEntry: '/package/cli.js',
+      });
+      mocks.loadModels.mockReturnValue({
+        models: [],
+        defaultModelId: undefined,
+      });
+      mocks.openState.mockResolvedValue({
+        state: sampleState(),
+        directory,
+        release,
+      });
+      mocks.spawn.mockImplementation((_command, _args, options) => {
+        const pid = 220_000 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        if (children.length === 0) {
+          const runtimeDir = (
+            options as { env?: NodeJS.ProcessEnv } | undefined
+          )?.env?.['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '11111111-1111-4111-8111-111111111111',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi
+          .fn()
+          .mockResolvedValueOnce(new Response('ready'))
+          .mockResolvedValueOnce(new Response('{}')),
+      );
+      mocks.startWeb.mockResolvedValue({
+        url: 'http://127.0.0.1:9002',
+        server: new EventEmitter(),
+        close,
+      });
+      const handle = await runManagedLocalServe({
+        port: 0,
+        dataDirectory: directory,
+      });
+      const javaArgs = mocks.spawn.mock.calls[1]?.[1] as string[];
+      await handle.close();
+      return javaArgs;
+    };
+
+    try {
+      expect(await runScenario(false)).toEqual([
+        '-Dspring.aot.enabled=true',
+        '-jar',
+        aotJar,
+      ]);
+      expect(await runScenario(true)).toEqual(['-jar', aotJar]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

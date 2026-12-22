@@ -105,7 +105,7 @@ vi.mock('../../utils/program-status.js', () => ({
   releaseProgramStatus: state.release,
   restoreProgramStatus: state.restore,
 }));
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: (text: string, variables?: Record<string, string>) =>
     text.replace(/{{(\w+)}}/g, (_, name: string) => variables?.[name] ?? name),
 }));

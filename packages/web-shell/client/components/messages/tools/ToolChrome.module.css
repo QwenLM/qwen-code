@@ -374,6 +374,19 @@
   font-weight: 400;
 }
 
+.liveCommands {
+  container-type: inline-size;
+  flex: 1;
+}
+
+.chatSummaryIcon:has([data-slot='spinner']) {
+  align-self: flex-start;
+  margin-top: calc(
+    var(--web-shell-text-sm, calc(13px * var(--web-shell-font-scale, 1))) *
+      0.75 - 7px
+  );
+}
+
 .chatSummaryInline {
   display: inline-flex;
   align-items: center;
@@ -442,6 +455,10 @@
 
 .chatChevronRight {
   transform: none;
+}
+
+.chatChevronRightLive {
+  opacity: 0.45;
 }
 
 .chatChevronRight::before {
@@ -639,7 +656,10 @@
   overflow: hidden;
   border: 0.5px solid var(--border);
   border-radius: var(--radius);
-  background: var(--secondary);
+  /* Light-only: the card must step against the --secondary code block it
+     wraps, otherwise the nested payload surface has no fill of its own.
+     Dark keeps --secondary via the fallback. */
+  background: var(--tool-card-bg, var(--secondary));
 }
 
 .expandedCardHeader {
@@ -889,9 +909,17 @@
   gap: 16px;
 }
 
+.shellBodyWaiting {
+  gap: 8px;
+}
+
 .shellOutput {
   color: var(--foreground);
   max-height: 200px;
+}
+
+.shellWaiting {
+  padding: 4px 0;
 }
 
 .shellOutput,

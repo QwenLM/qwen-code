@@ -125,11 +125,16 @@ class TaskListInvocation extends BaseToolInvocation<
     });
 
     if (tasks.length === 0) {
-      const llmContent = 'No tasks found.';
+      const llmContent = getTeamName()
+        ? 'No tasks found.\n\n' +
+          'NOTE: There are no tasks in the task list. Do NOT poll ' +
+          'task_list repeatedly — work on your assigned prompt or end ' +
+          'your turn and wait for instructions from the leader.'
+        : 'No tasks found.';
       return {
         ...codeModeFields(() => ({ tasks: [] })),
         llmContent,
-        returnDisplay: llmContent,
+        returnDisplay: 'No tasks found.',
       };
     }
 

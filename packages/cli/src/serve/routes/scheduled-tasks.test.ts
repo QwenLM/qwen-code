@@ -46,10 +46,15 @@ import { ConversationRuntimeActivityGate } from '../conversations/conversation-r
 
 const stderrLines = vi.hoisted(() => [] as string[]);
 
-vi.mock('../../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../utils/stdioHelpers.js')>()),
-  writeStderrLine: (line: string) => stderrLines.push(line),
-}));
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStderrLine: (line: string) => stderrLines.push(line),
+  }),
+);
 
 function safeBody(req: Request): Record<string, unknown> {
   return req.body && typeof req.body === 'object'

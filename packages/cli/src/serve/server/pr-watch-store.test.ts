@@ -22,7 +22,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
+import { readPidfileProcessToken } from '@qwen-code/serve/support/commands/channel/pidfile.js';
 import {
   buildPrWatchOwnerRecord,
   claimPrWatchOwnership,
@@ -875,11 +875,10 @@ describe('pr-watch-store', () => {
         parsePrWatchState(minimalState({ unresolvedReviewThreads: badCount })),
       ).toBeNull();
     }
-    expect(
-      parsePrWatchState(
-        minimalState({ unresolvedReviewThreadsTruncated: true }),
-      ),
-    ).toBeNull();
+    const truncatedZero = minimalState({
+      unresolvedReviewThreadsTruncated: true,
+    });
+    expect(parsePrWatchState(truncatedZero)).toEqual(truncatedZero);
     expect(
       parsePrWatchState(
         minimalState({

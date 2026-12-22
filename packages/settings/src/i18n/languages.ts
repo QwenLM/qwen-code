@@ -13,8 +13,10 @@ export type SupportedLanguage =
   | 'ru'
   | 'de'
   | 'ja'
+  | 'ko'
   | 'pt'
   | 'fr'
+  | 'es'
   | 'ca'
   | 'ar'
   | string;

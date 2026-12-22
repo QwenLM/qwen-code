@@ -4,6 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+export interface DaemonTranscriptToolPhaseBreakdown {
+  /** Human approval / parking wait in ms, when observed. */
+  approvalWaitMs?: number;
+  /** Wait for runtime provisioning / readiness in ms, when observed. */
+  runtimeWaitMs?: number;
+  /** Control-plane / broker / worker transport overhead in ms, when observed. */
+  brokerDispatchMs?: number;
+  /** Result capture / persistence / delivery overhead in ms, when observed. */
+  deliveryMs?: number;
+}
+
 /**
  * Recorded timing for one model request or one tool call, carried on
  * `agent_message_chunk._meta.timing` by paged transcript replay.
@@ -48,6 +59,51 @@ export interface DaemonTranscriptTimingMeta {
    * (`<sessionId>#<agentId>#<round>`) is what marks it as a subagent's.
    */
   subagentId?: string;
+  /** Canonical 32-char lowercase hex W3C trace ID, when recorded. */
+  traceId?: string;
+  /**
+   * `kind === 'tool'`: redacted stage-timing breakdown (ms), when observed.
+   */
+  phaseBreakdown?: DaemonTranscriptToolPhaseBreakdown;
+}
+
+const W3C_TRACE_ID_RE = /^[0-9a-f]{32}$/;
+const ALL_ZERO_TRACE_ID = '00000000000000000000000000000000';
+
+const TOOL_PHASE_BREAKDOWN_KEYS = [
+  'approvalWaitMs',
+  'runtimeWaitMs',
+  'brokerDispatchMs',
+  'deliveryMs',
+] as const satisfies ReadonlyArray<keyof DaemonTranscriptToolPhaseBreakdown>;
+
+export function normalizeTranscriptTraceId(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  if (!W3C_TRACE_ID_RE.test(value) || value === ALL_ZERO_TRACE_ID) {
+    return undefined;
+  }
+  return value;
+}
+
+export function extractToolPhaseBreakdown(
+  value: unknown,
+): DaemonTranscriptToolPhaseBreakdown | undefined {
+  if (!isRecord(value)) return undefined;
+  let breakdown: DaemonTranscriptToolPhaseBreakdown | undefined;
+  for (const key of TOOL_PHASE_BREAKDOWN_KEYS) {
+    if (!Object.hasOwn(value, key)) continue;
+    const entry = value[key];
+    if (
+      typeof entry === 'number' &&
+      Number.isSafeInteger(entry) &&
+      entry >= 0
+    ) {
+      if (!breakdown) breakdown = {};
+      // Normalize -0 to canonical 0 so downstream formatters never render "-0ms".
+      breakdown[key] = entry === 0 ? 0 : entry;
+    }
+  }
+  return breakdown;
 }
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
@@ -98,6 +154,13 @@ export function extractTranscriptTiming(
   const firstVisibleOffsetMs = getFiniteNumber(timing, 'firstVisibleOffsetMs');
   const status = timing['status'];
   const toolStatus = timing['toolStatus'];
+  const traceId = Object.hasOwn(timing, 'traceId')
+    ? normalizeTranscriptTraceId(timing['traceId'])
+    : undefined;
+  const phaseBreakdown =
+    kind === 'tool' && Object.hasOwn(timing, 'phaseBreakdown')
+      ? extractToolPhaseBreakdown(timing['phaseBreakdown'])
+      : undefined;
   const carriedStrings: Record<string, string> = {};
   const stringKeys =
     kind === 'tool'
@@ -134,6 +197,8 @@ export function extractTranscriptTiming(
       toolStatus === 'cancelled')
       ? { toolStatus }
       : {}),
+    ...(traceId !== undefined ? { traceId } : {}),
+    ...(phaseBreakdown !== undefined ? { phaseBreakdown } : {}),
   };
 }
 

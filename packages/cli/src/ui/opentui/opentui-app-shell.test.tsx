@@ -512,7 +512,12 @@ async function submit(
   imagePaths?: string[],
   metadata?: Pick<
     OpenTuiSubmitOptions,
-    'displayText' | 'humanInput' | 'pasteExpansions' | 'restoredDraft'
+    | 'displayText'
+    | 'humanInput'
+    | 'hasUnknownInput'
+    | 'submittedPrompt'
+    | 'pasteExpansions'
+    | 'restoredDraft'
   >,
 ): Promise<void> {
   const onSubmit = mocks.state.inputProps?.['onSubmit'] as (
@@ -2532,6 +2537,28 @@ describe('OpenTuiApp shell wiring', () => {
         displayText: 'summarize the diff',
         humanInput: { text: 'summarize the diff' },
       },
+    );
+  });
+
+  it('preserves omitted submittedPrompt when composer provenance is unavailable', async () => {
+    const onSubmitPrompt = vi.fn(() => true);
+    renderApp({ onSubmitPrompt });
+    await settle();
+    mocks.state.handleResult = false;
+
+    await submit('recalled prompt', undefined, {
+      submittedPrompt: undefined,
+      displayText: 'recalled prompt',
+      humanInput: undefined,
+      hasUnknownInput: true,
+    });
+    expect(onSubmitPrompt).toHaveBeenCalledWith(
+      'recalled prompt',
+      undefined,
+      expect.objectContaining({
+        submittedPrompt: undefined,
+        hasUnknownInput: true,
+      }),
     );
   });
 

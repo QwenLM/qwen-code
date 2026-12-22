@@ -22,3 +22,17 @@ export async function stopSubSessionLaunchers(
     }),
   );
 }
+
+export function createSingleFlightDisposer<T extends object>(
+  dispose: (target: T) => Promise<void>,
+): (target: T | undefined) => Promise<void> {
+  const inFlight = new WeakMap<T, Promise<void>>();
+  return (target) => {
+    if (!target) return Promise.resolve();
+    const existing = inFlight.get(target);
+    if (existing) return existing;
+    const pending = dispose(target);
+    inFlight.set(target, pending);
+    return pending;
+  };
+}

@@ -58,12 +58,17 @@ vi.mock('../ui/standalone-update.js', async (importOriginal) => ({
   performStandaloneUpdate,
 }));
 vi.mock('../utils/package.js', () => ({ getPackageJson }));
-vi.mock('../utils/stdioHelpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../utils/stdioHelpers.js')>()),
-  writeStdoutLine,
-  writeStderrLine,
-}));
-vi.mock('../i18n/index.js', () => ({
+vi.mock(
+  '@qwen-code/serve/support/utils/stdioHelpers.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/utils/stdioHelpers.js')
+    >()),
+    writeStdoutLine,
+    writeStderrLine,
+  }),
+);
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   initializeI18n,
   resolveLanguageSetting,
   t: (key: string, params?: Record<string, string>) =>
