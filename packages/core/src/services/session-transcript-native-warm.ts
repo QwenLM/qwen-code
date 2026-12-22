@@ -46,6 +46,7 @@ interface ActiveColdNativeWarm {
 
 const coldNativeSelectSeen = new Map<string, number>();
 const coldNativeIndexRefused = new Set<string>();
+const coldNativeAdmissionCooldown = new Map<string, number>();
 const pendingQueue = new Map<string, QueuedColdNativeWarm>();
 let activeWarm: ActiveColdNativeWarm | undefined;
 let scheduleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -57,12 +58,33 @@ function makeFileKey(
   return `${filePath}\0${fileIdentity.dev}:${fileIdentity.ino}`;
 }
 
-function pruneExpiredSeen(now: number): void {
-  for (const [key, expiresAt] of coldNativeSelectSeen) {
+function pruneExpiredEntries(map: Map<string, number>, now: number): void {
+  for (const [key, expiresAt] of map) {
     if (expiresAt <= now) {
-      coldNativeSelectSeen.delete(key);
+      map.delete(key);
     }
   }
+}
+
+function recordPermanentIndexRefusal(key: string): void {
+  coldNativeAdmissionCooldown.delete(key);
+  coldNativeIndexRefused.add(key);
+  while (coldNativeIndexRefused.size > COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES) {
+    const oldest = coldNativeIndexRefused.values().next().value;
+    if (oldest === undefined) break;
+    coldNativeIndexRefused.delete(oldest);
+  }
+}
+
+function isColdNativeAccessSuppressed(key: string, now: number): boolean {
+  if (coldNativeIndexRefused.has(key)) return true;
+  const cooldownUntil = coldNativeAdmissionCooldown.get(key);
+  if (cooldownUntil === undefined) return false;
+  if (cooldownUntil <= now) {
+    coldNativeAdmissionCooldown.delete(key);
+    return false;
+  }
+  return true;
 }
 
 export function hasColdNativeSelectAccess(
@@ -71,7 +93,7 @@ export function hasColdNativeSelectAccess(
   now = Date.now(),
 ): boolean {
   const key = makeFileKey(filePath, fileIdentity);
-  if (coldNativeIndexRefused.has(key)) return false;
+  if (isColdNativeAccessSuppressed(key, now)) return false;
   const expiresAt = coldNativeSelectSeen.get(key);
   if (expiresAt === undefined) {
     return false;
@@ -92,7 +114,7 @@ export function noteColdNativeSelectAccess(
   now = Date.now(),
 ): void {
   if (coldNativeSelectSeen.size >= COLD_NATIVE_SELECT_SEEN_MAX_ENTRIES) {
-    pruneExpiredSeen(now);
+    pruneExpiredEntries(coldNativeSelectSeen, now);
   }
   const key = makeFileKey(filePath, fileIdentity);
   coldNativeSelectSeen.delete(key);
@@ -115,11 +137,40 @@ export function noteColdNativeIndexRefusal(
   const key = makeFileKey(filePath, fileIdentity);
   coldNativeSelectSeen.delete(key);
   if (error.retryable) return;
-  coldNativeIndexRefused.add(key);
-  while (coldNativeIndexRefused.size > COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES) {
-    const oldest = coldNativeIndexRefused.values().next().value;
+  recordPermanentIndexRefusal(key);
+}
+
+// An index rejected by in-memory cache admission cannot be served from memory:
+// drop diversion (permanently when the entry alone exceeds its class budget, or
+// for one cache TTL when sibling entries temporarily fill the class) so repeat
+// reads stay on fast native paging instead of rebuilding/hydrating every page.
+export function noteColdNativeAdmissionRefusal(
+  filePath: string,
+  fileIdentity: ColdNativeFileIdentity,
+  options: { permanent: boolean; ttlMs?: number; now?: number },
+): void {
+  const key = makeFileKey(filePath, fileIdentity);
+  coldNativeSelectSeen.delete(key);
+  if (options.permanent) {
+    recordPermanentIndexRefusal(key);
+    return;
+  }
+  const ttlMs = options.ttlMs ?? 0;
+  if (ttlMs <= 0) return;
+  const now = options.now ?? Date.now();
+  if (
+    coldNativeAdmissionCooldown.size >= COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES
+  ) {
+    pruneExpiredEntries(coldNativeAdmissionCooldown, now);
+  }
+  coldNativeAdmissionCooldown.delete(key);
+  coldNativeAdmissionCooldown.set(key, now + ttlMs);
+  while (
+    coldNativeAdmissionCooldown.size > COLD_NATIVE_INDEX_REFUSED_MAX_ENTRIES
+  ) {
+    const oldest = coldNativeAdmissionCooldown.keys().next().value;
     if (oldest === undefined) break;
-    coldNativeIndexRefused.delete(oldest);
+    coldNativeAdmissionCooldown.delete(oldest);
   }
 }
 
@@ -229,6 +280,14 @@ export function noteColdNativeRestoreAndWarm(
     params: ColdNativeWarmTarget & { signal: AbortSignal },
   ) => Promise<unknown>,
 ): void {
+  if (
+    isColdNativeAccessSuppressed(
+      makeFileKey(target.filePath, target.fileIdentity),
+      Date.now(),
+    )
+  ) {
+    return;
+  }
   noteColdNativeSelectAccess(target.filePath, target.fileIdentity, ttlMs);
   scheduleColdNativeIndexWarm({
     ...target,
@@ -258,6 +317,7 @@ export async function flushColdNativeIndexWarmsForTest(): Promise<void> {
 export function resetColdNativeSelectWarmStateForTest(): void {
   coldNativeSelectSeen.clear();
   coldNativeIndexRefused.clear();
+  coldNativeAdmissionCooldown.clear();
   if (scheduleTimer !== undefined) {
     clearTimeout(scheduleTimer);
     scheduleTimer = undefined;

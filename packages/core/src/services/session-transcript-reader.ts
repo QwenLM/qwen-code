@@ -292,6 +292,7 @@ import {
 } from './session-transcript-build-semaphore.js';
 import {
   hasColdNativeSelectAccess,
+  noteColdNativeAdmissionRefusal,
   noteColdNativeIndexRefusal,
   noteColdNativeRestoreAndWarm,
   noteColdNativeSelectAccess,
@@ -3566,6 +3567,7 @@ async function getCachedIndexOnce(params: {
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
       let admittedOrHandledInMemory = false;
+      let admissionRefusedByBudget = false;
       if (indexCache.get(key)?.task !== owner.task) {
         noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
@@ -3578,6 +3580,10 @@ async function getCachedIndexOnce(params: {
         if (byteSize > classBudget) {
           clearIfOwned();
           noteAdmission('budget_rejected_index', value.byUuid.size);
+          noteColdNativeAdmissionRefusal(params.filePath, params.fileIdentity, {
+            permanent: true,
+          });
+          admissionRefusedByBudget = true;
           debugLogger.debug(
             `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
           );
@@ -3611,6 +3617,12 @@ async function getCachedIndexOnce(params: {
             ) {
               indexCache.delete(key);
               noteAdmission('budget_rejected_index', value.byUuid.size);
+              noteColdNativeAdmissionRefusal(
+                params.filePath,
+                params.fileIdentity,
+                { permanent: false, ttlMs: INDEX_CACHE_TTL_MS },
+              );
+              admissionRefusedByBudget = true;
               debugLogger.debug(
                 `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
               );
@@ -3652,6 +3664,7 @@ async function getCachedIndexOnce(params: {
       if (
         !hydratedFromDisk &&
         diskEligible &&
+        !admissionRefusedByBudget &&
         value.projectedRecords === undefined
       ) {
         await persistTranscriptIndex({
