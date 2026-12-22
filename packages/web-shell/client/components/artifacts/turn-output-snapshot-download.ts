@@ -58,19 +58,24 @@ export function useArtifactCardDownload({
   const ownerRef = useRef<object | undefined>(undefined);
 
   const linkedSource = artifact.linkedSource;
+  const hasLinkedSource = Boolean(linkedSource);
+  const previouslyLinkedRef = useRef(false);
   const downloadTarget = linkedSource ? linkedSource.artifact : artifact;
   const [observedState, setObservedState] = useState<
     'changed' | 'unavailable'
   >();
   const sourceState =
-    linkedSource?.state === 'missing'
-      ? 'missing'
-      : (observedState ?? linkedSource?.state);
+    !linkedSource || linkedSource.state === 'missing'
+      ? linkedSource?.state
+      : (observedState ?? linkedSource.state);
 
   useEffect(() => {
     const owner = {};
     ownerRef.current = owner;
-    setObservedState(undefined);
+    if (hasLinkedSource || previouslyLinkedRef.current) {
+      setObservedState(undefined);
+    }
+    previouslyLinkedRef.current = hasLinkedSource;
     if (downloadingRef.current) {
       downloadingRef.current = false;
       setDownloading(false);
@@ -85,6 +90,7 @@ export function useArtifactCardDownload({
   }, [
     artifact.id,
     downloadTarget?.id,
+    hasLinkedSource,
     linkedSource?.artifact?.updatedAt,
     sourceSessionId,
   ]);

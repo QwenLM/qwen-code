@@ -233,7 +233,10 @@
 }
 
 .sourceNotice {
-  font-size: 13px;
+  font-size: var(
+    --web-shell-text-sm,
+    calc(13px * var(--web-shell-font-scale, 1))
+  );
   overflow-wrap: anywhere;
 }
 
