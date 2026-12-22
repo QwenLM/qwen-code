@@ -30,24 +30,3 @@ if grep -Fxq 'packages/core/src/tools/tool-names.ts' <<< "${changed_files}"; the
     fail
   fi
 fi
-
-# Modules the serve package took over from the CLI may keep their tests there,
-# where the callers' run of the owning workspace does not look.
-cli_tests=()
-while IFS= read -r file; do
-  [[ "${file}" == packages/serve/src/support/*.ts ]] || continue
-  stem="${file#packages/serve/src/support/}"
-  stem="${stem%.ts}"
-  for test in "packages/cli/src/${stem}.test.ts" "packages/cli/src/${stem}."*.test.ts; do
-    if [[ -f "${test}" ]]; then cli_tests+=("${test#packages/cli/}"); fi
-  done
-done <<< "${changed_files}"
-if [[ "${#cli_tests[@]}" -gt 0 ]]; then
-  read -r -a vitest_flags <<< "${AUTOFIX_VITEST_FLAGS:-}"
-  if ! npm run test --workspace packages/cli -- \
-    ${vitest_flags[@]+"${vitest_flags[@]}"} --passWithNoTests \
-    "${cli_tests[@]}"; then
-    echo '❌ CLI tests of the changed serve modules failed.'
-    fail
-  fi
-fi

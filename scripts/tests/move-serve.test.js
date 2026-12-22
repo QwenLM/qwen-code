@@ -73,18 +73,28 @@ describe.skipIf(process.platform === 'win32')('move-serve', () => {
 
   it('follows the old names that a branch adds after merging the move', () => {
     const fixtures = 'test-utils/worktree-session-retention-fixtures';
-    const test = (up) =>
-      `import * as fixtures from '${up}/${fixtures}.js';\n` +
-      "const source = readFileSync('src/serve/fast-path.ts', 'utf8');\n";
+    const added =
+      `import * as fixtures from '../../${fixtures}.js';\n` +
+      "const source = readFileSync('src/serve/fast-path.ts', 'utf8');\n" +
+      "const cli = new URL('../../cli.ts', import.meta.url);\n" +
+      "const dir = resolve(import.meta.dirname, '../../commands/channel');\n" +
+      'const tool = new URL(`../../../../../scripts/${name}`, import.meta.url);\n' +
+      "const sibling = new URL('../fast-path.ts', import.meta.url);\n" +
+      "const missing = new URL('../missing.ts', import.meta.url);\n";
+    // Already counted from the new directory.
+    const repoRoot =
+      "const root = resolve(import.meta.dirname, '../../../..');\n";
     write({
+      'scripts/tool.mjs': 'export {};\n',
+      'packages/cli/src/cli.ts': 'export {};\n',
       [`${NEW}/fast-path.ts`]: 'export {};\n',
       [`${NEW}/support/${fixtures}.ts`]: 'export {};\n',
       [`${NEW}/support/commands/channel/proxy.ts`]: 'export {};\n',
       'packages/cli/src/commands/channel/proxy.ts':
         "export * from '@qwen-code/serve/support/commands/channel/proxy.js';\n",
-      // Git moved this one in the merge; the branch had added both lines.
-      [`${NEW}/routes/moved.test.ts`]: test('../..'),
-      [`${OLD}/routes/added.test.ts`]: test('../..'),
+      // Git moved the first in the merge, with the lines the branch had added.
+      [`${NEW}/routes/moved.test.ts`]: added + repoRoot,
+      [`${OLD}/routes/added.test.ts`]: added,
       'packages/cli/src/commands/channel/added.test.ts':
         "import * as proxy from './proxy.js';\n" +
         "vi.mock(import('./proxy.js'), () => ({}));\n",
@@ -96,8 +106,13 @@ describe.skipIf(process.platform === 'win32')('move-serve', () => {
     expect(status, stderr).toBe(0);
     const expected =
       `import * as fixtures from '../support/${fixtures}.js';\n` +
-      "const source = readFileSync('src/fast-path.ts', 'utf8');\n";
-    expect(read(`${NEW}/routes/moved.test.ts`)).toBe(expected);
+      "const source = readFileSync('src/fast-path.ts', 'utf8');\n" +
+      "const cli = new URL('../../../cli/src/cli.ts', import.meta.url);\n" +
+      "const dir = resolve(import.meta.dirname, '../../../cli/src/commands/channel');\n" +
+      'const tool = new URL(`../../../../scripts/${name}`, import.meta.url);\n' +
+      "const sibling = new URL('../fast-path.ts', import.meta.url);\n" +
+      "const missing = new URL('../missing.ts', import.meta.url);\n";
+    expect(read(`${NEW}/routes/moved.test.ts`)).toBe(expected + repoRoot);
     expect(read(`${NEW}/routes/added.test.ts`)).toBe(expected);
     expect(existsSync(join(repo, OLD, 'routes/added.test.ts'))).toBe(false);
     const cliTest = read('packages/cli/src/commands/channel/added.test.ts');

@@ -341,6 +341,12 @@ function count(kind) {
   report.specifiers[kind] = (report.specifiers[kind] ?? 0) + 1;
 }
 
+/** Where a file of the serve package was before Git moved it in a merge. */
+const beforeMove = (file) =>
+  isUnder(file, SUPPORT)
+    ? CLI_SRC + file.slice(SUPPORT.length)
+    : OLD + file.slice(NEW.length);
+
 function newSpecifier(file, spec, kind) {
   const [text, query = ''] = spec.text.split(/(?=\?)/);
   const from = moved(file);
@@ -361,10 +367,7 @@ function newSpecifier(file, spec, kind) {
   if (!targetFile && isUnder(file, NEW) && !existsSync(target)) {
     // Git moved the file in a merge, but an import the branch had added to it
     // still counts from the old directory.
-    const oldFile = isUnder(file, SUPPORT)
-      ? CLI_SRC + file.slice(SUPPORT.length)
-      : OLD + file.slice(NEW.length);
-    const oldTarget = posix.join(posix.dirname(oldFile), text);
+    const oldTarget = posix.join(posix.dirname(beforeMove(file)), text);
     if (resolveFile(oldTarget) || movedSupport.has(sourceName(oldTarget))) {
       target = oldTarget;
       targetFile = resolveFile(oldTarget);
@@ -462,20 +465,17 @@ function isAnchor(node, names, sf) {
 }
 
 let dirSet;
-/** Whether `path` is a tracked file or directory of the CLI or of serve. */
+/** Whether `path` is a tracked file or directory. */
 const exists = (path) => {
   if (!dirSet) {
-    dirSet = new Set();
+    dirSet = new Set(['.']);
     for (const f of allTracked) {
-      if (!isUnder(f, 'packages/cli') && !isUnder(f, 'packages/serve'))
-        continue;
-      for (let d = posix.dirname(f); d !== 'packages'; d = posix.dirname(d)) {
-        if (dirSet.has(d)) break;
+      for (let d = posix.dirname(f); !dirSet.has(d); d = posix.dirname(d)) {
         dirSet.add(d);
       }
     }
   }
-  return tracked.has(path) || dirSet.has(path);
+  return tracked.has(path) || dirSet.has(path.replace(/\/$/, ''));
 };
 
 const plainString = (n) =>
@@ -486,16 +486,25 @@ function pathLiteralEdits(file, sf) {
   const edits = [];
   const handled = new Set();
   const names = anchorNames(sf);
-  const oldDir = posix.dirname(file);
+  const oldDir = posix.dirname(moves ? file : beforeMove(file));
   const newDir = posix.dirname(moved(file));
 
   // The path from the new location to what `original` names from the old
   // one, or undefined when it is unchanged.
   const relocate = (original, keepSlash) => {
     const joined = posix.join(oldDir, original);
+    const oldFile = resolveFile(joined) ?? '';
     const dest = isUnder(joined, OLD)
       ? NEW + joined.slice(OLD.length)
-      : (moveMap.get(resolveFile(joined) ?? '') ?? joined);
+      : (moveMap.get(oldFile) ?? movedSupport.get(oldFile) ?? joined);
+    // In a file Git moved in a merge, only a path the branch had added still
+    // counts from the old directory: nothing is there from the new one.
+    const found = (path) => exists(path) || resolveFile(path);
+    if (
+      !moves &&
+      (found(posix.join(newDir, original)) || !(found(joined) || found(dest)))
+    )
+      return undefined;
     if (posix.join(newDir, original) === dest) return undefined;
     let rel = posix.relative(newDir, dest) || '.';
     if (!rel.startsWith('.')) rel = './' + rel;
@@ -576,7 +585,7 @@ function pathLiteralEdits(file, sf) {
     }
     ts.forEachChild(node, visit);
   };
-  if (moves) visit(sf);
+  visit(sf);
 
   // Paths relative to the package root, which is the working directory of a
   // package's tests: `src/serve/x.ts` read from packages/cli becomes `src/x.ts`

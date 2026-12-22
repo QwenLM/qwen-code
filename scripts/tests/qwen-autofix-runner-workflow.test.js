@@ -2072,6 +2072,14 @@ describe('qwen-autofix workflow', () => {
         '[check-i18n]',
       ]);
 
+      // This check runs before the review gate builds, so the CLI tests of a
+      // serve module wait for the package tests after the build.
+      writeFileSync(npmLog, '');
+      expect(
+        run('packages/serve/src/support/commands/channel/proxy.ts\n').status,
+      ).toBe(0);
+      expect(readFileSync(npmLog, 'utf8').trim()).toBe('[run]\n[check-i18n]');
+
       writeFileSync(npmLog, '');
       expect(run('packages/core/src/tools/tool-names.ts\n').status).toBe(0);
       expect(readFileSync(npmLog, 'utf8').trim().split('\n')).toEqual([
@@ -2109,42 +2117,8 @@ describe('qwen-autofix workflow', () => {
         '[client/components/messages/toolFormatting.drift.test.ts]',
       ]);
 
-      // Moved to the serve package without its tests, which stay in the CLI.
-      const worker = 'commands/channel/daemon-worker';
-      const movedModule = `packages/serve/src/support/${worker}.ts\n`;
-      writeFileSync(npmLog, '');
-      expect(
-        run(movedModule, { AUTOFIX_VITEST_FLAGS: '--maxWorkers=25%' }).status,
-      ).toBe(0);
-      expect(readFileSync(npmLog, 'utf8').trim().split('\n')).toEqual([
-        '[run]',
-        '[check-i18n]',
-        '[run]',
-        '[test]',
-        '[--workspace]',
-        '[packages/cli]',
-        '[--]',
-        '[--maxWorkers=25%]',
-        '[--passWithNoTests]',
-        `[src/${worker}.test.ts]`,
-        `[src/${worker}.parallel-connect.test.ts]`,
-      ]);
-
-      // One whose tests moved with it is left to the owning workspace's run.
-      writeFileSync(npmLog, '');
-      const status = 'packages/serve/src/support/commands/autofix-pr/status.ts';
-      expect(run(`${status}\n`).status).toBe(0);
-      expect(readFileSync(npmLog, 'utf8').trim()).toBe('[run]\n[check-i18n]');
-
       writeFileSync(npmLog, '');
       const output = join(dir, 'output');
-      expect(
-        run(movedModule, { GITHUB_OUTPUT: output, DRIFT_EXIT: '1' }).status,
-      ).toBe(1);
-      expect(readFileSync(output, 'utf8')).toContain('outcome=failed');
-
-      writeFileSync(npmLog, '');
-      writeFileSync(output, '');
       expect(
         run('packages/core/src/tools/tool-names.ts\n', {
           GITHUB_OUTPUT: output,
@@ -2854,6 +2828,28 @@ describe('qwen-autofix workflow', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it('resolver adds the CLI for a serve support module only when asked for tests', () => {
+    const run = (files, ...args) =>
+      execFileSync(
+        'bash',
+        [resolve('.github/scripts/resolve-owning-packages.sh'), ...args],
+        { input: files.join('\n'), encoding: 'utf8' },
+      )
+        .trim()
+        .split('\n');
+    // It has no test of its own; the CLI's shutdown suites cover it.
+    const support =
+      'packages/serve/src/support/commands/channel/disconnect-channels.ts';
+    expect(run([support], '--tests')).toEqual([
+      'packages/cli',
+      'packages/serve',
+    ]);
+    expect(run([support])).toEqual(['packages/serve']);
+    expect(run(['packages/serve/src/fast-path.ts'], '--tests')).toEqual([
+      'packages/serve',
+    ]);
   });
 
   it('resolver fails loudly when the manifest declares no workspaces', () => {
