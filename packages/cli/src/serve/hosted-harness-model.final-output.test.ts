@@ -58,6 +58,7 @@ function config(rounds: Part[][]) {
       refreshSystemInstruction: vi.fn(async () => undefined),
       getChat: () => ({ setHistory: vi.fn(), setTools: vi.fn() }),
       getHistory: () => [output],
+      getHistoryTail: () => [output],
       async *sendMessageStream() {
         const parts = rounds[round++];
         output = { role: 'model', parts };

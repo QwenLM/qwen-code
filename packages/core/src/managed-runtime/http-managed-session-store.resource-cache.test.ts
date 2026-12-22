@@ -199,3 +199,93 @@ describe('HttpManagedSessionResourceStore.readMessageBodies cache', () => {
     }
   });
 });
+
+describe('HttpManagedSessionResourceStore committed resource cache', () => {
+  let server: Server | undefined;
+
+  afterEach(async () => {
+    if (server) {
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = undefined;
+    }
+  });
+
+  it('keeps committed bodies a Turn reads back, but not write-only ones', async () => {
+    const published = new Map<string, { kind: string; bytes: Buffer }>();
+    const reads: string[] = [];
+    server = createServer(async (req, res) => {
+      await readBody(req);
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const headers = { 'Cache-Control': 'no-store' };
+      if (url.pathname.endsWith('/writers:acquire')) {
+        res.writeHead(200, { ...headers, 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            writerGeneration: 1,
+            leaseUntil: Date.now() + 60_000,
+            journalRevision: 0,
+            committedSequence: 0,
+            lastCommitDigest: null,
+            activationEpoch: 0,
+          }),
+        );
+        return;
+      }
+      const id = url.pathname.split('/resources/')[1] ?? '';
+      const resource = published.get(id);
+      if (req.method !== 'GET' || resource === undefined) {
+        res.writeHead(404, { ...headers, 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ code: 'not_found' }));
+        return;
+      }
+      reads.push(id);
+      res.writeHead(200, {
+        ...headers,
+        'Content-Type': 'application/octet-stream',
+        'X-Qwen-Resource-Kind': resource.kind,
+        'X-Qwen-Resource-Schema-Version': '1',
+        'X-Qwen-Resource-Digest': createHash('sha256')
+          .update(resource.bytes)
+          .digest('hex'),
+      });
+      res.end(resource.bytes);
+    });
+    await new Promise<void>((resolve) =>
+      server!.listen(0, '127.0.0.1', resolve),
+    );
+    const stores = createHttpManagedSessionStores({
+      baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      sessionKey: SESSION_KEY,
+      writerId: 'writer-1',
+      writerToken: WRITER_TOKEN,
+    });
+    try {
+      await stores.journalStore.open({ sessionKey: SESSION_KEY });
+      const resources = stores.resourceStore as typeof stores.resourceStore & {
+        releaseCommitted(refs: readonly ManagedSessionDurableRef[]): void;
+      };
+      const refs = await Promise.all(
+        (
+          [
+            ['message', 'managed-message'],
+            ['request', 'hosted-model-request'],
+            ['usage', 'managed-hosted-model-usage-v2'],
+          ] as const
+        ).map(async ([id, kind]) => {
+          const bytes = Buffer.from(`{"${id}":true}`);
+          published.set(id, { kind, bytes });
+          return resources.publish(kind, bytes, id);
+        }),
+      );
+      resources.releaseCommitted(refs);
+
+      for (const ref of refs)
+        expect((await resources.read(ref)).toString('utf8')).toBe(
+          `{"${ref.resourceId}":true}`,
+        );
+      expect(reads).toEqual(['request', 'usage']);
+    } finally {
+      await stores.stopLocal();
+    }
+  });
+});
