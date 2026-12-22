@@ -150,9 +150,51 @@ const DIST_ALLOWED_ENTRIES = new Set([
   // required.
   'web-shell',
 ]);
-const DIST_ALLOWED_ENTRY_PATTERNS = [
-  /^sandbox-macos-(permissive|restrictive)-(open|closed|proxied)\.sb$/,
+const MACOS_SANDBOX_PROFILE_RE =
+  /^sandbox-macos-(permissive|restrictive)-(open|closed|proxied)\.sb$/;
+const DIST_ALLOWED_ENTRY_PATTERNS = [MACOS_SANDBOX_PROFILE_RE];
+// Mirrors OPENTUI_COMMON_ASSETS in scripts/opentui-package-assets.js and
+// requiredOpenTuiAssetKeys() in packages/cli/src/ui/opentui/opentui-assets.ts.
+// Kept inline so create-standalone-package.js stays zero-dependency; pinned by
+// scripts/tests/bun-aot-archive.test.js.
+const OPENTUI_COMMON_ASSETS = [
+  '@opentui/core/parser.worker.js',
+  '@opentui/core/assets/javascript/highlights.scm',
+  '@opentui/core/assets/javascript/tree-sitter-javascript.wasm',
+  '@opentui/core/assets/typescript/highlights.scm',
+  '@opentui/core/assets/typescript/tree-sitter-typescript.wasm',
+  '@opentui/core/assets/markdown/highlights.scm',
+  '@opentui/core/assets/markdown/injections.scm',
+  '@opentui/core/assets/markdown/tree-sitter-markdown.wasm',
+  '@opentui/core/assets/markdown_inline/highlights.scm',
+  '@opentui/core/assets/markdown_inline/tree-sitter-markdown_inline.wasm',
+  '@opentui/core/assets/zig/highlights.scm',
+  '@opentui/core/assets/zig/tree-sitter-zig.wasm',
+  'web-tree-sitter/tree-sitter.wasm',
 ];
+const OPENTUI_NOTICE_FILE_RE = /^(?:LICENSE|AUTHORS|PATENTS)(?:[-.].*)?$/;
+const RELATIVE_JS_SPECIFIER_RE =
+  /(?:(?:from|import)\s*["']|(?:import|require)\s*\(\s*["']|new\s+URL\s*\(\s*["'])(\.[^"']+\.[cm]?js)["']/g;
+const DYNAMIC_CHUNK_IMPORT_RE =
+  /\b(?:import|require)\s*\((?!\s*["'][^"']+["']\s*\))[^)]*chunks[/\\]/;
+const AOT_CLI_FORWARDER = `#!/usr/bin/env node
+// Bun AOT preview: the CLI is compiled into ./qwen-aot and CLI-only chunks are pruned.
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const result = spawnSync(
+  fileURLToPath(new URL('./qwen-aot', import.meta.url)),
+  process.argv.slice(2),
+  { stdio: 'inherit' },
+);
+if (result.error) {
+  throw result.error;
+}
+if (result.signal) {
+  process.kill(process.pid, result.signal);
+}
+process.exit(result.status ?? 1);
+`;
 // Emitted into dist/ by prepare-package.js for npm publishing only;
 // standalone archives must not copy them into lib/.
 const DIST_NPM_PACKAGE_ONLY_ENTRIES = new Set(['postinstall.js', 'patches']);
@@ -263,7 +305,7 @@ async function main() {
     fs.mkdirSync(packageRoot, { recursive: true });
     fs.mkdirSync(runtimeExtractDir, { recursive: true });
 
-    copyRuntimeAssets(packageRoot, outDir, args.runtime);
+    copyRuntimeAssets(packageRoot, outDir, args.runtime, target);
     copyTargetVendorBinaries(packageRoot, target);
     copyNativeAddon(packageRoot, target);
     copyClipboardAddon(packageRoot, target, args.nativeModulesDir);
@@ -304,6 +346,7 @@ async function main() {
         encoding: 'utf8',
       }).trim();
       if (actual !== version) fail('Compiled CLI version mismatch: ' + actual);
+      pruneAotCliOnlyChunks(lib);
     }
     writeShims(packageRoot, args.runtime, args.bunAot);
     if (args.managedServerJar) {
@@ -515,7 +558,7 @@ function readPackageVersion() {
   return packageJson.version;
 }
 
-function copyRuntimeAssets(packageRoot, outDir, runtime) {
+function copyRuntimeAssets(packageRoot, outDir, runtime, target = '') {
   const libDir = path.join(packageRoot, 'lib');
   const skippedDistEntry = topLevelDistEntryForPath(outDir);
   fs.mkdirSync(libDir, { recursive: true });
@@ -542,6 +585,10 @@ function copyRuntimeAssets(packageRoot, outDir, runtime) {
     }
     if (!isAllowedDistEntry(entry)) {
       fail(`Unexpected dist asset: ${path.join(distDir, entry)}`);
+    }
+    // Seatbelt profiles are macOS-only; skip them on Linux and Windows targets.
+    if (!shouldCopyDistEntryForTarget(entry, target)) {
+      continue;
     }
     fs.cpSync(path.join(distDir, entry), path.join(libDir, entry), {
       recursive: true,
@@ -825,7 +872,7 @@ function copyOpenTuiAddon(packageRoot, target, opentuiModulesDir) {
     dereference: true,
     verbatimSymlinks: false,
   };
-  let copiedAnyPackage = false;
+  const copiedPackages = [];
 
   for (const packageName of packageNames) {
     const packageSrc = path.join(modulesSrc, packageName);
@@ -844,8 +891,7 @@ function copyOpenTuiAddon(packageRoot, target, opentuiModulesDir) {
       continue;
     }
 
-    copiedAnyPackage = true;
-    fs.cpSync(packageSrc, path.join(modulesDest, packageName), copyOpts);
+    copiedPackages.push({ packageName, packageSrc, nativeLibraries });
 
     for (const library of nativeLibraries) {
       const assetDestDir = path.join(assetRoot, packageName);
@@ -876,14 +922,179 @@ function copyOpenTuiAddon(packageRoot, target, opentuiModulesDir) {
     }
   }
 
-  // The warn-only degradation path copies nothing, so lib/node_modules may
-  // not exist here.
-  if (copiedAnyPackage) {
+  // When lib/opentui-assets/ satisfies every key checked by
+  // configureOpenTuiAssetRoot(), the runtime points OTUI_ASSET_ROOT at it
+  // before @opentui/core evaluates and loads libopentui.* directly from there.
+  // Skipping the duplicate lib/node_modules/@opentui/core-* copy avoids
+  // shipping two identical ~6 MiB native libraries while preserving third-party
+  // notices beside the relocated library. When the asset tree is incomplete
+  // (e.g. partial local builds), keep the node_modules fallback intact.
+  const assetRootComplete =
+    copiedPackages.length > 0 &&
+    hasCompleteOpenTuiAssets(assetRoot, copiedPackages);
+
+  let copiedAnyModule = false;
+  for (const { packageName, packageSrc } of copiedPackages) {
+    if (assetRootComplete) {
+      const assetDestDir = path.join(assetRoot, packageName);
+      for (const entry of fs.readdirSync(packageSrc)) {
+        if (!OPENTUI_NOTICE_FILE_RE.test(entry)) {
+          continue;
+        }
+        const noticeSrc = path.join(packageSrc, entry);
+        if (fs.statSync(noticeSrc).isFile()) {
+          fs.copyFileSync(noticeSrc, path.join(assetDestDir, entry));
+        }
+      }
+    } else {
+      copiedAnyModule = true;
+      fs.cpSync(packageSrc, path.join(modulesDest, packageName), copyOpts);
+    }
+  }
+
+  // The warn-only degradation path and asset-root deduplication path copy
+  // nothing into lib/node_modules, so it may not exist here.
+  if (copiedAnyModule) {
     assertNoSymlinks(
       modulesDest,
       'Bundled OpenTUI addon still contains symlinks.',
     );
   }
+}
+
+function hasCompleteOpenTuiAssets(assetRoot, copiedPackages) {
+  const requiredKeys = [
+    ...OPENTUI_COMMON_ASSETS,
+    ...copiedPackages.flatMap(({ packageName, nativeLibraries }) =>
+      nativeLibraries.map((library) => `${packageName}/${library}`),
+    ),
+  ];
+  return requiredKeys.every((key) => {
+    try {
+      return fs.statSync(path.join(assetRoot, key)).isFile();
+    } catch {
+      return false;
+    }
+  });
+}
+
+// After `bun compile` embeds lib/cli.js and all of its chunks into
+// lib/qwen-aot, only external JS workers (notably lib/execution-worker.js)
+// still execute files from lib/chunks/. Prune chunks unreachable from any
+// non-CLI worker and replace lib/cli.js with a thin forwarding stub so
+// installer/updater layout checks keep passing without shipping ~34 MiB of
+// duplicate CLI-only chunks.
+function pruneAotCliOnlyChunks(libDir) {
+  const chunksDir = path.join(libDir, 'chunks');
+  if (!fs.existsSync(chunksDir)) {
+    return { kept: 0, removed: 0, skipped: true };
+  }
+
+  const chunkFiles = new Set();
+  const collectChunkFiles = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const fullPath = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        collectChunkFiles(fullPath);
+      } else if (entry.isFile()) {
+        chunkFiles.add(
+          path.relative(libDir, fullPath).split(path.sep).join('/'),
+        );
+      }
+    }
+  };
+  collectChunkFiles(chunksDir);
+  if (chunkFiles.size === 0) {
+    return { kept: 0, removed: 0, skipped: true };
+  }
+
+  const workerRoots = [];
+  for (const entry of fs.readdirSync(libDir, { withFileTypes: true })) {
+    if (
+      entry.isFile() &&
+      /\.[cm]?js$/.test(entry.name) &&
+      entry.name !== 'cli.js' &&
+      entry.name !== 'cli-entry.js'
+    ) {
+      workerRoots.push(entry.name);
+    }
+  }
+  for (const subdir of ['mem0', 'generated-ui']) {
+    const dirPath = path.join(libDir, subdir);
+    if (!fs.existsSync(dirPath)) {
+      continue;
+    }
+    for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+      if (entry.isFile() && /\.[cm]?js$/.test(entry.name)) {
+        workerRoots.push(`${subdir}/${entry.name}`);
+      }
+    }
+  }
+
+  const visited = new Set();
+  const reachableChunks = new Set();
+  const queue = [...workerRoots];
+  let executionWorkerMentionsChunks = false;
+
+  while (queue.length > 0) {
+    const rel = queue.pop();
+    if (visited.has(rel)) {
+      continue;
+    }
+    visited.add(rel);
+    const fullPath = path.join(libDir, ...rel.split('/'));
+    if (!fs.existsSync(fullPath) || !fs.statSync(fullPath).isFile()) {
+      continue;
+    }
+    const source = fs.readFileSync(fullPath, 'utf8');
+    if (rel === 'execution-worker.js' && /chunks[/\\]/.test(source)) {
+      executionWorkerMentionsChunks = true;
+    }
+    if (DYNAMIC_CHUNK_IMPORT_RE.test(source)) {
+      return { kept: chunkFiles.size, removed: 0, skipped: true };
+    }
+    RELATIVE_JS_SPECIFIER_RE.lastIndex = 0;
+    let match;
+    while ((match = RELATIVE_JS_SPECIFIER_RE.exec(source)) !== null) {
+      const resolved = path.posix.normalize(
+        path.posix.join(path.posix.dirname(rel), match[1]),
+      );
+      if (resolved.startsWith('..') || visited.has(resolved)) {
+        continue;
+      }
+      if (chunkFiles.has(resolved)) {
+        reachableChunks.add(resolved);
+        queue.push(resolved);
+      } else {
+        const candidate = path.join(libDir, ...resolved.split('/'));
+        if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+          queue.push(resolved);
+        }
+      }
+    }
+  }
+
+  if (executionWorkerMentionsChunks && reachableChunks.size === 0) {
+    return { kept: chunkFiles.size, removed: 0, skipped: true };
+  }
+
+  let removed = 0;
+  for (const chunkRel of chunkFiles) {
+    if (!reachableChunks.has(chunkRel)) {
+      fs.rmSync(path.join(libDir, ...chunkRel.split('/')), { force: true });
+      removed += 1;
+    }
+  }
+
+  if (removed > 0) {
+    const cliEntry = path.join(libDir, 'cli.js');
+    fs.writeFileSync(cliEntry, AOT_CLI_FORWARDER, { mode: 0o755 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(cliEntry, 0o755);
+    }
+  }
+
+  return { kept: reachableChunks.size, removed, skipped: false };
 }
 
 function hasNativePrebuild(prebuildDir) {
@@ -911,6 +1122,17 @@ function isAllowedDistEntry(entry) {
     DIST_ALLOWED_ENTRIES.has(entry) ||
     DIST_ALLOWED_ENTRY_PATTERNS.some((pattern) => pattern.test(entry))
   );
+}
+
+function shouldCopyDistEntryForTarget(entry, target) {
+  if (
+    target &&
+    !target.startsWith('darwin-') &&
+    MACOS_SANDBOX_PROFILE_RE.test(entry)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 function extractNodeArchive(nodeArchive, extractDir) {
@@ -1365,6 +1587,7 @@ function fail(message) {
 }
 
 export {
+  OPENTUI_COMMON_ASSETS,
   TARGET_CLIPBOARD_PACKAGE,
   // Exported so a test can hold the target map and the manifest's pins
   // together: the release build now fails on a missing prebuild, so a target
@@ -1372,6 +1595,9 @@ export {
   // instead of degrading one archive.
   TARGET_PREBUILD_DIR,
   TARGETS,
+  copyOpenTuiAddon,
+  pruneAotCliOnlyChunks,
+  shouldCopyDistEntryForTarget,
   standaloneArchiveName,
   writeManifest,
   writeSha256Sums,
