@@ -2013,7 +2013,9 @@ export const ToolLine = memo(function ToolLine({
           }
         >
           <ToolSummaryIcon tool={tool} />
-          <StatusIcon status={tool.status} />
+          {mcpSummary?.phase !== 'cancelled' && (
+            <StatusIcon status={tool.status} />
+          )}
           {!mcpSummary && (
             <span className={styles.lineName}>{displayName}</span>
           )}
@@ -2106,7 +2108,9 @@ export const ToolLine = memo(function ToolLine({
                     ? undefined
                     : expandedCardDetail
                 }
-                status={tool.status}
+                status={
+                  mcpSummary?.phase === 'cancelled' ? undefined : tool.status
+                }
                 action={filePreviewAction}
               >
                 {hasPayload || notes.length > 0 ? (
@@ -2634,7 +2638,7 @@ export const ToolGroup = memo(function ToolGroup({
             {streamingThought ? (
               <ThinkingDoneIcon />
             ) : commands ? (
-              <Spinner className="motion-reduce:animate-none" />
+              <Spinner className="size-[14px] motion-reduce:animate-none" />
             ) : summaryIconTool ? (
               <ToolSummaryIcon tool={summaryIconTool} />
             ) : (
@@ -2682,7 +2686,9 @@ export const ToolGroup = memo(function ToolGroup({
             className={
               showGroupContent
                 ? styles.chatChevronDown
-                : styles.chatChevronRight
+                : commands && !streamingThought
+                  ? `${styles.chatChevronRight} ${styles.chatChevronRightLive}`
+                  : styles.chatChevronRight
             }
             aria-hidden="true"
           />

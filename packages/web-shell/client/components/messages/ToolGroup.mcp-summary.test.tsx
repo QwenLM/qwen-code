@@ -90,6 +90,41 @@ describe('compact MCP tool summary rows', () => {
     expect(button.querySelector('[class*="chatChevronRight"]')).not.toBeNull();
   });
 
+  it.each(['failed', 'completed'] as const)(
+    'keeps cancelled %s rows free of failure icons',
+    (status) => {
+      const container = renderZhToolGroup([
+        makeTool({
+          toolName: 'mcp__browser__evaluate_script',
+          status,
+          wasCancelled: true,
+          args: { function: scriptSource },
+        }),
+      ]);
+      const button = container.querySelector('button')!;
+      expect(button.textContent).toContain('已取消执行页面脚本');
+      expect(button.querySelector('[class*="iconError"]')).toBeNull();
+      act(() => button.click());
+      expect(container.textContent).toContain('innerHTML');
+      expect(container.querySelector('[class*="iconError"]')).toBeNull();
+    },
+  );
+
+  it.each(['completed', 'in_progress'] as const)(
+    'does not mark a %s MCP summary as failed',
+    (status) => {
+      const container = renderZhToolGroup([
+        makeTool({ toolName: 'mcp__browser__click', status }),
+      ]);
+      const button = container.querySelector('button')!;
+      expect(button.textContent).toContain('点击');
+      expect(button.querySelector('[class*="iconError"]')).toBeNull();
+      expect(
+        button.querySelector('[class*="chatSummaryTextFailed"]'),
+      ).toBeNull();
+    },
+  );
+
   it('renders completed and failed browser summaries and expands original details cleanly', () => {
     const failed = renderZhToolGroup([
       makeTool({

@@ -13,6 +13,53 @@ import type { DaemonUiEvent } from '../src/daemon/ui/types.js';
 import { matchTurnEvent } from '../src/daemon/DaemonClient.js';
 import { normalizeDaemonEvent } from '../src/daemon/ui/normalizer.js';
 
+describe('MCP cancellation', () => {
+  it.each([
+    [true, true, 'cancelled'],
+    [false, true, 'cancelled'],
+    [false, false, 'failed'],
+  ] as const)(
+    'prompt first %s, cancelled result %s yields %s',
+    (promptFirst, wasCancelled, expected) => {
+      const frame = (status: string) =>
+        normalizeDaemonEvent({
+          v: 1,
+          type: 'session_update',
+          data: {
+            update: {
+              sessionUpdate:
+                status === 'failed' ? 'tool_call_update' : 'tool_call',
+              toolCallId: 'call',
+              status,
+              _meta: {
+                toolName: 'mcp__browser__click',
+                ...(status === 'failed' && wasCancelled
+                  ? { wasCancelled }
+                  : {}),
+              },
+              rawOutput: { status: 'cancelled' },
+            },
+          },
+        });
+      const stop = normalizeDaemonEvent({
+        v: 1,
+        type: 'prompt_cancelled',
+        data: {},
+      });
+      expect(stop[0]?.type).toBe('prompt.cancelled');
+      const result = frame('failed');
+      const state = reduceDaemonTranscriptEvents(
+        createDaemonTranscriptState(),
+        [
+          ...frame('in_progress'),
+          ...(promptFirst ? [...stop, ...result] : [...result, ...stop]),
+        ],
+      );
+      expect(state.blocks[0]).toMatchObject({ kind: 'tool', status: expected });
+    },
+  );
+});
+
 describe('daemon transcript rewind', () => {
   it('projects a Stop hook notice outside the assistant answer and its branch anchor', () => {
     const promptId = 'prompt';

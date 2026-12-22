@@ -14,6 +14,7 @@ import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_EN } from './voice/messages.js';
 import { LIVE_MESSAGES_EN } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_EN } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_EN } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
@@ -308,6 +309,8 @@ const EN: Messages = {
     `${v?.count ?? 0} ${v?.count === 1 ? 'citation' : 'citations'}`,
   'daemon.connection.paused':
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+  'daemon.connection.offline':
+    'You are currently offline. Connection will resume automatically once you are back online.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
   'daemon.connection.unavailable': 'Cannot reach the service.',
@@ -4415,6 +4418,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
@@ -6163,6 +6174,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
+  ...SHELL_MODE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
   ...COLLAB_MESSAGES_EN,
   ...SETTINGS_MESSAGES_EN,
@@ -6217,6 +6229,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...CHANNELS_HUB_MESSAGES_EN,
   ...WORKSPACE_REMOVAL_MESSAGES_EN,
 };
+
+export const TOOL_SUMMARY_KEYS = Object.keys(EN).filter((key) =>
+  key.startsWith('toolSummary.'),
+);
 
 /**
  * Every local-files message key, derived from the EN catalog so the

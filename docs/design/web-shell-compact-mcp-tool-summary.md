@@ -19,12 +19,13 @@ Additionally, collapsed `ToolGroup` summary rows did not surface failure state f
 
 ## Scope Boundaries
 
-**In scope (`packages/web-shell`):**
+**In scope:**
 
 - Structured MCP summary resolution (`P1` explicit fields, `P2` deterministic browser mappings, `P3` unified MCP fallback).
 - Collapsed failure indicator and error tint for MCP summary rows.
-- Always-visible muted expand chevrons for tool summary and tool line rows.
-- Browser/globe icon for `mcp__browser__*` tool rows.
+- Muted expand chevrons for interactive summary and tool rows.
+- Browser/globe icon for `mcp__browser__*` and `mcp__chrome-devtools__*` tool rows.
+- Carrying MCP cancellation from the CLI through the Serve ACP emitter and SDK normalizer to Web Shell.
 - Suppressing duplicated auto-generated `(server MCP Server): {...}` detail strings inside expanded cards.
 
 **Out of scope:**
@@ -39,7 +40,7 @@ Additionally, collapsed `ToolGroup` summary rows did not surface failure state f
 Instead of parsing prose or scraping script text in the browser, `formatMcpToolSummary` derives summaries purely from persisted structured fields in strict priority order:
 
 1. **P1 — Explicit semantic labels**: Read `args.title` or `args.description` (control-character sanitized and collapsed to one line). Failure and cancellation wrap the explicit phrase with localized status wording. This aligns with Codex's `arguments.title` convention for REPL/computer tools and is already ready if future MCP schemas supply `title`.
-2. **P2 — Deterministic browser MCP actions (`mcp__browser__*`)**:
+2. **P2 — Deterministic browser MCP actions (`mcp__browser__*` and `mcp__chrome-devtools__*`)**:
    - Open/navigation actions (`new_page`, `navigate_page`, `open_page`, `goto`): prefer structured `rawOutput.pageTitle` or `rawOutput.title` (object fields only; never regex-scraped from text), then fall back to `new URL(args.url).hostname` (stripping leading `www.`, accepting only `http:`/`https:`), then generic page wording.
    - Script execution (`evaluate_script`, `execute_script`, `run_script`): always render a generic script action without inspecting `args.function`.
    - Common browser actions (`click`, `fill`, `take_screenshot`, `take_snapshot`, `wait_for`, `close_page`, `list_pages`, `select_page`): render concise localized action phrases by phase (`running`, `completed`, `failed`, `cancelled`).
@@ -51,7 +52,9 @@ Instead of parsing prose or scraping script text in the browser, `formatMcpToolS
 - **Four phases**: Running keeps the shimmer animation; completed stays muted; failed renders `StatusIcon` (`iconError`) and error text color in both collapsed `ToolGroup` buttons and expanded `ToolLine` rows; cancelled renders muted cancelled wording.
 - **Expanded card fidelity**: Expanding any MCP row keeps `ToolExpandedCard`'s `title` set to the original `displayName` (for example `mcp__browser__evaluate_script`) and displays `GenericToolDetails` (`Arguments` and `Result`) with existing daemon redaction intact. Auto-generated MCP title strings are omitted from `expandedCardDetail` to avoid duplication.
 - **Long summaries in `ToolLine`**: `descExpandable` is disabled for MCP summary rows so summaries longer than 60 characters are never dropped from the header when expanded.
-- **Narrow panes & chevrons**: `.groupWrap` and `.chatSummary` enforce `min-width: 0; max-width: 100%; overflow: hidden;`, `.chatSummaryInline .lineArg` uses `flex: 0 1 auto;`, and `.chatChevronRight` / `.lineChevronRight` use `opacity: 0.55` at rest (lifting to `1` on hover/focus/expanded) so the chevron hugs short text and stays visible during ellipsis truncation.
+- **Cancellation**: The producer marks cancelled MCP results with ACP `_meta.wasCancelled`. The SDK restores cancellation independently of prompt cancellation ordering and ignores tool-supplied status fields. Older producers without the flag can still show a failed result as failed.
+- **Summary limit**: Explicit labels and structured page titles show up to 120 characters. Expanded details retain the redacted payload.
+- **Narrow panes & chevrons**: Both `.groupWrap` and `.chatSummary` constrain width. Only `.chatSummary` sets `overflow: hidden;`. `.chatSummaryInline .lineArg` uses `flex: 0 1 auto;`, and `.chatChevronRight` / `.lineChevronRight` use `opacity: 0.55` at rest (lifting to `1` on hover/focus/expanded) so the chevron hugs short text and stays visible during ellipsis truncation.
 
 ## Constraints & Risks
 
@@ -67,8 +70,10 @@ Instead of parsing prose or scraping script text in the browser, `formatMcpToolS
 
 ## Verification
 
-- `packages/web-shell/client/i18n.test.ts` (EN/ZH parity for all `toolSummary.*` keys)
-- `packages/web-shell/client/components/messages/toolFormatting.test.ts`
+- `packages/web-shell/client/i18n.tool-summary.test.ts` (EN/ZH parity for all `toolSummary.*` keys)
+- `packages/web-shell/client/components/messages/toolFormatting.mcp-summary.test.ts`
+- `packages/web-shell/client/components/messages/ToolGroup.mcp-summary.test.tsx`
+- `packages/sdk-typescript/test/daemon-ui-transcript.test.ts`
 - `packages/web-shell/client/components/messages/toolFormatting.drift.test.ts`
 - `packages/web-shell/client/components/messages/ToolGroup.test.tsx`
 - `packages/web-shell/client/components/messages/ToolApproval.test.tsx`

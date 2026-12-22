@@ -19,12 +19,13 @@
 
 ## 范围边界
 
-**本次包含（`packages/web-shell`）：**
+**本次包含：**
 
 - 结构化 MCP 摘要解析（`P1` 显式字段、`P2` 确定性浏览器动作映射、`P3` 通用 MCP 兜底）。
 - 折叠态 MCP 摘要行的失败状态图标与错误色提示。
-- 工具摘要行与工具子行默认弱常显的展开箭头。
-- 为 `mcp__browser__*` 工具行渲染浏览器地球图标。
+- 可交互的工具摘要行与工具子行默认显示弱化的展开箭头。
+- 为 `mcp__browser__*` 和 `mcp__chrome-devtools__*` 工具行渲染浏览器地球图标。
+- 将 MCP 取消标记从 CLI 经 Serve 的 ACP 事件发送器和 SDK 规范化逻辑传递到 Web Shell。
 - 在展开详情卡中去掉重复的自动生成 `(server MCP Server): {...}` 字符串。
 
 **本次不包含：**
@@ -39,7 +40,7 @@
 `formatMcpToolSummary` 不在前端解析自由文本或脚本内容，仅按以下严格优先级从持久化结构化字段推导摘要：
 
 1. **P1 — 显式语义字段**：读取 `args.title` 或 `args.description`（经控制字符转义并压缩为单行）。失败与取消态会在外层补齐本地化状态文案。这与 Codex 对 REPL / 电脑操作工具使用 `arguments.title` 的约定一致，未来 MCP schema 补充 `title` 后可自动生效。
-2. **P2 — 确定性浏览器 MCP 动作（`mcp__browser__*`）**：
+2. **P2 — 确定性浏览器 MCP 动作（`mcp__browser__*` 和 `mcp__chrome-devtools__*`）**：
    - 打开/导航类（`new_page`、`navigate_page`、`open_page`、`goto`）：仅在 `rawOutput` 为对象时优先读取结构化 `pageTitle` 或 `title`（绝不从文本正则提取），否则通过 `new URL(args.url).hostname` 提取域名（仅接受 `http:`/`https:` 并去掉前导 `www.`），仍无法解析时降级为通用页面文案。
    - 脚本执行类（`evaluate_script`、`execute_script`、`run_script`）：固定展示通用脚本动作，绝不读取 `args.function`。
    - 其他常见浏览器动作（`click`、`fill`、`take_screenshot`、`take_snapshot`、`wait_for`、`close_page`、`list_pages`、`select_page`）：按阶段（`running`、`completed`、`failed`、`cancelled`）返回简洁动作短语。
@@ -51,7 +52,9 @@
 - **四态反馈**：执行中保留流光动效；成功态保持弱化静止；失败态在折叠态 `ToolGroup` 按钮与展开态 `ToolLine` 上同时显示 `StatusIcon`（`iconError`）和错误色文案；取消态展示弱化取消文案。
 - **展开详情保真**：点击展开任意 MCP 工具行后，`ToolExpandedCard` 的 `title` 保留原始工具名（如 `mcp__browser__evaluate_script`），正文由 `GenericToolDetails` 展示脱敏后的 `Arguments` 与 `Result`，且不再在 `expandedCardDetail` 中重复显示自动生成的 `(browser MCP Server): {...}` 原始标题。
 - **长摘要子行保护**：MCP 摘要行禁用 `descExpandable`，防止页面标题超过 60 字符时在展开 `ToolLine` 后被从标题行移除。
-- **窄栏与常显箭头**：`.groupWrap` 和 `.chatSummary` 约束 `min-width: 0; max-width: 100%; overflow: hidden;`，`.chatSummaryInline .lineArg` 设置 `flex: 0 1 auto;`，`.chatChevronRight` 与 `.lineChevronRight` 默认 `opacity: 0.55`（hover / focus / 展开态升至 `1`），短摘要紧邻箭头、长摘要单行省略且状态与展开入口始终可见。
+- **取消信号**：执行端通过 ACP 结果的 `_meta.wasCancelled` 标记 MCP 取消。SDK 将它还原为取消状态，不依赖提示取消事件的顺序，也不根据工具输出猜测。旧客户端缺少此标记时，失败结果仍按失败显示。
+- **摘要上限**：显式标签和结构化页面标题最多显示 120 个字符，展开后保留完整的脱敏详情。
+- **窄栏与常显箭头**：`.groupWrap` 和 `.chatSummary` 均限制宽度，只有 `.chatSummary` 设置 `overflow: hidden;`，`.chatSummaryInline .lineArg` 设置 `flex: 0 1 auto;`，`.chatChevronRight` 与 `.lineChevronRight` 默认 `opacity: 0.55`（hover / focus / 展开态升至 `1`），短摘要紧邻箭头、长摘要单行省略且状态与展开入口始终可见。
 
 ## 约束与风险
 
@@ -67,8 +70,10 @@
 
 ## 验证项
 
-- `packages/web-shell/client/i18n.test.ts`（全部 `toolSummary.*` 键的中英文对齐）
-- `packages/web-shell/client/components/messages/toolFormatting.test.ts`
+- `packages/web-shell/client/i18n.tool-summary.test.ts`（全部 `toolSummary.*` 键的中英文对齐）
+- `packages/web-shell/client/components/messages/toolFormatting.mcp-summary.test.ts`
+- `packages/web-shell/client/components/messages/ToolGroup.mcp-summary.test.tsx`
+- `packages/sdk-typescript/test/daemon-ui-transcript.test.ts`
 - `packages/web-shell/client/components/messages/toolFormatting.drift.test.ts`
 - `packages/web-shell/client/components/messages/ToolGroup.test.tsx`
 - `packages/web-shell/client/components/messages/ToolApproval.test.tsx`

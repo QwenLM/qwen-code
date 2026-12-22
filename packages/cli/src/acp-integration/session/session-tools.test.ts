@@ -52,6 +52,39 @@ describe('Session', () => {
   setupSessionTests();
 
   describe('runToolCalls', () => {
+    it('marks an interrupted MCP result as cancelled on the ACP failed frame', async () => {
+      mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(true);
+      const controller = new AbortController();
+      const name = 'mcp__inventory__lookup';
+      const execute = vi.fn(async () => {
+        controller.abort();
+        return { llmContent: 'partial', returnDisplay: 'partial' };
+      });
+      mockToolRegistry.getTool.mockReturnValue(
+        mockConfirmingTool(name, execute),
+      );
+      vi.mocked(mockClient.requestPermission).mockResolvedValue({
+        outcome: { outcome: 'selected', optionId: 'proceed_once' },
+      });
+      const updates = vi.spyOn(session, 'sendUpdate');
+      await (session as unknown as ToolCallInternals).runToolCalls(
+        controller.signal,
+        'interrupted',
+        [{ id: 'lookup', name, args: {} }],
+      );
+      expect(execute).toHaveBeenCalledOnce();
+      expect(updates).toHaveBeenCalledWith(
+        expect.objectContaining({
+          sessionUpdate: 'tool_call_update',
+          status: 'failed',
+          _meta: expect.objectContaining({
+            toolName: name,
+            wasCancelled: true,
+          }),
+        }),
+      );
+    });
+
     it.each([false, true])(
       'keeps code mode cancellation lifecycle open until execute settles (disposed=%s)',
       async (disposeBeforeSettle) => {
@@ -1788,7 +1821,7 @@ describe('Session', () => {
         confirmationDetails: {
           type: 'ask_user_question',
           title: 'Question',
-          questions: [{ header: 'Continue?', question: 'Continue?' }],
+          questions: trustedAnswerQuestions,
         },
         respond,
         timestamp: Date.now(),
@@ -1914,6 +1947,35 @@ describe('Session', () => {
         ],
       );
     }
+
+    it('confirms and records the same answer from a standard ACP choice', async () => {
+      recreateStandaloneSession();
+      const tool = new AskUserQuestionTool();
+      mockToolRegistry.getTool.mockReturnValue(tool);
+      const { onConfirm } = await tool.build().getConfirmationDetails();
+      vi.mocked(mockClient.requestPermission).mockImplementation(
+        async ({ options }) => ({
+          outcome: {
+            outcome: 'selected',
+            optionId: options.find(
+              (option: PermissionOption) => option.name === 'No',
+            )!.optionId,
+          },
+        }),
+      );
+
+      await runAskUserQuestion();
+
+      expect(onConfirm).toHaveBeenCalledExactlyOnceWith(
+        core.ToolConfirmationOutcome.ProceedOnce,
+        { answers: { '0': 'No' } },
+      );
+      expect(
+        mockLlmClient.recordTrustedUserAnswers,
+      ).toHaveBeenCalledExactlyOnceWith('call-auq', trustedAnswerQuestions, {
+        '0': 'No',
+      });
+    });
 
     it('records an accepted built-in ask_user_question host answer', async () => {
       useBuiltinAskUserQuestionTool();
