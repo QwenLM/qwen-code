@@ -1044,6 +1044,7 @@ export async function runReadOnlyWorkspacePrompt(
       signal,
       model,
       promptId,
+      { preserveMissingFinishReason: true },
     );
     if (signal.aborted) return { stopReason: 'cancelled' };
     mergedTokens = mergeUsageMetadata(mergedTokens, response.usageMetadata);

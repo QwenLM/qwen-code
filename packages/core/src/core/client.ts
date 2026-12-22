@@ -9,6 +9,7 @@ import type {
   LlmPreparedRequestCallback,
   LlmChatSendOptions,
 } from './llm-chat.js';
+import type { PromptCacheSharingParameters } from './contentGenerator.js';
 import {
   resolveWorkflowIntent,
   type HumanPromptInput,
@@ -6784,6 +6785,7 @@ export class LlmClient {
     abortSignal: AbortSignal,
     model: string,
     promptIdOverride?: string,
+    options?: { preserveMissingFinishReason?: boolean },
   ): Promise<GenerateContentResponse> {
     const promptId =
       promptIdOverride ?? promptIdContext.getStore() ?? this.lastPromptId!;
@@ -6829,15 +6831,16 @@ export class LlmClient {
 
       const apiCall = () => {
         currentAttemptModel = requestModel;
+        const request: PromptCacheSharingParameters = {
+          model: requestModel,
+          config: requestConfig,
+          contents: requestContents,
+          ...(options?.preserveMissingFinishReason
+            ? { preserveMissingFinishReason: true }
+            : {}),
+        };
 
-        return contentGenerator.generateContent(
-          {
-            model: requestModel,
-            config: requestConfig,
-            contents: requestContents,
-          },
-          promptId,
-        );
+        return contentGenerator.generateContent(request, promptId);
       };
       const result = await retryWithBackoff(apiCall, {
         authType: retryAuthType,
