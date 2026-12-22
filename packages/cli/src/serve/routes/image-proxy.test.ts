@@ -15,7 +15,8 @@ import {
   resetDebugLoggingState,
   setDebugLogSession,
 } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
-import { createPinnedLookup, registerImageProxyRoutes } from './image-proxy.js';
+import { createPinnedLookup } from '../outbound-address-guard.js';
+import { registerImageProxyRoutes } from './image-proxy.js';
 
 vi.mock('node:dns/promises', () => ({
   lookup: vi.fn(async (host: string, _opts?: object) => {
@@ -841,6 +842,14 @@ describe('createPinnedLookup', () => {
       );
       expect(res.status).toBe(200);
       expect(Buffer.from(await res.arrayBuffer())).toEqual(PNG);
+
+      // Trailing-dot FQDN shares the same pinned hostname over a real socket.
+      const fqdnRes = await clientFetch(
+        `http://nonexistent.invalid.:${port}/a.png`,
+        init,
+      );
+      expect(fqdnRes.status).toBe(200);
+      expect(Buffer.from(await fqdnRes.arrayBuffer())).toEqual(PNG);
     } finally {
       await dispatcher.destroy();
       await new Promise<void>((ok) => pinServer.close(() => ok()));

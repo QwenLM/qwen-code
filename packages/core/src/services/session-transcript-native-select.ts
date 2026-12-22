@@ -80,15 +80,24 @@ import {
   resolveSessionScanner,
 } from './session-scanner.js';
 import { tryRunNativeSelectViaWorker } from './session-scanner-worker-ops.js';
-import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
+import {
+  openRegularTranscriptFile,
+  openRegularTranscriptFileWithStat,
+} from './session-transcript-prefix-hash.js';
 import {
   readSegmentRecords,
   type CachedPhysicalLine,
 } from './session-transcript-side-records.js';
 import { navigationKindForRecord } from './session-transcript-turn-projection.js';
-import type {
-  PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
-  PersistedTranscriptIndex as TranscriptIndex,
+import {
+  getPersistedTranscriptIndexCacheMinBytes,
+  isPersistedTranscriptIndexCacheDisabled,
+  persistedTranscriptIndexCachePath,
+  publishPersistedCacheFile,
+  readAuthenticatedPersistedCacheBody,
+  serializePersistedCacheEnvelope,
+  type PersistedTranscriptFileIdentity as SessionTranscriptFileIdentity,
+  type PersistedTranscriptIndex as TranscriptIndex,
 } from './session-transcript-index-cache.js';
 import type {
   SelectiveSessionRestoreOptions,
@@ -281,7 +290,7 @@ export type NativeTranscriptSelectSpawn = typeof spawn;
 export interface NativeTranscriptSelectModeEvent {
   readonly op: 'restore' | 'page';
   readonly filePath: string;
-  readonly mode: 'rust' | 'fallback';
+  readonly mode: 'rust' | 'fallback' | 'cache';
   readonly reason?: string;
   readonly stdoutBytes?: number;
 }
@@ -1229,6 +1238,7 @@ function buildBranchPointsObject(
 }
 
 export interface NativeRestoreSelectDeps {
+  readonly runtimeBaseDir?: string;
   readonly sessionId: string;
   readonly filePath: string;
   readonly fileIdentity: SessionTranscriptFileIdentity;
@@ -1891,6 +1901,13 @@ export async function tryReadRestoreProjectionWithRustSelect(
     runtime.attributionSnapshot = sidecarAttribution.snapshot;
   }
 
+  await writeRecentPageSelection(deps, raw, segmentsByUuid).catch(
+    (error: unknown) => {
+      debugLogger.debug(`Recent page cache write skipped: ${String(error)}`);
+    },
+  );
+  readOptions.signal?.throwIfAborted();
+
   return {
     kind: 'ok',
     projection: {
@@ -1906,6 +1923,7 @@ export async function tryReadRestoreProjectionWithRustSelect(
 }
 
 export interface NativePageSelectDeps {
+  readonly runtimeBaseDir?: string;
   readonly sessionId: string;
   readonly filePath: string;
   readonly fileIdentity: SessionTranscriptFileIdentity;
@@ -1959,6 +1977,144 @@ function verifyAtRecordIsNavigationTurn(
     if (navigationKindForRecord(projected) !== undefined) return true;
   }
   return false;
+}
+
+const MAX_RECENT_PAGE_CACHE_BYTES = 256 * 1024;
+
+async function writeRecentPageSelection(
+  deps: NativeRestoreSelectDeps,
+  raw: RawSelectRestoreOk,
+  segmentsByUuid: ReadonlyMap<string, readonly SegmentTuple[]>,
+): Promise<void> {
+  const {
+    runtimeBaseDir,
+    sessionId,
+    filePath,
+    fileIdentity,
+    snapshotSize,
+    lastUpdated,
+    options,
+    replayLimit,
+    replayMaxBytes,
+    expandedPageBytes,
+    maxLineBytes,
+  } = deps;
+  const replaySelection = raw.roles.replay;
+  if (
+    !runtimeBaseDir ||
+    options.replay.kind !== 'recent' ||
+    options.replay.hideInheritedHistory ||
+    !replaySelection ||
+    isPersistedTranscriptIndexCacheDisabled() ||
+    snapshotSize < getPersistedTranscriptIndexCacheMinBytes()
+  ) {
+    return;
+  }
+
+  // Restore runs in the ACP child, while Serve reads the same tail page
+  // in the daemon. Share only the selection, never the decoded records.
+  const selected = new Set(replaySelection.uuids);
+  if (replaySelection.goalStateBeforeUuid !== null) {
+    selected.add(replaySelection.goalStateBeforeUuid);
+  }
+  const segments: SegmentEntryTuple[] = [];
+  for (const uuid of selected) {
+    const offsets = segmentsByUuid.get(uuid);
+    if (!offsets) return;
+    segments.push([uuid, offsets]);
+  }
+  const page: RawSelectPageOk = {
+    version: 1,
+    status: 'ok',
+    leafUuid: raw.leafUuid,
+    startTime: raw.startTime,
+    gaps: raw.gaps,
+    replayCount: raw.stats.replayCount,
+    pageStartPosition: raw.stats.replayCount,
+    nextPosition: replaySelection.nextPosition,
+    hasMore: replaySelection.hasMore,
+    pageUuids: replaySelection.uuids,
+    goalStateBeforeUuid: replaySelection.goalStateBeforeUuid,
+    branchPoints: replaySelection.branchPoints,
+    segments,
+  };
+  const body = JSON.stringify({
+    sessionId,
+    limit: replayLimit,
+    maxBytes: replayMaxBytes,
+    expandedPageBytes,
+    maxLineBytes,
+    page,
+  });
+  const bytes = Buffer.byteLength(body);
+  if (bytes <= MAX_RECENT_PAGE_CACHE_BYTES) {
+    await publishPersistedCacheFile({
+      runtimeBaseDir,
+      targetPath: persistedTranscriptIndexCachePath(
+        runtimeBaseDir,
+        filePath,
+        '.page',
+      ),
+      filePath,
+      fileIdentity,
+      snapshotSize,
+      lastUpdated,
+      serialized: serializePersistedCacheEnvelope(deps, body, bytes),
+    });
+  }
+}
+
+async function readRecentPageSelection(deps: NativePageSelectDeps) {
+  const { runtimeBaseDir, filePath, snapshotSize, signal } = deps;
+  if (
+    !runtimeBaseDir ||
+    deps.direction !== 'backward' ||
+    deps.cursor !== undefined ||
+    deps.frozenLeafUuid !== undefined ||
+    deps.beforeRecordId !== undefined ||
+    deps.atRecordId !== undefined ||
+    snapshotSize < getPersistedTranscriptIndexCacheMinBytes() ||
+    isPersistedTranscriptIndexCacheDisabled()
+  ) {
+    return undefined;
+  }
+  const cached = await readAuthenticatedPersistedCacheBody({
+    runtimeBaseDir,
+    cachePath: persistedTranscriptIndexCachePath(
+      runtimeBaseDir,
+      filePath,
+      '.page',
+    ),
+    filePath,
+    fileIdentity: deps.fileIdentity,
+    snapshotSize,
+    lastUpdated: deps.lastUpdated,
+    minPrefixSize: snapshotSize,
+    maxBodyBytes: MAX_RECENT_PAGE_CACHE_BYTES,
+    signal,
+  });
+  if (cached.kind !== 'body' || !cached.isExact) {
+    return undefined;
+  }
+  let body: unknown;
+  try {
+    body = JSON.parse(cached.bodyText);
+  } catch {
+    return undefined;
+  }
+  if (
+    !isObjectRecord(body) ||
+    body['sessionId'] !== deps.sessionId ||
+    body['limit'] !== deps.limit ||
+    body['maxBytes'] !== deps.maxBytes ||
+    body['expandedPageBytes'] !== deps.expandedPageBytes ||
+    body['maxLineBytes'] !== deps.maxLineBytes ||
+    !validateSelectPageOk(body['page']) ||
+    !segmentsWithinBounds(body['page'], snapshotSize, deps.maxLineBytes)
+  ) {
+    return undefined;
+  }
+  return { kind: 'ok' as const, parsed: body['page'], stdoutBytes: 0 };
 }
 
 export async function tryReadPageWithRustSelect(
@@ -2028,11 +2184,11 @@ export async function tryReadPageWithRustSelect(
     args.push('--expected-leaf-uuid', frozenLeafUuid);
   }
 
-  const cmdResult = await runNativeSelectCommand<RawSelectPageOk>(
-    deps,
-    args,
-    signal,
-  );
+  const cached = await readRecentPageSelection(deps);
+  signal?.throwIfAborted();
+  const cmdResult =
+    cached ??
+    (await runNativeSelectCommand<RawSelectPageOk>(deps, args, signal));
   if (cmdResult.kind === 'fallback') {
     modeHookForTest?.({
       op: 'page',
@@ -2101,12 +2257,13 @@ export async function tryReadPageWithRustSelect(
   }
   if (
     !validateSelectPageOk(raw) ||
-    !segmentsWithinBounds(
-      raw,
-      snapshotSize,
-      maxLineBytes,
-      cursor ? undefined : atRecordId,
-    )
+    (!cached &&
+      !segmentsWithinBounds(
+        raw,
+        snapshotSize,
+        maxLineBytes,
+        cursor ? undefined : atRecordId,
+      ))
   ) {
     modeHookForTest?.({
       op: 'page',
@@ -2121,7 +2278,7 @@ export async function tryReadPageWithRustSelect(
   modeHookForTest?.({
     op: 'page',
     filePath,
-    mode: 'rust',
+    mode: cached ? 'cache' : 'rust',
     stdoutBytes: cmdResult.stdoutBytes,
   });
 
@@ -2130,15 +2287,26 @@ export async function tryReadPageWithRustSelect(
     segmentsByUuid.set(uuid, segs);
   }
 
-  const handle = await openRegularTranscriptFile(filePath, signal);
-  if (!handle) {
+  const opened = await openRegularTranscriptFileWithStat(filePath, { signal });
+  if (!opened) {
     throw createSnapshotUnavailableError(sessionId);
   }
+  const { handle, stats } = opened;
   const expectedSessionId = path.basename(filePath, '.jsonl');
   const records: ChatRecord[] = [];
   let backwardGoalState: GoalStateRecordPayloadV2 | undefined;
   let preloadedAtRecord: Map<string, ChatRecord> | undefined;
   try {
+    if (
+      cached &&
+      (stats.dev !== fileIdentity.dev ||
+        stats.ino !== fileIdentity.ino ||
+        stats.size < snapshotSize ||
+        (stats.size === snapshotSize &&
+          new Date(stats.mtimeMs).toISOString() !== lastUpdated))
+    ) {
+      throw createSnapshotUnavailableError(sessionId);
+    }
     if (!cursor && atRecordId !== undefined) {
       const atSegs = segmentsByUuid.get(atRecordId);
       if (!atSegs || atSegs.length === 0) {
