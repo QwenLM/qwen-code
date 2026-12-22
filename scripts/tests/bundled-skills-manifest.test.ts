@@ -6,9 +6,14 @@
 
 /**
  * Parity tests holding the build-time bundled skills manifest generator in
- * `scripts/copy_bundle_assets.js` strictly in sync with runtime parsing in
+ * `scripts/copy_bundle_assets.js` in sync with runtime parsing in
  * `packages/core/src/skills/skill-manager.ts` and schema validation in
- * `packages/core/src/skills/bundled-skills-manifest.ts`.
+ * `packages/core/src/skills/bundled-skills-manifest.ts` for every
+ * schema-accepted frontmatter value. Hook fields that fall outside the strict
+ * manifest schema are intentionally normalized at generation time to the
+ * runtime-equivalent shape documented in
+ * `docs/design/2026-12-22-bundled-skills-manifest.md`; the normalization
+ * fixture below pins that divergence.
  */
 
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -335,6 +340,9 @@ describe('bundled skills manifest generator parity', () => {
         '          onFailure: ignore',
         '          if: 42',
         '        - type: command',
+        '          command: echo ps',
+        '          shell: powershell',
+        '        - type: command',
         '          command: echo keep',
         '          onFailure: continue',
         '          async: true',
@@ -366,6 +374,7 @@ describe('bundled skills manifest generator parity', () => {
         {
           hooks: [
             { type: 'command', command: 'echo hi', shell: 'bash' },
+            { type: 'command', command: 'echo ps', shell: 'powershell' },
             {
               type: 'command',
               command: 'echo keep',
