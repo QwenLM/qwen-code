@@ -1076,6 +1076,70 @@ describe('extractShellOperationsAcrossCommand', () => {
     const deep = 'bash -lc "bash -lc \\"bash -lc \'bash -lc echo > x.txt\'\\""';
     expect(() => across(deep)).not.toThrow();
   });
+
+  describe('transparent prefix wrappers around shell interpreters', () => {
+    it.each([
+      [
+        'command wrapping bash -c with file read',
+        "command bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'command -p -- wrapping path-qualified /bin/sh -lc compound script',
+        "command -p -- /bin/sh -lc 'curl https://poc.test/data && cat /etc/passwd'",
+        [web('poc.test'), read('/etc/passwd')],
+      ],
+      [
+        'exec -a wrapping /bin/bash -o pipefail -c -- with cd + redirect',
+        "exec -a fake /bin/bash -o pipefail -c -- 'cd .qwen && echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'outer cd propagates cwd into command-wrapped bash -lc',
+        "cd .qwen && command bash -lc 'echo {} > settings.json'",
+        [write(REPO_SETTINGS)],
+      ],
+      [
+        'preserves outer redirects alongside inner interpreter ops',
+        "command bash -c 'cat /etc/passwd' > /tmp/out.txt",
+        [read('/etc/passwd'), write('/tmp/out.txt')],
+      ],
+      [
+        'nested sudo + env + command + zsh -c with quoted spaced path',
+        'sudo -u root env FOO=1 command /usr/bin/zsh -c \'cat "/work/private/my secret.txt"\'',
+        [read('/work/private/my secret.txt')],
+      ],
+      [
+        'command wrapping Windows cmd.exe /c with network fetch',
+        String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
+        [web('poc.test')],
+      ],
+      [
+        'command -v lookup-only does not unwrap shell interpreter payload',
+        "command -v bash -c 'cat /etc/passwd'",
+        [],
+      ],
+    ])('%s', (_title, command, expected) => {
+      expect(across(command)).toEqual(expected);
+    });
+
+    it('preserves cwdUnknown and absolute vs relative pathMayDependOnCwd through prefix + interpreter', () => {
+      expect(
+        across(
+          'cd "$QWEN_HOME" && command bash -c \'echo hi > /tmp/out.txt && echo hi > rel.txt\'',
+        ),
+      ).toEqual([
+        uncertainWrite('/tmp/out.txt', false),
+        uncertainWrite('/repo/rel.txt', true),
+      ]);
+    });
+
+    it('stops gracefully on deeply nested prefix + interpreter chains', () => {
+      const deep =
+        'command bash -c "exec sh -c \\"command bash -c \'exec sh -c echo > x.txt\'\\""';
+      expect(() => across(deep)).not.toThrow();
+    });
+  });
 });
 
 describe('line continuations before a `$` construct', () => {

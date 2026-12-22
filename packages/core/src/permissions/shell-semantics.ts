@@ -2297,17 +2297,113 @@ function normalizeCommandName(rawName: string): string {
 // Main entry point
 // ─────────────────────────────────────────────────────────────────────────────
 
+const POSIX_SHELL_INTERPRETERS = new Set([
+  'sh',
+  'bash',
+  'zsh',
+  'dash',
+  'ksh',
+  'ash',
+]);
+
+/**
+ * Extract the inline script string from a tokenized shell-interpreter
+ * invocation (e.g. `bash -lc 'cat secret'`, `/bin/sh -o pipefail -c -- '...'`,
+ * `cmd.exe /c ...`, `pwsh -Command ...`). Returns null when the invocation does
+ * not execute a statically provided script string.
+ */
+function extractShellInterpreterScript(
+  cmdName: string,
+  args: readonly string[],
+): string | null {
+  const lowerName = cmdName.toLowerCase();
+  if (POSIX_SHELL_INTERPRETERS.has(lowerName)) {
+    let i = 0;
+    while (i < args.length) {
+      const token = args[i]!;
+      if (token === '--') {
+        return null;
+      }
+      if (token === '-o' || token === '+o') {
+        i += 2;
+        continue;
+      }
+      if (/^-[a-zA-Z]*c[a-zA-Z]*$/.test(token)) {
+        let scriptIdx = i + 1;
+        if (args[scriptIdx] === '--') {
+          scriptIdx++;
+        }
+        const script = args[scriptIdx];
+        return script && script.trim() ? script : null;
+      }
+      if (token.startsWith('-') || token.startsWith('+')) {
+        i++;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  if (lowerName === 'cmd') {
+    let i = 0;
+    while (i < args.length) {
+      const lower = args[i]!.toLowerCase();
+      if (lower === '/c' || lower === '/k') {
+        const script = args.slice(i + 1).join(' ');
+        return script.trim() ? script : null;
+      }
+      if (lower.startsWith('/')) {
+        i++;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  if (lowerName === 'powershell' || lowerName === 'pwsh') {
+    let i = 0;
+    while (i < args.length) {
+      const lower = args[i]!.toLowerCase();
+      if (lower === '-command' || lower === '-c') {
+        const script = args.slice(i + 1).join(' ');
+        return script.trim() ? script : null;
+      }
+      if (
+        lower === '-executionpolicy' ||
+        lower === '-ep' ||
+        lower === '-file' ||
+        lower === '-encodedcommand'
+      ) {
+        i += 2;
+        continue;
+      }
+      if (lower.startsWith('-')) {
+        i++;
+        continue;
+      }
+      return null;
+    }
+    return null;
+  }
+
+  return null;
+}
+
 function extractOperationsFromTokens(
   rawTokens: readonly string[],
   cwd: string,
-): ShellOperation[] {
+  depth: number,
+  cwdUnknown: boolean,
+): { ops: ShellOperation[]; unwrapped: boolean } {
   let idx = 0;
   while (idx < rawTokens.length && isEnvAssignmentToken(rawTokens[idx]!)) {
     idx++;
   }
 
   const rawCmdName = rawTokens[idx];
-  if (!rawCmdName) return [];
+  if (!rawCmdName) return { ops: [], unwrapped: false };
 
   const cmdName = normalizeCommandName(rawCmdName);
 
@@ -2358,12 +2454,35 @@ function extractOperationsFromTokens(
     if (!isLookupOnly && startIdx < rawTokens.length) {
       // Preserve exact token boundaries when unwrapping prefix commands
       // (avoid joining with spaces and re-tokenizing stripped quotes).
-      return extractOperationsFromTokens(rawTokens.slice(startIdx), cwd);
+      return extractOperationsFromTokens(
+        rawTokens.slice(startIdx),
+        cwd,
+        depth,
+        cwdUnknown,
+      );
     }
-    return [];
+    return { ops: [], unwrapped: false };
   }
 
-  return extractShellArgumentOperations(cmdName, rawTokens.slice(idx + 1), cwd);
+  const args = rawTokens.slice(idx + 1);
+  const interpreterScript = extractShellInterpreterScript(cmdName, args);
+  if (interpreterScript !== null) {
+    if (depth < MAX_SHELL_UNWRAP_DEPTH) {
+      return {
+        ops: walkCompoundCommand(interpreterScript, cwd, depth + 1, cwdUnknown),
+        unwrapped: true,
+      };
+    }
+    shellSemanticsDebugLogger.warn(
+      `Shell wrapper unwrap depth limit reached (${MAX_SHELL_UNWRAP_DEPTH}); analysing remaining command as-is.`,
+    );
+    return { ops: [], unwrapped: false };
+  }
+
+  return {
+    ops: extractShellArgumentOperations(cmdName, args, cwd),
+    unwrapped: false,
+  };
 }
 
 /**
@@ -2377,6 +2496,49 @@ function preserveWindowsExecutablePaths(simpleCommand: string): string {
     (_match, lead: string, token: string) =>
       `${lead}${token.replaceAll('\\', '/')}`,
   );
+}
+
+function extractShellOperationsWithDepth(
+  simpleCommand: string,
+  cwd: string,
+  depth: number,
+  cwdUnknown: boolean,
+): ShellOperation[] {
+  if (!simpleCommand.trim()) return [];
+
+  const fdRedirects = new Set<number>();
+  const fdCloses = new Set<number>();
+  const bares: string[] = [];
+  // Preserve drive-path separators before shell escape decoding consumes them.
+  const command = preserveWindowsExecutablePaths(simpleCommand);
+  const tokens = tokenize(command, fdRedirects, fdCloses, bares);
+  if (tokens.length === 0) return [];
+
+  // Extract I/O redirections before dispatching to the command handler.
+  // This mutates `tokens` in-place by removing redirect tokens.
+  const { readFiles: redirectReads, writeFiles: redirectWrites } =
+    extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
+
+  const { ops, unwrapped } = extractOperationsFromTokens(
+    tokens,
+    cwd,
+    depth,
+    cwdUnknown,
+  );
+  const redirectOps = toRedirectOperations({
+    readFiles: redirectReads,
+    writeFiles: redirectWrites,
+  });
+
+  if (!cwdUnknown) {
+    return [...ops, ...redirectOps];
+  }
+  if (unwrapped) {
+    // Inner interpreter operations already carry accurate cwdUnknown metadata
+    // from walkCompoundCommand; only outer redirects need outer-segment marking.
+    return [...ops, ...markCwdUnknownOps(redirectOps, simpleCommand, cwd)];
+  }
+  return markCwdUnknownOps([...ops, ...redirectOps], simpleCommand, cwd);
 }
 
 /**
@@ -2398,32 +2560,7 @@ export function extractShellOperations(
   simpleCommand: string,
   cwd: string,
 ): ShellOperation[] {
-  if (!simpleCommand.trim()) return [];
-
-  const fdRedirects = new Set<number>();
-  const fdCloses = new Set<number>();
-  const bares: string[] = [];
-  // Preserve drive-path separators before shell escape decoding consumes them.
-  const command = preserveWindowsExecutablePaths(simpleCommand);
-  const tokens = tokenize(command, fdRedirects, fdCloses, bares);
-  if (tokens.length === 0) return [];
-
-  // Extract I/O redirections before dispatching to the command handler.
-  // This mutates `tokens` in-place by removing redirect tokens.
-  const { readFiles: redirectReads, writeFiles: redirectWrites } =
-    extractRedirects(tokens, cwd, fdRedirects, fdCloses, bares);
-
-  const ops = extractOperationsFromTokens(tokens, cwd);
-
-  // Append redirect-derived operations
-  ops.push(
-    ...toRedirectOperations({
-      readFiles: redirectReads,
-      writeFiles: redirectWrites,
-    }),
-  );
-
-  return ops;
+  return extractShellOperationsWithDepth(simpleCommand, cwd, 0, false);
 }
 
 export function extractShellArgumentOperations(
@@ -2771,12 +2908,9 @@ function walkCompoundCommand(
       );
     }
 
-    const subOps = extractShellOperations(sub, effectiveCwd);
-    if (cwdUnknown) {
-      ops.push(...markCwdUnknownOps(subOps, sub, effectiveCwd));
-    } else {
-      ops.push(...subOps);
-    }
+    ops.push(
+      ...extractShellOperationsWithDepth(sub, effectiveCwd, depth, cwdUnknown),
+    );
   }
 
   return ops;

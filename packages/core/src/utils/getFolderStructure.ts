@@ -12,6 +12,8 @@ import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import type { FileFilteringOptions } from './file-filtering-options.js';
 import { DEFAULT_FILE_FILTERING_OPTIONS } from './file-filtering-options.js';
 import { createDebugLogger } from './debugLogger.js';
+import type { PermissionManager } from '../permissions/permission-manager.js';
+import { ToolNames } from '../tools/tool-names.js';
 
 const debugLogger = createDebugLogger('FOLDER_STRUCTURE');
 
@@ -33,15 +35,46 @@ interface FolderStructureOptions {
   fileService?: FileDiscoveryService;
   /** File filtering ignore options. */
   fileFilteringOptions?: FileFilteringOptions;
+  /** Optional permission manager used to omit Read/LS-denied files and subtrees. */
+  permissionManager?: Pick<PermissionManager, 'evaluate'>;
 }
 // Define a type for the merged options where fileIncludePattern remains optional
 type MergedFolderStructureOptions = Required<
-  Omit<FolderStructureOptions, 'fileIncludePattern' | 'fileService'>
+  Omit<
+    FolderStructureOptions,
+    'fileIncludePattern' | 'fileService' | 'permissionManager'
+  >
 > & {
   fileIncludePattern?: RegExp;
   fileService?: FileDiscoveryService;
   fileFilteringOptions?: FileFilteringOptions;
+  permissionManager?: Pick<PermissionManager, 'evaluate'>;
 };
+
+async function isFolderEntryReadDenied(
+  permissionManager: Pick<PermissionManager, 'evaluate'> | undefined,
+  targetPath: string,
+  isDirectory: boolean,
+): Promise<boolean> {
+  if (!permissionManager) return false;
+  const toolName = isDirectory ? ToolNames.LS : ToolNames.READ_FILE;
+  if (
+    (await permissionManager.evaluate({ toolName, filePath: targetPath })) ===
+    'deny'
+  ) {
+    return true;
+  }
+  if (
+    isDirectory &&
+    (await permissionManager.evaluate({
+      toolName: ToolNames.READ_FILE,
+      filePath: path.join(targetPath, '__dir_probe__'),
+    })) === 'deny'
+  ) {
+    return true;
+  }
+  return false;
+}
 
 /** Represents the full, unfiltered information about a folder and its contents. */
 interface FullFolderInfo {
@@ -94,6 +127,16 @@ async function readFullStructure(
       continue;
     }
     processedPaths.add(currentPath);
+
+    if (
+      await isFolderEntryReadDenied(
+        options.permissionManager,
+        currentPath,
+        true,
+      )
+    ) {
+      continue;
+    }
 
     if (currentItemCount >= options.maxItems) {
       // The budget ran out before this folder's own contents could be read.
@@ -154,6 +197,15 @@ async function readFullStructure(
           }
         }
         if (
+          await isFolderEntryReadDenied(
+            options.permissionManager,
+            filePath,
+            false,
+          )
+        ) {
+          continue;
+        }
+        if (
           !options.fileIncludePattern ||
           options.fileIncludePattern.test(fileName)
         ) {
@@ -181,6 +233,16 @@ async function readFullStructure(
 
         const subFolderName = entry.name;
         const subFolderPath = path.join(currentPath, subFolderName);
+
+        if (
+          await isFolderEntryReadDenied(
+            options.permissionManager,
+            subFolderPath,
+            true,
+          )
+        ) {
+          continue;
+        }
 
         let isIgnored = false;
         if (options.fileService) {
@@ -322,6 +384,7 @@ export async function getFolderStructure(
     fileService: options?.fileService,
     fileFilteringOptions:
       options?.fileFilteringOptions ?? DEFAULT_FILE_FILTERING_OPTIONS,
+    permissionManager: options?.permissionManager,
   };
 
   try {
