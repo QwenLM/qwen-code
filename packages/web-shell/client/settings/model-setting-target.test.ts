@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   DaemonClient,
   DaemonSettingDescriptor,
+  DaemonSettingUpdateResult,
 } from '@qwen-code/sdk/daemon';
 import { getTranslator, WEB_SHELL_LANGUAGES } from '../i18n';
 import { SIMPLIFIED_ONLY_GLYPHS } from '../test/zh-tw-glyphs';
@@ -21,6 +22,7 @@ import {
   matchAuxSlashModelCommand,
   matchInstalledModel,
   readCurrentModelSettings,
+  runAuxModelSettingWrite,
   settingsKeyToModelDialogMode,
   unsetModelSettingForTarget,
 } from './model-setting-target';
@@ -562,6 +564,18 @@ describe('model-setting-target compactionModel helpers', () => {
       kind: 'invalid-option',
       option: '--bogus',
     });
+    expect(matchAuxSlashModelCommand('--fast --compaction qwen-plus')).toEqual({
+      kind: 'invalid-option',
+      option: '--compaction',
+    });
+    expect(matchAuxSlashModelCommand('--fast --fast')).toEqual({
+      kind: 'invalid-option',
+      option: '--fast',
+    });
+    expect(matchAuxSlashModelCommand('--fast modelA modelB')).toEqual({
+      kind: 'invalid-option',
+      option: 'modelB',
+    });
     expect(matchAuxSlashModelCommand('--bogus --fast')).toEqual({
       kind: 'invalid-option',
       option: '--bogus',
@@ -589,6 +603,78 @@ describe('model-setting-target compactionModel helpers', () => {
     expect(settingsKeyToModelDialogMode('compactionModel')).toBe('compaction');
     expect(settingsKeyToModelDialogMode('fastModel')).toBe('fast');
     expect(settingsKeyToModelDialogMode('unknown')).toBeNull();
+  });
+
+  it('reports aux model write failures only for the current owner and warns only on reload failure', async () => {
+    const flushAsync = () => new Promise((resolve) => setTimeout(resolve, 0));
+    const writeError = new Error('write failed');
+    const onError = vi.fn();
+    const onRequiresRestart = vi.fn();
+    const reload = vi.fn().mockResolvedValue(undefined);
+
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.reject(writeError),
+      isOwnerCurrent: () => true,
+      onRequiresRestart,
+      reload,
+      onError,
+    });
+    await flushAsync();
+    expect(onError).toHaveBeenCalledExactlyOnceWith(writeError);
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+
+    onError.mockClear();
+    runAuxModelSettingWrite({
+      mode: 'compaction',
+      write: Promise.reject(new Error('stale write failed')),
+      isOwnerCurrent: () => false,
+      onRequiresRestart,
+      reload,
+      onError,
+    });
+    await flushAsync();
+    expect(onError).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+
+    const staleReload = vi.fn().mockResolvedValue(undefined);
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.resolve({
+        requiresRestart: true,
+      } as DaemonSettingUpdateResult),
+      isOwnerCurrent: () => false,
+      onRequiresRestart,
+      reload: staleReload,
+      onError,
+    });
+    await flushAsync();
+    expect(onRequiresRestart).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(staleReload).toHaveBeenCalledOnce();
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const reloadError = new Error('reload failed');
+    runAuxModelSettingWrite({
+      mode: 'fast',
+      write: Promise.resolve({
+        requiresRestart: true,
+      } as DaemonSettingUpdateResult),
+      isOwnerCurrent: () => true,
+      onRequiresRestart,
+      reload: vi.fn().mockRejectedValue(reloadError),
+      onError,
+    });
+    await flushAsync();
+    expect(onRequiresRestart).toHaveBeenCalledOnce();
+    expect(onError).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(
+      '[web-shell] failed to reload settings after fast model save',
+      reloadError,
+    );
+    warn.mockRestore();
   });
 
   it('routes unsetModelSettingForTarget to workspaceByCwd for secondary workspace writes and fallback otherwise', async () => {

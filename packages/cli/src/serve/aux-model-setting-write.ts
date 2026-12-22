@@ -26,6 +26,7 @@ import type { WorkspaceSettingsWrite } from './workspace-service/types.js';
 
 export const LIVE_RELOAD_AUX_MODEL_KEYS: ReadonlySet<string> = new Set([
   'imageModel',
+  'videoModel',
   'fastModel',
   'compactionModel',
   'visionModel',
@@ -100,15 +101,30 @@ function resolvePinnedAuxModelSelection(
   return undefined;
 }
 
+function currentPinnedAuxModelSetting(matched: AvailableModel): string {
+  const selector = `${matched.authType}:${matched.id}`;
+  return matched.authType === AuthType.QWEN_OAUTH
+    ? selector
+    : `${selector}\0${matched.registryBaseUrl ?? ''}`;
+}
+
 function preservePinnedAuxModelSetting(
   persisted: unknown,
   requested: string,
   selector: { authType?: AuthType; modelId: string },
+  matched: AvailableModel,
 ): string {
   if (requested.includes('\0')) return requested;
-  return resolvePinnedAuxModelSelection(persisted, selector)
-    ? (persisted as string)
-    : requested;
+  const pinned = resolvePinnedAuxModelSelection(persisted, selector);
+  if (!pinned) return requested;
+  if (
+    (!pinned.authType || pinned.authType === matched.authType) &&
+    (matched.registryBaseUrl === pinned.baseUrl ||
+      matched.baseUrl === pinned.baseUrl)
+  ) {
+    return persisted as string;
+  }
+  return currentPinnedAuxModelSetting(matched);
 }
 
 type CompanionSettingsWriteFactory = (
@@ -225,7 +241,12 @@ export function resolveAuxModelSettingWrites(params: {
     const persistedValue =
       matched.authType === AuthType.QWEN_SUBSCRIPTION
         ? `${matched.authType}:${matched.id}\0${matched.registryBaseUrl ?? ''}`
-        : preservePinnedAuxModelSetting(persisted, trimmed, parsedSelector);
+        : preservePinnedAuxModelSetting(
+            persisted,
+            trimmed,
+            parsedSelector,
+            matched,
+          );
     return {
       persistedValue,
       ...(companionWriteFactory ? { companionWriteFactory } : {}),
@@ -258,11 +279,7 @@ export function resolveAuxModelSettingWrites(params: {
           : 'Fast model ACP route is unavailable',
       );
     }
-    const selector = `${matched.authType}:${matched.id}`;
-    const persistedValue =
-      matched.authType === AuthType.QWEN_OAUTH
-        ? selector
-        : `${selector}\0${matched.registryBaseUrl ?? ''}`;
+    const persistedValue = currentPinnedAuxModelSetting(matched);
     const companionWriteFactory = buildSubscriptionCompanionWriteFactory(
       matched,
       scope,
@@ -300,7 +317,7 @@ export function resolveAuxModelSettingWrites(params: {
     scope,
   );
   return {
-    persistedValue: value,
+    persistedValue: trimmed,
     ...(companionWriteFactory ? { companionWriteFactory } : {}),
   };
 }

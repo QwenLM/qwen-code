@@ -56,17 +56,17 @@ PR #21321（`feat(web-shell,serve,sdk): overhaul Model settings ...`）已于 20
 
 ### 1. 辅助模型写入准备模块（`packages/cli/src/serve/aux-model-setting-write.ts`）
 
-新增独立 serve 模块，导出 `LIVE_RELOAD_AUX_MODEL_KEYS`（`imageModel`、`fastModel`、`compactionModel`、`visionModel`）与 `resolveAuxModelSettingWrites`：
+新增独立 serve 模块，导出 `LIVE_RELOAD_AUX_MODEL_KEYS`（`imageModel`、`videoModel`、`fastModel`、`compactionModel`、`visionModel`）与 `resolveAuxModelSettingWrites`：
 
 - 基于 `ModelsConfig`（构造时自动加载缓存的订阅模型与场景目录）解析 ACP route / picker 格式（`qwen-route:v1:...` 或 `<id>(<authType>)`）。
-- 将纯选择器（裸 `<id>` 或冒号 `<authType>:<id>`，可带 `\0<baseUrl>` 端点钉住）在已配置模型中做唯一匹配并校验能力/场景资格，未知、歧义或不合格的值会被拒绝而不再透传；裸订阅模型 ID 规范化为 `qwen-subscription:<id>\0<baseUrl>` 并附带伴随写入工厂，零/多匹配的 `qwen-subscription:<id>` 选择器同样拒绝。以裸 ID 或冒号形式重选已钉住的模型时，保留匹配的已持久化 `\0<baseUrl>` 端点钉住，并用该端点消解同 ID 多端点歧义。
+- 将纯选择器（裸 `<id>` 或冒号 `<authType>:<id>`，可带 `\0<baseUrl>` 端点钉住）在已配置模型中做唯一匹配并校验能力/场景资格，未知、歧义或不合格的值会被拒绝而不再透传；裸订阅模型 ID 规范化为 `qwen-subscription:<id>\0<baseUrl>` 并附带伴随写入工厂，订阅选择器落盘前去除首尾空白，零/多匹配的 `qwen-subscription:<id>` 选择器同样拒绝。以裸 ID 或冒号形式重选已钉住的模型时，仅当已持久化 `\0<baseUrl>` 仍指向匹配端点时保留该钉住，否则按当前匹配端点重新钉住，并用该端点消解同 ID 多端点歧义。
 - `fastModel` 允许 `fastOnly` 模型，拒绝 `isRuntimeModel`、`visionOnly`、`voiceOnly`、`imageOnly` 模型；`compactionModel` 额外拒绝 `fastOnly` 模型，同时支持仅限 `compaction` 场景的订阅模型（`subscriptionChatModel: false`、`subscriptionScenes: ['compaction']`）。
 - 对 `qwen-subscription` 模型（无论是 ACP picker ID 还是 `qwen-subscription:<id>` 选择器），在存在 `subscriptionScenes` 时校验对应场景（`fast` 或 `compaction`），并通过 `buildSubscriptionModelProviders` 准备伴随写入工厂（`modelProviders['qwen-subscription']`，在提交时基于锁内 fresh 设置重算），保证重启后元数据不丢失且并发供应商更新不会被覆盖。
 - 返回 `{ persistedValue, companionWriteFactory? }`；调用方继续用 `publicAuxModelSelectorValue` 在响应与 SSE 广播中剔除 URL 凭据信息。
 
 ### 2. Daemon 设置路由与热同步（`workspace-settings.ts`、`server.ts`）
 
-- 在主路由与工作区限定路由的变更处理器中统一使用共享的 `LIVE_RELOAD_AUX_MODEL_KEYS`（现已包含 `visionModel`）。
+- 在主路由与工作区限定路由的变更处理器中统一使用共享的 `LIVE_RELOAD_AUX_MODEL_KEYS`（现已包含 `visionModel` 与 `videoModel`）。
 - 为 `WorkspaceSettingsRouteDeps` 增加接受 `WorkspaceSettingsWrites`（数组或 `(fresh: LoadedSettings) => WorkspaceSettingsWrite[]`）的 `persistSettings`；主路由由 `server.ts` 传入 `deps.persistSettings`，限定路由原本已传入。
 - 新增 `prepareSettingWrites`（返回 `{ persistedValue, publicValue, companionWriteFactory? }`），保留 `prepareSettingWrite` 作为兼容包装。
 - 新增 `persistSettingWithCompanions`：当 `companionWriteFactory` 存在时，向 `persistSettings` 传入函数形式写入 `(fresh) => [...companionWriteFactory(fresh), { scope, key, value }]`，使订阅供应商数组在设置锁内基于 fresh 设置重算，且两个键原子落盘；当缺少 `persistSettings` 时显式报错拒绝伴随写入，而非退化为非原子顺序写入。解包 `WorkspaceSettingsPartialPersistError` 以正确识别代际关闭错误。
@@ -116,7 +116,7 @@ await config.setImageModel(merged.imageModel);
 ## 验证计划
 
 1. 单元测试：
-   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` 拒绝、裸 ID 与冒号选择器校验（资格、未知、歧义、冒号原样落盘、端点钉住保留与钉住消歧）、裸订阅规范化、未匹配订阅选择器拒绝、无场景订阅 `subscriptionChatModel` 回退、`qwen-subscription` 场景校验与伴随工厂基于 fresh 设置重算。
+   - `packages/cli/src/serve/aux-model-setting-write.test.ts`：ACP route 解析、`fastOnly` 在 `fastModel` 放行与 `compactionModel` 拒绝、`visionOnly`/`voiceOnly`/`imageOnly`/`isRuntimeModel` 拒绝、裸 ID 与冒号选择器校验（资格、未知、歧义、冒号原样落盘、端点钉住保留、过期钉住刷新与钉住消歧）、裸订阅规范化、订阅选择器去空白落盘、未匹配订阅选择器拒绝、无场景订阅 `subscriptionChatModel` 回退、`qwen-subscription` 场景校验与伴随工厂基于 fresh 设置重算。
    - `packages/cli/src/serve/routes/workspace-settings.aux-model-validation.test.ts`：REST 路由拒绝不合格/未知裸 ID 与未匹配订阅选择器，以及裸订阅 ID 的规范化与伴随快照落盘。
    - `packages/cli/src/serve/server.aux-model-settings.test.ts`：`createServeApp` 主路由接线将订阅 `fastModel` 选择的函数式伴随写入转发给 `deps.persistSettings`。
    - `packages/cli/src/serve/routes/workspace-settings.test.ts` 与 `workspace-settings.unset.test.ts`：`fastModel`、`compactionModel`、`visionModel` 与 `vision-bridge` 在主路由/限定路由 set/unset 下的热同步、同步失败或异常时的降级 `requiresRestart: true`、`vision-bridge` 代际关闭与同步后代际守卫的 503 且不广播、订阅原子落盘、函数形式锁内重算保留并发供应商条目、缺少 `persistSettings` 时拒绝写入，以及 `WorkspaceSettingsPartialPersistError` 解包为 503 且不广播。
@@ -128,6 +128,6 @@ await config.setImageModel(merged.imageModel);
 ## 验收标准
 
 - 在 Web Shell 设置页或聊天框（`/model --fast` / `/model --compaction`）修改辅助模型时，不再调用 `sendPrompt`、不再关闭设置面板、不再自动创建空白会话，且在流式输出或 Goal 激活期间可正常保存。
-- 通过主设置路由、工作区限定设置路由或 `vision-bridge` 路由设置/清除 `fastModel`、`compactionModel`、`visionModel`、`imageModel` 时，均会触发 ACP 热同步并更新存活会话内存配置；热同步失败时返回 `requiresRestart: true`。
+- 通过主设置路由、工作区限定设置路由或 `vision-bridge` 路由设置/清除 `fastModel`、`compactionModel`、`visionModel`、`videoModel`、`imageModel` 时，均会触发 ACP 热同步并更新存活会话内存配置；热同步失败时返回 `requiresRestart: true`。
 - 通过 REST 为 `fastModel` 或 `compactionModel` 选中 `qwen-subscription` 模型时，会校验场景适用性并将元数据快照原子写入 `modelProviders['qwen-subscription']`。
 - 所有单测、类型检查、构建、serve 边界守卫、文件体积棘轮、lint/格式检查与真实打包 daemon 验证全部通过。

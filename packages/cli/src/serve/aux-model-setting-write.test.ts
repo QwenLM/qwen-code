@@ -196,6 +196,30 @@ describe('aux-model-setting-write', () => {
       persistedValue: 'openai:qwen-turbo\0https://a.example/v1',
     });
 
+    mockLoadedSettings({
+      modelProviders: {
+        [AuthType.USE_OPENAI]: [
+          {
+            id: 'qwen-turbo',
+            name: 'Qwen Turbo Rotated',
+            baseUrl: 'https://new.example/v1',
+          },
+        ],
+      },
+      fastModel: 'openai:qwen-turbo\0https://old.example/v1',
+    });
+    expect(
+      resolveAuxModelSettingWrites({
+        workspace: '/ws',
+        scope: SettingScope.Workspace,
+        key: 'fastModel',
+        value: 'qwen-turbo',
+        workspaceTrusted: true,
+      }),
+    ).toEqual({
+      persistedValue: 'openai:qwen-turbo\0https://new.example/v1',
+    });
+
     const spy = vi
       .spyOn(ModelsConfig.prototype, 'getAllConfiguredModels')
       .mockReturnValueOnce([
@@ -640,6 +664,18 @@ describe('aux-model-setting-write', () => {
       'qwen-subscription:qwen-sub-compact',
     );
     expect(typeof colonResult.companionWriteFactory).toBe('function');
+
+    const paddedExplicitResult = resolveAuxModelSettingWrites({
+      workspace: '/ws',
+      scope: SettingScope.User,
+      key: 'fastModel',
+      value: `  qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}  `,
+      workspaceTrusted: true,
+    });
+    expect(paddedExplicitResult.persistedValue).toBe(
+      `qwen-subscription:qwen-sub-fast\0${QWEN_SUBSCRIPTION_BASE_URL}`,
+    );
+    expect(typeof paddedExplicitResult.companionWriteFactory).toBe('function');
     const colonWrites = colonResult.companionWriteFactory?.(
       makeLoadedSettings({ modelProviders }),
     );
