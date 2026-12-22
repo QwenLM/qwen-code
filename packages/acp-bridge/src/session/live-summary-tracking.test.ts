@@ -328,5 +328,49 @@ describe('live-summary-tracking primitives', () => {
       s1.childHoldsAt = t0 + 85_000;
       expect(tracker.getVersion('/ws').revision).toBeGreaterThan(revHeld);
     });
+
+    it('invalidates at the shortened expiry when a backward clock jump precedes a heartbeat renewal', () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const t0 = 1_700_000_000_000;
+      vi.setSystemTime(t0);
+
+      type FakeEntry = {
+        workspaceCwd: string;
+        childHolds: Map<string, string> | null;
+        childHoldsAt: number | null;
+      };
+      const entries = new Set<FakeEntry>();
+      const tracker = createLiveSummaryVersionTracker<FakeEntry>({
+        generation: 'gen-clk',
+        boundWorkspace: '/ws',
+        canonicalizeWorkspace: (p) => p,
+        getEntries: () => entries,
+        getActiveWorkIntervalMs: () => 15_000,
+        staleIntervals: 3,
+      });
+      const entry = tracker.trackEntry({
+        workspaceCwd: '/ws',
+        childHolds: new Map(),
+        childHoldsAt: t0,
+      });
+      entries.add(entry);
+      tracker.markChanged();
+
+      // Cache the expiry horizon at t0 + 45s.
+      const rev0 = tracker.getVersion('/ws').revision;
+
+      // Clock jumps backwards, then a steady heartbeat renewal SHORTENS the
+      // real expiry to t0 + 35s while staying inside the cached t0 + 45s
+      // horizon. No read happens in between, so only the renewal's dirty mark
+      // can make the next read rescan instead of trusting the old horizon.
+      vi.setSystemTime(t0 - 10_000);
+      entry.childHolds = new Map();
+      entry.childHoldsAt = t0 - 10_000;
+
+      // 1ms past the shortened expiry, still before the old cached horizon:
+      // the entry is genuinely stale, so revision MUST advance.
+      vi.setSystemTime(t0 + 35_001);
+      expect(tracker.getVersion('/ws').revision).toBeGreaterThan(rev0);
+    });
   });
 });

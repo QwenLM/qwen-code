@@ -740,6 +740,55 @@ describe('computeLiveFingerprint revision-driven caching and invalidation', () =
     expect(boundedList).toHaveBeenCalledTimes(71);
   });
 
+  it('recomputes when only workspaceMatched flips at the same generation and revision', () => {
+    // The version contract is the full (generation, revision, workspaceMatched)
+    // tuple. A workspaceMatched-only flip must invalidate even though the
+    // production bridge would also empty an unmatched workspace's list.
+    let matched = true;
+    let rows = [summary('wm-1', { displayName: 'matched workspace' })];
+    const listFn = vi.fn(() => rows);
+    const bridge = {
+      listWorkspaceSessions: listFn,
+      getLiveSessionSummaryVersion: () => ({
+        generation: 'gen-wm',
+        revision: 7,
+        workspaceMatched: matched,
+      }),
+    } as unknown as AcpSessionBridge;
+
+    const fpMatched = computeLiveFingerprint(
+      bridge,
+      WS_A,
+      true,
+      false,
+      'active',
+    );
+    expect(listFn).toHaveBeenCalledTimes(1);
+
+    matched = false;
+    rows = [summary('wm-1', { displayName: 'unmatched workspace' })];
+    const fpUnmatched = computeLiveFingerprint(
+      bridge,
+      WS_A,
+      true,
+      false,
+      'active',
+    );
+    expect(listFn).toHaveBeenCalledTimes(2);
+    expect(fpUnmatched).not.toBe(fpMatched);
+    expect(fpUnmatched).toBe(
+      hashLiveSessions(bridge, rows, true, false, 'active'),
+    );
+
+    // Flipping back must recompute again rather than reuse the matched digest.
+    matched = true;
+    rows = [summary('wm-1', { displayName: 'matched workspace' })];
+    expect(computeLiveFingerprint(bridge, WS_A, true, false, 'active')).toBe(
+      fpMatched,
+    );
+    expect(listFn).toHaveBeenCalledTimes(3);
+  });
+
   it('does not retain cached bridge instances in memory after callers drop references', async () => {
     const ref = (() => {
       const transientBridge = {

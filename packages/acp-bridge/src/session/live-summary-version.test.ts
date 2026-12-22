@@ -680,4 +680,54 @@ describe('AcpSessionBridge.getLiveSessionSummaryVersion', () => {
     const vSettled = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
     expect(vSettled).toBeGreaterThan(vPending);
   });
+
+  it('advances when pendingRestoreIds clears even with an empty artifact snapshot', async () => {
+    const sessionId = 'restore-pending-empty-ver';
+    // Gate the post-registerClient artifact read so the pending marker is
+    // sampled with clientCount already settled. An empty snapshot restores no
+    // artifact, so `pendingRestoreIds.delete` is the only remaining bump.
+    const listGate = deferred<void>();
+    const originalListRestored = SessionArtifactStore.prototype.listRestored;
+    const listSpy = vi
+      .spyOn(SessionArtifactStore.prototype, 'listRestored')
+      .mockImplementation(async function (this: SessionArtifactStore) {
+        await listGate.promise;
+        return originalListRestored.apply(this);
+      });
+    onTestFinished(() => {
+      listGate.resolve();
+      listSpy.mockRestore();
+    });
+
+    const { bridge } = trackBridge({
+      loadSessionImpl: () =>
+        ({
+          artifactSnapshot: {
+            v: SESSION_ARTIFACT_PERSISTENCE_VERSION,
+            sessionId,
+            sequence: 1,
+            artifacts: [],
+            warnings: [],
+          },
+        }) as LoadSessionResponse,
+    });
+
+    const loadPromise = bridge.loadSession({ sessionId, workspaceCwd: WS_A });
+    await waitForCondition(() => {
+      const row = bridge
+        .listWorkspaceSessions(WS_A)
+        .find((s) => s.sessionId === sessionId);
+      return row?.artifactCountPending === true && row.clientCount === 1;
+    });
+    const vPending = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+
+    listGate.resolve();
+    await loadPromise;
+    const settled = bridge.getSessionSummary(sessionId);
+    expect(settled.artifactCountPending).toBeUndefined();
+    expect(settled.artifactCount).toBeUndefined();
+    expect(settled.clientCount).toBe(1);
+    const vSettled = bridge.getLiveSessionSummaryVersion!(WS_A).revision;
+    expect(vSettled).toBeGreaterThan(vPending);
+  });
 });
