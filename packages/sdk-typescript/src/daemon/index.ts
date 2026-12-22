@@ -5,6 +5,8 @@
  */
 
 export type { DaemonAutofixPrWatch } from './autofix-pr-watch.js';
+export { previewSessionBundle } from './session-portability/session-bundle.js';
+export type * from './session-portability/types.js';
 export {
   SESSION_SUPERVISOR_CATEGORIES,
   SESSION_SUPERVISOR_LIMIT,
@@ -165,6 +167,7 @@ export {
   PENDING_PROMPT_ADDED_EVENT,
   PENDING_PROMPT_STARTED_EVENT,
   PENDING_PROMPT_COMPLETED_EVENT,
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   createDaemonAuthState,
   createDaemonSessionViewState,
   isDaemonEventType,
@@ -447,6 +450,7 @@ export type {
   DaemonPendingPromptCompletedData,
   DaemonPendingPromptCompletedEvent,
   DaemonPendingPromptEvent,
+  DaemonWorkspaceRegistrationChangedEvent,
   DaemonSessionUpdateData,
   DaemonSessionUpdateEvent,
   DaemonSessionViewState,

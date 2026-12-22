@@ -729,6 +729,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄语',
+  'settings.option.general.displayLanguage.ja': '日语',
   'settings.label.general.preventSystemSleep': '运行时防止系统睡眠',
   'settings.description.general.preventSystemSleep':
     '当 Qwen Code 正在流式生成模型回复或执行工具时防止系统睡眠。空闲输入状态和权限确认状态不会阻止睡眠。',
@@ -1074,6 +1075,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': 'Русский',
+  'settings.option.general.displayLanguage.ja': '日本語',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',

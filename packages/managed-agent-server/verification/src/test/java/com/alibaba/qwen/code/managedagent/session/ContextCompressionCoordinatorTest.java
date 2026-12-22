@@ -18,6 +18,7 @@ import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -258,6 +259,43 @@ class ContextCompressionCoordinatorTest {
         when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
                 .thenReturn(new StoredResource("candidate-chunks", "managed-message-chunks", 1,
                         manifestBytes.length, "d", manifestBytes));
+        fixture.coordinator.dispatch("tenant", "session", "operation");
+        verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
+                eq("compressed"), eq(42L), eq(null), eq(null));
+    }
+
+    @Test
+    void manifestPastTheReassembledMessageByteCapSettlesWithoutCompactionMarker() throws Exception {
+        var fixture = new Fixture("HARNESS_ACCEPTED");
+        var json = new ObjectMapper();
+        var terminal = json.readTree("{\"phase\":\"settled\",\"outcome\":\"compressed\","
+                + "\"compactionRevision\":42,\"failureCode\":null,"
+                + "\"candidateRef\":{\"resourceId\":\"candidate-chunks\"}}");
+        var manifest = json.createObjectNode();
+        var parts = manifest.putArray("parts");
+        for (int index = 0; index < 513; index++) {
+            parts.addObject().put("resourceId", "part-" + index).put("kind", "managed-message-part");
+        }
+        byte[] manifestBytes = json.writeValueAsBytes(manifest);
+        byte[] blank = new byte[64 * 1024];
+        Arrays.fill(blank, (byte) ' ');
+        byte[] first = blank.clone();
+        byte[] candidate = ("{\"info\":{\"originalTokenCount\":200,\"newTokenCount\":80}}")
+                .getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(candidate, 0, first, 0, candidate.length);
+        when(fixture.records.findRecord(anyString(), anyString(), anyString(), anyString()))
+                .thenReturn(Optional.of(terminal));
+        when(fixture.records.readCommittedResource(eq("tenant"), eq("session"), any()))
+                .thenAnswer(invocation -> {
+                    String id = ((JsonNode) invocation.getArgument(2)).path("resourceId").asText();
+                    if ("candidate-chunks".equals(id)) {
+                        return new StoredResource(id, "managed-message-chunks", 1,
+                                manifestBytes.length, "d", manifestBytes);
+                    }
+                    byte[] bytes = "part-0".equals(id) ? first : blank;
+                    return new StoredResource(id, "managed-message-part", 1,
+                            bytes.length, "d", bytes);
+                });
         fixture.coordinator.dispatch("tenant", "session", "operation");
         verify(fixture.store).settleContextCompression(eq(fixture.operation), anyString(),
                 eq("compressed"), eq(42L), eq(null), eq(null));
