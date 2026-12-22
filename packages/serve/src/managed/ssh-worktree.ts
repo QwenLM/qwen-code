@@ -10,6 +10,12 @@ import * as fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import {
+  evaluateWorktreeStopProof,
+  parseWorktreeStep,
+  runTrackedGit,
+  withWorktreeStepLease,
+} from './ssh-worktree-step.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,42 +48,6 @@ export const SSH_WORKTREE_OPERATIONS = new Set([
   'worktree-stop-proof',
 ]);
 
-interface WorktreeStep {
-  generation: number;
-  execution: string;
-}
-
-interface StepLease {
-  version: 1;
-  worktreeId: string;
-  generation: number | null;
-  execution: string | null;
-  pid: number;
-  bootId: string | null;
-  processStart: string | null;
-}
-
-function parseStep(value: unknown): WorktreeStep | undefined {
-  if (value === undefined || value === null) return undefined;
-  if (typeof value !== 'object' || Array.isArray(value)) {
-    throw new SshWorktreeError('invalid_request', 'Invalid worktree step.');
-  }
-  const raw = value as Record<string, unknown>;
-  const generation = raw['generation'];
-  const execution = raw['execution'];
-  if (
-    typeof generation !== 'number' ||
-    !Number.isSafeInteger(generation) ||
-    generation <= 0 ||
-    typeof execution !== 'string' ||
-    execution.length === 0 ||
-    execution.length > 128
-  ) {
-    throw new SshWorktreeError('invalid_request', 'Invalid worktree step.');
-  }
-  return { generation, execution };
-}
-
 export function isSshWorktreeOperation(operation: string): boolean {
   return SSH_WORKTREE_OPERATIONS.has(operation);
 }
@@ -92,6 +62,12 @@ export class SshWorktreeError extends Error {
     this.retryable = retryable;
   }
 }
+
+const makeWorktreeError = (
+  code: string,
+  message: string,
+  retryable = false,
+): SshWorktreeError => new SshWorktreeError(code, message, retryable);
 
 interface WorktreePlan {
   worktreeId: string;
@@ -975,178 +951,27 @@ async function removeIfPresent(file: string): Promise<void> {
   }
 }
 
-function stepLeasePath(canonicalRoot: string, plan: WorktreePlan): string {
-  return path.join(
-    canonicalRoot,
-    WORKTREE_CONTAINER,
-    `${plan.worktreeId}.step`,
-  );
-}
-
-async function currentBootId(): Promise<string | null> {
-  try {
-    if (process.platform === 'linux') {
-      return (
-        await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')
-      ).trim();
-    }
-    if (process.platform === 'darwin') {
-      const { stdout } = await execFileAsync(
-        'sysctl',
-        ['-n', 'kern.boottime'],
-        { timeout: 5_000 },
+async function ensureRealContainerDir(canonicalRoot: string): Promise<string> {
+  const containerDir = resolveContainedPath(canonicalRoot, WORKTREE_CONTAINER);
+  if (await existsNoFollow(containerDir)) {
+    const stat = await fs.lstat(containerDir);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new SshWorktreeError(
+        'worktree_identity_conflict',
+        'Worktree container is not a real directory.',
       );
-      return stdout.trim() || null;
     }
-  } catch {
-    return null;
+    return containerDir;
   }
-  return null;
-}
-
-async function processStartTime(pid: number): Promise<string | null> {
-  try {
-    if (process.platform === 'linux') {
-      const stat = await fs.readFile(`/proc/${pid}/stat`, 'utf8');
-      const close = stat.lastIndexOf(')');
-      if (close < 0) return null;
-      const fields = stat
-        .slice(close + 1)
-        .trim()
-        .split(/\s+/);
-      return fields[19] ?? null;
-    }
-    if (process.platform === 'darwin') {
-      const { stdout } = await execFileAsync(
-        'ps',
-        ['-p', String(pid), '-o', 'lstart='],
-        { timeout: 5_000 },
-      );
-      return stdout.trim() || null;
-    }
-  } catch {
-    return null;
+  await fs.mkdir(containerDir, { recursive: true });
+  const stat = await fs.lstat(containerDir);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new SshWorktreeError(
+      'worktree_identity_conflict',
+      'Worktree container is not a real directory.',
+    );
   }
-  return null;
-}
-
-async function stepProcessAlive(lease: Partial<StepLease>): Promise<boolean> {
-  if (
-    typeof lease.pid !== 'number' ||
-    !Number.isInteger(lease.pid) ||
-    lease.pid <= 0
-  ) {
-    return false;
-  }
-  try {
-    process.kill(lease.pid, 0);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
-      return false;
-    }
-  }
-  const bootId = await currentBootId();
-  if (
-    bootId !== null &&
-    typeof lease.bootId === 'string' &&
-    lease.bootId.length > 0 &&
-    bootId !== lease.bootId
-  ) {
-    return false;
-  }
-  if (typeof lease.processStart === 'string' && lease.processStart.length > 0) {
-    const start = await processStartTime(lease.pid);
-    if (start !== null && start !== lease.processStart) {
-      return false;
-    }
-  }
-  return true;
-}
-
-async function readStepLease(file: string): Promise<StepLease | null> {
-  try {
-    const value = JSON.parse(await fs.readFile(file, 'utf8')) as Partial<
-      Record<keyof StepLease, unknown>
-    >;
-    if (!value || typeof value !== 'object') return null;
-    return {
-      version: 1,
-      worktreeId: String(value.worktreeId ?? ''),
-      generation:
-        typeof value.generation === 'number' ? value.generation : null,
-      execution: typeof value.execution === 'string' ? value.execution : null,
-      pid: typeof value.pid === 'number' ? value.pid : 0,
-      bootId: typeof value.bootId === 'string' ? value.bootId : null,
-      processStart:
-        typeof value.processStart === 'string' ? value.processStart : null,
-    };
-  } catch {
-    return null;
-  }
-}
-
-async function acquireStepLease(
-  canonicalRoot: string,
-  plan: WorktreePlan,
-  step: WorktreeStep | undefined,
-): Promise<void> {
-  const leaseFile = stepLeasePath(canonicalRoot, plan);
-  const lease: StepLease = {
-    version: 1,
-    worktreeId: plan.worktreeId,
-    generation: step?.generation ?? null,
-    execution: step?.execution ?? null,
-    pid: process.pid,
-    bootId: await currentBootId(),
-    processStart: await processStartTime(process.pid),
-  };
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      await fs.writeFile(leaseFile, JSON.stringify(lease), {
-        flag: 'wx',
-        mode: 0o600,
-      });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-      const existing = await readStepLease(leaseFile);
-      if (existing !== null && (await stepProcessAlive(existing))) {
-        throw new SshWorktreeError(
-          'worktree_git_busy',
-          'Another worktree operation is still running.',
-        );
-      }
-      await removeIfPresent(leaseFile);
-    }
-  }
-  throw new SshWorktreeError(
-    'worktree_git_busy',
-    'The worktree step lease could not be acquired.',
-  );
-}
-
-async function releaseStepLease(
-  canonicalRoot: string,
-  plan: WorktreePlan,
-): Promise<void> {
-  const leaseFile = stepLeasePath(canonicalRoot, plan);
-  const lease = await readStepLease(leaseFile);
-  if (lease !== null && lease.pid !== process.pid) return;
-  await removeIfPresent(leaseFile);
-}
-
-async function withStepLease<T>(
-  canonicalRoot: string,
-  plan: WorktreePlan,
-  step: WorktreeStep | undefined,
-  body: () => Promise<T>,
-): Promise<T> {
-  await acquireStepLease(canonicalRoot, plan, step);
-  try {
-    return await body();
-  } finally {
-    await releaseStepLease(canonicalRoot, plan);
-  }
+  return containerDir;
 }
 
 async function computeCleanupBlocker(
@@ -1391,68 +1216,66 @@ export async function executeSshWorktreeOperation(
   }
 
   const plan = parsePlan(request['plan']);
-  let planCommonDir: string;
-  try {
-    planCommonDir = await fs.realpath(plan.commonDirectory);
-  } catch {
-    throw new SshWorktreeError(
-      'worktree_identity_conflict',
-      'Original Git common directory is unavailable.',
-    );
-  }
-  if (!isWithin(canonicalRoot, planCommonDir)) {
-    throw new SshWorktreeError(
-      'worktree_layout_unsupported',
-      'Git common directory must stay inside registered storage root.',
-    );
-  }
-  let checkWorktreeConfig = false;
-  if (operation !== 'worktree-prepare') {
-    checkWorktreeConfig = await requireSafeCommonConfig(planCommonDir);
-  }
 
-  if (operation === 'worktree-verify') {
-    if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
-      return { exists: false };
-    }
-    await requireMarker(canonicalRoot, plan);
-    const verified = await verifyTarget(
-      canonicalRoot,
-      plan,
-      request['savedIdentity'],
-      checkWorktreeConfig,
-    );
-    if (verified.exists) {
-      await requireCompletion(canonicalRoot, plan, verified);
-    }
-    return verified;
-  }
-
-  if (operation === 'worktree-prepare') {
-    const repoDir = resolveContainedPath(
-      canonicalRoot,
-      plan.repositoryRelative,
-    );
-    const repoTopReal = await fs.realpath(repoDir);
-    requireSeparateRepository(canonicalRoot, repoTopReal);
-    await requireSafeConfig(repoTopReal, planCommonDir);
-    const containerDir = resolveContainedPath(
-      canonicalRoot,
-      WORKTREE_CONTAINER,
-    );
-    await fs.mkdir(containerDir, { recursive: true });
-    const containerStat = await fs.lstat(containerDir);
-    if (containerStat.isSymbolicLink() || !containerStat.isDirectory()) {
+  if (operation === 'worktree-stop-proof') {
+    const step = parseWorktreeStep(request['step'], makeWorktreeError);
+    if (!step) {
       throw new SshWorktreeError(
-        'worktree_identity_conflict',
-        'Worktree container is not a real directory.',
+        'invalid_request',
+        'A worktree step is required.',
       );
     }
-    return await withStepLease(
-      canonicalRoot,
-      plan,
-      parseStep(request['step']),
-      async () => {
+    const containerDir = await ensureRealContainerDir(canonicalRoot);
+    const identity = request['identity'];
+    const hostId =
+      identity && typeof identity === 'object' && !Array.isArray(identity)
+        ? ((identity as Record<string, unknown>)['hostId'] ?? null)
+        : null;
+    return evaluateWorktreeStopProof({
+      containerDir,
+      worktreeId: plan.worktreeId,
+      step,
+      nodeId: typeof request['nodeId'] === 'string' ? request['nodeId'] : null,
+      hostId: typeof hostId === 'string' ? hostId : null,
+    });
+  }
+
+  const resolvePlanCommonDir = async (): Promise<string> => {
+    let dir: string;
+    try {
+      dir = await fs.realpath(plan.commonDirectory);
+    } catch {
+      throw new SshWorktreeError(
+        'worktree_identity_conflict',
+        'Original Git common directory is unavailable.',
+      );
+    }
+    if (!isWithin(canonicalRoot, dir)) {
+      throw new SshWorktreeError(
+        'worktree_layout_unsupported',
+        'Git common directory must stay inside registered storage root.',
+      );
+    }
+    return dir;
+  };
+
+  if (operation === 'worktree-prepare') {
+    const containerDir = await ensureRealContainerDir(canonicalRoot);
+    const step = parseWorktreeStep(request['step'], makeWorktreeError);
+    return await withWorktreeStepLease(
+      containerDir,
+      plan.worktreeId,
+      step,
+      makeWorktreeError,
+      async (tracker) => {
+        const planCommonDir = await resolvePlanCommonDir();
+        const repoDir = resolveContainedPath(
+          canonicalRoot,
+          plan.repositoryRelative,
+        );
+        const repoTopReal = await fs.realpath(repoDir);
+        requireSeparateRepository(canonicalRoot, repoTopReal);
+        await requireSafeConfig(repoTopReal, planCommonDir);
         const marker = markerPath(canonicalRoot, plan);
         const targetDir = resolveContainedPath(
           canonicalRoot,
@@ -1502,15 +1325,24 @@ export async function executeSshWorktreeOperation(
               'The allocated branch already exists; its contents were preserved.',
             );
           }
-          await runGit(repoDir, [
-            'worktree',
-            'add',
-            '-b',
-            plan.branch,
-            '--',
-            targetDir,
-            plan.baseCommit,
-          ]);
+          await runTrackedGit({
+            cwd: repoDir,
+            hardeningArgs: GIT_HARDENING_ARGS,
+            args: [
+              'worktree',
+              'add',
+              '-b',
+              plan.branch,
+              '--',
+              targetDir,
+              plan.baseCommit,
+            ],
+            env: gitEnv(),
+            timeoutMs: GIT_TIMEOUT_MS,
+            maxBuffer: GIT_MAX_BUFFER,
+            tracker,
+            makeError: makeWorktreeError,
+          });
           await inspectDirIdentity(
             resolveContainedPath(canonicalRoot, plan.cwdRelative),
           );
@@ -1546,35 +1378,31 @@ export async function executeSshWorktreeOperation(
     );
   }
 
-  if (operation === 'worktree-cleanup-blocker') {
-    const blocker = await computeCleanupBlocker(
-      canonicalRoot,
-      plan,
-      request['savedIdentity'],
-      checkWorktreeConfig,
-    );
-    return { blocker };
-  }
-
   if (operation === 'worktree-cleanup') {
-    if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
-      await removeIfPresent(markerPath(canonicalRoot, plan));
-      return { removed: true };
-    }
-    const blocker = await computeCleanupBlocker(
-      canonicalRoot,
-      plan,
-      request['savedIdentity'],
-      checkWorktreeConfig,
-    );
-    if (blocker) {
-      return { removed: false, blocker };
-    }
-    return await withStepLease(
-      canonicalRoot,
-      plan,
-      parseStep(request['step']),
-      async () => {
+    const containerDir = await ensureRealContainerDir(canonicalRoot);
+    const step = parseWorktreeStep(request['step'], makeWorktreeError);
+    return await withWorktreeStepLease(
+      containerDir,
+      plan.worktreeId,
+      step,
+      makeWorktreeError,
+      async (tracker) => {
+        const planCommonDir = await resolvePlanCommonDir();
+        const checkWorktreeConfig =
+          await requireSafeCommonConfig(planCommonDir);
+        if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
+          await removeIfPresent(markerPath(canonicalRoot, plan));
+          return { removed: true };
+        }
+        const blocker = await computeCleanupBlocker(
+          canonicalRoot,
+          plan,
+          request['savedIdentity'],
+          checkWorktreeConfig,
+        );
+        if (blocker) {
+          return { removed: false, blocker };
+        }
         const targetDir = resolveContainedPath(
           canonicalRoot,
           plan.worktreeRoot,
@@ -1586,66 +1414,55 @@ export async function executeSshWorktreeOperation(
         // sessions' registrations. A dangling registration is reported instead.
         // Removal runs against the original common directory so it still works
         // after the source checkout has been removed.
-        await runGit(canonicalRoot, [
-          `--git-dir=${planCommonDir}`,
-          'worktree',
-          'remove',
-          '--',
-          targetDir,
-        ]);
+        await runTrackedGit({
+          cwd: canonicalRoot,
+          hardeningArgs: GIT_HARDENING_ARGS,
+          args: [
+            `--git-dir=${planCommonDir}`,
+            'worktree',
+            'remove',
+            '--',
+            targetDir,
+          ],
+          env: gitEnv(),
+          timeoutMs: GIT_TIMEOUT_MS,
+          maxBuffer: GIT_MAX_BUFFER,
+          tracker,
+          makeError: makeWorktreeError,
+        });
         return { removed: true };
       },
     );
   }
 
-  if (operation === 'worktree-stop-proof') {
-    const step = parseStep(request['step']);
-    if (!step) {
-      throw new SshWorktreeError(
-        'invalid_request',
-        'A worktree step is required.',
-      );
+  const planCommonDir = await resolvePlanCommonDir();
+  const checkWorktreeConfig = await requireSafeCommonConfig(planCommonDir);
+
+  if (operation === 'worktree-verify') {
+    if (await neverCreated(canonicalRoot, plan, request['savedIdentity'])) {
+      return { exists: false };
     }
-    const leaseFile = stepLeasePath(canonicalRoot, plan);
-    const leasePresent = await existsNoFollow(leaseFile);
-    const lease = leasePresent ? await readStepLease(leaseFile) : null;
-    let stopped: boolean;
-    let reason: string;
-    if (!leasePresent) {
-      stopped = true;
-      reason = 'no-lease';
-    } else if (
-      lease === null ||
-      lease.execution !== step.execution ||
-      lease.generation !== step.generation
-    ) {
-      stopped = false;
-      reason = 'unbound-lease';
-    } else if (await stepProcessAlive(lease)) {
-      stopped = false;
-      reason = 'running';
-    } else {
-      stopped = true;
-      reason = 'process-gone';
+    await requireMarker(canonicalRoot, plan);
+    const verified = await verifyTarget(
+      canonicalRoot,
+      plan,
+      request['savedIdentity'],
+      checkWorktreeConfig,
+    );
+    if (verified.exists) {
+      await requireCompletion(canonicalRoot, plan, verified);
     }
-    const identity = request['identity'];
-    const hostId =
-      identity && typeof identity === 'object' && !Array.isArray(identity)
-        ? ((identity as Record<string, unknown>)['hostId'] ?? null)
-        : null;
-    return {
-      version: 1,
-      nodeId: typeof request['nodeId'] === 'string' ? request['nodeId'] : null,
-      platform: process.platform,
-      hostId: typeof hostId === 'string' ? hostId : null,
-      bootId: await currentBootId(),
-      worktreeId: plan.worktreeId,
-      generation: step.generation,
-      execution: step.execution,
-      stopped,
-      reason,
-      lease: lease ?? null,
-    };
+    return verified;
+  }
+
+  if (operation === 'worktree-cleanup-blocker') {
+    const blocker = await computeCleanupBlocker(
+      canonicalRoot,
+      plan,
+      request['savedIdentity'],
+      checkWorktreeConfig,
+    );
+    return { blocker };
   }
 
   throw new SshWorktreeError(

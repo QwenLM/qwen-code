@@ -183,14 +183,26 @@ public final class WorkspaceMaintenanceRecovery {
     }
 
     public static SessionWorktreeStore.Plan sessionWorktreePlan(JdbcTemplate jdbc, String tenant,
-            String maintenance) {
-        var rows = jdbc.queryForList("SELECT plan_json FROM ma_session_worktree WHERE tenant_id = ?"
-                + " AND worktree_id = ?", String.class, tenant, maintenance);
+            String operationId) {
+        var rows = jdbc.queryForList("SELECT worktree_id, plan_json FROM ma_session_worktree"
+                + " WHERE tenant_id = ? AND operation_id = ?", tenant, operationId);
         if (rows.size() != 1) {
             throw blocked();
         }
+        return parseWorktreePlan(rows.getFirst());
+    }
+
+    private static SessionWorktreeStore.Plan parseWorktreePlan(Map<String, Object> row) {
+        if (!(row.get("worktree_id") instanceof String worktreeId)
+                || !(row.get("plan_json") instanceof String encoded)) {
+            throw blocked();
+        }
         try {
-            return JSON.readValue(rows.getFirst(), SessionWorktreeStore.Plan.class);
+            var plan = JSON.readValue(encoded, SessionWorktreeStore.Plan.class);
+            if (!worktreeId.equals(plan.worktreeId())) {
+                throw blocked();
+            }
+            return plan;
         } catch (IOException | RuntimeException failure) {
             throw blocked();
         }
@@ -216,14 +228,26 @@ public final class WorkspaceMaintenanceRecovery {
     /**
      * Releases a held SSH worktree maintenance step once the original remote
      * node proved the step stopped. The proof must bind the registered node,
-     * the original execution and the generation; a control-plane restart alone
-     * is never accepted.
+     * the worktree, the operation ID, the original execution and the
+     * generation; a control-plane restart alone is never accepted.
      */
     public Map<String, Object> reconcileAfterSshStop(ContextBinding binding, String maintenance,
             long generation, String executionId, Map<String, Object> proof) {
         WorkspaceStorageKindGuard.requireFreshTransaction();
         return transaction.execute(status -> {
             WorkspaceStorageKindGuard.lockDomain(jdbc, binding.getTenantId());
+            var worktreeRows = jdbc.queryForList("SELECT worktree_id, plan_json FROM ma_session_worktree"
+                    + " WHERE tenant_id = ? AND operation_id = ? FOR UPDATE", binding.getTenantId(), maintenance);
+            if (worktreeRows.size() != 1) {
+                throw blocked();
+            }
+            var plan = parseWorktreePlan(worktreeRows.getFirst());
+            if (!plan.isSsh() || !binding.getTenantId().equals(plan.tenantId())
+                    || !binding.getWorkspaceId().equals(plan.workspaceId())
+                    || binding.getWorkspaceGeneration() != plan.workspaceGeneration()
+                    || !binding.getStorageId().equals(plan.storageId())) {
+                throw blocked();
+            }
             var operations = new WorkspaceOperations(jdbc, binding.getTenantId());
             var kind = kind(jdbc, binding, maintenance);
             if (kind != WorkspaceOperations.Kind.SESSION_WORKTREE) {
@@ -256,7 +280,8 @@ public final class WorkspaceMaintenanceRecovery {
                     || !"SSH_LOCAL".equals(held.get("storage_kind"))) {
                 throw blocked();
             }
-            requireRemoteStopped(binding, original, maintenance, generation, executionId, proof);
+            requireRemoteStopped(binding, original, maintenance, plan.worktreeId(), generation,
+                    executionId, proof);
             String proofTarget = maintenance + ":" + generation + ":" + executionId + ":stopped";
             byte[] evidence = bytes(WorkspaceOperations.values("schemaVersion", 1,
                     "kind", "ssh-remote-stop", "original", original, "proof", proof));
@@ -282,7 +307,8 @@ public final class WorkspaceMaintenanceRecovery {
     }
 
     private void requireRemoteStopped(ContextBinding binding, Map<String, Object> original,
-            String maintenance, long generation, String executionId, Map<String, Object> proof) {
+            String maintenance, String worktreeId, long generation, String executionId,
+            Map<String, Object> proof) {
         if (proof == null || !Boolean.TRUE.equals(proof.get("stopped"))
                 || !(proof.get("version") instanceof Number version) || version.intValue() != 1
                 || !(proof.get("nodeId") instanceof String nodeId) || !nodeId.equals(sshNodeId(binding))
@@ -291,14 +317,17 @@ public final class WorkspaceMaintenanceRecovery {
                 || !hostId.equals(mount.get("mount_host_id"))
                 || !(proof.get("generation") instanceof Number saved) || saved.longValue() != generation
                 || !executionId.equals(proof.get("execution"))
-                || !maintenance.equals(proof.get("worktreeId"))) {
+                || !worktreeId.equals(proof.get("worktreeId"))
+                || !maintenance.equals(proof.get("operationId"))) {
             throw blocked();
         }
         Object lease = proof.get("lease");
         if (lease instanceof Map<?, ?> held) {
             if (!executionId.equals(held.get("execution"))
                     || !(held.get("generation") instanceof Number leaseGeneration)
-                    || leaseGeneration.longValue() != generation) {
+                    || leaseGeneration.longValue() != generation
+                    || !worktreeId.equals(held.get("worktreeId"))
+                    || !maintenance.equals(held.get("operationId"))) {
                 throw blocked();
             }
         }

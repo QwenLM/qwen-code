@@ -1,0 +1,987 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash, randomBytes } from 'node:crypto';
+import * as fsSync from 'node:fs';
+import * as fs from 'node:fs/promises';
+import path from 'node:path';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
+
+export interface WorktreeStep {
+  operationId?: string;
+  generation: number;
+  execution: string;
+}
+
+export type StepState = 'active' | 'completed' | 'fenced';
+export type GitStepState = 'idle' | 'spawning' | 'running' | 'exited';
+
+export interface StepRecord {
+  version: 1;
+  state: StepState;
+  worktreeId: string;
+  operationId: string | null;
+  generation: number | null;
+  execution: string | null;
+  pid: number;
+  bootId: string | null;
+  processStart: string | null;
+  gitState: GitStepState;
+  gitPid: number | null;
+  gitPgid: number | null;
+  gitStart: string | null;
+}
+
+export interface StepGitTracker {
+  setGitSpawning(): void;
+  setGitRunning(gitPid: number, gitStart: string | null): void;
+  setGitIdle(): void;
+  setGitExited(): void;
+  markGitStillLive(): void;
+}
+
+export type StepErrorFactory = (
+  code: string,
+  message: string,
+  retryable?: boolean,
+) => Error;
+
+export function parseWorktreeStep(
+  value: unknown,
+  makeError: StepErrorFactory,
+): WorktreeStep | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw makeError('invalid_request', 'Invalid worktree step.');
+  }
+  const raw = value as Record<string, unknown>;
+  const generation = raw['generation'];
+  const execution = raw['execution'];
+  const operationId = raw['operationId'];
+  if (
+    typeof generation !== 'number' ||
+    !Number.isSafeInteger(generation) ||
+    generation <= 0 ||
+    typeof execution !== 'string' ||
+    execution.length === 0 ||
+    execution.length > 128
+  ) {
+    throw makeError('invalid_request', 'Invalid worktree step.');
+  }
+  if (
+    operationId !== undefined &&
+    operationId !== null &&
+    (typeof operationId !== 'string' ||
+      operationId.length === 0 ||
+      operationId.length > 128)
+  ) {
+    throw makeError('invalid_request', 'Invalid worktree step.');
+  }
+  return typeof operationId === 'string'
+    ? { operationId, generation, execution }
+    : { generation, execution };
+}
+
+export function stepLeasePath(
+  containerDir: string,
+  worktreeId: string,
+): string {
+  return path.join(containerDir, `${worktreeId}.step`);
+}
+
+export function stepRecordPath(
+  containerDir: string,
+  worktreeId: string,
+  step: WorktreeStep,
+): string {
+  const digest = createHash('sha256')
+    .update(
+      `${worktreeId}\0${step.operationId ?? ''}\0${step.generation}\0${step.execution}`,
+    )
+    .digest('hex')
+    .slice(0, 32);
+  return path.join(containerDir, `${worktreeId}.step.${digest}`);
+}
+
+async function existsNoFollow(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function removeIfPresent(file: string): Promise<void> {
+  try {
+    await fs.unlink(file);
+  } catch {
+    // Absent already.
+  }
+}
+
+function fsyncDirectorySync(dir: string): void {
+  let fd: number | undefined;
+  try {
+    fd = fsSync.openSync(dir, 'r');
+    fsSync.fsyncSync(fd);
+  } catch {
+    // Best-effort on filesystems that do not support directory fsync.
+  } finally {
+    if (fd !== undefined) {
+      try {
+        fsSync.closeSync(fd);
+      } catch {
+        // Ignore close error.
+      }
+    }
+  }
+}
+
+function writeTempSyncedSync(
+  dir: string,
+  prefix: string,
+  content: string,
+): string {
+  const tmp = path.join(
+    dir,
+    `.${prefix}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`,
+  );
+  const fd = fsSync.openSync(tmp, 'wx', 0o600);
+  try {
+    fsSync.writeFileSync(fd, content, 'utf8');
+    fsSync.fsyncSync(fd);
+  } catch (error) {
+    try {
+      fsSync.closeSync(fd);
+    } catch {
+      // Ignore close error.
+    }
+    try {
+      fsSync.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup error.
+    }
+    throw error;
+  }
+  fsSync.closeSync(fd);
+  return tmp;
+}
+
+// Kernel-atomic exclusive creation: any reader observing `target` sees the
+// complete, fsynced JSON rather than an empty or half-written file.
+function writeFileAtomicExclusiveSync(target: string, content: string): void {
+  const dir = path.dirname(target);
+  const tmp = writeTempSyncedSync(dir, 'step', content);
+  try {
+    fsSync.linkSync(tmp, target);
+    fsyncDirectorySync(dir);
+  } finally {
+    try {
+      fsSync.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup error.
+    }
+  }
+}
+
+function writeFileAtomicReplaceSync(target: string, content: string): void {
+  const dir = path.dirname(target);
+  const tmp = writeTempSyncedSync(dir, 'step', content);
+  try {
+    fsSync.renameSync(tmp, target);
+    fsyncDirectorySync(dir);
+  } catch (error) {
+    try {
+      fsSync.unlinkSync(tmp);
+    } catch {
+      // Ignore cleanup error.
+    }
+    throw error;
+  }
+}
+
+function readLinuxProcStatSync(pid: number): {
+  state: string;
+  pgrp: number | null;
+  startTime: string | null;
+} | null {
+  try {
+    const stat = fsSync.readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const close = stat.lastIndexOf(')');
+    if (close < 0) return null;
+    const fields = stat
+      .slice(close + 1)
+      .trim()
+      .split(/\s+/);
+    const parsedPgrp = Number(fields[2]);
+    return {
+      state: fields[0] ?? '',
+      pgrp: Number.isInteger(parsedPgrp) && parsedPgrp > 0 ? parsedPgrp : null,
+      startTime: fields[19] ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function linuxProcessGroupHasLiveMemberSync(pgid: number): boolean {
+  let entries: string[];
+  try {
+    entries = fsSync.readdirSync('/proc');
+  } catch {
+    return true;
+  }
+  for (const entry of entries) {
+    if (!/^[0-9]+$/.test(entry)) continue;
+    const info = readLinuxProcStatSync(Number(entry));
+    if (
+      info !== null &&
+      info.pgrp === pgid &&
+      info.state !== 'Z' &&
+      info.state !== 'X'
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export async function currentBootId(): Promise<string | null> {
+  try {
+    if (process.platform === 'linux') {
+      return (
+        await fs.readFile('/proc/sys/kernel/random/boot_id', 'utf8')
+      ).trim();
+    }
+    if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync(
+        'sysctl',
+        ['-n', 'kern.boottime'],
+        { timeout: 5_000 },
+      );
+      return stdout.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function processStartTimeSync(pid: number): string | null {
+  try {
+    if (process.platform === 'linux') {
+      return readLinuxProcStatSync(pid)?.startTime ?? null;
+    }
+    if (process.platform === 'darwin') {
+      const stdout = execFileSync('ps', ['-p', String(pid), '-o', 'lstart='], {
+        encoding: 'utf8',
+        timeout: 5_000,
+      });
+      return stdout.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function processStartTime(pid: number): Promise<string | null> {
+  try {
+    if (process.platform === 'linux') {
+      return readLinuxProcStatSync(pid)?.startTime ?? null;
+    }
+    if (process.platform === 'darwin') {
+      const { stdout } = await execFileAsync(
+        'ps',
+        ['-p', String(pid), '-o', 'lstart='],
+        { timeout: 5_000 },
+      );
+      return stdout.trim() || null;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+async function singleProcessAlive(
+  pid: number,
+  expectedStart: string | null,
+): Promise<boolean> {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(pid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      return false;
+    }
+    return true;
+  }
+  if (process.platform === 'linux') {
+    const info = readLinuxProcStatSync(pid);
+    if (info !== null) {
+      if (info.state === 'Z' || info.state === 'X') {
+        return false;
+      }
+      if (
+        expectedStart !== null &&
+        expectedStart.length > 0 &&
+        info.startTime !== null &&
+        info.startTime !== expectedStart
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+  if (expectedStart !== null && expectedStart.length > 0) {
+    const actualStart = await processStartTime(pid);
+    if (actualStart !== null && actualStart !== expectedStart) {
+      return false;
+    }
+  }
+  return true;
+}
+
+async function processGroupAlive(
+  pgid: number,
+  leaderPid: number | null,
+  leaderStart: string | null,
+): Promise<boolean> {
+  if (!Number.isInteger(pgid) || pgid <= 0) {
+    return false;
+  }
+  try {
+    process.kill(-pgid, 0);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+      return false;
+    }
+    return true;
+  }
+  // POSIX kernels cannot reuse `pgid` as a PID while any member of the old
+  // process group still exists. The only way an unrelated group can share
+  // `pgid` is if the leader PID now exists with a different start time.
+  if (
+    leaderPid !== null &&
+    leaderPid === pgid &&
+    leaderStart !== null &&
+    leaderStart.length > 0
+  ) {
+    if (process.platform === 'linux') {
+      const info = readLinuxProcStatSync(leaderPid);
+      if (info !== null) {
+        if (info.startTime !== null && info.startTime !== leaderStart) {
+          return false;
+        }
+        // In minimal containers without a reaping PID 1, an exited Git leader
+        // can remain as a zombie (Z) so kill(-pgid, 0) still returns 0 even
+        // though no live process can write. Only report alive if a non-zombie
+        // member still belongs to the group.
+        if (info.state === 'Z' || info.state === 'X') {
+          return linuxProcessGroupHasLiveMemberSync(pgid);
+        }
+      }
+    } else {
+      const actualStart = await processStartTime(leaderPid);
+      if (actualStart !== null && actualStart !== leaderStart) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+async function waitForProcessGroupExit(
+  pgid: number,
+  leaderPid: number | null,
+  leaderStart: string | null,
+  timeoutMs: number,
+): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (await processGroupAlive(pgid, leaderPid, leaderStart)) {
+    if (Date.now() >= deadline) {
+      return false;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  return true;
+}
+
+async function readStepRecord(file: string): Promise<StepRecord | null> {
+  try {
+    const stat = await fs.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64 * 1024) {
+      return null;
+    }
+    const value = JSON.parse(await fs.readFile(file, 'utf8')) as Partial<
+      Record<keyof StepRecord, unknown>
+    >;
+    if (!value || typeof value !== 'object') return null;
+    const state: StepState =
+      value.state === 'completed' || value.state === 'fenced'
+        ? value.state
+        : 'active';
+    const gitState: GitStepState =
+      value.gitState === 'spawning' ||
+      value.gitState === 'running' ||
+      value.gitState === 'exited'
+        ? value.gitState
+        : 'idle';
+    return {
+      version: 1,
+      state,
+      worktreeId: String(value.worktreeId ?? ''),
+      operationId:
+        typeof value.operationId === 'string' ? value.operationId : null,
+      generation:
+        typeof value.generation === 'number' ? value.generation : null,
+      execution: typeof value.execution === 'string' ? value.execution : null,
+      pid: typeof value.pid === 'number' ? value.pid : 0,
+      bootId: typeof value.bootId === 'string' ? value.bootId : null,
+      processStart:
+        typeof value.processStart === 'string' ? value.processStart : null,
+      gitState,
+      gitPid: typeof value.gitPid === 'number' ? value.gitPid : null,
+      gitPgid: typeof value.gitPgid === 'number' ? value.gitPgid : null,
+      gitStart: typeof value.gitStart === 'string' ? value.gitStart : null,
+    };
+  } catch {
+    return null;
+  }
+}
+
+type StepLivenessResult =
+  | {
+      alive: false;
+      reason: 'host-rebooted' | 'process-gone' | 'completed' | 'fenced';
+      record: StepRecord;
+    }
+  | {
+      alive: true;
+      reason:
+        | 'running'
+        | 'git-running'
+        | 'git-pid-unrecorded'
+        | 'unreadable-lease';
+      record: StepRecord | null;
+    };
+
+async function checkStepLiveness(
+  file: string,
+  initial: StepRecord,
+): Promise<StepLivenessResult> {
+  const bootId = await currentBootId();
+  if (
+    bootId !== null &&
+    initial.bootId !== null &&
+    initial.bootId.length > 0 &&
+    bootId !== initial.bootId
+  ) {
+    return { alive: false, reason: 'host-rebooted', record: initial };
+  }
+  if (initial.state === 'completed' || initial.state === 'fenced') {
+    if (
+      initial.gitPgid !== null &&
+      (await processGroupAlive(
+        initial.gitPgid,
+        initial.gitPid,
+        initial.gitStart,
+      ))
+    ) {
+      return { alive: true, reason: 'git-running', record: initial };
+    }
+    return { alive: false, reason: initial.state, record: initial };
+  }
+  if (await singleProcessAlive(initial.pid, initial.processStart)) {
+    return { alive: true, reason: 'running', record: initial };
+  }
+  // Parent bootstrap process is now proven dead and can no longer write to
+  // `file`. Re-read `file` from disk so a transition into `spawning` or
+  // `running(gitPgid)` that happened between the first read and parent exit
+  // is guaranteed to be observed.
+  const latest = (await existsNoFollow(file))
+    ? await readStepRecord(file)
+    : initial;
+  if (latest === null) {
+    return { alive: true, reason: 'unreadable-lease', record: null };
+  }
+  if (latest.state === 'completed' || latest.state === 'fenced') {
+    if (
+      latest.gitPgid !== null &&
+      (await processGroupAlive(latest.gitPgid, latest.gitPid, latest.gitStart))
+    ) {
+      return { alive: true, reason: 'git-running', record: latest };
+    }
+    return { alive: false, reason: latest.state, record: latest };
+  }
+  if (
+    latest.gitState === 'spawning' ||
+    (latest.gitState === 'running' && latest.gitPgid === null)
+  ) {
+    return { alive: true, reason: 'git-pid-unrecorded', record: latest };
+  }
+  if (
+    latest.gitPgid !== null &&
+    (await processGroupAlive(latest.gitPgid, latest.gitPid, latest.gitStart))
+  ) {
+    return { alive: true, reason: 'git-running', record: latest };
+  }
+  return { alive: false, reason: 'process-gone', record: latest };
+}
+
+function matchesStep(
+  record: StepRecord,
+  worktreeId: string,
+  step: WorktreeStep,
+): boolean {
+  if (
+    record.worktreeId !== worktreeId ||
+    record.generation !== step.generation ||
+    record.execution !== step.execution
+  ) {
+    return false;
+  }
+  if (
+    step.operationId !== undefined &&
+    record.operationId !== step.operationId
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export async function runTrackedGit(options: {
+  cwd: string;
+  hardeningArgs: readonly string[];
+  args: string[];
+  env: NodeJS.ProcessEnv;
+  timeoutMs: number;
+  maxBuffer: number;
+  tracker: StepGitTracker;
+  makeError: StepErrorFactory;
+  trimOutput?: boolean;
+}): Promise<string> {
+  const {
+    cwd,
+    hardeningArgs,
+    args,
+    env,
+    timeoutMs,
+    maxBuffer,
+    tracker,
+    makeError,
+    trimOutput = true,
+  } = options;
+  tracker.setGitSpawning();
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn('git', [...hardeningArgs, ...args], {
+      cwd,
+      env,
+      detached: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const gitPid =
+      typeof child.pid === 'number' && child.pid > 0 ? child.pid : null;
+    let gitStart: string | null = null;
+    if (gitPid !== null) {
+      gitStart = processStartTimeSync(gitPid);
+      tracker.setGitRunning(gitPid, gitStart);
+    }
+
+    const stdoutChunks: Buffer[] = [];
+    const stderrChunks: Buffer[] = [];
+    let totalBytes = 0;
+    let settled = false;
+    let failedReason: string | null = null;
+
+    const killGroup = () => {
+      if (gitPid === null) return;
+      try {
+        process.kill(-gitPid, 'SIGKILL');
+      } catch {
+        // Process group already gone.
+      }
+    };
+
+    const settleWithGroupCheck = (
+      errorMessage: string | null,
+      stdoutText?: string,
+    ) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void (async () => {
+        if (gitPid !== null) {
+          const exited = await waitForProcessGroupExit(
+            gitPid,
+            gitPid,
+            gitStart,
+            250,
+          );
+          if (exited) {
+            tracker.setGitExited();
+          } else {
+            tracker.markGitStillLive();
+          }
+        } else {
+          tracker.setGitIdle();
+        }
+        if (errorMessage !== null) {
+          reject(makeError('worktree_git_failed', errorMessage));
+        } else {
+          resolve(stdoutText ?? '');
+        }
+      })();
+    };
+
+    const timer = setTimeout(() => {
+      failedReason = `git ${args[0] ?? ''} timed out after ${timeoutMs}ms`;
+      killGroup();
+    }, timeoutMs);
+
+    child.stdout.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        failedReason = `git ${args[0] ?? ''} exceeded output buffer limit`;
+        killGroup();
+        return;
+      }
+      stdoutChunks.push(chunk);
+    });
+
+    child.stderr.on('data', (chunk: Buffer) => {
+      totalBytes += chunk.length;
+      if (totalBytes > maxBuffer) {
+        failedReason = `git ${args[0] ?? ''} exceeded output buffer limit`;
+        killGroup();
+        return;
+      }
+      stderrChunks.push(chunk);
+    });
+
+    child.on('error', (error) => {
+      settleWithGroupCheck(error.message);
+    });
+
+    child.on('close', (code, signal) => {
+      if (failedReason !== null) {
+        settleWithGroupCheck(failedReason);
+        return;
+      }
+      if (code !== 0 || signal !== null) {
+        const stderr = Buffer.concat(stderrChunks).toString('utf8').trim();
+        settleWithGroupCheck(
+          stderr || `git ${args[0] ?? ''} exited with ${signal ?? code}`,
+        );
+        return;
+      }
+      const stdout = Buffer.concat(stdoutChunks).toString('utf8');
+      settleWithGroupCheck(null, trimOutput ? stdout.trim() : stdout);
+    });
+  });
+}
+
+export async function withWorktreeStepLease<T>(
+  containerDir: string,
+  worktreeId: string,
+  step: WorktreeStep | undefined,
+  makeError: StepErrorFactory,
+  body: (tracker: StepGitTracker) => Promise<T>,
+): Promise<T> {
+  const leaseFile = stepLeasePath(containerDir, worktreeId);
+  const recordFile =
+    step !== undefined ? stepRecordPath(containerDir, worktreeId, step) : null;
+  let record: StepRecord = {
+    version: 1,
+    state: 'active',
+    worktreeId,
+    operationId: step?.operationId ?? null,
+    generation: step?.generation ?? null,
+    execution: step?.execution ?? null,
+    pid: process.pid,
+    bootId: await currentBootId(),
+    processStart: processStartTimeSync(process.pid),
+    gitState: 'idle',
+    gitPid: null,
+    gitPgid: null,
+    gitStart: null,
+  };
+
+  // Atomically claim this execution BEFORE any Git call. If stop-proof already
+  // fenced this step, `linkSync` fails with EEXIST and a delayed request exits
+  // without reading config or mutating anything.
+  if (recordFile !== null) {
+    try {
+      writeFileAtomicExclusiveSync(recordFile, JSON.stringify(record));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      const existing = await readStepRecord(recordFile);
+      if (existing !== null && existing.state === 'active') {
+        throw makeError(
+          'worktree_git_busy',
+          'Another worktree operation is still running.',
+        );
+      }
+      throw makeError(
+        'worktree_step_fenced',
+        'This worktree step was already fenced or completed.',
+      );
+    }
+  }
+
+  let ownsLeaseFile = false;
+  let gitGroupStillLive = false;
+
+  const persistCurrent = () => {
+    const serialized = JSON.stringify(record);
+    if (recordFile !== null) {
+      writeFileAtomicReplaceSync(recordFile, serialized);
+    }
+    if (ownsLeaseFile) {
+      writeFileAtomicReplaceSync(leaseFile, serialized);
+    }
+  };
+
+  const tracker: StepGitTracker = {
+    setGitSpawning() {
+      record = {
+        ...record,
+        gitState: 'spawning',
+        gitPid: null,
+        gitPgid: null,
+        gitStart: null,
+      };
+      persistCurrent();
+    },
+    setGitRunning(gitPid, gitStart) {
+      record = {
+        ...record,
+        gitState: 'running',
+        gitPid,
+        gitPgid: gitPid,
+        gitStart,
+      };
+      persistCurrent();
+    },
+    setGitIdle() {
+      record = {
+        ...record,
+        gitState: 'idle',
+        gitPid: null,
+        gitPgid: null,
+        gitStart: null,
+      };
+      persistCurrent();
+    },
+    setGitExited() {
+      record = {
+        ...record,
+        gitState: 'exited',
+        gitPid: null,
+        gitPgid: null,
+        gitStart: null,
+      };
+      persistCurrent();
+    },
+    markGitStillLive() {
+      gitGroupStillLive = true;
+    },
+  };
+
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        writeFileAtomicExclusiveSync(leaseFile, JSON.stringify(record));
+        ownsLeaseFile = true;
+        break;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        const existing = await readStepRecord(leaseFile);
+        if (existing === null) {
+          throw makeError(
+            'worktree_git_busy',
+            'Another worktree operation holds an unreadable lease.',
+          );
+        }
+        const liveness = await checkStepLiveness(leaseFile, existing);
+        if (liveness.alive) {
+          throw makeError(
+            'worktree_git_busy',
+            'Another worktree operation is still running.',
+          );
+        }
+        await removeIfPresent(leaseFile);
+      }
+    }
+    if (!ownsLeaseFile) {
+      throw makeError(
+        'worktree_git_busy',
+        'The worktree step lease could not be acquired.',
+      );
+    }
+    return await body(tracker);
+  } finally {
+    if (!gitGroupStillLive) {
+      if (recordFile !== null) {
+        record = {
+          ...record,
+          state: 'completed',
+          gitState: 'exited',
+          gitPid: null,
+          gitPgid: null,
+          gitStart: null,
+        };
+        try {
+          writeFileAtomicReplaceSync(recordFile, JSON.stringify(record));
+        } catch {
+          // Best-effort final transition.
+        }
+      }
+      if (ownsLeaseFile) {
+        const current = await readStepRecord(leaseFile);
+        if (
+          current === null ||
+          (current.pid === process.pid &&
+            current.execution === record.execution)
+        ) {
+          await removeIfPresent(leaseFile);
+        }
+      }
+    }
+  }
+}
+
+export async function evaluateWorktreeStopProof(options: {
+  containerDir: string;
+  worktreeId: string;
+  step: WorktreeStep;
+  nodeId: string | null;
+  hostId: string | null;
+}): Promise<Record<string, unknown>> {
+  const { containerDir, worktreeId, step, nodeId, hostId } = options;
+  const bootId = await currentBootId();
+  const recordFile = stepRecordPath(containerDir, worktreeId, step);
+  const leaseFile = stepLeasePath(containerDir, worktreeId);
+
+  const buildProof = (
+    stopped: boolean,
+    reason: string,
+    lease: StepRecord | null,
+  ): Record<string, unknown> => ({
+    version: 1,
+    nodeId,
+    platform: process.platform,
+    hostId,
+    bootId,
+    worktreeId,
+    operationId: step.operationId ?? null,
+    generation: step.generation,
+    execution: step.execution,
+    stopped,
+    reason,
+    lease,
+  });
+
+  const fencedRecord: StepRecord = {
+    version: 1,
+    state: 'fenced',
+    worktreeId,
+    operationId: step.operationId ?? null,
+    generation: step.generation,
+    execution: step.execution,
+    pid: 0,
+    bootId,
+    processStart: null,
+    gitState: 'idle',
+    gitPid: null,
+    gitPgid: null,
+    gitStart: null,
+  };
+
+  let createdFence = false;
+  try {
+    writeFileAtomicExclusiveSync(recordFile, JSON.stringify(fencedRecord));
+    createdFence = true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  }
+
+  const checkActiveLeaseFile = async (): Promise<Record<
+    string,
+    unknown
+  > | null> => {
+    if (!(await existsNoFollow(leaseFile))) {
+      return null;
+    }
+    const active = await readStepRecord(leaseFile);
+    if (active === null) {
+      return buildProof(false, 'unreadable-lease', null);
+    }
+    if (!matchesStep(active, worktreeId, step)) {
+      return buildProof(false, 'unbound-lease', active);
+    }
+    const activeLiveness = await checkStepLiveness(leaseFile, active);
+    if (activeLiveness.alive) {
+      return buildProof(false, activeLiveness.reason, activeLiveness.record);
+    }
+    await removeIfPresent(leaseFile);
+    return buildProof(true, activeLiveness.reason, activeLiveness.record);
+  };
+
+  if (createdFence) {
+    const leaseOutcome = await checkActiveLeaseFile();
+    if (leaseOutcome !== null) {
+      return leaseOutcome;
+    }
+    return buildProof(true, 'fenced', null);
+  }
+
+  const existing = await readStepRecord(recordFile);
+  if (existing === null) {
+    return buildProof(false, 'unreadable-lease', null);
+  }
+  if (!matchesStep(existing, worktreeId, step)) {
+    return buildProof(false, 'unbound-lease', existing);
+  }
+  const liveness = await checkStepLiveness(recordFile, existing);
+  if (liveness.alive) {
+    return buildProof(false, liveness.reason, liveness.record);
+  }
+  if (liveness.record.state === 'fenced') {
+    const leaseOutcome = await checkActiveLeaseFile();
+    if (leaseOutcome !== null) {
+      return leaseOutcome;
+    }
+  }
+  if (liveness.record.state === 'active') {
+    const settled: StepRecord = {
+      ...liveness.record,
+      state: 'fenced',
+      gitState: 'exited',
+      gitPid: null,
+      gitPgid: null,
+      gitStart: null,
+    };
+    writeFileAtomicReplaceSync(recordFile, JSON.stringify(settled));
+    if (await existsNoFollow(leaseFile)) {
+      const currentLease = await readStepRecord(leaseFile);
+      if (
+        currentLease !== null &&
+        matchesStep(currentLease, worktreeId, step)
+      ) {
+        await removeIfPresent(leaseFile);
+      }
+    }
+  }
+  return buildProof(true, liveness.reason, liveness.record);
+}

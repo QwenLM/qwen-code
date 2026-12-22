@@ -78,7 +78,8 @@ public final class WorkspaceMaintenanceRecoveryMain {
             if (!plan.isSsh() || !tenant.equals(plan.tenantId())
                     || !args[2].equals(plan.workspaceId())
                     || Long.parseLong(args[3]) != plan.workspaceGeneration()
-                    || !args[4].equals(plan.storageId())) {
+                    || !args[4].equals(plan.storageId())
+                    || !args[5].equals(plan.root())) {
                 throw new IllegalArgumentException("The Session worktree does not match the given scope.");
             }
             var binding = SessionWorktreeStore.storageBinding(plan);
@@ -92,7 +93,7 @@ public final class WorkspaceMaintenanceRecoveryMain {
                 var sshService = new SshWorkspaceService(properties, sshStore, connections,
                         Clock.systemUTC());
                 var sshWorktrees = new SshSessionWorktreeOperations(sshService);
-                var proof = sshWorktrees.stopProof(binding, plan, generation, execution);
+                var proof = sshWorktrees.stopProof(binding, plan, maintenance, generation, execution);
                 var result = recovery.reconcileAfterSshStop(binding, maintenance, generation,
                         execution, proof);
                 System.out.println(new ObjectMapper().writeValueAsString(result));

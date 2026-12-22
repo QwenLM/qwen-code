@@ -378,24 +378,28 @@ class SshSessionWorktreeTest {
         connections.failure = null;
 
         var binding = SessionWorktreeStore.storageBinding(plan);
+        assertThat(WorkspaceMaintenanceRecovery.sessionWorktreePlan(jdbc, TENANT, blocked.operationId()).worktreeId())
+                .isEqualTo(plan.worktreeId());
         var recovery = new WorkspaceMaintenanceRecovery(jdbc, txManager, null);
-        var execution = recovery.pendingSshExecution(binding, plan.worktreeId(), blocked.generation());
-        var proof = sshWorktrees.stopProof(binding, plan, blocked.generation(), execution);
+        var execution = recovery.pendingSshExecution(binding, blocked.operationId(), blocked.generation());
+        var proof = sshWorktrees.stopProof(binding, plan, blocked.operationId(), blocked.generation(), execution);
 
         for (var forged : List.of(
                 withEntry(proof, "hostId", "host-other"),
                 withEntry(proof, "nodeId", "node-other"),
+                withEntry(proof, "operationId", "op-other"),
+                withEntry(proof, "worktreeId", "wt-other"),
                 withEntry(proof, "execution", "exec-other"),
                 withEntry(proof, "generation", blocked.generation() + 1),
                 withEntry(proof, "stopped", false))) {
-            assertThatThrownBy(() -> recovery.reconcileAfterSshStop(binding, plan.worktreeId(),
+            assertThatThrownBy(() -> recovery.reconcileAfterSshStop(binding, blocked.operationId(),
                     blocked.generation(), execution, forged))
                     .isInstanceOf(RuntimeBrokerException.class);
         }
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE holder_id IS NOT NULL",
                 Long.class)).isEqualTo(1L);
 
-        var reconciled = recovery.reconcileAfterSshStop(binding, plan.worktreeId(),
+        var reconciled = recovery.reconcileAfterSshStop(binding, blocked.operationId(),
                 blocked.generation(), execution, proof);
         assertThat(reconciled.get("state")).isEqualTo("STOPPED");
         assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE holder_id IS NOT NULL",
@@ -407,6 +411,75 @@ class SshSessionWorktreeTest {
         worktreeService.drive(due.getFirst());
         assertThat(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false).state())
                 .isEqualTo("READY");
+    }
+
+    @Test
+    void sshCleanupLostResponseRecoversViaOperationIdToRemoved() {
+        var selection = new WorkspaceSelection(WORKSPACE_ID, ".");
+        var plan = worktreeService.preflight(TENANT, ACTOR, selection, new SessionWorktreeService.Request("main"));
+        var source = worktreeStore.source(TENANT, ACTOR, selection);
+        worktreeStore.admit(TENANT, ACTOR, SESSION_ID, plan, source.resolved());
+        worktreeService.drive(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false));
+        assertThat(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false).state())
+                .isEqualTo("READY");
+
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, SESSION_ID);
+        var removing = worktreeStore.cleanup(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), "cleanup-key-1");
+        String cleanupOpId = removing.operationId();
+        assertThat(cleanupOpId).isNotEqualTo(plan.worktreeId());
+
+        connections.failure = new RuntimeBrokerException(503, "ssh_runtime_outcome_unknown", "lost", true);
+        worktreeService.drive(removing);
+        var blocked = worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false);
+        assertThat(blocked.state()).isEqualTo("BLOCKED");
+        assertThat(blocked.errorCode()).isEqualTo("maintenance_stop_unverified");
+        assertThat(blocked.operationId()).isEqualTo(cleanupOpId);
+        assertThat(jdbc.queryForObject("SELECT maintenance_id FROM ma_storage_owner WHERE holder_id IS NOT NULL",
+                String.class)).isEqualTo(cleanupOpId);
+        connections.failure = null;
+
+        var binding = SessionWorktreeStore.storageBinding(plan);
+        var recovery = new WorkspaceMaintenanceRecovery(jdbc, txManager, null);
+
+        // Passing worktreeId instead of the cleanup operationId must fail closed.
+        assertThatThrownBy(() -> WorkspaceMaintenanceRecovery.sessionWorktreePlan(jdbc, TENANT, plan.worktreeId()))
+                .isInstanceOf(RuntimeBrokerException.class);
+        assertThatThrownBy(() -> recovery.pendingSshExecution(binding, plan.worktreeId(), blocked.generation()))
+                .isInstanceOf(RuntimeBrokerException.class);
+
+        // Passing cleanup operationId resolves the plan, fetches a proof bound
+        // to both worktreeId and cleanupOpId, and releases the maintenance hold.
+        var resolvedPlan = WorkspaceMaintenanceRecovery.sessionWorktreePlan(jdbc, TENANT, cleanupOpId);
+        assertThat(resolvedPlan.worktreeId()).isEqualTo(plan.worktreeId());
+        var execution = recovery.pendingSshExecution(binding, cleanupOpId, blocked.generation());
+        var proof = sshWorktrees.stopProof(binding, resolvedPlan, cleanupOpId, blocked.generation(), execution);
+        assertThat(proof.get("worktreeId")).isEqualTo(plan.worktreeId());
+        assertThat(proof.get("operationId")).isEqualTo(cleanupOpId);
+
+        for (var forged : List.of(
+                withEntry(proof, "worktreeId", cleanupOpId),
+                withEntry(proof, "operationId", plan.worktreeId()),
+                withEntry(proof, "hostId", "host-other"),
+                withEntry(proof, "stopped", false))) {
+            assertThatThrownBy(() -> recovery.reconcileAfterSshStop(binding, cleanupOpId,
+                    blocked.generation(), execution, forged))
+                    .isInstanceOf(RuntimeBrokerException.class);
+        }
+
+        var reconciled = recovery.reconcileAfterSshStop(binding, cleanupOpId,
+                blocked.generation(), execution, proof);
+        assertThat(reconciled.get("state")).isEqualTo("STOPPED");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_storage_owner WHERE holder_id IS NOT NULL",
+                Long.class)).isZero();
+
+        worktreeStore.resumeStopped();
+        var due = worktreeStore.due();
+        assertThat(due).hasSize(1);
+        assertThat(due.getFirst().state()).isEqualTo("REMOVING");
+        worktreeService.drive(due.getFirst());
+        assertThat(worktreeStore.get(TENANT, ACTOR, WORKSPACE_ID, plan.worktreeId(), false).state())
+                .isEqualTo("REMOVED");
     }
 
     private static Map<String, Object> withEntry(Map<String, Object> source, String key, Object value) {
@@ -529,6 +602,7 @@ class SshSessionWorktreeTest {
                             Map.entry("hostId", "host-build-01"),
                             Map.entry("bootId", "boot-1"),
                             Map.entry("worktreeId", String.valueOf(plan.get("worktreeId"))),
+                            Map.entry("operationId", String.valueOf(step.get("operationId"))),
                             Map.entry("generation", step.get("generation")),
                             Map.entry("execution", String.valueOf(step.get("execution"))),
                             Map.entry("stopped", true),
@@ -536,6 +610,7 @@ class SshSessionWorktreeTest {
                             Map.entry("lease", Map.of(
                                     "version", 1,
                                     "worktreeId", String.valueOf(plan.get("worktreeId")),
+                                    "operationId", String.valueOf(step.get("operationId")),
                                     "generation", step.get("generation"),
                                     "execution", String.valueOf(step.get("execution")),
                                     "pid", 99999999,

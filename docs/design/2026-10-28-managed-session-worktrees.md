@@ -81,10 +81,14 @@ maintenance hold and enters blocked until existing stop evidence permits
 reconciliation. macOS automatic recovery from a JVM killed during Git is not
 introduced. A recheck cannot force-release that hold. On `SSH_LOCAL` storage the
 hold is reconciled only with a remote stop proof from the originally registered
-node: the proof binds the node ID, host identity, original execution and
-generation and shows the step lease is no longer live. The offline
-`maintenance-recovery ssh-reconcile` procedure obtains that proof from the
-remote node; a control-plane restart alone is never accepted.
+node: the proof binds the node ID, host identity, worktree ID, current operation
+ID (distinct from the worktree ID for cleanup), original execution and
+generation, and shows neither the bootstrap process nor its detached Git child
+process group is still live. Stop confirmation and delayed execution are
+mutually exclusive via an atomic per-step fence so a late request can never
+begin writing after stop confirmation. The offline `maintenance-recovery
+ssh-reconcile` procedure obtains that proof from the remote node; a
+control-plane restart alone is never accepted.
 
 Only a successful initial `git worktree add` records a forced-to-disk completion
 receipt outside the checkout, bound to its filesystem and Git identity. Reentry

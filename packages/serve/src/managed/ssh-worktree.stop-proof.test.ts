@@ -1,0 +1,572 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { executeSshBootstrap } from '../managed-runtime-bootstrap.js';
+import {
+  MACHINE_ID,
+  PINNED_MACHINE_ID,
+  pinHostMachineId,
+} from '../managed-runtime-bootstrap.test-helper.js';
+import { stepLeasePath, stepRecordPath } from './ssh-worktree-step.js';
+
+const tsxApi = pathToFileURL(
+  createRequire(import.meta.url).resolve('tsx/esm/api'),
+).href;
+const bootstrapSource = new URL(
+  '../managed-runtime-bootstrap.ts',
+  import.meta.url,
+).href;
+const tsconfig = fileURLToPath(
+  new URL('../../../cli/tsconfig.json', import.meta.url),
+);
+const pinMachineIdSnippet =
+  `import {promises as testFs} from 'node:fs';\n` +
+  `const testReadFile=testFs.readFile;\n` +
+  `testFs.readFile=async(file,...args)=>String(file)===${JSON.stringify(MACHINE_ID)}?${JSON.stringify(PINNED_MACHINE_ID)}:testReadFile.call(testFs,file,...args);\n`;
+
+const tempDirs: string[] = [];
+const cleanupPids = new Set<number>();
+const cleanupPgid = new Set<number>();
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  for (const pgid of cleanupPgid) {
+    try {
+      process.kill(-pgid, 'SIGCONT');
+      process.kill(-pgid, 'SIGKILL');
+    } catch {
+      // Already stopped.
+    }
+  }
+  cleanupPgid.clear();
+  for (const pid of cleanupPids) {
+    try {
+      process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already stopped.
+    }
+  }
+  cleanupPids.clear();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+function git(cwd: string, args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_AUTHOR_NAME: 'Test',
+      GIT_AUTHOR_EMAIL: 'test@example.com',
+      GIT_COMMITTER_NAME: 'Test',
+      GIT_COMMITTER_EMAIL: 'test@example.com',
+    },
+  }).trim();
+}
+
+async function waitForFile(file: string, timeoutMs = 15_000): Promise<string> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const content = await fs.readFile(file, 'utf8');
+      if (content.length > 0) return content;
+    } catch {
+      // Not ready yet.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${file}`);
+}
+
+async function waitForProcessDead(
+  pid: number,
+  pgid = false,
+  timeoutMs = 15_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      process.kill(pgid ? -pid : pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+        return;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  throw new Error(`Timed out waiting for ${pgid ? 'pgid' : 'pid'} ${pid}`);
+}
+
+async function setupRegisteredRepo(prefix: string) {
+  const rawBase = await fs.mkdtemp(path.join(os.tmpdir(), prefix));
+  const base = await fs.realpath(rawBase);
+  tempDirs.push(base);
+  const stateDir = path.join(base, 'state');
+  const rootsDir = path.join(base, 'work');
+  const repoDir = path.join(rootsDir, 'repo');
+  await fs.mkdir(stateDir, { recursive: true });
+  await fs.mkdir(repoDir, { recursive: true });
+  git(repoDir, ['init', '-b', 'main']);
+  await fs.writeFile(path.join(repoDir, 'README.md'), 'hello\n', 'utf8');
+  git(repoDir, ['add', 'README.md']);
+  git(repoDir, ['commit', '-m', 'initial']);
+  const headCommit = git(repoDir, ['rev-parse', 'HEAD']);
+
+  const entry = path.join(base, 'bootstrap-entry.mjs');
+  await fs.writeFile(
+    entry,
+    `${pinMachineIdSnippet}import {register} from ${JSON.stringify(tsxApi)};\nregister({tsconfig:${JSON.stringify(tsconfig)}});\nawait (await import(${JSON.stringify(bootstrapSource)})).runManagedRuntimeBootstrap();\n`,
+  );
+
+  const probed = await executeSshBootstrap({
+    protocolVersion: 1,
+    operation: 'probe',
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: rootsDir,
+    allowedRoots: [rootsDir],
+    cwdRelative: 'repo',
+  });
+  const identity = probed['identity'] as Record<string, unknown>;
+  const marker = {
+    version: 2,
+    tenantId: 'tenant-1',
+    storageId: 'st-1',
+    registrationId: randomUUID(),
+    ...identity,
+  };
+  await executeSshBootstrap({
+    protocolVersion: 1,
+    operation: 'register-storage',
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: rootsDir,
+    allowedRoots: [rootsDir],
+    identity,
+    marker,
+  });
+  const baseRequest = {
+    protocolVersion: 1,
+    nodeId: 'build-01',
+    stateDirectory: stateDir,
+    root: rootsDir,
+    allowedRoots: [rootsDir],
+    identity,
+    marker,
+  };
+  const source = await executeSshBootstrap({
+    ...baseRequest,
+    operation: 'worktree-source',
+    cwdRelative: 'repo',
+  });
+  const makePlan = (worktreeId: string) => ({
+    worktreeId,
+    worktreeRoot: `.qwen-managed-worktrees/${worktreeId}`,
+    cwdRelative: `.qwen-managed-worktrees/${worktreeId}`,
+    repositoryRelative: source['repositoryRelative'],
+    sourceOffset: source['offset'],
+    commonDirectory: source['commonDirectory'],
+    commonIdentity: source['commonIdentity'],
+    baseCommit: headCommit,
+    branch: `worktree-managed-${worktreeId}`,
+  });
+  return { base, rootsDir, repoDir, entry, headCommit, baseRequest, makePlan };
+}
+
+describe.skipIf(!['linux', 'darwin'].includes(process.platform))(
+  'managed-ssh-worktree stop proof and fencing',
+  () => {
+    beforeEach(() => {
+      pinHostMachineId();
+    });
+
+    it('fences unstarted steps against late prepare/cleanup and tracks bound records', async () => {
+      const { rootsDir, repoDir, baseRequest, makePlan } =
+        await setupRegisteredRepo('qwen-ssh-fence-');
+      const containerDir = path.join(rootsDir, '.qwen-managed-worktrees');
+      const plan = makePlan('wt_fence_0001');
+      const prepStep = {
+        operationId: plan.worktreeId,
+        generation: 1,
+        execution: 'exec-prep-fenced',
+      };
+
+      // Stop proof runs before the prepare request arrives: it fences the step
+      // atomically so a delayed prepare cannot write anything later.
+      const fenced = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: prepStep,
+      });
+      expect(fenced['stopped']).toBe(true);
+      expect(fenced['reason']).toBe('fenced');
+      expect(fenced['worktreeId']).toBe(plan.worktreeId);
+      expect(fenced['operationId']).toBe(plan.worktreeId);
+      expect(fenced['generation']).toBe(1);
+      expect(fenced['execution']).toBe('exec-prep-fenced');
+      expect(fenced['lease']).toBeNull();
+
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step: prepStep,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_step_fenced' });
+      await expect(
+        fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+      ).rejects.toThrow();
+      await expect(
+        fs.lstat(path.join(containerDir, `${plan.worktreeId}.json`)),
+      ).rejects.toThrow();
+      expect(
+        git(repoDir, [
+          'for-each-ref',
+          '--format=%(refname)',
+          `refs/heads/${plan.branch}`,
+        ]),
+      ).toBe('');
+
+      // A new execution succeeds and records a completed step; active mutex gone.
+      const retryStep = {
+        operationId: plan.worktreeId,
+        generation: 2,
+        execution: 'exec-prep-retry',
+      };
+      const prepared = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-prepare',
+        plan,
+        step: retryStep,
+      });
+      await expect(
+        fs.lstat(stepLeasePath(containerDir, plan.worktreeId)),
+      ).rejects.toThrow();
+      const completed = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: retryStep,
+      });
+      expect(completed['stopped']).toBe(true);
+      expect(completed['reason']).toBe('completed');
+
+      // Pre-fencing a cleanup step (distinct operationId) prevents late removal.
+      const cleanupStep = {
+        operationId: 'op_cleanup_fenced_01',
+        generation: 1,
+        execution: 'exec-clean-fenced',
+      };
+      const cleanFenced = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: cleanupStep,
+      });
+      expect(cleanFenced['stopped']).toBe(true);
+      expect(cleanFenced['reason']).toBe('fenced');
+      expect(cleanFenced['operationId']).toBe('op_cleanup_fenced_01');
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-cleanup',
+          plan,
+          savedIdentity: prepared,
+          step: cleanupStep,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_step_fenced' });
+      await expect(
+        fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+      ).resolves.toBeDefined();
+
+      // A spawning record whose parent died on the same boot fails closed until
+      // bootId changes.
+      const spawnStep = {
+        operationId: 'op_spawn_01',
+        generation: 3,
+        execution: 'exec-spawn-01',
+      };
+      const spawnFile = stepRecordPath(
+        containerDir,
+        plan.worktreeId,
+        spawnStep,
+      );
+      const currentBoot = fenced['bootId'];
+      await fs.writeFile(
+        spawnFile,
+        JSON.stringify({
+          version: 1,
+          state: 'active',
+          worktreeId: plan.worktreeId,
+          operationId: spawnStep.operationId,
+          generation: spawnStep.generation,
+          execution: spawnStep.execution,
+          pid: 99999999,
+          bootId: currentBoot,
+          processStart: null,
+          gitState: 'spawning',
+          gitPid: null,
+          gitPgid: null,
+          gitStart: null,
+        }),
+      );
+      const spawning = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: spawnStep,
+      });
+      expect(spawning['stopped']).toBe(false);
+      expect(spawning['reason']).toBe('git-pid-unrecorded');
+
+      await fs.writeFile(
+        spawnFile,
+        JSON.stringify({
+          version: 1,
+          state: 'active',
+          worktreeId: plan.worktreeId,
+          operationId: spawnStep.operationId,
+          generation: spawnStep.generation,
+          execution: spawnStep.execution,
+          pid: 99999999,
+          bootId: 'previous-boot-id',
+          processStart: null,
+          gitState: 'spawning',
+          gitPid: null,
+          gitPgid: null,
+          gitStart: null,
+        }),
+      );
+      const rebooted = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step: spawnStep,
+      });
+      expect(rebooted['stopped']).toBe(true);
+      expect(rebooted['reason']).toBe('host-rebooted');
+    });
+
+    it('reports running when prepare is delayed in read-only git config and blocks late replay after kill', async () => {
+      const { base, rootsDir, entry, baseRequest, makePlan } =
+        await setupRegisteredRepo('qwen-ssh-delay-cfg-');
+      const plan = makePlan('wt_delaycfg_0001');
+      const step = {
+        operationId: plan.worktreeId,
+        generation: 1,
+        execution: 'exec-delay-cfg',
+      };
+
+      const binDir = path.join(base, 'bin');
+      await fs.mkdir(binDir, { recursive: true });
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const enteredFile = path.join(base, 'config-entered');
+      const releaseFile = path.join(base, 'config-release');
+      const gitWrapper = path.join(binDir, 'git');
+      await fs.writeFile(
+        gitWrapper,
+        `#!/bin/sh
+for a in "$@"; do
+  if [ "$a" = "config" ]; then
+    echo entered > ${JSON.stringify(enteredFile)}
+    while [ ! -f ${JSON.stringify(releaseFile)} ]; do sleep 0.05; done
+    break
+  fi
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const child = spawn(process.execPath, [entry], {
+        env: { ...process.env, PATH: `${binDir}:${process.env['PATH'] ?? ''}` },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      if (child.pid) cleanupPids.add(child.pid);
+      child.stdin.end(
+        JSON.stringify({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step,
+        }),
+      );
+
+      await waitForFile(enteredFile);
+
+      // While prepare is delayed inside `git config`, stop-proof must NOT
+      // report no-lease / stopped: the step record was claimed first.
+      const duringDelay = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step,
+      });
+      expect(duringDelay['stopped']).toBe(false);
+      expect(duringDelay['reason']).toBe('running');
+
+      // Kill the delayed bootstrap and release the gate; stop-proof now fences
+      // the step and a late duplicate of the same step is refused.
+      child.kill('SIGKILL');
+      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      await fs.writeFile(releaseFile, 'go\n');
+
+      const afterKill = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step,
+      });
+      expect(afterKill['stopped']).toBe(true);
+      expect(afterKill['reason']).toBe('process-gone');
+
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step,
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_step_fenced' });
+      await expect(
+        fs.lstat(path.join(rootsDir, plan.worktreeRoot)),
+      ).rejects.toThrow();
+    });
+
+    it('tracks the detached Git child process group after parent bootstrap exits', async () => {
+      const { base, rootsDir, repoDir, entry, baseRequest, makePlan } =
+        await setupRegisteredRepo('qwen-ssh-gitpgid-');
+      for (let i = 0; i < 20; i++) {
+        await fs.writeFile(path.join(repoDir, `file-${i}.txt`), `v${i}\n`);
+      }
+      git(repoDir, ['add', '.']);
+      git(repoDir, ['commit', '-m', 'add files']);
+      const headCommit = git(repoDir, ['rev-parse', 'HEAD']);
+      const plan = { ...makePlan('wt_gitpgid_0001'), baseCommit: headCommit };
+      const step = {
+        operationId: plan.worktreeId,
+        generation: 1,
+        execution: 'exec-git-pgid',
+      };
+
+      const binDir = path.join(base, 'bin');
+      await fs.mkdir(binDir, { recursive: true });
+      const realGit = execFileSync('which', ['git'], {
+        encoding: 'utf8',
+      }).trim();
+      const gitPidFile = path.join(base, 'git-add.pid');
+      const gitWrapper = path.join(binDir, 'git');
+      // When `git worktree add` launches (detached in its own PGID), record
+      // its PID and pause itself with SIGSTOP right before exec'ing real git.
+      // Redirect stdio to /dev/null on the add branch so git writes files to
+      // disk even after the parent bootstrap's pipe closes on SIGKILL.
+      await fs.writeFile(
+        gitWrapper,
+        `#!/bin/sh
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "worktree" ] && [ "$a" = "add" ]; then
+    echo "$$" > ${JSON.stringify(gitPidFile)}
+    kill -STOP "$$"
+    exec ${JSON.stringify(realGit)} "$@" >/dev/null 2>&1
+  fi
+  prev="$a"
+done
+exec ${JSON.stringify(realGit)} "$@"
+`,
+        { mode: 0o755 },
+      );
+
+      const child = spawn(process.execPath, [entry], {
+        env: { ...process.env, PATH: `${binDir}:${process.env['PATH'] ?? ''}` },
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+      if (child.pid) cleanupPids.add(child.pid);
+      child.stdin.end(
+        JSON.stringify({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step,
+        }),
+      );
+
+      const gitPid = Number((await waitForFile(gitPidFile)).trim());
+      expect(gitPid).toBeGreaterThan(0);
+      cleanupPgid.add(gitPid);
+
+      // Give the parent one tick to finish persisting the synchronous PGID
+      // record, then SIGKILL ONLY the parent bootstrap Node process.
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      child.kill('SIGKILL');
+      await new Promise<void>((resolve) => child.once('exit', () => resolve()));
+      if (child.pid) {
+        await waitForProcessDead(child.pid, false);
+      }
+
+      // Parent Node is dead, but the detached Git process group is still alive:
+      // stop-proof MUST fail closed and a retry step must see worktree_git_busy.
+      const whileGitAlive = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step,
+      });
+      expect(whileGitAlive['stopped']).toBe(false);
+      expect(whileGitAlive['reason']).toBe('git-running');
+
+      await expect(
+        executeSshBootstrap({
+          ...baseRequest,
+          operation: 'worktree-prepare',
+          plan,
+          step: {
+            operationId: plan.worktreeId,
+            generation: 2,
+            execution: 'exec-git-retry',
+          },
+        }),
+      ).rejects.toMatchObject({ code: 'worktree_git_busy' });
+
+      // Resume the Git child group: real `git worktree add` writes all files
+      // and exits; only then does stop-proof report stopped:true.
+      process.kill(-gitPid, 'SIGCONT');
+      await waitForProcessDead(gitPid, true);
+      expect(
+        await fs.readFile(
+          path.join(rootsDir, plan.worktreeRoot, 'file-19.txt'),
+          'utf8',
+        ),
+      ).toBe('v19\n');
+
+      const afterGitExit = await executeSshBootstrap({
+        ...baseRequest,
+        operation: 'worktree-stop-proof',
+        plan,
+        step,
+      });
+      expect(afterGitExit['stopped']).toBe(true);
+      expect(afterGitExit['reason']).toBe('process-gone');
+    });
+  },
+);

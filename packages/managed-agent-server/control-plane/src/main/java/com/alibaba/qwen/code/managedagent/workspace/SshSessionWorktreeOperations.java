@@ -47,10 +47,11 @@ public class SshSessionWorktreeOperations {
         return new Source(repositoryRelative, offset, commonDirectory, commonIdentity, commit, branches);
     }
 
-    public String prepare(ContextBinding binding, Plan plan, long generation, String execution) {
+    public String prepare(ContextBinding binding, Plan plan, String operationId, long generation,
+            String execution) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("plan", planPayload(plan));
-        payload.put("step", stepPayload(generation, execution));
+        payload.put("step", stepPayload(operationId, generation, execution));
         Map<String, Object> result;
         try {
             result = ssh.bootstrapWorktree(binding, "worktree-prepare", payload);
@@ -99,11 +100,11 @@ public class SshSessionWorktreeOperations {
     }
 
     /** Asks the remote node for a stop proof bound to the given step. */
-    public Map<String, Object> stopProof(ContextBinding binding, Plan plan, long generation,
-            String execution) {
+    public Map<String, Object> stopProof(ContextBinding binding, Plan plan, String operationId,
+            long generation, String execution) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("plan", planPayload(plan));
-        payload.put("step", stepPayload(generation, execution));
+        payload.put("step", stepPayload(operationId, generation, execution));
         return ssh.bootstrapWorktree(binding, "worktree-stop-proof", payload);
     }
 
@@ -118,11 +119,11 @@ public class SshSessionWorktreeOperations {
         return blocker instanceof String text && !text.isBlank() ? text : null;
     }
 
-    public void cleanup(ContextBinding binding, Plan plan, String savedIdentity, long generation,
-            String execution) {
+    public void cleanup(ContextBinding binding, Plan plan, String savedIdentity, String operationId,
+            long generation, String execution) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("plan", planPayload(plan));
-        payload.put("step", stepPayload(generation, execution));
+        payload.put("step", stepPayload(operationId, generation, execution));
         if (savedIdentity != null && !savedIdentity.isBlank()) {
             payload.put("savedIdentity", parseJsonObject(savedIdentity));
         }
@@ -139,8 +140,9 @@ public class SshSessionWorktreeOperations {
         }
     }
 
-    private static Map<String, Object> stepPayload(long generation, String execution) {
+    private static Map<String, Object> stepPayload(String operationId, long generation, String execution) {
         Map<String, Object> value = new LinkedHashMap<>();
+        value.put("operationId", operationId);
         value.put("generation", generation);
         value.put("execution", execution);
         return value;
