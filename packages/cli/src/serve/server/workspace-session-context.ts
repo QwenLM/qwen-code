@@ -4,8 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as path from 'node:path';
 import type { Response } from 'express';
 import {
+  listHistoryAttachments,
+  readHistoryAttachment,
   SessionAttachmentStore,
   type SessionAttachmentReference,
 } from '@qwen-code/acp-bridge/sessionAttachments';
@@ -57,7 +60,7 @@ export interface WorkspaceSessionAttachmentData {
 }
 
 async function requireOwnedPersistedSessionId(
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
 ): Promise<string> {
   const service = createWorkspaceRuntimeSessionService(runtime);
@@ -169,7 +172,7 @@ export async function readWorkspaceSessionAttachment(
 
 export async function readWorkspaceSessionResource(
   operation: WorkspaceSessionReadOp,
-  runtime: WorkspaceRuntime,
+  runtime: WorkspaceRuntime | PersistedWorkspaceHistory,
   sessionId: string,
   live: boolean,
   attachmentId?: string,
@@ -179,6 +182,34 @@ export async function readWorkspaceSessionResource(
   }
   if (operation === 'goal') {
     return readWorkspaceSessionGoal(runtime, sessionId, live);
+  }
+  if (!('bridge' in runtime)) {
+    const storedId = await requireOwnedPersistedSessionId(runtime, sessionId);
+    const base = runtime.sessionRuntimeBaseDir;
+    const { root, fallback } = sessionAttachmentsRoots(
+      runtime.workspaceCwd,
+      base,
+    );
+    const primary = {
+      root,
+      anchor: fallback ? path.dirname(path.dirname(root)) : base,
+    };
+    const legacy = fallback ? { root: fallback, anchor: base } : undefined;
+    const ids = [sessionId, storedId];
+    if (operation === 'attachments') {
+      return {
+        source: 'persisted',
+        attachments: await listHistoryAttachments(primary, ids, legacy),
+      };
+    }
+    return {
+      attachment: await readHistoryAttachment(
+        primary,
+        ids,
+        attachmentId!,
+        legacy,
+      ),
+    };
   }
   if (operation === 'attachments') {
     return listWorkspaceSessionAttachments(runtime, sessionId, live);

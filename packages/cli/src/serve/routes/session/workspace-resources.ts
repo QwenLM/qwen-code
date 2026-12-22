@@ -7,6 +7,7 @@
 import { lstatSync } from 'node:fs';
 import * as path from 'node:path';
 import type { Application, RequestHandler, Response } from 'express';
+import { HistoryAttachmentUnsafeError } from '@qwen-code/acp-bridge/sessionAttachments';
 import {
   assertSessionArchiveReadIdentity,
   readSessionArchiveGeneration,
@@ -31,10 +32,9 @@ import {
 import type { WorkspaceArtifactCache } from '../../server/workspace-artifact-cache.js';
 import {
   WORKSPACE_SESSION_READ_SUFFIX,
-  readWorkspaceSessionContext,
-  readWorkspaceSessionGoal,
   readWorkspaceSessionResource,
   sendWorkspaceSessionAttachmentResponse,
+  type WorkspaceSessionReadOp,
 } from '../../server/workspace-session-context.js';
 import type {
   WorkspaceRegistry,
@@ -78,7 +78,8 @@ interface ResourceRouteDeps
 async function readHistoryResource(
   source: PersistedWorkspaceHistory,
   sessionId: string,
-  operation: 'read' | 'context' | 'goal',
+  operation: 'read' | WorkspaceSessionReadOp,
+  attachmentId: string | undefined,
   res: Response,
   registry: WorkspaceRegistry,
 ) {
@@ -114,10 +115,14 @@ async function readHistoryResource(
       storedId,
     );
     result = { ...library, sessionId };
-  } else if (operation === 'context') {
-    result = await readWorkspaceSessionContext(source, sessionId, false);
   } else {
-    result = await readWorkspaceSessionGoal(source, sessionId, false);
+    result = await readWorkspaceSessionResource(
+      operation,
+      source,
+      sessionId,
+      false,
+      attachmentId,
+    );
   }
   const latest = await current();
   if (res.headersSent) return;
@@ -218,12 +223,7 @@ export function registerWorkspaceResourceRoutes(
           }
           return liveOwner;
         };
-        if (
-          req.method === 'GET' &&
-          (operation === 'read' ||
-            operation === 'context' ||
-            operation === 'goal')
-        ) {
+        if (req.method === 'GET' && operation !== 'remove') {
           const history = await deps.resolveHistory?.(
             req.params['workspace'] ?? '',
             res,
@@ -238,14 +238,18 @@ export function registerWorkspaceResourceRoutes(
                     history,
                     sessionId,
                     operation,
+                    attachmentId,
                     res,
                     workspaceRegistry,
                   ),
                 ),
               );
-              if (result && ownerFor(history)) {
-                res.status(200).set('Cache-Control', 'no-store').json(result);
+              if (!result || !ownerFor(history)) return;
+              if (operation === 'attachment') {
+                sendWorkspaceSessionAttachmentResponse(res, result);
+                return;
               }
+              res.status(200).set('Cache-Control', 'no-store').json(result);
             });
             return;
           }
@@ -302,6 +306,14 @@ export function registerWorkspaceResourceRoutes(
         }
         res.status(200).set('Cache-Control', 'no-store').json(result);
       } catch (error) {
+        if (error instanceof HistoryAttachmentUnsafeError) {
+          res.status(409).json({
+            error: error.message,
+            code: 'session_storage_conflict',
+            sessionId,
+          });
+          return;
+        }
         if (isArtifactOp && sendArtifactValidationError(res, error)) return;
         sendBridgeError(res, error, { route, sessionId });
       }

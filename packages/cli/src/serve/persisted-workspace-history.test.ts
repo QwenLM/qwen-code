@@ -10,6 +10,7 @@ import path from 'node:path';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { SessionAttachmentStore } from '@qwen-code/acp-bridge/sessionAttachments';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { stableSessionArtifactId } from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
@@ -26,6 +27,11 @@ import {
 } from './routes/workspace-management-test-fixtures.js';
 import { sendBridgeError } from './server/error-response.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
+import {
+  SESSION_ATTACHMENTS_ROOT_ENV,
+  defaultSessionAttachmentsRoot,
+  sessionAttachmentsRoots,
+} from './session-attachments-root.js';
 import {
   createHistoryResolver,
   hasWorkspacePathConflict,
@@ -702,4 +708,118 @@ it('does not authorize artifact removal or workspace-wide collection access', as
     .post(collection + '/delete')
     .send({ artifacts: [{ sessionId: first, artifactId: 'note' }] })
     .expect(400);
+});
+
+it.each(['active', 'archived'])(
+  'reads %s attachments by workspace ID and cwd across a storage root change',
+  async (state) => {
+    vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, undefined);
+    const archived = state === 'archived';
+    const storedId = archived ? first.toUpperCase() : first;
+    write(storedId, archived);
+    const original = defaultSessionAttachmentsRoot(cwd, root);
+    const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const image = await new SessionAttachmentStore(
+      original,
+      storedId,
+    ).putAttachment(bytes, 'image/png', 'diagram.png');
+    const byId = prefix + '/session/' + first + '/attachments';
+    const initial = await request(app)
+      .get(byId)
+      .expect(200)
+      .expect('Cache-Control', 'no-store');
+    expect(initial.body).toEqual({ source: 'persisted', attachments: [image] });
+
+    vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, path.join(root, 'uploads'));
+    const configured = sessionAttachmentsRoots(cwd, root).root;
+    const note = await new SessionAttachmentStore(
+      configured,
+      first,
+    ).putAttachment(Buffer.from('new note'), 'text/plain', 'note.txt');
+    const byPath = `/workspaces/${encodeURIComponent(cwd)}/session/${first}/attachments`;
+    const list = await request(app).get(byPath).expect(200);
+    expect(list.body.attachments).toHaveLength(2);
+    expect(list.body.attachments).toEqual(
+      expect.arrayContaining([image, note]),
+    );
+    await request(app)
+      .get(byPath + '/note.txt')
+      .expect(200, 'new note');
+    const legacy = await request(app)
+      .get(byId + '/diagram.png')
+      .expect(200)
+      .expect('Content-Type', 'image/png')
+      .expect('Content-Length', String(bytes.length))
+      .expect('Content-Disposition', 'attachment')
+      .expect('X-Content-Type-Options', 'nosniff')
+      .expect('Cache-Control', 'no-store');
+    expect(legacy.body).toEqual(bytes);
+    expect(fs.existsSync(cwd)).toBe(false);
+  },
+);
+
+it('does not create missing attachment roots for lists or downloads', async () => {
+  write(first, true);
+  const configured = path.join(root, 'uploads');
+  vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, configured);
+  const fallback = defaultSessionAttachmentsRoot(cwd, root);
+  const route = prefix + '/session/' + first + '/attachments';
+  const list = await request(app).get(route).expect(200);
+  expect(list.body).toEqual({ source: 'persisted', attachments: [] });
+  await request(app)
+    .get(route + '/missing.txt')
+    .expect(404);
+  expect(fs.existsSync(configured)).toBe(false);
+  expect(fs.existsSync(fallback)).toBe(false);
+});
+
+it('rejects a redirected attachment root without revealing paths or fallback data', async () => {
+  write(first);
+  const configured = path.join(root, 'uploads');
+  vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, configured);
+  const fallback = defaultSessionAttachmentsRoot(cwd, root);
+  await new SessionAttachmentStore(fallback, first).putAttachment(
+    Buffer.from('private note'),
+    'text/plain',
+    'note.txt',
+  );
+  fs.symlinkSync(store.primaryWorkspace, configured, 'junction');
+  const route = prefix + '/session/' + first + '/attachments';
+  for (const suffix of ['', '/note.txt']) {
+    const result = await request(app)
+      .get(route + suffix)
+      .expect(409);
+    expect(result.body.code).toBe('session_storage_conflict');
+    expect(result.text).not.toContain(root);
+    expect(result.text).not.toContain('private note');
+  }
+});
+
+it('checks transcript ownership and rechecks live owners before sending attachment bytes', async () => {
+  vi.stubEnv(SESSION_ATTACHMENTS_ROOT_ENV, undefined);
+  const foreign = write(first, false, cwd.replace('repo-one', 'repo_one'));
+  const attachments = defaultSessionAttachmentsRoot(cwd, root);
+  await new SessionAttachmentStore(attachments, first).putAttachment(
+    Buffer.from('private note'),
+    'text/plain',
+    'note.txt',
+  );
+  const route = prefix + '/session/' + first + '/attachments';
+  await request(app).get(route).expect(404);
+  await request(app)
+    .get(route + '/note.txt')
+    .expect(404);
+
+  fs.unlinkSync(foreign);
+  write(first);
+  const { registry } = install();
+  vi.spyOn(registry, 'resolveLiveSessionOwner')
+    .mockReturnValueOnce({ kind: 'not_found' })
+    .mockReturnValue({ kind: 'found', runtime: registry.primary });
+  const result = await request(app)
+    .get(route + '/note.txt')
+    .expect(409);
+  expect(result.body.code).toBe('session_workspace_conflict');
+  expect(result.text).not.toContain('private note');
+  expect(result.text).not.toContain(root);
 });

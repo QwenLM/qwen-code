@@ -52,6 +52,23 @@ the registration, trust, live owner, transcript identity and archive
 generation before returning a no-store response. This does not enable
 archived transcript replay, batch libraries, streams or mutations.
 
+Single-session attachment listing and download use the same checks and
+the existing Serve attachment configuration. For each of the canonical
+and stored session IDs, consult the current operator-configured root
+first and the default runtime directory second. Changing the configuration
+does not search previous roots or require a new registration field. A
+missing file or unavailable volume can fall back. Once a file is selected,
+failure to open it or a change during the read must not substitute another
+copy. Match names exactly even on case-insensitive volumes.
+
+Resolve system aliases above the configured base only. Reject redirected
+directories from that base down, non-regular files, multiple hard links,
+unverifiable identities and files over 8 MiB. Read through a bounded handle
+and recheck the directory chain and file before returning bytes. Reads
+never create attachment directories. This assumes a trusted local storage
+base and cooperating processes. Path checks cannot exclude a transient
+ancestor swap that is reversed between checks.
+
 ## Verification and decisions
 
 Use an earlier CLI to record three sessions. Persist the secondary, archive
@@ -59,4 +76,6 @@ one session, remove the checkout and restart. Verify active and archived
 lists, ordering, pins, search, pagination, turns, archived denial, unchanged
 storage and denied execution. Cover revoked trust, root mismatch, symlinks,
 collisions and transitions. Verify the old client and earlier CLI still work.
+Exercise all five GETs by ID and cwd before and after a restart, including
+uppercase IDs, custom root changes, fallback, link rejection and read races.
 Root evidence and the separate write policy need maintainer review.
