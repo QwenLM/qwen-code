@@ -789,11 +789,42 @@ function redactEscapedCookieHeaders(line: string): string {
 const AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE =
   /\b(?:proxy-)?authorization\s*[:=]\s*(?:(?:Bearer|Basic|Token|Digest)\s+)?/i;
 
+// The unescaped plain-quote char enclosing `position`, or null when outside.
+// A log message that merely mentions `authorization:` inside a quoted field
+// must not have its closing quote treated as a credential opener, or the
+// field's tail and trailing log fields get swallowed.
+function enclosingPlainQuote(line: string, position: number): string | null {
+  let inQuote: string | null = null;
+  let i = 0;
+  while (i < position) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (inQuote !== null) {
+      if (ch === inQuote) inQuote = null;
+    } else if (ch === '"' || ch === "'") {
+      inQuote = ch;
+    }
+    i += 1;
+  }
+  return inQuote;
+}
+
 function redactAuthorizationQuotedValues(line: string): string {
   const prefix = AUTH_HEADER_QUOTED_EXTRA_PREFIX_RE.exec(line);
   if (!prefix || prefix.index === undefined) return line;
   let i = prefix.index + prefix[0].length;
-  let out = line.slice(0, i);
+  // When the prefix sits inside a quoted log field, the next unescaped quote
+  // of that kind closes the field rather than opening a credential; copy it
+  // (and any literal inner quotes) verbatim, then resume normal redaction so
+  // a real header later on the same line is still processed.
+  let pendingClose = enclosingPlainQuote(line, prefix.index);
+  // Output is assembled from chunks: closing an escaped span truncates the
+  // chunk array instead of rebuilding the accumulated string, so a line with
+  // many escaped credentials stays linear rather than quadratic.
+  const chunks: string[] = [line.slice(0, i)];
   let changed = false;
   let openEscaped: {
     run: number;
@@ -827,30 +858,37 @@ function redactAuthorizationQuotedValues(line: string): string {
       }
       const syn = line.slice(i, j);
       if (!quoteChar) {
-        out += syn;
+        chunks.push(syn);
         i = j;
         continue;
       }
       if (openEscaped === null) {
-        escapedStart = out.length;
+        escapedStart = chunks.length;
         escapedOpener = syn;
-        out += syn;
+        chunks.push(syn);
         openEscaped = { run, unicode, char: quoteChar };
       } else if (
         openEscaped.run === run &&
         openEscaped.unicode === unicode &&
         openEscaped.char === quoteChar
       ) {
-        out = out.slice(0, escapedStart) + escapedOpener + '[REDACTED]' + syn;
+        chunks.length = escapedStart;
+        chunks.push(escapedOpener, '[REDACTED]', syn);
         changed = true;
         openEscaped = null;
       } else {
-        out += syn;
+        chunks.push(syn);
       }
       i = j;
       continue;
     }
     if (ch === '"' || ch === "'") {
+      if (pendingClose !== null) {
+        if (ch === pendingClose) pendingClose = null;
+        chunks.push(ch);
+        i += 1;
+        continue;
+      }
       let j = i + 1;
       while (j < line.length) {
         if (line[j] === '\\') {
@@ -863,7 +901,7 @@ function redactAuthorizationQuotedValues(line: string): string {
         }
         j += 1;
       }
-      out += '"[REDACTED]"';
+      chunks.push('"[REDACTED]"');
       i = j;
       changed = true;
       continue;
@@ -877,13 +915,14 @@ function redactAuthorizationQuotedValues(line: string): string {
     ) {
       i += 1;
     }
-    out += line.slice(tokStart, i);
+    chunks.push(line.slice(tokStart, i));
   }
   if (openEscaped !== null) {
-    out = out.slice(0, escapedStart) + escapedOpener + '[REDACTED]';
+    chunks.length = escapedStart;
+    chunks.push(escapedOpener, '[REDACTED]');
     changed = true;
   }
-  return changed ? out : line;
+  return changed ? chunks.join('') : line;
 }
 
 function redactSingleLogLine(line: string): string {

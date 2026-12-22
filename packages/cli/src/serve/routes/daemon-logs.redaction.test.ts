@@ -244,6 +244,46 @@ describe('daemon log redaction escape boundaries', () => {
       expect(authMultiQuoted).not.toContain(secret);
     }
     expect(authMultiQuoted).toContain('status=200 message="[REDACTED]"');
+    const benignAuthMention = redactDaemonLogText(
+      'note="mentions authorization: Bearer x" status=200',
+    );
+    expect(benignAuthMention).toContain('status=200');
+    expect(benignAuthMention).toContain('note="mentions authorization:');
+    const authInsideQuotedNote = redactDaemonLogText(
+      [
+        String.raw`note="authorization: Bearer \"noteEscapedSecret\"" status=200`,
+        String.raw`note="authorization: Bearer "noteNestedSecret"" status=200`,
+        String.raw`error="upstream authorization: Basic \"noteBasicSecret\" refused" status=502`,
+      ].join('\n'),
+    );
+    for (const secret of [
+      'noteEscapedSecret',
+      'noteNestedSecret',
+      'noteBasicSecret',
+    ]) {
+      expect(authInsideQuotedNote).not.toContain(secret);
+    }
+    expect(authInsideQuotedNote).toContain('status=200');
+    expect(authInsideQuotedNote).toContain('status=502');
+    const benignMentionThenRealHeader = redactDaemonLogText(
+      'note="authorization: x" authorization: Bearer "btrSecret1" def "btrSecret2" status=200',
+    );
+    expect(benignMentionThenRealHeader).not.toContain('btrSecret1');
+    expect(benignMentionThenRealHeader).not.toContain('btrSecret2');
+    expect(benignMentionThenRealHeader).toContain('status=200');
+    const nestedWriterMultiAuth = redactDaemonLogText(
+      String.raw`headers="authorization: Bearer \"nwSecret1\" def \"nwSecret2\"" status=200`,
+    );
+    expect(nestedWriterMultiAuth).not.toContain('nwSecret1');
+    expect(nestedWriterMultiAuth).not.toContain('nwSecret2');
+    expect(nestedWriterMultiAuth).toContain('status=200');
+    const manyEscapedAuth =
+      'authorization: Bearer ' + String.raw`\"perfAuthSecret\" `.repeat(20000);
+    const perfStart = performance.now();
+    const manyEscapedOut = redactDaemonLogText(manyEscapedAuth);
+    const perfMs = performance.now() - perfStart;
+    expect(manyEscapedOut).not.toContain('perfAuthSecret');
+    expect(perfMs).toBeLessThan(500);
     const multiCookie = redactDaemonLogText(
       String.raw`note="Cookie: sid=1" headers="Cookie: a=\"secondCookieSecret\"" status=502`,
     );
