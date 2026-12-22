@@ -5,7 +5,7 @@
  */
 
 import * as fs from 'node:fs';
-import * as fsp from 'node:fs/promises';
+import type * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import type { Argv } from 'yargs';
 import type { ManagedLocalOpsStatusResponse } from '@qwen-code/sdk/daemon';
@@ -28,6 +28,7 @@ import {
   processStartTime,
 } from '../serve/daemon-identity.js';
 import { isLoopbackBind } from '../serve/loopback-binds.js';
+import { openNoFollowRegularFileForRead } from '../serve/no-follow-open.js';
 import {
   checkManagedLocalMySqlRestartCompatibility,
   inspectManagedLocalStorageState,
@@ -708,14 +709,6 @@ export async function probeManagedLocalFrontDoorReady(
   }
 }
 
-export function noFollowOpenFlags(): number {
-  return (
-    fs.constants.O_RDONLY |
-    (fs.constants.O_NOFOLLOW ?? 0) |
-    (fs.constants.O_NONBLOCK ?? 0)
-  );
-}
-
 export type NoFollowLogOpenResult =
   | { ok: true; handle: fsp.FileHandle; stat: fs.Stats }
   | { ok: false; kind: 'missing' }
@@ -724,34 +717,25 @@ export type NoFollowLogOpenResult =
 export async function openNoFollowRegularFile(
   file: string,
 ): Promise<NoFollowLogOpenResult> {
-  let handle: fsp.FileHandle | undefined;
-  try {
-    handle = await fsp.open(file, noFollowOpenFlags());
-    const stat = await handle.stat();
-    if (!stat.isFile()) {
-      await handle.close().catch(() => {});
-      return {
-        ok: false,
-        kind: 'refused',
-        error: `refusing to read non-regular log file: ${file}`,
-      };
-    }
-    return { ok: true, handle, stat };
-  } catch (error) {
-    await handle?.close().catch(() => {});
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') {
-      return { ok: false, kind: 'missing' };
-    }
-    if (code === 'ELOOP') {
-      return {
-        ok: false,
-        kind: 'refused',
-        error: `refusing to read symlinked log file: ${file}`,
-      };
-    }
-    throw error;
+  const opened = await openNoFollowRegularFileForRead(file);
+  if (opened.ok) {
+    return opened;
   }
+  if (opened.kind === 'missing') {
+    return { ok: false, kind: 'missing' };
+  }
+  if (opened.kind === 'symlink') {
+    return {
+      ok: false,
+      kind: 'refused',
+      error: `refusing to read symlinked log file: ${file}`,
+    };
+  }
+  return {
+    ok: false,
+    kind: 'refused',
+    error: `refusing to read non-regular log file: ${file}`,
+  };
 }
 
 export function formatManagedStartSummary(

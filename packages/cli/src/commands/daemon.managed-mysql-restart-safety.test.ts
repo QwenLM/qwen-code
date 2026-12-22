@@ -683,7 +683,7 @@ describe('managed-local MySQL restart safety guards', () => {
         setupDisk: async (dir) => {
           await fsp.mkdir(path.join(dir, 'database'), { recursive: true });
           await fsp.writeFile(
-            path.join(dir, 'database', 'managed.mv.db'),
+            path.join(dir, 'database', 'managed.trace.db'),
             'h2',
           );
         },
@@ -768,8 +768,7 @@ describe('managed-local MySQL restart safety guards', () => {
               schemaVersion: 1,
               databaseEngine: 'mysql',
               databaseTarget: MYSQL_TARGET,
-              pad: 'a'.repeat(70 * 1024),
-            }),
+            }) + ' '.repeat(70 * 1024),
           );
           return true;
         },

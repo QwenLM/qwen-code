@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { constants as fsConstants, createReadStream } from 'node:fs';
+import { createReadStream } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -22,6 +22,7 @@ import {
 import { createConnection } from 'node:net';
 import path from 'node:path';
 import lockfile from 'proper-lockfile';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
 const OWNER_FILE = 0o600;
@@ -544,29 +545,29 @@ export async function readManagedLocalStorageMeta(
   if (preInfo.isSymbolicLink()) throw symlinkErr();
   if (!preInfo.isFile()) throw regularErr();
 
-  let handle;
+  let opened;
   try {
-    const flags =
-      fsConstants.O_RDONLY |
-      (fsConstants.O_NOFOLLOW ?? 0) |
-      (fsConstants.O_NONBLOCK ?? 0);
-    handle = await open(metaPath, flags);
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT') return missing;
-    if (code === 'ELOOP') throw symlinkErr();
-    if (code === 'EISDIR' || code === 'ENXIO') throw regularErr();
+    opened = await openNoFollowRegularFileForRead(metaPath);
+  } catch {
     return corrupt;
   }
+  if (!opened.ok) {
+    if (opened.kind === 'missing') return missing;
+    if (opened.kind === 'symlink') throw symlinkErr();
+    throw regularErr();
+  }
   try {
-    const info = await handle.stat();
-    if (!info.isFile()) throw regularErr();
-    if (info.size > MAX_STORAGE_META_BYTES) return corrupt;
+    if (opened.stat.size > MAX_STORAGE_META_BYTES) return corrupt;
     const buf = Buffer.alloc(MAX_STORAGE_META_BYTES + 1);
     let offset = 0;
     try {
       while (offset < buf.length) {
-        const res = await handle.read(buf, offset, buf.length - offset, offset);
+        const res = await opened.handle.read(
+          buf,
+          offset,
+          buf.length - offset,
+          offset,
+        );
         if (res.bytesRead === 0) break;
         offset += res.bytesRead;
       }
@@ -579,7 +580,7 @@ export async function readManagedLocalStorageMeta(
       return corrupt;
     }
   } finally {
-    await handle.close().catch(() => {});
+    await opened.handle.close().catch(() => {});
   }
 }
 
@@ -1260,6 +1261,24 @@ async function persistManagedLocalMySqlBinding(
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
 }
 
+function isManagedLocalH2Storage(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): boolean {
+  return dbFiles.length > 0 || meta?.databaseEngine === 'h2';
+}
+
+function inferManagedLocalStorageBinding(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): ManagedLocalStorageState['binding'] {
+  if (meta?.databaseEngine === 'mysql') {
+    const target = meta.databaseTarget?.trim() || undefined;
+    return { engine: 'mysql', ...(target ? { target } : {}) };
+  }
+  return isManagedLocalH2Storage(meta, dbFiles) ? { engine: 'h2' } : undefined;
+}
+
 function assertManagedLocalMySqlStorageCompatible(
   canonical: string,
   dbFiles: readonly string[],
@@ -1267,7 +1286,7 @@ function assertManagedLocalMySqlStorageCompatible(
   corrupt: boolean,
   databaseTarget: string,
 ): void {
-  if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
+  if (isManagedLocalH2Storage(meta, dbFiles)) {
     throw new Error(
       `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
     );
@@ -1299,13 +1318,7 @@ export async function inspectManagedLocalStorageState(
   if (!canonical) return undefined;
   const dbFiles = await listDatabaseRegularFiles(canonical);
   const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
-  const target = meta?.databaseTarget?.trim() || undefined;
-  const binding: ManagedLocalStorageState['binding'] =
-    meta?.databaseEngine === 'mysql'
-      ? { engine: 'mysql', ...(target ? { target } : {}) }
-      : meta?.databaseEngine === 'h2' || dbFiles.length > 0
-        ? { engine: 'h2' }
-        : undefined;
+  const binding = inferManagedLocalStorageBinding(meta, dbFiles);
   if (!binding && corrupt) throw corruptMetadataWithoutH2Error(canonical);
   return {
     canonicalDataDirectory: canonical,

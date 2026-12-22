@@ -1023,22 +1023,37 @@ describe.skipIf(process.platform === 'win32')(
       );
       await rm(metaPath, { recursive: true, force: true });
 
-      await writeFile(
-        metaPath,
-        JSON.stringify({
-          schemaVersion: 1,
-          databaseEngine: 'mysql',
-          databaseTarget: 'mysql://127.0.0.1:3306/qwen_single_read',
-          pad: 'x'.repeat(70 * 1024),
-        }),
-        { mode: 0o600 },
-      );
+      const target = 'mysql://127.0.0.1:3306/qwen_single_read';
+      const boundaryMeta = JSON.stringify({
+        schemaVersion: 1,
+        databaseEngine: 'mysql',
+        databaseTarget: target,
+      });
+      const paddedTo = (bytes: number) =>
+        boundaryMeta + ' '.repeat(bytes - Buffer.byteLength(boundaryMeta));
+
+      await writeFile(metaPath, paddedTo(70 * 1024), { mode: 0o600 });
       expect(await readManagedLocalStorageMeta(directory)).toEqual({
         meta: undefined,
         corrupt: true,
       });
 
-      const target = 'mysql://127.0.0.1:3306/qwen_single_read';
+      await writeFile(metaPath, paddedTo(64 * 1024 + 1), { mode: 0o600 });
+      expect(await readManagedLocalStorageMeta(directory)).toEqual({
+        meta: undefined,
+        corrupt: true,
+      });
+
+      await writeFile(metaPath, paddedTo(64 * 1024), { mode: 0o600 });
+      expect(await readManagedLocalStorageMeta(directory)).toEqual({
+        meta: {
+          schemaVersion: 1,
+          databaseEngine: 'mysql',
+          databaseTarget: target,
+        },
+        corrupt: false,
+      });
+
       await writeFile(
         metaPath,
         JSON.stringify({
