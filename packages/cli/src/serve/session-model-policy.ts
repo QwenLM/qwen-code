@@ -31,6 +31,7 @@ import {
   getModelConfiguration,
   hasTieredManifestReasoning,
   isReasoningSelectionSupported,
+  parseReasoningSelection,
 } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import {
   ACP_ROUTE_ID_PREFIX,
@@ -965,4 +966,39 @@ export async function resolveSessionModelPolicy(
     modelServiceId: defaultTarget.modelServiceId,
     reasoningEffort,
   };
+}
+
+export async function readCallerReasoningEffort(
+  bridge: {
+    getConfirmedSessionContextStatus?: (
+      sessionId: string,
+    ) => Promise<{ state: { configOptions?: unknown[] | null } }>;
+    getSessionContextStatus: (
+      sessionId: string,
+    ) => Promise<{ state: { configOptions?: unknown[] | null } }>;
+  },
+  sessionId: string,
+): Promise<SessionStartupConfig['reasoningEffort'] | undefined> {
+  let status;
+  try {
+    status = bridge.getConfirmedSessionContextStatus
+      ? await bridge.getConfirmedSessionContextStatus(sessionId)
+      : await bridge.getSessionContextStatus(sessionId);
+  } catch {
+    return undefined;
+  }
+  const option = status.state.configOptions?.find(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      'id' in item &&
+      item.id === 'reasoning_effort',
+  );
+  const currentValue =
+    option && typeof option === 'object' && 'currentValue' in option
+      ? option.currentValue
+      : undefined;
+  return typeof currentValue === 'string'
+    ? parseReasoningSelection(currentValue)
+    : undefined;
 }

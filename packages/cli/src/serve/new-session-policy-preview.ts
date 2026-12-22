@@ -13,7 +13,6 @@ import type {
   ServeWorkspaceProviderStatus,
 } from '@qwen-code/acp-bridge/status';
 import {
-  clampReasoningEffort,
   REASONING_EFFORT_RANKS,
   REASONING_EFFORT_TIERS,
   type ReasoningEffort,
@@ -31,6 +30,10 @@ import type {
   LoadedSettings,
   Settings,
 } from '@qwen-code/settings/config/settings.js';
+import {
+  resolveEffortForModel,
+  type ModelEffortCapabilities,
+} from './session-model-policy.js';
 
 type PreviewReasoningSelection = NonNullable<
   ServeWorkspaceNewSessionPolicyPreview['reasoningEffort']
@@ -130,8 +133,7 @@ function readServeStringSetting(
   settings: Settings | undefined,
   key: 'newSessionModel' | 'newSessionEffort',
 ): string | undefined {
-  const serve = settings?.serve as Record<string, unknown> | undefined;
-  const raw = serve?.[key];
+  const raw = settings?.serve?.[key];
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   return trimmed.length > 0 ? trimmed : undefined;
@@ -279,13 +281,6 @@ function resolvePreviewReasoningEffort(
       : undefined;
   const canDisable =
     !thinkingMandatory && values.includes(REASONING_EFFORT_NONE);
-
-  if (effortMode === 'none') {
-    return canDisable ? REASONING_EFFORT_NONE : undefined;
-  }
-
-  if (!canEnable) return undefined;
-
   const efforts: ReasoningEffort[] = toggleOnly
     ? []
     : values
@@ -293,23 +288,25 @@ function resolvePreviewReasoningEffort(
           (REASONING_EFFORT_TIERS as readonly string[]).includes(value),
         )
         .sort((a, b) => REASONING_EFFORT_RANKS[a] - REASONING_EFFORT_RANKS[b]);
-
-  if (
+  const effectiveToggleOnly =
     toggleOnly ||
     enableValue === REASONING_EFFORT_DEFAULT ||
-    efforts.length === 0
+    efforts.length === 0;
+  const capabilities: ModelEffortCapabilities = {
+    supported: true,
+    toggleOnly: effectiveToggleOnly,
+    canDisable,
+    canEnable,
+    efforts: effectiveToggleOnly ? [] : efforts,
+  };
+  const resolved = resolveEffortForModel(effortMode, capabilities);
+  if (
+    resolved === REASONING_EFFORT_DEFAULT &&
+    !values.includes(REASONING_EFFORT_DEFAULT)
   ) {
-    return values.includes(REASONING_EFFORT_DEFAULT)
-      ? REASONING_EFFORT_DEFAULT
-      : undefined;
+    return undefined;
   }
-
-  if (effortMode === 'lowest') return efforts[0];
-  if (effortMode === 'highest') return efforts[efforts.length - 1];
-  if (effortMode === 'balanced') {
-    return efforts[Math.floor((efforts.length - 1) / 2)];
-  }
-  return clampReasoningEffort(effortMode, efforts);
+  return resolved;
 }
 
 export function buildNewSessionPolicyPreview(

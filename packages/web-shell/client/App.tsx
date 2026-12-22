@@ -325,6 +325,11 @@ import {
   recordModelSwitch,
 } from './components/model-shortcuts';
 import { reasoningPreviewSupports } from './components/use-composer-effort';
+import {
+  resolveFirstPromptPolicyDecision,
+  useSyncWelcomePolicyModel,
+  useWelcomeNewSessionPolicy,
+} from './hooks/use-welcome-new-session-policy';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
@@ -5192,6 +5197,9 @@ export function App({
     () => modelShortcutKey(modelPickerScope),
     [modelPickerScope],
   );
+  const welcomePolicyRef = useRef<ReturnType<
+    typeof useWelcomeNewSessionPolicy
+  > | null>(null);
   // The chat header always answers "which workspace is this session in?": the
   // workspace's name when there is one, and nothing when the session lives
   // outside every workspace (standalone, Live), which the header shows as the
@@ -13870,30 +13878,17 @@ export function App({
             preparationOwner.showInSidebar(initialTitle, options.welcomeToken);
           }
         }
-        const draftProviders = connectionRef.current.providers;
-        const draftNewSessionPolicy =
-          creationSessionContext?.kind !== 'standalone' &&
-          catalogWorkspaceCwd &&
-          draftProviders?.workspaceCwd === catalogWorkspaceCwd
-            ? draftProviders?.newSessionPolicy
-            : undefined;
-        const effectivePolicyModelId =
-          draftNewSessionPolicy?.modelMode === 'pinned' &&
-          draftNewSessionPolicy.modelId &&
-          connectionRef.current.models?.some(
-            (model) => model.id === draftNewSessionPolicy.modelId,
-          )
-            ? draftNewSessionPolicy.modelId
-            : draftProviders?.current?.modelId;
-        // Reapplying the effective workspace default or policy model would
-        // bypass the daemon's new-session policy (and any effort policy).
-        const matchesAgentDefault =
-          draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
-          draftProviders?.current?.modelId === modelId;
-        const useWorkspaceDefault =
-          !reasoningEffort &&
-          draftProviders?.workspaceCwd === catalogWorkspaceCwd &&
-          effectivePolicyModelId === modelId;
+        const policyDecision = resolveFirstPromptPolicyDecision({
+          creationSessionContext,
+          catalogWorkspaceCwd,
+          connection: connectionRef.current,
+          modelId,
+          explicitWelcomeModel: explicitWelcomeSelection.current,
+          subscriptionDraftModel,
+          reasoningEffort,
+          reasoningIntentValue: reasoningIntent?.value,
+          welcomePolicy: welcomePolicyRef.current,
+        });
         const postCreate = createFirstPromptPostCreateController({
           pendingManualTitle,
           pendingManualTitleRef,
@@ -13909,32 +13904,23 @@ export function App({
             setStandaloneSessionsReloadToken((value) => value + 1),
         });
         try {
-          // An explicit pick can equal the agent default or policy model;
-          // do not collapse an explicit user pick into an omission or resave
-          // the workspace agent default.
-          const explicitDefault =
-            !reasoningEffort &&
-            (useWorkspaceDefault || matchesAgentDefault) &&
-            catalogWorkspaceCwd &&
-            explicitWelcomeSelection.current === modelId &&
-            connectionRef.current.capabilities?.features?.includes(
-              'session_startup_config',
-            );
-          const startupModel =
-            subscriptionDraftModel ?? (explicitDefault ? modelId : undefined);
           const startupConfig =
-            startupModel && creationSessionContext?.kind !== 'standalone'
-              ? { modelServiceId: startupModel }
+            policyDecision.startupModel &&
+            creationSessionContext?.kind !== 'standalone'
+              ? { modelServiceId: policyDecision.startupModel }
               : undefined;
           preparedSession = await createAndAttachSessionForPrompt({
             sessionActions,
-            modelId: startupConfig || useWorkspaceDefault ? undefined : modelId,
+            modelId:
+              startupConfig || policyDecision.useWorkspaceDefault
+                ? undefined
+                : modelId,
             startupConfig,
             supportsSessionStartupConfig:
               connectionRef.current.capabilities?.features?.includes(
                 'session_startup_config',
               ),
-            reasoningEffort,
+            reasoningEffort: policyDecision.effectiveReasoningEffort,
             modeId,
             planMode,
             workspaceCwd: targetWorkspaceCwd,
@@ -14018,6 +14004,7 @@ export function App({
             // composer chip stays in the selected mode so the user knows
             // the intent was not fulfilled and can retry.
             setGitModeIntent({ mode: 'current' });
+            policyDecision.recordIfExplicit();
             if (pendingReasoningIntentRef.current === reasoningIntent) {
               setPendingReasoningIntent(undefined);
             }
@@ -15311,37 +15298,6 @@ export function App({
     connection.sessionId &&
       connection.context?.sessionId === connection.sessionId,
   );
-  const isWelcomeDraft =
-    !connection.sessionId &&
-    !connection.context &&
-    !sessionIsStandalone &&
-    connection.sessionContext?.kind !== 'live';
-  const providersMatchActiveWorkspace =
-    connection.providers !== undefined &&
-    (!connection.providers.workspaceCwd ||
-      !activeWorkspaceCwd ||
-      connection.providers.workspaceCwd === activeWorkspaceCwd);
-  const activeNewSessionPolicy = isWelcomeDraft
-    ? connection.providers !== undefined
-      ? providersMatchActiveWorkspace
-        ? connection.providers.newSessionPolicy
-        : undefined
-      : connection.newSessionPolicy
-    : undefined;
-  const policyPinnedModelId =
-    activeNewSessionPolicy?.modelMode === 'pinned' &&
-    activeNewSessionPolicy.modelId &&
-    connection.models?.some(
-      (model) => model.id === activeNewSessionPolicy.modelId,
-    )
-      ? activeNewSessionPolicy.modelId
-      : undefined;
-  const policyTargetModelId =
-    activeNewSessionPolicy?.modelMode === 'pinned'
-      ? policyPinnedModelId
-      : activeNewSessionPolicy?.modelMode === 'default'
-        ? (connection.providers?.current?.modelId ?? connection.currentModel)
-        : undefined;
   const welcomeReasoningPreview =
     !connection.sessionId && !connection.context
       ? connection.models?.find((model) => model.id === currentModel)
@@ -15377,36 +15333,19 @@ export function App({
     )
       ? pendingReasoningIntent
       : undefined;
-  const effectivePolicyReasoningSelection =
-    !validPendingReasoningIntent &&
-    activeNewSessionPolicy?.reasoningEffort &&
-    policyTargetModelId &&
-    currentModel === policyTargetModelId &&
-    welcomeReasoningPreview &&
-    reasoningPreviewSupports(
-      welcomeReasoningPreview,
-      activeNewSessionPolicy.reasoningEffort,
-    )
-      ? activeNewSessionPolicy.reasoningEffort
-      : undefined;
-  const effectiveWelcomeReasoningSelection =
-    validPendingReasoningIntent?.value ?? effectivePolicyReasoningSelection;
-  const displayedReasoning = hasAuthoritativeReasoningContext
-    ? connection.reasoning
-    : welcomeReasoningPreview
-      ? {
-          ...welcomeReasoningPreview,
-          enabled: effectiveWelcomeReasoningSelection
-            ? effectiveWelcomeReasoningSelection !== 'none'
-            : welcomeReasoningPreview.enabled,
-          effort:
-            effectiveWelcomeReasoningSelection === 'none' ||
-            effectiveWelcomeReasoningSelection === 'default'
-              ? (welcomeReasoningPreview.defaultEffort ?? 'default')
-              : (effectiveWelcomeReasoningSelection ??
-                welcomeReasoningPreview.effort),
-        }
-      : undefined;
+  const welcomePolicy = useWelcomeNewSessionPolicy({
+    daemonBaseUrl: workspace.baseUrl,
+    activeWorkspaceCwd,
+    sessionIsStandalone,
+    hasAuthoritativeReasoningContext,
+    connection,
+    currentModel,
+    hasExplicitWelcomeSelection: Boolean(explicitWelcomeSelection.current),
+    validPendingReasoningIntent,
+    t,
+  });
+  welcomePolicyRef.current = welcomePolicy;
+  const displayedReasoning = welcomePolicy.displayedReasoning;
   // The workspace the Changes dialog reads — the same active workspace the
   // git-status effect targets, so the chip and the
   // dialog always target the same repo.
@@ -18079,53 +18018,15 @@ export function App({
     onError(new Error(connection.error));
   }, [connection.error, onError, standaloneWriterBlocked]);
 
-  const effectiveConnectionModel =
-    isWelcomeDraft && policyPinnedModelId
-      ? policyPinnedModelId
-      : connection.currentModel;
-  const welcomeAgentDefaultModel =
-    isWelcomeDraft && providersMatchActiveWorkspace
-      ? connection.providers?.current?.modelId
-      : undefined;
-  const prevConnectionModelRef = useRef(effectiveConnectionModel);
-  const prevPolicyPinnedModelRef = useRef(policyPinnedModelId);
-  useLayoutEffect(() => {
-    const policyModelChanged =
-      prevPolicyPinnedModelRef.current !== policyPinnedModelId;
-    const policyCleared =
-      prevPolicyPinnedModelRef.current !== undefined &&
-      policyPinnedModelId === undefined;
-    const next =
-      policyCleared && welcomeAgentDefaultModel
-        ? welcomeAgentDefaultModel
-        : effectiveConnectionModel;
-    // A late standalone options publish lands as an undefined→value change;
-    // never let it overwrite a model the user already picked while waiting.
-    const wasLateHydration =
-      prevConnectionModelRef.current === undefined && next !== undefined;
-    prevConnectionModelRef.current = next;
-    prevPolicyPinnedModelRef.current = policyPinnedModelId;
-    if (connection.sessionId) explicitWelcomeSelection.current = undefined;
-    const draft = subscriptionDraftModelRef.current;
-    if (
-      !connection.sessionId &&
-      draft?.sourceVersion === composerSourceVersionRef.current
-    )
-      return;
-    if (
-      !connection.sessionId &&
-      policyModelChanged &&
-      explicitWelcomeSelection.current
-    )
-      return;
-    setCurrentModel((prev) => (wasLateHydration && prev ? prev : (next ?? '')));
-  }, [
-    effectiveConnectionModel,
-    policyPinnedModelId,
-    welcomeAgentDefaultModel,
-    connection.sessionId,
+  useSyncWelcomePolicyModel({
+    welcomePolicy,
+    connection,
     logicalSessionKey,
-  ]);
+    explicitWelcomeSelection,
+    subscriptionDraftModelRef,
+    composerSourceVersionRef,
+    setCurrentModel,
+  });
 
   useLayoutEffect(() => {
     if (connectionRef.current.sessionId) return;
@@ -18837,6 +18738,10 @@ export function App({
       const targetWorkspaceCwd =
         nextContext?.kind === 'workspace' ? nextContext.cwd : undefined;
       const previousPendingContext = pendingSessionContextRef.current;
+      welcomePolicyRef.current?.captureInherited(
+        connectionRef.current,
+        nextContext,
+      );
       setContinuation(opts?.continuation);
       if (!opts?.keepView && !opts?.keepPanel)
         navigationRef.current?.beginSessionNavigation();
@@ -23641,6 +23546,11 @@ export function App({
                 .then(() => {
                   if (!owner.isCurrent()) return;
                   recordModelSwitch(modelShortcutsKey, modelArg, modelRoutes);
+                  welcomePolicyRef.current?.recordConfirmedModel(
+                    connectionRef.current.sessionContext?.kind,
+                    modelArg,
+                    modelRoutes,
+                  );
                   setPendingModel(modelArg);
                 })
                 .catch((error: unknown) => {
@@ -25602,6 +25512,11 @@ export function App({
             return false;
           }
           recordModelSwitch(modelShortcutsKey, modelId, modelRoutes);
+          welcomePolicyRef.current?.recordConfirmedModel(
+            connectionRef.current.sessionContext?.kind,
+            modelId,
+            modelRoutes,
+          );
           setPendingModel(modelId);
           return true;
         })
@@ -25744,9 +25659,15 @@ export function App({
           persistIfUnset:
             connectionRef.current.sessionContext?.kind !== 'standalone',
         });
-        return (
-          owner.isCurrent() && connectionRef.current.currentModel === model
-        );
+        const applied =
+          owner.isCurrent() && connectionRef.current.currentModel === model;
+        if (applied) {
+          welcomePolicyRef.current?.recordConfirmedEffort(
+            connectionRef.current.sessionContext?.kind,
+            value,
+          );
+        }
+        return applied;
       } catch (error) {
         if (owner.isCurrent()) reportError(error, t('reasoning.updateFailed'));
         return false;
@@ -26129,23 +26050,6 @@ export function App({
       });
   };
 
-  const settingsDefaultModelId =
-    isWelcomeDraft &&
-    policyPinnedModelId !== undefined &&
-    connection.providers?.current?.modelId
-      ? connection.providers.current.modelId
-      : undefined;
-  const settingsModelConnection = settingsDefaultModelId
-    ? {
-        sessionId: connection.sessionId,
-        currentModel: settingsDefaultModelId,
-      }
-    : connection;
-  const settingsModelCurrent =
-    settingsDefaultModelId && currentModel === policyPinnedModelId
-      ? settingsDefaultModelId
-      : currentModel;
-
   const settingsModelProps = useSettingsModelManagementProps({
     enabled: projectFeaturesAvailable,
     policy: modelManagementPolicy,
@@ -26155,7 +26059,7 @@ export function App({
     modelConfigurations: secondarySettingsWorkspaceCwd
       ? secondaryModelConfigurations
       : modelConfigurations,
-    connection: settingsModelConnection,
+    connection: welcomePolicy.settingsModelConnection,
     isSecondaryWorkspace: Boolean(secondarySettingsWorkspaceCwd),
     secondaryWorkspaceCwdRef: secondarySettingsWorkspaceCwdRef,
     sessionWriteBlocked,
@@ -26164,7 +26068,7 @@ export function App({
     bumpCatalogVersion: bumpModelCatalogVersion,
     onUpdateConfiguration: handleModelConfigurationUpdate,
     onTestConnection: handleTestModelConnection,
-    currentModel: settingsModelCurrent,
+    currentModel: welcomePolicy.settingsModelCurrent,
     busy: modelActionBusy,
     onSelectModel: handleModelSelect,
     onDeleteModel: handleDeleteModel,
@@ -31700,6 +31604,7 @@ export function App({
                             : undefined,
                           modelRefresh,
                           modelHealthById,
+                          modelPolicyHint: welcomePolicy.modelPolicyHint,
                           onRefreshModelHealth: refreshModelHealth,
                           availableModels,
                           onConnectModel:

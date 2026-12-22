@@ -322,7 +322,7 @@ describe('buildNewSessionPolicyPreview', () => {
       modelId: 'beta(openai)',
       modelScope: 'workspace',
       effortMode: 'balanced',
-      reasoningEffort: 'high',
+      reasoningEffort: 'medium',
       effortScope: 'user',
     });
   });
@@ -476,7 +476,7 @@ describe('buildNewSessionPolicyPreview', () => {
     const threeTier = makeReasoningOption({
       values: ['none', 'low', 'medium', 'high'],
     });
-    expect(run('lowest', threeTier)?.reasoningEffort).toBe('low');
+    expect(run('lowest', threeTier)?.reasoningEffort).toBe('none');
     expect(run('balanced', threeTier)?.reasoningEffort).toBe('medium');
     expect(run('highest', threeTier)?.reasoningEffort).toBe('high');
     expect(run('none', threeTier)?.reasoningEffort).toBe('none');
@@ -488,7 +488,7 @@ describe('buildNewSessionPolicyPreview', () => {
     const fiveTier = makeReasoningOption({
       values: ['none', 'low', 'medium', 'high', 'xhigh', 'max'],
     });
-    expect(run('balanced', fiveTier)?.reasoningEffort).toBe('high');
+    expect(run('balanced', fiveTier)?.reasoningEffort).toBe('medium');
 
     const fourTier = makeReasoningOption({
       values: ['none', 'low', 'medium', 'high', 'xhigh'],
@@ -499,7 +499,7 @@ describe('buildNewSessionPolicyPreview', () => {
       values: ['medium', 'high', 'xhigh'],
       thinkingMandatory: true,
     });
-    expect(run('none', mandatory)?.reasoningEffort).toBeUndefined();
+    expect(run('none', mandatory)?.reasoningEffort).toBe('medium');
     expect(run('lowest', mandatory)?.reasoningEffort).toBe('medium');
     expect(run('low', mandatory)?.reasoningEffort).toBe('medium');
 
@@ -508,7 +508,7 @@ describe('buildNewSessionPolicyPreview', () => {
       toggleOnly: true,
     });
     expect(run('none', toggleOnly)?.reasoningEffort).toBe('none');
-    expect(run('lowest', toggleOnly)?.reasoningEffort).toBe('default');
+    expect(run('lowest', toggleOnly)?.reasoningEffort).toBe('none');
     expect(run('balanced', toggleOnly)?.reasoningEffort).toBe('default');
     expect(run('highest', toggleOnly)?.reasoningEffort).toBe('default');
     expect(run('high', toggleOnly)?.reasoningEffort).toBe('default');

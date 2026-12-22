@@ -14,6 +14,7 @@ import {
   DISABLED_HOOKS_SETTING,
 } from './hook-settings.js';
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
+import { SESSION_POLICY_EFFORT_SETTINGS } from './session-policy-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
 import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
@@ -440,54 +441,7 @@ const SETTINGS_SCHEMA = {
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
       },
-      newSessionEffort: {
-        type: 'enum',
-        label: 'New session reasoning effort',
-        category: 'Model',
-        requiresRestart: false,
-        default: 'default',
-        description:
-          'Default reasoning effort policy for new Web Shell threads without an explicit effort selection. Unsupported tiers are clamped to the target model capabilities.',
-        showInDialog: false,
-        options: [
-          { value: 'default', label: 'Model default' },
-          { value: 'last-used', label: 'Last used' },
-          { value: 'inherit', label: 'Current session' },
-          { value: 'lowest', label: 'Lowest' },
-          { value: 'balanced', label: 'Balanced' },
-          { value: 'highest', label: 'Highest' },
-          { value: 'none', label: 'Off' },
-          { value: 'low', label: 'Low' },
-          { value: 'medium', label: 'Medium' },
-          { value: 'high', label: 'High' },
-          { value: 'xhigh', label: 'Extra High' },
-          { value: 'max', label: 'Max' },
-        ],
-      },
-      subSessionEffort: {
-        type: 'enum',
-        label: 'Sub-session reasoning effort',
-        category: 'Model',
-        requiresRestart: false,
-        default: 'default',
-        description:
-          'Reasoning effort policy for new delegated sub-sessions without an explicit model selection. Unsupported tiers are clamped to the target model capabilities.',
-        showInDialog: false,
-        options: [
-          { value: 'default', label: 'Default' },
-          { value: 'model-default', label: 'Model default' },
-          { value: 'inherit', label: 'Parent’s current effort' },
-          { value: 'lowest', label: 'Lowest' },
-          { value: 'balanced', label: 'Balanced' },
-          { value: 'highest', label: 'Highest' },
-          { value: 'none', label: 'Off' },
-          { value: 'low', label: 'Low' },
-          { value: 'medium', label: 'Medium' },
-          { value: 'high', label: 'High' },
-          { value: 'xhigh', label: 'Extra High' },
-          { value: 'max', label: 'Max' },
-        ],
-      },
+      ...SESSION_POLICY_EFFORT_SETTINGS,
       maxSubSessionDepth: {
         type: 'integer',
         label: 'Max Sub-Session Depth',
