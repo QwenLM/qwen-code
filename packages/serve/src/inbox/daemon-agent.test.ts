@@ -1,0 +1,510 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { DEFAULT_INBOX_AGENT_SETTINGS as defaults } from '@qwen-code/settings/config/serve-inbox-agent-schema.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { InboxPrSnapshot } from './case-result.js';
+import {
+  startDaemonInboxAgent,
+  type InboxAgentAdapters,
+} from './daemon-agent.js';
+import type { InboxEvent } from './events.js';
+import type { InboxAgentExecutor } from './executor.js';
+
+const auth = { Authorization: 'Bearer test' };
+const base = '/daemon/inbox/agent';
+let home: string;
+let stop: () => Promise<void>;
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'inbox-daemon-'));
+  vi.stubEnv('QWEN_HOME', home);
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+});
+afterEach(async () => {
+  await stop();
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  rmSync(home, { recursive: true, force: true });
+});
+function event(id: string, workspaceId = 'a'): InboxEvent {
+  return {
+    id,
+    version: `v-${id}`,
+    workspaceId,
+    sessionId: 's',
+    summary: 'Signal',
+    kind: 'permission_requested',
+    occurredAt: 1,
+  };
+}
+function start(
+  adapters?: InboxAgentAdapters,
+  initialEvents: InboxEvent[] = [],
+) {
+  const app = express();
+  app.use(express.json());
+  const runtimes = ['a', 'b', 'hidden', 'internal'].map((workspaceId) => ({
+    workspaceId,
+    provenance: workspaceId === 'internal' ? 'live-conversation' : undefined,
+    trusted: workspaceId !== 'hidden',
+    generationGuard: { closed: false },
+  }));
+  const registry = {
+    list: () => runtimes,
+    getByWorkspaceId: (id: string) =>
+      runtimes.find((r) => r.workspaceId === id),
+  } as unknown as WorkspaceRegistry;
+  const provider = {
+    id: 'm',
+    baseUrl: 'https://example.invalid/v1',
+    envKey: 'LOCAL',
+  };
+  let events: InboxEvent[] = [...initialEvents];
+  let notify: (() => void) | undefined;
+  const agent = startDaemonInboxAgent(app, {
+    registry,
+    adapters,
+    executor: {} as InboxAgentExecutor,
+    runtimeToken: 'test',
+    config: () => ({
+      modelProviders: { openai: [provider] },
+      env: { LOCAL: 'fixture' },
+    }),
+    auditFilePath: join(home, 'audit'),
+    isClosing: () => false,
+    strictGate(req, res, next) {
+      if (req.header('Origin')) res.sendStatus(401);
+      else next();
+    },
+    inbox: {
+      current: () => events,
+      prBinding: () => undefined,
+      subscribe(fn) {
+        notify = fn;
+        return () => {
+          notify = undefined;
+        };
+      },
+    },
+  });
+  stop = agent.stop;
+  const api = request(app);
+  const get = (path: string) =>
+    api
+      .get(base + path)
+      .set(auth)
+      .expect('Cache-Control', 'no-store');
+  const patch = (revision: number, settings: object) =>
+    api
+      .patch(base + '/settings')
+      .set(auth)
+      .send({ revision, settings });
+  return {
+    api,
+    get,
+    patch,
+    provider,
+    runtimes,
+    async enable() {
+      const { body } = await get('/settings').expect(200);
+      expect(body.workspaceIds).toEqual(['a', 'b']);
+      const settings = {
+        ...defaults,
+        mode: 'automatic',
+        modelServiceId: body.modelServiceIds[0],
+        workspaceIds: ['a'],
+      };
+      return (await patch(body.revision, settings).expect(200)).body;
+    },
+    emit(...next: InboxEvent[]) {
+      events = next;
+      notify?.();
+    },
+    subscribed: () => !!notify,
+  };
+}
+
+it('gates status, refreshes operator settings without events and invalidates model replacements', async () => {
+  const f = start();
+  await f.api
+    .get(base + '/status')
+    .set('Authorization', 'Bearer other')
+    .expect(403);
+  await f.get('/status').set('Origin', 'https://example.invalid').expect(401);
+  expect((await f.get('/status')).body.mode).toBe('off');
+  const view = await f.enable();
+  f.provider.baseUrl = 'https://changed.invalid';
+  await f.patch(view.revision, defaults).expect(409);
+  writeFileSync(
+    join(home, 'settings.json'),
+    JSON.stringify({ serve: { inboxAgent: defaults } }),
+  );
+  await vi.advanceTimersByTimeAsync(5000);
+  f.emit(event('ignored'));
+  expect((await f.get('/status')).body.mode).toBe('off');
+  expect((await f.get('/cases')).body.items).toEqual([]);
+  await stop();
+  expect(f.subscribed()).toBe(false);
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+it('baselines each workspace and hides cases after trust loss', async () => {
+  const f = start();
+  const view = await f.enable();
+  const b = event('backlog', 'b');
+  f.emit(event('fresh'), b, event('private', 'hidden'));
+  await f.api
+    .post(base + '/preview')
+    .set(auth)
+    .send({
+      settings: { ...view.settings, workspaceIds: ['b'] },
+      eventRefs: [{ id: b.id, version: b.version }],
+    })
+    .expect(403);
+  await f
+    .patch(view.revision, { ...view.settings, workspaceIds: ['a', 'b'] })
+    .expect(200);
+  const items = (await f.get('/cases')).body.items;
+  expect(items).toMatchObject([{ workspaceId: 'a', state: 'awaiting_user' }]);
+  f.runtimes[0]!.generationGuard.closed = true;
+  await f.get(`/cases/${items[0].id}`).expect(404);
+  expect((await f.get('/cases')).body.items).toEqual([]);
+  const denied = await f.get('/settings').expect(403);
+  expect(denied.body.settings).toBeUndefined();
+  await f.patch(denied.body.revision, defaults).expect(200);
+  expect(readFileSync(join(home, 'audit.runner'), 'utf8')).not.toContain(
+    'private',
+  );
+});
+
+it('retains unresolved PR versions across eviction and restart without blocking human notifications', async () => {
+  const f = start();
+  const { settings } = await f.enable();
+  const pr = { ...event('pr'), kind: 'pr_attention' };
+  f.emit(pr, event('answer'));
+  expect((await f.get('/status')).body).toMatchObject({
+    queued: 1,
+    callsLastHour: 0,
+  });
+  expect((await f.get('/cases')).body.items).toHaveLength(1);
+  const journal = join(home, 'audit.runner');
+  const data = readFileSync(journal, 'utf8');
+  expect(JSON.parse(data).pending).toEqual([pr]);
+  const preview = (id: string) =>
+    f.api
+      .post(base + '/preview')
+      .set(auth)
+      .send({ settings, eventRefs: [{ id, version: `v-${id}` }] });
+  await preview('pr').expect(503);
+  await preview('answer').expect(200);
+  expect(readFileSync(journal, 'utf8')).toBe(data);
+  await stop();
+  const g = start({
+    resolvePr: () => ({ repository: 'github.com/o/r', pr: 1 }),
+  });
+  expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
+  g.emit(pr);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect((await g.get('/cases')).body.items).toMatchObject([
+    { state: 'awaiting_user' },
+    { state: 'pending', eventRefs: [{ id: 'pr', version: 'v-pr' }] },
+  ]);
+  expect((await g.get('/status')).body.callsLastHour).toBe(0);
+});
+
+it.each(['case', 'settings'])(
+  'does not charge a residual snapshot on false, rejection or superseded %s refresh',
+  async (change) => {
+    let release!: (ok: boolean) => void;
+    const refresh = vi
+      .fn(async () => false)
+      .mockRejectedValueOnce(new Error('unavailable'))
+      .mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          release = resolve;
+        }),
+      );
+    const snapshot = vi.fn(
+      () =>
+        ({ repository: 'github.com/o/r', complete: false }) as InboxPrSnapshot,
+    );
+    const f = start({
+      resolvePr: () => ({ repository: 'github.com/o/r', pr: 1 }),
+      snapshot,
+      refresh,
+    });
+    await f.enable();
+    const pr = { ...event('pr'), kind: 'pr_attention' };
+    f.emit(pr);
+    expect(refresh).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(refresh).toHaveBeenCalledTimes(2);
+    if (change === 'case') f.emit({ ...pr, version: 'new' });
+    else f.provider.baseUrl = 'https://replacement.invalid';
+    release(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(refresh).toHaveBeenCalledTimes(3);
+    expect(snapshot).not.toHaveBeenCalled();
+    expect((await f.get('/status')).body.callsLastHour).toBe(0);
+    expect((await f.get('/cases')).body.items[0].state).toBe('pending');
+    refresh.mockResolvedValue(true);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect((await f.get('/status')).body.callsLastHour).toBe(1);
+    expect((await f.get('/cases')).body.items[0].state).toBe('awaiting_user');
+  },
+);
+
+it('retries each non-PR notification version independently after a failed write', async () => {
+  const journal = join(home, 'audit.runner');
+  const casesFile = join(home, 'audit.cases');
+  const f = start();
+  await f.enable();
+  mkdirSync(casesFile);
+  const a: InboxEvent = {
+    id: 'turn',
+    version: 'A',
+    workspaceId: 'a',
+    sessionId: 's',
+    kind: 'turn_errored',
+    summary: 'Turn failed',
+    occurredAt: 1,
+  };
+  f.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  rmSync(casesFile, { recursive: true, force: true });
+  const b: InboxEvent = {
+    ...a,
+    version: 'B',
+    kind: 'turn_completed',
+    summary: 'Turn completed',
+  };
+  f.emit(b);
+  await vi.waitFor(async () =>
+    expect((await f.get('/cases')).body.items).toHaveLength(2),
+  );
+  const items = (await f.get('/cases')).body.items;
+  expect(
+    items
+      .map(
+        (c: { eventRefs: Array<{ version: string }> }) =>
+          c.eventRefs[0]!.version,
+      )
+      .sort(),
+  ).toEqual(['A', 'B']);
+  expect(
+    items.every((c: { state: string }) => c.state === 'awaiting_user'),
+  ).toBe(true);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
+});
+
+it('retires superseded PR versions without blocking the bound current version', async () => {
+  const journal = join(home, 'audit.runner');
+  const pr = (version: string): InboxEvent => ({
+    id: 'pr',
+    version,
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  });
+  const a = pr('A');
+  const first = start({ resolvePr: () => undefined });
+  await first.enable();
+  first.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  await stop();
+  const adapters = {
+    resolvePr: (e: InboxEvent) =>
+      e.version === 'B' ? { repository: 'github.com/o/r', pr: 7 } : undefined,
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  };
+  const second = start(adapters);
+  const b = pr('B');
+  second.emit(b);
+  await vi.waitFor(async () =>
+    expect((await second.get('/cases')).body.items).toHaveLength(1),
+  );
+  const items = (await second.get('/cases')).body.items;
+  expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect((await second.get('/status')).body.queued).toBe(0);
+  const state = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(state.pending).toEqual([]);
+  expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
+  await stop();
+  const replay = start({
+    resolvePr: (e: InboxEvent) =>
+      e.version === 'A' ? { repository: 'github.com/o/r', pr: 7 } : undefined,
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  });
+  replay.emit(a);
+  await vi.advanceTimersByTimeAsync(10000);
+  const kept = (await replay.get('/cases')).body.items;
+  expect(kept).toHaveLength(1);
+  expect(kept[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([]);
+});
+
+it('keeps a newer PR version pending when only a retired snapshot returns after restart', async () => {
+  const journal = join(home, 'audit.runner');
+  const casesFile = join(home, 'audit.cases');
+  const pr = (version: string): InboxEvent => ({
+    id: 'pr',
+    version,
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  });
+  const a = pr('A');
+  const b = pr('B');
+  const source = { repository: 'github.com/o/r', pr: 7 };
+  const first = start({ resolvePr: () => undefined });
+  await first.enable();
+  first.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  await stop();
+
+  const second = start({
+    resolvePr: (e: InboxEvent) => (e.version === 'B' ? source : undefined),
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  });
+  mkdirSync(casesFile);
+  second.emit(b);
+  await vi.waitFor(() => {
+    const state = JSON.parse(readFileSync(journal, 'utf8'));
+    expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
+    expect(state.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+  });
+  await stop();
+  rmSync(casesFile, { recursive: true, force: true });
+
+  let bound = false;
+  const third = start(
+    {
+      resolvePr: (e: InboxEvent) =>
+        e.version === 'A' || (bound && e.version === 'B') ? source : undefined,
+      snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+      refresh: async () => true,
+    },
+    [a],
+  );
+  await vi.advanceTimersByTimeAsync(10000);
+  const waiting = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(waiting.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+  expect(waiting.missing).toContain(JSON.stringify(['pr', 'A']));
+  expect(waiting.missing).not.toContain(JSON.stringify(['pr', 'B']));
+  expect((await third.get('/cases')).body.items).toEqual([]);
+  const status = (await third.get('/status')).body;
+  expect(status.queued).toBe(1);
+  expect(status.lastError).toBeUndefined();
+  bound = true;
+  third.emit(b);
+  await vi.waitFor(async () =>
+    expect((await third.get('/cases')).body.items).toHaveLength(1),
+  );
+  const items = (await third.get('/cases')).body.items;
+  expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  const accepted = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(accepted.pending).toEqual([]);
+  expect(accepted.missing).toContain(JSON.stringify(['pr', 'A']));
+});
+
+it.each(['missing', 'seen', 'baseline'] as const)(
+  'keeps a newer pending PR version when only a %s snapshot returns after restart',
+  async (origin) => {
+    const journal = join(home, 'audit.runner');
+    const pr = (version: string): InboxEvent => ({
+      id: 'pr',
+      version,
+      workspaceId: 'a',
+      sessionId: 's',
+      summary: 'PR',
+      kind: 'pr_attention',
+      occurredAt: 1,
+    });
+    const a = pr('A');
+    const b = pr('B');
+    const source = { repository: 'github.com/o/r', pr: 7 };
+    const setup = start();
+    await setup.enable();
+    await stop();
+    const refA = JSON.stringify(['pr', 'A']);
+    writeFileSync(
+      journal,
+      JSON.stringify({
+        baseline: origin === 'baseline' ? [refA] : [],
+        initialized: ['a'],
+        seen: origin === 'seen' ? [refA] : [],
+        pending: [b],
+        ...(origin === 'missing' ? { missing: [refA] } : {}),
+        calls: [],
+        created: [],
+      }),
+      { mode: 0o600 },
+    );
+    let bound = false;
+    const agent = start(
+      {
+        resolvePr: (e: InboxEvent) =>
+          e.version === 'A' || (bound && e.version === 'B')
+            ? source
+            : undefined,
+        snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+        refresh: async () => true,
+      },
+      [a],
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    const waiting = JSON.parse(readFileSync(journal, 'utf8'));
+    expect(waiting.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+    expect(waiting.missing ?? []).not.toContain(JSON.stringify(['pr', 'B']));
+    expect((await agent.get('/cases')).body.items).toEqual([]);
+    const status = (await agent.get('/status')).body;
+    expect(status.queued).toBe(1);
+    expect(status.lastError).toBeUndefined();
+    bound = true;
+    agent.emit(b);
+    await vi.waitFor(async () =>
+      expect((await agent.get('/cases')).body.items).toHaveLength(1),
+    );
+    const items = (await agent.get('/cases')).body.items;
+    expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  },
+);
+
+it('isolates a damaged journal from settings and does not overwrite it', async () => {
+  const file = join(home, 'audit.cases');
+  writeFileSync(file, '{', { mode: 0o600 });
+  const f = start();
+  await f.enable();
+  await f.get('/cases').expect(503);
+  await f.get('/status').expect(503);
+  expect(readFileSync(file, 'utf8')).toBe('{');
+});
