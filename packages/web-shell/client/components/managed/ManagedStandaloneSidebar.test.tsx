@@ -52,6 +52,27 @@ beforeEach(() => {
         coveredSequence: 0,
         hasMore: false,
       });
+    if (url.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      const archived = request.archiveState === 'archived';
+      const session = archived
+        ? {
+            ...current,
+            sessionId: 'old',
+            status: 'archived',
+            title: 'Old task',
+          }
+        : current;
+      const matches =
+        !request.query || session.title.includes(request.query)
+          ? [{ session, match: { field: 'title' } }]
+          : [];
+      return Response.json({ data: matches, truncated: false });
+    }
     if (!url.endsWith('/sessions/query')) throw new Error(url);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -129,7 +150,7 @@ it('groups gateway sessions, keeps the draft mounted and queries archives only o
   vi.useFakeTimers();
   await act(async () =>
     aside
-      .querySelector<HTMLButtonElement>('[aria-label="Search session titles"]')!
+      .querySelector<HTMLButtonElement>('[aria-label="Search sessions"]')!
       .click(),
   );
   const dialog = host.querySelector('[data-web-shell-dialog]')!;
@@ -290,7 +311,7 @@ it('keeps the selected detail out of nonmatching gateway search results', async 
     await act(async () =>
       host
         .querySelector<HTMLButtonElement>(
-          'aside [aria-label="Search session titles"]',
+          'aside [aria-label="Search sessions"]',
         )!
         .click(),
     );
@@ -418,6 +439,18 @@ it('supports listbox keyboard navigation, highlights, workspace/id matching, and
         coveredSequence: 0,
         hasMore: false,
       });
+    if (fetchUrl.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      const q = String(request.query ?? '').toLowerCase();
+      const hits = [alpha, beta, remoteOnly]
+        .filter((s) => s.title.toLowerCase().includes(q))
+        .map((session) => ({ session, match: { field: 'title' } }));
+      return Response.json({ data: hits, truncated: false });
+    }
     if (!fetchUrl.endsWith('/sessions/query')) throw new Error(fetchUrl);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -437,7 +470,7 @@ it('supports listbox keyboard navigation, highlights, workspace/id matching, and
       await act(async () =>
         host
           .querySelector<HTMLButtonElement>(
-            'aside [aria-label="Search session titles"]',
+            'aside [aria-label="Search sessions"]',
           )!
           .click(),
       );
@@ -562,6 +595,28 @@ it('debounces rapid keystrokes without flashing empty and supports error retry a
         capabilities: { workspaceBinding: true },
         data: [{ workspaceId: 'project', displayName: 'My project' }],
       });
+    if (fetchUrl.endsWith('/sessions/search')) {
+      const request = JSON.parse(String(init.body));
+      queries.push({
+        archiveState: request.archiveState,
+        titleQuery: request.query,
+      });
+      if (failQuery) {
+        return Response.json(
+          { code: 'unavailable', message: 'Backend down', requestId: 'req-42' },
+          { status: 503 },
+        );
+      }
+      const pool =
+        request.archiveState === 'archived'
+          ? [archivedSession]
+          : [activeSession];
+      const q = String(request.query ?? '').toLowerCase();
+      const hits = (
+        q ? pool.filter((s) => s.title.toLowerCase().includes(q)) : pool
+      ).map((session) => ({ session, match: { field: 'title' } }));
+      return Response.json({ data: hits, truncated: false });
+    }
     if (!fetchUrl.endsWith('/sessions/query')) throw new Error(fetchUrl);
     const request = JSON.parse(String(init.body));
     queries.push(request);
@@ -585,9 +640,7 @@ it('debounces rapid keystrokes without flashing empty and supports error retry a
   vi.useFakeTimers();
   await act(async () =>
     host
-      .querySelector<HTMLButtonElement>(
-        'aside [aria-label="Search session titles"]',
-      )!
+      .querySelector<HTMLButtonElement>('aside [aria-label="Search sessions"]')!
       .click(),
   );
   const dialog = host.querySelector('[data-web-shell-dialog]')!;

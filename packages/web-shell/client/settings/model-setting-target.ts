@@ -87,6 +87,7 @@ export function readCurrentModelSettings(params: {
   compactionUserScopeSet: boolean;
   currentAdvisorModel: unknown;
   currentImageModel: unknown;
+  currentVideoModel: unknown;
   currentModelFallbacks: string[];
 } {
   const {
@@ -168,6 +169,12 @@ export function readCurrentModelSettings(params: {
     scope,
     'advisorModel',
   );
+  const currentVideoModel =
+    readScopedModelSetting(targetedSource, scope, 'videoModel') ??
+    (scope === 'workspace'
+      ? targetedSource.find((setting) => setting.key === 'videoModel')?.values
+          .effective
+      : undefined);
   const currentImageModel =
     readScopedModelSetting(targetedSource, scope, 'imageModel') ??
     (scope === 'workspace'
@@ -197,6 +204,7 @@ export function readCurrentModelSettings(params: {
     compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
+    currentVideoModel,
     currentModelFallbacks,
   };
 }
@@ -205,6 +213,7 @@ export interface CatalogProviderModel {
   modelId: string;
   baseModelId?: string;
   name?: string;
+  channelKey?: string;
   baseUrl?: string;
   envKey?: string;
   contextLimit?: number;
@@ -273,6 +282,9 @@ export function buildModelDialogCatalogs(params: {
           id: model.modelId,
           baseModelId: model.baseModelId,
           label: model.name,
+          ...(model.channelKey !== undefined
+            ? { channelKey: model.channelKey }
+            : {}),
           authType: provider.authType,
           baseUrl: model.baseUrl,
           envKey: model.envKey,
@@ -347,6 +359,9 @@ export function buildModelDialogCatalogs(params: {
                       id,
                       baseModelId: model.baseModelId,
                       label: model.name,
+                      ...(model.channelKey !== undefined
+                        ? { channelKey: model.channelKey }
+                        : {}),
                       authType: provider.authType,
                       baseUrl: model.baseUrl,
                       envKey: model.envKey,
@@ -368,6 +383,35 @@ export function buildModelDialogCatalogs(params: {
   };
 }
 
+export interface InstalledModel {
+  authType: string;
+  baseUrl: string;
+  modelIds: string[];
+}
+
+export function matchInstalledModel(
+  installed: InstalledModel,
+  models: readonly ModelDialogModel[],
+): string | undefined {
+  if (installed.modelIds.length !== 1) return undefined;
+  const [id] = installed.modelIds;
+  const baseUrl = installed.baseUrl.replace(/\/$/, '');
+  const matches = models.filter(
+    (model) =>
+      !model.disabled &&
+      !model.isRuntime &&
+      model.id &&
+      model.authType === installed.authType &&
+      model.baseUrl?.replace(/\/$/, '') === baseUrl &&
+      (model.baseModelId !== undefined
+        ? model.baseModelId === id
+        : model.id === id ||
+          model.id.split('\0')[0] === `${installed.authType}:${id}` ||
+          extractBareModelId(model.id) === id),
+  );
+  return matches.length === 1 ? matches[0]?.id : undefined;
+}
+
 export function settingsKeyToModelDialogMode(
   key: string,
 ): ModelDialogMode | null {
@@ -380,6 +424,8 @@ export function settingsKeyToModelDialogMode(
       return 'vision';
     case 'advisorModel':
       return 'advisor';
+    case 'videoModel':
+      return 'video';
     case 'imageModel':
       return 'image';
     case 'voiceModel':
@@ -678,6 +724,7 @@ export interface ModelValueLookup {
     name?: string;
     baseUrl?: string;
     imageModel?: string;
+    videoModel?: string;
     advisorModel?: string;
   }>;
 }
@@ -776,7 +823,9 @@ function resolveDisplayNameFromLookup(
   for (const config of lookup.configurations ?? []) {
     const qualified = `${config.authType}:${config.modelId}`;
     const exactRoleMatch =
-      config.imageModel === raw || config.advisorModel === raw;
+      config.imageModel === raw ||
+      config.videoModel === raw ||
+      config.advisorModel === raw;
     const idMatches =
       exactRoleMatch ||
       selector === qualified ||

@@ -17,7 +17,6 @@
     "components/Tips.module.css": 1,
     "components/ToastHost.module.css": 1,
     "components/UnavailableModelTooltip.module.css": 4,
-    "components/WaitingMinigame.module.css": 15,
     "components/WelcomeHeader.module.css": 3,
     "components/WorkspacePill.module.css": 1,
     "components/WorkspaceSelector.module.css": 5,

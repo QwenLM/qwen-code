@@ -97,7 +97,6 @@ function makeOpts(
   const opts: UsePrPanelIntegrationOptions<TestTab> = {
     managedMode: false,
     activeWorkspaceCwd: '/repo/main',
-    activeSessionId: 'sess-1',
     artifactPanelOpenRef: { current: false },
     useFloatingArtifactPanel: false,
     getDefaultPanelWidth: () => 560,
@@ -114,7 +113,7 @@ function makeOpts(
 }
 
 describe('PR right-panel quote insertion', () => {
-  it('starts the quote on a fresh line only when the draft ends mid-line', () => {
+  it('starts the quote on a fresh line only when text before the caret ends mid-line', () => {
     const rafSpy = vi
       .spyOn(window, 'requestAnimationFrame')
       .mockImplementation((cb) => {
@@ -124,7 +123,7 @@ describe('PR right-panel quote insertion', () => {
     try {
       const quote = 'PR #42 quote\n\n';
       const midLine = makeOpts({
-        getComposerText: () => 'Please help me post comments.',
+        getComposerTextBeforeCaret: () => 'Please help me post comments.',
       });
       const { result: r1 } = renderHook(() =>
         usePrPanelIntegration<TestTab>(midLine.opts),
@@ -135,14 +134,18 @@ describe('PR right-panel quote insertion', () => {
         `\n${quote}`,
       );
 
-      const empty = makeOpts({ getComposerText: () => '' });
+      // Caret at offset 0 (or empty draft) never prepends a stray newline.
+      const atStart = makeOpts({ getComposerTextBeforeCaret: () => '' });
       const { result: r2 } = renderHook(() =>
-        usePrPanelIntegration<TestTab>(empty.opts),
+        usePrPanelIntegration<TestTab>(atStart.opts),
       );
       act(() => r2.current.insertChatText?.(quote));
-      expect(empty.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
+      expect(atStart.opts.onReturnToEditor).toHaveBeenNthCalledWith(1, quote);
 
-      const alreadyBroken = makeOpts({ getComposerText: () => 'draft\n' });
+      // Caret right after a line break (even with more lines below) needs no extra break.
+      const alreadyBroken = makeOpts({
+        getComposerTextBeforeCaret: () => 'draft\n',
+      });
       const { result: r3 } = renderHook(() =>
         usePrPanelIntegration<TestTab>(alreadyBroken.opts),
       );
@@ -197,11 +200,13 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     });
     expect(handled).toBe(true);
     expect(opts.setArtifactPanelOpen).toHaveBeenCalledWith(true);
-    expect(getTabs().find((t) => t.kind === 'pr')).toMatchObject({
+    const createdTab = getTabs().find((t) => t.kind === 'pr');
+    expect(createdTab).toMatchObject({
       id: 'pr:github.com/qwenlm/qwen-code#21419',
       workspaceId: 'ws-1',
-      gitSessionId: 'sess-1',
     });
+    expect(createdTab).not.toHaveProperty('gitCwd');
+    expect(createdTab).not.toHaveProperty('gitSessionId');
 
     act(() =>
       result.current.updateTabMeta('pr:github.com/qwenlm/qwen-code#21419', {
@@ -218,6 +223,10 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
         repo: 'github.com/QwenLM/qwen-code',
         section: 'changes',
         fragment: 'issuecomment-9',
+        ...({
+          gitCwd: '/repo/wt',
+          gitSessionId: 'sess-legacy',
+        } as Record<string, unknown>),
       }),
     );
     const prTabs = getTabs().filter((t) => t.kind === 'pr');
@@ -229,10 +238,11 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       initialFragment: 'issuecomment-9',
       navigationSeq: 2,
     });
+    expect(prTabs[0]).not.toHaveProperty('gitCwd');
+    expect(prTabs[0]).not.toHaveProperty('gitSessionId');
 
     const noWs = makeOpts({
       activeWorkspaceCwd: undefined,
-      activeSessionId: undefined,
     });
     const { result: r2 } = renderHook(() =>
       usePrPanelIntegration<TestTab>(noWs.opts),
@@ -324,8 +334,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       prNumber: 108,
       prUrl: SAMPLE_PR_URL,
       repo: 'org/repo',
-      gitCwd: '/repo/worktree',
-      gitSessionId: 'sess-1',
     };
     mockWorkspaceJsonRequest.mockImplementation(
       async (_ws: string, _p: string, route: string) => {
@@ -375,8 +383,7 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       (c) =>
         c[2] === 'GET /workspaces/:workspace/github/prs/:number/discussion',
     );
-    expect(discCall?.[1]).toContain('repo=org%2Frepo');
-    expect(discCall?.[1]).toContain('cwd=%2Frepo%2Fworktree');
+    expect(discCall?.[1]).toBe('/github/prs/108/discussion?repo=org%2Frepo');
 
     fireEvent.click(
       screen.getByTestId('pr-panel-report-add-to-chat-rule:verifier'),
@@ -391,13 +398,17 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       fireEvent.click(screen.getByTestId('pr-discussion-composer-submit')),
     );
     await waitFor(() => expect(screen.getByText('Thanks!')).toBeTruthy());
+    const commentCall = mockWorkspaceJsonRequest.mock.calls.find(
+      (c) => c[2] === 'POST /workspaces/:workspace/github/prs/:number/comments',
+    );
+    expect(commentCall?.[1]).toBe('/github/prs/108/comments?repo=org%2Frepo');
 
     fireEvent.click(screen.getByTestId('pr-panel-tab-changes'));
     await waitFor(() =>
       expect(mockWorkspaceGitHubPullRequestFiles).toHaveBeenCalledWith(
         108,
-        '/repo/worktree',
-        'sess-1',
+        undefined,
+        undefined,
         'org/repo',
       ),
     );
@@ -481,7 +492,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       repo: 'github.com/QwenLM/qwen-code',
       prState: 'open',
       workspaceCwd: '/repo/main',
-      gitSessionId: 'sess-1',
     });
     expect(onAction).toHaveBeenCalledTimes(1);
 
@@ -510,8 +520,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
               labels: [],
             }}
             workspaceCwd="/repo/main"
-            gitCwd="/repo/wt"
-            gitSessionId="sess-1"
             now={1_760_000_100}
             onBack={vi.fn()}
             onActionTriggered={onAction}
@@ -527,8 +535,6 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
       title: 'test(core): tolerate fallback binary',
       prState: 'open',
       workspaceCwd: '/repo/main',
-      gitCwd: '/repo/wt',
-      gitSessionId: 'sess-1',
     });
   });
 });

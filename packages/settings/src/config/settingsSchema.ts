@@ -8,7 +8,7 @@ import {
   DEFAULT_WORKTREE_ROOT,
   validateWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
-import { AGENT_LOOP_EXPERIMENTAL_SETTINGS } from './settings-schema-agent-loop.js';
+import { EXPERIMENTAL_FEATURE_SETTINGS } from './settings-schema-experimental.js';
 import {
   DISABLE_ALL_HOOKS_SETTING,
   DISABLED_HOOKS_SETTING,
@@ -16,6 +16,7 @@ import {
 import { SKILL_SETTINGS_PROPERTIES } from './skill-settings-schema.js';
 import { MANAGED_SETTINGS_SCHEMA } from './managed-settings-schema.js';
 import { SERVE_AUTOFIX_PR_SETTING } from './serve-autofix-pr-schema.js';
+import { SERVE_INBOX_AUTOPILOT_SETTING } from './serve-inbox-autopilot-schema.js';
 import { SERVE_OAUTH_SETTING_SCHEMA } from './serve-oauth-settings-schema.js';
 import { AUTOFIX_PR_SETTINGS_SCHEMA } from './settings-schema-autofix-pr.js';
 import type {
@@ -478,6 +479,7 @@ const SETTINGS_SCHEMA = {
       cleanup: SERVE_CLEANUP_SETTINGS,
       oauth: SERVE_OAUTH_SETTING_SCHEMA,
       autofixPr: SERVE_AUTOFIX_PR_SETTING,
+      inboxAutopilot: SERVE_INBOX_AUTOPILOT_SETTING,
     },
   },
 
@@ -766,8 +768,8 @@ const SETTINGS_SCHEMA = {
         default: 'auto',
         description:
           'The language for the user interface. Use "auto" to detect from system settings. ' +
-          'You can also use custom language codes (e.g., "es", "fr") by placing JS language files ' +
-          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/es.js).',
+          'You can also use custom language codes (e.g., "it", "nl") by placing JS language files ' +
+          'in ~/.qwen/locales/ (e.g., ~/.qwen/locales/it.js).',
         showInDialog: true,
         options: [] as readonly SettingEnumOption[],
       },
@@ -798,6 +800,9 @@ const SETTINGS_SCHEMA = {
           { value: 'off', label: 'Off' },
           { value: 'zh-CN', label: 'Simplified Chinese' },
           { value: 'en', label: 'English' },
+          { value: 'ru', label: 'Russian' },
+          { value: 'ja', label: 'Japanese' },
+          { value: 'ko', label: 'Korean' },
         ],
       },
       terminalBell: {
@@ -1214,6 +1219,16 @@ const SETTINGS_SCHEMA = {
         default: false,
         description:
           'Show recent model health metrics in the Web Shell model picker.',
+        showInDialog: true,
+      },
+      showModelChannels: {
+        type: 'boolean',
+        label: 'Show Model Channels',
+        category: 'UI',
+        requiresRestart: false,
+        default: false,
+        description:
+          'Show channel fingerprints, local aliases, and recent observations in the Web Shell model picker.',
         showInDialog: true,
       },
       autoModeAcknowledged: {
@@ -1959,6 +1974,17 @@ const SETTINGS_SCHEMA = {
     default: '',
     description:
       'Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.',
+    showInDialog: false,
+  },
+
+  videoModel: {
+    type: 'string',
+    label: 'Video Model',
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    description:
+      'Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.',
     showInDialog: false,
   },
 
@@ -4768,7 +4794,7 @@ const SETTINGS_SCHEMA = {
           'Enable agent team collaboration tools (experimental). When enabled, the model can create agent teams and coordinate work using team_create, team_delete, send_message, task_create, task_update, and task_list tools. Can also be enabled via QWEN_CODE_ENABLE_AGENT_TEAM=1 environment variable.',
         showInDialog: true,
       },
-      ...AGENT_LOOP_EXPERIMENTAL_SETTINGS,
+      ...EXPERIMENTAL_FEATURE_SETTINGS,
       modelAvailabilityTracking: {
         type: 'boolean',
         label: 'Model Availability Tracking',

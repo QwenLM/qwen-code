@@ -5,21 +5,24 @@
  */
 
 import { commandMetadata } from './command-metadata.js';
-import { parseJoinLink } from '../serve/agent-host-join.js';
-import { listExplicitCandidates } from '../serve/local-control/lan-interfaces.js';
+import { parseJoinLink } from '@qwen-code/serve/agent-host-join.js';
+import { listExplicitCandidates } from '@qwen-code/serve/local-control/lan-interfaces.js';
 import type { Argv, CommandModule } from 'yargs';
-import type { ServeArgs, ServeChannelSelection } from '../serve/types.js';
-import type { RunHandle } from '../serve/run-qwen-serve.js';
-import { normalizeServeChannelSelection } from '../serve/channel-selection.js';
+import type {
+  ServeArgs,
+  ServeChannelSelection,
+} from '@qwen-code/serve/types.js';
+import type { RunHandle } from '@qwen-code/serve/run-qwen-serve.js';
+import { normalizeServeChannelSelection } from '@qwen-code/serve/channel-selection.js';
 import {
   buildManagedLocalServeOptionsFromArgv,
   validateManagedLocalFlags,
-} from '../serve/managed-local-frontdoor-options.js';
+} from '@qwen-code/serve/managed-local-frontdoor-options.js';
 import {
   resolveServeRateLimitOptions,
   validateServeMaxPendingPromptsPerSession,
   validateServeMcpOptions,
-} from '../serve/serve-option-validation.js';
+} from '@qwen-code/serve/serve-option-validation.js';
 // Type-only imports — no runtime cost. The serve module pulls in express +
 // body-parser + qs + the daemon transport stack; static-importing it from
 // here would tax every `qwen` invocation (interactive, mcp, channel, etc.)
@@ -49,16 +52,13 @@ import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js'
 import { MEMORY_PROJECT_SCOPES } from '@qwen-code/qwen-code-core/memory/scopes.js';
 import { MCP_BUDGET_WARN_FRACTION } from '@qwen-code/qwen-code-core/tools/mcp-client-manager.js';
 import {
-  openBrowserSecurely,
-  shouldLaunchBrowser,
-} from '@qwen-code/qwen-code-core/utils/secure-browser-launcher.js';
-import {
   InvalidExecutionSandboxConfigError,
   readOperatorSandboxSettings,
   validateExecutionSandboxSelection,
 } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import { loadSettings } from '../config/settings.js';
 import { HEADLESS_YOLO_NO_SANDBOX_WARNING } from '../utils/headlessSafetyWarnings.js';
+import { maybeOpenWebShellBrowser } from '@qwen-code/serve/web-shell-browser.js';
 
 /**
  * Pause the current async function indefinitely. Used after the daemon
@@ -201,81 +201,6 @@ async function startLocalControl(
   );
 }
 
-/**
- * Open the Web Shell in a browser once the daemon is listening. Extracted from
- * the `serve` handler so it is unit-testable. Best-effort:
- *  - gated on `--open` and the UI actually being mounted
- *    (`webShellMounted`); bare `--open` remains a no-op when
- *    `shouldLaunchBrowser()` is false, while `--open-with-auth` prints a
- *    manual URL instead;
- *  - wildcard bind hosts (`0.0.0.0` / `[::]`) are rewritten to loopback so the
- *    URL is client-addressable;
- *  - the token rides in the URL fragment (`#token=`), which is never sent to
- *    the server, and the daemon's already-resolved (trimmed) token is used so
- *    it matches what the server authenticates against;
- *  - any launch failure is logged, never thrown, so it can't take down the
- *    already-listening daemon.
- *
- * Exported for tests.
- */
-export async function maybeOpenWebShellBrowser(
-  handle: {
-    url: string;
-    webShellMounted: boolean;
-    resolvedToken?: string;
-    runtimeReady?: Promise<void>;
-  },
-  open: boolean,
-  manualFallbackWhenIneligible = false,
-): Promise<void> {
-  if (!open || !handle.webShellMounted) return;
-  const shouldLaunch = shouldLaunchBrowser();
-  if (!shouldLaunch && !manualFallbackWhenIneligible) return;
-  try {
-    await handle.runtimeReady;
-  } catch (runtimeErr) {
-    writeStderrLine(
-      `qwen serve: Web Shell runtime not ready; skipping --open: ${
-        runtimeErr instanceof Error ? runtimeErr.message : String(runtimeErr)
-      }`,
-    );
-    return;
-  }
-  let target: URL | undefined;
-  try {
-    target = new URL(handle.url);
-    // Node's URL returns the IPv6 wildcard as `[::]` (bracketed), never `::`.
-    if (target.hostname === '0.0.0.0' || target.hostname === '[::]') {
-      target.hostname = '127.0.0.1';
-    }
-    if (handle.resolvedToken) {
-      target.hash = `token=${encodeURIComponent(handle.resolvedToken)}`;
-    }
-    if (!shouldLaunch) {
-      writeStderrLine(
-        'Browser launch is not available in this environment. ' +
-          `Please open this URL manually: ${target.toString()}`,
-      );
-      return;
-    }
-    if (handle.resolvedToken) {
-      writeStderrLine(
-        'qwen serve: --open passes the token in the browser launch command ' +
-          '(visible via `ps` / /proc); on a multi-user host open the URL manually instead.',
-      );
-    }
-    await openBrowserSecurely(target.toString());
-  } catch (browserErr) {
-    const manualUrl =
-      manualFallbackWhenIneligible && target
-        ? `. Please open this URL manually: ${target.toString()}`
-        : '';
-    writeStderrLine(
-      `qwen serve: failed to open browser: ${browserErr instanceof Error ? browserErr.message : String(browserErr)}${manualUrl}`,
-    );
-  }
-}
-
 function primaryWorkspaceArg(
   workspace: string | string[] | undefined,
 ): string | undefined {
@@ -332,6 +257,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         requiresArg: true,
         description:
           'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
+      })
+      .option('reset-local-storage', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>-<shortId>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
       })
       .option('managed-db-url', {
         type: 'string',
@@ -972,6 +903,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         if (
           argv.managed ||
           argv['managed-only'] ||
+          argv['reset-local-storage'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -982,7 +914,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
           );
         }
         const { runManagedWebServe } = await import(
-          '../serve/managed-web-serve.js'
+          '@qwen-code/serve/managed-web-serve.js'
         );
         const handle = await runManagedWebServe({
           configFile: argv['managed-web-config'],
@@ -1026,7 +958,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         const [{ installCliServeHost }, { runManagedLocalServe }] =
           await Promise.all([
             import('../serve-host.js'),
-            import('../serve/managed-local-serve.js'),
+            import('@qwen-code/serve/managed-local-serve.js'),
           ]);
         installCliServeHost();
         const handle = await runManagedLocalServe(managedOptions);
@@ -1055,6 +987,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       writeStderrLine(
         'qwen serve: --managed-approval-mode requires --managed.',
       );
+      process.exit(1);
+    }
+    if (argv['reset-local-storage']) {
+      writeStderrLine('qwen serve: --reset-local-storage requires --managed.');
       process.exit(1);
     }
     for (const dbFlag of [
@@ -1255,7 +1191,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const [{ installCliServeHost }, { runQwenServe }] = await Promise.all([
       import('../serve-host.js'),
-      import('../serve/run-qwen-serve.js'),
+      import('@qwen-code/serve/run-qwen-serve.js'),
     ]);
     installCliServeHost();
     try {
@@ -1433,7 +1369,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       } satisfies Parameters<typeof runQwenServe>[0];
       if (openWithAuth) {
         const { applyOpenWithAuth } = await import(
-          '../serve/open-with-auth.js'
+          '@qwen-code/serve/open-with-auth.js'
         );
         applyOpenWithAuth(serveOptions);
       }
@@ -1478,7 +1414,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
             );
           }
           const { startAgentHostConnection } = await import(
-            '../serve/agent-host-client.js'
+            '@qwen-code/serve/agent-host-client.js'
           );
           await startAgentHostConnection({
             bridge: runtime.bridge,

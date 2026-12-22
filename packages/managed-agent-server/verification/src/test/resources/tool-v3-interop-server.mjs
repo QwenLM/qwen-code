@@ -28,10 +28,10 @@ const { LocalShellResultCapture } = await fromBuild(
   'packages/core/dist/src/managed-runtime/local-shell-result-capture.js',
 );
 const { ManagedToolExecutor, createManagedToolSet } = await fromBuild(
-  'packages/cli/dist/src/serve/managed-runtime-tool-executor.js',
+  'packages/serve/dist/managed-runtime-tool-executor.js',
 );
 const { registerManagedRuntimeToolV3Routes } = await fromBuild(
-  'packages/cli/dist/src/serve/managed-runtime-tool-v3-routes.js',
+  'packages/serve/dist/managed-runtime-tool-v3-routes.js',
 );
 
 const root = await mkdtemp(path.join(tmpdir(), 'qwen-java-tool-v3-'));

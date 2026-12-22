@@ -163,10 +163,12 @@ qwen serve \
 }
 ```
 
-将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github` 或 `https://daemon.example.com/auth/oauth/callback/dingtalk`），导出密钥环境变量，然后启动：
+将提供商回调 URL 注册为 `<publicOrigin>/auth/oauth/callback/<provider-id>`（例如 `https://daemon.example.com/auth/oauth/callback/github` 或 `https://daemon.example.com/auth/oauth/callback/dingtalk`），导出所启用提供商引用的密钥环境变量，然后启动：
 
 ```bash
 export QWEN_SERVE_GITHUB_CLIENT_SECRET="..."
+export QWEN_SERVE_OIDC_CLIENT_SECRET="..."
+export QWEN_SERVE_DINGTALK_CLIENT_SECRET="..."
 qwen serve --hostname 0.0.0.0 --oauth-config /etc/qwen/oauth.json
 ```
 

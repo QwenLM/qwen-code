@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isMcpEventsActive } from '../mcp/events/register-event-tools.js';
 import type { Content, FunctionDeclaration } from '@google/genai';
 import type {
   AnyDeclarativeTool,
@@ -284,13 +285,20 @@ export class ToolRegistry {
    * throwing.
    */
   mcpStatusIsolated = false;
+  /**
+   * Whether this registry's MCP clients carry the Events extension. Never on
+   * an agent-scoped registry: only the main agent subscribes.
+   */
+  readonly mcpEvents: boolean;
 
   constructor(
     config: Config,
     eventEmitter?: EventEmitter,
     sendSdkMcpMessage?: SendSdkMcpMessage,
+    options?: { forSubAgent?: boolean },
   ) {
     this.config = config;
+    this.mcpEvents = !options?.forSubAgent && isMcpEventsActive(config);
     // options-bag
     // ctor; previously 7 positional args with `undefined, undefined`
     // sentinels for `healthConfig` / `budgetConfig`. `pool` is

@@ -485,7 +485,7 @@ export class SessionMessageHandler extends BaseMessageHandler {
       // non-symlinked folder whose spelling already matches the on-disk casing,
       // the raw spelling IS the canonical one, so the transcript bucket under
       // `~/.qwen/tmp/<getProjectHash(cwd)>/chats` still matches. The daemon
-      // hashes the *canonicalized* workspace (packages/cli/src/serve/server.ts),
+      // hashes the *canonicalized* workspace (packages/serve/src/server.ts),
       // so two spellings do not: a case-variant on a case-insensitive volume
       // (`getProjectHash` lowercases only on win32) and any alias in a symlinked
       // folder that has stopped resolving both hash to a bucket the daemon never
