@@ -731,6 +731,13 @@ export async function openNoFollowRegularFile(
       error: `refusing to read symlinked log file: ${file}`,
     };
   }
+  if (opened.kind === 'unverifiable') {
+    return {
+      ok: false,
+      kind: 'refused',
+      error: `refusing to read log file whose identity cannot be verified: ${file}`,
+    };
+  }
   return {
     ok: false,
     kind: 'refused',

@@ -21,6 +21,7 @@ import {
 } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import path from 'node:path';
+import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
 import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
@@ -535,15 +536,6 @@ export async function readManagedLocalStorageMeta(
     new Error(
       `Managed local storage metadata must be a regular file: ${metaPath}`,
     );
-  let preInfo;
-  try {
-    preInfo = await lstat(metaPath);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missing;
-    throw error;
-  }
-  if (preInfo.isSymbolicLink()) throw symlinkErr();
-  if (!preInfo.isFile()) throw regularErr();
 
   let opened;
   try {
@@ -554,23 +546,18 @@ export async function readManagedLocalStorageMeta(
   if (!opened.ok) {
     if (opened.kind === 'missing') return missing;
     if (opened.kind === 'symlink') throw symlinkErr();
+    if (opened.kind === 'unverifiable') {
+      throw new Error(
+        `Managed local storage metadata file identity cannot be verified: ${metaPath}`,
+      );
+    }
     throw regularErr();
   }
   try {
     if (opened.stat.size > MAX_STORAGE_META_BYTES) return corrupt;
     const buf = Buffer.alloc(MAX_STORAGE_META_BYTES + 1);
-    let offset = 0;
     try {
-      while (offset < buf.length) {
-        const res = await opened.handle.read(
-          buf,
-          offset,
-          buf.length - offset,
-          offset,
-        );
-        if (res.bytesRead === 0) break;
-        offset += res.bytesRead;
-      }
+      const offset = await readRangeAsync(opened.handle, buf, buf.length, 0);
       if (offset > MAX_STORAGE_META_BYTES) return corrupt;
       const meta = parseManagedLocalStorageMeta(
         JSON.parse(buf.subarray(0, offset).toString('utf8')),
