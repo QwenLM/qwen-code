@@ -82,7 +82,7 @@ export function patternOperands(name: string, words: string[]) {
       // With both kinds of pattern, keep positional inputs even if the
       // general extractor consumed one as part of a file option.
       files.set(i, word);
-    } else if (word.startsWith('-') && !/^-[EFGinvwx]+$/.test(word)) {
+    } else if (word.startsWith('-') && !/^-[EFGcinvwx]+$/.test(word)) {
       // An unrecognised option may consume the next word. Keep checking paths.
       knownGrepOptions = false;
     }

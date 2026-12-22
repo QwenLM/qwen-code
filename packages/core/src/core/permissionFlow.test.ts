@@ -714,9 +714,10 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       return input;
     }
 
-    it('keeps parsed grep search text distinct from file operands', async () => {
+    function mockGrepInput(count = false) {
       const label = 'label';
       const args = ['-e', '-f' + label, '-fpatterns', 'source'];
+      if (count) args.unshift('-c');
       const input = mockPatternInput('grep', args);
       vi.spyOn(
         semantics,
@@ -724,6 +725,11 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       ).mockImplementation(() =>
         semantics.extractShellArgumentOperations('grep', args, cwd),
       );
+      return { input, label };
+    }
+
+    it('keeps parsed grep search text distinct from file operands', async () => {
+      const { input } = mockGrepInput();
       const readable = new Set([
         cwd,
         path.join(cwd, 'source'),
@@ -732,6 +738,10 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(
         await isUnpromptedShellRead(input, cwd, (p) => readable.has(p)),
       ).toBe(true);
+    });
+
+    it.each([false, true])('separates grep text, count=%s', async (count) => {
+      const { input, label } = mockGrepInput(count);
       const allow = [`Shell(${input})`];
       expect(await decide(input, allow, { deny: [`Read(./${label})`] })).toBe(
         'allow',
