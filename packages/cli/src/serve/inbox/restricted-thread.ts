@@ -253,11 +253,7 @@ export async function connectRestrictedThread(
           stat.size > 0,
       );
       guard();
-      slot.publish(
-        sourceId,
-        stat.birthtime.toISOString(),
-        () => active || closed,
-      );
+      slot.publish(sourceId, stat.birthtime.toISOString(), () => active);
       return {
         close: stop,
         exited,
