@@ -7,12 +7,25 @@ import java.util.List;
  * {@code LOST} with durable {@code RuntimeRecoveryEvidence}.
  */
 public interface ExternalOwnerLossDeclarer {
+    record BindingTarget(String bindingId, long generation) {
+    }
+
     record ClearedBinding(String bindingId, long generation, String evidenceId) {
     }
 
     boolean hasRecoverableExternalBinding(String tenantId, String sessionId,
             String workspaceId, String storageId);
 
+    List<BindingTarget> findTargets(String tenantId, String sessionId,
+            String workspaceId, String storageId);
+
     List<ClearedBinding> declareOwnerConfirmedLoss(String tenantId, String sessionId,
-            String workspaceId, String storageId, String operationId);
+            String workspaceId, String storageId, String operationId,
+            List<BindingTarget> targets);
+
+    default List<ClearedBinding> declareOwnerConfirmedLoss(String tenantId, String sessionId,
+            String workspaceId, String storageId, String operationId) {
+        return declareOwnerConfirmedLoss(tenantId, sessionId, workspaceId, storageId,
+                operationId, findTargets(tenantId, sessionId, workspaceId, storageId));
+    }
 }

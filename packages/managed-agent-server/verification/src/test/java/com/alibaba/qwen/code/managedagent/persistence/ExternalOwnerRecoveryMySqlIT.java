@@ -209,31 +209,42 @@ class ExternalOwnerRecoveryMySqlIT {
                                 bindings, sessions, executions, provisioner,
                                 recoveryRepo::releaseExternalHolders,
                                 "broker-mysql-t" + idx, Duration.ofSeconds(30), Clock.systemUTC());
-                        for (int attempt = 0; attempt < 10; attempt++) {
-                            var replay = recoveryRepo.findReplay(
-                                    tenant, sessionConc, wsId, "alice", sharedIdemKey, sharedDigest);
-                            if (replay.isPresent()) {
-                                return replay.get();
-                            }
+                        for (int attempt = 0; attempt < 20; attempt++) {
+                            var targets = threadDeclarer.findTargets(tenant, sessionConc, wsId, wsId);
                             try {
-                                String opId = "eor-mysql-" + UUID.randomUUID();
-                                List<ClearedBinding> cleared = threadDeclarer.declareOwnerConfirmedLoss(
-                                        tenant, sessionConc, wsId, wsId, opId);
-                                List<String> clearedIds = cleared.stream()
-                                        .map(ClearedBinding::bindingId).toList();
-                                List<String> evidenceIds = cleared.stream()
-                                        .map(ClearedBinding::evidenceId)
-                                        .filter(id -> id != null).toList();
-                                String state = clearedIds.isEmpty() ? "already_clear" : "reattached";
-                                return recoveryRepo.recordCompleted(
+                                var claim = recoveryRepo.claimOrLoad(
                                         tenant, sessionConc, wsId, wsId, "alice",
-                                        opId, sharedIdemKey, sharedDigest, "rebooted",
-                                        clearedIds, evidenceIds, state);
+                                        sharedIdemKey, sharedDigest, "rebooted", targets);
+                                if (claim.isCompleted()) {
+                                    return claim.replay();
+                                }
+                                try {
+                                    List<ClearedBinding> cleared = threadDeclarer.declareOwnerConfirmedLoss(
+                                            tenant, sessionConc, wsId, wsId,
+                                            claim.operationId(), claim.targets());
+                                    List<String> clearedIds = cleared.stream()
+                                            .map(ClearedBinding::bindingId).toList();
+                                    List<String> evidenceIds = cleared.stream()
+                                            .map(ClearedBinding::evidenceId)
+                                            .filter(id -> id != null).toList();
+                                    String state = clearedIds.isEmpty() ? "already_clear" : "reattached";
+                                    return recoveryRepo.complete(
+                                            tenant, sessionConc, wsId, wsId, "alice",
+                                            claim.operationId(), sharedIdemKey, sharedDigest,
+                                            claim.claimOwner(), claim.claimGeneration(),
+                                            "rebooted", claim.targets(),
+                                            clearedIds, evidenceIds, state);
+                                } catch (RuntimeException error) {
+                                    recoveryRepo.releaseClaim(tenant, sessionConc, wsId,
+                                            claim.operationId(), claim.claimOwner(),
+                                            claim.claimGeneration());
+                                    throw error;
+                                }
                             } catch (RuntimeBrokerException busy) {
                                 if (!busy.isRetryable()) {
                                     throw busy;
                                 }
-                                Thread.sleep(20L);
+                                Thread.sleep(25L);
                             }
                         }
                         throw new IllegalStateException("Exhausted retry attempts under concurrency");
@@ -250,9 +261,23 @@ class ExternalOwnerRecoveryMySqlIT {
                 assertThat(results.stream().map(ExternalReattachResult::operationId).distinct())
                         .hasSize(1);
                 assertThat(results.stream().filter(r -> !r.replayed()).count()).isEqualTo(1L);
+                assertThat(results).allSatisfy(r -> assertThat(r.clearedBindingIds())
+                        .containsExactly(readyConc.getBindingId()));
             } finally {
                 pool.shutdownNow();
             }
+
+            // Delayed same-key retry after a brand-new READY binding is provisioned must replay
+            // and leave the new READY binding untouched under real MySQL 8.4 READ-COMMITTED.
+            RuntimeBindingRecord nextGenReady = createReadyBinding(bindings, tenant, sessionConc, wsId);
+            var lateClaim = recoveryRepo.claimOrLoad(
+                    tenant, sessionConc, wsId, wsId, "alice", sharedIdemKey, sharedDigest,
+                    "rebooted", declarer.findTargets(tenant, sessionConc, wsId, wsId));
+            assertThat(lateClaim.isCompleted()).isTrue();
+            assertThat(lateClaim.replay().replayed()).isTrue();
+            assertThat(lateClaim.replay().clearedBindingIds()).containsExactly(readyConc.getBindingId());
+            assertThat(bindings.findById(nextGenReady.getBindingId()).getState())
+                    .isEqualTo(RuntimeBindingRecord.State.READY);
 
             RuntimeBindingRecord finalBinding = bindings.findById(readyConc.getBindingId());
             assertThat(finalBinding.getState()).isEqualTo(RuntimeBindingRecord.State.RELEASED);

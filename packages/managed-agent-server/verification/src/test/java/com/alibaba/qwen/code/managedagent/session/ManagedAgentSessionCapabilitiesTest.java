@@ -331,6 +331,74 @@ class ManagedAgentSessionCapabilitiesTest {
                 .capabilities().userShell()).isFalse();
     }
 
+    @Test
+    void externalWebTerminalAloneDoesNotAdvertiseUserShellCapability() {
+        var store = mock(AgentStateStore.class);
+        var harness = mock(HarnessConnector.class);
+        var workspaces = mock(JdbcManagedWorkspaceRegistry.class);
+        var warmer = mock(RuntimeWarmer.class);
+        var service = new ManagedAgentService(store, new RequestDigests(),
+                mock(HarnessCoordinator.class), harness, workspaces,
+                new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        service.setRuntimeWarmer(warmer);
+        var workspace = new ContextBinding("tenant", "workspace", 1,
+                "storage", ".", WorkspaceExecutionProfile.CONTEXT_CONFIG_REF, 1);
+        var session = new SessionRecord("tenant", "session", "qwen-code", "1", "title",
+                "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1, workspace, "default",
+                WorkspaceToolProfiles.EXTERNAL_SHELL, null, 1);
+        when(store.workspaceFilesEnabled()).thenReturn(true);
+        when(store.workspaceShellEnabled()).thenReturn(true);
+        when(harness.isWorkspaceFilesAvailable()).thenReturn(true);
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.supportsApprovalSelection()).thenReturn(true);
+        when(harness.supportsPlanMode()).thenReturn(true);
+        when(harness.supportsLifecycle(anyString())).thenReturn(true);
+        when(harness.supportsSavedLifecycle(WorkspaceToolProfiles.EXTERNAL_SHELL)).thenReturn(true);
+        when(workspaces.externalShellAllowed(workspace)).thenReturn(true);
+        when(workspaces.canRead("tenant", "actor", "workspace")).thenReturn(true);
+        when(workspaces.findReadable(eq("tenant"), eq("actor"), anyCollection()))
+                .thenReturn(Map.of("workspace",
+                        new JdbcManagedWorkspaceRegistry.ReadableGrant("workspace", 1, "storage", true)));
+        when(store.sessionsWithExecutionRegistryFacts(eq("tenant"), any()))
+                .thenReturn(Set.of("session"));
+        when(store.findApprovalOwners("tenant", "actor", List.of("session")))
+                .thenReturn(Set.of("session"));
+        when(store.requireSession("tenant", "session")).thenReturn(session);
+
+        var properties = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.class);
+        var brokerSettings = mock(com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.class);
+        when(properties.getRuntimeBroker()).thenReturn(brokerSettings);
+        when(brokerSettings.isExternalWorkspaceEnabled()).thenReturn(true);
+        when(brokerSettings.isExternalWebTerminal()).thenReturn(true);
+        when(brokerSettings.isWebTerminal()).thenReturn(false);
+        when(brokerSettings.isExternalUserShell()).thenReturn(false);
+        service.configureTerminal(properties);
+
+        var resolver = mock(com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class);
+        when(resolver.isExternalBinding(workspace)).thenReturn(true);
+        when(resolver.terminalCapable(session)).thenReturn(true);
+        when(resolver.externalUserShellCapable(session)).thenReturn(true);
+        var factory = new StaticListableBeanFactory(Map.of("resolver", resolver));
+        service.configureTerminalPlacement(factory.getBeanProvider(
+                com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver.class));
+
+        var externalOnly = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(externalOnly.terminal()).isTrue();
+        assertThat(externalOnly.userShell()).isNull();
+
+        // Even with local web-terminal also enabled, an external binding still cannot run !cmd
+        // unless external-user-shell is enabled.
+        when(brokerSettings.isWebTerminal()).thenReturn(true);
+        var mixed = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(mixed.terminal()).isTrue();
+        assertThat(mixed.userShell()).isFalse();
+
+        when(brokerSettings.isExternalUserShell()).thenReturn(true);
+        var withExternalUserShell = service.getWebShellSession("tenant", "actor", "session").capabilities();
+        assertThat(withExternalUserShell.terminal()).isTrue();
+        assertThat(withExternalUserShell.userShell()).isTrue();
+    }
+
     @ParameterizedTest
     @CsvSource({
         "true,true,ACTIVE,true,true,true",

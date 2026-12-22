@@ -16,7 +16,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 
 /**
  * Dual-gated owner-confirmed loss declaration for private {@code external-workspace}
@@ -62,7 +61,8 @@ public class ExternalOwnerRecoveryService {
         if (declarer == null) {
             return false;
         }
-        if (!repository.isOwnerSelfRecoveryEligible(session.tenantId(), actorId, binding.getStorageId())) {
+        if (!workspaces.isSessionOwner(session.tenantId(), actorId, session.sessionId())
+                || !repository.isOwnerSelfRecoveryEligible(session.tenantId(), actorId, binding.getStorageId())) {
             return false;
         }
         return declarer.hasRecoverableExternalBinding(
@@ -104,25 +104,38 @@ public class ExternalOwnerRecoveryService {
             semantic.put("reason", normalizedReason);
         }
         String requestDigest = digests.digest(semantic);
-        var replay = repository.findReplay(tenantId, sessionId, storageId, actorId,
-                idempotencyKey, requestDigest);
-        if (replay.isPresent()) {
-            return replay.get();
+        List<ExternalOwnerLossDeclarer.BindingTarget> candidates = declarer.findTargets(
+                tenantId, sessionId, workspaceId, storageId);
+        ExternalOwnerRecoveryRepository.Claim claim = repository.claimOrLoad(
+                tenantId, sessionId, workspaceId, storageId, actorId,
+                idempotencyKey, requestDigest, normalizedReason, candidates);
+        if (claim.isCompleted()) {
+            return claim.replay();
         }
-        String operationId = "eor-" + UUID.randomUUID();
-        List<ExternalOwnerLossDeclarer.ClearedBinding> cleared = declarer.declareOwnerConfirmedLoss(
-                tenantId, sessionId, workspaceId, storageId, operationId);
-        List<String> bindingIds = cleared.stream()
-                .map(ExternalOwnerLossDeclarer.ClearedBinding::bindingId)
-                .toList();
-        List<String> evidenceIds = cleared.stream()
-                .map(ExternalOwnerLossDeclarer.ClearedBinding::evidenceId)
-                .filter(Objects::nonNull)
-                .toList();
-        String state = bindingIds.isEmpty() ? "already_clear" : "reattached";
-        return repository.recordCompleted(tenantId, sessionId, workspaceId, storageId, actorId,
-                operationId, idempotencyKey, requestDigest, normalizedReason,
-                bindingIds, evidenceIds, state);
+        try {
+            List<ExternalOwnerLossDeclarer.ClearedBinding> cleared = declarer.declareOwnerConfirmedLoss(
+                    tenantId, sessionId, workspaceId, storageId, claim.operationId(), claim.targets());
+            List<String> bindingIds = cleared.stream()
+                    .map(ExternalOwnerLossDeclarer.ClearedBinding::bindingId)
+                    .toList();
+            List<String> evidenceIds = cleared.stream()
+                    .map(ExternalOwnerLossDeclarer.ClearedBinding::evidenceId)
+                    .filter(Objects::nonNull)
+                    .toList();
+            String state = bindingIds.isEmpty() ? "already_clear" : "reattached";
+            return repository.complete(tenantId, sessionId, workspaceId, storageId, actorId,
+                    claim.operationId(), idempotencyKey, requestDigest,
+                    claim.claimOwner(), claim.claimGeneration(),
+                    normalizedReason, claim.targets(), bindingIds, evidenceIds, state);
+        } catch (RuntimeException error) {
+            try {
+                repository.releaseClaim(tenantId, sessionId, storageId,
+                        claim.operationId(), claim.claimOwner(), claim.claimGeneration());
+            } catch (RuntimeException ignored) {
+                // Claim lease lapses automatically if release fails.
+            }
+            throw error;
+        }
     }
 
     private boolean isDeploymentEnabled() {

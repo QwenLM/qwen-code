@@ -1,9 +1,9 @@
 package com.alibaba.qwen.code.managedagent.repository;
 
 import com.alibaba.qwen.code.managedagent.model.ApiModels.ExternalReattachResult;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer.BindingTarget;
 
 import java.util.List;
-import java.util.Optional;
 
 /**
  * Durable audit and idempotency repository for owner-confirmed external
@@ -11,13 +11,25 @@ import java.util.Optional;
  * (zero DDL).
  */
 public interface ExternalOwnerRecoveryRepository {
+    record Claim(String operationId, String claimOwner, long claimGeneration,
+            List<BindingTarget> targets, ExternalReattachResult replay) {
+        public boolean isCompleted() {
+            return replay != null;
+        }
+    }
+
     boolean isOwnerSelfRecoveryEligible(String tenantId, String actorId, String storageId);
 
-    Optional<ExternalReattachResult> findReplay(String tenantId, String sessionId,
-            String storageId, String actorId, String idempotencyKey, String requestDigest);
+    Claim claimOrLoad(String tenantId, String sessionId, String workspaceId,
+            String storageId, String actorId, String idempotencyKey, String requestDigest,
+            String reason, List<BindingTarget> candidateTargets);
 
-    ExternalReattachResult recordCompleted(String tenantId, String sessionId, String workspaceId,
+    ExternalReattachResult complete(String tenantId, String sessionId, String workspaceId,
             String storageId, String actorId, String operationId, String idempotencyKey,
-            String requestDigest, String reason, List<String> clearedBindingIds,
+            String requestDigest, String claimOwner, long claimGeneration,
+            String reason, List<BindingTarget> targets, List<String> clearedBindingIds,
             List<String> evidenceIds, String state);
+
+    void releaseClaim(String tenantId, String sessionId, String storageId,
+            String operationId, String claimOwner, long claimGeneration);
 }

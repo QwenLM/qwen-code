@@ -6,13 +6,16 @@ import com.alibaba.qwen.code.managedagent.repository.ExternalOwnerRecoveryReposi
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
+import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer.BindingTarget;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DuplicateKeyException;
@@ -23,11 +26,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
+import java.util.UUID;
 
 /**
  * Durable H2/MySQL-compatible audit and idempotency store for owner-confirmed
@@ -39,8 +43,10 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
     private static final String SCOPE_KIND = "SESSION";
     private static final String OPERATION_KIND = "WORKSPACE_RECOVERY";
     private static final String TARGET_KIND = "EXTERNAL_OWNER_REATTACH";
+    private static final String STATE_IN_PROGRESS = "IN_PROGRESS";
     private static final String STATE_COMPLETED = "COMPLETED";
     private static final String EVIDENCE_SOURCE = "owner-confirmed-reattach";
+    private static final long CLAIM_LEASE_MS = 30_000L;
 
     private final JdbcTemplate jdbc;
     private final ExternalStorageRegistrationStore externalRegistrations;
@@ -222,56 +228,20 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
     }
 
     @Override
-    public Optional<ExternalReattachResult> findReplay(String tenantId, String sessionId,
-            String storageId, String actorId, String idempotencyKey, String requestDigest) {
+    public Claim claimOrLoad(String tenantId, String sessionId, String workspaceId,
+            String storageId, String actorId, String idempotencyKey, String requestDigest,
+            String reason, List<BindingTarget> candidateTargets) {
+        String operationId = "eor-" + UUID.randomUUID();
+        String claimOwner = "eor-claim-" + UUID.randomUUID();
+        List<BindingTarget> frozenTargets = candidateTargets == null
+                ? List.of() : List.copyOf(candidateTargets);
+        byte[] operationRef = operationRef(tenantId, sessionId, storageId, operationId);
         byte[] scopeId = ManagedSchemaKeys.identity(sessionId);
         byte[] targetId = ManagedSchemaKeys.identity(storageId);
         String actorDigest = actorDigest(tenantId, actorId);
         String idempotencyDigest = ManagedSchemaKeys.key(idempotencyKey);
-        List<Map<String, Object>> rows = jdbc.query(
-                "SELECT request_digest, result_json FROM ma_operation"
-                        + " WHERE scope_kind = ? AND scope_id = ? AND operation_kind = ?"
-                        + " AND target_id = ? AND actor_digest = ? AND idempotency_digest = ?",
-                (rs, idx) -> ManagedSchemaRows.read(rs),
-                SCOPE_KIND, scopeId, OPERATION_KIND, targetId, actorDigest, idempotencyDigest);
-        if (rows.isEmpty()) {
-            return Optional.empty();
-        }
-        Map<String, Object> row = rows.getFirst();
-        if (!requestDigest.equals(row.get("request_digest"))) {
-            throw new ManagedAgentException(409, "idempotency_conflict",
-                    "Idempotency-Key was already used with a different recovery request.");
-        }
-        ExternalReattachResult stored = decodeResult((String) row.get("result_json"));
-        return Optional.of(new ExternalReattachResult(
-                stored.operationId(), stored.sessionId(), stored.workspaceId(),
-                stored.clearedBindingIds(), stored.state(), true));
-    }
-
-    @Override
-    public ExternalReattachResult recordCompleted(String tenantId, String sessionId, String workspaceId,
-            String storageId, String actorId, String operationId, String idempotencyKey,
-            String requestDigest, String reason, List<String> clearedBindingIds,
-            List<String> evidenceIds, String state) {
-        ExternalReattachResult result = new ExternalReattachResult(
-                operationId, sessionId, workspaceId, List.copyOf(clearedBindingIds), state, false);
-        byte[] operationRef = ManagedIdentityRefs.operationRef(
-                OPERATION_KIND, tenantId, SCOPE_KIND, sessionId, storageId, operationId)
-                .getBytes(StandardCharsets.UTF_8);
-        byte[] scopeId = ManagedSchemaKeys.identity(sessionId);
-        byte[] targetId = ManagedSchemaKeys.identity(storageId);
-        String actorDigest = actorDigest(tenantId, actorId);
-        String idempotencyDigest = ManagedSchemaKeys.key(idempotencyKey);
-        Map<String, Object> requestBody = new LinkedHashMap<>();
-        requestBody.put("sessionId", sessionId);
-        requestBody.put("workspaceId", workspaceId);
-        requestBody.put("storageId", storageId);
-        if (reason != null && !reason.isBlank()) {
-            requestBody.put("reason", reason);
-        }
-        requestBody.put("evidenceIds", evidenceIds);
-        String requestJson = encode(requestBody);
-        String resultJson = encode(result);
+        String requestJson = encodeRequest(sessionId, workspaceId, storageId, reason,
+                frozenTargets, List.of());
         long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
         try {
             jdbc.update(
@@ -279,24 +249,195 @@ public class JdbcExternalOwnerRecoveryRepository implements ExternalOwnerRecover
                             + " operation_kind, tenant_id, session_id, workspace_id, target_kind,"
                             + " target_id, storage_id, idempotency_key, idempotency_digest,"
                             + " request_digest, actor_digest, request_json, result_json,"
-                            + " state, phase, gmt_create, gmt_modified, completed_at)"
-                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                            + " state, phase, claim_owner, claim_generation, claim_until,"
+                            + " gmt_create, gmt_modified, completed_at)"
+                            + " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL,"
+                            + " ?, ?, ?, 1, ?, ?, ?, NULL)",
                     operationRef, SCOPE_KIND, scopeId, operationId,
                     OPERATION_KIND, tenantId, sessionId, workspaceId, TARGET_KIND,
                     targetId, storageId, idempotencyKey, idempotencyDigest,
-                    requestDigest, actorDigest, requestJson, resultJson,
-                    STATE_COMPLETED, STATE_COMPLETED, now, now, now);
-            return result;
+                    requestDigest, actorDigest, requestJson,
+                    STATE_IN_PROGRESS, STATE_IN_PROGRESS, claimOwner, now + CLAIM_LEASE_MS,
+                    now, now);
+            return new Claim(operationId, claimOwner, 1L, frozenTargets, null);
         } catch (DuplicateKeyException duplicate) {
-            return findReplay(tenantId, sessionId, storageId, actorId, idempotencyKey, requestDigest)
-                    .orElseThrow(() -> new ManagedAgentException(409, "idempotency_conflict",
-                            "Idempotency-Key was already used for another recovery request."));
+            return loadOrAcquireExisting(scopeId, targetId, actorDigest, idempotencyDigest,
+                    requestDigest, claimOwner);
         }
+    }
+
+    private Claim loadOrAcquireExisting(byte[] scopeId, byte[] targetId, String actorDigest,
+            String idempotencyDigest, String requestDigest, String claimOwner) {
+        return transaction.execute(status -> {
+            List<Map<String, Object>> rows = jdbc.query(
+                    "SELECT operation_ref, operation_id, request_digest, request_json,"
+                            + " result_json, state, claim_generation, claim_until,"
+                            + " " + ManagedSchemaTime.SQL_NOW + " AS db_now"
+                            + " FROM ma_operation"
+                            + " WHERE scope_kind = ? AND scope_id = ? AND operation_kind = ?"
+                            + " AND target_id = ? AND actor_digest = ? AND idempotency_digest = ?"
+                            + " FOR UPDATE",
+                    (rs, idx) -> {
+                        Map<String, Object> m = ManagedSchemaRows.read(rs);
+                        m.put("operation_ref", rs.getBytes("operation_ref"));
+                        return m;
+                    },
+                    SCOPE_KIND, scopeId, OPERATION_KIND, targetId, actorDigest, idempotencyDigest);
+            if (rows.isEmpty()) {
+                throw busy();
+            }
+            Map<String, Object> row = rows.getFirst();
+            if (!requestDigest.equals(row.get("request_digest"))) {
+                throw new ManagedAgentException(409, "idempotency_conflict",
+                        "Idempotency-Key was already used with a different recovery request.");
+            }
+            String state = (String) row.get("state");
+            if (STATE_COMPLETED.equals(state)) {
+                ExternalReattachResult stored = decodeResult((String) row.get("result_json"));
+                ExternalReattachResult replayed = new ExternalReattachResult(
+                        stored.operationId(), stored.sessionId(), stored.workspaceId(),
+                        stored.clearedBindingIds(), stored.state(), true);
+                return new Claim(replayed.operationId(), null, 0L, List.of(), replayed);
+            }
+            long dbNow = ((Number) row.get("db_now")).longValue();
+            Long claimUntil = row.get("claim_until") instanceof Number n ? n.longValue() : null;
+            if (claimUntil != null && claimUntil > dbNow) {
+                throw busy();
+            }
+            long currentGen = row.get("claim_generation") instanceof Number n ? n.longValue() : 0L;
+            long nextGen = currentGen + 1L;
+            byte[] existingRef = (byte[]) row.get("operation_ref");
+            int updated = jdbc.update(
+                    "UPDATE ma_operation SET claim_owner = ?, claim_generation = ?,"
+                            + " claim_until = ?, gmt_modified = ?"
+                            + " WHERE operation_ref = ? AND state = ? AND claim_generation = ?",
+                    claimOwner, nextGen, dbNow + CLAIM_LEASE_MS, dbNow,
+                    existingRef, STATE_IN_PROGRESS, currentGen);
+            if (updated != 1) {
+                throw busy();
+            }
+            String existingOperationId = (String) row.get("operation_id");
+            List<BindingTarget> frozenTargets = decodeTargets((String) row.get("request_json"));
+            return new Claim(existingOperationId, claimOwner, nextGen, frozenTargets, null);
+        });
+    }
+
+    @Override
+    public ExternalReattachResult complete(String tenantId, String sessionId, String workspaceId,
+            String storageId, String actorId, String operationId, String idempotencyKey,
+            String requestDigest, String claimOwner, long claimGeneration,
+            String reason, List<BindingTarget> targets, List<String> clearedBindingIds,
+            List<String> evidenceIds, String state) {
+        ExternalReattachResult result = new ExternalReattachResult(
+                operationId, sessionId, workspaceId, List.copyOf(clearedBindingIds), state, false);
+        byte[] operationRef = operationRef(tenantId, sessionId, storageId, operationId);
+        String requestJson = encodeRequest(sessionId, workspaceId, storageId, reason,
+                targets == null ? List.of() : targets,
+                evidenceIds == null ? List.of() : evidenceIds);
+        String resultJson = encode(result);
+        return transaction.execute(status -> {
+            long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+            int updated = jdbc.update(
+                    "UPDATE ma_operation SET request_json = ?, result_json = ?,"
+                            + " state = ?, phase = ?, claim_owner = NULL, claim_until = NULL,"
+                            + " gmt_modified = ?, completed_at = ?"
+                            + " WHERE operation_ref = ? AND state = ?"
+                            + " AND claim_owner = ? AND claim_generation = ?",
+                    requestJson, resultJson, STATE_COMPLETED, STATE_COMPLETED, now, now,
+                    operationRef, STATE_IN_PROGRESS, claimOwner, claimGeneration);
+            if (updated == 1) {
+                return result;
+            }
+            List<Map<String, Object>> rows = jdbc.query(
+                    "SELECT state, request_digest, result_json FROM ma_operation"
+                            + " WHERE operation_ref = ?",
+                    (rs, idx) -> ManagedSchemaRows.read(rs),
+                    (Object) operationRef);
+            if (!rows.isEmpty() && STATE_COMPLETED.equals(rows.getFirst().get("state"))) {
+                if (!requestDigest.equals(rows.getFirst().get("request_digest"))) {
+                    throw new ManagedAgentException(409, "idempotency_conflict",
+                            "Idempotency-Key was already used with a different recovery request.");
+                }
+                ExternalReattachResult stored = decodeResult((String) rows.getFirst().get("result_json"));
+                return new ExternalReattachResult(
+                        stored.operationId(), stored.sessionId(), stored.workspaceId(),
+                        stored.clearedBindingIds(), stored.state(), true);
+            }
+            throw busy();
+        });
+    }
+
+    @Override
+    public void releaseClaim(String tenantId, String sessionId, String storageId,
+            String operationId, String claimOwner, long claimGeneration) {
+        byte[] operationRef = operationRef(tenantId, sessionId, storageId, operationId);
+        long now = jdbc.queryForObject("SELECT " + ManagedSchemaTime.SQL_NOW, Long.class);
+        jdbc.update(
+                "UPDATE ma_operation SET claim_owner = NULL, claim_until = 0, gmt_modified = ?"
+                        + " WHERE operation_ref = ? AND state = ?"
+                        + " AND claim_owner = ? AND claim_generation = ?",
+                now, operationRef, STATE_IN_PROGRESS, claimOwner, claimGeneration);
+    }
+
+    private static byte[] operationRef(String tenantId, String sessionId,
+            String storageId, String operationId) {
+        return ManagedIdentityRefs.operationRef(
+                OPERATION_KIND, tenantId, SCOPE_KIND, sessionId, storageId, operationId)
+                .getBytes(StandardCharsets.UTF_8);
     }
 
     private static String actorDigest(String tenantId, String actorId) {
         byte[] key = ManagedWorkspaceRegistry.actorKey(tenantId, actorId);
         return ManagedSchemaKeys.key(new String(key, StandardCharsets.UTF_8));
+    }
+
+    private static RuntimeBrokerException busy() {
+        return new RuntimeBrokerException(503, "runtime_broker_busy",
+                "External owner recovery is already in progress for this Idempotency-Key; retry shortly.",
+                true);
+    }
+
+    private String encodeRequest(String sessionId, String workspaceId, String storageId,
+            String reason, List<BindingTarget> targets, List<String> evidenceIds) {
+        Map<String, Object> requestBody = new LinkedHashMap<>();
+        requestBody.put("sessionId", sessionId);
+        requestBody.put("workspaceId", workspaceId);
+        requestBody.put("storageId", storageId);
+        if (reason != null && !reason.isBlank()) {
+            requestBody.put("reason", reason);
+        }
+        List<Map<String, Object>> serializedTargets = new ArrayList<>(targets.size());
+        for (BindingTarget target : targets) {
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("bindingId", target.bindingId());
+            entry.put("generation", target.generation());
+            serializedTargets.add(entry);
+        }
+        requestBody.put("targets", serializedTargets);
+        if (!evidenceIds.isEmpty()) {
+            requestBody.put("evidenceIds", evidenceIds);
+        }
+        return encode(requestBody);
+    }
+
+    private List<BindingTarget> decodeTargets(String raw) {
+        try {
+            JsonNode root = json.readTree(raw);
+            JsonNode targetsNode = root.path("targets");
+            if (!targetsNode.isArray()) {
+                return List.of();
+            }
+            List<BindingTarget> targets = new ArrayList<>();
+            for (JsonNode entry : targetsNode) {
+                String bindingId = entry.path("bindingId").asText(null);
+                if (bindingId != null && !bindingId.isBlank() && entry.has("generation")) {
+                    targets.add(new BindingTarget(bindingId, entry.path("generation").asLong()));
+                }
+            }
+            return List.copyOf(targets);
+        } catch (JsonProcessingException error) {
+            throw new IllegalStateException("Failed to deserialize external owner recovery targets", error);
+        }
     }
 
     private String encode(Object value) {

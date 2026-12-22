@@ -15,7 +15,9 @@ import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalStorageRegistrationStore;
 import com.alibaba.qwen.code.managedagent.persistence.ExternalWorkspaceMaterializationStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcExternalOwnerRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
+import com.alibaba.qwen.code.managedagent.repository.ExternalOwnerRecoveryRepository;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
 import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
@@ -25,19 +27,24 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
+import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeOwnerLossDeclaration;
+import com.alibaba.qwen.code.runtimebroker.spi.ExternalOwnerLossDeclarer;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalRuntimeClient;
 import com.alibaba.qwen.code.runtimebroker.spi.ExternalStorageRegistry;
 import com.alibaba.qwen.code.runtimebroker.spi.RuntimeBackendSelection;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -48,13 +55,23 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.security.Principal;
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -62,7 +79,11 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -100,10 +121,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
             "qwen.managed-agent.runtime-broker.external-web-terminal=true",
             "qwen.managed-agent.runtime-broker.external-owner-recovery-enabled=true",
             "qwen.managed-agent.runtime-broker.web-terminal=false",
-            "qwen.managed-agent.runtime-broker.state-directory=/tmp/ext-companion-s1-broker-state",
-            "qwen.managed-agent.runtime-broker.workspace-cwd=/var/tmp",
             "qwen.managed-agent.runtime-broker.node-executable=/bin/sh",
-            "qwen.managed-agent.runtime-broker.worker-entry=/tmp/ext-companion-s1-worker.js",
             "qwen.managed-agent.runtime-broker.token=companion-broker-token",
             "qwen.managed-agent.runtime-broker.trusted-local-reboot-recovery=false",
             "qwen.managed-agent.runtime-broker.credential-key-id=k-companion",
@@ -114,6 +132,47 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @Import(ExternalWorkspaceCompanionIntegrationTest.CompanionClientConfig.class)
 class ExternalWorkspaceCompanionIntegrationTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final Path TEST_ROOT = createCanonicalTempRoot();
+
+    private static Path createCanonicalTempRoot() {
+        try {
+            Path root = Files.createTempDirectory("ext-companion-s1-").toRealPath();
+            Path stateDir = Files.createDirectories(root.resolve("broker-state"));
+            try {
+                Files.setPosixFilePermissions(stateDir, PosixFilePermissions.fromString("rwx------"));
+            } catch (UnsupportedOperationException ignored) {
+                // Non-POSIX filesystems skip mode bits.
+            }
+            Files.createDirectories(root.resolve("workspace"));
+            Files.writeString(root.resolve("worker.js"), "", StandardCharsets.UTF_8);
+            return root;
+        } catch (IOException error) {
+            throw new UncheckedIOException(error);
+        }
+    }
+
+    @DynamicPropertySource
+    static void registerCanonicalBrokerPaths(DynamicPropertyRegistry registry) {
+        registry.add("qwen.managed-agent.runtime-broker.state-directory",
+                () -> TEST_ROOT.resolve("broker-state").toString());
+        registry.add("qwen.managed-agent.runtime-broker.workspace-cwd",
+                () -> TEST_ROOT.resolve("workspace").toString());
+        registry.add("qwen.managed-agent.runtime-broker.worker-entry",
+                () -> TEST_ROOT.resolve("worker.js").toString());
+    }
+
+    @AfterAll
+    static void cleanupCanonicalTempRoot() throws IOException {
+        try (var walk = Files.walk(TEST_ROOT)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(path -> {
+                try {
+                    Files.deleteIfExists(path);
+                } catch (IOException ignored) {
+                    // Best-effort cleanup of temp directory.
+                }
+            });
+        }
+    }
 
     @TestConfiguration
     static class CompanionClientConfig {
@@ -131,6 +190,8 @@ class ExternalWorkspaceCompanionIntegrationTest {
     @Autowired private WorkspaceRuntimeResolver resolver;
     @Autowired private RuntimeBindingRepository bindingRepository;
     @Autowired private ToolExecutionRepository executionRepository;
+    @Autowired private JdbcExternalOwnerRecoveryRepository ownerRecoveryRepository;
+    @Autowired private ExternalOwnerLossDeclarer ownerLossDeclarer;
 
     @Autowired
     @Qualifier("managedJdbcTemplate")
@@ -367,8 +428,15 @@ class ExternalWorkspaceCompanionIntegrationTest {
         String sessionId = insertExternalSession(
                 tenant, wsId, "alice", WorkspaceToolProfiles.EXTERNAL_SHELL);
 
-        // Create a READY external-workspace binding and an unsettled UNKNOWN tool execution.
+        // Create a READY external-workspace binding and verify recovery already advertises
+        // confirmReattach=true for the private owner while the binding is still READY.
         RuntimeBindingRecord ready = insertReadyExternalBinding(tenant, sessionId, wsId);
+        mvc.perform(get("/v1/agents/sessions/{id}/recovery", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.actions.confirmReattach").value(true));
+
         String unknownDigest = "sha256:" + "a".repeat(64);
         String rtSessionId = "rt-sess-" + wsId;
         String execId = "exec-unknown-" + UUID.randomUUID().toString().substring(0, 8);
@@ -498,6 +566,234 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 .andExpect(header().string("X-Qwen-Idempotent-Replay", "false"))
                 .andExpect(jsonPath("$.state").value("already_clear"))
                 .andExpect(jsonPath("$.clearedBindingIds").isEmpty());
+    }
+
+    @Test
+    void privateExternalWorkspaceListPaginationDoesNotTruncateVisiblePages() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String hiddenId = "ws-a-priv-" + UUID.randomUUID().toString().substring(0, 8);
+        String visibleFirst = "ws-b-vis-" + UUID.randomUUID().toString().substring(0, 8);
+        String visibleSecond = "ws-c-vis-" + UUID.randomUUID().toString().substring(0, 8);
+
+        registrations.registerExternalStorage(tenant, "idem-pg-h",
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + hiddenId, 1L),
+                        new StorageAlias(hiddenId, "/personal/" + hiddenId,
+                                "/personal/" + hiddenId, "session", "alice", Boolean.TRUE)));
+        materializations.materialize(tenant, hiddenId, "Hidden Private", "alice", "idem-pg-hm", List.of());
+        jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                        + " VALUES (?, ?, ?, 'OWNER')",
+                tenant, hiddenId, "bob");
+
+        for (String visId : List.of(visibleFirst, visibleSecond)) {
+            registrations.registerExternalStorage(tenant, "idem-pg-" + visId,
+                    new ExternalStorageRegistration(
+                            new ExternalStorageIdentity("worker-gateway", "pk-" + visId, 1L),
+                            new StorageAlias(visId, "/enterprise/" + visId,
+                                    "/enterprise/" + visId, "session")));
+            materializations.materialize(tenant, visId, "Visible " + visId, "bob",
+                    "idem-pg-mat-" + visId, List.of());
+        }
+
+        String page1Body = mvc.perform(get("/v1/agents/workspaces")
+                        .param("limit", "1")
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(visibleFirst))
+                .andExpect(jsonPath("$.has_more").value(true))
+                .andReturn().getResponse().getContentAsString();
+        String cursor = JSON.readTree(page1Body).path("next_cursor").asText();
+        assertThat(cursor).isNotBlank();
+
+        mvc.perform(get("/v1/agents/workspaces")
+                        .param("limit", "1")
+                        .param("cursor", cursor)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "bob")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.length()").value(1))
+                .andExpect(jsonPath("$.data[0].id").value(visibleSecond))
+                .andExpect(jsonPath("$.has_more").value(false));
+    }
+
+    @Test
+    void delayedSameKeyRetryDoesNotRetireSubsequentReadyBinding() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String wsId = "ws-idem-" + UUID.randomUUID().toString().substring(0, 8);
+        registrations.registerExternalStorage(tenant, "idem-race-" + wsId,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + wsId, 1L),
+                        new StorageAlias(wsId, "/personal/" + wsId,
+                                "/personal/" + wsId, "session", "alice", Boolean.TRUE)));
+        materializations.materialize(tenant, wsId, "Idempotency Race", "alice",
+                "idem-race-mat-" + wsId, List.of());
+        String sessionId = insertExternalSession(
+                tenant, wsId, "alice", WorkspaceToolProfiles.EXTERNAL_SHELL);
+
+        RuntimeBindingRecord oldBinding = insertReadyExternalBinding(tenant, sessionId, wsId);
+        List<ExternalOwnerLossDeclarer.BindingTarget> oldTargets = ownerLossDeclarer.findTargets(
+                tenant, sessionId, wsId, wsId);
+        assertThat(oldTargets).containsExactly(
+                new ExternalOwnerLossDeclarer.BindingTarget(oldBinding.getBindingId(), oldBinding.getGeneration()));
+
+        // Request A claims the idempotency key and freezes oldTargets, then stalls until its claim expires.
+        String digest = "sha256:" + DigestUtils.sha256Hex("race-digest-" + sessionId);
+        ExternalOwnerRecoveryRepository.Claim claimA = ownerRecoveryRepository.claimOrLoad(
+                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot", oldTargets);
+        assertThat(claimA.isCompleted()).isFalse();
+        jdbc.update("UPDATE ma_operation SET claim_until = 0 WHERE operation_id = ?", claimA.operationId());
+
+        // Request B with the same Idempotency-Key takes over, retires oldBinding, and completes.
+        ExternalOwnerRecoveryRepository.Claim claimB = ownerRecoveryRepository.claimOrLoad(
+                tenant, sessionId, wsId, wsId, "alice", "shared-race-key", digest, "reboot", oldTargets);
+        assertThat(claimB.isCompleted()).isFalse();
+        assertThat(claimB.operationId()).isEqualTo(claimA.operationId());
+        List<ExternalOwnerLossDeclarer.ClearedBinding> clearedB = ownerLossDeclarer.declareOwnerConfirmedLoss(
+                tenant, sessionId, wsId, wsId, claimB.operationId(), claimB.targets());
+        assertThat(clearedB).extracting(ExternalOwnerLossDeclarer.ClearedBinding::bindingId)
+                .containsExactly(oldBinding.getBindingId());
+        var resultB = ownerRecoveryRepository.complete(
+                tenant, sessionId, wsId, wsId, "alice", claimB.operationId(), "shared-race-key", digest,
+                claimB.claimOwner(), claimB.claimGeneration(), "reboot", claimB.targets(),
+                List.of(oldBinding.getBindingId()),
+                clearedB.stream().map(ExternalOwnerLossDeclarer.ClearedBinding::evidenceId).toList(),
+                "reattached");
+        assertThat(resultB.replayed()).isFalse();
+        assertThat(bindingRepository.findById(oldBinding.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+
+        // A fresh replacement READY binding is created on the same session before stalled request A resumes.
+        RuntimeBindingRecord freshReady = insertReadyExternalBinding(tenant, sessionId, wsId);
+        assertThat(freshReady.getBindingId()).isNotEqualTo(oldBinding.getBindingId());
+
+        // Stalled request A resumes with its frozen targets and tries to complete:
+        // must NOT touch freshReady and must replay B's result cleanly.
+        ownerLossDeclarer.declareOwnerConfirmedLoss(
+                tenant, sessionId, wsId, wsId, claimA.operationId(), claimA.targets());
+        var resultA = ownerRecoveryRepository.complete(
+                tenant, sessionId, wsId, wsId, "alice", claimA.operationId(), "shared-race-key", digest,
+                claimA.claimOwner(), claimA.claimGeneration(), "reboot", claimA.targets(),
+                List.of(), List.of(), "already_clear");
+        assertThat(resultA.replayed()).isTrue();
+        assertThat(resultA.operationId()).isEqualTo(resultB.operationId());
+        assertThat(resultA.clearedBindingIds()).containsExactly(oldBinding.getBindingId());
+        assertThat(bindingRepository.findById(freshReady.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.READY);
+
+        // A late HTTP retry reusing the same Idempotency-Key also replays without touching freshReady.
+        String replayKey = "http-race-key-1";
+        RuntimeBindingRecord secondOld = freshReady;
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", replayKey)
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"second reboot\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.clearedBindingIds[0]").value(secondOld.getBindingId()));
+        RuntimeBindingRecord thirdReady = insertReadyExternalBinding(tenant, sessionId, wsId);
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", replayKey)
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"second reboot\"}"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Qwen-Idempotent-Replay", "true"))
+                .andExpect(jsonPath("$.clearedBindingIds[0]").value(secondOld.getBindingId()));
+        assertThat(bindingRepository.findById(thirdReady.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.READY);
+    }
+
+    @Test
+    void incompleteEvidenceRefusesWithoutMarkingLostAndStalledDrainFailsClosed() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String wsId = "ws-nohandle-" + UUID.randomUUID().toString().substring(0, 8);
+        registrations.registerExternalStorage(tenant, "idem-nh-" + wsId,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + wsId, 1L),
+                        new StorageAlias(wsId, "/personal/" + wsId,
+                                "/personal/" + wsId, "session", "alice", Boolean.TRUE)));
+        materializations.materialize(tenant, wsId, "No Handle", "alice",
+                "idem-nh-mat-" + wsId, List.of());
+        String sessionId = insertExternalSession(
+                tenant, wsId, "alice", WorkspaceToolProfiles.EXTERNAL_SHELL);
+
+        // Simulate a pre-handle provision failure that landed in RECOVERY_BLOCKED with null resourceHandle.
+        RuntimeScope scope = new RuntimeScope(
+                tenant, wsId, "1", "/personal/" + wsId,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
+        RuntimeBindingRecord created = bindingRepository.findOrCreate(new RuntimeProvisionRequest(
+                scope, sessionId, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId));
+        RuntimeBindingRecord claimed = bindingRepository.claimOperation(
+                created.getBindingId(), "test-owner", Duration.ofSeconds(30));
+        RuntimeBindingRecord blocked = bindingRepository.compareAndSet(claimed, claimed.withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, null, Instant.now()));
+        assertThat(blocked).isNotNull();
+        assertThat(blocked.getResourceHandle()).isNull();
+        bindingRepository.releaseOperation(blocked.getBindingId(), "test-owner", blocked.getOperationGeneration());
+
+        // Without a durable handle/evidence, recovery query must NOT advertise confirmReattach.
+        mvc.perform(get("/v1/agents/sessions/{id}/recovery", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .principal(actor(tenant, "alice")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.actions.confirmReattach").doesNotExist());
+
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "nh-key-1")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"provision failed\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.error.code").value("external_owner_recovery_incomplete_evidence"));
+
+        // Binding must stay RECOVERY_BLOCKED (never LOST) and no COMPLETED operation may be stored.
+        RuntimeBindingRecord afterRefusal = bindingRepository.findById(blocked.getBindingId());
+        assertThat(afterRefusal.getState()).isEqualTo(RuntimeBindingRecord.State.RECOVERY_BLOCKED);
+        assertThat(afterRefusal.getLossEvidence()).isNull();
+        Integer completedRows = jdbc.queryForObject(
+                "SELECT COUNT(*) FROM ma_operation WHERE session_id = ? AND state = 'COMPLETED'",
+                Integer.class, sessionId);
+        assertThat(completedRows).isZero();
+
+        // Stalled finishLostRecovery (stays LOST after all 16 passes) must fail with 503 and
+        // must not evict local placement cache or report success.
+        String stalledWsId = wsId + "-stalled";
+        RuntimeBindingRepository stalledRepo = mock(RuntimeBindingRepository.class);
+        RuntimeSessionRepository sessionRepo = mock(RuntimeSessionRepository.class);
+        ToolExecutionRepository execRepo = mock(ToolExecutionRepository.class);
+        RuntimeProvisioner mockProvisioner = mock(RuntimeProvisioner.class);
+        RuntimeBindingRecord readyRecord = insertReadyExternalBinding(tenant, sessionId + "-stalled", stalledWsId);
+        RuntimeBindingRecord fakeClaimed = readyRecord;
+        RuntimeBindingRecord fakeBlocked = readyRecord.withState(
+                RuntimeBindingRecord.State.RECOVERY_BLOCKED, readyRecord.getLease(), Instant.now());
+        when(stalledRepo.claimOperation(anyString(), anyString(), any())).thenReturn(fakeClaimed);
+        when(stalledRepo.compareAndSet(any(), any())).thenAnswer(inv -> inv.getArgument(1));
+        when(stalledRepo.renewOperation(anyString(), anyString(), anyLong(), any()))
+                .thenAnswer(inv -> fakeBlocked.withState(
+                        RuntimeBindingRecord.State.LOST, readyRecord.getLease(), Instant.now()));
+        when(stalledRepo.finishLostRecovery(any(), any(), any()))
+                .thenAnswer(inv -> inv.getArgument(2));
+        when(execRepo.hasActiveNonTerminalByBinding(anyString(), anyLong())).thenReturn(false);
+
+        RuntimeOwnerLossDeclaration stalledDeclarer = new RuntimeOwnerLossDeclaration(
+                stalledRepo, sessionRepo, execRepo, mockProvisioner, lost -> {},
+                "broker-stalled", Duration.ofSeconds(30), Clock.systemUTC());
+        assertThatThrownBy(() -> stalledDeclarer.declareOwnerConfirmedLoss(
+                tenant, sessionId + "-stalled", stalledWsId, stalledWsId, "op-stalled-1",
+                List.of(new ExternalOwnerLossDeclarer.BindingTarget(
+                        readyRecord.getBindingId(), readyRecord.getGeneration()))))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(ex -> {
+                    RuntimeBrokerException rbe = (RuntimeBrokerException) ex;
+                    assertThat(rbe.getStatusCode()).isEqualTo(503);
+                    assertThat(rbe.getCode()).isEqualTo("runtime_broker_busy");
+                });
+        verify(mockProvisioner, never()).forgetPlacement(any());
     }
 
     @Test
