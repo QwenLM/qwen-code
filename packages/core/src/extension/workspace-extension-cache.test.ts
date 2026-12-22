@@ -616,6 +616,22 @@ describe('workspace extension cache review regressions (round 2)', () => {
     expect(cold.exportCacheSnapshot()).toBeNull();
   });
 
+  it('still caches a BOM manifest that has no environment references', async () => {
+    const dir = writeQwenExtension('bom-clean', {
+      mcpServers: { demo: { command: 'node', args: ['server.js'] } },
+    });
+    const manifestPath = path.join(dir, 'qwen-extension.json');
+    fs.writeFileSync(
+      manifestPath,
+      `\uFEFF${fs.readFileSync(manifestPath, 'utf8')}`,
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    // Without the BOM strip the env scan cannot parse the manifest and falls
+    // into the fail-closed decline, so a clean BOM manifest would lose caching.
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
+
   it('exempts only the exact braced placeholders each loader reserves', async () => {
     for (const bare of ['$PLUGIN_ROOT', '$PLUGIN_DATA', '$EXTENSIONPATH']) {
       fs.rmSync(path.join(qwenHome, 'extensions'), {
