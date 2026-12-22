@@ -57,6 +57,7 @@ export interface InboxRunnerOptions {
   inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
     fingerprint?: (id: string) => string | undefined;
     restored?: boolean;
+    durable?: () => boolean;
   };
   settings(): {
     revision: number;
@@ -300,7 +301,10 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const allowed = (id: string) =>
         workspaceIds.includes(id) && options.trusted(id);
       state ??= load(file);
-      const current = mode !== 'off' ? reconcile(allowed) : undefined;
+      const current =
+        mode !== 'off' && inbox.durable?.() !== false
+          ? reconcile(allowed)
+          : undefined;
       const covered = (row: InboxAgentWork) =>
         row.requiredRefs.length > 0 &&
         row.requiredRefs.every((e) => current?.get(ref(e)) === row.workspaceId);

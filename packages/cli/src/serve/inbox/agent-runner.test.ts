@@ -7,6 +7,7 @@
 import {
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -539,5 +540,60 @@ it('accepts a recurring baseline event after a restored snapshot', async () => {
   expect(accept).toHaveBeenCalledTimes(1);
   await vi.advanceTimersByTimeAsync(6000);
   expect(decide).toHaveBeenCalledTimes(1);
+  await inbox.stop();
+});
+
+it('replaces a retained snapshot before committing the runner baseline', async () => {
+  const prA: SessionPrInfo = {
+    ...failingPr,
+    activity: { ...failingPr.activity!, headSha: 'a' },
+  };
+  const prB: SessionPrInfo = {
+    ...failingPr,
+    activity: { ...failingPr.activity!, headSha: 'b' },
+  };
+  const first = collectorHarness(prA);
+  const seeded = first.open();
+  expect(seeded.current()).toHaveLength(1);
+  const versionA = seeded.current()[0]!.version;
+  await seeded.stop();
+
+  const second = collectorHarness(prB);
+  const inboxB = second.open();
+  expect(inboxB.restored).toBe(true);
+  runner = second.start(inboxB);
+  const baselineVersion = inboxB.current()[0]!.version;
+  expect(baselineVersion).not.toBe(versionA);
+  const dir = join(root, 'serve', 'inbox');
+  const [name] = readdirSync(dir);
+  const rows = JSON.parse(readFileSync(join(dir, name!), 'utf8')) as Array<{
+    version: string;
+  }>;
+  expect(rows.map((row) => row.version)).toContain(baselineVersion);
+  await inboxB.stop();
+  runner.stop();
+
+  const third = collectorHarness(prB);
+  const inboxC = third.open();
+  expect(inboxC.restored).toBe(true);
+  runner = third.start(inboxC);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(third.accept).not.toHaveBeenCalled();
+  expect(third.decide).not.toHaveBeenCalled();
+  await inboxC.stop();
+});
+
+it('waits for a durable collector snapshot before persisting a baseline', async () => {
+  const { accept, open, start } = collectorHarness(failingPr);
+  writeFileSync(join(root, 'serve'), 'blocked');
+  const inbox = open();
+  expect(inbox.durable()).toBe(false);
+  runner = start(inbox);
+  expect(() => statSync(join(root, 'runner.json'))).toThrow();
+  rmSync(join(root, 'serve'), { force: true });
+  await vi.advanceTimersByTimeAsync(3000);
+  expect(inbox.durable()).toBe(true);
+  expect(statSync(join(root, 'runner.json')).isFile()).toBe(true);
+  expect(accept).not.toHaveBeenCalled();
   await inbox.stop();
 });
