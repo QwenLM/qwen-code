@@ -350,7 +350,7 @@ describe('Hosted real-process gates', () => {
       'integration-tests/cli/hosted-harness-process.test.ts',
       'integration-tests/helpers/hosted-harness-process.ts',
       'integration-tests/helpers/hosted-session-store.ts',
-      'packages/cli/src/serve/hosted-harness-model.ts',
+      'packages/serve/src/hosted-harness-model.ts',
       '.github/workflows/ci.yml',
     ]) {
       expect(existsSync(new URL(`../../${file}`, import.meta.url)), file).toBe(
