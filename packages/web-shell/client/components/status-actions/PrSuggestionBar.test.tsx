@@ -1129,6 +1129,85 @@ describe('PrSuggestionBar', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders localized conflictSummary metadata and blocks duplicate fix clicks while resolvingConflict', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const q = <T extends HTMLElement>(s: string) => host.querySelector<T>(s);
+    const onFill = vi.fn(() => true);
+    const onDismiss = vi.fn();
+    const onInspect = vi.fn();
+    try {
+      act(() =>
+        root.render(
+          <PrSuggestionBar
+            prNumber={21894}
+            reasonSummary={prMessages['zh-CN'].reasons.conflict}
+            stale={false}
+            text={prMessages['zh-CN']}
+            conflictSummary={{
+              conflictingFileCount: 2,
+              behindCount: 404,
+              shallowUnrelatedHistories: true,
+            }}
+            resolvingConflict
+            actions={makeActions(['conflict', 'analyze', 'deep'])}
+            onFill={onFill}
+            onInspect={onInspect}
+            onDismiss={onDismiss}
+          />,
+        ),
+      );
+      const bar = q('[data-web-shell-pr-suggestion-bar]')!;
+      expect(bar.getAttribute('data-resolving-conflict')).toBe('true');
+      expect(bar.getAttribute('aria-busy')).toBe('true');
+      const meta = q('[data-web-shell-pr-suggestion-conflict-summary]')!;
+      expect(meta.textContent).toBe('2 文件 · 落后 404 · 浅克隆');
+      expect(meta.className).toContain('tabular-nums');
+      const fixBtn = q<HTMLButtonElement>(
+        '[data-web-shell-pr-suggestion-action="conflict"]',
+      )!;
+      expect(fixBtn.disabled).toBe(true);
+      expect(
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-more]')!.disabled,
+      ).toBe(true);
+      expect(fixBtn.textContent).toContain('处理中…');
+      expect(
+        host.querySelectorAll('[data-web-shell-pr-suggestion-resolving]'),
+      ).toHaveLength(1);
+      act(() => {
+        fixBtn.click();
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-summary]')!.click();
+        q<HTMLButtonElement>('[data-web-shell-pr-suggestion-dismiss]')!.click();
+      });
+      expect(onFill).not.toHaveBeenCalled();
+      expect(onInspect).toHaveBeenCalledOnce();
+      expect(onDismiss).toHaveBeenCalledOnce();
+      act(() =>
+        root.render(
+          <PrSuggestionBar
+            prNumber={21894}
+            reasonSummary={text.reasons.conflict}
+            stale={false}
+            text={text}
+            conflictSummary={{ conflictingFileCount: 0, behindCount: 0 }}
+            resolvingConflict
+            actions={makeActions(['analyze'])}
+            onFill={onFill}
+            onDismiss={onDismiss}
+          />,
+        ),
+      );
+      expect(q('[data-web-shell-pr-suggestion-conflict-summary]')).toBeNull();
+      expect(
+        q('[data-web-shell-pr-suggestion-resolving]')?.textContent,
+      ).toContain('Resolving…');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });
 
 describe('pr-suggestion-dismiss store', () => {

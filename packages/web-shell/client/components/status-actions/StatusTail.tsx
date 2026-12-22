@@ -26,6 +26,7 @@ import {
   type StatusInput,
 } from './actions';
 import { statusMessages, statusPrompt } from './messages';
+import { resolvePrPromptLanguage } from './pr-prompt-language';
 import { usePrSuggestions, type PrSuggestionOptions } from './PrSuggestions';
 
 const statusIcons: Record<StatusActionKind, LucideIcon> = {
@@ -84,6 +85,11 @@ export function useStatusTail(options: Options) {
     options.primary && !workspaceSettingsState.error
       ? workspaceSettingsState.status
       : options.qualifiedWorkspaceSettings;
+  const promptLanguage = resolvePrPromptLanguage({
+    uiLanguage: options.language,
+    settings,
+  });
+  const promptText = statusMessages[promptLanguage];
   const checkout =
     options.worktreeResolvedSessionId === connection.sessionId &&
     gitDiffWorkspaceCwd
@@ -181,7 +187,7 @@ export function useStatusTail(options: Options) {
               if (Date.now() >= expires || !editor || editor.getText() !== '')
                 return;
               options.expand();
-              editor.insertText(statusPrompt(text, action));
+              editor.insertText(statusPrompt(promptText, action));
             }}
           />
         );
@@ -238,5 +244,6 @@ export function useStatusTail(options: Options) {
     prBar: quick?.bar,
     prDetails: quick?.details,
     hasStatusActions: items.length > 0,
+    promptLanguage,
   };
 }
