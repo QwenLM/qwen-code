@@ -267,6 +267,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
         dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
         lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
+        lookupReadOnlyFailure: restrictedRuntime.lookupReadOnlyFailure,
       }),
     };
   }

@@ -41,6 +41,9 @@ type RestrictedTurnRunRow = Awaited<
 type RestrictedTurnLookupRow = NonNullable<
   ReturnType<ReturnType<typeof createInboxRestrictedTurns>['completedTurn']>
 >;
+type RestrictedTurnFailedRow = NonNullable<
+  ReturnType<ReturnType<typeof createInboxRestrictedTurns>['failedTurn']>
+>;
 interface Options {
   registry: Pick<
     WorkspaceRegistry,
@@ -77,6 +80,10 @@ interface Options {
     workspaceId: string,
     key: string,
   ) => RestrictedTurnLookupRow | undefined;
+  lookupReadOnlyFailure?: (
+    workspaceId: string,
+    key: string,
+  ) => RestrictedTurnFailedRow | undefined;
 }
 
 const uuid = z.uuidv4().lowercase();
@@ -112,6 +119,7 @@ export function createInboxRestrictedAdmission({
   supportsReadOnlyDispatch,
   dispatchReadOnly,
   lookupReadOnly,
+  lookupReadOnlyFailure,
 }: Options): Admission & {
   boundSource(
     runtime: WorkspaceRuntime,
@@ -210,6 +218,49 @@ export function createInboxRestrictedAdmission({
       durable: true,
     };
   }
+  function toReadOnlyFailureProof(
+    workspaceId: string,
+    key: string,
+    row: RestrictedTurnFailedRow | undefined,
+  ):
+    | {
+        workspaceId: string;
+        sessionId: string;
+        id: string;
+        key: string;
+        promptId: string;
+        ceiling: RestrictedTurnCeiling;
+        action: 'dispatch_playbook';
+        terminal: 'error' | 'cancelled';
+        durable: true;
+      }
+    | undefined {
+    if (
+      !row ||
+      row.workspaceId !== workspaceId ||
+      row.key !== key ||
+      row.action !== 'dispatch_playbook' ||
+      row.ceiling !== 'read-only-workspace' ||
+      (row.terminal !== 'error' && row.terminal !== 'cancelled') ||
+      !row.promptId?.trim() ||
+      !row.receiptId?.trim() ||
+      !row.sessionId?.trim() ||
+      (row.turnId && row.turnId === row.promptId)
+    ) {
+      return undefined;
+    }
+    return {
+      workspaceId: row.workspaceId,
+      sessionId: row.sessionId,
+      id: row.receiptId,
+      key: row.key,
+      promptId: row.promptId,
+      ceiling: row.ceiling,
+      action: 'dispatch_playbook',
+      terminal: row.terminal,
+      durable: true,
+    };
+  }
   return {
     boundSource(runtime, key, caseId, sessionId) {
       const row = load(runtime, key);
@@ -256,6 +307,16 @@ export function createInboxRestrictedAdmission({
         key,
       );
       return toReadOnlyProof(workspaceId, key, turnRow);
+    },
+    async failure(workspaceId, key) {
+      const rt = current(workspaceId);
+      if (!rt) return undefined;
+      if (load(rt, key)) return undefined;
+      const failedRow = (lookupReadOnlyFailure ?? fallbackTurns.failedTurn)(
+        workspaceId,
+        key,
+      );
+      return toReadOnlyFailureProof(workspaceId, key, failedRow);
     },
     async admit(op) {
       const { workspaceId, sessionId, key, assertCurrent } = op;

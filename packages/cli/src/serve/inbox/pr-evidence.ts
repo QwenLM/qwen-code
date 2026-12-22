@@ -154,13 +154,15 @@ export function createInboxPrEvidence(deps: Dependencies) {
     )
       return;
     const rows = [];
+    const resultPhase = c.state === 'running' || c.state === 'verifying';
     for (const ref of refs) {
       const found = events.filter((e) => e.id === ref.id);
       const event = found[0];
       if (
         found.length !== 1 ||
         !event ||
-        event.kind !== 'pr_attention' ||
+        (event.kind !== 'pr_attention' &&
+          !(resultPhase && event.kind === 'pr_ready_to_merge')) ||
         event.workspaceId !== c.workspaceId ||
         event.version !== ref.version
       )
@@ -175,7 +177,7 @@ export function createInboxPrEvidence(deps: Dependencies) {
           row.source.pr,
         ]) !== c.correlationKey ||
         !row.pr.activity?.headSha ||
-        !row.fact.prSignals?.length
+        (event.kind === 'pr_attention' && !row.fact.prSignals?.length)
       )
         return;
       rows.push(row);

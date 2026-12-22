@@ -123,6 +123,15 @@ export function createInboxRestrictedTurns(
         return { ...row, turnId: row.turnId, terminal: row.terminal };
       return undefined;
     },
+    failedTurn(workspaceId: string, key: string) {
+      const row = lookup(workspaceId, key);
+      if (
+        (row?.terminal === 'error' || row?.terminal === 'cancelled') &&
+        row.promptId?.trim()
+      )
+        return { ...row, terminal: row.terminal };
+      return undefined;
+    },
     async run(
       input: z.infer<typeof intent>,
       text: string,

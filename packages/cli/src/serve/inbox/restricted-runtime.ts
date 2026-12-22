@@ -732,6 +732,19 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
       }
       return row;
     },
+    lookupReadOnlyFailure(workspaceId: string, key: string) {
+      const row = turns?.failedTurn(workspaceId, key);
+      if (
+        !row ||
+        row.action !== 'dispatch_playbook' ||
+        row.ceiling !== 'read-only-workspace' ||
+        !row.promptId ||
+        (row.turnId && row.promptId === row.turnId)
+      ) {
+        return undefined;
+      }
+      return row;
+    },
     async createThread(request: {
       runtime: WorkspaceRuntime;
       sessionId: string;

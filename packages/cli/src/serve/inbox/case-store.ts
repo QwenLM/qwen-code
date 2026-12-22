@@ -75,6 +75,11 @@ const item = z.strictObject({
   decision: decision.optional(),
 });
 const receipt = z.strictObject({ id, sessionId: id, turnId: id.optional() });
+const failure = z.strictObject({
+  id,
+  sessionId: id,
+  terminal: z.enum(['error', 'cancelled']),
+});
 const evidence = z.strictObject({
   head: id,
   threads: z.array(id),
@@ -115,6 +120,7 @@ const entry = z.strictObject({
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
       receipt: receipt.optional(),
+      failure: failure.optional(),
     }),
   ),
   review: z.boolean(),
@@ -168,6 +174,9 @@ function clearPlan(row: Entry) {
   delete row.case.decision;
   delete row.ready;
   row.case.policyIds = [];
+}
+function unresolved(row: Entry) {
+  return row.intents.some((i) => !i.receipt && !i.failure);
 }
 function correlation(input: z.infer<typeof signal>) {
   const s = input.source;
@@ -286,7 +295,7 @@ export function createInboxCaseStore(deps: Dependencies) {
             (row) =>
               row.case.workspaceId === input.workspaceId &&
               row.case.decision?.targetSessionId === source.sessionId &&
-              row.intents.some((i) => !i.receipt),
+              unresolved(row),
           ),
         );
       }
@@ -342,7 +351,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         c.state === 'verifying' ||
         c.state === 'dispatching' ||
         c.state === 'running' ||
-        row.intents.some((i) => !i.receipt);
+        unresolved(row);
       delete row.verified;
       if (tracking) row.review = true;
       else clearPlan(row);
@@ -365,6 +374,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         const last = intents.at(-1);
         if (
           last &&
+          !last.failure &&
           c.state !== 'dispatching' &&
           (!last.receipt ||
             c.state === 'running' ||
@@ -382,7 +392,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     *scheduling() {
       for (const row of rows.values()) {
         const c = row.case;
-        const uncertain = row.intents.some((i) => !i.receipt);
+        const uncertain = unresolved(row);
         if (
           (uncertain ||
             [
@@ -503,7 +513,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const correction =
         choice === 'redirect' &&
         ['awaiting_user', 'deferred'].includes(row.case.state) &&
-        !row.intents.some((i) => !i.receipt);
+        !unresolved(row);
       check(proposed || correction);
       if (choice === 'accept') {
         check(d.action !== 'escalate_human');
@@ -529,6 +539,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const row = edit(caseId, expected, [
         'ready',
         'analyzing',
+        'running',
         'verifying',
         'pending',
       ]);
@@ -591,7 +602,7 @@ export function createInboxCaseStore(deps: Dependencies) {
     notDelivered(caseId: string, key: string) {
       const row = structuredClone(lookup(caseId));
       const intent = row.intents.at(-1);
-      check(intent && intent.key === key && !intent.receipt);
+      check(intent && intent.key === key && !intent.receipt && !intent.failure);
       // Only a proven negative can release the slot. Never fabricate a receipt.
       row.intents.pop();
       record(row, 'result', 'not_delivered');
@@ -601,11 +612,49 @@ export function createInboxCaseStore(deps: Dependencies) {
         'not_delivered',
       );
     },
+    recordFailure(caseId: string, key: string, value: z.input<typeof failure>) {
+      const row = structuredClone(lookup(caseId));
+      const intent = row.intents.find((i) => i.key === key);
+      check(
+        intent &&
+          !intent.receipt &&
+          !intent.failure &&
+          ['dispatching', 'awaiting_user', 'cancelled'].includes(
+            row.case.state,
+          ),
+      );
+      intent.failure = failure.parse(value);
+      return save(
+        row,
+        row.case.state === 'cancelled' ? 'cancelled' : 'awaiting_user',
+        'dispatch_failed',
+        intent.decisionId,
+      );
+    },
+    staleReadOnlyDiagnosis(caseId: string, expected: number, head: string) {
+      const row = edit(caseId, expected, ['running', 'verifying']);
+      const latest = row.intents.at(-1);
+      check(
+        latest &&
+          latest.action === 'dispatch_playbook' &&
+          latest.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID &&
+          latest.receipt?.turnId &&
+          latest.head === head,
+      );
+      record(row, 'result', 'readonly_diagnosis_stale');
+      clearPlan(row);
+      return save(
+        row,
+        'pending',
+        'readonly_diagnosis_stale',
+        latest.decisionId,
+      );
+    },
     uncertain(caseId: string, key: string) {
       const row = structuredClone(lookup(caseId));
       check(
         row.case.state === 'dispatching' &&
-          row.intents.some((i) => i.key === key && !i.receipt),
+          row.intents.some((i) => i.key === key && !i.receipt && !i.failure),
       );
       return save(row, 'awaiting_user', 'receipt_unknown');
     },
@@ -618,6 +667,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         check(JSON.stringify(intent.receipt) === JSON.stringify(result));
         return row.case;
       }
+      check(!intent.failure);
       if (
         intent.action === 'resume_session' ||
         intent.action === 'dispatch_playbook'
@@ -739,7 +789,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       const replan =
         !terminal(row.case.state) &&
         !['running', 'dispatching'].includes(row.case.state) &&
-        !row.intents.some((i) => !i.receipt);
+        !unresolved(row);
       if (replan) clearPlan(row);
       return save(row, replan ? 'pending' : row.case.state, 'undo', decisionId);
     },
@@ -749,7 +799,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         'awaiting_user',
         'ready',
       ]);
-      check(!row.intents.some((i) => !i.receipt));
+      check(!unresolved(row));
       record(row, 'retry', 'pending');
       clearPlan(row);
       return save(row, 'pending', 'retry');

@@ -4,6 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { gitEnv } from '@qwen-code/qwen-code-core/utils/git-branches.js';
+import { NO_EXEC_CONFIG } from '@qwen-code/qwen-code-core/utils/gitUtils.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { InboxAgentSettingsService } from './agent-settings.js';
 import type { InboxAgentWork, InboxRunnerOptions } from './agent-runner.js';
 import {
@@ -36,6 +41,7 @@ const playbooks = [
   'resolve_pr_conflict',
   'address_pr_review',
 ] as const;
+const execFileAsync = promisify(execFile);
 type Playbook = (typeof playbooks)[number];
 type LifecycleOperation = Parameters<
   NonNullable<InboxLifecycleDeps['admitRestricted']>
@@ -49,6 +55,17 @@ type Proof = NonNullable<Intent['receipt']> & {
   durable: true;
   promptId?: string;
   ceiling?: 'deny-all-tools' | 'read-only-workspace';
+};
+type FailureProof = {
+  key: string;
+  workspaceId: string;
+  sessionId: string;
+  id: string;
+  action: Intent['action'];
+  promptId?: string;
+  ceiling?: 'deny-all-tools' | 'read-only-workspace';
+  terminal: 'error' | 'cancelled';
+  durable: true;
 };
 
 type Operation = (
@@ -92,6 +109,10 @@ export interface InboxExecutionDeps
     ): boolean;
     admit(operation: Operation): Promise<Proof>;
     lookup(workspaceId: string, key: string): Promise<Proof | undefined>;
+    failure?(
+      workspaceId: string,
+      key: string,
+    ): Promise<FailureProof | undefined>;
     boundSource?(
       runtime: Parameters<typeof matchesInboxIsolation>[0],
       key: string,
@@ -101,10 +122,16 @@ export interface InboxExecutionDeps
   };
 }
 
-function prompt(id: Playbook, prNumber: number) {
+function prompt(
+  id: Playbook,
+  prNumber: number,
+  head: string,
+  signals: readonly string[] = [],
+) {
   if (id === RESTRICTED_READONLY_PLAYBOOK_ID) {
     return (
-      `Inspect the local repository in read-only mode to diagnose pull request #${prNumber}. ` +
+      `Inspect the local repository in read-only mode to diagnose pull request #${prNumber} at verified commit ${head}. ` +
+      `Active evidence signals: ${signals.length ? signals.join(', ') : 'none'}. ` +
       'Use only the available read-only workspace inspection tools to examine the relevant files, ' +
       'identify the likely root cause of the current failure or review feedback, and recommend the minimal fix. ' +
       'Do not modify files or claim that code was changed, and reply with a concise plain-text diagnosis summary.'
@@ -142,6 +169,45 @@ function validateProof(c: InboxCase, intent: Intent, proof: Proof) {
     );
   }
   return { id: proof.id, sessionId: proof.sessionId, turnId: proof.turnId };
+}
+
+function validateFailure(c: InboxCase, intent: Intent, proof: FailureProof) {
+  check(
+    proof.durable === true &&
+      intent.action === 'dispatch_playbook' &&
+      proof.workspaceId === c.workspaceId &&
+      proof.key === intent.key &&
+      proof.action === intent.action &&
+      proof.sessionId === intent.target &&
+      proof.id?.trim() &&
+      (proof.terminal === 'error' || proof.terminal === 'cancelled'),
+  );
+  if (intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID)
+    check(proof.ceiling === 'read-only-workspace' && proof.promptId?.trim());
+  return {
+    id: proof.id,
+    sessionId: proof.sessionId,
+    terminal: proof.terminal,
+  };
+}
+
+async function readWorkspaceHead(rt: WorkspaceRuntime) {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [...NO_EXEC_CONFIG, 'rev-parse', '--verify', 'HEAD'],
+      {
+        cwd: rt.workspaceCwd,
+        timeout: 10_000,
+        maxBuffer: 4096,
+        env: gitEnv(),
+      },
+    );
+    const head = stdout.trim();
+    return /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/.test(head) ? head : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 export function createInboxCaseExecution(deps: InboxExecutionDeps) {
@@ -551,6 +617,19 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 selected.kind === 'reuse' &&
                 selected.sessionId === target,
             );
+            if (playbookId === RESTRICTED_READONLY_PLAYBOOK_ID) {
+              const current = runtime(workspaceId);
+              check(current);
+              const workspace = await readWorkspaceHead(current);
+              if (!workspace) {
+                hold(c, 'workspace_head_unavailable');
+                return;
+              }
+              if (workspace !== head) {
+                hold(c, 'workspace_head_mismatch');
+                return;
+              }
+            }
             reserve(target);
             await admit({
               action,
@@ -562,7 +641,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               head,
               prNumber,
               playbookId,
-              prompt: prompt(playbookId, prNumber),
+              prompt: prompt(
+                playbookId,
+                prNumber,
+                head,
+                result.evidence.signals,
+              ),
               assertCurrent: () => {
                 guard();
               },
@@ -610,9 +694,32 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         } catch {
           if (key && !attempted && action !== 'archive_session')
             store.notDelivered(id, key);
-          else if (key && store.get(id).case.state === 'dispatching')
-            store.uncertain(id, key);
-          else if (!key) hold(c, 'admission_blocked');
+          else if (key) {
+            const state = store.get(id).case.state;
+            if (state === 'dispatching' || state === 'cancelled') {
+              let recorded = false;
+              if (action === 'dispatch_playbook' && restricted?.failure) {
+                try {
+                  const proof = await restricted.failure(workspaceId, key);
+                  const intent = store
+                    .journal(id)
+                    .intents.find((i) => i.key === key);
+                  if (proof && intent) {
+                    store.recordFailure(
+                      id,
+                      key,
+                      validateFailure(c, intent, proof),
+                    );
+                    recorded = true;
+                  }
+                } catch {
+                  /* Fall back to an unknown receipt state. */
+                }
+              }
+              if (!recorded && state === 'dispatching')
+                store.uncertain(id, key);
+            }
+          } else hold(c, 'admission_blocked');
         }
       },
     );
@@ -624,7 +731,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const settings = authorized(c);
     const journal = store.journal(id);
     const intent = journal.intents.at(-1);
-    if (!intent || c.state === 'dispatching') return;
+    if (!intent || c.state === 'dispatching' || intent.failure) return;
     intent.target ??=
       intent.receipt?.sessionId ??
       (c.decision?.id === intent.decisionId
@@ -667,7 +774,29 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     }
     if (!intent.receipt) {
       const proof = await restricted?.lookup(c.workspaceId, key);
-      if (!proof) return;
+      if (!proof) {
+        if (
+          action === 'dispatch_playbook' &&
+          (c.state === 'awaiting_user' || c.state === 'cancelled') &&
+          restricted?.failure
+        ) {
+          let failed: FailureProof | undefined;
+          try {
+            failed = await restricted.failure(c.workspaceId, key);
+          } catch {
+            return;
+          }
+          if (!failed) return;
+          let value: ReturnType<typeof validateFailure>;
+          try {
+            value = validateFailure(c, intent, failed);
+          } catch {
+            return;
+          }
+          store.recordFailure(id, key, value);
+        }
+        return;
+      }
       const receipt = validateProof(c, intent, proof);
       if (action === 'create_session') {
         const rt = runtime(c.workspaceId);
@@ -705,12 +834,40 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     if (c.state !== 'running' && c.state !== 'verifying') return;
     const snapshot = deps.result(c.workspaceId, intent.receipt);
     if (!snapshot) return;
+    const isReadOnlyDiagnosis =
+      action === 'dispatch_playbook' &&
+      intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID;
     const result = inspectCaseResult(
       c,
       snapshot,
       journal.intents.flatMap((i) => i.threads ?? []),
     );
-    if (!result || result.pending) return;
+    if (
+      isReadOnlyDiagnosis &&
+      intent.head &&
+      snapshot.head !== intent.head &&
+      !(result?.current && result.passed)
+    ) {
+      if (result) store.staleReadOnlyDiagnosis(id, c.revision, intent.head);
+      return;
+    }
+    const acceptable = (value: {
+      pending: boolean;
+      current: boolean;
+      evidence: { signals: readonly string[] };
+    }) =>
+      !value.pending ||
+      (isReadOnlyDiagnosis &&
+        value.current &&
+        value.evidence.signals.some((signal) =>
+          [
+            'failingCi',
+            'conflict',
+            'changesRequested',
+            'unresolvedThreads',
+          ].includes(signal),
+        ));
+    if (!result || !acceptable(result)) return;
     const latest = deps.snapshot(c);
     if (!latest || latest.head !== snapshot.head) return;
     const current = inspectCaseResult(
@@ -720,16 +877,14 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     );
     if (
       !current ||
-      current.pending ||
+      !acceptable(current) ||
       JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
     )
       return;
-    const isReadOnlyDiagnosis =
-      action === 'dispatch_playbook' &&
-      intent.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID;
     let readOnlyProof:
       | { sessionId: string; promptId: string; turnId: string }
       | undefined;
+    let readOnlyHead: string | undefined;
     if (isReadOnlyDiagnosis) {
       const proof = await restricted?.lookup(c.workspaceId, key);
       if (!proof) return;
@@ -752,6 +907,19 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         promptId: proof.promptId,
         turnId: verified.turnId,
       };
+      readOnlyHead = intent.head ?? snapshot.head;
+    }
+    if (isReadOnlyDiagnosis && readOnlyProof && !result.passed) {
+      const rt = runtime(c.workspaceId);
+      const workspace = rt ? await readWorkspaceHead(rt) : undefined;
+      if (!workspace) {
+        hold(c, 'workspace_head_unavailable');
+        return;
+      }
+      if (workspace !== readOnlyHead) {
+        hold(c, 'workspace_head_mismatch');
+        return;
+      }
     }
     if (c.state === 'running') c = store.verify(id, c.revision);
     if (!result.passed) {
@@ -763,7 +931,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         store.recordReadOnlyDiagnosis(
           id,
           c.revision,
-          intent.head ?? snapshot.head,
+          readOnlyHead ?? intent.head ?? snapshot.head,
           summary,
         );
         return;

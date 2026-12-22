@@ -90,15 +90,20 @@ export function inspectCaseResult(
       const fact = matches[0]!;
       const { event, evidence } = fact;
       const p = currentPr(fact);
+      const trackingReady =
+        event.kind === 'pr_ready_to_merge' &&
+        ['running', 'verifying'].includes(c.state);
       return (
         event.workspaceId === workspaceId &&
         p?.number === number &&
         p.role === 'create' &&
         canonicalPrUrlKey(p.url ?? '') === pr.url &&
-        !isHardBlockerEvent(event, evidence, p) &&
+        (!isHardBlockerEvent(event, evidence, p) || trackingReady) &&
         evidence?.state === 'idle' &&
         effectiveWatching(event, evidence, p) === false &&
-        (event.kind === 'pr_attention' || event.kind === 'pr_merged_cleanup')
+        (event.kind === 'pr_attention' ||
+          event.kind === 'pr_merged_cleanup' ||
+          trackingReady)
       );
     });
   const actionable =
