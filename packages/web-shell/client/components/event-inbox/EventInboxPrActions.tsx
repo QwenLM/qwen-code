@@ -43,6 +43,15 @@ import {
 } from '../ui/alert-dialog';
 import { Button } from '../ui/button';
 import { formatPrSignalLabel } from './event-inbox-presentation';
+import {
+  buildInboxPrPlaybookPrompt,
+  dispatchInboxPrPlaybook,
+  INBOX_PR_PLAYBOOKS,
+  normalizeInboxPrModelOptions,
+  type InboxPrModelOption,
+  type InboxPrPlaybookId,
+  type SetSessionModelTransient,
+} from './event-inbox-pr-playbooks';
 import type { EventInboxItem } from './event-inbox-types';
 
 const noop = () => {};
@@ -50,6 +59,9 @@ const noop = () => {};
 export interface InboxPrProps {
   prOwner?: DaemonSessionSummary;
   onPrChange: (cwd: string) => void;
+  availableModels?: readonly InboxPrModelOption[];
+  defaultRepairModelId?: string;
+  onSetSessionModel?: SetSessionModelTransient;
 }
 
 export function inboxPrTarget(card: SessionCard, owner?: DaemonSessionSummary) {
@@ -107,6 +119,9 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
+  availableModels,
+  defaultRepairModelId,
+  onSetSessionModel,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
@@ -121,8 +136,25 @@ export function EventInboxPrActions({
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
+  const [playbookId, setPlaybookId] = useState<InboxPrPlaybookId>('triple_fix');
+  const [selectedModel, setSelectedModel] = useState<string>(
+    () => defaultRepairModelId?.trim() ?? '',
+  );
   const [, setNow] = useState(0);
   const observedAt = pr?.activity?.observedAt;
+  const prUrl = pr?.url;
+  const headSha = pr?.activity?.headSha;
+  const targetKey = `${card.sessionId}:${prUrl ?? ''}:${headSha ?? ''}`;
+  const activeTargetRef = useRef(targetKey);
+  activeTargetRef.current = targetKey;
+  useEffect(() => {
+    setPlaybookId('triple_fix');
+    setPending(false);
+    setError(undefined);
+  }, [card.sessionId, prUrl, headSha]);
+  useEffect(() => {
+    setSelectedModel(defaultRepairModelId?.trim() ?? '');
+  }, [card.sessionId, defaultRepairModelId, prUrl, headSha]);
   useEffect(() => {
     const delay = Date.parse(observedAt ?? '') + statusLifetime - Date.now();
     if (!(delay > 0 && delay <= statusLifetime)) return;
@@ -207,6 +239,31 @@ export function EventInboxPrActions({
         : undefined,
     [available, refresh, pr, t],
   );
+  const modelOptions = useMemo(() => {
+    const source: readonly InboxPrModelOption[] | undefined =
+      availableModels ??
+      connection.models?.map((m) => ({ id: m.id, label: m.label || m.id }));
+    return normalizeInboxPrModelOptions(source, defaultRepairModelId);
+  }, [availableModels, connection.models, defaultRepairModelId]);
+  const setSessionModel = useMemo<SetSessionModelTransient | undefined>(() => {
+    if (onSetSessionModel) return onSetSessionModel;
+    if (!available || typeof workspace.client?.setSessionModel !== 'function') {
+      return undefined;
+    }
+    return (modelServiceId, options) =>
+      workspace.client.setSessionModel(
+        card.sessionId,
+        modelServiceId,
+        connection.clientId,
+        options,
+      );
+  }, [
+    onSetSessionModel,
+    available,
+    workspace.client,
+    card.sessionId,
+    connection.clientId,
+  ]);
   if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
@@ -232,16 +289,20 @@ export function EventInboxPrActions({
       !watch.fleet?.pendingPrKeys.has(key) &&
       !watch.fleet?.admittedPrKeys.has(key) &&
       !watch.fleet?.queuedPrKeys.has(key));
-  const prompt =
+  const canFixAttention =
     writable &&
     unwatched &&
     item.kind === 'pr_attention' &&
-    summary?.needsAction
-      ? t('eventInbox.fixPrompt', {
-          pr: pr.url,
-          name: formatPrSignalLabel(summary.kind, t, summary.count),
-        })
-      : undefined;
+    Boolean(summary?.needsAction);
+  const signalLabel = summary
+    ? formatPrSignalLabel(summary.kind, t, summary.count)
+    : '';
+  const prompt = canFixAttention
+    ? t('eventInbox.fixPrompt', { pr: pr.url, name: signalLabel })
+    : undefined;
+  const playbookPrompt = canFixAttention
+    ? buildInboxPrPlaybookPrompt(playbookId, { prUrl: pr.url, signalLabel }, t)
+    : undefined;
   const send = async () => {
     if (!prompt || sending.current || !fresh()) return;
     sending.current = true;
@@ -258,6 +319,30 @@ export function EventInboxPrActions({
     } finally {
       sending.current = false;
       setPending(false);
+    }
+  };
+  const sendPlaybook = async () => {
+    if (!playbookPrompt || sending.current || !fresh()) return;
+    const expectedKey = activeTargetRef.current;
+    sending.current = true;
+    setPending(true);
+    setError(undefined);
+    try {
+      const result = await dispatchInboxPrPlaybook({
+        prompt: playbookPrompt,
+        modelServiceId: selectedModel || undefined,
+        currentModelId: connection.currentModel,
+        setSessionModel,
+        sendPrompt: (text) => actions.sendPrompt(text),
+      });
+      if (!result.ok && activeTargetRef.current === expectedKey) {
+        setError(t('eventInbox.side.actionFailed', { error: result.error }));
+      }
+    } finally {
+      sending.current = false;
+      if (activeTargetRef.current === expectedKey) {
+        setPending(false);
+      }
     }
   };
   return (
@@ -296,6 +381,83 @@ export function EventInboxPrActions({
               <AlertDialogAction
                 data-testid="event-inbox-pr-send"
                 onClick={() => void send()}
+              >
+                {t('editor.send')}
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+      {playbookPrompt && (
+        <AlertDialog key={`playbook:${pr.url}:${pr.activity?.headSha}`}>
+          <AlertDialogTrigger asChild>
+            <Button
+              type="button"
+              size="xs"
+              variant="secondary"
+              data-testid="event-inbox-pr-triple-fix"
+            >
+              {t('eventInbox.playbook.trigger')}
+            </Button>
+          </AlertDialogTrigger>
+          <AlertDialogContent>
+            <AlertDialogTitle>
+              {card.label} · #{pr.number}
+            </AlertDialogTitle>
+            <div className="flex min-w-0 flex-col gap-2 text-xs">
+              <label className="flex min-w-0 flex-col gap-1">
+                <span className="font-medium text-foreground">
+                  {t('eventInbox.playbook.selectLabel')}
+                </span>
+                <select
+                  value={playbookId}
+                  onChange={(event) =>
+                    setPlaybookId(event.target.value as InboxPrPlaybookId)
+                  }
+                  className="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                  data-testid="event-inbox-pr-playbook-select"
+                >
+                  {INBOX_PR_PLAYBOOKS.map((preset) => (
+                    <option key={preset.id} value={preset.id}>
+                      {t(preset.labelKey)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {modelOptions.length > 0 ? (
+                <label className="flex min-w-0 flex-col gap-1">
+                  <span className="font-medium text-foreground">
+                    {t('eventInbox.playbook.modelLabel')}
+                  </span>
+                  <select
+                    value={selectedModel}
+                    onChange={(event) => setSelectedModel(event.target.value)}
+                    className="min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground"
+                    data-testid="event-inbox-pr-model-select"
+                  >
+                    <option value="">
+                      {t('eventInbox.playbook.keepSessionModel')}
+                    </option>
+                    {modelOptions.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span className="text-muted-foreground">
+                    {t('eventInbox.playbook.transientHint')}
+                  </span>
+                </label>
+              ) : null}
+            </div>
+            <AlertDialogDescription className="[overflow-wrap:anywhere]">
+              {playbookPrompt}
+            </AlertDialogDescription>
+            <AlertDialogFooter>
+              <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+              <AlertDialogAction
+                data-testid="event-inbox-pr-playbook-send"
+                onClick={() => void sendPlaybook()}
               >
                 {t('editor.send')}
               </AlertDialogAction>
