@@ -89,6 +89,12 @@ class PhaseTimingsMySqlIT {
         assertThat(turns.listTurnPhaseDiagnostics(TENANT, SESSION)).hasSize(1);
         assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt")))
                 .hasSize(1);
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt ")))
+                .isEmpty();
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(
+                TENANT, SESSION, List.of("prompt", "prompt ")))
+                .extracting(TurnPhaseDiagnostics::promptId)
+                .containsExactly("prompt");
 
         Map<String, Object> row = jdbc.queryForMap("SELECT status, payload_digest, version"
                 + " FROM ma_turn WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
@@ -339,6 +345,21 @@ class PhaseTimingsMySqlIT {
         assertThat(turns.findTurnPhaseDiagnosticsByTurnIds(TENANT, SESSION, crossChunkWithPadCollision))
                 .extracting(TurnPhaseDiagnostics::turnId)
                 .containsExactly("turn-a");
+
+        // promptIds path applies the same SQL IN pushdown and PAD-SPACE guards, including across
+        // >200-item chunk boundaries where exact id and trailing-space variant land in separate chunks.
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(TENANT, SESSION, List.of("prompt-a ")))
+                .isEmpty();
+        List<String> crossChunkPromptIdsWithPadCollision = new ArrayList<>();
+        crossChunkPromptIdsWithPadCollision.add("prompt-a");
+        for (int i = 0; i < 205; i++) {
+            crossChunkPromptIdsWithPadCollision.add("prompt-pad-filler-" + i);
+        }
+        crossChunkPromptIdsWithPadCollision.add("prompt-a ");
+        assertThat(turns.findTurnPhaseDiagnosticsByPromptIds(
+                TENANT, SESSION, crossChunkPromptIdsWithPadCollision))
+                .extracting(TurnPhaseDiagnostics::promptId)
+                .containsExactly("prompt-a");
 
         // Confirm MySQL query planner resolves the existing ma_turn indexes with zero DDL changes.
         List<Map<String, Object>> pagePlan = jdbc.queryForList(
