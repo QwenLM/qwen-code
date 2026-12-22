@@ -102,6 +102,22 @@ export function formatPathTail(path: string, segments = 2): string {
  * the live summary unless its poll errored, in which case the full report is
  * the last coherent reading on screen.
  */
+export interface AcpConnectionBacklogSnapshot {
+  bufferedConnectionFrames?: number;
+  bufferedSessionFrames?: number;
+  pendingDeliveryFrames?: number;
+}
+
+export function connectionBacklogFrames(
+  connection: AcpConnectionBacklogSnapshot,
+): number {
+  return (
+    (connection.bufferedConnectionFrames ?? 0) +
+    (connection.bufferedSessionFrames ?? 0) +
+    (connection.pendingDeliveryFrames ?? 0)
+  );
+}
+
 export function isFullReportFresher(
   summaryTs: number,
   fullTs: number,

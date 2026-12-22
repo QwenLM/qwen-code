@@ -94,17 +94,16 @@ vi.mock(
     };
   },
 );
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const original =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
+vi.mock('@qwen-code/qwen-code-core', async () => {
   const gitWorktree = await import(
     '@qwen-code/qwen-code-core/services/gitWorktreeService.js'
   );
   const worktreeSession = await import(
     '@qwen-code/qwen-code-core/services/worktreeSessionService.js'
   );
+
   return {
-    ...original,
+    ...(await import('@qwen-code/qwen-code-core/config/storage.js')),
     createWorktreeSessionMarkerExclusive:
       gitWorktree.createWorktreeSessionMarkerExclusive,
     readWorktreeSessionMarkerStrict:

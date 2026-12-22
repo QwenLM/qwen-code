@@ -11,7 +11,7 @@ import { endInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-
 import {
   sanitizeDaemonLogLine,
   writeStderrLineSafe,
-} from '../../utils/stdioHelpers.js';
+} from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   type HostedActionParkRefusal,
   hostedActionParkRegistration,

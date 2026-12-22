@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { LoaderCircleIcon } from 'lucide-react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { SessionRow, SessionTitle } from '../../sidebar-core/SessionRow';
 import { sessionMatchesSource } from './sessionSearch';
 import styles from './WebShellSidebar.module.css';
 
@@ -17,23 +18,63 @@ type Creation = {
   sourceType: string;
   displayName: string;
   session?: DaemonSessionSummary;
+  token?: symbol;
+  expectsSecondaryMeta: boolean;
+  startedAt: number;
 };
 
 export interface SidebarCreations {
   rows: Creation[];
   remove: (key: number) => void;
+  activeToken?: symbol;
 }
 
-export function useSidebarCreations(client: DaemonClient) {
+function CreationSpinner({ startedAt }: { startedAt: number }) {
+  const [visible, setVisible] = useState(() => Date.now() - startedAt >= 250);
+  useEffect(() => {
+    if (visible) return;
+    const timer = setTimeout(
+      () => setVisible(true),
+      Math.max(0, 250 - (Date.now() - startedAt)),
+    );
+    return () => clearTimeout(timer);
+  }, [visible, startedAt]);
+  return visible ? (
+    <LoaderCircleIcon
+      className={styles.liveSessionSpinner}
+      aria-hidden="true"
+    />
+  ) : null;
+}
+
+export function useSidebarCreations(
+  client: DaemonClient,
+  activeToken?: symbol,
+) {
   const next = useRef(0);
   const [rows, setRows] = useState<Creation[]>([]);
   const remove = useCallback((key: number) => {
     setRows((current) => current.filter((row) => row.key !== key));
   }, []);
   const begin = useCallback(
-    (workspaceCwd: string, sourceType: string, displayName: string) => {
+    (
+      workspaceCwd: string,
+      sourceType: string,
+      displayName: string,
+      token?: symbol,
+      expectsSecondaryMeta = false,
+    ) => {
       const key = ++next.current;
-      const row = { key, client, workspaceCwd, sourceType, displayName };
+      const row = {
+        key,
+        client,
+        workspaceCwd,
+        sourceType,
+        displayName,
+        token,
+        expectsSecondaryMeta,
+        startedAt: Date.now(),
+      };
       setRows((current) => [row, ...current]);
       return {
         allocated(sessionId: string) {
@@ -66,8 +107,12 @@ export function useSidebarCreations(client: DaemonClient) {
     return () => timers.forEach(clearTimeout);
   }, [rows, remove]);
   const creations = useMemo(
-    () => ({ rows: rows.filter((row) => row.client === client), remove }),
-    [client, rows, remove],
+    () => ({
+      rows: rows.filter((row) => row.client === client),
+      remove,
+      activeToken,
+    }),
+    [client, rows, remove, activeToken],
   );
   return { begin, creations };
 }
@@ -77,6 +122,8 @@ export function useWorkspaceCreations(
   workspaceCwd: string | undefined,
   source: string | undefined,
   catalog: DaemonSessionSummary[],
+  detailed = false,
+  touchLayout = false,
 ) {
   const { sessions, pending, confirmed, local } = useMemo(() => {
     const local: DaemonSessionSummary[] = [];
@@ -90,19 +137,34 @@ export function useWorkspaceCreations(
         continue;
       }
       const { session, key } = row;
+      const twoLineRow = touchLayout && !detailed && row.expectsSecondaryMeta;
       if (!session) {
         pending.push(
-          <div
+          <SessionRow
             key={key}
-            role="status"
-            aria-disabled="true"
-            className={styles.livePendingSession}
+            pending
+            active={
+              row.token !== undefined && row.token === creations?.activeToken
+            }
+            running={false}
+            className={
+              detailed
+                ? styles.detailedRow
+                : twoLineRow
+                  ? styles.sessionRowTwoLine
+                  : undefined
+            }
+            status={<CreationSpinner startedAt={row.startedAt} />}
           >
-            <LoaderCircleIcon aria-hidden="true" />
-            <span className="truncate" data-web-shell-session-title>
-              {row.displayName}
-            </span>
-          </div>,
+            <SessionTitle label={row.displayName} />
+            <span className={styles.sessionMetaSlot} aria-hidden="true" />
+            {twoLineRow && (
+              <span
+                className={`${styles.sessionSecondaryMeta} ${styles.sessionSecondaryMetaPlaceholder}`}
+                aria-hidden="true"
+              />
+            )}
+          </SessionRow>,
         );
       } else if (
         catalog.some(
@@ -122,7 +184,7 @@ export function useWorkspaceCreations(
       confirmed,
       local,
     };
-  }, [catalog, creations, source, workspaceCwd]);
+  }, [catalog, creations, detailed, source, touchLayout, workspaceCwd]);
   useEffect(() => {
     for (const key of confirmed) creations?.remove(key);
   }, [creations, confirmed]);

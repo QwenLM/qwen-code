@@ -4,10 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   ManagedAgentProvider,
   ManagedAgentSessionSummary,
+  ManagedDiagnosticStats,
 } from '../components/managed/managed-agent-provider';
 import {
   createManagedTrajectoryLiveFeed,
@@ -15,11 +16,40 @@ import {
   managedTrajectoryCapabilities,
   readManagedTrajectoryBootstrap,
 } from '../components/managed/managed-trajectory';
+import { managedStatsSummarySupplement } from '../components/managed/managed-trajectory-stats';
+import { managedToolDetailsLoader } from '../components/managed/managed-tool-details';
 import { failureRetryDelayMs } from '../components/managed/use-managed-session';
+import {
+  ToolDetailsContext,
+  type ToolDetailsLoader,
+} from '../components/messages/tools/ToolDetailsContext';
+import { useI18n } from '../i18n';
 import { TrajectoryPanel } from '../components/artifacts/TrajectoryPanel';
+import type { TraceUrlBuilder } from '../components/artifacts/tool-phase-detail';
 import { createTrajectoryPageLoader } from './transcriptPageLoader';
+import type { TrajectoryNavigation } from './trajectory-links';
+import type { ManagedTrajectoryNavigation } from './use-managed-trajectory-navigation';
 import { createTrajectoryLiveStore } from './trajectory-live-store';
 import { TrajectoryLiveContext } from './trajectory-live-context';
+
+const PROJECTION_RETRY_ATTEMPTS = 15;
+const PROJECTION_RETRY_DELAY_MS = 200;
+
+function waitForProjectionRetry(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) {
+      resolve();
+      return;
+    }
+    const finish = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, PROJECTION_RETRY_DELAY_MS);
+    signal.addEventListener('abort', finish, { once: true });
+  });
+}
 
 export interface ManagedTrajectoryViewProps {
   provider: ManagedAgentProvider;
@@ -32,31 +62,25 @@ export interface ManagedTrajectoryViewProps {
    * and every read stays server-authorized.
    */
   session?: Pick<ManagedAgentSessionSummary, 'capabilities'>;
+  /**
+   * False while hidden inside a keep-alive tab or after switching away from
+   * Managed mode; disconnects the live SSE feed and pauses auto-refreshes.
+   */
+  active?: boolean;
+  /** Bidirectional chat <-> trajectory navigation bridge for this session. */
+  navigation?: ManagedTrajectoryNavigation;
+  /** Optional host callback mapping a validated W3C traceId to an http(s) URL. */
+  buildTraceUrl?: TraceUrlBuilder;
 }
 
-/**
- * The daemon trajectory panel, fed by the Managed data layer (S2 contract).
- * Self-contained after the established Managed panel pattern: the host mounts
- * it with the provider, session, and client id; the page loader, live store,
- * bootstrap read, and event feed are owned here. The rendered panel is the
- * same component the daemon entry uses — nothing is forked, and no daemon
- * client or fallback exists on this path.
- *
- * Isolation: loader identity and the live snapshot are scoped to
- * `(provider.storageKey, sessionId)`; every read carries the caller's
- * clientId through the provider's authenticated transport; the feed only
- * ingests frames for the selected session.
- *
- * Data boundaries follow the S2 contract: tool timing comes from executor
- * measurements, never derived; per-request history timing and per-round
- * tokens are not exposed by Managed and stay absent (the panel's existing
- * "not recorded" surfaces), never zero or fabricated.
- */
 export function ManagedTrajectoryView({
   provider,
   sessionId,
   clientId,
   session,
+  active = true,
+  navigation,
+  buildTraceUrl,
 }: ManagedTrajectoryViewProps) {
   const capabilities = useMemo(
     () =>
@@ -73,14 +97,46 @@ export function ManagedTrajectoryView({
     [provider, session],
   );
   const store = useMemo(() => createTrajectoryLiveStore(), []);
+  const [statsSummary, setStatsSummary] = useState(() =>
+    managedStatsSummarySupplement(undefined),
+  );
+  const currentSessionIdRef = useRef(sessionId);
+  currentSessionIdRef.current = sessionId;
+  useEffect(() => {
+    setStatsSummary(managedStatsSummarySupplement(undefined));
+  }, [provider, sessionId]);
+  const handleStatsRead = useCallback(
+    (stats: ManagedDiagnosticStats | undefined) => {
+      if (stats && stats.sessionId !== currentSessionIdRef.current) return;
+      setStatsSummary(managedStatsSummarySupplement(stats));
+    },
+    [],
+  );
+  const turnTimingsEnabled =
+    (session
+      ? session.capabilities.diagnostics === true
+      : provider.diagnostics !== undefined) &&
+    typeof provider.diagnostics?.listTurnTimings === 'function';
   const client = useMemo(
     () =>
       createManagedTrajectoryTranscriptClient(
         provider,
         { clientId },
-        { toolTiming: capabilities.toolTiming },
+        {
+          toolTiming: capabilities.toolTiming,
+          modelStats: capabilities.modelStats,
+          turnTimings: turnTimingsEnabled,
+          onStatsRead: handleStatsRead,
+        },
       ),
-    [provider, clientId, capabilities.toolTiming],
+    [
+      provider,
+      clientId,
+      capabilities.toolTiming,
+      capabilities.modelStats,
+      turnTimingsEnabled,
+      handleStatsRead,
+    ],
   );
   const loadPage = useMemo(
     () => createTrajectoryPageLoader(client, sessionId, provider.storageKey),
@@ -91,9 +147,36 @@ export function ManagedTrajectoryView({
   // feed (R1-6); timing reads consult the latest declaration instead.
   const toolTimingRef = useRef(capabilities.toolTiming);
   toolTimingRef.current = capabilities.toolTiming;
+  const modelStatsRef = useRef(capabilities.modelStats);
+  modelStatsRef.current = capabilities.modelStats;
+  const turnTimingsRef = useRef(turnTimingsEnabled);
+  turnTimingsRef.current = turnTimingsEnabled;
+  const [prevActive, setPrevActive] = useState(active);
+  if (active !== prevActive) {
+    setPrevActive(active);
+    if (!prevActive && active) {
+      setRefreshRevision((revision) => revision + 1);
+    }
+  }
+  const wasActiveRef = useRef(active);
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
 
   useEffect(() => {
-    if (!capabilities.history || !capabilities.live) return;
+    const previouslyActive = wasActiveRef.current;
+    wasActiveRef.current = active;
+    if (
+      previouslyActive &&
+      !active &&
+      navigationRef.current?.sessionId === currentSessionIdRef.current &&
+      navigationRef.current.target !== undefined
+    ) {
+      navigationRef.current.consume();
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!active || !capabilities.history || !capabilities.live) return;
     const controller = new AbortController();
     let disposed = false;
     let owner: object = {};
@@ -118,7 +201,12 @@ export function ManagedTrajectoryView({
           provider,
           sessionId,
           { clientId, signal: controller.signal },
-          { toolTiming: toolTimingRef.current },
+          {
+            toolTiming: toolTimingRef.current,
+            modelStats: modelStatsRef.current,
+            turnTimings: turnTimingsRef.current,
+            onStatsRead: handleStatsRead,
+          },
         );
         if (disposed) return;
         owner = {};
@@ -130,14 +218,94 @@ export function ManagedTrajectoryView({
           events: bootstrap.page.events,
           incomplete: false,
         });
+        let pendingProjectionSequence: number | undefined;
+        let projectionWaitActive = false;
+        const bumpRefreshRevision = () => {
+          if (!disposed && !controller.signal.aborted) {
+            setRefreshRevision((revision) => revision + 1);
+          }
+        };
+        const refreshWhenProjected = (sequence: number) => {
+          if (
+            pendingProjectionSequence === undefined ||
+            sequence > pendingProjectionSequence
+          ) {
+            pendingProjectionSequence = sequence;
+          }
+          if (projectionWaitActive) return;
+          projectionWaitActive = true;
+          void (async () => {
+            let probesSinceRefresh = 0;
+            let roundStartSequence: number | undefined =
+              pendingProjectionSequence;
+            try {
+              while (
+                pendingProjectionSequence !== undefined &&
+                !disposed &&
+                !controller.signal.aborted
+              ) {
+                const targetSequence: number = pendingProjectionSequence;
+                probesSinceRefresh += 1;
+                let covered = -1;
+                try {
+                  const transcript = await provider.getTranscript(sessionId, {
+                    clientId,
+                    signal: controller.signal,
+                    limit: 1,
+                  });
+                  covered = transcript.lastEventId;
+                } catch {
+                  if (pendingProjectionSequence === targetSequence) break;
+                  if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
+                    probesSinceRefresh = 0;
+                    bumpRefreshRevision();
+                    roundStartSequence = pendingProjectionSequence;
+                  }
+                  continue;
+                }
+                if (covered >= pendingProjectionSequence) break;
+                if (probesSinceRefresh >= PROJECTION_RETRY_ATTEMPTS) {
+                  probesSinceRefresh = 0;
+                  if (pendingProjectionSequence === roundStartSequence) break;
+                  bumpRefreshRevision();
+                  roundStartSequence = pendingProjectionSequence;
+                  continue;
+                }
+                await waitForProjectionRetry(controller.signal);
+              }
+            } finally {
+              pendingProjectionSequence = undefined;
+              projectionWaitActive = false;
+              bumpRefreshRevision();
+            }
+          })();
+        };
         let resync = false;
         const feed = createManagedTrajectoryLiveFeed(provider, sessionId, {
           request: { clientId, signal: controller.signal },
           lastEventId: bootstrap.lastEventId,
           toolTiming: () => toolTimingRef.current,
-          onTurnSettled: () => {
+          onTurnSettled: (info) => {
             // An in-flight settlement can land after unmount/session switch.
-            if (!disposed) setRefreshRevision((revision) => revision + 1);
+            if (disposed) return;
+            if (info?.resetLiveOverlays) {
+              // Reset running overlays that settled without an immediate
+              // activity measurement so the row does not stay stuck as running.
+              store.begin(owner, {
+                sessionId,
+                scope,
+                epoch,
+                lastEventId: bootstrap.lastEventId,
+                events: [],
+                incomplete: false,
+              });
+              store.ingest(owner, { v: 1, type: 'replay_complete', data: {} });
+            }
+            if (info?.eventId !== undefined) {
+              refreshWhenProjected(info.eventId);
+            } else {
+              setRefreshRevision((revision) => revision + 1);
+            }
           },
         });
         for await (const frame of feed) {
@@ -184,25 +352,61 @@ export function ManagedTrajectoryView({
       store.clear();
     };
   }, [
+    active,
     provider,
     sessionId,
     clientId,
     store,
     capabilities.history,
     capabilities.live,
+    handleStatsRead,
   ]);
+
+  const panelNavigation = useMemo<TrajectoryNavigation | undefined>(() => {
+    if (!navigation || navigation.sessionId !== sessionId) return undefined;
+    return {
+      sessionId,
+      loader: loadPage,
+      target: active ? navigation.target : undefined,
+      consume: navigation.consume,
+      locate: navigation.locate,
+    };
+  }, [navigation, sessionId, loadPage, active]);
+
+  const { t } = useI18n();
+  const truncatedLabel = t('managed.truncated');
+  const toolDetailsReader = provider.toolDetails;
+  const toolDetailsLoader = useMemo<ToolDetailsLoader | undefined>(() => {
+    if (!toolDetailsReader) return undefined;
+    return managedToolDetailsLoader(
+      toolDetailsReader,
+      sessionId,
+      clientId,
+      truncatedLabel,
+      { stripTurnPrefix: false },
+    );
+  }, [toolDetailsReader, sessionId, clientId, truncatedLabel]);
 
   if (!capabilities.history) return null;
 
   return (
     <div style={{ height: '100%', minHeight: 0 }}>
-      <TrajectoryLiveContext.Provider value={store}>
-        <TrajectoryPanel
-          loadPage={loadPage}
-          refreshRevision={capabilities.live ? refreshRevision : undefined}
-          requestRecordsAvailable={false}
-        />
-      </TrajectoryLiveContext.Provider>
+      <ToolDetailsContext.Provider
+        value={active ? toolDetailsLoader : undefined}
+      >
+        <TrajectoryLiveContext.Provider value={store}>
+          <TrajectoryPanel
+            loadPage={loadPage}
+            navigation={panelNavigation}
+            refreshRevision={
+              active && capabilities.live ? refreshRevision : undefined
+            }
+            requestRecordsAvailable={statsSummary.requestRecordsAvailable}
+            summarySupplement={statsSummary.supplement}
+            buildTraceUrl={buildTraceUrl}
+          />
+        </TrajectoryLiveContext.Provider>
+      </ToolDetailsContext.Provider>
     </div>
   );
 }

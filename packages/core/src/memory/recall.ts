@@ -644,6 +644,9 @@ export async function resolveRelevantAutoMemoryPromptForQuery(
   query: string,
   options: ResolveRelevantAutoMemoryPromptOptions = {},
 ): Promise<RelevantAutoMemoryPromptResult> {
+  if (options.config?.getManagedAutoMemoryEnabled?.() === false) {
+    return createRecallResult(undefined, [], 'none', undefined, true);
+  }
   const t0 = Date.now();
   const legacy =
     (options.config?.getMemoryRecallMode?.() ?? 'legacy') === 'legacy';

@@ -12,6 +12,10 @@ import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 
 vi.mock('./idle-acp-reclamation.js', () => ({
   createIdleAcpReclaimer: () => vi.fn(),
+  createIdleAcpReclamation: () => ({
+    reclaim: vi.fn(),
+    sweep: vi.fn(async () => 0),
+  }),
 }));
 
 vi.mock('./acp-session-bridge.js', async (importOriginal) => {

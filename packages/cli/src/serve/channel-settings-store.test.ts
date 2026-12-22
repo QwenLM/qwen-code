@@ -22,11 +22,11 @@ import {
   registerPlugin,
   supportedChannelCatalog,
   UNSAFE_OBJECT_KEYS,
-} from '../commands/channel/channel-registry.js';
+} from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   loadSettings,
   resetHomeEnvBootstrapForTesting,
-} from '../config/settings.js';
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceChannelSettingsStore } from './channel-settings-store.js';
 
 let mockHomeDir = '';

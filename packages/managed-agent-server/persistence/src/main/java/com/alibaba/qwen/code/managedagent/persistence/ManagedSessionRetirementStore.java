@@ -215,6 +215,10 @@ final class ManagedSessionRetirementStore {
                 tenant, session) > 0) {
             return true;
         }
+        if (jdbc.update("DELETE FROM ma_recovery_image WHERE tenant_id = ? AND session_id = ? LIMIT ?",
+                tenant, session, limit) > 0) {
+            return true;
+        }
         var stagedRows = jdbc.queryForList(
                 "SELECT id, execution_call_id_hash, delivery_seq FROM ma_runtime_stage"
                         + " WHERE runtime_session_key = ? ORDER BY execution_call_id_hash, delivery_seq"
@@ -394,6 +398,10 @@ final class ManagedSessionRetirementStore {
                 + " AND owner_kind = 'NATIVE_SNAPSHOT' LIMIT 1", tenant, session).isEmpty()) {
             throw new IllegalStateException("Native snapshot collection is incomplete");
         }
+        if (!jdbc.queryForList("SELECT image_id FROM ma_recovery_image WHERE tenant_id = ? AND session_id = ? LIMIT 1",
+                tenant, session).isEmpty()) {
+            throw new IllegalStateException("Recovery image collection is incomplete");
+        }
         if (hasJournalPacks(jdbc, tenant, session)) {
             throw new IllegalStateException("Session journal pack collection is incomplete");
         }
@@ -403,6 +411,18 @@ final class ManagedSessionRetirementStore {
                 || !jdbc.queryForList("SELECT resource_id FROM ma_resource_ref WHERE tenant_id = ? AND session_id = ?"
                         + " AND owner_kind = 'RUNTIME_STAGE' LIMIT 1", tenant, session).isEmpty()) {
             throw new IllegalStateException("Runtime staging collection is incomplete");
+        }
+        if (!jdbc.queryForList(
+                        "SELECT deliverable_id FROM ma_session_deliverable WHERE tenant_id = ?"
+                                + " AND session_id = ? LIMIT 1",
+                        tenant, session)
+                .isEmpty()
+                || !jdbc.queryForList(
+                        "SELECT deliverable_id FROM ma_session_deliverable_turn WHERE tenant_id = ?"
+                                + " AND session_id = ? LIMIT 1",
+                        tenant, session)
+                .isEmpty()) {
+            throw new IllegalStateException("Session deliverable collection is incomplete");
         }
         var operations =
                 jdbc.queryForList(

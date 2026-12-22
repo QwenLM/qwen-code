@@ -31,6 +31,9 @@ export function managedTrajectoryContribution(
         provider={host.provider}
         sessionId={host.sessionId}
         clientId={host.clientId}
+        active={host.active}
+        navigation={host.trajectoryNavigation}
+        buildTraceUrl={host.buildTraceUrl}
         session={
           host.capabilities ? { capabilities: host.capabilities } : undefined
         }

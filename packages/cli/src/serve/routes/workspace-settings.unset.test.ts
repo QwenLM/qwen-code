@@ -7,7 +7,10 @@
 import { beforeEach, describe, it, expect, vi } from 'vitest';
 import request from 'supertest';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+} from '@qwen-code/settings/config/settings.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import { needsMcpServerMutationLock } from './workspace-settings.js';
 import {
@@ -15,9 +18,11 @@ import {
   makeQualifiedApp,
 } from './workspace-settings.test-helpers.js';
 
-vi.mock('../../config/settings.js', async (importOriginal) => {
+vi.mock('@qwen-code/settings/config/settings.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../../config/settings.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/settings/config/settings.js')
+    >();
   const loadSettings = vi.fn();
   return { ...actual, loadSettings, readSettingsSnapshot: loadSettings };
 });
@@ -480,7 +485,7 @@ describe('DELETE /workspace/settings', () => {
   });
 
   it('syncs imageModel on unset and sets requiresRestart when sync fails', async () => {
-    const { app, syncImageModel, broadcastSettingsChanged } = makeApp({
+    const { app, syncAuxModel, broadcastSettingsChanged } = makeApp({
       imageSyncStatus: 'failed',
     });
 
@@ -488,7 +493,11 @@ describe('DELETE /workspace/settings', () => {
       '/workspace/settings?scope=user&key=imageModel',
     );
     expect(res.status).toBe(200);
-    expect(syncImageModel).toHaveBeenCalledWith(SettingScope.User);
+    expect(syncAuxModel).toHaveBeenCalledWith(
+      SettingScope.User,
+      'imageModel',
+      'DELETE /workspace/settings',
+    );
     expect(res.body).toEqual({
       key: 'imageModel',
       scope: 'user',

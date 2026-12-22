@@ -3,7 +3,11 @@ import type {
   ChannelMemoryIntentClassifier,
   ChannelMemoryIntentClassifierResult,
 } from '@qwen-code/channel-base';
-import { sanitizeLogText, sanitizePromptText } from '@qwen-code/channel-base';
+import {
+  CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX,
+  sanitizeLogText,
+  sanitizePromptText,
+} from '@qwen-code/channel-base';
 
 type ChannelMemoryEntries = NonNullable<
   Parameters<ChannelMemoryIntentClassifier['classifyChannelMemoryIntent']>[1]
@@ -95,6 +99,12 @@ function buildMemoryManifest(entries: readonly ChannelMemoryEntry[]): string {
       ),
     )
     .join('\n')}`;
+}
+
+function stripLeadingChannelLoopNotice(text: string): string {
+  if (!text.startsWith(CHANNEL_LOOP_UNAVAILABLE_NOTICE_PREFIX)) return text;
+  const newlineIndex = text.indexOf('\n');
+  return newlineIndex === -1 ? '' : text.slice(newlineIndex + 1);
 }
 
 function extractJsonObject(text: string): unknown {
@@ -226,7 +236,10 @@ export class BridgeChannelMemoryIntentClassifier
         { displayText: '' },
       );
       try {
-        return normalizeClassifierResult(extractJsonObject(response), entries);
+        return normalizeClassifierResult(
+          extractJsonObject(stripLeadingChannelLoopNotice(response)),
+          entries,
+        );
       } catch (error) {
         if (error instanceof SyntaxError)
           return { intent: 'none', confidence: 0 };

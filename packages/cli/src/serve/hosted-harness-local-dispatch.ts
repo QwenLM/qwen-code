@@ -160,6 +160,7 @@ export function createHostedHarnessLocalDispatch(
       headers['authorization'] = `Bearer ${options.token}`;
       headers['host'] = options.host();
       headers['connection'] = 'close';
+      headers['x-qwen-local-dispatch'] = '1';
       delete headers['transfer-encoding'];
       if (body !== undefined) {
         headers['content-length'] = String(body.byteLength);

@@ -1,14 +1,32 @@
 import { useState, useEffect, useId, useRef, type ReactNode } from 'react';
 import { useStreamingState } from '@qwen-code/web-shell/daemon-react-sdk';
 import { useI18n } from '../i18n';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import type { ComposerCompressionStripProps } from './composer/ComposerCompressionStrip';
+import { COMPOSER_COMPRESSION_NARROW_QUERY } from './composer/composer-compression-strip-policy';
+import { compactRetryReasonText } from './sidebar/retry-status-label';
 import styles from './StreamingStatus.module.css';
+
+export interface StreamingRetryStatus {
+  attempt: number;
+  maxRetries: number;
+  delayMs: number;
+  retryAt: number;
+  statusCode?: number;
+  phase?: 'http' | 'rate_limit';
+  errorMessage?: string;
+}
 
 interface StreamingStatusProps {
   startedAt?: number;
   backgroundLabel?: string;
   backgroundKind?: string;
+  /** Live model-retry backoff state; shown in the single-line status row. */
+  retryStatus?: StreamingRetryStatus;
+  /** Skip the active retry backoff wait and retry immediately. */
+  onRetryNow?: () => void;
   /**
    * When true, the daemon reports the session has an in-flight prompt. The
    * indicator stays visible even while streamingState is idle, so long tool
@@ -29,6 +47,8 @@ interface StreamingStatusProps {
   cancelArmed?: boolean;
   /** Optional control rendered after the status metadata, e.g. the minigame. */
   trailing?: ReactNode;
+  /** Optional compression state folded into this single status line. */
+  compression?: ComposerCompressionStripProps;
 }
 
 const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
@@ -71,26 +91,41 @@ export function StreamingStatus({
   startedAt,
   backgroundLabel,
   backgroundKind,
+  retryStatus,
+  onRetryNow,
   hasActivePrompt,
   showResponseTokensPerSecond = false,
   onCancel,
   cancelArmed = false,
   trailing,
+  compression,
 }: StreamingStatusProps) {
   const streamingState = useStreamingState();
-  const { estimatedOutputTokens, isReceivingContent } =
-    useStreamingLoadingMetrics();
+  const isNarrow = useIsLargeScreen(COMPOSER_COMPRESSION_NARROW_QUERY);
+  const isCompressing = Boolean(compression?.controls?.compressing);
+  const isActive =
+    streamingState !== 'idle' || hasActivePrompt === true || isCompressing;
+  const {
+    estimatedOutputTokens,
+    actualOutputTokens,
+    receivingElapsedMs,
+    isReceivingContent,
+  } = useStreamingLoadingMetrics(isActive, startedAt);
   const { t } = useI18n();
   const estimateDescriptionId = useId();
   const backgroundDescriptionId = useId();
   const [elapsed, setElapsed] = useState(0);
   const startTime = useRef(Date.now());
   const [dotFrame, setDotFrame] = useState(0);
+  const [, setRetryTick] = useState(0);
+  const [retryNowBusy, setRetryNowBusy] = useState(false);
+  const retryNowBusyTimerRef = useRef<
+    ReturnType<typeof setTimeout> | undefined
+  >(undefined);
   // A finger emits touchstart before the compatibility mousedown, which tells
   // us not to dismiss the software keyboard mid-tap: the viewport resize
   // would move this button before its click arrives (#12462).
   const pressWasTouchRef = useRef(false);
-  const isActive = streamingState !== 'idle' || hasActivePrompt === true;
   // Tracks whether the previous effect run was active, so a silent gap (active
   // via hasActivePrompt while the host's startedAt goes undefined) keeps the
   // turn's original anchor instead of restarting the elapsed clock at zero.
@@ -122,7 +157,35 @@ export function StreamingStatus({
     return () => clearInterval(interval);
   }, [isActive]);
 
+  const retryAt = retryStatus?.retryAt;
+  useEffect(() => {
+    if (!isActive || retryAt === undefined) return;
+    setRetryTick((tick) => tick + 1);
+    const interval = setInterval(() => setRetryTick((tick) => tick + 1), 1000);
+    return () => clearInterval(interval);
+  }, [isActive, retryAt]);
+
+  useEffect(() => {
+    if (!isActive || retryStatus) return;
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+      retryNowBusyTimerRef.current = undefined;
+    }
+    setRetryNowBusy(false);
+  }, [isActive, retryStatus]);
+
+  useEffect(
+    () => () => {
+      if (retryNowBusyTimerRef.current !== undefined) {
+        clearTimeout(retryNowBusyTimerRef.current);
+        retryNowBusyTimerRef.current = undefined;
+      }
+    },
+    [],
+  );
+
   if (!isActive) return null;
+  const retryNow = Date.now();
 
   const spinnerChar = SPINNER_FRAMES[dotFrame % SPINNER_FRAMES.length];
   const arrow = isReceivingContent ? '↓' : '↑';
@@ -150,8 +213,9 @@ export function StreamingStatus({
     showResponseTokensPerSecond &&
     streamingState === 'responding' &&
     isReceivingContent &&
-    elapsed > 0
-      ? ` · ${formatTokensPerSecond(estimatedOutputTokens / elapsed)}`
+    actualOutputTokens > 0 &&
+    receivingElapsedMs >= 500
+      ? ` · ${formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000))}`
       : '';
   // Same copy on every pointer: touch devices may still have a hardware Esc
   // (iPad + keyboard), and the hint is a tappable button for those that don't.
@@ -161,58 +225,206 @@ export function StreamingStatus({
   const backgroundStatus = backgroundLabel
     ? formatBackgroundStatus(backgroundLabel, backgroundKind, t)
     : undefined;
+  const retryAttempt = Math.max(0, Math.trunc(retryStatus?.attempt ?? 0));
+  const retryMaxRetries = Math.max(0, Math.trunc(retryStatus?.maxRetries ?? 0));
+  const retryRemainingSeconds = retryStatus
+    ? Math.max(0, Math.ceil((retryStatus.retryAt - retryNow) / 1000))
+    : 0;
+  const retryRemaining = t('stream.duration', {
+    hours: Math.floor(retryRemainingSeconds / 3600),
+    minutes: Math.floor((retryRemainingSeconds % 3600) / 60),
+    seconds: retryRemainingSeconds % 60,
+  });
+  const retryStatusLabel = retryStatus
+    ? t('stream.retryStatus', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryCompactReason = retryStatus
+    ? retryStatus.statusCode !== undefined
+      ? String(retryStatus.statusCode)
+      : compactRetryReasonText(retryStatus.errorMessage)
+    : undefined;
+  const retryLine = retryCompactReason
+    ? `${retryStatusLabel} · ${retryCompactReason}`
+    : retryStatusLabel;
+  const retryTitleBase = retryStatus
+    ? t('stream.retryStatusTitle', {
+        attempt: retryAttempt,
+        maxRetries: retryMaxRetries,
+        remaining: retryRemaining,
+      })
+    : '';
+  const retryTitleDetails = retryStatus
+    ? [
+        retryStatus.statusCode !== undefined
+          ? String(retryStatus.statusCode)
+          : undefined,
+        retryStatus.errorMessage,
+      ].filter((part): part is string => Boolean(part))
+    : [];
+  const retryTitle =
+    retryTitleDetails.length > 0
+      ? `${retryTitleBase} — ${retryTitleDetails.join(' · ')}`
+      : retryTitleBase;
+  const handleRetryNowClick = () => {
+    if (!onRetryNow || retryNowBusy) return;
+    setRetryNowBusy(true);
+    onRetryNow();
+    if (retryNowBusyTimerRef.current !== undefined) {
+      clearTimeout(retryNowBusyTimerRef.current);
+    }
+    retryNowBusyTimerRef.current = setTimeout(() => {
+      retryNowBusyTimerRef.current = undefined;
+      setRetryNowBusy(false);
+    }, 800);
+  };
+
+  const handleCancelClick = () => {
+    if (isCompressing && compression?.onCancelCompress) {
+      compression.onCancelCompress();
+      compression.onReturnFocus?.();
+      return;
+    }
+    onCancel?.();
+  };
+  const showCompressionCancel =
+    isCompressing &&
+    compression?.controls?.canCancel !== false &&
+    Boolean(compression?.onCancelCompress ?? onCancel);
 
   return (
     <>
       <div
         className={styles.status}
         data-web-shell-streaming-status=""
-        data-has-background-label={backgroundStatus ? '' : undefined}
+        data-compression-status={isCompressing ? 'compressing' : undefined}
+        data-has-background-label={
+          !isCompressing && backgroundStatus ? '' : undefined
+        }
       >
         <span className={styles.spinner}>{spinnerChar}</span>
-        {backgroundStatus && (
-          <span
-            className={styles.label}
-            title={backgroundStatus.title}
-            aria-describedby={backgroundDescriptionId}
-          >
-            {backgroundStatus.text}
-          </span>
+        {isCompressing ? (
+          <>
+            <span className={styles.compressionLabel}>
+              {t(
+                isNarrow
+                  ? 'composerCompression.ringCompressingShort'
+                  : 'composerCompression.stripCompressing',
+              )}
+            </span>
+            <span className={`${styles.meta} ${styles.streamingMeta}`}>
+              {' · '}
+              {timeStr}
+              {showCompressionCancel && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-cancel
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleCancelClick}
+                  >
+                    {t('composerCompression.cancel')}
+                  </button>
+                </>
+              )}
+            </span>
+          </>
+        ) : (
+          <>
+            {backgroundStatus && (
+              <span
+                className={styles.label}
+                title={backgroundStatus.title}
+                aria-describedby={backgroundDescriptionId}
+              >
+                {backgroundStatus.text}
+              </span>
+            )}
+            <span className={`${styles.meta} ${styles.streamingMeta}`}>
+              {retryStatus ? (
+                <span
+                  className={styles.retryStatus}
+                  title={retryTitle}
+                  aria-label={retryTitle}
+                  data-web-shell-retry-status=""
+                >
+                  {retryLine}
+                </span>
+              ) : (
+                <>
+                  {timeStr}
+                  {tokenStr}
+                  {tokenRateStr}
+                </>
+              )}
+              {retryStatus && onRetryNow && (
+                <>
+                  {' · '}
+                  <button
+                    type="button"
+                    className={styles.cancelHint}
+                    data-web-shell-streaming-retry-now
+                    onTouchStart={() => {
+                      pressWasTouchRef.current = true;
+                    }}
+                    onPointerDown={(event) => {
+                      pressWasTouchRef.current = event.pointerType !== 'mouse';
+                    }}
+                    onMouseDown={(event) => {
+                      if (pressWasTouchRef.current) event.preventDefault();
+                    }}
+                    onClick={handleRetryNowClick}
+                    disabled={retryNowBusy || !onRetryNow}
+                  >
+                    {t('stream.retryNow')}
+                  </button>
+                </>
+              )}
+              {' · '}
+              <button
+                type="button"
+                className={styles.cancelHint}
+                data-web-shell-streaming-cancel
+                onTouchStart={() => {
+                  pressWasTouchRef.current = true;
+                }}
+                onPointerDown={(event) => {
+                  pressWasTouchRef.current = event.pointerType !== 'mouse';
+                }}
+                onMouseDown={(event) => {
+                  if (pressWasTouchRef.current) event.preventDefault();
+                }}
+                onClick={handleCancelClick}
+                disabled={!onCancel}
+              >
+                {cancelLabel}
+              </button>
+            </span>
+            {trailing}
+          </>
         )}
-        <span className={`${styles.meta} ${styles.streamingMeta}`}>
-          {timeStr}
-          {tokenStr}
-          {tokenRateStr}
-          {' · '}
-          <button
-            type="button"
-            className={styles.cancelHint}
-            data-web-shell-streaming-cancel
-            onTouchStart={() => {
-              pressWasTouchRef.current = true;
-            }}
-            onPointerDown={(event) => {
-              pressWasTouchRef.current = event.pointerType !== 'mouse';
-            }}
-            onMouseDown={(event) => {
-              if (pressWasTouchRef.current) event.preventDefault();
-            }}
-            onClick={onCancel}
-            disabled={!onCancel}
-          >
-            {cancelLabel}
-          </button>
-        </span>
-        {trailing}
       </div>
       {/* Outside the status div so the visible line's text stays exact for
           assistive tech and text assertions alike. */}
-      {backgroundStatus && (
+      {!isCompressing && backgroundStatus && (
         <span id={backgroundDescriptionId} className={styles.srOnly}>
           {backgroundStatus.title}
         </span>
       )}
-      {estimatedOutputTokens > 0 && (
+      {!isCompressing && estimatedOutputTokens > 0 && (
         <span id={estimateDescriptionId} className={styles.srOnly}>
           {t('stream.tokensEstimate')}
         </span>
