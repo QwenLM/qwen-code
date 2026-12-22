@@ -460,7 +460,7 @@ import {
   parseChannelWebhookConfigLenient,
   type parseChannelWebhookConfig,
 } from '@qwen-code/serve/support/commands/channel/config-utils.js';
-import { loadChannelsConfig } from '../commands/channel/runtime.js';
+import { loadChannelsConfig } from '@qwen-code/serve/support/commands/channel/runtime.js';
 import {
   writeStderrLine,
   writeStderrLineSafe,
@@ -3317,7 +3317,9 @@ export function createServeApp(
   mountLazyRoutes(app, {
     match: (req) => /^\/image-proxy\/?$/i.test(req.path),
     register: async (r) =>
-      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r),
+      (await import('./routes/image-proxy.js')).registerImageProxyRoutes(r, {
+        env: daemonEnv,
+      }),
   });
 
   if (liveVoiceSurfaceAvailable) {
@@ -3520,14 +3522,22 @@ export function createServeApp(
       /^\/workspaces\/[^/]+\/github\/(?:prs(?:\/|$)|default-branch\/?$|pr-template\/?$)/i.test(
         req.path,
       ),
-    register: async (r) =>
-      (
-        await import('./routes/workspace-github-pr-bundle.js')
-      ).registerWorkspaceGitHubPrRoutesBundle(r, {
+    register: async (r) => {
+      const { registerWorkspaceGitHubPrRoutesBundle } = await import(
+        './routes/workspace-github-pr-bundle.js'
+      );
+      const prWatchUiDirOptions = deps.managedLocalWeb
+        ? (
+            await import('./server/pr-watch-deps.js')
+          ).resolveManagedLocalPrWatchUiDirOptions(deps.managedLocalWeb)
+        : undefined;
+      registerWorkspaceGitHubPrRoutesBundle(r, {
         workspaceRegistry,
         sendBridgeError,
         mutate,
-      }),
+        ...(prWatchUiDirOptions ? { prWatchUiDirOptions } : {}),
+      });
+    },
   });
   // The /autofix-pr watches of a registered workspace's clone (the Web
   // Shell's "PR watches" page and scheduled-task cards). Read-only.

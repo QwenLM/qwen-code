@@ -4028,7 +4028,7 @@ describe('serve fast path environment bootstrap', () => {
         '@qwen-code/qwen-code-core',
         '@qwen-code/settings/config/settings.js',
         './server.js',
-        '../commands/channel/runtime.js',
+        '@qwen-code/serve/support/commands/channel/runtime.js',
       ] as const;
 
       vi.resetModules();
@@ -4109,7 +4109,7 @@ describe('serve fast path environment bootstrap', () => {
       '@qwen-code/qwen-code-core',
       '@qwen-code/settings/config/settings.js',
       './server.js',
-      '../commands/channel/runtime.js',
+      '@qwen-code/serve/support/commands/channel/runtime.js',
     ] as const;
 
     vi.resetModules();
