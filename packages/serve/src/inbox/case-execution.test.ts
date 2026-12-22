@@ -755,6 +755,74 @@ it('does not complete a running case when live session evidence is not current',
   expect(f.current().state).not.toBe('completed');
 });
 
+it.each(['busy', 'watching', 'empty-facts'] as const)(
+  'waits when the latest snapshot is not current while round-end evidence passed (%s)',
+  async (mode) => {
+    const f = await fixture();
+    await f.decide();
+    await f.execute();
+    f.pass();
+    const valid = {
+      ...f.snapshot,
+      coveredRefs: f.snapshot.coveredRefs.map((ref) => ({ ...ref })),
+      facts: f.facts.map((fact) => structuredClone(fact)),
+    };
+    f.deps.result = () => valid;
+    if (mode === 'busy') {
+      (f.facts[0]!.evidence as { state: string }).state = 'busy';
+    } else if (mode === 'watching') {
+      (f.facts[0]!.evidence as { watching?: boolean }).watching = true;
+    } else {
+      (f.snapshot as unknown as { facts: unknown[] }).facts = [];
+    }
+    await f.hooks().reconcile(f.id);
+    expect(f.current().state).toBe('running');
+    const reopened = f.open();
+    expect(reopened.get(f.id).case.state).toBe('running');
+    expect(reopened.journal(f.id).feedback.at(-1)?.outcome).not.toBe(
+      'completed',
+    );
+  },
+);
+
+it('rejects head changes to the pre-close owner during archive close', async () => {
+  const f = await fixture();
+  await archiveReady(f);
+  const target = f.current().sessionId!;
+  const binding = {
+    ...pr,
+    state: 'merged' as const,
+    activity: {
+      observedAt: new Date().toISOString(),
+      headSha: 'a'.repeat(40),
+    },
+  };
+  const sidecar = (value: typeof binding) =>
+    JSON.stringify({
+      prs: [{ ...value, createdAt: new Date().toISOString() }],
+    });
+  await f.write(`${target}.pr.json`, sidecar(binding));
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      await f.write(
+        `${target}.pr.json`,
+        sidecar({
+          ...binding,
+          activity: {
+            observedAt: new Date().toISOString(),
+            headSha: 'b'.repeat(40),
+          },
+        }),
+      );
+      await expect(assertAdmission!('verify_after_close')).rejects.toThrow();
+      return { ok: false, reason: 'ownership changed' };
+    },
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
 it('registers an archive receipt from the strict result even when the proof rotates before acceptance', async () => {
   const f = await fixture();
   const h = await archiveReady(f);

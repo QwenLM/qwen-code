@@ -327,6 +327,7 @@ it('requires Agent provenance, verified cooldown and no undo suppression on any 
   expect(await run(archive)).toEqual({
     kind: 'archive_eligible',
     sessionId: dev,
+    ownership: { developer: dev },
   });
   rows[0]!.prs = [];
   expect(await run(archive)).toEqual(blocked);
@@ -342,6 +343,7 @@ it('requires Agent provenance, verified cooldown and no undo suppression on any 
   expect(await run({ ...archive, allowTargetOffline: true })).toEqual({
     kind: 'archive_eligible',
     sessionId: dev,
+    ownership: { developer: dev },
   });
   rows.push(row(dev, { prs: [{ ...pr, state: 'merged' }] }));
   isAutopilotSuppressed.mockReturnValueOnce(false).mockReturnValueOnce(true);
@@ -352,4 +354,68 @@ it('requires Agent provenance, verified cooldown and no undo suppression on any 
     eventId: 'e2',
     eventVersion: '2',
   });
+});
+
+it('verifies the pre-close developer PR binding and head before allowing an offline target', async () => {
+  const { request, run, row, rows, writeRec, write, chatsDir } = await setup();
+  const dev = randomUUID();
+  const head = 'a'.repeat(40);
+  const binding = {
+    ...pr,
+    state: 'merged' as const,
+    activity: {
+      observedAt: new Date().toISOString(),
+      headSha: head,
+    },
+  };
+  const sidecar = (value: typeof binding) =>
+    JSON.stringify({
+      prs: [{ ...value, createdAt: new Date().toISOString() }],
+    });
+  await writeRec(dev);
+  rows.push(row(dev, { prs: [binding] }));
+  const now = Date.now();
+  vi.spyOn(Date, 'now').mockReturnValue(now);
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+  });
+  const archive = {
+    action: 'archive_session' as const,
+    targetSessionId: dev,
+    verifiedAt: now - 1800000,
+    eventRefs: [{ id: 'e1', version: '1' }],
+    executor: { isAutopilotSuppressed: () => false },
+  };
+  request.binding = { sessionId: dev, createdByAgent: true };
+  const eligible = await run(archive);
+  expect(eligible).toEqual({
+    kind: 'archive_eligible',
+    sessionId: dev,
+    ownership: { developer: dev, head },
+  });
+  await write(`${dev}.pr.json`, sidecar(binding));
+  rows.length = 0;
+  const post = {
+    ...archive,
+    allowTargetOffline: true,
+    ownership: { developer: dev, head },
+  };
+  expect(await run(post)).toEqual(eligible);
+  await write(
+    `${dev}.pr.json`,
+    sidecar({
+      ...binding,
+      activity: {
+        observedAt: new Date().toISOString(),
+        headSha: 'b'.repeat(40),
+      },
+    }),
+  );
+  expect(await run(post)).toEqual(blocked);
+  await rm(join(chatsDir, `${dev}.pr.json`));
+  expect(await run(post)).toEqual(blocked);
+  const other = randomUUID();
+  await writeRec(other);
+  await write(`${other}.pr.json`, sidecar(binding));
+  expect(await run(post)).toEqual(blocked);
 });

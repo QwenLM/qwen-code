@@ -15,7 +15,10 @@ import {
   readWorktreeSessionMarkerStrict,
 } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { readWorktreeSessionStrict } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import type { collectActivePrWatches } from '../routes/session-pr-watches.js';
+import {
+  prWatchKey,
+  type collectActivePrWatches,
+} from '../routes/session-pr-watches.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -77,6 +80,12 @@ export interface InboxLifecycleDeps {
   ) => Promise<{ sessionId: string; receiptId: string }>;
 }
 
+export interface InboxArchiveOwnership {
+  developer: string;
+  head?: string;
+  requireHead?: boolean;
+}
+
 type Action =
   | { action: 'select' }
   | { action: 'create_session'; targetSessionId?: never }
@@ -88,18 +97,19 @@ type Action =
       eventRefs: ReadonlyArray<{ id: string; version: string }>;
       executor: Pick<InboxActionExecutor, 'isAutopilotSuppressed'>;
       allowTargetOffline?: boolean;
+      ownership?: InboxArchiveOwnership;
     };
 
 type Outcome =
   | { kind: 'blocked' | 'reconcile' | 'create_candidate' }
   | {
-      kind:
-        | 'reuse'
-        | 'resume_candidate'
-        | 'archive_eligible'
-        | 'created'
-        | 'resumed';
+      kind: 'reuse' | 'resume_candidate' | 'created' | 'resumed';
       sessionId: string;
+    }
+  | {
+      kind: 'archive_eligible';
+      sessionId: string;
+      ownership: InboxArchiveOwnership;
     };
 
 export async function matchesInboxIsolation(
@@ -184,13 +194,36 @@ export async function resolveInboxSession(
     const state = existing && view.status(existing);
     if (existing && !state) return blocked;
     if (action.action === 'archive_session') {
-      const { verifiedAt, eventRefs, executor } = action;
+      const { verifiedAt, eventRefs, executor, ownership } = action;
       const delay = session.archiveDelayMinutes;
       const bindings = existing ? view.bindings.get(existing) : undefined;
+      const key = prWatchKey(pr.url, pr.number);
+      const ownerBindings =
+        key && developer
+          ? (view.bindings.get(developer) ?? []).filter(
+              (p) => prWatchKey(p.url, p.number) === key,
+            )
+          : [];
+      const heads = [
+        ...new Set(
+          ownerBindings
+            .map((p) => p.activity?.headSha)
+            .filter((h): h is string => !!h),
+        ),
+      ];
       if (
         !existing ||
         existing !== action.targetSessionId ||
         !binding?.createdByAgent ||
+        !key ||
+        !developer ||
+        !ownerBindings.length ||
+        heads.length > 1 ||
+        (ownership !== undefined &&
+          (developer !== ownership.developer ||
+            (ownership.head !== undefined &&
+              ((ownership.requireHead !== false && heads.length === 0) ||
+                heads.some((h) => h !== ownership.head))))) ||
         session.archive !== 'on_completion' ||
         (state !== 'idle' &&
           !(action.allowTargetOffline === true && state === 'cold')) ||
@@ -217,7 +250,11 @@ export async function resolveInboxSession(
         )
           return blocked;
       }
-      return { kind: 'archive_eligible', sessionId: existing };
+      return {
+        kind: 'archive_eligible',
+        sessionId: existing,
+        ownership: { developer, ...(heads[0] ? { head: heads[0] } : {}) },
+      };
     }
     const canCreate =
       !existing &&

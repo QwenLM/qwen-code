@@ -429,6 +429,12 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               archive,
             );
             check(selected.kind === 'archive_eligible');
+            const ownership = {
+              ...selected.ownership,
+              ...(selected.ownership.head === undefined && result.evidence.head
+                ? { head: result.evidence.head, requireHead: false }
+                : {}),
+            };
             const refs = c.eventRefs.map((r) => ({
               eventId: r.id,
               eventVersion: r.version,
@@ -454,6 +460,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                   return resolveInboxSession(lifecycle, current.request, {
                     ...current.archive,
                     allowTargetOffline: true,
+                    ownership,
                   }).then((selected) => {
                     check(
                       selected.kind === 'archive_eligible' &&
@@ -676,6 +683,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       JSON.stringify(current.evidence) !== JSON.stringify(result.evidence)
     )
       return;
+    if (!current.current && result.passed) return;
     if (c.state === 'running') c = store.verify(id, c.revision);
     if (!result.passed) {
       if (
