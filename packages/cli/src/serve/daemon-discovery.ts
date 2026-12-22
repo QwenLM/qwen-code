@@ -21,6 +21,10 @@ const RECORD_SUFFIX = '.json';
 
 export type DaemonDiscoveryAuth = 'none' | 'bearer';
 
+export type DaemonDiscoveryManagedLocalApprovalMode = 'default' | 'auto-edit';
+
+export type DaemonDiscoveryManagedLocalDatabaseEngine = 'h2' | 'mysql';
+
 /**
  * Non-secret metadata marking a fused `qwen serve --managed` front door.
  * Must never carry tokens, signing keys, or runtime credentials.
@@ -28,6 +32,20 @@ export type DaemonDiscoveryAuth = 'none' | 'bearer';
 export interface DaemonDiscoveryManagedLocal {
   enabled: true;
   dataDirectory?: string;
+  approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
+  databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
+}
+
+export interface BuildDaemonDiscoveryManagedLocalInput {
+  dataDirectory?: string;
+  approvalMode?: DaemonDiscoveryManagedLocalApprovalMode;
+  managedOnly?: boolean;
+  databaseEngine?: DaemonDiscoveryManagedLocalDatabaseEngine;
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
 }
 
 /**
@@ -230,6 +248,83 @@ function isValidAbsoluteDirPath(value: unknown): value is string {
   );
 }
 
+const ALLOWED_MANAGED_LOCAL_KEYS = new Set([
+  'enabled',
+  'dataDirectory',
+  'approvalMode',
+  'managedOnly',
+  'databaseEngine',
+  'databaseTarget',
+  'databasePasswordProtected',
+]);
+
+const SANITIZED_MYSQL_TARGET_PREFIXES = ['mysql://', 'mysql+srv://'] as const;
+
+export function isValidManagedLocalDatabaseTarget(
+  value: unknown,
+): value is string {
+  if (typeof value !== 'string' || value.length === 0) {
+    return false;
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x20 || (code >= 0x7f && code <= 0x9f)) {
+      return false;
+    }
+  }
+  const prefix = SANITIZED_MYSQL_TARGET_PREFIXES.find((candidate) =>
+    value.startsWith(candidate),
+  );
+  if (!prefix) {
+    return false;
+  }
+  const rest = value.slice(prefix.length);
+  if (rest.includes('?') || rest.includes('#')) {
+    return false;
+  }
+  const slashIndex = rest.indexOf('/');
+  if (slashIndex <= 0) {
+    return false;
+  }
+  const authority = rest.slice(0, slashIndex);
+  const catalog = rest.slice(slashIndex + 1);
+  if (
+    authority.includes('@') ||
+    catalog.length === 0 ||
+    catalog.includes('/')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+export function buildDaemonDiscoveryManagedLocal(
+  input: BuildDaemonDiscoveryManagedLocalInput,
+): DaemonDiscoveryManagedLocal {
+  const mysqlValid =
+    input.databaseEngine === 'mysql' &&
+    isValidManagedLocalDatabaseTarget(input.databaseTarget);
+  return {
+    enabled: true,
+    ...(input.dataDirectory ? { dataDirectory: input.dataDirectory } : {}),
+    ...(input.approvalMode !== undefined
+      ? { approvalMode: input.approvalMode }
+      : {}),
+    ...(input.managedOnly === true ? { managedOnly: true } : {}),
+    ...(input.databaseEngine === 'h2'
+      ? { databaseEngine: 'h2' as const }
+      : mysqlValid
+        ? {
+            databaseEngine: 'mysql' as const,
+            databaseTarget: input.databaseTarget!,
+            ...(input.databasePasswordProtected === true
+              ? { databasePasswordProtected: true }
+              : {}),
+          }
+        : {}),
+  };
+}
+
 function isValidManagedLocal(
   value: unknown,
 ): value is DaemonDiscoveryManagedLocal {
@@ -238,7 +333,7 @@ function isValidManagedLocal(
   }
   const obj = value as Record<string, unknown>;
   for (const key of Object.keys(obj)) {
-    if (key !== 'enabled' && key !== 'dataDirectory') return false;
+    if (!ALLOWED_MANAGED_LOCAL_KEYS.has(key)) return false;
   }
   if (obj['enabled'] !== true) return false;
   if (
@@ -246,6 +341,40 @@ function isValidManagedLocal(
     !isValidAbsoluteDirPath(obj['dataDirectory'])
   ) {
     return false;
+  }
+  if (
+    obj['approvalMode'] !== undefined &&
+    obj['approvalMode'] !== 'default' &&
+    obj['approvalMode'] !== 'auto-edit'
+  ) {
+    return false;
+  }
+  if (
+    obj['managedOnly'] !== undefined &&
+    typeof obj['managedOnly'] !== 'boolean'
+  ) {
+    return false;
+  }
+  const engine = obj['databaseEngine'];
+  if (engine !== undefined && engine !== 'h2' && engine !== 'mysql') {
+    return false;
+  }
+  const target = obj['databaseTarget'];
+  if (engine === 'mysql') {
+    if (!isValidManagedLocalDatabaseTarget(target)) {
+      return false;
+    }
+  } else if (target !== undefined) {
+    return false;
+  }
+  const passwordProtected = obj['databasePasswordProtected'];
+  if (passwordProtected !== undefined) {
+    if (typeof passwordProtected !== 'boolean') {
+      return false;
+    }
+    if (engine !== 'mysql') {
+      return false;
+    }
   }
   return true;
 }

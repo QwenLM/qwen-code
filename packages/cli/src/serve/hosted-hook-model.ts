@@ -9,8 +9,12 @@ import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ContentGenerator } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { PromptHookRunner } from '@qwen-code/qwen-code-core/hooks/promptHookRunner.js';
 import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
+import { applyHostedReasoningEffort } from './hosted-model-selection.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { HostedPromptHookRunner } from './hosted-hook-session.js';
@@ -186,6 +190,12 @@ export async function runHostedHookOperation<T>(
     if (!authType)
       throw new Error('Hosted Hook model authentication is unavailable.');
     await config.refreshAuth(authType, true);
+    applyHostedReasoningEffort(
+      config,
+      sessionModelConfig?.reasoning
+        ? sessionModelConfig.reasoning.effort
+        : undefined,
+    );
     await input.scope.bindBudget(config.getTurnBudget());
     return await run(createHostedPromptHookRunner(config, input.scope));
   } finally {

@@ -618,7 +618,11 @@ describe('readGitBranchFast conservative bounds', () => {
     const repo = initCommittedRepo('main');
     const longBranch = Array.from({ length: 200 }, () => 'abcdefgh').join('/');
     expect(longBranch.length).toBeGreaterThan(1024);
-    runGit(repo, 'checkout', '-b', longBranch);
+    // Avoid creating a loose ref beyond the filesystem's path limit.
+    fs.writeFileSync(
+      path.join(repo, '.git', 'HEAD'),
+      `ref: refs/heads/${longBranch}\n`,
+    );
     expectFallback(repo);
   });
 

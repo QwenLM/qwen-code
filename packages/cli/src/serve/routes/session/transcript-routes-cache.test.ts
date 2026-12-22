@@ -7,10 +7,11 @@
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import express, { type Response } from 'express';
+import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { SessionTranscriptReader } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   SessionNotFoundError,
@@ -23,6 +24,7 @@ import {
 } from '../../workspace-registry.js';
 import type { WorkspaceFileSystemFactory } from '../../fs/index.js';
 import { gzipJsonResponses } from '../../gzip-response.js';
+import { sendBridgeError } from '../../server/error-response.js';
 import { registerSessionRoutes } from '../session.js';
 
 function makeBridge(): AcpSessionBridge {
@@ -74,11 +76,7 @@ function makeApp(
       runSharedMany: async (_sessionIds, fn) => await fn(),
     } as Parameters<typeof registerSessionRoutes>[1]['archiveCoordinator'],
     mutate: () => (_req, _res, next) => next(),
-    sendBridgeError: (res: Response, err: unknown) => {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : String(err),
-      });
-    },
+    sendBridgeError,
     sessionShellCommandEnabled: true,
     languageCodes: ['en'],
   });
@@ -182,6 +180,60 @@ describe('transcript routes ETag, cache, single-flight, and flush coalescing', (
       app: makeApp([runtime], { gzip: opts.gzip === true }),
     };
   }
+
+  it('checks ownership before reusing a page or cursor after a move in a shared directory', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333331';
+    const from = path.join(tmpDir, '星河');
+    const to = path.join(tmpDir, '月海');
+    const app = makeApp(
+      [from, to].map((cwd, index) =>
+        makeRuntime({
+          workspaceId: index === 0 ? 'source' : 'target',
+          workspaceCwd: cwd,
+          primary: index === 0,
+          trusted: true,
+          runtimeBaseDir: runtimeDir,
+        }),
+      ),
+    );
+    const source = `/workspaces/source/session/${sessionId}`;
+    const target = `/workspaces/target/session/${sessionId}`;
+    await writeSessionTranscript(from, sessionId);
+    const first = await request(app)
+      .get(`${source}/transcript?limit=1`)
+      .expect(200);
+    expect(first.body.nextCursor).toEqual(expect.any(String));
+    const turns = await request(app).get(`${source}/turn-index`).expect(200);
+    expect(turns.body.snapshot).toEqual(expect.any(String));
+    await request(app).get(`${target}/transcript`).expect(404);
+
+    await new SessionService(from).moveSessionToProject(
+      sessionId,
+      new SessionService(to),
+    );
+
+    await request(app)
+      .get(`${source}/transcript?limit=1`)
+      .set('If-None-Match', first.headers['etag'])
+      .expect(404);
+    await request(app)
+      .get(`${source}/transcript`)
+      .query({ cursor: first.body.nextCursor })
+      .expect(409);
+    await request(app)
+      .get(`${source}/turn-index`)
+      .query({ snapshot: turns.body.snapshot })
+      .expect(409);
+    await request(app)
+      .get(`${source}/transcript`)
+      .query({ atRecordId: 'u1', snapshot: turns.body.snapshot })
+      .expect(409);
+    await request(app).get(`${source}/turns/u1/hooks`).expect(404);
+    await request(app).get(`${source}/tool-calls?turnId=u1`).expect(404);
+    const moved = await request(app).get(`${target}/transcript`).expect(200);
+    expect(moved.text).toContain('hello');
+    expect(moved.text).toContain('reply');
+  });
 
   it('returns a weak ETag for turn-index and serves 304 without reading the transcript', async () => {
     const { sessionId, app } = setup();

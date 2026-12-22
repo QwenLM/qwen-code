@@ -40,6 +40,7 @@ const SETTING_KEYS = {
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
   'setting:model-health': 'ui.showModelHealth',
+  'setting:model-channels': 'ui.showModelChannels',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:new-session-model': 'serve.newSessionModel',
   'setting:sub-session-model': 'serve.subSessionModel',
@@ -86,8 +87,6 @@ const SETTING_KEYS = {
   'setting:artifacts': 'experimental.artifact',
   'setting:tool-use-summaries': 'experimental.emitToolUseSummaries',
   'setting:mods': 'experimental.mods',
-  'setting:unified-agent-loop': 'experimental.unifiedAgentLoop',
-  'setting:event-bus-agent-loop': 'experimental.eventBusAgentLoop',
   'setting:streaming-tool-dispatch': 'experimental.streamingToolDispatch',
   'setting:model-availability-tracking':
     'experimental.modelAvailabilityTracking',

@@ -22,7 +22,10 @@ import {
   type SubscriptionScene,
 } from '../qwen/subscription-models.js';
 import { QwenSubscriptionSession } from '../qwen/subscription-session.js';
-import { getToolApprovalMode } from '../core/permissionFlow.js';
+import {
+  createSessionPermissionManager,
+  getToolApprovalMode,
+} from '../core/permissionFlow.js';
 import { QWEN_SUBSCRIPTION_BASE_URL } from '../qwen/oauth-config.js';
 import { refreshModelCatalog } from '../models/model-catalog-refresh.js';
 import {
@@ -86,6 +89,8 @@ import type { TeamContext } from '../agents/team/types.js';
 import { BaseLlmClient } from '../core/baseLlmClient.js';
 import { LlmClient } from '../core/client.js';
 import { resolveInteractionMode } from '../core/prompts.js';
+import { registerMcpEventTools } from '../mcp/events/register-event-tools.js';
+import { registerStructuredOutputTool } from '../tools/structured-output-registration.js';
 import type { OutputStyleDefinition } from '../core/output-styles.js';
 import {
   WorkflowModeContext,
@@ -183,18 +188,13 @@ import type {
   LspStatusSnapshot,
 } from '../lsp/types.js';
 import type { InstructionLoadReason } from '../hooks/types.js';
-import {
-  resolveUnifiedAgentLoop,
-  resolveEventBusAgentLoop,
-  resolveStreamingToolDispatch,
-  type AgentLoopSurface,
-  type AgentLoopPath,
-} from './agent-loop-rollout.js';
+import { resolveStreamingToolDispatch } from './agent-loop-rollout.js';
 import {
   ApprovalMode,
   getTrustedDerivedApprovalMode,
   TrustGateError,
   type AutoModeSettings,
+  type PermissionRuleSettings,
 } from './approval-mode.js';
 
 // Other modules
@@ -210,9 +210,9 @@ import {
   skillRestrictionNames,
   type SkillLevel,
 } from '../skills/types.js';
-import {
+import type {
   PermissionManager,
-  type ToolRegistrationStatus,
+  ToolRegistrationStatus,
 } from '../permissions/permission-manager.js';
 import {
   type AutoModeDenialState,
@@ -476,6 +476,7 @@ import {
   buildResidentAutoMemoryPrompt,
   buildStructuredAutoMemoryPrompt,
 } from '../memory/prompt.js';
+import { getRequestOnlyMemoryCatalog } from '../memory/request-context.js';
 import { CommitAttributionService } from '../services/commitAttribution.js';
 import { isSafeModeEnv } from '../utils/safe-mode.js';
 import {
@@ -1192,13 +1193,7 @@ export interface ConfigParameters {
    */
   toolSearchThreshold?: number;
   /** Merged permission rules from all sources (settings + CLI args). */
-  permissions?: {
-    allow?: string[];
-    ask?: string[];
-    deny?: string[];
-    /** Settings consumed by the AUTO approval mode classifier. */
-    autoMode?: AutoModeSettings;
-  };
+  permissions?: PermissionRuleSettings;
   /**
    * Optional host policy evaluated with final tool arguments immediately
    * before execution. A configured guard fails closed.
@@ -1351,10 +1346,6 @@ export interface ConfigParameters {
   /** Opt-in flag for the built-in `todo_write` tool. */
   todoWriteEnabled?: boolean;
   agentTeamEnabled?: boolean;
-  /** Experimental: run migrated surfaces on the shared agent loop. */
-  unifiedAgentLoopEnabled?: boolean;
-  /** Experimental: run the shared agent loop on the event bus. */
-  eventBusAgentLoopEnabled?: boolean;
   /** Experimental: dispatch eligible read-only tools before the model stream ends. */
   streamingToolDispatch?: boolean;
   /** Experimental: track model health across requests for the fallback chain. */
@@ -1370,6 +1361,7 @@ export interface ConfigParameters {
   sessionWorkflowEnabled?: boolean;
   /** Consent gate for the propose_goal tool; see ProposeGoalTool. */
   modelProposedGoals?: ModelProposedGoalsMode;
+  mcpEvents?: boolean;
   artifactEnabled?: boolean;
   /**
    * False for hosts that expose no `record_artifact` tool and forward no
@@ -2865,6 +2857,7 @@ export class Config {
   private readonly permissionsAllow: string[];
   private readonly permissionsAsk: string[];
   private readonly permissionsDeny: string[];
+  readonly permissionsAllowOnly: readonly string[];
   private readonly permissionsAutoMode: AutoModeSettings;
   private readonly toolDiscoveryCommand: string | undefined;
   private readonly toolCallCommand: string | undefined;
@@ -3065,8 +3058,6 @@ export class Config {
   private readonly lsToolEnabled: boolean = false;
   private readonly todoWriteEnabled: boolean = false;
   private readonly agentTeamEnabled: boolean = false;
-  private readonly unifiedAgentLoopEnabled: boolean | undefined;
-  private readonly eventBusAgentLoopEnabled: boolean | undefined;
   private readonly streamingToolDispatch: boolean | undefined;
   private readonly modelAvailabilityTracking: boolean;
   private modelAvailabilityService: ModelAvailabilityService | undefined;
@@ -3127,6 +3118,7 @@ export class Config {
   private readonly executionShutdown = new AbortController();
   private executionCleanupPromise?: Promise<void>;
   private readonly modelProposedGoals: ModelProposedGoalsMode;
+  readonly mcpEvents: boolean;
   private asyncUserQuestionHostSupported = false;
   private asyncUserQuestionWaiter?: interaction.Waiter;
   private goalProposalHostSupported = false;
@@ -3409,6 +3401,7 @@ export class Config {
     this.permissionsAllow = params.permissions?.allow || [];
     this.permissionsAsk = params.permissions?.ask || [];
     this.permissionsDeny = params.permissions?.deny || [];
+    this.permissionsAllowOnly = params.permissions?.allowOnly || [];
     this.permissionsAutoMode = params.permissions?.autoMode ?? {};
     this.toolInvocationGuard = params.toolInvocationGuard;
     this.localToolsDisabled = params.localToolsDisabled === true;
@@ -3577,12 +3570,6 @@ export class Config {
     this.lsToolEnabled = params.lsToolEnabled ?? false;
     this.todoWriteEnabled = params.todoWriteEnabled ?? false;
     this.agentTeamEnabled = params.agentTeamEnabled ?? false;
-    // Deliberately not `?? false`: these are tri-state. Unset must stay
-    // undefined so the resolver falls through to the per-surface built-in
-    // default; collapsing to false here would make "not set" indistinguishable
-    // from "explicitly off" and block a later per-surface default flip.
-    this.unifiedAgentLoopEnabled = params.unifiedAgentLoopEnabled;
-    this.eventBusAgentLoopEnabled = params.eventBusAgentLoopEnabled;
     this.streamingToolDispatch = params.streamingToolDispatch;
     this.modelAvailabilityTracking = params.modelAvailabilityTracking ?? false;
     this.agentCollaborationEnabled = params.agentCollaborationEnabled ?? false;
@@ -3615,6 +3602,7 @@ export class Config {
       params.workflowKeywordTriggerEnabled ?? true;
     this.sessionWorkflowEnabled = params.sessionWorkflowEnabled ?? false;
     this.modelProposedGoals = params.modelProposedGoals ?? 'alwaysAsk';
+    this.mcpEvents = params.mcpEvents ?? false;
     this.skipWorkflowUsageWarning = params.skipWorkflowUsageWarning ?? false;
     this.workflowSizeGuideline = isWorkflowSizeGuideline(
       params.workflowSizeGuideline,
@@ -4402,7 +4390,7 @@ export class Config {
       this.memoryPressureConfig,
     );
 
-    this.permissionManager = new PermissionManager(this);
+    this.permissionManager = createSessionPermissionManager(this);
     this.permissionManager.initialize();
     if (getToolApprovalMode(this, ToolNames.SHELL) === ApprovalMode.AUTO) {
       this.permissionManager.stripDangerousRulesForAutoMode();
@@ -6323,7 +6311,7 @@ export class Config {
       [
         this.getUserMemory(),
         this.getAutoMemoryPrompt(),
-        this.getAutoMemoryContext(),
+        getRequestOnlyMemoryCatalog(this.getAutoMemoryContext()),
       ]
         .filter(Boolean)
         .join('\n\n'),
@@ -9890,6 +9878,17 @@ export class Config {
       : '';
   }
 
+  getLegacyMemoryCatalogRoots(): string[] {
+    const roots = [
+      getUserAutoMemoryRoot(),
+      getAutoMemoryRoot(this.getProjectRoot(), this.getProjectMemoryOwner()),
+    ];
+    if (this.getTeamMemoryEnabled() && this.isTrustedFolder()) {
+      roots.push(getTeamAutoMemoryRoot(this.getProjectRoot()));
+    }
+    return roots;
+  }
+
   getMemoryRecallMode(): MemoryRecallMode {
     return this.memoryRecallMode;
   }
@@ -11013,14 +11012,6 @@ export class Config {
     return this.agentTeamEnabled;
   }
 
-  isUnifiedAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveUnifiedAgentLoop(this.unifiedAgentLoopEnabled, surface);
-  }
-
-  isEventBusAgentLoopEnabled(surface: AgentLoopSurface): boolean {
-    return resolveEventBusAgentLoop(this.eventBusAgentLoopEnabled, surface);
-  }
-
   isStreamingToolDispatchEnabled(): boolean {
     return resolveStreamingToolDispatch(this.streamingToolDispatch);
   }
@@ -11028,20 +11019,6 @@ export class Config {
   /** Whether the caller needs tool settlement before it reuses the agent or workspace. */
   requiresAgentToolSettlement(): boolean {
     return false;
-  }
-
-  /**
-   * The loop path a surface runs: unified off -> legacy; otherwise the kernel
-   * only when the event-bus switch is on AND the surface's execution branch
-   * actually enters it, else shared. Speculation and the Hosted Harness never
-   * read the event-bus switch (their rounds always run on the shared loop), so
-   * both are capped at shared even with both switches on.
-   */
-  getAgentLoopPath(surface: AgentLoopSurface): AgentLoopPath {
-    if (!this.isUnifiedAgentLoopEnabled(surface)) return 'legacy';
-    if (!this.isEventBusAgentLoopEnabled(surface)) return 'shared';
-    if (surface === 'speculation' || surface === 'hosted') return 'shared';
-    return 'kernel';
   }
 
   /**
@@ -12022,6 +11999,12 @@ export class Config {
           if (this.fileHistoryService !== service) return;
           this.getChatRecordingService()?.recordFileHistorySnapshot(snapshot);
         },
+        undefined,
+        // ACP trims its snapshot timeline before dispatching file restore.
+        // Only the local TUI has the entire range available at that point.
+        this.interactive && !this.sdkMode && !this.experimentalZedIntegration
+          ? 'edits'
+          : 'checkpoint',
       );
       this.fileHistoryService = service;
       const snapshots = this.sessionData?.fileHistorySnapshots;
@@ -13380,6 +13363,8 @@ export class Config {
     if (isDerivedConfig(this)) return;
     if (this.chatRecordingService?.hasWriteOwnership()) {
       await this.chatRecordingService.assertCanStartTurn();
+    } else if (this.sessionWriterTakeoverPolicy === 'certified') {
+      await this.chatRecordingService?.assertLegacyTurnCurrent();
     }
   }
 
@@ -14069,6 +14054,7 @@ export class Config {
       this,
       this.eventEmitter,
       sendSdkMcpMessage,
+      { forSubAgent: options?.forSubAgent },
     );
     if (this.localToolsDisabled) return registry;
     // The registry refuses every other tool of a Managed session, but its
@@ -14093,34 +14079,12 @@ export class Config {
       load: () => Promise<new (config: Config) => T>,
     ) => registerLazy(toolName, async () => new (await load())(this));
 
-    // The synthetic structured_output tool is the terminal contract for
-    // --json-schema runs. It must be registered in BOTH the bare-mode
-    // branch and the regular branch — without it the model can't finish
-    // a structured run, so omitting either branch causes
-    // `qwen [--bare] --json-schema X -p "..."` to loop until
-    // maxSessionTurns and exit via the "plain text" failure path. Hoisted
-    // out of the two branches so the dynamic-import factory shape stays
-    // in sync between them.
-    //
-    // Skipped when building a subagent-context registry. `this.jsonSchema`
-    // propagates through Config derivation, but only `runNonInteractive`'s
-    // main and drain loops detect a successful structured_output call as
-    // terminal. A subagent that called the tool would receive the
-    // "Session will end now" llmContent, then keep running because its
-    // own loop has no termination handler — wasted tokens with no
-    // structured payload surfacing on stdout. Strip the registration in
-    // those contexts.
-    const registerStructuredOutputIfRequested = async (): Promise<void> => {
-      if (!this.jsonSchema) return;
-      if (options?.forSubAgent) return;
-      const schema = this.jsonSchema;
-      await registerLazy(ToolNames.STRUCTURED_OUTPUT, async () => {
-        const { SyntheticOutputTool } = await import(
-          '../tools/syntheticOutput.js'
-        );
-        return new SyntheticOutputTool(schema);
-      });
-    };
+    const registerStructuredOutputIfRequested = () =>
+      registerStructuredOutputTool(
+        this.jsonSchema,
+        options?.forSubAgent,
+        registerLazy,
+      );
 
     const registerGoalWorkerTools = async (): Promise<void> => {
       if (options?.forSubAgent) return;
@@ -14156,6 +14120,7 @@ export class Config {
     };
 
     const registerHostSessionTools = async (): Promise<void> => {
+      if (registry.mcpEvents) await registerMcpEventTools(this, registerLazy);
       if (this.isTodoWriteEnabled()) {
         await registerLazy(ToolNames.TODO_WRITE, async () => {
           const { TodoWriteTool } = await import('../tools/todoWrite.js');

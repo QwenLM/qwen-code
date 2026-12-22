@@ -324,6 +324,7 @@ export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
   'session_scope_override',
   'session_source_metadata',
   'session_btw_stream',
+  'session_shell_command',
   'workspace_settings',
   'workspace_voice',
 ] as const;
@@ -370,6 +371,7 @@ export function createWebShellDaemonScenario(
     transports: ['rest-sse'],
     workspaceCwd,
     qwenCodeVersion: '0.0.0-e2e',
+    shell: 'bash',
     ...(overrides.capabilities ?? {}),
   };
 
@@ -922,14 +924,15 @@ const DAEMON_PATH_SEGMENTS: readonly string[] = [
   '/file/?',
   '/permission/[^/?#]+/?',
   '/standalone/sessions(?:/[^/?#]+(?:/(?:load|resume|repair-directory|metadata|export))?/?)?',
-  '/workspace/(?:models|settings|hooks|providers|skills|tools|extensions(?:/(?:operations|check-updates))?|mcp(?:/[^/?#]+/(?:tools|resources)/?)?|voice)',
+  '/workspace/(?:models(?:/test)?|settings|hooks|providers|skills|tools|extensions(?:/(?:operations|check-updates))?|mcp(?:/[^/?#]+/(?:tools|resources)/?)?|voice)',
   // Remotes are scoped-only in the real daemon; the legacy git table
   // intentionally omits them.
   '/workspace/git/(?:branches|checkout|branch|push|pull|commit|diff|log)/?',
   '/workspace/github/(?:prs/create|default-branch)/?',
+  '/autofix-pr/watch-diagnostics/?',
   '/workspace/[^/?#]+/sessions/?',
   '/workspace/[^?#]+/(?:sessions/search|session-groups)/?',
-  '/workspaces/[^/?#]+/(?:voice|providers|settings|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata)/?',
+  '/workspaces/[^/?#]+/(?:voice|providers|settings(?:/vision-bridge)?|skills|mcp|extensions|memory|hooks|open|channel-types|channels(?:/[^/?#]+(?:/(?:pairing-requests(?:/approve)?|pairing-approvals))?)?|sessions(?:/(?:live-state|search))?|session-groups|goals|session/[^/?#]+/metadata|models(?:/test)?)/?',
   '/workspaces/[^?#]+/git(?:/(?:branches|checkout|branch|push|pull|commit|diff|log|remotes|remote(?:/remove)?))?/?',
   '/workspaces/[^?#]+/github/(?:prs(?:/(?:resolve|create))?|default-branch)/?',
   '/session/[^/?#]+/(?:metadata|artifacts|transcript|pending-prompts(?:/[^/?#]+)?|goal|status|stats|tasks|saved-workflows/[^/?#]+|mid-turn-message|mid-turn-messages(?:/[^/?#]+)?|btw/stream(?:/[^/?#]+)?|load|resume|branch|prompt|permission/[^/?#]+|context|supported-commands|events|model|config-option|approval-mode|heartbeat|cancel|detach|btw|generate)/?',
@@ -973,8 +976,16 @@ function isDaemonRoute(method: string, path: string): boolean {
     return true;
   }
   if (method === 'GET' && path === '/auth/subscription') return true;
-  if (method === 'GET' && path === '/workspace/models') return true;
-  if (method === 'DELETE' && path === '/workspace/models') return true;
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    return true;
+  }
+  if (
+    (method === 'GET' || method === 'PATCH' || method === 'DELETE') &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
+    return true;
+  }
   if (method === 'GET' && path === '/workspace-path-suggestions') return true;
   if (method === 'GET' && path === '/remote-workspace-path-suggestions') {
     return true;
@@ -1369,6 +1380,19 @@ async function handleDaemonRoute(
     await json(route, { status: 'ok' });
     return;
   }
+  if (method === 'GET' && /^\/autofix-pr\/watch-diagnostics\/?$/.test(path)) {
+    // PR Watches polls this while the page is open. Serve a clean snapshot so
+    // mock-daemon specs never fall through to Vite's proxy and log 502s.
+    await json(route, {
+      v: 1,
+      now: new Date().toISOString(),
+      watches: [],
+      unreadableCount: 0,
+      invalidCount: 0,
+      truncated: false,
+    });
+    return;
+  }
   if (method === 'GET' && path === '/daemon/status') {
     // The overload pause hook polls GET /daemon/status?detail=summary at boot
     // and every 5 s. Serve a minimal healthy summary (omitting loadAdmission,
@@ -1626,11 +1650,27 @@ async function handleDaemonRoute(
     await json(route, { key, scope, unset: true, requiresRestart: false });
     return;
   }
-  if (method === 'GET' && path === '/workspace/models') {
+  if (
+    method === 'GET' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
     await json(route, { models: [] });
     return;
   }
-  if (method === 'DELETE' && path === '/workspace/models') {
+  if (
+    method === 'PATCH' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
+    await json(route, { updated: true, requiresRestart: true });
+    return;
+  }
+  if (
+    method === 'DELETE' &&
+    (path === '/workspace/models' ||
+      /^\/workspaces\/[^/]+\/models\/?$/.test(path))
+  ) {
     await json(route, { removed: true, clearedActiveModel: false });
     return;
   }
@@ -2846,6 +2886,9 @@ async function handleDaemonRoute(
           ? statusEntry.displayName
           : scenario.displayName,
       ...(statusEntry?.prs ? { prs: statusEntry.prs } : {}),
+      ...(statusEntry?.parentSessionId
+        ? { parentSessionId: statusEntry.parentSessionId }
+        : {}),
     });
     return;
   }

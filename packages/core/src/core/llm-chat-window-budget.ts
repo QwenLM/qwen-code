@@ -13,6 +13,12 @@ import {
   estimateContentTokens,
 } from '../services/tokenEstimation.js';
 import type { ContextLengthExceededInfo } from '../utils/contextLengthError.js';
+import {
+  authorizedMemoryCatalog,
+  getAutoMemorySnapshot,
+  projectMemoryCatalogHistory,
+  type CatalogConfig,
+} from '../memory/request-context.js';
 
 /**
  * Pad added when sizing the output clamp from an estimate-derived prompt
@@ -112,6 +118,43 @@ export function fitRestoredStartupContext(
         : promptForClamp,
     ),
   };
+}
+
+export function fitCatalogAfterCompaction(
+  config: CatalogConfig,
+  history: Content[],
+  startupContextWasMissing: boolean,
+  outputCap: number,
+  budget: WindowBudget,
+): ReturnType<typeof fitRestoredStartupContext> {
+  const catalog = authorizedMemoryCatalog(config);
+  const snapshotTokens = (skip = 0) => {
+    const part = getAutoMemorySnapshot(
+      projectMemoryCatalogHistory(config, history, catalog, skip),
+      catalog,
+    );
+    return part ? estimateContentTokens([{ role: 'user', parts: [part] }]) : 0;
+  };
+  const reseedTokens = snapshotTokens();
+  const fit = fitRestoredStartupContext(
+    history,
+    startupContextWasMissing,
+    outputCap,
+    {
+      ...budget,
+      promptEstimate: budget.promptEstimate + reseedTokens,
+    },
+  );
+  const skip = fit.startupContextLengthToSkip;
+  return skip
+    ? {
+        ...fit,
+        maxOutputTokens: fitRestoredStartupContext(history, false, outputCap, {
+          ...budget,
+          promptEstimate: budget.promptEstimate + snapshotTokens(skip),
+        }).maxOutputTokens,
+      }
+    : fit;
 }
 
 export function reactiveRetryBudget(

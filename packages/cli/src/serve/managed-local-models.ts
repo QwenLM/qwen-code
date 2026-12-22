@@ -14,15 +14,27 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
+import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { resolveReasoningCapabilities } from '@qwen-code/qwen-code-core/core/reasoning-overrides.js';
+import {
+  anthropicSupportedEffortTiers,
+  parseClaudeModelVersion,
+} from '@qwen-code/qwen-code-core/core/anthropic-reasoning.js';
+import { isDeepSeekOfficialBaseUrl } from '@qwen-code/qwen-code-core/core/deepseek-reasoning.js';
+import { getModelConfiguration } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
-import type { AvailableModel } from '@qwen-code/qwen-code-core/models/types.js';
+import type {
+  AvailableModel,
+  ResolvedModelConfig,
+} from '@qwen-code/qwen-code-core/models/types.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import { HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS } from './hosted-model-selection.js';
 
 export const MANAGED_LOCAL_MODEL_ROUTE_PREFIX = 'qwen-route:m1:';
 const MAX_MANAGED_MODEL_ID_LENGTH = 128;
@@ -60,6 +72,39 @@ function stripIsoControl(value: string, replacement: string): string {
 export interface ManagedLocalModel {
   modelId: string;
   label: string;
+  reasoningEfforts?: ReasoningEffort[];
+}
+
+function deriveManagedLocalModelReasoningEfforts(
+  model: AvailableModel,
+  resolvedConfig: ResolvedModelConfig | undefined,
+): ReasoningEffort[] | undefined {
+  const generation = resolvedConfig?.generationConfig;
+  if (generation?.reasoning === false) return undefined;
+  const resolved = resolveReasoningCapabilities(
+    {
+      model: model.id,
+      authType: model.authType,
+      baseUrl: model.baseUrl,
+      thinkingMandatory: generation?.thinkingMandatory,
+    },
+    model.capabilities?.reasoning,
+  );
+  const configured = getModelConfiguration(model.id, resolved)?.reasoning;
+  if (configured) {
+    return configured.thinking && !configured.toggleOnly
+      ? [...configured.efforts]
+      : undefined;
+  }
+  if (model.authType === AuthType.USE_ANTHROPIC) {
+    if (isDeepSeekOfficialBaseUrl(model.baseUrl)) {
+      return [...HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS];
+    }
+    if (parseClaudeModelVersion(model.id)) {
+      return anthropicSupportedEffortTiers(model.id);
+    }
+  }
+  return undefined;
 }
 
 export interface ManagedLocalModelIdentity {
@@ -225,10 +270,11 @@ export function loadManagedLocalModels(): {
     skipWorkspaceSettings: true,
     workspaceTrusted: false,
   });
-  const configured = new ModelsConfig({
+  const modelsConfig = new ModelsConfig({
     modelProvidersConfig: merged.modelProviders,
     providerProtocolConfig: merged.providerProtocol,
-  })
+  });
+  const configured = modelsConfig
     .getAllConfiguredModels()
     .filter((model) => !model.isRuntimeModel);
   const selection = resolveCliGenerationConfig({
@@ -312,8 +358,20 @@ export function loadManagedLocalModels(): {
       eligibleIdAuthHostCounts.get(hostKey) ?? 1,
       modelId,
     );
+    const reasoningEfforts = deriveManagedLocalModelReasoningEfforts(
+      model,
+      modelsConfig.getResolvedModel(
+        model.authType,
+        model.id,
+        model.registryBaseUrl,
+      ),
+    );
     resolved.push({
-      entry: { modelId, label },
+      entry: {
+        modelId,
+        label,
+        ...(reasoningEfforts?.length ? { reasoningEfforts } : {}),
+      },
       raw: model,
     });
   }

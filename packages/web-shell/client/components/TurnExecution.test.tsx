@@ -209,9 +209,8 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const action = container.querySelector<HTMLElement>(
       '[data-turn-execution]',
     )!;
-    expect(action.getAttribute('data-turn-execution-mode')).toBe('icons');
-    expect(action.textContent).toBe('report.md');
-    expect(action.getAttribute('aria-label')).toBe('编辑文件 report.md');
+    expect(action.getAttribute('data-turn-execution-mode')).toBe('labeled');
+    expect(action.textContent).toBe('编辑文件 report.md');
     expect(action.querySelector('svg')).not.toBeNull();
     expect(action.getAttribute('title')).toBeNull();
     const row = action.closest('[aria-expanded]')!;
@@ -244,7 +243,71 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stat.querySelector('svg')).not.toBeNull();
   });
 
-  it('uses compact single-row icons on desktop and reveals full text metrics only on hover', () => {
+  it.each([
+    [false, 'labeled', '命令 4 读取 3'],
+    [true, 'compact', '命令 4 读取 3'],
+  ] as const)(
+    'summarizes calls with labeled icons, not distinct files (compact=%s)',
+    (compact, mode, text) => {
+      const tools = Array.from({ length: 7 }, (_, i) =>
+        i < 4
+          ? makeTool(String(i), 'run_shell_command')
+          : makeTool(String(i), 'read_file', 'completed', {
+              args: { file_path: '/work/report.md' },
+            }),
+      );
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={tools}
+          turnCollapse={{ toolCallCount: 7 }}
+          displayElapsedMs={61_000}
+          isLive={false}
+          compact={compact}
+        />,
+        'zh-CN',
+      );
+      const execution = row.querySelector<HTMLElement>('[data-turn-execution]');
+      expect(execution?.getAttribute('data-turn-execution-mode')).toBe(mode);
+      expect(execution?.textContent).toBe(text);
+      expect(execution?.querySelectorAll('svg')).toHaveLength(2);
+      expect(row.querySelector('[data-turn-duration]')?.textContent).toBe(
+        '1分1秒',
+      );
+    },
+  );
+
+  it.each([
+    ['ru', 'Правки 1'],
+    ['ar', 'تعديلات 1'],
+    ['en', '1 task update'],
+  ] as const)(
+    'avoids success wording for failed actions in %s',
+    (language, expected) => {
+      const row = renderNode(
+        <TurnCollapseLabel
+          tools={[
+            makeTool(
+              'failed',
+              language === 'en' ? 'todo_write' : 'edit',
+              'failed',
+            ),
+          ]}
+          turnCollapse={{}}
+          displayElapsedMs={undefined}
+          isLive={false}
+        />,
+        language,
+      );
+      expect(row.textContent).toBe(expected);
+      expect(
+        row
+          .querySelector('[data-turn-summary-trigger]')
+          ?.getAttribute('aria-description'),
+      ).toBe(expected);
+    },
+  );
+
+  it('shows labeled icons with wide Top-3/compact Top-2 overflow, inline compact tokens, and full hover details', () => {
     vi.useFakeTimers();
     const messages: Message[] = [
       { id: 'u1', role: 'user', content: 'Audit PR', timestamp: 1_000_000 },
@@ -263,6 +326,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
           makeTool('f1', 'run_shell_command', 'failed'),
           makeTool('e1', 'edit'),
           makeTool('e2', 'write_file'),
+          makeTool('r1', 'read_file'),
           makeTool('a1', 'agent'),
         ],
       },
@@ -287,7 +351,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     )!;
     expect(label.getAttribute('title')).toBeNull();
     const execution = label.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="icons"]',
+      '[data-turn-execution-mode="labeled"]',
     )!;
     expect(execution).not.toBeNull();
     expect(execution.querySelector('[data-turn-stat="failed"]')).toBeNull();
@@ -301,6 +365,10 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
         .querySelector('[data-turn-stat="ranCommands"]')
         ?.getAttribute('aria-label'),
     ).toBe('执行命令 1 次');
+    expect(execution.querySelectorAll('svg')).toHaveLength(3);
+    expect(label.querySelector('[data-turn-token-metric]')?.textContent).toBe(
+      '↑337.4M (98%) ↓921.5k',
+    );
     expect(label.querySelector('[data-turn-duration]')?.textContent).toBe(
       '6小时11分',
     );
@@ -310,14 +378,41 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(
       label.querySelector(`.${turnCollapseStyles.summaryMetrics}`),
     ).toBeNull();
-    expect(label.textContent).not.toContain('编辑文件');
-    expect(label.textContent).not.toContain('↑337.4M');
+    expect(execution.textContent).toBe('编辑 2 命令 1 读取 1 +1');
+    expect(label.textContent).not.toContain('331.0M');
     expect(label.textContent).not.toContain('思考');
+
+    // Compact desktop collapses after Top-2 instead of Top-3.
+    const compactRow = renderNode(
+      <TurnCollapseLabel
+        tools={[
+          makeTool('e1', 'edit'),
+          makeTool('s1', 'run_shell_command'),
+          makeTool('r1', 'read_file'),
+          makeTool('a1', 'agent'),
+        ]}
+        turnCollapse={{ inputTokens: 1200, outputTokens: 45 }}
+        displayElapsedMs={19_000}
+        isLive={true}
+        compact={true}
+      />,
+      'en',
+    );
+    expect(
+      compactRow.querySelector('[data-turn-execution-mode="compact"]')
+        ?.textContent,
+    ).toBe('1 edit 1 command +2');
+    expect(
+      compactRow.querySelector('[data-turn-token-metric]')?.textContent,
+    ).toBe('↑1.2k ↓45');
+    expect(compactRow.querySelector('[data-turn-duration]')?.textContent).toBe(
+      '19s',
+    );
 
     // Screen readers and keyboard-only users can access the full metrics without hovering.
     const toggleRow = label.closest<HTMLElement>('[role="button"]')!;
     expect(toggleRow.getAttribute('aria-description')).toContain(
-      '编辑文件 2 次 · 执行命令 1 次 · 智能体 1 个',
+      '编辑文件 2 次 · 执行命令 1 次 · 读取文件 1 次 · 智能体 1 个',
     );
     expect(toggleRow.getAttribute('aria-description')).toContain(
       '6小时11分22秒',
@@ -373,6 +468,9 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     expect(stepLessTrigger.getAttribute('aria-description')).toContain(
       '↑1.2k ↓45',
     );
+    expect(
+      stepLessContainer.querySelector('[data-turn-token-metric]')?.textContent,
+    ).toBe('↑1.2k ↓45');
     act(() => {
       stepLessTrigger.focus();
     });
@@ -385,7 +483,7 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
 
     const tooltip = hoverTurnSummary(container);
     expect(tooltip.textContent).toContain(
-      '编辑文件 2 次 · 执行命令 1 次 · 智能体 1 个',
+      '编辑文件 2 次 · 执行命令 1 次 · 读取文件 1 次 · 智能体 1 个',
     );
     expect(tooltip.textContent).toContain('6小时11分22秒');
     expect(tooltip.textContent).toContain('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
@@ -784,16 +882,27 @@ describe('TurnExecution & TurnCollapseRow responsive headers', () => {
     const liveLabel = liveZh.querySelector<HTMLElement>(
       `.${turnCollapseStyles.processedLabel}`,
     )!;
-    expect(liveLabel.textContent).toContain('处理中 59分59秒');
+    expect(liveLabel.textContent).toContain('处理中');
+    expect(
+      liveLabel.querySelector('[data-turn-execution-mode="labeled"]')
+        ?.textContent,
+    ).toBe('命令 1');
+    expect(liveLabel.querySelector('[data-turn-duration]')?.textContent).toBe(
+      '59分59秒',
+    );
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(liveLabel.textContent).toContain('处理中 1小时');
-    expect(liveLabel.textContent).not.toContain('处理中 1小时0秒');
+    expect(liveLabel.querySelector('[data-turn-duration]')?.textContent).toBe(
+      '1小时',
+    );
+    expect(liveLabel.textContent).not.toContain('1小时0秒');
     act(() => {
       vi.advanceTimersByTime(1_000);
     });
-    expect(liveLabel.textContent).toContain('处理中 1小时1秒');
+    expect(liveLabel.querySelector('[data-turn-duration]')?.textContent).toBe(
+      '1小时1秒',
+    );
   });
 
   it('keeps seconds for completed turns under one hour', () => {

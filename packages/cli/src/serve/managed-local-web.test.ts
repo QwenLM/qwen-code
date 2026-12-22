@@ -300,6 +300,7 @@ describe('Managed local front door', () => {
       ['GET', '/v1/agents/sessions/session-1/artifacts'],
       ['GET', '/internal/managed-session-store/v1/write'],
       ['GET', '/internal/runtime-broker/v1/runtimes'],
+      ['GET', '/internal/managed-channels/v1/channels/feishu/inbound'],
       ['GET', '/v1/agents'],
       ['GET', '/api/agent/web-shell/v10/sessions/query'],
     ]) {
@@ -954,5 +955,38 @@ describe('Managed local front door', () => {
     expect(res.headers.get('x-trace-id')).toBe(
       '4bf92f3577b34da6a3ce929d0e0e4736',
     );
+  });
+
+  it('exposes localOpsAvailable on /managed/boot only when both localOps and dataDirectory are configured', async () => {
+    const startBootOnly = async (
+      overrides: Partial<Parameters<typeof mountManagedLocalWeb>[1]>,
+    ) => {
+      const app = express();
+      mountManagedLocalWeb(app, { ...options(), ...overrides });
+      const srv = createServer(app);
+      await new Promise<void>((resolve) => srv.listen(0, '127.0.0.1', resolve));
+      const addr = srv.address();
+      if (!addr || typeof addr === 'string') throw new Error('Missing port');
+      try {
+        return await (
+          await fetch(`http://127.0.0.1:${addr.port}/managed/boot`)
+        ).json();
+      } finally {
+        srv.closeAllConnections();
+        await new Promise<void>((resolve) => srv.close(() => resolve()));
+      }
+    };
+
+    const externalBoot = await startBootOnly({ managedOnly: true });
+    expect(externalBoot.managedOnly).toBe(true);
+    expect('localOpsAvailable' in externalBoot).toBe(false);
+
+    const localBoot = await startBootOnly({
+      managedOnly: true,
+      dataDirectory: directory,
+      localOps: { startedAt: new Date().toISOString() },
+    });
+    expect(localBoot.managedOnly).toBe(true);
+    expect(localBoot.localOpsAvailable).toBe(true);
   });
 });

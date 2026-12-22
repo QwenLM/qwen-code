@@ -40,20 +40,27 @@ import {
   HookEventName,
   type HookInput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import { loadSettings } from '@qwen-code/settings/config/settings.js';
 import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-approvals.js';
 import { applyHostedModelPin } from './hosted-harness-model.js';
 import type { HostedAgentDefinition } from './hosted-agent-definition.js';
 import {
+  canProjectHostedHistoryFromCompaction,
   excludedHostedPrompts,
   filterHostedTurnHistory,
   isExcludedHostedRecord,
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import type { HostedModelSelection } from './hosted-model-selection.js';
+import {
+  applyHostedReasoningEffort,
+  type HostedModelSelection,
+} from './hosted-model-selection.js';
 
 const debugLogger = createDebugLogger('HOSTED_CONTEXT_COMPRESSION');
 
@@ -217,18 +224,27 @@ export class HostedContextCompression {
     try {
       const session = this.options.session;
       const historyCutSequence = session.authority.committedSequence;
+      const cutEvents = session.authority.eventsInSequenceRange(
+        1,
+        historyCutSequence,
+      );
       const settled = new Set(
-        session.authority
-          .eventsInSequenceRange(1, historyCutSequence)
+        cutEvents
           .filter((event) => event.kind === 'turn.settled')
           .map((event) => event.payload['turnId']),
       );
-      const projected =
-        await session.sink.projectModelRecords(historyCutSequence);
-      const unanswered = excludedHostedPrompts(
-        session.authority.eventsInSequenceRange(1, historyCutSequence),
-        projected,
+      const projected = await session.sink.projectModelRecords(
+        historyCutSequence,
+        {
+          fromLastCompaction: (summary, compactionSequence) =>
+            canProjectHostedHistoryFromCompaction(
+              cutEvents,
+              summary,
+              compactionSequence,
+            ),
+        },
       );
+      const unanswered = excludedHostedPrompts(cutEvents, projected);
       const records = normalizeHostedTurnRecords(projected, unanswered);
       const history = buildSessionHistoryFromConversation({
         messages: records.filter(
@@ -441,6 +457,12 @@ export class HostedContextCompression {
       if (!authType)
         throw new Error('Hosted compression authentication is unavailable.');
       await config.refreshAuth(authType, true);
+      const requestedReasoningEffort = sessionModelConfig
+        ? sessionModelConfig.reasoning
+          ? sessionModelConfig.reasoning.effort
+          : undefined
+        : intent.modelSelection?.reasoningEffort;
+      applyHostedReasoningEffort(config, requestedReasoningEffort);
       return config;
     } catch (cause) {
       await config.shutdown({
@@ -585,7 +607,14 @@ export class HostedContextCompression {
           result.info.compressionStatus !== CompressionStatus.COMPRESSED ||
           !result.newHistory
         ) {
-          const noop = result.info.compressionStatus === CompressionStatus.NOOP;
+          // Keep Core's growth guard intact, but settle a valid summary that
+          // would grow the history as a manual no-op instead of a retryable
+          // generic failure.
+          const noop =
+            result.info.compressionStatus === CompressionStatus.NOOP ||
+            (result.info.compressionStatus ===
+              CompressionStatus.COMPRESSION_FAILED_INFLATED_TOKEN_COUNT &&
+              result.info.newTokenCount > result.info.originalTokenCount);
           await this.commit({
             ...current,
             phase: 'settled',

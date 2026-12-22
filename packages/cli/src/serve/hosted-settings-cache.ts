@@ -25,7 +25,7 @@ import {
   setBoundedLru,
   statSig,
   touchLru,
-} from './stat-cache-utils.js';
+} from '@qwen-code/serve/support/serve/stat-cache-utils.js';
 
 const MAX_CACHE_ENTRIES = 32;
 const ENV_PLACEHOLDER_RE = /\$(?:(\w+)|{([^}]+)})/g;

@@ -119,6 +119,7 @@ export interface SessionPrActivity {
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True when earlier review threads were outside the sampled window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: true;
 }
 
@@ -450,9 +451,7 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true)
   );
 }
 
@@ -1035,7 +1034,9 @@ export function sessionPrSourceAuthority(
  * survive an accumulation of reviewed numbers; offered-or-not plays no role,
  * because the strongest bindings are never re-offered by most writers.
  */
-function capSessionPrListByAuthority(list: SessionPr[]): SessionPr[] {
+export function capSessionPrListByAuthority<
+  T extends { source?: SessionPrSource },
+>(list: T[]): T[] {
   const overflow = list.length - SESSION_PR_LIST_LIMIT;
   if (overflow <= 0) return list;
   const evictPositions = new Set(

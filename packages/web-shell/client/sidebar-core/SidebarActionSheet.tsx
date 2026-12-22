@@ -39,7 +39,7 @@ interface SidebarActionSheetProps {
   onOpenChange: (open: boolean) => void;
   targetId?: string;
   label: string;
-  details?: ReactNode;
+  details?: ReactNode | ((dismissForHandoff: () => void) => ReactNode);
   actions: readonly SidebarSheetAction[];
   actionGroups?: readonly (readonly SidebarSheetAction[])[];
   disabledReasonFallback?: string;
@@ -138,6 +138,11 @@ export function SidebarActionSheet({
 
   const closeAndRun = (action: () => void) => {
     pendingCloseActionRef.current = action;
+    onOpenChange(false);
+  };
+
+  const dismissForHandoff = () => {
+    returnFocusOnCloseRef.current = false;
     onOpenChange(false);
   };
 
@@ -315,7 +320,9 @@ export function SidebarActionSheet({
             activeSubpage.render(closeAndRun)
           ) : (
             <div className="flex flex-col gap-2">
-              {details}
+              {typeof details === 'function'
+                ? details(dismissForHandoff)
+                : details}
               {actionGroups ? (
                 actionGroups.map((group, index) => (
                   <Fragment key={group[0]?.key ?? group[0]?.id ?? index}>

@@ -18,7 +18,17 @@ import {
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
-import type { HostedModelSelection } from './hosted-model-selection.js';
+import {
+  applyHostedReasoningEffort,
+  HostedReasoningEffortUnsupportedError,
+  isHostedReasoningEffortSupported,
+  type HostedModelSelection,
+} from './hosted-model-selection.js';
+export {
+  applyHostedReasoningEffort,
+  HostedReasoningEffortUnsupportedError,
+  isHostedReasoningEffortSupported,
+};
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import { HOSTED_MODEL_REQUEST_BYTES } from '@qwen-code/qwen-code-core/managed-runtime/hosted-recovery-records.js';
 import { captureManagedContext } from '@qwen-code/qwen-code-core/managed-runtime/managed-context-snapshot.js';
@@ -45,6 +55,11 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  setGeneratorReasoningEffort,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { clearReasoningRequestOverrides } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -55,7 +70,10 @@ import {
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import { loadCliConfig, type CliArgs } from '../config/config.js';
+import {
+  loadCliConfig,
+  type CliArgs,
+} from '@qwen-code/serve/support/config/config.js';
 import type { HostedMemorySession } from './hosted-memory-session.js';
 import type { HostedModelConfigReader } from './hosted-model-config.js';
 import {
@@ -575,6 +593,11 @@ export async function runHostedHarnessTextTurn(input: {
       input.publicChildModelRoute.origin ?? input.publicChildModelRoute,
     );
   else if (!sessionModelConfig) await applyHostedModelPin(config, model);
+  const requestedReasoningEffort = sessionModelConfig
+    ? sessionModelConfig.reasoning
+      ? sessionModelConfig.reasoning.effort
+      : undefined
+    : input.modelSelection?.reasoningEffort;
   if (input.publicChildModelRoute?.origin) {
     // Config falls back to its own generator until authentication fills this frame.
     const view = {} as RuntimeContentGeneratorView;
@@ -584,6 +607,7 @@ export async function runHostedHarnessTextTurn(input: {
         config,
         model,
         stopHookBlockingCap,
+        requestedReasoningEffort,
         view,
       ),
     );
@@ -593,6 +617,7 @@ export async function runHostedHarnessTextTurn(input: {
     config,
     model,
     stopHookBlockingCap,
+    requestedReasoningEffort,
   );
 }
 
@@ -601,6 +626,7 @@ async function runPreparedHostedHarnessTextTurn(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
+  requestedReasoningEffort?: ReasoningEffort,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
   const modelRecords = normalizeHostedTurnRecords(
@@ -807,11 +833,33 @@ async function runPreparedHostedHarnessTextTurn(
         route.providerPin
       )
         throw new HostedModelUnavailableError();
+      if (requestedReasoningEffort !== undefined) {
+        if (
+          !isHostedReasoningEffortSupported(
+            config,
+            resolved.contentGeneratorConfig,
+            requestedReasoningEffort,
+          )
+        ) {
+          throw new HostedReasoningEffortUnsupportedError();
+        }
+        clearReasoningRequestOverrides(resolved.contentGeneratorConfig, config);
+        if (
+          !setGeneratorReasoningEffort(
+            resolved.contentGeneratorConfig,
+            requestedReasoningEffort,
+          )
+        ) {
+          throw new HostedReasoningEffortUnsupportedError();
+        }
+      }
       Object.assign(runtimeView!, {
         contentGenerator: resolved.contentGenerator,
         contentGeneratorConfig: resolved.contentGeneratorConfig,
       });
       await config.getLlmClient().initialize(undefined, input.signal);
+    } else if (requestedReasoningEffort !== undefined) {
+      applyHostedReasoningEffort(config, requestedReasoningEffort);
     }
     if (
       input.publicChildModelRoute &&
@@ -1361,7 +1409,8 @@ async function runPreparedHostedHarnessTextTurn(
       }
       if (maxRounds > 0 && round >= maxRounds)
         throw new HostedModelRoundLimitError();
-      await drainUserMessages(true);
+      // The end-of-round claim just ran; the next one follows this request.
+      if (!guidanceRequest) await drainUserMessages(true);
       seededResumeTokens = false;
       const declarations =
         (await input.toolTurn?.declarations(input.signal)) ?? [];
@@ -1540,244 +1589,130 @@ async function runPreparedHostedHarnessTextTurn(
             ? { onPreparedRequest: prepare }
             : {}),
         };
-        if (config.isUnifiedAgentLoopEnabled('hosted')) {
-          // Model-round-only migration (#17248): the shared round forwards the
-          // events and collects the calls; the Hosted-specific side effects
-          // (durable-feed retraction, usage, model-scope attempts) stay here in
-          // onModelEvent. The outer loop keeps its cap, hooks and tool turn.
-          const recovery = preparedRecovery;
-          const source: ModelRoundSource | typeof client = recovery
-            ? {
-                sendRound: (_round, signal) => {
-                  const turn = new Turn(
-                    client.getChat(),
-                    input.promptId,
-                    undefined,
-                    undefined,
-                    true,
-                    prepare,
-                  );
-                  return (async function* () {
-                    yield* turn.run(
-                      recovery.request.model,
-                      [],
-                      signal,
-                      recovery,
-                    );
-                    return turn;
-                  })();
-                },
-              }
-            : client;
-          const result = await runModelRound(
-            source,
-            { parts: request, promptId: input.promptId, options: sendOptions },
-            input.signal,
-            {
-              onModelEvent: async (event) => {
-                if (event.type !== LlmEventType.ChatCompressed)
-                  finishHostedTurnTiming('firstEvent');
-                if (event.type === LlmEventType.Content) {
-                  if (!text) finishHostedTurnTiming('firstText');
-                  text += event.value;
-                  await textDeltas?.delta(event.value);
-                } else if (event.type === LlmEventType.Thought) {
-                  if (event.text) await textDeltas?.thought?.(event.text);
-                } else if (event.type === LlmEventType.Finished) {
-                  finished = true;
-                  finishReason = event.value?.reason;
-                  const reported = event.value?.usageMetadata;
-                  lastUsageMetadata = reported;
-                  if (reported) {
-                    const snapshot: Record<string, unknown> = { ...reported };
-                    delete snapshot['contextWindowSize'];
-                    if (
-                      typeof contextWindowSize === 'number' &&
-                      Number.isSafeInteger(contextWindowSize) &&
-                      contextWindowSize > 0
-                    )
-                      snapshot['contextWindowSize'] = contextWindowSize;
-                    usage.push(snapshot);
-                  } else usage.push(null);
-                } else if (event.type === LlmEventType.Retry) {
-                  finishReason = undefined;
-                  lastUsageMetadata = undefined;
-                  if (!event.isContinuation) {
-                    await textDeltas?.retract();
-                    text = '';
-                  }
-                } else if (event.type === LlmEventType.ModelFallback) {
-                  contextWindowSize = undefined;
-                  finishReason = undefined;
-                  modelFallbackOccurred = true;
-                  lastUsageMetadata = undefined;
-                  if (!input.prepareModel && input.modelScope) {
-                    const previous = completeAttempt;
-                    completeAttempt = undefined;
-                    await previous?.(false, usage);
-                    finished = false;
-                    usage.length = 0;
-                    completeAttempt = await input.modelScope.beginMainAttempt(
-                      event.toModel,
-                    );
-                    modelOccurrence =
-                      completeAttempt.attemptId ?? modelOccurrence;
-                  }
+        // Model-round-only migration (#17248): the shared round forwards the
+        // events and collects the calls; the Hosted-specific side effects
+        // (durable-feed retraction, usage, model-scope attempts) stay here in
+        // onModelEvent. The outer loop keeps its cap, hooks and tool turn.
+        const recovery = preparedRecovery;
+        const source: ModelRoundSource | typeof client = recovery
+          ? {
+              sendRound: (_round, signal) => {
+                const turn = new Turn(
+                  client.getChat(),
+                  input.promptId,
+                  undefined,
+                  undefined,
+                  true,
+                  prepare,
+                );
+                return (async function* () {
+                  yield* turn.run(recovery.request.model, [], signal, recovery);
+                  return turn;
+                })();
+              },
+            }
+          : client;
+        const result = await runModelRound(
+          source,
+          { parts: request, promptId: input.promptId, options: sendOptions },
+          input.signal,
+          {
+            onModelEvent: async (event) => {
+              if (event.type !== LlmEventType.ChatCompressed)
+                finishHostedTurnTiming('firstEvent');
+              if (event.type === LlmEventType.Content) {
+                if (!text) finishHostedTurnTiming('firstText');
+                text += event.value;
+                await textDeltas?.delta(event.value);
+              } else if (event.type === LlmEventType.Thought) {
+                if (event.text) await textDeltas?.thought?.(event.text);
+              } else if (event.type === LlmEventType.Finished) {
+                finished = true;
+                finishReason = event.value?.reason;
+                const reported = event.value?.usageMetadata;
+                lastUsageMetadata = reported;
+                if (reported) {
+                  const snapshot: Record<string, unknown> = { ...reported };
+                  delete snapshot['contextWindowSize'];
+                  if (
+                    typeof contextWindowSize === 'number' &&
+                    Number.isSafeInteger(contextWindowSize) &&
+                    contextWindowSize > 0
+                  )
+                    snapshot['contextWindowSize'] = contextWindowSize;
+                  usage.push(snapshot);
+                } else usage.push(null);
+              } else if (event.type === LlmEventType.Retry) {
+                finishReason = undefined;
+                lastUsageMetadata = undefined;
+                if (!event.isContinuation) {
+                  // A restarted attempt replaces what the failed one published:
+                  // retract the orphaned prefix from the durable feed before the
+                  // replay's own deltas arrive (#13319).
                   await textDeltas?.retract();
                   text = '';
-                } else if (event.type === LlmEventType.ToolCallRequest) {
-                  if (!input.toolTurn) {
-                    modelFailure = false;
-                    throw new Error(
-                      'Hosted Harness no-tool turn refused a tool call.',
-                    );
-                  }
-                } else if (
-                  event.type === LlmEventType.ToolCallConfirmation ||
-                  event.type === LlmEventType.ToolCallResponse
-                ) {
+                }
+              } else if (event.type === LlmEventType.ModelFallback) {
+                contextWindowSize = undefined;
+                finishReason = undefined;
+                modelFallbackOccurred = true;
+                lastUsageMetadata = undefined;
+                if (!input.prepareModel && input.modelScope) {
+                  const previous = completeAttempt;
+                  completeAttempt = undefined;
+                  await previous?.(false, usage);
+                  finished = false;
+                  usage.length = 0;
+                  completeAttempt = await input.modelScope.beginMainAttempt(
+                    event.toModel,
+                  );
+                  modelOccurrence =
+                    completeAttempt.attemptId ?? modelOccurrence;
+                }
+                await textDeltas?.retract();
+                text = '';
+              } else if (event.type === LlmEventType.ToolCallRequest) {
+                if (!input.toolTurn) {
                   modelFailure = false;
                   throw new Error(
                     'Hosted Harness no-tool turn refused a tool call.',
                   );
-                } else if (event.type === LlmEventType.Error) {
-                  throw new HostedModelApiError(event.value.error);
-                } else if (event.type === LlmEventType.UserCancelled) {
-                  modelFailure = false;
-                  throw new Error('Hosted Harness turn was cancelled.');
-                } else if (event.type === LlmEventType.MaxSessionTurns) {
-                  modelFailure = false;
-                  throw new HostedModelRoundLimitError();
-                } else if (
-                  event.type !== LlmEventType.ChatCompressed &&
-                  event.type !== LlmEventType.Citation
-                ) {
-                  modelFailure = false;
-                  throw new Error(
-                    'Hosted Harness model returned an unsupported continuation.',
-                  );
                 }
-              },
-            },
-          );
-          calls = result.calls;
-          preparedRecovery = undefined;
-          guidanceRequest = false;
-        } else {
-          const stream = preparedRecovery
-            ? new Turn(
-                client.getChat(),
-                input.promptId,
-                undefined,
-                undefined,
-                true,
-                prepare,
-              ).run(
-                preparedRecovery.request.model,
-                [],
-                input.signal,
-                preparedRecovery,
-              )
-            : client.sendMessageStream(
-                request,
-                input.signal,
-                input.promptId,
-                sendOptions,
-              );
-          preparedRecovery = undefined;
-          guidanceRequest = false;
-          for await (const event of stream) {
-            if (event.type !== LlmEventType.ChatCompressed)
-              finishHostedTurnTiming('firstEvent');
-            if (event.type === LlmEventType.Content) {
-              if (!text) finishHostedTurnTiming('firstText');
-              text += event.value;
-              await textDeltas?.delta(event.value);
-            } else if (event.type === LlmEventType.Thought) {
-              if (event.text) await textDeltas?.thought?.(event.text);
-            } else if (event.type === LlmEventType.Finished) {
-              finished = true;
-              finishReason = event.value?.reason;
-              const reported = event.value?.usageMetadata;
-              lastUsageMetadata = reported;
-              if (reported) {
-                const snapshot: Record<string, unknown> = { ...reported };
-                delete snapshot['contextWindowSize'];
-                if (
-                  typeof contextWindowSize === 'number' &&
-                  Number.isSafeInteger(contextWindowSize) &&
-                  contextWindowSize > 0
-                )
-                  snapshot['contextWindowSize'] = contextWindowSize;
-                usage.push(snapshot);
-              } else usage.push(null);
-            } else if (event.type === LlmEventType.Retry) {
-              calls = [];
-              finishReason = undefined;
-              lastUsageMetadata = undefined;
-              if (!event.isContinuation) {
-                // A restarted attempt replaces what the failed one published:
-                // retract the orphaned prefix from the durable feed before the
-                // replay's own deltas arrive (#13319).
-                await textDeltas?.retract();
-                text = '';
-              }
-            } else if (event.type === LlmEventType.ModelFallback) {
-              contextWindowSize = undefined;
-              finishReason = undefined;
-              modelFallbackOccurred = true;
-              lastUsageMetadata = undefined;
-              if (!input.prepareModel && input.modelScope) {
-                const previous = completeAttempt;
-                completeAttempt = undefined;
-                await previous?.(false, usage);
-                finished = false;
-                usage.length = 0;
-                completeAttempt = await input.modelScope.beginMainAttempt(
-                  event.toModel,
+              } else if (
+                event.type === LlmEventType.ToolCallConfirmation ||
+                event.type === LlmEventType.ToolCallResponse
+              ) {
+                modelFailure = false;
+                throw new Error(
+                  'Hosted Harness no-tool turn refused a tool call.',
                 );
-                modelOccurrence = completeAttempt.attemptId ?? modelOccurrence;
+              } else if (event.type === LlmEventType.Error) {
+                // Format rather than flatten: the formatter keeps a resolved
+                // provider request id on the message, so the daemon stderr line
+                // and the StopFailure hook's error_details keep an id the
+                // operator can quote to their provider.
+                throw new HostedModelApiError(event.value.error);
+              } else if (event.type === LlmEventType.UserCancelled) {
+                modelFailure = false;
+                throw new Error('Hosted Harness turn was cancelled.');
+              } else if (event.type === LlmEventType.MaxSessionTurns) {
+                modelFailure = false;
+                throw new HostedModelRoundLimitError();
+              } else if (
+                event.type !== LlmEventType.ChatCompressed &&
+                event.type !== LlmEventType.Citation
+              ) {
+                modelFailure = false;
+                throw new Error(
+                  'Hosted Harness model returned an unsupported continuation.',
+                );
               }
-              await textDeltas?.retract();
-              calls = [];
-              text = '';
-            } else if (
-              event.type === LlmEventType.ToolCallRequest &&
-              input.toolTurn
-            ) {
-              calls.push(event.value);
-            } else if (
-              event.type === LlmEventType.ToolCallRequest ||
-              event.type === LlmEventType.ToolCallConfirmation ||
-              event.type === LlmEventType.ToolCallResponse
-            ) {
-              modelFailure = false;
-              throw new Error(
-                'Hosted Harness no-tool turn refused a tool call.',
-              );
-            } else if (event.type === LlmEventType.Error) {
-              // Format rather than flatten: the formatter keeps a resolved provider
-              // request id on the message, so the daemon stderr line and the
-              // StopFailure hook's error_details keep an id the operator can
-              // quote to their provider.
-              throw new HostedModelApiError(event.value.error);
-            } else if (event.type === LlmEventType.UserCancelled) {
-              modelFailure = false;
-              throw new Error('Hosted Harness turn was cancelled.');
-            } else if (event.type === LlmEventType.MaxSessionTurns) {
-              modelFailure = false;
-              throw new HostedModelRoundLimitError();
-            } else if (
-              event.type !== LlmEventType.ChatCompressed &&
-              event.type !== LlmEventType.Citation
-            ) {
-              modelFailure = false;
-              throw new Error(
-                'Hosted Harness model returned an unsupported continuation.',
-              );
-            }
-          }
-        }
+            },
+          },
+        );
+        calls = result.calls;
+        preparedRecovery = undefined;
+        guidanceRequest = false;
         if (!finished)
           throw new Error('Hosted Harness model turn did not finish.');
         if (
