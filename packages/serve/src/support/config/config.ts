@@ -1374,6 +1374,7 @@ export async function loadCliConfig(
       advisorModel: undefined,
       visionModel: undefined,
       imageModel: undefined,
+      videoModel: undefined,
       modelFallbacks: undefined,
     };
   }
@@ -2699,6 +2700,7 @@ export async function loadCliConfig(
     visionModel: settings.visionModel || undefined,
     compactionModel: settings.compactionModel || undefined,
     imageModel: settings.imageModel || undefined,
+    videoModel: settings.videoModel || undefined,
     visionBridgeTimeoutMs: settings.visionBridgeTimeoutMs,
     modelFallbacks: modelConfiguration
       ? []
