@@ -181,6 +181,7 @@ import {
   ChevronRightIcon,
   GitBranchIcon,
   PanelBottomCloseIcon,
+  SettingsIcon,
   Settings2Icon,
   FolderClosedIcon,
   HistoryIcon,
@@ -927,7 +928,13 @@ function ToolbarPopover({
     pickerContext?.workspaceCwd,
     pickerContext?.daemonBaseUrl,
   ]);
-  const overlayRoot = useModelPickerOverlays(Boolean(modelPicker) && open);
+  const hasPickerContent = Boolean(
+    modelPicker?.mountHeader ||
+      modelPicker?.displayContentByModelId ||
+      modelPicker?.mountItemDetails,
+  );
+  const overlayRoot = useModelPickerOverlays(hasPickerContent && open);
+  const manageModels = modelPicker?.onManageModels;
   const isHostOverlayEvent = (event: Event) =>
     isModelPickerOverlayEvent(overlayRoot, event);
   const hasRichItems =
@@ -1129,6 +1136,24 @@ function ToolbarPopover({
         onToggleSort={toggleSortMode}
       />
       {dropdownItems}
+      {pickerContext && manageModels && (
+        <div className="-mx-2 mt-1 shrink-0 border-t px-2 pt-1">
+          <Button
+            type="button"
+            variant="ghost"
+            className="w-full justify-start gap-2 px-2 text-xs font-normal text-muted-foreground pointer-coarse:min-h-11"
+            onClick={() => {
+              handoffRef.current = true;
+              hoverCard.dismissHoverCard();
+              onOpenChange(false);
+              manageModels(pickerContext);
+            }}
+          >
+            <SettingsIcon className="size-3.5" aria-hidden="true" />
+            {t('model.manage')}
+          </Button>
+        </div>
+      )}
     </>
   );
 
@@ -1157,6 +1182,10 @@ function ToolbarPopover({
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
+            if (handoffRef.current) {
+              handoffRef.current = false;
+              return;
+            }
             if (modePopover && selectionRef.current) {
               selectionRef.current = false;
               onSelectCloseAutoFocus?.();

@@ -4181,6 +4181,7 @@ export const ZH: Messages = {
   'model.unavailable': '模型列表暂不可用，将使用守护进程默认模型。',
   'model.none': '没有可用模型',
   'model.select': '选择模型',
+  'model.manage': '模型管理',
   'model.favorites': '收藏',
   'model.recent': '最近使用',
   'model.pin': '收藏模型',

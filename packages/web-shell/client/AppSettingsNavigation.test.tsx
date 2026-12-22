@@ -4,6 +4,27 @@ import { act } from 'react';
 import { clickSubmit, flush, renderApp, testState } from './test/app-fixture';
 
 describe('App settings navigation and Daemon cross-links', () => {
+  it('opens the Model settings category from the standalone picker', async () => {
+    const { container } = renderApp({}, undefined, true, true);
+    try {
+      await flush();
+      const manage = testState.latestModelPicker?.onManageModels;
+      expect(manage).toBeDefined();
+      await act(async () =>
+        manage!({ composerId: 'main', language: 'en', theme: 'light' }),
+      );
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeTruthy();
+      expect(testState.latestSettingsInitialCategory).toBe('Model');
+      expect(window.location.pathname).toBe('/settings');
+      expect(window.location.search).toBe('?category=Model');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
   it('hydrates /settings?category=Daemon&scope=user, syncs switches via replaceState, and cross-links Daemon Status and Settings', async () => {
     window.history.replaceState(
       null,
