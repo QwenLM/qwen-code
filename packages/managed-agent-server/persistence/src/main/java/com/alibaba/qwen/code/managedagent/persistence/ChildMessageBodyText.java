@@ -3,9 +3,11 @@ package com.alibaba.qwen.code.managedagent.persistence;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaRows;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -37,7 +39,7 @@ final class ChildMessageBodyText {
         if (rows.isEmpty()) {
             throw new IllegalStateException(UNAVAILABLE);
         }
-        return resolveBody(objects, rows.getFirst());
+        return resolveBody(objects, rows.getFirst(), () -> {});
     }
 
     /**
@@ -79,7 +81,7 @@ final class ChildMessageBodyText {
      * caller treats exactly like a failed single read.
      */
     static Map<String, String> readBodies(JdbcTemplate jdbc, ToolPublicationObjectStore objects,
-            String tenantId, List<BodyRef> refs, int timeoutSeconds) {
+            String tenantId, List<BodyRef> refs, int timeoutSeconds, Clock clock, long deadlineMillis) {
         Map<String, String> bodies = new LinkedHashMap<>();
         if (refs.isEmpty()) {
             return bodies;
@@ -110,14 +112,20 @@ final class ChildMessageBodyText {
                 return;
             }
             try {
-                bodies.put(key, resolveBody(objects, row));
+                bodies.put(key, resolveBody(objects, row, () -> {}));
             } catch (IllegalStateException unavailable) {
                 // Same outcome as a failed single read: caller skips the candidate.
             }
         });
+        Runnable deadlineGuard = () -> {
+            if (clock != null && clock.millis() >= deadlineMillis) {
+                throw new QueryTimeoutException("Session content external body read exceeded deadline");
+            }
+        };
         for (PendingExternalBody candidate : external) {
+            deadlineGuard.run();
             try {
-                bodies.put(candidate.key(), resolveBody(objects, candidate.row()));
+                bodies.put(candidate.key(), resolveBody(objects, candidate.row(), deadlineGuard));
             } catch (IllegalStateException unavailable) {
                 // Same outcome as a failed single read: caller skips the candidate.
             }
@@ -159,7 +167,7 @@ final class ChildMessageBodyText {
         return "OSS_OBJECT".equals(storageKind) && objectKey != null && hasObjectStore;
     }
 
-    private static String resolveBody(ToolPublicationObjectStore objects, BodyRow row) {
+    private static String resolveBody(ToolPublicationObjectStore objects, BodyRow row, Runnable guard) {
         if (!hasReadableMetadata(row.state(), row.kind(), row.schemaVersion(), row.deletionOperationRef())) {
             throw new IllegalStateException(UNAVAILABLE);
         }
@@ -175,7 +183,7 @@ final class ChildMessageBodyText {
                 throw new IllegalStateException(UNAVAILABLE);
             }
             bytes = ProjectedMessageParts.readExternalObjectBytes(objects, row.objectKey(),
-                    row.byteLength(), row.sha256(), UNAVAILABLE, UNAVAILABLE);
+                    row.byteLength(), row.sha256(), UNAVAILABLE, UNAVAILABLE, guard);
         } else {
             throw new IllegalStateException(UNAVAILABLE);
         }

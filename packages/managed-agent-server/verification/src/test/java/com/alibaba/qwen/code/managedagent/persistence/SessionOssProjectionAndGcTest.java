@@ -81,7 +81,7 @@ class SessionOssProjectionAndGcTest {
 
     @Test
     void largeProjectedMessageWritesToOssAndReadsAcrossPageHandoffRelayAndSearch() {
-        ManagedAgentProperties properties = ossEnabledProperties("proj-oss/");
+        ManagedAgentProperties properties = ossEnabledProperties("proj-oss");
         ManagedAgentStore store = agentStore(jdbc, properties, objects);
         ManagedAgentStore inlineOnlyStore = agentStore(jdbc, properties, null);
         String session = createSession(store, "create-oss-msg");
@@ -253,6 +253,25 @@ class SessionOssProjectionAndGcTest {
 
         appendDelta(store, session, "turn-1", "big", "b", "ev-2");
         tx.execute(status -> store.materializeNextBatch(TENANT, session, 100));
+        // Read-modify-write on an already-externalized OSS_OBJECT body merges cleanly.
+        var merged = tx.execute(status -> store.findMessagePage(TENANT, session, null, 10, false, 0));
+        assertThat(merged.items()).singleElement().satisfies(item ->
+                assertThat(item.content()).singleElement().satisfies(part ->
+                        assertThat(part.text()).isEqualTo("a".repeat(70_000) + "b")));
+
+        // Still-referenced and foreign-intent OSS_OBJECT rows are never deleted by the projection collector.
+        String currentId = resourceIdOf(bodyRef(session, "big"));
+        String currentKey = text(jdbc.queryForObject(
+                "SELECT object_key FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                Object.class, TENANT, session, currentId));
+        makeProjectionDue(session, currentId);
+        String foreignId = "foreign-proj-oss";
+        String foreignKey = "proj-gc/foreign/u1";
+        String foreignIntent = ManagedIdentityRefs.ref(ManagedIdentityRefs.OPERATION_REF_BYTES, "other-gc", foreignId);
+        objects.putIfAbsent(foreignKey, "foreign-bytes".getBytes(StandardCharsets.UTF_8));
+        insertOssResource(session, foreignId, "managed-message-parts",
+                "foreign-bytes".getBytes(StandardCharsets.UTF_8), foreignKey, "REFERENCED", foreignIntent);
+        makeProjectionDue(session, foreignId);
 
         // Active read lease protects the released OSS_OBJECT.
         var retention = new ToolPublicationRetentionStore(jdbc, manager);
@@ -300,7 +319,24 @@ class SessionOssProjectionAndGcTest {
                 ManagedProjectionResourceCollector.deletionIntentRef(TENANT, session, replacedId));
         assertThat(objects.keys()).contains(replacedKey);
 
-        // Retry completes cleanly outside DB transactions and marks COLLECTED.
+        // Retry MUST re-check active read lease and is_recovery_protected even after deletion intent was stamped (R1-1).
+        try (var retryLease = retention.read(TENANT, session)) {
+            makeProjectionDue(session, replacedId);
+            assertThat(collector.runOnce()).isFalse();
+            retryLease.check();
+            assertThat(resourceState(session, replacedId)).isEqualTo("REFERENCED");
+            assertThat(objects.keys()).contains(replacedKey);
+        }
+        jdbc.update("UPDATE ma_session SET is_recovery_protected = TRUE WHERE tenant_id = ? AND session_id = ?",
+                TENANT, session);
+        makeProjectionDue(session, replacedId);
+        assertThat(collector.runOnce()).isFalse();
+        assertThat(resourceState(session, replacedId)).isEqualTo("REFERENCED");
+        assertThat(objects.keys()).contains(replacedKey);
+        jdbc.update("UPDATE ma_session SET is_recovery_protected = FALSE WHERE tenant_id = ? AND session_id = ?",
+                TENANT, session);
+
+        // Retry completes cleanly outside DB transactions and marks COLLECTED; referenced & foreign-intent rows stay intact.
         makeProjectionDue(session, replacedId);
         assertThat(collector.runOnce()).isTrue();
         assertThat(observedConnections).containsExactly(0, 0);
@@ -308,7 +344,11 @@ class SessionOssProjectionAndGcTest {
         assertThat(jdbc.queryForObject(
                 "SELECT retention_until FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
                 Long.class, TENANT, session, replacedId)).isNull();
-        assertThat(objects.keys()).doesNotContain(replacedKey);
+        assertThat(objects.keys()).doesNotContain(replacedKey).contains(currentKey, foreignKey);
+        assertThat(jdbc.queryForObject(
+                "SELECT retention_until FROM ma_resource WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                Long.class, TENANT, session, currentId)).isNull();
+        assertThat(resourceState(session, foreignId)).isEqualTo("REFERENCED");
     }
 
     @Test
@@ -401,6 +441,40 @@ class SessionOssProjectionAndGcTest {
                 "REFERENCED",
                 ManagedProjectionResourceCollector.deletionIntentRef(TENANT, session, "res-5-handoff"));
 
+        // Seed protected OSS_OBJECT shapes that selectPage and markCollectionCompleted must leave untouched.
+        byte[] protectedBytes = "protected-oss-bytes".getBytes(StandardCharsets.UTF_8);
+        String foreignKey = "session-resources/" + TENANT + "/" + session + "/res-6-foreign/u5";
+        String versionedKey = "session-resources/" + TENANT + "/" + session + "/res-7-ver/u6";
+        String encryptedKey = "session-resources/" + TENANT + "/" + session + "/res-8-enc/u7";
+        String pubSlotKey = "session-resources/" + TENANT + "/" + session + "/res-9-pubslot/u8";
+        String quarantinedKey = "session-resources/" + TENANT + "/" + session + "/res-a-quar/u9";
+        for (String key : List.of(foreignKey, versionedKey, encryptedKey, pubSlotKey, quarantinedKey)) {
+            objects.putIfAbsent(key, protectedBytes);
+        }
+        String foreignOp = ManagedIdentityRefs.ref(ManagedIdentityRefs.OPERATION_REF_BYTES, "other-op", session);
+        insertOssResource(session, "res-6-foreign", "managed-message", protectedBytes, foreignKey,
+                "PUBLISHED", foreignOp);
+        insertOssResource(session, "res-7-ver", "managed-message", protectedBytes, versionedKey, "PUBLISHED", null);
+        jdbc.update("UPDATE ma_resource SET object_version_id = ? WHERE tenant_id = ? AND session_id = ?"
+                        + " AND resource_id = 'res-7-ver'", ManagedSchemaKeys.identity("v1"), TENANT, session);
+        insertOssResource(session, "res-8-enc", "managed-message", protectedBytes, encryptedKey, "PUBLISHED", null);
+        jdbc.update("UPDATE ma_resource SET encryption_key_id = ? WHERE tenant_id = ? AND session_id = ?"
+                        + " AND resource_id = 'res-8-enc'", ManagedSchemaKeys.identity("kms-1"), TENANT, session);
+        insertOssResource(session, "res-9-pubslot", "managed-message", protectedBytes, pubSlotKey, "PUBLISHED", null);
+        jdbc.update("UPDATE ma_resource SET scope_ref = ?, publication_id = 'pub-1', slot_key = 'slot-1',"
+                        + " capture_state = 'VERIFIED' WHERE tenant_id = ? AND session_id = ?"
+                        + " AND resource_id = 'res-9-pubslot'",
+                ManagedSchemaKeys.identity(ManagedIdentityRefs.publicationScopeRef(TENANT, "workspace-1", session)),
+                TENANT, session);
+        insertOssResource(session, "res-a-quar", "managed-message", protectedBytes, quarantinedKey,
+                "QUARANTINED", null);
+        jdbc.update("INSERT INTO ma_resource (tenant_id, workspace_id, session_id, resource_id, kind,"
+                        + " schema_version, byte_length, sha256, storage_kind, object_key, state,"
+                        + " gmt_create, last_verified_at) VALUES (?, 'workspace-1', ?, 'res-b-nullkey',"
+                        + " 'managed-message', 1, ?, ?, 'OSS_OBJECT', NULL, 'PUBLISHED', "
+                        + ManagedSchemaTime.SQL_NOW + ", " + ManagedSchemaTime.SQL_NOW + ")",
+                TENANT, session, protectedBytes.length, ToolPublicationContract.sha256(protectedBytes));
+
         String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, TENANT, session);
         jdbc.update("UPDATE ma_session_head SET compacted_through_revision = 0"
                         + " WHERE tenant_id = ? AND session_id = ?", TENANT, session);
@@ -427,7 +501,8 @@ class SessionOssProjectionAndGcTest {
         makeSessionGcDue(session);
         assertThat(mysqlCollector.runOnce()).isFalse();
         assertThat(sessionGcBlocker(session)).isEqualTo("external_storage_present");
-        assertThat(objects.keys()).containsExactlyInAnyOrder(refKey, pubKey, handoffKey);
+        assertThat(objects.keys()).contains(refKey, pubKey, handoffKey, foreignKey, versionedKey,
+                encryptedKey, pubSlotKey, quarantinedKey);
 
         // 2. Full collector without object store blocks with session_resource_object_store_unavailable.
         var noObjectsCollector = new SessionResourceCollectionCollector(jdbc, manager, gcProperties());
@@ -442,7 +517,8 @@ class SessionOssProjectionAndGcTest {
         makeSessionGcDue(session);
         assertThat(guardCollector.runOnce()).isFalse();
         assertThat(sessionGcBlocker(session)).isEqualTo("recovery_active");
-        assertThat(objects.keys()).containsExactlyInAnyOrder(refKey, pubKey, handoffKey);
+        assertThat(objects.keys()).contains(refKey, pubKey, handoffKey, foreignKey, versionedKey,
+                encryptedKey, pubSlotKey, quarantinedKey);
         jdbc.update("UPDATE ma_operation SET state = 'SUCCEEDED' WHERE operation_ref = ?",
                 ManagedSchemaKeys.identity(recoveryOp));
 
@@ -481,14 +557,22 @@ class SessionOssProjectionAndGcTest {
         assertThat(objects.keys()).doesNotContain(refKey).contains(pubKey, handoffKey);
         assertThat(isGcCompleted(session)).isFalse();
 
-        // Retry pass completes deletion of all OSS resources, counts exact bytes without double-counting, and settles.
+        // Retry pass completes deletion of all collectible OSS resources without touching protected shapes.
         makeSessionGcDue(session);
         assertThat(fullCollector.runOnce()).isTrue();
         assertThat(observedConnections).containsOnly(0);
-        assertThat(objects.keys()).isEmpty();
+        assertThat(objects.keys()).containsExactlyInAnyOrder(
+                foreignKey, versionedKey, encryptedKey, pubSlotKey, quarantinedKey);
         for (String id : List.of("res-1-inline", "res-2-ref", "res-3-pub", "res-4-alloc", "res-5-handoff")) {
             assertThat(resourceState(session, id)).isEqualTo("COLLECTED");
         }
+        for (String id : List.of("res-6-foreign", "res-7-ver", "res-8-enc", "res-9-pubslot", "res-b-nullkey")) {
+            assertThat(resourceState(session, id)).isEqualTo("PUBLISHED");
+        }
+        assertThat(resourceState(session, "res-a-quar")).isEqualTo("QUARANTINED");
+        assertThat(text(jdbc.queryForObject("SELECT deletion_operation_ref FROM ma_resource WHERE tenant_id = ?"
+                + " AND session_id = ? AND resource_id = 'res-6-foreign'", Object.class, TENANT, session)))
+                .isEqualTo(foreignOp);
         long expectedBytes = inlineBytes.length + referencedBytes.length + publishedBytes.length
                 + allocatedBytes.length + handedOffBytes.length;
         assertThat(sessionGcCollectedBytes(session)).isEqualTo(expectedBytes);

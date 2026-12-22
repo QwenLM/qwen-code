@@ -393,7 +393,8 @@ final class AgentSessionContentSearch {
             Map<String, String> bodies;
             try {
                 bodies = ChildMessageBodyText.readBodies(
-                        jdbc, objects, tenantId, batchRefs, statementTimeoutSeconds(deadlineMillis));
+                        jdbc, objects, tenantId, batchRefs, statementTimeoutSeconds(deadlineMillis),
+                        clock, deadlineMillis);
             } catch (QueryTimeoutException timeout) {
                 LOG.debug("Session content body read ran out of budget for tenant {}", tenantId, timeout);
                 return true;

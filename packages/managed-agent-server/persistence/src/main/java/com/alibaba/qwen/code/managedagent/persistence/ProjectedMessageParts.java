@@ -13,6 +13,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
+import org.springframework.dao.QueryTimeoutException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -128,12 +129,21 @@ final class ProjectedMessageParts {
 
     static byte[] readExternalObjectBytes(ToolPublicationObjectStore objects, String objectKey,
             long expectedLength, String expectedSha256, String unavailableMessage, String mismatchMessage) {
+        return readExternalObjectBytes(objects, objectKey, expectedLength, expectedSha256,
+                unavailableMessage, mismatchMessage, () -> {});
+    }
+
+    static byte[] readExternalObjectBytes(ToolPublicationObjectStore objects, String objectKey,
+            long expectedLength, String expectedSha256, String unavailableMessage, String mismatchMessage,
+            Runnable guard) {
         if (objects == null || objectKey == null || expectedLength < 0 || expectedLength > Integer.MAX_VALUE - 1) {
             throw new IllegalStateException(unavailableMessage);
         }
         byte[] bytes;
-        try (InputStream stream = objects.open(objectKey, () -> {})) {
+        try (InputStream stream = objects.open(objectKey, guard)) {
             bytes = stream.readNBytes((int) expectedLength + 1);
+        } catch (QueryTimeoutException timeout) {
+            throw timeout;
         } catch (IOException | RuntimeException error) {
             throw new IllegalStateException(unavailableMessage, error);
         }
@@ -161,7 +171,6 @@ final class ProjectedMessageParts {
         if (useOss) {
             uploadedKey = ossPrefix(settings) + "message-parts/" + scopeKey + "/" + ownerHash + "/"
                     + revision + "/" + digest + "/" + UUID.randomUUID();
-            objects.putIfAbsent(uploadedKey, bytes);
             if (TransactionSynchronizationManager.isSynchronizationActive()) {
                 String keyToClean = uploadedKey;
                 TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
@@ -177,6 +186,9 @@ final class ProjectedMessageParts {
         }
         boolean inserted = false;
         try {
+            if (useOss) {
+                objects.putIfAbsent(uploadedKey, bytes);
+            }
             try {
                 if (useOss) {
                     jdbc.update(
@@ -305,11 +317,12 @@ final class ProjectedMessageParts {
     }
 
     private static void deleteQuietly(ToolPublicationObjectStore objects, String objectKey, AtomicBoolean cleaned) {
-        if (objects == null || objectKey == null || !cleaned.compareAndSet(false, true)) {
+        if (objects == null || objectKey == null || cleaned.get()) {
             return;
         }
         try {
             objects.deleteIfPresent(objectKey);
+            cleaned.set(true);
         } catch (RuntimeException error) {
             LOG.warn("Best-effort cleanup of uncommitted message body object {} failed", objectKey, error);
         }

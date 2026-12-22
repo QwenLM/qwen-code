@@ -154,9 +154,16 @@ public class ManagedProjectionResourceCollector {
             if (!intent.equals(candidate.deletionOperationRef())) {
                 return CollectionStep.NONE;
             }
+            if (hasReferences(tenant, session, resourceId)) {
+                clearRetention(tenant, session, resourceId);
+                return CollectionStep.NONE;
+            }
+            if (isProtected(tenant, session) || objects == null) {
+                deferRetention(tenant, session, resourceId);
+                return CollectionStep.NONE;
+            }
             deferRetention(tenant, session, resourceId);
-            return objects == null ? CollectionStep.NONE
-                    : CollectionStep.external(candidate.objectKey(), intent);
+            return CollectionStep.external(candidate.objectKey(), intent);
         }
         if (hasReferences(tenant, session, resourceId)) {
             clearRetention(tenant, session, resourceId);
