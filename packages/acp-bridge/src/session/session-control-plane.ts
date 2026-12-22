@@ -57,6 +57,7 @@ import {
 } from './session-title-suggestion.js';
 import { randomUUID } from 'node:crypto';
 import { ModelTurnBoundary } from './model-turn-boundary.js';
+import * as desktopProject from '../desktop-project-permission.js';
 import { forwardPrompt } from '../channel/channel-connection.js';
 import * as modelSwitch from './model-switch-guard.js';
 import * as path from 'node:path';
@@ -1111,6 +1112,7 @@ interface SessionEntry {
   retryAllowed: boolean;
   /** Prompt id whose `prompt_cancelled` event has already been broadcast. */
   cancelBroadcastPromptId?: string;
+  activeDesktopProjectPrompt?: true;
   /** Whether an id-less idle cancellation has already been broadcast. */
   cancelBroadcastWithoutPrompt?: boolean;
   /**
@@ -3726,6 +3728,7 @@ export function createSessionControlPlane(
     entry.events.setEventDetailMode('full');
     delete entry.activePromptId;
     delete entry.activePromptOriginatorClientId;
+    delete entry.activeDesktopProjectPrompt;
     if (entry.promptActive) {
       entry.promptActive = false;
       entry.modelBoundary.drain(entry);
@@ -4919,6 +4922,10 @@ export function createSessionControlPlane(
         entry.sessionId,
         clientId,
       );
+      permissionMediator.cancelDesktopProjectApprovalsForClient?.(
+        entry.sessionId,
+        clientId,
+      );
     }
   };
 
@@ -5234,6 +5241,7 @@ export function createSessionControlPlane(
       },
       opts.onUpdateAutofixWatch,
       opts.onSessionReference,
+      opts.previewDesktopProject,
     );
     const connection = harness.createConnection(client, channel);
     // Add to `aliveChannels` + register the `channel.exited` handler
@@ -5448,6 +5456,7 @@ export function createSessionControlPlane(
     initialRuntimeEpoch,
     runtimeEpochSource,
     delegateReadTextFileToClient,
+    desktopProject: Boolean(opts.previewDesktopProject),
     ...(stagingEnabled
       ? { getSameHostStaging: () => staging.getCapability() }
       : {}),
@@ -7383,6 +7392,11 @@ export function createSessionControlPlane(
     originatorClientId: string | undefined,
   ): void => {
     entry.currentApprovalMode = payload.next;
+    if (payload.next === 'plan') {
+      permissionMediator.cancelDesktopProjectApprovalsForSession?.(
+        entry.sessionId,
+      );
+    }
     entry.planExecutionMode =
       payload.next === 'plan' ? payload.planExecutionMode : undefined;
     syncRestoreStateApprovalMode(entry, payload.next, entry.planExecutionMode);
@@ -12394,6 +12408,12 @@ export function createSessionControlPlane(
                 entry.promptActive = true;
                 statusCache.onPromptStart(entry.events);
                 entry.activePromptId = pendingEntry.promptId;
+                desktopProject.resolveDesktopProjectPromptEligibility(
+                  entry,
+                  opts.previewDesktopProject,
+                  context,
+                  isPromotedMidTurn || isContinue || requestedRetry,
+                );
                 entry.artifacts.resolveTurnOrder(pendingEntry.promptId);
                 delete entry.cancelBroadcastWithoutPrompt;
                 clearSessionRetryStatus(entry);
@@ -13130,6 +13150,7 @@ export function createSessionControlPlane(
         optionId,
         receivedAtMs: Date.now(),
         fromLoopback: context?.fromLoopback ?? false,
+        ...desktopProject.desktopVoteContext(context),
         ...(voterMetadata ? { metadata: voterMetadata } : {}),
       });
       switch (outcome.kind) {

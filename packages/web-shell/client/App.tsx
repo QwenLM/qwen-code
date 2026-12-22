@@ -929,7 +929,7 @@ import type {
 } from './adapters/types';
 import {
   isBackgroundSubAgentToolCall,
-  isNamedSubSessionApproval,
+  requiresExplicitToolApproval,
 } from './adapters/toolClassification';
 import {
   getAgentToolsForPlan,
@@ -17663,7 +17663,7 @@ export function App({
           !planMode &&
           approval &&
           !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
+          !requiresExplicitToolApproval(approval) &&
           (modeId === 'yolo' ||
             (modeId === 'auto-edit' && isEditToolPermission(approval)))
         ) {

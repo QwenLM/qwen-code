@@ -386,6 +386,8 @@ import {
   DAEMON_APPROVAL_MODE_BEFORE_START_META_KEY,
   DAEMON_INPUT_ANNOTATIONS_META_KEY,
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
+  DESKTOP_PROJECT_RESULT_META_KEY,
+  CREATE_PROJECT_TOOL_NAME,
   DAEMON_PROMPT_DISPLAY_TEXT_META_KEY,
   DAEMON_ATTACHMENT_CONTEXT_META_KEY,
   DAEMON_ATTACHMENT_PATH_META_KEY,
@@ -623,6 +625,7 @@ import {
 import {
   buildPermissionRequestContent,
   interactionMetaFields,
+  permissionFailureHint,
   type PermissionPersistencePolicy,
   resolvePermissionOutcome,
   stripFallbackQuestionData,
@@ -17182,7 +17185,7 @@ export class Session implements SessionContext {
                       )}. The command was not run; Plan mode remains active.`
                     : `Permission request failed for "${toolName}": ${this.#formatError(
                         error,
-                      )}`;
+                      )}${permissionFailureHint(error)}`;
                 return earlyErrorResponse(
                   new Error(
                     wasAborted
@@ -17208,6 +17211,12 @@ export class Session implements SessionContext {
 
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers,
+                ...(toolName === CREATE_PROJECT_TOOL_NAME
+                  ? {
+                      hostResult:
+                        output._meta?.[DESKTOP_PROJECT_RESULT_META_KEY],
+                    }
+                  : {}),
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:

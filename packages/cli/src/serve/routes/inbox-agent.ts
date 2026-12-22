@@ -11,7 +11,6 @@ import { createPrimaryRuntimeCredentialGate } from '../auth.js';
 import {
   createInboxAutopilot,
   createInboxAutopilotTargetValidator,
-  resolveInboxAutopilotConfig,
   type InboxAutopilotConfig,
   type InboxAutopilotHandle,
 } from '../inbox/autopilot.js';
@@ -146,6 +145,7 @@ export function registerInboxAgentRoutes(
     );
   const baseExecutorDeps =
     deps.executorDeps ?? createFailClosedExecutorDeps(deps.events);
+  const autopilotDeps = deps.autopilot;
   const validateAutopilotTarget = createInboxAutopilotTargetValidator({
     events: deps.events,
     trustedWorkspaceIds,
@@ -159,18 +159,13 @@ export function registerInboxAgentRoutes(
       return inspect(target);
     },
     now: () => {
-      const autopilotNow = deps.autopilot?.now;
+      const autopilotNow = autopilotDeps?.now;
       if (autopilotNow) return autopilotNow();
       const executorNow = deps.executorDeps?.now;
       if (executorNow) return executorNow();
       return Date.now();
     },
-    settleMs: () =>
-      resolveInboxAutopilotConfig(deps.autopilot?.getConfig()).settleMs,
-    isEnabled: () =>
-      deps.autopilot
-        ? resolveInboxAutopilotConfig(deps.autopilot.getConfig()).enabled
-        : true,
+    ...(autopilotDeps ? { getConfig: () => autopilotDeps.getConfig() } : {}),
   });
   const executor = createInboxActionExecutor({
     ...baseExecutorDeps,

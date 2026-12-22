@@ -30,7 +30,7 @@ const settings = (general: unknown, experimental: unknown = {}) =>
   ({ merged: { general, experimental } }) as unknown as LoadedSettings;
 
 describe('display translation settings', () => {
-  it('reads the three targets and nothing else', () => {
+  it('reads the four targets and nothing else', () => {
     expect(
       displayTranslationTarget(settings({ displayLanguage: 'zh-CN' })),
     ).toBe('zh-CN');
@@ -40,7 +40,17 @@ describe('display translation settings', () => {
     expect(displayTranslationTarget(settings({ displayLanguage: 'ru' }))).toBe(
       'ru',
     );
-    for (const displayLanguage of ['off', 'fr', 'zh', 'ru-RU', undefined]) {
+    expect(displayTranslationTarget(settings({ displayLanguage: 'ja' }))).toBe(
+      'ja',
+    );
+    for (const displayLanguage of [
+      'off',
+      'fr',
+      'zh',
+      'ru-RU',
+      'ja-JP',
+      undefined,
+    ]) {
       expect(
         displayTranslationTarget(settings({ displayLanguage })),
       ).toBeUndefined();
@@ -321,6 +331,34 @@ describe('translateDisplayText', () => {
     ).resolves.toBe('Запустите тесты.');
     expect(complete).toHaveBeenCalledTimes(2);
     expect(complete.mock.calls[0][0].system).toContain('into Russian');
+  });
+
+  it('translates English into Japanese and leaves Japanese alone', async () => {
+    const complete = answer('テストを実行してください。');
+    await expect(
+      translateDisplayText('Run the tests.', 'ja', complete, signal),
+    ).resolves.toBe('テストを実行してください。');
+    await expect(
+      translateDisplayText(
+        'テストを実行してください。',
+        'ja',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    await expect(
+      translateDisplayText('先看看这个文件。', 'ja', complete, signal),
+    ).resolves.toBe('テストを実行してください。');
+    await expect(
+      translateDisplayText(
+        '```ts\nconst answer = 42;\n```\n`npm test`',
+        'ja',
+        complete,
+        signal,
+      ),
+    ).resolves.toBeUndefined();
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[0][0].system).toContain('into Japanese');
   });
 
   it.each([

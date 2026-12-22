@@ -13,6 +13,7 @@ import type {
 } from '@qwen-code/sdk/daemon/types';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../turns.js';
 import {
+  WORKSPACE_REGISTRATION_CHANGED_EVENT,
   asKnownDaemonEvent,
   isModLogData,
   isSettingsChangedData,
@@ -441,6 +442,7 @@ export function normalizeDaemonEvent(
       return normalizeApprovalModeChanged(event, base);
 
     // ── Workspace events ──────────────────────────────────────
+    case WORKSPACE_REGISTRATION_CHANGED_EVENT:
     case 'git_branch_changed':
       return [];
 
