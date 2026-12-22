@@ -504,11 +504,17 @@ export function PrPanelChangesSection({
                 className={styles.filesViewedSummary}
                 data-testid="pr-panel-files-viewed-count"
               >
-                {t('prPanel.files.viewedCount', {
-                  viewed: viewedCount,
-                  total:
-                    filesState.data.files.length + filesState.data.hiddenCount,
-                })}
+                {t(
+                  filesState.data.hiddenCount > 0
+                    ? 'prPanel.files.viewedCountPartial'
+                    : 'prPanel.files.viewedCount',
+                  {
+                    viewed: viewedCount,
+                    total:
+                      filesState.data.files.length +
+                      filesState.data.hiddenCount,
+                  },
+                )}
               </span>
             )}
             <span className={styles.statAdded}>

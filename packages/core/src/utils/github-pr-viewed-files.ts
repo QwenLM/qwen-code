@@ -312,7 +312,7 @@ function classifyViewedGraphqlError(error: GraphqlErrorInfo): {
   if (
     error.types.includes('FORBIDDEN') ||
     error.types.includes('UNAUTHORIZED') ||
-    /forbidden|resource not accessible|insufficient|must have|not authorized|requires authentication|bad credentials|read[- ]only|viewer cannot/i.test(
+    /forbidden|resource not accessible|insufficient|must have|not authorized|not have permission|permission denied|requires authentication|bad credentials|read[- ]only|viewer cannot/i.test(
       error.message,
     )
   ) {
@@ -321,7 +321,7 @@ function classifyViewedGraphqlError(error: GraphqlErrorInfo): {
   if (
     error.types.includes('UNPROCESSABLE') ||
     error.types.includes('INVALID_INPUT') ||
-    /unprocessable|validation failed|is not a valid|does not exist in pull request|invalid path/i.test(
+    /unprocessable|validation failed|is not a valid|does not exist in pull request|filepath must be part of pull request|invalid path/i.test(
       error.message,
     )
   ) {
@@ -499,6 +499,8 @@ export function mergeGitHubPullRequestViewedFiles(
     if (file.viewedState !== undefined) matchedCount += 1;
   }
 
+  // An empty file list is intentionally `available`: the read succeeded and no
+  // file's viewed state is unknown.
   const viewedStateStatus: GitHubPullRequestViewedStateStatus =
     mergedFiles.length === 0 || matchedCount === mergedFiles.length
       ? 'available'
@@ -646,7 +648,16 @@ export async function fetchGitHubPullRequestViewedFiles(
     if (prNodeId === undefined) {
       prNodeId = page.prNodeId;
       headSha = page.headSha;
-      if (page.url) resolvedUrl = page.url;
+      if (page.url) {
+        const pageTarget = parseGitHubPullRequestTarget(page.url);
+        if (
+          pageTarget &&
+          pageTarget.number === target.number &&
+          pageTarget.host.toLowerCase() === target.host.toLowerCase()
+        ) {
+          resolvedUrl = page.url;
+        }
+      }
     } else {
       if (page.prNodeId !== prNodeId) {
         return {

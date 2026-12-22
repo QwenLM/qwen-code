@@ -82,6 +82,7 @@ export const PR_PANEL_MESSAGES_EN: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.failed': 'Failed to post comment.',
   'prPanel.files.viewedCount': (v) =>
     `${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0} viewed`,
+  'prPanel.files.viewedCountPartial': (v) => `${v?.['viewed'] ?? 0} viewed`,
   'prPanel.files.markViewedAria': (v) => `Mark ${v?.['path'] ?? ''} as viewed`,
   'prPanel.files.unmarkViewedAria': (v) =>
     `Mark ${v?.['path'] ?? ''} as unviewed`,
@@ -166,6 +167,7 @@ export const PR_PANEL_MESSAGES_ZH: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.failed': '发表评论失败。',
   'prPanel.files.viewedCount': (v) =>
     `已阅 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已阅 ${v?.['viewed'] ?? 0}`,
   'prPanel.files.markViewedAria': (v) => `将 ${v?.['path'] ?? ''} 标记为已阅`,
   'prPanel.files.unmarkViewedAria': (v) =>
     `取消 ${v?.['path'] ?? ''} 的已阅标记`,
@@ -250,6 +252,7 @@ export const PR_PANEL_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.failed': '發表評論失敗。',
   'prPanel.files.viewedCount': (v) =>
     `已閱 ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `已閱 ${v?.['viewed'] ?? 0}`,
   'prPanel.files.markViewedAria': (v) => `將 ${v?.['path'] ?? ''} 標記為已閱`,
   'prPanel.files.unmarkViewedAria': (v) =>
     `取消 ${v?.['path'] ?? ''} 的已閱標記`,
@@ -338,6 +341,8 @@ export const PR_PANEL_MESSAGES_RU: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.failed': 'Не удалось отправить комментарий.',
   'prPanel.files.viewedCount': (v) =>
     `Просмотрено ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) =>
+    `Просмотрено ${v?.['viewed'] ?? 0}`,
   'prPanel.files.markViewedAria': (v) =>
     `Отметить ${v?.['path'] ?? ''} как просмотренный`,
   'prPanel.files.unmarkViewedAria': (v) =>
@@ -426,6 +431,7 @@ export const PR_PANEL_MESSAGES_AR: Record<string, MessageEntry> = {
   'prPanel.discussion.composer.failed': 'فشل نشر التعليق.',
   'prPanel.files.viewedCount': (v) =>
     `تمت معاينة ${v?.['viewed'] ?? 0}/${v?.['total'] ?? 0}`,
+  'prPanel.files.viewedCountPartial': (v) => `تمت معاينة ${v?.['viewed'] ?? 0}`,
   'prPanel.files.markViewedAria': (v) => `تحديد ${v?.['path'] ?? ''} كمُعايَن`,
   'prPanel.files.unmarkViewedAria': (v) =>
     `إلغاء تحديد ${v?.['path'] ?? ''} كمُعايَن`,

@@ -54,7 +54,7 @@ Both endpoints belong to **`selected-runtime`** ownership (resolved strictly via
 
 - Keeps `PrPanelSections.tsx` free of runtime daemon imports and preserves the managed-host bundle's zero-daemon boundary.
 - **Space-cost discipline**: adds no extra toolbar or full-width banner.
-  - Inline inside `.filesSummary`, shows a compact `{viewed}/{total}` counter only when at least one file is viewed.
+  - Inline inside `.filesSummary`, shows a compact `{viewed}/{total}` counter only when at least one file is viewed; when `hiddenCount > 0` (more than 300 files, whose tail viewed state was not fetched), it omits the denominator (`{viewed} viewed`) so hidden rows are never implied unviewed.
   - Inside each `.fileRow`, renders a compact `role="checkbox"` toggle when `workspace_github_pr_viewed_files` is advertised (20px visual target on desktop, 44px touch target on narrow/coarse viewports).
   - Visually de-emphasizes `VIEWED` rows (muted opacity) and renders a compact inline `Changed` (`DISMISSED`) badge with tooltip explaining the file changed since it was last viewed.
 - **Optimistic update & rollback**:

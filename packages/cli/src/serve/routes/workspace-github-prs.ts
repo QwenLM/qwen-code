@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import type { Application, RequestHandler } from 'express';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
@@ -50,7 +51,6 @@ import {
   enrichPullRequestsWithPrWatchState,
   resolvePrWatchLookupDirs,
 } from './workspace-github-prs-enrichment.js';
-import { envFingerprintForGh } from './workspace-github-pr-viewed.js';
 import type { PrWatchUiDirOptions } from '../server/pr-watch-store.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
@@ -59,6 +59,29 @@ const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
 const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
 const PR_LIST_LIMIT_PATTERN = /^[1-9]\d{0,2}$/;
 const debugLogger = createDebugLogger('GITHUB_PRS');
+
+function envFingerprintForGh(
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string {
+  const effective = env ?? {};
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        effective['GH_HOST'] ?? '',
+        effective['GH_REPO'] ?? '',
+        effective['GH_TOKEN'] ?? '',
+        effective['GITHUB_TOKEN'] ?? '',
+        effective['GH_ENTERPRISE_TOKEN'] ?? '',
+        effective['GITHUB_ENTERPRISE_TOKEN'] ?? '',
+        effective['GH_CONFIG_DIR'] ?? '',
+        effective['XDG_CONFIG_HOME'] ?? '',
+        effective['HOME'] ?? '',
+        effective['PATH'] ?? '',
+      ]),
+    )
+    .digest('hex')
+    .slice(0, 16);
+}
 
 interface ParsedPrListQuery {
   state: GitHubPullRequestListState;

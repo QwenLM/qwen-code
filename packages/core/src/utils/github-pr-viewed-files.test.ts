@@ -380,6 +380,25 @@ describe('github-pr-viewed-files', () => {
       deletions: 0,
       viewedState: 'UNVIEWED',
     });
+
+    const empty = mergeGitHubPullRequestViewedFiles(
+      {
+        files: [],
+        hiddenCount: 0,
+        additions: 0,
+        deletions: 0,
+        headSha: HEAD_SHA,
+      },
+      {
+        prNodeId: 'PR_kwDO123',
+        url: PR_URL,
+        headSha: HEAD_SHA,
+        files: [],
+        truncated: false,
+      },
+    );
+    expect(empty.viewedStateStatus).toBe('available');
+    expect(empty.files).toEqual([]);
   });
 
   it('enforces isResolvedHostAllowed before GraphQL in workspace wrapper', async () => {
@@ -505,6 +524,64 @@ describe('github-pr-viewed-files', () => {
         prNodeId: 'PR_kwDO123',
       }),
     ).toMatchObject({ kind: 'error', reason: 'failed' });
+  });
+
+  it('ignores a GraphQL response URL whose host or PR number diverges from the requested target', async () => {
+    mockExecOnce({
+      stdout: viewedPageJson({
+        url: 'https://github.com/org/repo/pull/42',
+      }),
+    });
+    const res = await fetchGitHubPullRequestViewedFiles(
+      'https://ghe.corp.example/org/repo/pull/42',
+      tmpDir,
+    );
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.snapshot.url).toBe('https://ghe.corp.example/org/repo/pull/42');
+  });
+
+  it('classifies the real non-zero-exit GraphQL UNPROCESSABLE path error and permission-denied messages', async () => {
+    mockExecOnce({
+      error: Object.assign(new Error('Command failed: gh api graphql'), {
+        code: 1,
+      }),
+      stdout: JSON.stringify({
+        data: { markFileAsViewed: null },
+        errors: [
+          {
+            type: 'UNPROCESSABLE',
+            path: ['markFileAsViewed'],
+            message: 'Filepath must be part of pull request',
+          },
+        ],
+      }),
+      stderr: 'gh: Filepath must be part of pull request',
+    });
+    expect(
+      await setGitHubPullRequestFileViewedState(PR_URL, tmpDir, {
+        path: '__missing__.txt',
+        viewed: true,
+        prNodeId: 'PR_kwDO123',
+      }),
+    ).toMatchObject({ kind: 'error', reason: 'unprocessable' });
+
+    mockExecOnce({
+      stdout: JSON.stringify({
+        errors: [
+          {
+            message: 'You do not have permission to mark a file as viewed',
+          },
+        ],
+      }),
+    });
+    expect(
+      await setGitHubPullRequestFileViewedState(PR_URL, tmpDir, {
+        path: 'src/a.ts',
+        viewed: true,
+        prNodeId: 'PR_kwDO123',
+      }),
+    ).toMatchObject({ kind: 'error', reason: 'forbidden' });
   });
 
   it('aborts pagination before spawning gh when AbortSignal is already aborted', async () => {

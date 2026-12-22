@@ -476,6 +476,93 @@ describe('workspace GitHub PR viewed files routes', () => {
     expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
   });
 
+  it('rejects repo conflicts and disallowed cached or freshly resolved hosts without mutating', async () => {
+    const prNodeIdCache = createPrNodeIdCache();
+    const setFileViewedState = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      path: 'src/a.ts',
+      viewed: true,
+      viewedState: 'VIEWED',
+      prNodeId: 'PR_EVIL_42',
+    });
+    const resolvePullRequestUrl = vi.fn().mockResolvedValue({
+      kind: 'ok',
+      url: 'https://evil.example/org/repo/pull/42',
+      host: 'evil.example',
+      number: 42,
+    });
+    const isAllowedHost = vi.fn(async (host: string) => host === 'github.com');
+
+    fetchGitHubPullRequestFilesMock.mockResolvedValueOnce({
+      kind: 'ok',
+      files: {
+        files: [{ path: 'src/a.ts', additions: 1, deletions: 0 }],
+        hiddenCount: 0,
+        additions: 1,
+        deletions: 0,
+        headSha: HEAD_SHA,
+      },
+    });
+    const warmApp = makeApp({
+      fetchViewedFiles: vi.fn().mockResolvedValue({
+        kind: 'ok',
+        snapshot: {
+          prNodeId: 'PR_EVIL_42',
+          url: 'https://evil.example/org/repo/pull/42',
+          headSha: HEAD_SHA,
+          files: [{ path: 'src/a.ts', viewedState: 'UNVIEWED' }],
+          truncated: false,
+        },
+      }),
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    }).app;
+    await request(warmApp).get('/workspaces/primary/github/prs/42/files');
+
+    const { app } = makeApp({
+      deps: {
+        prNodeIdCache,
+        resolvePullRequestUrl,
+        setFileViewedState,
+        isAllowedHost,
+      },
+    });
+
+    const conflict = await request(app)
+      .post(
+        '/workspaces/primary/github/prs/42/files/viewed?repo=QwenLM/qwen-code',
+      )
+      .send({
+        path: 'src/a.ts',
+        viewed: true,
+        repo: 'other/repo',
+      });
+    expect(conflict.status).toBe(400);
+    expect(conflict.body.code).toBe('invalid_pr_reference');
+
+    // Cached host is no longer allowed: entry is evicted and refused.
+    const cachedDenied = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(cachedDenied.status).toBe(400);
+    expect(cachedDenied.body.code).toBe('invalid_pr_reference');
+    expect(resolvePullRequestUrl).not.toHaveBeenCalled();
+
+    // Cache is now empty: fresh resolution yields a disallowed host and is
+    // refused before any mutation call.
+    const freshDenied = await request(app)
+      .post('/workspaces/primary/github/prs/42/files/viewed')
+      .send({ path: 'src/a.ts', viewed: true });
+    expect(freshDenied.status).toBe(400);
+    expect(freshDenied.body.code).toBe('invalid_pr_reference');
+    expect(resolvePullRequestUrl).toHaveBeenCalledTimes(1);
+    expect(setFileViewedState).not.toHaveBeenCalled();
+  });
+
   it('maps forbidden, unprocessable, rate_limited, timed_out, and network errors accurately', async () => {
     const cases = [
       { reason: 'forbidden', status: 403, code: 'pr_action_forbidden' },

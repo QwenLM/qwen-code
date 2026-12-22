@@ -76,7 +76,7 @@ export interface PrNodeIdCache {
   invalidateRoot(rootKey: string, prNumber?: number): void;
 }
 
-export function envFingerprintForGh(
+function envFingerprintForGh(
   env: Readonly<Record<string, string | undefined>> | undefined,
 ): string {
   const effective = env ?? {};
@@ -90,8 +90,9 @@ export function envFingerprintForGh(
         effective['GH_ENTERPRISE_TOKEN'] ?? '',
         effective['GITHUB_ENTERPRISE_TOKEN'] ?? '',
         effective['GH_CONFIG_DIR'] ?? '',
-        effective['HOME'] ?? '',
         effective['XDG_CONFIG_HOME'] ?? '',
+        effective['HOME'] ?? '',
+        effective['PATH'] ?? '',
       ]),
     )
     .digest('hex')
@@ -530,6 +531,7 @@ export function registerWorkspaceGitHubPrViewedRoutes(
         if (result === undefined) {
           const fresh = await resolveFreshPrUrl();
           if (!fresh.ok) return;
+          if (!assertRuntimeOpenOrRespond(deps, runtime, res, route)) return;
           targetUrl = fresh.url;
           targetHost = fresh.host;
           result = await setFileViewedState(fresh.url, cwd, {

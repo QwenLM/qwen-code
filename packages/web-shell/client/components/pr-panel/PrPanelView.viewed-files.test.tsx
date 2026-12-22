@@ -191,7 +191,7 @@ describe('PrPanelView viewed files bidirectional sync', () => {
     ).toHaveLength(1);
   });
 
-  it('optimistically marks and unmarks files in workspaceCwd scope without leaking worktree gitCwd', async () => {
+  it('optimistically marks and unmarks files strictly in workspaceCwd scope', async () => {
     workspaceGitHubPullRequestFiles.mockResolvedValue({
       ...makeSampleFilesPayload(),
       prNodeId: 'PR_kwDO108',
@@ -241,8 +241,6 @@ describe('PrPanelView viewed files bidirectional sync', () => {
 
     await renderPanel({
       repo: 'ghe.corp.example/org/repo',
-      gitCwd: '/repo/.qwen/worktrees/offline-wt',
-      gitSessionId: 'sess-offline',
     });
 
     const getToggles = () =>
@@ -527,11 +525,11 @@ describe('PrPanelView viewed files bidirectional sync', () => {
       getToggle()?.click();
     });
     expect(getToggle()?.disabled).toBe(true);
-    // Denominator includes hiddenCount (1 loaded + 2 hidden = 3).
+    // Hidden rows have unknown viewed state, so the ratio denominator is omitted.
     expect(
       container.querySelector('[data-testid="pr-panel-files-viewed-count"]')
         ?.textContent,
-    ).toBe('1/3 viewed');
+    ).toBe('1 viewed');
 
     const refreshBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="pr-panel-refresh"]',

@@ -54,7 +54,7 @@ Web Shell PR 右侧栏的「变更（Changes）」视图可以展示 PR 改动�
 
 - 保持 `PrPanelSections.tsx` 对 `@qwen-code/sdk/daemon` 仅做 type-only 导入，确保 `managed-host` bundle 零 daemon 运行时依赖。
 - **严守空间成本纪律**：不新增独立工具栏，不新增整行横条。
-  - 在既有 `.filesSummary` 头部内联展示紧凑的 `{viewed}/{total}` 进度（仅当已阅数 `> 0` 时出现）。
+  - 在既有 `.filesSummary` 头部内联展示紧凑的 `{viewed}/{total}` 进度（仅当已阅数 `> 0` 时出现）；当 `hiddenCount > 0`（超过 300 个文件、尾部文件未读取已阅态）时省略分母（展示 `{viewed} viewed`），避免暗示隐藏文件未阅。
   - 当服务端宣告 `workspace_github_pr_viewed_files` 时，在每个 `.fileRow` 行首增加紧凑的 `role="checkbox"` 勾选控件（桌面 20px 视觉尺寸，手机/粗指针设备扩展至 44px 触控热区）。
   - 对 `VIEWED` 文件行降弱视觉权重（降低不透明度），对 `DISMISSED` 文件行内联展示轻量「已变更（Changed）」提示及悬浮说明。
 - **乐观更新与失败回滚**：
