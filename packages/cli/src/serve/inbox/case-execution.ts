@@ -350,7 +350,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
     const rt = runtime(workspaceId);
     let key: string | undefined;
     let attempted = false;
-    const guard = () => {
+    const guard = (options?: { reserved?: boolean }) => {
       signal.throwIfAborted();
       const live = store.get(id);
       check(
@@ -398,7 +398,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
         check(
           result.actionable &&
             restricted?.supports(workspaceId, action, target, {
-              reserved: key !== undefined,
+              reserved: options?.reserved === true,
             }) === true &&
             typeof restricted.lookup === 'function',
         );
@@ -476,6 +476,7 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
           const admit = async (op: Operation) => {
             guard();
             attempted = true;
+            // Capacity was checked above; only post-reservation handshakes skip self-capacity.
             const proof = await restricted.admit(op);
             const intent = store
               .journal(id)
@@ -514,8 +515,8 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
               prNumber,
               playbookId,
               prompt: prompt(playbookId, prNumber),
-              assertCurrent: () => {
-                guard();
+              assertCurrent: (options?: { reserved?: boolean }) => {
+                guard(options);
               },
             });
           } else {
@@ -542,9 +543,9 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                     key: key!,
                     head,
                     prNumber,
-                    assertCurrent: () => {
+                    assertCurrent: (options?: { reserved?: boolean }) => {
                       op.assertCurrent();
-                      guard();
+                      guard(options);
                     },
                   });
                 },

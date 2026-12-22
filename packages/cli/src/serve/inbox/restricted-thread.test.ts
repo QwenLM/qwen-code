@@ -172,7 +172,7 @@ async function fixture() {
       model: 'local',
       baseUrl,
       apiKey: 'secret',
-      contextWindowSize: 8192,
+      contextWindowSize: 200000,
     }),
     assertCurrent: vi.fn(),
   };
@@ -239,7 +239,7 @@ describe('openRestrictedThread fail-closed boundaries', () => {
   });
 
   it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
-    'rejects corrupted, tool-bearing, or dangling-ledger history on restore and denies tool calls in turns',
+    'denies model tool calls with an error terminal',
     async () => {
       const f = await fixture();
       try {
@@ -249,8 +249,6 @@ describe('openRestrictedThread fail-closed boundaries', () => {
           f.store,
           { create: 'a'.repeat(40) },
         );
-        const { sessionId } = first;
-        const key = f.store.journal(f.request.caseId).intents[0]!.key;
         f.setToolCall(true);
         const turned = await first.run(
           {
@@ -263,20 +261,73 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         );
         expect(turned.terminal).toBe('error');
         await first.close();
+        expect(f.registry.resolveLiveSessionOwner(first.sessionId).kind).toBe(
+          'not_found',
+        );
+      } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+    'rejects tampered history and a dangling ledger against a clean restorable baseline',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        const turned = await first.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'dispatch_playbook',
+          },
+          'first',
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
         const bound = {
           ...f.request,
           binding: { sessionId, createdByAgent: true },
         };
         const transcript = f.service.getSessionTranscriptPath(sessionId);
         const original = readFileSync(transcript, 'utf8');
-        const tail = JSON.parse(original.trim().split('\n').at(-1)!);
+        const ledgerPath = f.service.getPromptLedgerPath(sessionId);
+        const originalLedger = readFileSync(ledgerPath, 'utf8');
+        const clean = await openRestrictedThread(f.options, bound, f.store, {
+          restore: key,
+        });
+        await clean.close();
+        const rows = original
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        const chainTail = [...rows]
+          .reverse()
+          .find((row) =>
+            ['user', 'assistant', 'turn_result'].includes(
+              String(row['type'] === 'system' ? row['subtype'] : row['type']),
+            ),
+          )!['uuid'] as string;
         appendFileSync(
           transcript,
-          `${JSON.stringify({ ...tail, uuid: randomUUID(), parentUuid: tail.uuid, type: 'tool_result', subtype: undefined, message: { role: 'user', parts: [{ text: 'x' }] } })}\n`,
+          `${JSON.stringify({ ...rows.at(-1), uuid: randomUUID(), parentUuid: chainTail, type: 'tool_result', subtype: undefined, message: { role: 'user', parts: [{ text: 'x' }] } })}\n`,
         );
         await expect(
           openRestrictedThread(f.options, bound, f.store, { restore: key }),
         ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
         writeFileSync(transcript, original);
         appendPromptLedgerRecord(f.service.getPromptLedgerPath(sessionId), {
           v: 1,
@@ -287,6 +338,129 @@ describe('openRestrictedThread fail-closed boundaries', () => {
         await expect(
           openRestrictedThread(f.options, bound, f.store, { restore: key }),
         ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+        writeFileSync(ledgerPath, originalLedger);
+        appendFileSync(
+          ledgerPath,
+          `${originalLedger.trim().split('\n').at(-1)}\n`,
+        );
+        await expect(
+          openRestrictedThread(f.options, bound, f.store, { restore: key }),
+        ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+      } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+    'rejects restore when the transcript no longer contains a completed ledger turn',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        const transcript = f.service.getSessionTranscriptPath(sessionId);
+        const initial = readFileSync(transcript, 'utf8');
+        const turned = await first.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'dispatch_playbook',
+          },
+          'first',
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
+        writeFileSync(transcript, initial);
+        await expect(
+          openRestrictedThread(
+            f.options,
+            {
+              ...f.request,
+              binding: { sessionId, createdByAgent: true },
+            },
+            f.store,
+            { restore: key },
+          ),
+        ).rejects.toThrow();
+        expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
+          'not_found',
+        );
+        expect(f.bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+      } finally {
+        await f.close();
+      }
+    },
+    60000,
+  );
+
+  it.skipIf(!existsSync(bundle) || process.platform !== 'linux')(
+    'cold restores a long prompt whose trailing source anchor ends the transcript, continues, and restores again',
+    async () => {
+      const f = await fixture();
+      try {
+        const first = await openRestrictedThread(
+          f.options,
+          f.request,
+          f.store,
+          { create: 'a'.repeat(40) },
+        );
+        const { sessionId } = first;
+        const key = f.store.journal(f.request.caseId).intents[0]!.key;
+        const turned = await first.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'dispatch_playbook',
+          },
+          'a'.repeat(33000),
+          () => {},
+        );
+        expect(turned.terminal).toBe('completed');
+        await first.close();
+        const transcript = f.service.getSessionTranscriptPath(sessionId);
+        const rows = readFileSync(transcript, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line) as Record<string, unknown>);
+        expect(rows.at(-1)?.['subtype']).toBe('session_source');
+        const bound = {
+          ...f.request,
+          binding: { sessionId, createdByAgent: true },
+        };
+        const restored = await openRestrictedThread(f.options, bound, f.store, {
+          restore: key,
+        });
+        const second = await restored.run(
+          {
+            key: randomUUID(),
+            decisionId: randomUUID(),
+            action: 'resume_session',
+          },
+          'second',
+          () => {},
+        );
+        expect(second.terminal).toBe('completed');
+        await restored.close();
+        const again = await openRestrictedThread(f.options, bound, f.store, {
+          restore: key,
+        });
+        await again.close();
         expect(f.registry.resolveLiveSessionOwner(sessionId).kind).toBe(
           'not_found',
         );

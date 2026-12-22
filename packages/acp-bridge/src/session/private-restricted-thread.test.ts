@@ -74,4 +74,106 @@ describe('AcpSessionBridge.reservePrivateSession', () => {
     expect(bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
     expect(lifecycle.map((e) => e.type)).toEqual(['registered', 'removed']);
   });
+
+  it('tracks private activity, coverage, admission release, and live-summary revisions', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      let admissions = 0;
+      let releases = 0;
+      const bridge = makeBridge({
+        boundWorkspace: WS_A,
+        sessionScope: 'thread',
+        freshSessionAdmission: () => {
+          admissions += 1;
+          return {
+            release: () => {
+              releases += 1;
+            },
+          };
+        },
+      });
+      const sessionId = '33333333-3333-4333-8333-333333333333';
+      let busy = false;
+      const slot = bridge.reservePrivateSession!(
+        sessionId,
+        WS_A,
+        'spawn',
+        async () => {},
+      );
+      expect(admissions).toBe(1);
+      expect(bridge.sessionCount).toBe(0);
+      const v0 = bridge.getLiveSessionSummaryVersion!(WS_A);
+      expect(v0).toMatchObject({ revision: 0, workspaceMatched: true });
+      slot.publish(
+        '44444444-4444-4444-8444-444444444444',
+        '2026-12-22T00:00:00.000Z',
+        () => busy,
+      );
+      expect(releases).toBe(1);
+      expect(bridge.sessionCount).toBe(1);
+      expect(bridge.getDaemonStatusSnapshot()).toMatchObject({
+        sessionCount: 1,
+        privateSessionCount: 1,
+      });
+      const v1 = bridge.getLiveSessionSummaryVersion!(WS_A);
+      expect(v1.revision).toBeGreaterThan(v0.revision);
+      expect(bridge.activePromptCount).toBe(0);
+      expect(bridge.activeWork).toBe(false);
+      expect(bridge.activeWorkCoverage).toMatchObject({
+        total: 1,
+        covered: 1,
+        onNegotiatedChannel: 0,
+        oldestCoveredReportAt: null,
+      });
+      expect(bridge.lastActivityAt).toBe(1_000);
+      now = 2_000;
+      busy = true;
+      slot.markActivityChanged();
+      expect(bridge.activePromptCount).toBe(1);
+      expect(bridge.activeWork).toBe(true);
+      expect(bridge.getWorkspaceRuntimeLifecycleSnapshot!().activeWork).toBe(
+        true,
+      );
+      expect(bridge.lastActivityAt).toBe(2_000);
+      expect(bridge.getSessionSummary(sessionId)).toMatchObject({
+        hasActivePrompt: true,
+        activeWorkState: 'active',
+      });
+      const v2 = bridge.getLiveSessionSummaryVersion!(WS_A);
+      expect(v2.revision).toBeGreaterThan(v1.revision);
+      now = 3_000;
+      busy = false;
+      slot.markActivityChanged();
+      expect(bridge.activePromptCount).toBe(0);
+      expect(bridge.activeWork).toBe(false);
+      expect(bridge.getWorkspaceRuntimeLifecycleSnapshot!().activeWork).toBe(
+        false,
+      );
+      expect(bridge.lastActivityAt).toBe(3_000);
+      const v3 = bridge.getLiveSessionSummaryVersion!(WS_A);
+      expect(v3.revision).toBeGreaterThan(v2.revision);
+      slot.release();
+      expect(releases).toBe(1);
+      expect(bridge.sessionCount).toBe(0);
+      expect(bridge.activePromptCount).toBe(0);
+      expect(bridge.activeWork).toBe(false);
+      expect(bridge.activeWorkCoverage).toMatchObject({
+        total: 0,
+        covered: 0,
+        onNegotiatedChannel: 0,
+      });
+      const snapshot = bridge.getDaemonStatusSnapshot();
+      expect(snapshot.sessionCount).toBe(0);
+      expect(snapshot.privateSessionCount).toBe(0);
+      const v4 = bridge.getLiveSessionSummaryVersion!(WS_A);
+      expect(v4.revision).toBeGreaterThan(v3.revision);
+      expect(bridge.hasSessionOrPendingRegistration(sessionId)).toBe(false);
+      slot.markActivityChanged();
+      expect(bridge.lastActivityAt).toBe(3_000);
+      await bridge.shutdown();
+    } finally {
+      clock.mockRestore();
+    }
+  });
 });
