@@ -18,6 +18,13 @@ function counted(one, few, many) {
 }
 
 export default {
+  Usage: 'Расход',
+  Account: 'Аккаунт',
+  'Subscription plan': 'Тариф',
+  'Remaining credits': 'Остаток кредитов',
+  'Credits exhausted': 'Кредиты исчерпаны',
+  'Estimated weekly reset': 'Ожидаемое обновление',
+  'Weekly reset': 'Еженедельное обновление',
   user: 'пользователь',
   assistant: 'ассистент',
   thinking: 'размышление',
@@ -1983,8 +1990,10 @@ export default {
     '(↑ ↓ стрелки для навигации, Enter для выбора, Ctrl+C для выхода)\n',
   'Switch to plan mode or exit plan mode':
     'Переключиться в режим плана или выйти из режима плана',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Задаёт интенсивность рассуждений у моделей с поддержкой рассуждений ({{tiers}}); сопоставляется и ограничивается для каждого провайдера.',
+  'Set the reasoning effort for the current model.':
+    'Настроить глубину рассуждений текущей модели.',
+  'The current model does not expose reasoning effort tiers.':
+    'Текущая модель не поддерживает выбор глубины рассуждений.',
   'Exited plan mode. Previous approval mode restored.':
     'Режим плана завершён. Предыдущий режим утверждения восстановлен.',
   'Enabled plan mode. The agent will analyze and plan without executing tools.':

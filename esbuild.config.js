@@ -179,7 +179,7 @@ const syncFileEncodingTreeShakePlugin = {
 
 // `managed-runtime-tool-executor.ts` re-exports `createManagedToolSet` from
 // `./managed-runtime-toolset.js` solely for unit tests and external interop
-// scripts running against unbundled `packages/cli/dist/`. Production bundled
+// scripts running against unbundled `packages/serve/dist/`. Production bundled
 // code always loads `./managed-runtime-toolset.js` via dynamic `import()`.
 // Because `managed-runtime-toolset.ts` pulls core tool modules with top-level
 // side effects, esbuild cannot drop that unused static re-export via
@@ -191,7 +191,7 @@ const managedToolsetTreeShakePlugin = {
     build.onResolve({ filter: /^\.\/managed-runtime-toolset\.js$/ }, (args) => {
       if (
         args.kind !== 'import-statement' ||
-        !/[\\/]packages[\\/]cli[\\/](?:src|dist[\\/]src)[\\/]serve[\\/]managed-runtime-tool-executor\.(?:ts|js)$/.test(
+        !/[\\/]packages[\\/]serve[\\/](?:src|dist)[\\/]managed-runtime-tool-executor\.(?:ts|js)$/.test(
           args.importer,
         )
       ) {

@@ -2659,6 +2659,7 @@ export const AppContainer = (props: AppContainerProps) => {
         | 'claimDirectUserAdmission'
         | 'claimGoalTurn'
         | 'hasQueuedUserMessages'
+        | 'getWaitingShellId'
         | 'getPendingSubmissionCount'
       > & {
         waitForReservationSettlement: () => Promise<void>;
@@ -2687,6 +2688,7 @@ export const AppContainer = (props: AppContainerProps) => {
     thought,
     cancelOngoingRequest,
     preemptGoalTurn,
+    shouldHoldShellWait,
     retryLastPrompt,
     handleApprovalModeChange,
     activePtyId,
@@ -2845,6 +2847,7 @@ export const AppContainer = (props: AppContainerProps) => {
     peekNextUserBatchKey,
     hasPendingGoalSteer,
     hasQueuedUserMessages,
+    getWaitingShellId,
     getPendingSubmissionCount,
     getQueuedPeerCount,
     claimGoalTurn,
@@ -2856,7 +2859,7 @@ export const AppContainer = (props: AppContainerProps) => {
     drainQueue,
     addPeerMessage,
     restorePeerMessage,
-  } = useMessageQueue(getActiveGoalTarget);
+  } = useMessageQueue(getActiveGoalTarget, shouldHoldShellWait);
 
   // While a Mod hooks prompt.submit, prompts typed during a turn are not
   // steered into it at a tool boundary: they wait for the turn to end and are
@@ -2869,6 +2872,7 @@ export const AppContainer = (props: AppContainerProps) => {
     claimDirectUserAdmission,
     claimGoalTurn,
     hasQueuedUserMessages,
+    getWaitingShellId,
     getPendingSubmissionCount,
     waitForReservationSettlement,
     submissionInFlightRef,
@@ -2937,13 +2941,15 @@ export const AppContainer = (props: AppContainerProps) => {
 
   useEffect(() => {
     const host: GoalTurnHost = {
+      isBackgroundShellRunning: (id) =>
+        config.getBackgroundShellRegistry().get(id)?.status === 'running',
       hasPendingSteer: hasPendingGoalSteer,
       startGoalTurn: async (input) => {
         enqueueGoalTurn(input);
       },
       preemptGoalTurn: (reason) => {
-        removeGoalTurns();
         preemptGoalTurn(reason);
+        removeGoalTurns();
       },
     };
     return config.bindGoalTurnHost(host);
