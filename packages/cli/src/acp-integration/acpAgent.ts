@@ -428,6 +428,7 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
+import { validateToolCeiling } from './session/tool-ceiling.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
@@ -7852,6 +7853,7 @@ class QwenAgent implements Agent {
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
+    validateToolCeiling(params);
     const sanitizedParams = { ...params, sessionId };
     const meta =
       params._meta && typeof params._meta === 'object'

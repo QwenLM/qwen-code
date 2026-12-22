@@ -593,6 +593,12 @@ import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js
 import { deriveLedgerTurnKey } from './ledger-turn-key.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
+import {
+  assertNoActiveGoal,
+  hasToolCeiling,
+  prepareToolFreePrompt,
+  runToolFreePrompt,
+} from './tool-ceiling.js';
 import { ToolCallPreparationTracker } from './tool-call-preparation-tracker.js';
 import { PlanEmitter } from './emitters/PlanEmitter.js';
 import {
@@ -1406,11 +1412,13 @@ function getStructuredMidTurnDisplayText(
 
 function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
   if (!isRecord(response)) return [];
+  // Mid-turn input joins an already running loop and cannot narrow it.
+  if (hasToolCeiling(response['_meta'])) return [];
 
   if (Array.isArray(response['items'])) {
     return capMidTurnDrainItems(response['items'], 'item(s)').flatMap(
       (item): DrainedMidTurnMessage[] => {
-        if (!isRecord(item)) {
+        if (!isRecord(item) || hasToolCeiling(item['_meta'])) {
           return [];
         }
         const content = getValidMidTurnContentBlocks(
@@ -5831,6 +5839,13 @@ export class Session implements SessionContext {
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
   ): Promise<PromptResponse> {
+    if (hasToolCeiling(params._meta)) {
+      params = prepareToolFreePrompt(
+        params,
+        this.config,
+        !invocationContext && modelPrompt === undefined && !scheduledGoalTurn,
+      );
+    }
     if (invocationContext?.sessionId === this.sessionId) {
       // `/clear` rotates Config's internal id while the daemon keeps this
       // transport id. Rebind that trusted context before tools and hooks run.
@@ -6113,6 +6128,7 @@ export class Session implements SessionContext {
     if (admissionCancellation?.aborted) {
       return { stopReason: 'cancelled' };
     }
+    if (hasToolCeiling(params._meta)) assertNoActiveGoal(this.config);
     const todoStopGuardPreparation =
       this.#prepareTodoStopGuardForPrompt(params);
     let goalTurn = scheduledGoalTurn;
@@ -7217,6 +7233,16 @@ export class Session implements SessionContext {
                 promptText,
               ),
             );
+
+            if (hasToolCeiling(params._meta)) {
+              return runToolFreePrompt(
+                this.config,
+                promptText,
+                promptId,
+                pendingSend.signal,
+                (text) => this.emitModelText(text, {}),
+              );
+            }
 
             // Retry: strip orphaned user entries so the model sees a clean
             // history (no dangling user message from the failed attempt).
