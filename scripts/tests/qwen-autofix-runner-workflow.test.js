@@ -2109,8 +2109,42 @@ describe('qwen-autofix workflow', () => {
         '[client/components/messages/toolFormatting.drift.test.ts]',
       ]);
 
+      // Moved to the serve package without its tests, which stay in the CLI.
+      const worker = 'commands/channel/daemon-worker';
+      const movedModule = `packages/serve/src/support/${worker}.ts\n`;
+      writeFileSync(npmLog, '');
+      expect(
+        run(movedModule, { AUTOFIX_VITEST_FLAGS: '--maxWorkers=25%' }).status,
+      ).toBe(0);
+      expect(readFileSync(npmLog, 'utf8').trim().split('\n')).toEqual([
+        '[run]',
+        '[check-i18n]',
+        '[run]',
+        '[test]',
+        '[--workspace]',
+        '[packages/cli]',
+        '[--]',
+        '[--maxWorkers=25%]',
+        '[--passWithNoTests]',
+        `[src/${worker}.test.ts]`,
+        `[src/${worker}.parallel-connect.test.ts]`,
+      ]);
+
+      // One whose tests moved with it is left to the owning workspace's run.
+      writeFileSync(npmLog, '');
+      const status = 'packages/serve/src/support/commands/autofix-pr/status.ts';
+      expect(run(`${status}\n`).status).toBe(0);
+      expect(readFileSync(npmLog, 'utf8').trim()).toBe('[run]\n[check-i18n]');
+
       writeFileSync(npmLog, '');
       const output = join(dir, 'output');
+      expect(
+        run(movedModule, { GITHUB_OUTPUT: output, DRIFT_EXIT: '1' }).status,
+      ).toBe(1);
+      expect(readFileSync(output, 'utf8')).toContain('outcome=failed');
+
+      writeFileSync(npmLog, '');
+      writeFileSync(output, '');
       expect(
         run('packages/core/src/tools/tool-names.ts\n', {
           GITHUB_OUTPUT: output,

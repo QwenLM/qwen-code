@@ -96,6 +96,7 @@ const CODE_EXT = /\.(?:[cm]?[jt]s|tsx|jsx)$/;
 const KEEP = new Set([
   'scripts/check-serve-boundary.mjs',
   'scripts/tests/check-serve-boundary.test.js',
+  'scripts/tests/move-serve.test.js',
 ]);
 // The documentation tree moves in its own pull request; Markdown elsewhere
 // (skills, package notes) is read by tools and tests, and moves now.
@@ -300,8 +301,10 @@ const movedSupport = new Map(
 report.moved = moveMap.size;
 report.supportMoves = supportFiles;
 
+// On disk, not in the index: an untracked file, or one whose name differs only
+// in case on a file system that ignores it, would be overwritten.
 for (const f of moveMap.values()) {
-  if (tracked.has(f)) {
+  if (existsSync(f)) {
     console.error(`move-serve: ${f} exists already; resolve it by hand first.`);
     process.exit(1);
   }
@@ -479,6 +482,7 @@ const plainString = (n) =>
   n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n));
 
 function pathLiteralEdits(file, sf) {
+  const moves = moveMap.has(file);
   const edits = [];
   const handled = new Set();
   const names = anchorNames(sf);
@@ -572,7 +576,7 @@ function pathLiteralEdits(file, sf) {
     }
     ts.forEachChild(node, visit);
   };
-  visit(sf);
+  if (moves) visit(sf);
 
   // Paths relative to the package root, which is the working directory of a
   // package's tests: `src/serve/x.ts` read from packages/cli becomes `src/x.ts`
@@ -587,9 +591,12 @@ function pathLiteralEdits(file, sf) {
       const dest = fromOld
         ? NEW + target.slice(OLD.length)
         : (moveMap.get(target) ?? target);
-      // On a branch that merged the move, the file is in the new directory.
+      // On a branch that merged the move, the target is in the new directory,
+      // and so may be the file that names it.
       if (
-        fromOld ? exists(target) || exists(dest) : target && tracked.has(target)
+        fromOld
+          ? exists(target) || exists(dest)
+          : moves && target && tracked.has(target)
       ) {
         let rel = posix.relative('packages/serve', dest);
         if (m[1] && !rel.startsWith('.')) rel = './' + rel;
@@ -623,7 +630,7 @@ function pathLiteralEdits(file, sf) {
     }
     ts.forEachChild(node, review);
   };
-  review(sf);
+  if (moves) review(sf);
   return edits;
 }
 
@@ -690,7 +697,8 @@ for (const file of codeFiles) {
       edits.push({ start: spec.start, end: spec.end, text: next });
     }
   }
-  if (moveMap.has(file)) edits.push(...pathLiteralEdits(file, sf));
+  if (moveMap.has(file) || isUnder(file, NEW))
+    edits.push(...pathLiteralEdits(file, sf));
   let content = edits.length ? applyEdits(source, edits) : source;
   for (const [re, to] of TEXT_RULES) {
     const n = (content.match(re) ?? []).length;
@@ -866,11 +874,9 @@ if (dryRun) {
   process.exit(0);
 }
 
-const pairs = [...moveMap];
-for (const [, to] of pairs) mkdirSync(posix.dirname(to), { recursive: true });
-for (let i = 0; i < pairs.length; i += 200) {
-  const chunk = pairs.slice(i, i + 200);
-  for (const [from, to] of chunk) git('mv', '-k', from, to);
+for (const [from, to] of moveMap) {
+  mkdirSync(posix.dirname(to), { recursive: true });
+  git('mv', from, to);
 }
 const written = [servePkgPath];
 for (const [file, content] of outputs) {
