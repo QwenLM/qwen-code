@@ -37,6 +37,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 
 import type { ArtifactPanel } from '../components/artifacts/ArtifactPanel';
+import type { RestoredPromptLinkAttribution } from '../utils/prompt-link-restore';
 import type { WebShellSettingsOptions } from '../settings';
 import type { WebShellModelManagementOptions } from '../modelManagement';
 import type { WebShellModelPickerOptions } from '../model-picker';
@@ -1554,12 +1555,7 @@ const {
     editLastQueuedPrompt: vi.fn(() => false),
     clearQueuedPrompts: vi.fn(() => false),
     onRestorePromptLink: undefined as
-      | ((restore: {
-          promptLink: { promptLinkId: string; promptLinkEdited: boolean };
-          appliedText: string;
-          fillToken: string;
-          sessionId?: string;
-        }) => void)
+      | ((restore: RestoredPromptLinkAttribution) => void)
       | undefined,
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
@@ -1915,12 +1911,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     writeBlocked?: boolean;
     streamingState: string;
     sessionHasActivePrompt?: boolean;
-    onRestorePromptLink?: (restore: {
-      promptLink: { promptLinkId: string; promptLinkEdited: boolean };
-      appliedText: string;
-      fillToken: string;
-      sessionId?: string;
-    }) => void;
+    onRestorePromptLink?: (restore: RestoredPromptLinkAttribution) => void;
   }) => {
     testState.queuedPromptDispatchError = args.getPromptDispatchError;
     testState.queuedPromptWriteBlocked = args.writeBlocked === true;
