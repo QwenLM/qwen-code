@@ -36,6 +36,7 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import {
   STANDALONE_SESSIONS_CAPABILITY,
+  type DaemonInboxAgentStatus,
   type DaemonInboxCase,
   type DaemonSessionClient,
   type DaemonSessionSummary,
@@ -110,6 +111,12 @@ import type {
 import { InboxAgent, useInboxAgent } from './InboxAgent';
 import { InboxAskDrawer } from './InboxAskDrawer';
 import type { InboxAskScope, InboxAskTarget } from './inbox-ask-context';
+import {
+  computeInboxBriefing,
+  readBriefingWatermark,
+  writeBriefingWatermark,
+  type InboxBriefingWatermark,
+} from './inbox-briefing';
 import { InboxRecovery } from './InboxRecovery';
 import { InboxViews, type Bucket } from './InboxScheduler';
 import {
@@ -208,17 +215,40 @@ export function EventInboxPanel({
     bucket: Bucket;
     visibleCount: number;
   }>({ bucket: 'decisions', visibleCount: 0 });
+  const [schedulerStatus, setSchedulerStatus] =
+    useState<DaemonInboxAgentStatus>();
+  const [briefingWatermark, setBriefingWatermark] =
+    useState<InboxBriefingWatermark>();
+  const watermarkScopeRef = useRef<string | undefined>(undefined);
   const showingAgent = Boolean(agent && agentOpen);
   const hasAgent = Boolean(agent);
   useEffect(() => {
     setAgentOpen(undefined);
     setAskOpen(false);
     setSelectedCase(undefined);
+    watermarkScopeRef.current = undefined;
+    setBriefingWatermark(undefined);
   }, [workspace.client, scope]);
   useEffect(() => {
     if (!hasAgent || !decisions.available || agentOpen !== undefined) return;
     setAgentOpen('decisions');
   }, [hasAgent, decisions.available, agentOpen]);
+  useEffect(() => {
+    if (!decisions.available || !scope) {
+      watermarkScopeRef.current = undefined;
+      setBriefingWatermark(undefined);
+      return;
+    }
+    if (watermarkScopeRef.current === scope) return;
+    watermarkScopeRef.current = scope;
+    const existing = readBriefingWatermark(scope);
+    if (!existing) {
+      const baseline = writeBriefingWatermark(scope, decisions.cases);
+      setBriefingWatermark(baseline);
+      return;
+    }
+    setBriefingWatermark(existing);
+  }, [decisions.available, decisions.cases, scope]);
   const handleViewContextChange = useCallback(
     (bucket: Bucket, visibleCount: number) => {
       setAgentViewContext((prev) =>
@@ -229,6 +259,11 @@ export function EventInboxPanel({
     },
     [],
   );
+  const handleDismissBriefing = useCallback(() => {
+    if (!scope) return;
+    const next = writeBriefingWatermark(scope, decisions.cases);
+    setBriefingWatermark(next);
+  }, [decisions.cases, scope]);
   const sessionCatalogController = useSessionCatalogController(
     workspace.client,
   );
@@ -1066,6 +1101,23 @@ export function EventInboxPanel({
     workspaceCwds: pollableLiveStateWorkspaceCwds,
     sessions: manualAttentionSessions,
   });
+  const briefing = useMemo(() => {
+    if (!decisions.available || !scope) return undefined;
+    const activeCount = schedulerStatus
+      ? schedulerStatus.queued + schedulerStatus.running
+      : undefined;
+    return computeInboxBriefing(decisions.cases, briefingWatermark, {
+      activeCount,
+      manualCount: manualAttention.count,
+    });
+  }, [
+    briefingWatermark,
+    decisions.available,
+    decisions.cases,
+    manualAttention.count,
+    schedulerStatus,
+    scope,
+  ]);
   const askScopeDefault = useMemo<InboxAskScope>(() => {
     if (showingAgent) return selectedCase ? 'selected' : 'view';
     return selectedItem ? 'selected' : 'view';
@@ -1162,9 +1214,12 @@ export function EventInboxPanel({
           onExitInbox={onClose}
           onOpenAsk={() => setAskOpen(true)}
           wakeContext={wakeContext}
+          briefing={briefing}
+          onDismissBriefing={handleDismissBriefing}
           onRefreshSessions={handleRefreshAll}
           onSelectedCaseChange={setSelectedCase}
           onViewContextChange={handleViewContextChange}
+          onStatusChange={setSchedulerStatus}
           manualTrigger={manualTrigger}
           attention={
             alerts.length || prAlerts.length ? (

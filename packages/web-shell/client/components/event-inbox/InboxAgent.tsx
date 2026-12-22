@@ -12,6 +12,7 @@ import {
   reduceDaemonTranscriptEvents,
   type DaemonClient,
   type DaemonInboxAgentState,
+  type DaemonInboxAgentStatus,
   type DaemonInboxAnalysis,
   type DaemonInboxAuditEntry,
   type DaemonInboxAuditStatus,
@@ -30,6 +31,7 @@ import { Checkbox } from '../ui/checkbox';
 import { Input } from '../ui/input';
 import { WebShellTranscript } from '../WebShellTranscript';
 import { InboxAutopilotControl } from './InboxAutopilotControl';
+import type { InboxBriefing } from './inbox-briefing';
 import type { CaseWakeContext } from './inbox-case-wake';
 import { InboxScheduler, type Bucket } from './InboxScheduler';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
@@ -267,9 +269,12 @@ export function InboxAgent({
   start,
   attention,
   wakeContext,
+  briefing,
+  onDismissBriefing,
   onRefreshSessions,
   onSelectedCaseChange,
   onViewContextChange,
+  onStatusChange,
   manualTrigger = 0,
 }: {
   onEvents?: () => void;
@@ -279,9 +284,12 @@ export function InboxAgent({
   decisions?: InboxDecisionSnapshot;
   attention?: React.ReactNode;
   wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
   onRefreshSessions?: () => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   manualTrigger?: number;
   client: DaemonClient;
   initial: InboxAgentInitial;
@@ -683,9 +691,12 @@ export function InboxAgent({
           start={start}
           attention={attention}
           wakeContext={wakeContext}
+          briefing={briefing}
+          onDismissBriefing={onDismissBriefing}
           onRefreshSessions={onRefreshSessions}
           onSelectedCaseChange={onSelectedCaseChange}
           onViewContextChange={onViewContextChange}
+          onStatusChange={onStatusChange}
           open={schedulerOpen}
           onOpen={setSchedulerOpen}
           onEvents={onEvents}

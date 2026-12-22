@@ -38,6 +38,8 @@ import {
   useCaseWakeMap,
   type CaseWakeContext,
 } from './inbox-case-wake';
+import { InboxBriefingBar } from './InboxBriefingBar';
+import type { InboxBriefing } from './inbox-briefing';
 import { InboxCaseLayout } from './InboxCaseLayout';
 import { InboxCaseProgress } from './InboxCaseProgress';
 import { InboxCaseWakePicker } from './InboxCaseWakePicker';
@@ -127,9 +129,12 @@ export function InboxScheduler({
   start = 'decisions',
   attention,
   wakeContext,
+  briefing,
+  onDismissBriefing,
   onRefreshSessions,
   onSelectedCaseChange,
   onViewContextChange,
+  onStatusChange,
   onDetailOpenChange,
   closeDetailRef,
 }: {
@@ -137,9 +142,12 @@ export function InboxScheduler({
   decisions?: InboxDecisionSnapshot;
   attention?: ReactNode;
   wakeContext?: CaseWakeContext;
+  briefing?: InboxBriefing;
+  onDismissBriefing?: () => void;
   onRefreshSessions?: () => void;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
+  onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
   client: DaemonClient;
   open: boolean;
   onOpen: (open: boolean) => void;
@@ -242,6 +250,10 @@ export function InboxScheduler({
   useEffect(() => {
     onViewContextChange?.(bucket, groups.length);
   }, [bucket, groups.length, onViewContextChange]);
+
+  useEffect(() => {
+    onStatusChange?.(status);
+  }, [status, onStatusChange]);
 
   useLayoutEffect(() => {
     const isOpen = open && !editing && Boolean(detail);
@@ -706,6 +718,13 @@ export function InboxScheduler({
             </div>
           ) : (
             <>
+              {bucket === 'decisions' && briefing && onDismissBriefing && (
+                <InboxBriefingBar
+                  briefing={briefing}
+                  onSelectCase={openCase}
+                  onDismiss={onDismissBriefing}
+                />
+              )}
               {bucket === 'decisions' ? (
                 attention ? (
                   <div className="shrink-0">{attention}</div>
