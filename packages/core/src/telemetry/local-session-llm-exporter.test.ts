@@ -30,6 +30,7 @@ import {
   type ModelFailureReason,
 } from './constants.js';
 import {
+  createEnvConfiguredOtelSampler,
   LocalLlmRecordingSampler,
   LocalSessionLlmSpanProcessor,
   spanToOtelLlmRequestRecord,
@@ -223,6 +224,114 @@ describe('local-session-llm-exporter', () => {
     ).toBe(SamplingDecision.RECORD_AND_SAMPLED);
   });
 
+  it('maps OTEL_TRACES_SAMPLER env settings and wraps with local LLM capture', () => {
+    const traceId = '1'.repeat(32);
+    const cases: Array<{
+      env: NodeJS.ProcessEnv;
+      llm: SamplingDecision;
+      nonLlm: SamplingDecision;
+    }> = [
+      {
+        env: { OTEL_TRACES_SAMPLER: 'always_on' },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: { OTEL_TRACES_SAMPLER: 'always_off' },
+        llm: SamplingDecision.RECORD,
+        nonLlm: SamplingDecision.NOT_RECORD,
+      },
+      {
+        env: {
+          OTEL_TRACES_SAMPLER: 'traceidratio',
+          OTEL_TRACES_SAMPLER_ARG: '0',
+        },
+        llm: SamplingDecision.RECORD,
+        nonLlm: SamplingDecision.NOT_RECORD,
+      },
+      {
+        env: {
+          OTEL_TRACES_SAMPLER: 'traceidratio',
+          OTEL_TRACES_SAMPLER_ARG: '1',
+        },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: {
+          OTEL_TRACES_SAMPLER: 'traceidratio',
+          OTEL_TRACES_SAMPLER_ARG: 'invalid',
+        },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: { OTEL_TRACES_SAMPLER: 'traceidratio' },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: { OTEL_TRACES_SAMPLER: 'parentbased_always_off' },
+        llm: SamplingDecision.RECORD,
+        nonLlm: SamplingDecision.NOT_RECORD,
+      },
+      {
+        env: {
+          OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
+          OTEL_TRACES_SAMPLER_ARG: '0',
+        },
+        llm: SamplingDecision.RECORD,
+        nonLlm: SamplingDecision.NOT_RECORD,
+      },
+      {
+        env: {
+          OTEL_TRACES_SAMPLER: 'parentbased_traceidratio',
+          OTEL_TRACES_SAMPLER_ARG: '1',
+        },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: { OTEL_TRACES_SAMPLER: 'parentbased_always_on' },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: {},
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+      {
+        env: { OTEL_TRACES_SAMPLER: 'unknown' },
+        llm: SamplingDecision.RECORD_AND_SAMPLED,
+        nonLlm: SamplingDecision.RECORD_AND_SAMPLED,
+      },
+    ];
+    for (const testCase of cases) {
+      const sampler = new LocalLlmRecordingSampler(
+        createEnvConfiguredOtelSampler(testCase.env),
+      );
+      const llm = sampler.shouldSample(
+        otelContext.active(),
+        traceId,
+        SPAN_LLM_REQUEST,
+        SpanKind.INTERNAL,
+        {},
+        [],
+      );
+      const nonLlm = sampler.shouldSample(
+        otelContext.active(),
+        traceId,
+        'qwen-code.tool_call',
+        SpanKind.INTERNAL,
+        {},
+        [],
+      );
+      expect(llm.decision).toBe(testCase.llm);
+      expect(nonLlm.decision).toBe(testCase.nonLlm);
+    }
+  });
+
   it('persists session-sharded JSONL, compacts when bounded, tolerates partial trailing lines, and refuses symlinks', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-'));
     dirsToCleanup.push(dir);
@@ -275,8 +384,8 @@ describe('local-session-llm-exporter', () => {
   it('compacts by both UTF-8 byte budget and line count, counting retained lines toward the trigger', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-bytes-'));
     dirsToCleanup.push(dir);
-    const longModel = 'm'.repeat(2_056);
-    const maxFileBytes = 8_000;
+    const longModel = 'm'.repeat(1_000);
+    const maxFileBytes = 4_000;
     const processor = new LocalSessionLlmSpanProcessor(dir, {
       maxRecordsPerSession: 1_000,
       compactionTriggerRecords: 1_000,
@@ -304,10 +413,12 @@ describe('local-session-llm-exporter', () => {
     const filePath = resolveSessionTelemetryFilePath(dir, 'sess-bytes')!;
     const { statSync } = await import('node:fs');
     const raw = await readFile(filePath, 'utf8');
-    expect(statSync(filePath).size).toBeLessThanOrEqual(maxFileBytes);
+    expect(statSync(filePath).size).toBeLessThanOrEqual(
+      Math.ceil(maxFileBytes * 1.25),
+    );
     const lines = raw.trim().split('\n').filter(Boolean);
     expect(lines.length).toBeGreaterThan(0);
-    expect(lines.length).toBeLessThanOrEqual(3);
+    expect(lines.length).toBeLessThan(12);
     for (const line of lines) {
       const parsed = JSON.parse(line) as { model: string };
       expect(parsed.model).toBe(longModel);
@@ -345,6 +456,192 @@ describe('local-session-llm-exporter', () => {
       .filter(Boolean);
     expect(lineFileLines.length).toBeLessThanOrEqual(5);
     await lineProcessor.shutdown();
+    await processor.shutdown();
+  });
+
+  it('adds byte-cap hysteresis so compaction does not rewrite on every append near the retention cap', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-hyst-'));
+    dirsToCleanup.push(dir);
+    const probe = spanToOtelLlmRequestRecord(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 'sess-hyst',
+          execution_id: 'exec-h-0',
+          'gen_ai.request.model': 'm',
+          'llm_request.source': 'main',
+          duration_ms: 100,
+          success: true,
+        },
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 100_000_000],
+      }),
+    )!;
+    const lineBytes = Buffer.byteLength(`${JSON.stringify(probe)}\n`, 'utf8');
+    const maxFileBytes = Math.floor(lineBytes * 5.5);
+    const processor = new LocalSessionLlmSpanProcessor(dir, {
+      maxRecordsPerSession: 1_000,
+      compactionTriggerRecords: 1_000,
+      maxFileBytes,
+    });
+    for (let i = 0; i < 6; i++) {
+      processor.onEnd(
+        fakeReadableSpan({
+          attributes: {
+            'session.id': 'sess-hyst',
+            execution_id: `exec-h-${i}`,
+            'gen_ai.request.model': 'm',
+            'llm_request.source': 'main',
+            duration_ms: 100,
+            success: true,
+          },
+          startTime: [1_700_000_000, 0],
+          endTime: [1_700_000_000, 100_000_000],
+        }),
+      );
+    }
+    await processor.forceFlush();
+    const filePath = resolveSessionTelemetryFilePath(dir, 'sess-hyst')!;
+    const lines = (await readFile(filePath, 'utf8'))
+      .trim()
+      .split('\n')
+      .filter(Boolean);
+    expect(lines).toHaveLength(6);
+    expect(Buffer.byteLength(`${lines.join('\n')}\n`, 'utf8')).toBeGreaterThan(
+      maxFileBytes,
+    );
+    await processor.shutdown();
+  });
+
+  it('caps persisted strings and keeps older records when the newest record exceeds the byte budget', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-cap-'));
+    dirsToCleanup.push(dir);
+    const processor = new LocalSessionLlmSpanProcessor(dir, {
+      maxRecordsPerSession: 10,
+      compactionTriggerRecords: 1_000,
+      maxFileBytes: 800,
+    });
+    processor.onEnd(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 'sess-cap',
+          execution_id: 'exec-old',
+          'gen_ai.request.model': 'small',
+          'llm_request.source': 'main',
+          duration_ms: 100,
+          success: true,
+        },
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 100_000_000],
+      }),
+    );
+    await processor.forceFlush();
+    processor.onEnd(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 'sess-cap',
+          execution_id: `exec-${'x'.repeat(1_000)}`,
+          'qwen-code.prompt_id': 'p'.repeat(1_000),
+          subagent_name: 's'.repeat(1_000),
+          'gen_ai.request.model': 'm'.repeat(5_000),
+          'llm_request.source': 'main',
+          duration_ms: 100,
+          success: true,
+        },
+        startTime: [1_700_000_001, 0],
+        endTime: [1_700_000_001, 100_000_000],
+      }),
+    );
+    await processor.forceFlush();
+    const kept = await readLocalSessionLlmRecords(dir, 'sess-cap');
+    expect(kept.records.map((record) => record.executionId)).toEqual([
+      'exec-old',
+    ]);
+
+    const capDir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-cap2-'));
+    dirsToCleanup.push(capDir);
+    const capProcessor = new LocalSessionLlmSpanProcessor(capDir);
+    capProcessor.onEnd(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 'sess-cap2',
+          execution_id: 'x'.repeat(2_000),
+          'qwen-code.prompt_id': 'p'.repeat(1_000),
+          subagent_name: 's'.repeat(1_000),
+          'gen_ai.request.model': 'm'.repeat(5_000),
+          'llm_request.source': 'main',
+          duration_ms: 100,
+          success: true,
+        },
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 100_000_000],
+      }),
+    );
+    await capProcessor.forceFlush();
+    const [capped] = (await readLocalSessionLlmRecords(capDir, 'sess-cap2'))
+      .records;
+    expect(capped.executionId).toHaveLength(512);
+    expect(capped.promptId).toHaveLength(512);
+    expect(capped.subagentName).toHaveLength(512);
+    expect(capped.model).toHaveLength(1024);
+    await capProcessor.shutdown();
+    await processor.shutdown();
+  });
+
+  it('sweeps orphaned compaction temp files on first write and refuses symlink writes', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-orphan-'));
+    dirsToCleanup.push(dir);
+    const orphan = path.join(
+      dir,
+      'sess-orphan.jsonl.tmp.12345.1700000000000.1',
+    );
+    await writeFile(orphan, 'partial', 'utf8');
+    const processor = new LocalSessionLlmSpanProcessor(dir);
+    processor.onEnd(
+      fakeReadableSpan({
+        attributes: {
+          'session.id': 'sess-orphan',
+          execution_id: 'exec-orphan',
+          'gen_ai.request.model': 'm',
+          'llm_request.source': 'main',
+          duration_ms: 100,
+          success: true,
+        },
+        startTime: [1_700_000_000, 0],
+        endTime: [1_700_000_000, 100_000_000],
+      }),
+    );
+    await processor.forceFlush();
+    await expect(readFile(orphan, 'utf8')).rejects.toThrow();
+    expect(
+      (await readLocalSessionLlmRecords(dir, 'sess-orphan')).records,
+    ).toHaveLength(1);
+
+    const target = path.join(dir, 'outside-target.txt');
+    await writeFile(target, 'keep-me\n', 'utf8');
+    await symlink(target, path.join(dir, 'sess-write-link.jsonl'));
+    const symlinkProcessor = new LocalSessionLlmSpanProcessor(dir, {
+      maxRecordsPerSession: 1,
+      compactionTriggerRecords: 2,
+    });
+    for (let i = 0; i < 3; i++) {
+      symlinkProcessor.onEnd(
+        fakeReadableSpan({
+          attributes: {
+            'session.id': 'sess-write-link',
+            execution_id: `exec-link-${i}`,
+            'gen_ai.request.model': 'm',
+            'llm_request.source': 'main',
+            duration_ms: 100,
+            success: true,
+          },
+          startTime: [1_700_000_000 + i, 0],
+          endTime: [1_700_000_000 + i, 100_000_000],
+        }),
+      );
+    }
+    await symlinkProcessor.forceFlush();
+    expect(await readFile(target, 'utf8')).toBe('keep-me\n');
+    await symlinkProcessor.shutdown();
     await processor.shutdown();
   });
 
@@ -501,7 +798,7 @@ describe('local-session-llm-exporter', () => {
     expect(await readFile(filePath, 'utf8')).not.toContain(rawSecret);
   });
 
-  it('falls back to normalized failureReason for failure kinds when error_type is truncated', async () => {
+  it('keeps full raw errorType for failure kinds when error_type is truncated', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-kind-'));
     dirsToCleanup.push(dir);
     const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
@@ -565,13 +862,17 @@ describe('local-session-llm-exporter', () => {
       const byId = new Map(
         records.map((record) => [record.executionId, record]),
       );
-      expect(byId.get('exec-net')?.errorType).toBeUndefined();
+      expect(byId.get('exec-net')?.errorType).toBe('APIConnectionError');
       expect(byId.get('exec-net')?.failureReason).toBe('network_error');
-      expect(byId.get('exec-timeout')?.errorType).toBeUndefined();
+      expect(byId.get('exec-timeout')?.errorType).toBe(
+        'APIConnectionTimeoutError',
+      );
       expect(byId.get('exec-timeout')?.failureReason).toBe('timeout');
-      expect(byId.get('exec-http')?.errorType).toBeUndefined();
+      expect(byId.get('exec-http')?.errorType).toBe(
+        'APIConnectionTimeoutError',
+      );
       expect(byId.get('exec-http')?.errorStatusCode).toBe(429);
-      expect(byId.get('exec-no-type')?.errorType).toBeUndefined();
+      expect(byId.get('exec-no-type')?.errorType).toBe('llm_error');
       expect(byId.get('exec-no-type')?.failureReason).toBe('rate_limited');
 
       const aggregate = aggregatePerRequestTelemetry(records, {
@@ -579,10 +880,10 @@ describe('local-session-llm-exporter', () => {
       });
       const modelKey = managedModelTelemetryKey('mock-model');
       expect(aggregate.failuresByModel[modelKey]?.byKind).toEqual({
-        network_error: 1,
-        timeout: 1,
+        APIConnectionError: 1,
+        APIConnectionTimeoutError: 1,
         '429': 1,
-        rate_limited: 1,
+        llm_error: 1,
       });
     } finally {
       if (prevLimit === undefined) {
@@ -604,6 +905,9 @@ describe('local-session-llm-exporter', () => {
       }),
     );
     expect(isTelemetrySdkInitialized()).toBe(true);
+    const nonLlmSpan = trace.getTracer('test').startSpan('qwen-code.tool_call');
+    expect(nonLlmSpan.isRecording()).toBe(false);
+    nonLlmSpan.end();
 
     const { span } = startLLMRequestSpanWithContext(
       'qwen3-coder-plus',
@@ -614,10 +918,13 @@ describe('local-session-llm-exporter', () => {
         source: 'main',
       },
     );
+    expect(span.isRecording()).toBe(true);
     endLLMRequestSpan(span, {
       success: true,
       inputTokens: 400,
       outputTokens: 60,
+      candidatesTokenCount: 45,
+      thoughtsTokenCount: 15,
       cachedInputTokens: 200,
       cachedInputTokensReported: true,
       ttftMs: 55,
@@ -638,6 +945,8 @@ describe('local-session-llm-exporter', () => {
       model: 'qwen3-coder-plus',
       inputTokens: 400,
       outputTokens: 60,
+      candidatesTokens: 45,
+      thoughtsTokens: 15,
       cachedTokens: 200,
       ttftMs: 55,
       generationMs: 42,

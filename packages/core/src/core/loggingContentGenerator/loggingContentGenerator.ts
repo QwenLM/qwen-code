@@ -164,6 +164,7 @@ function usageSpanMetadata(
   return {
     inputTokens: usage?.promptTokenCount,
     outputTokens: normalizedOutput,
+    candidatesTokenCount: rawOutput,
     cachedInputTokens: usage?.cachedContentTokenCount,
     cachedInputTokensReported:
       provenance?.cachedInputTokensReported ??

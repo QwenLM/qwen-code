@@ -150,6 +150,8 @@ describe('LoggingContentGenerator OTel span attribute enrichment', () => {
     expect(rec.inputTokens).toBe(100);
     // Normalized via gen-ai-usage.ts outputTokenCount (candidates 30 + thoughts 15)
     expect(rec.outputTokens).toBe(45);
+    expect(rec.candidatesTokens).toBe(30);
+    expect(rec.thoughtsTokens).toBe(15);
     expect(rec.cachedTokens).toBeUndefined();
     expect(rec.ttftMs).toBeGreaterThanOrEqual(0);
     expect(rec.generationMs).toBeGreaterThanOrEqual(10);

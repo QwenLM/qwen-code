@@ -616,6 +616,72 @@ describe('managed local OTel per-request telemetry integration', () => {
     ).toEqual(['exec-a', 'exec-b']);
   });
 
+  it('unions failure kinds for disjoint snapshot and OTel execution samples', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-union');
+    stats.statistics!.totals.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 3,
+      other: 0,
+    };
+    stats.statistics!.models[0]!.metrics.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 3,
+      other: 0,
+    };
+    stats.statistics!.recent = Array.from({ length: 3 }, (_, i) => ({
+      executionId: `legacy-${i + 1}`,
+      source: 'main',
+      modelKey: MODEL_KEY,
+      at: base + 1_000 + i * 1_000,
+      outcome: 'error',
+      durationMs: 100,
+      ttftMs: null,
+      generationMs: null,
+      outputTokens: null,
+      failureKind: 'timeout',
+      statusCode: null,
+      backoffRetryOrdinal: 0,
+    }));
+    const telemetry = {
+      ...makeTelemetry('sess-union', 1),
+      recordCount: 10,
+      timingSamplesByModel: {},
+      failuresByModel: {
+        [MODEL_KEY]: {
+          byKind: { '429': 5 },
+          recent: Array.from({ length: 5 }, (_, i) => ({
+            executionId: `otel-${i + 1}`,
+            at: base + 10_000 + i * 1_000,
+            kind: '429',
+          })),
+        },
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(snapshot.models[MODEL_KEY]?.failures?.byKind).toEqual({
+      timeout: 3,
+      '429': 5,
+    });
+    expect(snapshot.models[MODEL_KEY]?.failures?.recent).toHaveLength(8);
+
+    stats.statistics = { ...stats.statistics!, models: [] };
+    const totalsSnapshot = managedDiagnosticStatsToPanelSnapshot(
+      stats,
+      undefined,
+      { modelTelemetry: telemetry },
+    );
+    expect(totalsSnapshot.models.totals?.failures?.byKind).toEqual({
+      timeout: 3,
+      '429': 5,
+    });
+    expect(totalsSnapshot.models.totals?.failures?.recent).toHaveLength(8);
+  });
+
   it('derives trend window size from the selected OTel source and marks incomplete history separately', () => {
     const base = 1_700_000_040_000;
     const largeBucket = makeBucket({

@@ -975,10 +975,29 @@ export function managedDiagnosticStatsToPanelSnapshot(
     if (incomingTotal === 0 && incomingRecent.length === 0) {
       return undefined;
     }
-    const byKind: Record<string, number> =
-      incomingTotal >= baseTotal && incomingTotal > 0
-        ? { ...incomingByKind }
-        : { ...(base?.byKind ?? {}) };
+    const baseIsWinner = !(incomingTotal >= baseTotal && incomingTotal > 0);
+    const byKind: Record<string, number> = baseIsWinner
+      ? { ...(base?.byKind ?? {}) }
+      : { ...incomingByKind };
+    const winnerRecent = baseIsWinner ? (base?.recent ?? []) : incomingRecent;
+    const loserRecent = baseIsWinner ? incomingRecent : (base?.recent ?? []);
+    const winnerExecutionIds = new Set(
+      winnerRecent
+        .map((item) => item.executionId)
+        .filter((id): id is string => Boolean(id)),
+    );
+    const unmatchedLoserIds = new Set<string>();
+    for (const item of loserRecent) {
+      if (
+        !item.executionId ||
+        winnerExecutionIds.has(item.executionId) ||
+        unmatchedLoserIds.has(item.executionId)
+      ) {
+        continue;
+      }
+      unmatchedLoserIds.add(item.executionId);
+      byKind[item.kind] = (byKind[item.kind] ?? 0) + 1;
+    }
     const recentByKey = new Map<
       string,
       {

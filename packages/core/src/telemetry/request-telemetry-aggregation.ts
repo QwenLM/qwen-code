@@ -40,6 +40,7 @@ export interface OtelLlmRequestRecord {
   readonly attempt?: number;
   readonly inputTokens?: number;
   readonly outputTokens?: number;
+  readonly candidatesTokens?: number;
   readonly cachedTokens?: number;
   readonly thoughtsTokens?: number;
   readonly errorStatusCode?: number;
@@ -170,9 +171,15 @@ function isNonNegativeSafeInt(value: unknown): value is number {
 function normalizeRecordUsage(
   record: OtelLlmRequestRecord,
 ): GenerateContentResponseUsageMetadata | undefined {
+  const hasOutputTokens = isNonNegativeSafeInt(record.outputTokens);
+  const candidatesTokens = isNonNegativeSafeInt(record.candidatesTokens)
+    ? record.candidatesTokens
+    : hasOutputTokens
+      ? record.outputTokens
+      : undefined;
   if (
     !isNonNegativeSafeInt(record.inputTokens) &&
-    !isNonNegativeSafeInt(record.outputTokens) &&
+    candidatesTokens === undefined &&
     !isNonNegativeSafeInt(record.cachedTokens) &&
     !isNonNegativeSafeInt(record.thoughtsTokens)
   ) {
@@ -182,8 +189,8 @@ function normalizeRecordUsage(
     ...(isNonNegativeSafeInt(record.inputTokens)
       ? { promptTokenCount: record.inputTokens }
       : {}),
-    ...(isNonNegativeSafeInt(record.outputTokens)
-      ? { candidatesTokenCount: record.outputTokens }
+    ...(candidatesTokens !== undefined
+      ? { candidatesTokenCount: candidatesTokens }
       : {}),
     ...(isNonNegativeSafeInt(record.cachedTokens)
       ? { cachedContentTokenCount: record.cachedTokens }
@@ -324,13 +331,18 @@ export function aggregatePerRequestTelemetry(
       const outputTokens = isNonNegativeSafeInt(record.outputTokens)
         ? record.outputTokens
         : 0;
+      const throughputOutputTokens = isNonNegativeSafeInt(
+        record.candidatesTokens,
+      )
+        ? record.candidatesTokens
+        : outputTokens;
       const modelKey = managedModelTelemetryKey(record.model);
       const generation = (generationByModel[modelKey] ??=
         createEmptyRequestGenerationTotals());
       accumulateGenerationTiming(generation, {
         ttftMs: record.ttftMs,
         generationMs: record.generationMs,
-        throughputOutputTokens: outputTokens,
+        throughputOutputTokens,
         outputSpeedTokens: outputTokens,
       });
       const samples = (timingSamplesByModel[modelKey] ??= []);

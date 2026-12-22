@@ -30,7 +30,7 @@ import { NodeSDK } from '@opentelemetry/sdk-node';
 import { SemanticResourceAttributes } from '@opentelemetry/semantic-conventions';
 import { resourceFromAttributes } from '@opentelemetry/resources';
 import {
-  AlwaysOnSampler,
+  AlwaysOffSampler,
   BatchSpanProcessor,
   type ReadableSpan,
   type Span as SdkSpan,
@@ -463,9 +463,11 @@ export async function startTelemetrySdk(
     spanProcessors.push(localSpanProcessor);
   }
   const sampler = localSpanProcessor
-    ? externalTelemetryEnabled
-      ? new LocalLlmRecordingSampler(createEnvConfiguredOtelSampler())
-      : new AlwaysOnSampler()
+    ? new LocalLlmRecordingSampler(
+        externalTelemetryEnabled
+          ? createEnvConfiguredOtelSampler()
+          : new AlwaysOffSampler(),
+      )
     : undefined;
 
   const sdk = new NodeSDK({

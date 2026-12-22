@@ -359,4 +359,66 @@ describe('request-telemetry-aggregation', () => {
     expect(aggregate.failuresByModel).toHaveProperty([key]);
     expect(aggregate.generationByModel).toHaveProperty([key]);
   });
+
+  it('uses raw candidates tokens for throughput while keeping normalized output for speed', () => {
+    const ui = new UiTelemetryService();
+    const event = new ApiResponseEvent(
+      'resp-gemini',
+      'qwen3-coder-plus',
+      300,
+      'prompt-gemini',
+      'gemini',
+      {
+        promptTokenCount: 100,
+        candidatesTokenCount: 100,
+        thoughtsTokenCount: 50,
+        totalTokenCount: 250,
+      },
+      undefined,
+      undefined,
+      100,
+      'exec-gemini',
+      200,
+    );
+    ui.addEvent(
+      { ...event, 'event.name': EVENT_API_RESPONSE } as unknown as UiEvent,
+      'sess-1',
+    );
+    const uiGeneration = ui.getMetricsForSession('sess-1').generation;
+
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        makeRecord({
+          executionId: 'exec-gemini',
+          startedAt: 1_700_000_000_000,
+          at: 1_700_000_000_300,
+          durationMs: 300,
+          ttftMs: 100,
+          generationMs: 200,
+          inputTokens: 100,
+          outputTokens: 150,
+          candidatesTokens: 100,
+          thoughtsTokens: 50,
+        }),
+      ],
+      { sessionId: 'sess-1' },
+    );
+    const key = managedModelTelemetryKey('qwen3-coder-plus');
+    expect(aggregate.generationByModel[key]).toMatchObject({
+      timedRequests: 1,
+      totalTtftMs: 100,
+      totalTimedGenerationDurationMs: 200,
+      totalGenerationDurationMs: 200,
+      totalThroughputOutputTokens: 100,
+      totalOutputSpeedTokens: 150,
+      totalOutputSpeedDurationMs: 300,
+    });
+    expect(aggregate.generationByModel[key]).toMatchObject({
+      timedRequests: uiGeneration!.timedRequests,
+      totalThroughputOutputTokens: uiGeneration!.totalThroughputOutputTokens,
+      totalOutputSpeedTokens: uiGeneration!.totalOutputSpeedTokens,
+      totalOutputSpeedDurationMs: uiGeneration!.totalOutputSpeedDurationMs,
+    });
+    expect(aggregate.timingSamplesByModel[key]?.[0]?.outputTokens).toBe(150);
+  });
 });

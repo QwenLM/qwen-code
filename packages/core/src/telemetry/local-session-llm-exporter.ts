@@ -5,7 +5,8 @@
  */
 
 import { constants as fsConstants } from 'node:fs';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import * as path from 'node:path';
 import type { Attributes, Context, Link, SpanKind } from '@opentelemetry/api';
 import {
   AlwaysOffSampler,
@@ -36,7 +37,12 @@ import { getLocalLlmSpanIdentity } from './local-span-identity.js';
 const debugLogger = createDebugLogger('LOCAL_SESSION_OTEL');
 
 const COMPACTION_TRIGGER_RECORDS = 1_200;
+const COMPACTION_TRIGGER_BYTES_RATIO = 1.25;
 const MAX_SESSION_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_PERSISTED_STRING_LENGTH = 512;
+const MAX_PERSISTED_MODEL_LENGTH = 1024;
+const ORPHAN_TEMP_FILE_PATTERN =
+  /^[A-Za-z0-9._-]{1,128}\.jsonl\.tmp\.\d+\.\d+\.\d+$/;
 
 function hrTimeToMs(hrTime: [number, number]): number {
   return Math.round(hrTime[0] * 1_000 + hrTime[1] / 1_000_000);
@@ -51,6 +57,14 @@ function readStringAttr(attrs: Attributes, key: string): string | undefined {
 
 function readIdentityString(value: string | undefined): string | undefined {
   return typeof value === 'string' && value.length > 0 ? value : undefined;
+}
+
+function capPersistedString(
+  value: string | undefined,
+  maxLength: number,
+): string | undefined {
+  if (!value) return undefined;
+  return value.length > maxLength ? value.slice(0, maxLength) : value;
 }
 
 function readNonNegativeNumberAttr(
@@ -127,26 +141,33 @@ export function spanToOtelLlmRequestRecord(
   }
 
   const spanCtx = span.spanContext();
-  const executionId =
+  const executionId = (
     readIdentityString(identity?.executionId) ??
     readStringAttr(attrs, 'execution_id') ??
-    `${spanCtx.traceId}:${spanCtx.spanId}`;
+    `${spanCtx.traceId}:${spanCtx.spanId}`
+  ).slice(0, MAX_PERSISTED_STRING_LENGTH);
   const model =
-    readIdentityString(identity?.model) ??
-    readStringAttr(attrs, 'gen_ai.response.model') ??
-    readStringAttr(attrs, 'gen_ai.request.model') ??
-    'unknown';
+    capPersistedString(
+      readIdentityString(identity?.model) ??
+        readStringAttr(attrs, 'gen_ai.response.model') ??
+        readStringAttr(attrs, 'gen_ai.request.model'),
+      MAX_PERSISTED_MODEL_LENGTH,
+    ) ?? 'unknown';
   const startedAt = hrTimeToMs(span.startTime);
   const endedAt = Math.max(startedAt, hrTimeToMs(span.endTime));
   const durationMs =
     readNonNegativeNumberAttr(attrs, 'duration_ms') ??
     Math.max(0, endedAt - startedAt);
-  const promptId =
+  const promptId = capPersistedString(
     readIdentityString(identity?.promptId) ??
-    readStringAttr(attrs, 'qwen-code.prompt_id');
-  const subagentName =
+      readStringAttr(attrs, 'qwen-code.prompt_id'),
+    MAX_PERSISTED_STRING_LENGTH,
+  );
+  const subagentName = capPersistedString(
     readIdentityString(identity?.subagentName) ??
-    readStringAttr(attrs, 'subagent_name');
+      readStringAttr(attrs, 'subagent_name'),
+    MAX_PERSISTED_STRING_LENGTH,
+  );
   const ttftMs = readNonNegativeNumberAttr(attrs, 'ttft_ms');
   const generationMs = readNonNegativeNumberAttr(attrs, 'generation_ms');
   const firstVisibleOffsetMs = readNonNegativeNumberAttr(
@@ -162,6 +183,10 @@ export function spanToOtelLlmRequestRecord(
     attrs,
     'gen_ai.usage.output_tokens',
   );
+  const candidatesTokens = readNonNegativeNumberAttr(
+    attrs,
+    'candidates_token_count',
+  );
   const cachedTokens = readNonNegativeNumberAttr(
     attrs,
     'gen_ai.usage.cache_read.input_tokens',
@@ -174,16 +199,15 @@ export function spanToOtelLlmRequestRecord(
   const rawErrorType = readIdentityString(identity?.errorType)?.trim();
   const attributeErrorType =
     readStringAttr(attrs, 'error_type') ?? readStringAttr(attrs, 'error.type');
-  const errorType =
-    rawErrorType &&
-    attributeErrorType &&
-    attributeErrorType.length < rawErrorType.length &&
-    rawErrorType.startsWith(attributeErrorType)
-      ? undefined
-      : attributeErrorType;
-  const failureReason =
+  const errorType = capPersistedString(
+    rawErrorType ?? attributeErrorType,
+    MAX_PERSISTED_STRING_LENGTH,
+  );
+  const failureReason = capPersistedString(
     readIdentityString(identity?.failureReason) ??
-    readStringAttr(attrs, 'failure_reason');
+      readStringAttr(attrs, 'failure_reason'),
+    MAX_PERSISTED_STRING_LENGTH,
+  );
 
   return {
     v: 1,
@@ -203,6 +227,7 @@ export function spanToOtelLlmRequestRecord(
     ...(attempt !== undefined ? { attempt } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(candidatesTokens !== undefined ? { candidatesTokens } : {}),
     ...(cachedTokens !== undefined ? { cachedTokens } : {}),
     ...(thoughtsTokens !== undefined ? { thoughtsTokens } : {}),
     ...(errorStatusCode !== undefined ? { errorStatusCode } : {}),
@@ -289,6 +314,7 @@ export interface LocalSessionLlmSpanProcessorOptions {
   readonly maxRecordsPerSession?: number;
   readonly compactionTriggerRecords?: number;
   readonly maxFileBytes?: number;
+  readonly compactionTriggerBytes?: number;
 }
 
 /**
@@ -301,6 +327,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
   private readonly maxRecordsPerSession: number;
   private readonly compactionTriggerRecords: number;
   private readonly maxFileBytes: number;
+  private readonly compactionTriggerBytes: number;
   private readonly pendingBySession = new Map<string, Promise<void>>();
   private readonly writesSinceCompaction = new Map<string, number>();
   private dirReady: Promise<void> | undefined;
@@ -316,6 +343,9 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     this.compactionTriggerRecords =
       options.compactionTriggerRecords ?? COMPACTION_TRIGGER_RECORDS;
     this.maxFileBytes = options.maxFileBytes ?? MAX_SESSION_FILE_BYTES;
+    this.compactionTriggerBytes =
+      options.compactionTriggerBytes ??
+      Math.ceil(this.maxFileBytes * COMPACTION_TRIGGER_BYTES_RATIO);
   }
 
   onStart(): void {
@@ -366,13 +396,32 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
 
   private async ensureDir(): Promise<void> {
     this.dirReady ??= mkdir(this.dir, { recursive: true, mode: 0o700 }).then(
-      () => undefined,
+      async () => {
+        await this.sweepOrphanTempFiles();
+      },
       (error) => {
         this.dirReady = undefined;
         throw error;
       },
     );
     await this.dirReady;
+  }
+
+  private async sweepOrphanTempFiles(): Promise<void> {
+    let entries;
+    try {
+      entries = await readdir(this.dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    await Promise.all(
+      entries.map(async (entry) => {
+        if (!entry.isFile() || !ORPHAN_TEMP_FILE_PATTERN.test(entry.name)) {
+          return;
+        }
+        await unlink(path.join(this.dir, entry.name)).catch(() => undefined);
+      }),
+    );
   }
 
   private async appendRecord(
@@ -406,7 +455,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     const nextLineCount = lineCount + 1;
     if (
       nextLineCount >= this.compactionTriggerRecords ||
-      fileSize > this.maxFileBytes
+      fileSize > this.compactionTriggerBytes
     ) {
       const keptCount = await this.compactSessionFile(sessionId, filePath);
       this.writesSinceCompaction.set(sessionId, keptCount);
@@ -432,6 +481,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     ) {
       const line = `${JSON.stringify(records[i])}\n`;
       const lineBytes = Buffer.byteLength(line, 'utf8');
+      if (lineBytes > this.maxFileBytes) continue;
       if (totalBytes + lineBytes > this.maxFileBytes) break;
       lines.push(line);
       totalBytes += lineBytes;
@@ -448,6 +498,7 @@ export class LocalSessionLlmSpanProcessor implements SpanProcessor {
     const handle = await open(tempPath, flags, 0o600);
     try {
       await handle.writeFile(content, 'utf8');
+      await handle.datasync();
     } catch (error) {
       await handle.close().catch(() => undefined);
       await unlink(tempPath).catch(() => undefined);

@@ -101,6 +101,8 @@ export interface StartLLMRequestSpanOptions {
 export interface LLMRequestMetadata {
   inputTokens?: number;
   outputTokens?: number;
+  /** Raw provider candidates token count before reasoning normalization. */
+  candidatesTokenCount?: number;
   /**
    * Tokens served from the provider's prompt cache (Anthropic
    * cache_read_input_tokens, OpenAI prompt_tokens_details.cached_tokens, etc).
@@ -989,6 +991,13 @@ export function endLLMRequestSpan(
         metadata.outputTokens >= 0
       ) {
         endAttributes['gen_ai.usage.output_tokens'] = metadata.outputTokens;
+      }
+      if (
+        metadata.candidatesTokenCount !== undefined &&
+        Number.isSafeInteger(metadata.candidatesTokenCount) &&
+        metadata.candidatesTokenCount >= 0
+      ) {
+        endAttributes['candidates_token_count'] = metadata.candidatesTokenCount;
       }
       if (
         metadata.cachedInputTokensReported &&

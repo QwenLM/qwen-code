@@ -273,6 +273,13 @@ export interface ManagedModelPreset {
   modelId?: string;
 }
 
+export type ManagedReasoningEffort =
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max';
+
 export interface ManagedSessionOptions {
   approvalMode: ManagedApprovalMode;
   availableApprovalModes: ManagedApprovalMode[];
@@ -280,6 +287,7 @@ export interface ManagedSessionOptions {
   inputAttachments?: boolean;
   skillsSupported?: boolean;
   modelSelectionSupported?: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedSessionApproval extends ManagedSessionOptions {
@@ -310,12 +318,18 @@ export interface ManagedModelContext {
 export interface ManagedModelSelection {
   modelId?: string;
   revision: number;
+  reasoningEffort?: ManagedReasoningEffort;
 }
 
 export interface ManagedSessionModels {
-  models: { modelId: string; label: string }[];
+  models: {
+    modelId: string;
+    label: string;
+    reasoningEfforts?: ManagedReasoningEffort[];
+  }[];
   modelSelection: ManagedModelSelection;
   supported: boolean;
+  reasoningEffortSupported?: boolean;
 }
 
 export interface ManagedModelChangeResult {
@@ -857,7 +871,11 @@ export interface ManagedAgentProvider {
     ): Promise<ManagedSessionModels>;
     submit(
       sessionId: string,
-      request: { modelId: string; expectedRevision: number },
+      request: {
+        modelId: string;
+        expectedRevision: number;
+        reasoningEffort?: ManagedReasoningEffort;
+      },
       options: ManagedAgentCommandOptions,
     ): Promise<ManagedModelChangeResult>;
   };
@@ -925,6 +943,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
@@ -940,6 +959,7 @@ export interface ManagedAgentProvider {
       request: {
         agentId: string;
         modelId?: string;
+        reasoningEffort?: ManagedReasoningEffort;
         memoryStoreId?: string;
         workspaceId: string;
         cwdRelative: string;
