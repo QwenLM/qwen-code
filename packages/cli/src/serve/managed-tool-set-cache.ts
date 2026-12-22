@@ -87,6 +87,23 @@ export interface ManagedToolSetCacheOptions {
   readonly onEvict?: (sessionId: string) => void;
 }
 
+/**
+ * Builds an `onEvict` callback that prunes evicted cache keys from a
+ * per-session tracking map and drops empty session sets so shadowed tracking
+ * maps stay bounded by the cache's `maxEntries`.
+ */
+export function createAssetKeyPruner(
+  trackedBySession: Map<string, Set<string>>,
+): (evictedKey: string) => void {
+  return (evictedKey) => {
+    for (const [sid, keys] of trackedBySession) {
+      if (keys.delete(evictedKey) && keys.size === 0) {
+        trackedBySession.delete(sid);
+      }
+    }
+  };
+}
+
 class LazyManagedToolMap implements ReadonlyMap<string, AnyDeclarativeTool> {
   private readonly allowedSet: ReadonlySet<string>;
 

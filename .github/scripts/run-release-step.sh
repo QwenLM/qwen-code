@@ -351,6 +351,42 @@ classify_managed_agent_gate_run() {
   fi
 }
 
+classify_managed_agent_coverage() {
+  local scope_script="$1"
+  GATE_SCOPE_SCRIPT="${scope_script}" node --input-type=module -e '
+    import { readFileSync } from "node:fs";
+    import { pathToFileURL } from "node:url";
+    const { managedAgentCoverage } = await import(pathToFileURL(process.env.GATE_SCOPE_SCRIPT).href);
+    process.stdout.write(`${managedAgentCoverage(readFileSync(0, "utf8").split("\0"))}\n`);
+  '
+}
+
+ensure_local_commit() {
+  local sha="$1"
+  if [[ ! "${sha}" =~ ^[0-9a-f]{40}$ ]]; then
+    return 1
+  fi
+  if [[ "$(git rev-parse --verify --quiet "${sha}^{commit}" 2>/dev/null || true)" == "${sha}" ]]; then
+    return 0
+  fi
+
+  local retry_delay="${GATE_API_RETRY_SECONDS:-5}"
+  local attempt
+  for attempt in 1 2 3; do
+    if git fetch --no-tags --depth=1 origin "${sha}" >&2 \
+      && [[ "$(git rev-parse --verify --quiet "${sha}^{commit}" 2>/dev/null || true)" == "${sha}" ]]; then
+      return 0
+    fi
+    if [[ "${attempt}" -lt 3 ]]; then
+      echo "::warning::Failed to fetch commit ${sha} locally (attempt ${attempt} of 3); retrying in ${retry_delay}s..." >&2
+      if [[ "${retry_delay}" != "0" ]]; then
+        sleep "${retry_delay}"
+      fi
+    fi
+  done
+  return 1
+}
+
 verify_no_uncovered_java_diff() {
   local ancestor_sha="$1"
   local release_sha="$2"
@@ -361,7 +397,7 @@ verify_no_uncovered_java_diff() {
     exit 1
   fi
 
-  local compare_json compare_status file_count coverage
+  local compare_json compare_status file_count coverage diff_file
   compare_json="$(query_github_api_json "repos/${GITHUB_REPOSITORY}/compare/${ancestor_sha}...${release_sha}" 'type == "object" and (.files | type == "array")')"
   compare_status="$(jq -r '.status // ""' <<< "${compare_json}")"
   if [[ "${compare_status}" != "ahead" && "${compare_status}" != "identical" ]]; then
@@ -370,19 +406,30 @@ verify_no_uncovered_java_diff() {
   fi
   file_count="$(jq -r '.files | length' <<< "${compare_json}")"
   if [[ "${file_count}" -ge 300 ]]; then
-    echo "::error::Compare ${ancestor_sha}...${release_sha} returned ${file_count} files (GitHub API 300-file truncation cap); cannot guarantee no uncovered Java changes exist."
-    exit 1
+    echo "::notice::Compare ${ancestor_sha}...${release_sha} returned ${file_count} files (GitHub API 300-file truncation cap); falling back to local git diff to verify Java coverage."
+    if ! ensure_local_commit "${ancestor_sha}" || ! ensure_local_commit "${release_sha}"; then
+      echo "::error::Compare ${ancestor_sha}...${release_sha} returned ${file_count} files (GitHub API 300-file truncation cap) and local git diff fallback could not fetch required commits; cannot guarantee no uncovered Java changes exist."
+      exit 1
+    fi
+    diff_file="$(mktemp)"
+    if ! git diff --no-renames --name-only -z "${ancestor_sha}" "${release_sha}" -- > "${diff_file}"; then
+      rm -f "${diff_file}"
+      echo "::error::Compare ${ancestor_sha}...${release_sha} returned ${file_count} files (GitHub API 300-file truncation cap) and local git diff failed; cannot guarantee no uncovered Java changes exist."
+      exit 1
+    fi
+    if ! coverage="$(classify_managed_agent_coverage "${scope_script}" < "${diff_file}")"; then
+      rm -f "${diff_file}"
+      echo "::error::Failed to classify local git diff coverage between ${ancestor_sha} and ${release_sha}."
+      exit 1
+    fi
+    rm -f "${diff_file}"
+  else
+    coverage="$(
+      jq -j '.files[] | (.filename // empty), "\u0000", (if .previous_filename then (.previous_filename + "\u0000") else "" end)' <<< "${compare_json}" \
+        | classify_managed_agent_coverage "${scope_script}"
+    )"
   fi
 
-  coverage="$(
-    jq -j '.files[] | (.filename // empty), "\u0000", (if .previous_filename then (.previous_filename + "\u0000") else "" end)' <<< "${compare_json}" \
-      | GATE_SCOPE_SCRIPT="${scope_script}" node --input-type=module -e '
-          import { readFileSync } from "node:fs";
-          import { pathToFileURL } from "node:url";
-          const { managedAgentCoverage } = await import(pathToFileURL(process.env.GATE_SCOPE_SCRIPT).href);
-          process.stdout.write(`${managedAgentCoverage(readFileSync(0, "utf8").split("\0"))}\n`);
-        '
-  )"
   case "${coverage}" in
     none | daemon | background)
       return 0
