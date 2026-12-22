@@ -543,6 +543,7 @@ describe('standalone-update', () => {
     const filename = 'qwen-code-linux-x64.tar.gz';
     const bunFilename = 'qwen-code-linux-x64-opentui-preview.tar.gz';
     const aotFilename = 'qwen-code-linux-x64-bun-aot-preview.tar.gz';
+    const arm64AotFilename = 'qwen-code-linux-arm64-bun-aot-preview.tar.gz';
     let standaloneDir: string;
     let originalManifest: string;
 
@@ -702,6 +703,7 @@ describe('standalone-update', () => {
         filename,
         bunFilename,
         aotFilename,
+        arm64AotFilename,
       ];
       mockFetch.mockImplementation(async (url: string) => {
         if (servedFilenames.some((name) => url.endsWith(`/${name}`))) {
@@ -843,6 +845,24 @@ describe('standalone-update', () => {
       expect(mockFetch.mock.calls[0][0]).toContain(aotFilename);
       await expect(pending.activate()).rejects.toThrow('does not match');
       expectInstallationPreserved(original);
+    });
+
+    it('routes a linux-arm64 AOT preview update to the arm64 archive', async () => {
+      const original = JSON.stringify({
+        runtime: 'bun',
+        flavor: 'bun-aot-preview',
+        target: 'linux-arm64',
+        version: '0.1.0',
+      });
+      fs.writeFileSync(path.join(standaloneDir, 'manifest.json'), original);
+      await serveArchive({ runtime: 'bun', target: 'linux-arm64' });
+      const pending = await prepareStandaloneUpdate(standaloneDir, '1.2.3');
+      try {
+        expect(mockFetch.mock.calls[0][0]).toContain(arm64AotFilename);
+        expectInstallationPreserved(original);
+      } finally {
+        pending.cleanup();
+      }
     });
 
     it('retains the legacy Node fallback when the installed runtime is absent', async () => {

@@ -76,7 +76,9 @@ function isAotArchive(
   if (
     flavor !== 'bun-aot-preview' ||
     runtime !== 'bun' ||
-    (target !== 'linux-x64' && target !== 'darwin-arm64')
+    (target !== 'linux-x64' &&
+      target !== 'linux-arm64' &&
+      target !== 'darwin-arm64')
   ) {
     throw new Error('Unsupported standalone archive flavor');
   }
