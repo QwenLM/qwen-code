@@ -77,21 +77,12 @@ export function PrPanelTabHost({ tab }: { tab: PrPanelTabData }) {
         filePath,
         {
           ...(tab.repo ? { repo: tab.repo } : {}),
-          ...(tab.gitCwd ? { cwd: tab.gitCwd } : {}),
-          ...(tab.gitSessionId ? { sessionId: tab.gitSessionId } : {}),
           ...(opts?.headSha ? { headSha: opts.headSha } : {}),
           ...(opts?.refresh ? { refresh: true } : {}),
           ...(opts?.signal ? { signal: opts.signal } : {}),
         },
       ),
-    [
-      client,
-      tab.gitCwd,
-      tab.gitSessionId,
-      tab.prNumber,
-      tab.repo,
-      tab.workspaceCwd,
-    ],
+    [client, tab.prNumber, tab.repo, tab.workspaceCwd],
   );
 
   const fetchDiscussion = useCallback(

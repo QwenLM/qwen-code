@@ -435,8 +435,8 @@ describe('PR right-panel integration, host wiring, and entry points', () => {
     );
     expect(diffCall?.[1]).toContain('path=packages%2Fweb-shell%2Fnew-file.ts');
     expect(diffCall?.[1]).toContain('repo=org%2Frepo');
-    expect(diffCall?.[1]).toContain('cwd=%2Frepo%2Fworktree');
-    expect(diffCall?.[1]).toContain('sessionId=sess-1');
+    expect(diffCall?.[1]).not.toContain('cwd=');
+    expect(diffCall?.[1]).not.toContain('sessionId=');
     expect(diffCall?.[1]).toContain(`headSha=${SAMPLE_HEAD_SHA}`);
 
     // Manual refresh collapses rows and arms refresh=1 on the next expand,
