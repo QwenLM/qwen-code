@@ -68,6 +68,12 @@ import {
   triggerWorktreeRetentionSweepForCoordinator,
 } from './worktree-retention-scheduler.js';
 
+export interface DaemonArchiveSessionOutcome {
+  applied: boolean;
+  error?: unknown;
+  maintenanceError?: unknown;
+}
+
 export interface DaemonArchiveSessionsResult {
   archived: string[];
   alreadyArchived: string[];
@@ -1232,6 +1238,11 @@ export async function archiveDaemonSessions(params: {
   requireIdle?: boolean;
   assertCanMutate?: () => void;
   assertCanMutateAfterClose?: () => void;
+  verifyAfterClose?: () => Promise<void>;
+  onSessionOutcome?: (
+    sessionId: string,
+    outcome: DaemonArchiveSessionOutcome,
+  ) => void;
   workspaceRegistry?: WorkspaceRegistry;
 }): Promise<DaemonArchiveSessionsResult> {
   const {
@@ -1244,6 +1255,8 @@ export async function archiveDaemonSessions(params: {
     requireIdle = false,
     assertCanMutate,
     assertCanMutateAfterClose,
+    verifyAfterClose,
+    onSessionOutcome,
     workspaceRegistry,
   } = params;
   const uniqueSessionIds = [
@@ -1311,6 +1324,7 @@ export async function archiveDaemonSessions(params: {
               if (lockedLocation === 'conflict' && !resolveConflicts) {
                 throw sessionLocationError(sessionId);
               }
+              await verifyAfterClose?.();
               const result = await service.archiveSessions([sessionId], {
                 resolveConflicts,
                 assertStorageUnchanged: assertOwnedAndUnchanged,
@@ -1391,6 +1405,17 @@ export async function archiveDaemonSessions(params: {
   for (let i = 0; i < results.length; i++) {
     const sessionId = uniqueSessionIds[i]!;
     const result = results[i]!;
+    const error = result.kind === 'error' ? result.error : undefined;
+    const maintenanceError =
+      'maintenanceError' in result ? result.maintenanceError : undefined;
+    onSessionOutcome?.(sessionId, {
+      applied:
+        result.kind === 'archived' ||
+        result.kind === 'resolvedConflict' ||
+        (result.kind === 'error' && result.mutationApplied === true),
+      ...(error !== undefined ? { error } : {}),
+      ...(maintenanceError !== undefined ? { maintenanceError } : {}),
+    });
     if (result.kind === 'archived') archived.push(sessionId);
     else if (result.kind === 'resolvedConflict') {
       archived.push(sessionId);

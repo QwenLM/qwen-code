@@ -298,7 +298,7 @@ it('discovers a cold developer and requires explicit resume with post-admission 
 });
 
 it('requires Agent provenance, verified cooldown and no undo suppression on any version', async () => {
-  const { request, run, row, rows, writeRec } = await setup();
+  const { request, run, row, rows, writeRec, write } = await setup();
   const dev = randomUUID();
   await writeRec(dev);
   rows.push(row(dev, { prs: [{ ...pr, state: 'merged' }] }));
@@ -328,6 +328,22 @@ it('requires Agent provenance, verified cooldown and no undo suppression on any 
     kind: 'archive_eligible',
     sessionId: dev,
   });
+  rows[0]!.prs = [];
+  expect(await run(archive)).toEqual(blocked);
+  rows[0]!.prs = [{ ...pr, state: 'merged' }];
+  await write(
+    `${dev}.pr.json`,
+    JSON.stringify({
+      prs: [{ ...pr, state: 'merged', createdAt: new Date().toISOString() }],
+    }),
+  );
+  rows.length = 0;
+  expect(await run(archive)).toEqual(blocked);
+  expect(await run({ ...archive, allowTargetOffline: true })).toEqual({
+    kind: 'archive_eligible',
+    sessionId: dev,
+  });
+  rows.push(row(dev, { prs: [{ ...pr, state: 'merged' }] }));
   isAutopilotSuppressed.mockReturnValueOnce(false).mockReturnValueOnce(true);
   expect(await run(archive)).toEqual(blocked);
   expect(isAutopilotSuppressed).toHaveBeenLastCalledWith({

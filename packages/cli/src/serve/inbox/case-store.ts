@@ -306,8 +306,12 @@ export function createInboxCaseStore(deps: Dependencies) {
           ![...rows.values()].some(
             (row) =>
               row.case.workspaceId === input.workspaceId &&
-              row.case.decision?.targetSessionId === source.sessionId &&
-              row.intents.some((i) => !i.receipt),
+              row.intents.some(
+                (intent) =>
+                  !intent.receipt &&
+                  (intent.target ?? row.case.decision?.targetSessionId) ===
+                    source.sessionId,
+              ),
           ),
         );
       }
@@ -407,6 +411,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         const c = row.case;
         const uncertain = row.intents.some((i) => !i.receipt);
         if (
+          !terminal(c.state) &&
           (uncertain ||
             [
               'pending',

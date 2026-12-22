@@ -25,7 +25,10 @@ import {
 import type { InboxPrSnapshot } from './case-result.js';
 import { createInboxCaseStore } from './case-store.js';
 import * as model from './conversation-model.js';
-import { createInboxActionExecutor } from './executor.js';
+import {
+  createInboxActionExecutor,
+  type InboxArchiveAdmissionPhase,
+} from './executor.js';
 import { gh, mkColdChats, mkSum, sig } from './inbox-fixtures.test-helper.js';
 
 const dispatch = { action: 'dispatch_playbook', playbookId: 'maintain_pr' };
@@ -177,7 +180,7 @@ async function fixture(singleEvent = false) {
     async (
       _runtime: typeof rt,
       _sessionId: string,
-      guard?: (phase: 'before_close' | 'after_close') => void,
+      guard?: (phase: InboxArchiveAdmissionPhase) => void | Promise<void>,
     ): Promise<
       { ok: true; maintenanceError?: string } | { ok: false; reason: string }
     > => {
@@ -205,7 +208,10 @@ async function fixture(singleEvent = false) {
     op.assertCurrent();
     if (op.action === 'create_session') {
       await f.writeRec(op.sessionId);
-      sessions.push({ ...live(op.sessionId), prs: [] });
+      sessions.push({
+        ...live(op.sessionId),
+        prs: [{ ...pr, state: 'merged' as const }],
+      });
     }
     if (op.action === 'resume_session') sessions.push(live(op.sessionId));
     const proof = {
@@ -1009,6 +1015,33 @@ it('rejects changed PR evidence observed after close', async () => {
   );
   expect((await f.execute()).state).toBe('awaiting_user');
   expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
+it('pauses archive when another session binds the PR during close', async () => {
+  const f = await fixture();
+  await archiveReady(f);
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      f.sessions.push(f.live(randomUUID()));
+      await expect(assertAdmission!('verify_after_close')).rejects.toThrow();
+      return { ok: false, reason: 'ownership changed' };
+    },
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
+it('does not complete a running case when live session evidence is not current', async () => {
+  const f = await fixture();
+  await f.decide();
+  await f.execute();
+  for (const fact of f.facts) {
+    if (fact.evidence) (fact.evidence as { state: string }).state = 'busy';
+  }
+  f.pass();
+  await f.hooks().reconcile(f.id);
+  expect(f.current().state).not.toBe('completed');
 });
 
 it('registers an archive receipt from the strict result even when the proof rotates before acceptance', async () => {

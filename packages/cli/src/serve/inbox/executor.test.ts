@@ -604,6 +604,24 @@ describe('createInboxActionExecutor', () => {
     eq(fEx.listAudit()[0].canUndo, true);
   });
 
+  it('keeps sanitized maintenance error detail on a succeeded manual archive audit', async () => {
+    const { deps } = mkDeps({
+      archiveSession: vi.fn(async () => ({
+        ok: true as const,
+        maintenanceError: 'scheduled task update failed',
+      })),
+    });
+    const ex = mk(deps);
+    reg(ex, c('maint-ok'));
+    const [entry] = await run(ex, ['maint-ok']);
+    expect(entry).toMatchObject({
+      status: 'succeeded',
+      canUndo: true,
+      detail: 'scheduled task update failed',
+    });
+    expect(ex.listAudit()[0]?.detail).toBe('scheduled task update failed');
+  });
+
   it('persists audit ledger with 0600, restores across restarts, and resists corruption or unsafe files', async () => {
     const dir = tmp();
     const fp = join(dir, 'nested', 'inbox-audit.json');

@@ -468,8 +468,22 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
                 issuedAt: Date.now(),
               },
               () => reserve(target),
-              (phase) => {
+              (phase): Promise<void> | void => {
+                if (phase === 'verify_after_close') {
+                  const current = guard('after_close');
+                  check(current.archive && target);
+                  return resolveInboxSession(lifecycle, current.request, {
+                    ...current.archive,
+                    allowTargetOffline: true,
+                  }).then((selected) => {
+                    check(
+                      selected.kind === 'archive_eligible' &&
+                        selected.sessionId === target,
+                    );
+                  });
+                }
                 guard(phase);
+                return;
               },
             );
             if (audit?.status === 'failed') {

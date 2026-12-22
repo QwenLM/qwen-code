@@ -45,6 +45,7 @@ import {
   archiveDaemonSessions,
   logSessionArchiveWarning,
   unarchiveDaemonSessions,
+  type DaemonArchiveSessionOutcome,
   type SessionArchiveCoordinator,
 } from '../server/session-archive.js';
 import { restoreSessionCore } from '../server/session-restore.js';
@@ -1153,6 +1154,7 @@ export function createInboxRuntimeExecutorDeps(
       sessionId: string,
       assertAdmission?: InboxArchiveAdmissionAssertion,
     ): Promise<InboxArchiveSessionResult> {
+      let outcome: DaemonArchiveSessionOutcome | undefined;
       try {
         const assertGeneration = captureRuntimeGenerationAssertion(
           workspaceRegistry,
@@ -1160,7 +1162,8 @@ export function createInboxRuntimeExecutorDeps(
         );
         const assertCanMutate = (phase: 'before_close' | 'after_close') => {
           assertGeneration?.();
-          assertAdmission?.(phase);
+          const pending = assertAdmission?.(phase);
+          if (pending) throw new Error('Inbox admission unavailable');
         };
         assertCanMutate('before_close');
         const service = createWorkspaceRuntimeSessionService(runtime, {
@@ -1179,6 +1182,13 @@ export function createInboxRuntimeExecutorDeps(
                 requireIdle: true,
                 assertCanMutate: () => assertCanMutate('before_close'),
                 assertCanMutateAfterClose: () => assertCanMutate('after_close'),
+                verifyAfterClose: async () => {
+                  assertGeneration?.();
+                  await assertAdmission?.('verify_after_close');
+                },
+                onSessionOutcome: (_sessionId, value) => {
+                  outcome = value;
+                },
               }),
             ),
         );
@@ -1188,14 +1198,16 @@ export function createInboxRuntimeExecutorDeps(
         } catch (error) {
           generationError = errorReason(error, 'Runtime generation changed');
         }
-        if (result.archived.length > 0) {
+        if (outcome?.applied) {
           const maintenanceError =
-            result.errors.length > 0
+            outcome.maintenanceError !== undefined
               ? errorReason(
-                  result.errors[0]!.error,
+                  outcome.maintenanceError,
                   'Archive maintenance failed',
                 )
-              : generationError;
+              : outcome.error !== undefined
+                ? errorReason(outcome.error, 'Archive maintenance failed')
+                : generationError;
           return maintenanceError !== undefined
             ? { ok: true, maintenanceError }
             : { ok: true };
@@ -1220,6 +1232,15 @@ export function createInboxRuntimeExecutorDeps(
         }
         return { ok: false, reason: 'Failed to archive session' };
       } catch (error) {
+        if (outcome?.applied) {
+          return {
+            ok: true,
+            maintenanceError: errorReason(
+              outcome.maintenanceError ?? outcome.error ?? error,
+              'Archive maintenance failed',
+            ),
+          };
+        }
         return {
           ok: false,
           reason: errorReason(error, 'Failed to archive session'),

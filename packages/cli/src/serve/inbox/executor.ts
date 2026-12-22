@@ -13,10 +13,13 @@ import { z } from 'zod';
 
 export type InboxExecutableActionKind = 'archive_session' | 'dispatch_playbook';
 export type InboxExecutionSource = 'manual' | 'autopilot';
-export type InboxArchiveAdmissionPhase = 'before_close' | 'after_close';
+export type InboxArchiveAdmissionPhase =
+  | 'before_close'
+  | 'after_close'
+  | 'verify_after_close';
 export type InboxArchiveAdmissionAssertion = (
   phase: InboxArchiveAdmissionPhase,
-) => void;
+) => void | Promise<void>;
 export type InboxArchiveSessionResult =
   | { ok: true; maintenanceError?: string }
   | { ok: false; reason: string };
@@ -1155,7 +1158,7 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         candidate.kind === 'dispatch_playbook'
           ? 'Failed to dispatch playbook prompt'
           : 'Failed to archive session';
-      let outcome: { ok: true } | { ok: false; reason: string };
+      let outcome: InboxArchiveSessionResult;
       try {
         outcome =
           candidate.kind === 'dispatch_playbook'
@@ -1170,7 +1173,16 @@ export function createInboxActionExecutor<TRuntime = unknown>(
         return finish('failed', fallbackError);
       }
 
-      if (outcome.ok) return finish('succeeded');
+      if (outcome.ok)
+        return finish(
+          'succeeded',
+          outcome.maintenanceError
+            ? sanitizeDetail(
+                outcome.maintenanceError,
+                'Archive maintenance failed',
+              )
+            : undefined,
+        );
       return finish('failed', sanitizeDetail(outcome.reason, fallbackError));
     } finally {
       inFlightTargets.delete(targetKey);
