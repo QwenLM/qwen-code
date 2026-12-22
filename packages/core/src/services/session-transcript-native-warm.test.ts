@@ -16,6 +16,7 @@ import {
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   setSessionTranscriptAvailableHeapBudgetForTest,
+  setSessionTranscriptCooperativeReadBudgetForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
@@ -30,6 +31,7 @@ import {
   flushColdNativeIndexWarmsForTest,
   hasColdNativeSelectAccess,
   noteColdNativeIndexRefusal,
+  noteColdNativeRestoreAndWarm,
   noteColdNativeSelectAccess,
   resetColdNativeSelectWarmStateForTest,
   scheduleColdNativeIndexWarm,
@@ -102,6 +104,35 @@ describe('session-transcript-native-warm scheduler', () => {
     resetColdNativeSelectWarmStateForTest();
     noteColdNativeSelectAccess(file, id, 5000, 1000);
     expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(true);
+  });
+
+  it('skips re-warming a transcript identity refused by its hard index budget', async () => {
+    const id = { dev: 1, ino: 300 };
+    const file = '/tmp/refused-rewarm.jsonl';
+    const refused = new SessionTranscriptTooLargeError('refused', 4096, 1024, {
+      dimension: 'index',
+      measuredBytes: 2048,
+    });
+    noteColdNativeIndexRefusal(refused, file, id);
+
+    let warmed = 0;
+    noteColdNativeRestoreAndWarm(
+      {
+        filePath: file,
+        fileIdentity: id,
+        snapshotSize: 4096,
+        lastUpdated: '2026-06-01T00:00:00.000Z',
+        allowPersistedIndexCache: false,
+      },
+      5000,
+      async () => {
+        warmed += 1;
+      },
+    );
+    await flushColdNativeIndexWarmsForTest();
+
+    expect(warmed).toBe(0);
+    expect(hasColdNativeSelectAccess(file, id)).toBe(false);
   });
 
   it('serializes background warms to one active task at a time', async () => {
@@ -562,6 +593,129 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
         entries: 0,
         byteSize: 0,
       });
+    });
+
+    it('does not re-warm a hard-refused transcript on the next cold restore and pages natively', async () => {
+      const sid = '21840000-0000-4000-8000-000000000011';
+      await writeTranscript(sid, makeTranscriptLines(sid, 80));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(4096);
+
+      const first = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(first?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      let releaseBuild!: () => void;
+      const buildGate = new Promise<void>((resolve) => {
+        releaseBuild = resolve;
+      });
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      let buildStarted = false;
+      setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
+        buildStarted = true;
+        markStarted();
+        await buildGate;
+      });
+
+      events.length = 0;
+      const second = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(second?.replay?.records).toHaveLength(6);
+
+      await Promise.race([
+        started,
+        new Promise<void>((resolve) => setTimeout(resolve, 200)),
+      ]);
+      const pagePromise = reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      releaseBuild();
+      const page = await pagePromise;
+      await flushColdNativeIndexWarmsForTest();
+
+      expect(page.records).toHaveLength(6);
+      expect(buildStarted).toBe(false);
+      expect(events.map((e) => e.op)).toEqual(['restore', 'page']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+    });
+
+    it('recovers readPage natively when a joined pending warm for a refused identity exceeds the hard budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000012';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 80));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(4096);
+
+      const first = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(first?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      const stats = await fs.stat(filePath);
+      const identity = { dev: stats.dev, ino: stats.ino };
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(false);
+
+      let releaseBuild!: () => void;
+      const buildGate = new Promise<void>((resolve) => {
+        releaseBuild = resolve;
+      });
+      let markStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        markStarted = resolve;
+      });
+      setSessionTranscriptCooperativeReadBudgetForTest(1, 0, async () => {
+        markStarted();
+        await buildGate;
+      });
+
+      let warmError: unknown;
+      scheduleColdNativeIndexWarm({
+        filePath,
+        fileIdentity: identity,
+        snapshotSize: stats.size,
+        lastUpdated: new Date(stats.mtimeMs).toISOString(),
+        allowPersistedIndexCache: false,
+        run: async (signal) => {
+          try {
+            await reader.readPage(sid, {
+              validateFirstRecord: () => true,
+              limit: 6,
+              signal,
+            });
+          } catch (error) {
+            warmError = error;
+            throw error;
+          }
+        },
+      });
+
+      await Promise.race([
+        started,
+        new Promise<void>((resolve) => setTimeout(resolve, 5000)),
+      ]);
+      const pagePromise = reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      await new Promise<void>((resolve) => setTimeout(resolve, 25));
+      releaseBuild();
+      const page = await pagePromise;
+      await flushColdNativeIndexWarmsForTest();
+
+      expect(warmError).toBeInstanceOf(SessionTranscriptTooLargeError);
+      expect(page.records).toHaveLength(6);
     });
 
     it('recovers a diverted restore natively after a cold page read when the index exceeds its hard budget', async () => {

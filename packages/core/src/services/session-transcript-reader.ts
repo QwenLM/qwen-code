@@ -7130,6 +7130,7 @@ export class SessionTranscriptReader {
     }
 
     const divertedByMarker = hasColdNativeSelectAccess(filePath, fileIdentity);
+    let joinedPendingWarm = false;
     const physicalIndex = await getCachedIndex({
       filePath,
       fileIdentity,
@@ -7138,9 +7139,20 @@ export class SessionTranscriptReader {
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
       signal: options.signal,
+      onCacheState: (state) => {
+        if (state === 'pending') joinedPendingWarm = true;
+      },
     }).catch((error: unknown) => {
       // The refusal note cleared the diverting marker: retry once natively.
-      if (!divertedByMarker || !isIndexBudgetRefusal(error)) throw error;
+      // A pending warm can already be refused before it fails, so its marker
+      // is gone by the time readPage joins it; recover natively in that case
+      // too instead of surfacing the index budget error.
+      if (
+        !isIndexBudgetRefusal(error) ||
+        (!divertedByMarker && !joinedPendingWarm)
+      ) {
+        throw error;
+      }
       return undefined;
     });
     if (physicalIndex === undefined) return this.readPage(sessionId, options);

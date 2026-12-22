@@ -229,6 +229,13 @@ export function noteColdNativeRestoreAndWarm(
     params: ColdNativeWarmTarget & { signal: AbortSignal },
   ) => Promise<unknown>,
 ): void {
+  if (
+    coldNativeIndexRefused.has(
+      makeFileKey(target.filePath, target.fileIdentity),
+    )
+  ) {
+    return;
+  }
   noteColdNativeSelectAccess(target.filePath, target.fileIdentity, ttlMs);
   scheduleColdNativeIndexWarm({
     ...target,
