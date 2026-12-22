@@ -2724,6 +2724,21 @@ globalThis.fetch = async (url) => {
     env,
   });
   assert.equal(mixedDeclarationRes.status, 0, mixedDeclarationRes.stderr);
+  assert.equal(
+    fs.readFileSync(
+      path.join(
+        runtimeDir,
+        'qwen-code',
+        'lib',
+        'vendor',
+        'ripgrep',
+        'x64-darwin',
+        'rg',
+      ),
+      'utf8',
+    ),
+    'mixed-declaration-x64-rg',
+  );
 
   // An early release (module loads, no NATIVE_PLATFORM_SPECS export) stays
   // accepted on a target whose pre-S3 table already required session-scan:

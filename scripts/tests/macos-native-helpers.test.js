@@ -542,6 +542,45 @@ describe('macos-native-helpers', () => {
       );
     }
 
+    // A module exporting nothing, and an entry declaring no tools, are broken
+    // data rather than an early release or a declaration of "no helpers".
+    for (const unusable of [
+      '',
+      '// truncated matrix',
+      "export const NATIVE_PLATFORM_SPECS = [{ id: 'darwin-x64', requiredTools: [] }];",
+      'export const NATIVE_PLATFORM_SPECS = [null];',
+    ]) {
+      const unusableRoot = makeTempDir('unusable-root-');
+      mkdirSync(join(unusableRoot, 'scripts'), { recursive: true });
+      writeFileSync(
+        join(unusableRoot, 'scripts', 'release-packages.mjs'),
+        `${unusable}\n`,
+      );
+      const effective = applyRequiredTools(
+        await loadReleaseRequiredTools(unusableRoot),
+      ).find((spec) => spec.id === 'darwin-x64');
+      expect(effective.requiredTools, unusable || '(empty module)').toEqual([
+        'ripgrep',
+        'session-scan',
+      ]);
+      const unusableListed = spawnSync(
+        process.execPath,
+        [
+          macosHelperScript,
+          'list',
+          '--vendor-dir',
+          oldVendor,
+          '--release-root',
+          unusableRoot,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(unusableListed.status, unusable || '(empty module)').not.toBe(0);
+      expect(unusableListed.stderr).toContain(
+        'session-scan/x64-darwin/qwen-session-scan',
+      );
+    }
+
     // Payload validation rejects unknown targets or tools.
     expect(() =>
       parseRequiredToolsJson(JSON.stringify({ 'unknown-target': ['ripgrep'] })),
