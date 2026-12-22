@@ -39,7 +39,9 @@ export const OVERVIEW_PR_BATCH_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `Target sessions (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} dispatched, ${v?.['failed'] ?? 0} failed`,
+    `${v?.['succeeded'] ?? 0} of ${v?.['total'] ?? 0} dispatched, ${v?.['failed'] ?? 0} failed${
+      Number(v?.['pending'] ?? 0) > 0 ? `, ${v?.['pending']} unconfirmed` : ''
+    }`,
   'sessionsOverview.prBatch.confirm': (v) => `Dispatch (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.abort': 'Stop remaining',
   'sessionsOverview.prBatch.retryFailed': (v) =>
@@ -48,6 +50,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.running': 'Dispatching…',
   'sessionsOverview.prBatch.status.succeeded': 'Dispatched',
   'sessionsOverview.prBatch.status.failed': 'Failed',
+  'sessionsOverview.prBatch.status.pending': 'Unconfirmed',
   'sessionsOverview.prBatch.status.aborted': 'Stopped',
   'sessionsOverview.prBatch.skip.busy': 'Skipped: busy or waiting',
   'sessionsOverview.prBatch.skip.managed_only': 'Skipped: unavailable here',
@@ -55,6 +58,10 @@ export const OVERVIEW_PR_BATCH_MESSAGES_EN: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.fail.modelSwitch':
     'Model switch failed; prompt was not sent',
   'sessionsOverview.prBatch.fail.prompt': 'Failed to send prompt',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    'Model switch unconfirmed; the model may already have changed and the prompt was not sent',
+  'sessionsOverview.prBatch.pending.prompt':
+    'Prompt delivery unconfirmed; the session may already be running this prompt',
 };
 
 export const OVERVIEW_PR_BATCH_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -86,7 +93,9 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `待派发会话（${v?.['count'] ?? 0}）`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `已派发 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失败 ${v?.['failed'] ?? 0}`,
+    `已派发 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失败 ${v?.['failed'] ?? 0}${
+      Number(v?.['pending'] ?? 0) > 0 ? `，未确认 ${v?.['pending']}` : ''
+    }`,
   'sessionsOverview.prBatch.confirm': (v) => `确认派发（${v?.['count'] ?? 0}）`,
   'sessionsOverview.prBatch.abort': '中断剩余项',
   'sessionsOverview.prBatch.retryFailed': (v) =>
@@ -95,12 +104,17 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.running': '派发中…',
   'sessionsOverview.prBatch.status.succeeded': '已派发',
   'sessionsOverview.prBatch.status.failed': '失败',
+  'sessionsOverview.prBatch.status.pending': '未确认',
   'sessionsOverview.prBatch.status.aborted': '已中断',
   'sessionsOverview.prBatch.skip.busy': '已跳过：会话忙碌或等待输入',
   'sessionsOverview.prBatch.skip.managed_only': '已跳过：当前视图受限',
   'sessionsOverview.prBatch.skip.no_workspace': '已跳过：缺少工作区',
   'sessionsOverview.prBatch.fail.modelSwitch': '切模失败，已跳过发送指令',
   'sessionsOverview.prBatch.fail.prompt': '发送指令失败',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    '切模结果未确认，模型可能已切换，未发送指令',
+  'sessionsOverview.prBatch.pending.prompt':
+    '指令发送结果未确认，会话可能已在执行该指令',
 };
 
 export const OVERVIEW_PR_BATCH_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
@@ -132,7 +146,9 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `待派發工作階段（${v?.['count'] ?? 0}）`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `已派發 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失敗 ${v?.['failed'] ?? 0}`,
+    `已派發 ${v?.['succeeded'] ?? 0}/${v?.['total'] ?? 0}，失敗 ${v?.['failed'] ?? 0}${
+      Number(v?.['pending'] ?? 0) > 0 ? `，未確認 ${v?.['pending']}` : ''
+    }`,
   'sessionsOverview.prBatch.confirm': (v) => `確認派發（${v?.['count'] ?? 0}）`,
   'sessionsOverview.prBatch.abort': '中斷剩餘項目',
   'sessionsOverview.prBatch.retryFailed': (v) =>
@@ -141,12 +157,17 @@ export const OVERVIEW_PR_BATCH_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.running': '派發中…',
   'sessionsOverview.prBatch.status.succeeded': '已派發',
   'sessionsOverview.prBatch.status.failed': '失敗',
+  'sessionsOverview.prBatch.status.pending': '未確認',
   'sessionsOverview.prBatch.status.aborted': '已中斷',
   'sessionsOverview.prBatch.skip.busy': '已略過：工作階段忙碌或等待輸入',
   'sessionsOverview.prBatch.skip.managed_only': '已略過：目前檢視受限',
   'sessionsOverview.prBatch.skip.no_workspace': '已略過：缺少工作區',
   'sessionsOverview.prBatch.fail.modelSwitch': '切換模型失敗，已略過發送指令',
   'sessionsOverview.prBatch.fail.prompt': '發送指令失敗',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    '切換模型結果未確認，模型可能已切換，未發送指令',
+  'sessionsOverview.prBatch.pending.prompt':
+    '指令發送結果未確認，工作階段可能已在執行此指令',
 };
 
 export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -180,7 +201,11 @@ export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `Целевые сессии (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `Отправлено ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}, ошибок: ${v?.['failed'] ?? 0}`,
+    `Отправлено ${v?.['succeeded'] ?? 0} из ${v?.['total'] ?? 0}, ошибок: ${v?.['failed'] ?? 0}${
+      Number(v?.['pending'] ?? 0) > 0
+        ? `, не подтверждено: ${v?.['pending']}`
+        : ''
+    }`,
   'sessionsOverview.prBatch.confirm': (v) => `Отправить (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.abort': 'Остановить оставшиеся',
   'sessionsOverview.prBatch.retryFailed': (v) =>
@@ -189,6 +214,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.running': 'Отправка…',
   'sessionsOverview.prBatch.status.succeeded': 'Отправлено',
   'sessionsOverview.prBatch.status.failed': 'Ошибка',
+  'sessionsOverview.prBatch.status.pending': 'Не подтверждено',
   'sessionsOverview.prBatch.status.aborted': 'Остановлено',
   'sessionsOverview.prBatch.skip.busy': 'Пропущено: сессия занята или ожидает',
   'sessionsOverview.prBatch.skip.managed_only':
@@ -198,6 +224,10 @@ export const OVERVIEW_PR_BATCH_MESSAGES_RU: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.fail.modelSwitch':
     'Сбой смены модели; инструкция не отправлена',
   'sessionsOverview.prBatch.fail.prompt': 'Не удалось отправить инструкцию',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    'Смена модели не подтверждена; модель могла уже измениться, инструкция не отправлена',
+  'sessionsOverview.prBatch.pending.prompt':
+    'Доставка инструкции не подтверждена; сессия могла уже выполнять эту инструкцию',
 };
 
 export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
@@ -231,7 +261,9 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.sessionsLabel': (v) =>
     `الجلسات المستهدفة (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.summary': (v) =>
-    `تم إرسال ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}، وفشل ${v?.['failed'] ?? 0}`,
+    `تم إرسال ${v?.['succeeded'] ?? 0} من ${v?.['total'] ?? 0}، وفشل ${v?.['failed'] ?? 0}${
+      Number(v?.['pending'] ?? 0) > 0 ? `، غير مؤكد ${v?.['pending']}` : ''
+    }`,
   'sessionsOverview.prBatch.confirm': (v) => `إرسال (${v?.['count'] ?? 0})`,
   'sessionsOverview.prBatch.abort': 'إيقاف البقية',
   'sessionsOverview.prBatch.retryFailed': (v) =>
@@ -240,6 +272,7 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.status.running': 'جارٍ الإرسال…',
   'sessionsOverview.prBatch.status.succeeded': 'تم الإرسال',
   'sessionsOverview.prBatch.status.failed': 'فشل',
+  'sessionsOverview.prBatch.status.pending': 'غير مؤكد',
   'sessionsOverview.prBatch.status.aborted': 'متوقف',
   'sessionsOverview.prBatch.skip.busy': 'تم التخطي: الجلسة مشغولة أو تنتظر',
   'sessionsOverview.prBatch.skip.managed_only':
@@ -248,4 +281,8 @@ export const OVERVIEW_PR_BATCH_MESSAGES_AR: Record<string, MessageEntry> = {
   'sessionsOverview.prBatch.fail.modelSwitch':
     'فشل تبديل النموذج؛ تم تخطي إرسال الأمر',
   'sessionsOverview.prBatch.fail.prompt': 'فشل إرسال الأمر',
+  'sessionsOverview.prBatch.pending.modelSwitch':
+    'تغيير النموذج غير مؤكد؛ ربما تغيّر النموذج بالفعل ولم يُرسل الأمر',
+  'sessionsOverview.prBatch.pending.prompt':
+    'إرسال الأمر غير مؤكد؛ ربما تنفذ الجلسة هذا الأمر بالفعل',
 };

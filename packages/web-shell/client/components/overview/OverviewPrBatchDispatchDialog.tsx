@@ -102,14 +102,17 @@ export function OverviewPrBatchDispatchDialog({
     if (!results) return null;
     let succeeded = 0;
     let failed = 0;
+    let pending = 0;
     for (const item of eligibleCandidates) {
       const outcome = results.get(item.identity);
       if (outcome?.status === 'succeeded') succeeded += 1;
       if (outcome?.status === 'failed') failed += 1;
+      if (outcome?.status === 'pending') pending += 1;
     }
     return {
       succeeded,
       failed,
+      pending,
       total: eligibleCandidates.length,
     };
   }, [eligibleCandidates, results]);
@@ -343,19 +346,29 @@ export function OverviewPrBatchDispatchDialog({
                     ? t('sessionsOverview.prBatch.status.eligible')
                     : t(`sessionsOverview.prBatch.skip.${item.skipReason!}`);
                 const failureDetail =
-                  outcome?.status === 'failed'
+                  outcome?.status === 'failed' || outcome?.status === 'pending'
                     ? outcome.failureStage === 'model_switch'
-                      ? t('sessionsOverview.prBatch.fail.modelSwitch')
-                      : t('sessionsOverview.prBatch.fail.prompt')
+                      ? t(
+                          outcome.status === 'pending'
+                            ? 'sessionsOverview.prBatch.pending.modelSwitch'
+                            : 'sessionsOverview.prBatch.fail.modelSwitch',
+                        )
+                      : t(
+                          outcome.status === 'pending'
+                            ? 'sessionsOverview.prBatch.pending.prompt'
+                            : 'sessionsOverview.prBatch.fail.prompt',
+                        )
                     : undefined;
                 const statusTone =
                   outcome?.status === 'failed'
                     ? 'text-destructive'
-                    : outcome?.status === 'succeeded'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : !item.eligible || outcome?.status === 'aborted'
-                        ? 'text-muted-foreground'
-                        : 'text-foreground';
+                    : outcome?.status === 'pending'
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : outcome?.status === 'succeeded'
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : !item.eligible || outcome?.status === 'aborted'
+                          ? 'text-muted-foreground'
+                          : 'text-foreground';
 
                 return (
                   <li
@@ -382,7 +395,13 @@ export function OverviewPrBatchDispatchDialog({
                       </span>
                     </div>
                     {failureDetail && (
-                      <div className="text-destructive">
+                      <div
+                        className={
+                          outcome?.status === 'pending'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-destructive'
+                        }
+                      >
                         {failureDetail}
                         {outcome?.error ? `: ${outcome.error}` : ''}
                       </div>

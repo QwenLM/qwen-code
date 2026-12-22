@@ -65,8 +65,8 @@ export function OverviewDesktopFilterBar({
   const showPrSubBar =
     canShowPrSubFilter &&
     (statusFilter === 'prAttention' ||
-      (resolvedHasPrSessions &&
-        (prSubExpanded || resolvedPrSubFilter !== 'all')));
+      resolvedPrSubFilter !== 'all' ||
+      (resolvedHasPrSessions && prSubExpanded));
   return (
     <div className="flex flex-col gap-1.5">
       <div

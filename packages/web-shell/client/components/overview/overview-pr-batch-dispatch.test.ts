@@ -85,9 +85,13 @@ function makeModelRow(
   };
 }
 
-function makeVerifiedSessionContext(switchedIds: Set<string>) {
+function makeVerifiedSessionContext(
+  switchedIds: Set<string>,
+  initiallyOnTarget?: ReadonlySet<string>,
+) {
   return vi.fn(async (sessionId: string) => {
-    const isSwitched = switchedIds.has(sessionId);
+    const isSwitched =
+      switchedIds.has(sessionId) || Boolean(initiallyOnTarget?.has(sessionId));
     return {
       sessionId,
       workspaceCwd: `/repo/${sessionId}`,
@@ -111,6 +115,30 @@ function makeVerifiedSessionContext(switchedIds: Set<string>) {
       },
     };
   });
+}
+
+function makeDispatchClient(client: {
+  sessionContext: unknown;
+  setSessionModel: unknown;
+  promptNonBlocking: unknown;
+}): OverviewPrBatchDispatchClient {
+  return client as OverviewPrBatchDispatchClient;
+}
+
+function prepareWithRows(
+  entries: readonly (readonly [SessionCard, ModelRow])[],
+) {
+  return prepareOverviewPrBatchCandidates(
+    entries.map(([card]) => card),
+    {
+      modelRows: new Map(
+        entries.map(([card, row]) => [
+          `${card.workspaceCwd}\0${card.sessionId}`,
+          row,
+        ]),
+      ),
+    },
+  );
 }
 
 describe('overview-pr-batch-dispatch templates & candidate preparation', () => {
@@ -224,6 +252,7 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
     const client: OverviewPrBatchDispatchClient = {
       sessionContext: makeVerifiedSessionContext(
         switchedIds,
+        new Set(['b']),
       ) as unknown as OverviewPrBatchDispatchClient['sessionContext'],
       setSessionModel:
         setSessionModel as unknown as OverviewPrBatchDispatchClient['setSessionModel'],
@@ -245,6 +274,12 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       modelSwitchGuard: 'guard-a',
     });
     expect(onModelRowResult).toHaveBeenCalledTimes(1);
+    expect(onModelRowResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'applied',
+        current: expect.objectContaining({ key: TARGET_KEY }),
+      }),
+    );
     expect(promptNonBlocking).toHaveBeenCalledTimes(2);
     expect(promptNonBlocking).toHaveBeenCalledWith(
       'a',
@@ -283,7 +318,7 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
     const switchedIds = new Set<string>();
     const setSessionModel = vi.fn(async (sessionId: string) => {
       if (sessionId === 'err-switch') {
-        throw new Error('500 model error');
+        throw Object.assign(new Error('500 model error'), { status: 500 });
       }
       if (sessionId === 'ok') {
         switchedIds.add(sessionId);
@@ -313,7 +348,7 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
     expect(results.map((r) => [r.sessionId, r.status, r.failureStage])).toEqual(
       [
         ['err-switch', 'failed', 'model_switch'],
-        ['unconfirmed', 'failed', 'model_switch'],
+        ['unconfirmed', 'pending', 'model_switch'],
         ['ok', 'succeeded', undefined],
       ],
     );
@@ -325,7 +360,201 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       getRetryablePrBatchCandidates(candidates, resultMap).map(
         (c) => c.card.sessionId,
       ),
-    ).toEqual(['err-switch', 'unconfirmed']);
+    ).toEqual(['err-switch']);
+  });
+
+  it('re-inspects the server before trusting a cached unchanged target model', async () => {
+    const stale = makeCard('stale');
+    const switchedIds = new Set<string>();
+    const candidates = prepareWithRows([
+      [stale, makeModelRow(stale, { currentKey: TARGET_KEY })],
+    ]);
+    const setSessionModel = vi.fn(async (sessionId: string) => {
+      switchedIds.add(sessionId);
+      return {};
+    });
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p-stale',
+      lastEventId: 1,
+    }));
+    const client = makeDispatchClient({
+      sessionContext: makeVerifiedSessionContext(switchedIds),
+      setSessionModel,
+      promptNonBlocking,
+    });
+
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix CI',
+      targetModelKey: TARGET_KEY,
+      client,
+    });
+
+    expect(setSessionModel).toHaveBeenCalledTimes(1);
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'stale',
+      'm-target-stale',
+      undefined,
+      { persistDefault: false, modelSwitchGuard: 'guard-next-stale' },
+    );
+    expect(promptNonBlocking).toHaveBeenCalledTimes(1);
+    expect(results[0]).toMatchObject({
+      sessionId: 'stale',
+      status: 'succeeded',
+      modelSwitched: true,
+    });
+  });
+
+  it('fails closed without sending prompt for a session missing the target route', async () => {
+    const covered = makeCard('covered');
+    const missing = makeCard('missing');
+    const candidates = prepareWithRows([
+      [covered, makeModelRow(covered)],
+      [missing, makeModelRow(missing, { includeTarget: false })],
+    ]);
+    const switchedIds = new Set<string>();
+    const setSessionModel = vi.fn(async (sessionId: string) => {
+      switchedIds.add(sessionId);
+      return {};
+    });
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p-covered',
+      lastEventId: 1,
+    }));
+    const client = makeDispatchClient({
+      sessionContext: makeVerifiedSessionContext(switchedIds),
+      setSessionModel,
+      promptNonBlocking,
+    });
+
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix CI',
+      targetModelKey: TARGET_KEY,
+      client,
+    });
+
+    expect(setSessionModel).toHaveBeenCalledTimes(1);
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'covered',
+      'm-target-covered',
+      undefined,
+      { persistDefault: false, modelSwitchGuard: 'guard-covered' },
+    );
+    expect(promptNonBlocking).toHaveBeenCalledTimes(1);
+    expect(promptNonBlocking).toHaveBeenCalledWith(
+      'covered',
+      { prompt: [{ type: 'text', text: 'Fix CI' }] },
+      undefined,
+    );
+    expect(results.map((r) => [r.sessionId, r.status, r.failureStage])).toEqual(
+      [
+        ['covered', 'succeeded', undefined],
+        ['missing', 'failed', 'model_switch'],
+      ],
+    );
+  });
+
+  it('refreshes a stale model guard before switching when refreshModelContext is true', async () => {
+    const retry = makeCard('retry');
+    const switchedIds = new Set<string>();
+    const candidates = prepareWithRows([
+      [retry, makeModelRow(retry, { guard: 'guard-stale' })],
+    ]);
+    const setSessionModel = vi.fn(
+      async (
+        _sessionId: string,
+        _modelId: string,
+        _clientId?: string,
+        options?: { modelSwitchGuard?: string },
+      ) => {
+        if (options?.modelSwitchGuard !== 'guard-next-retry') {
+          throw Object.assign(new Error('guard conflict'), { status: 409 });
+        }
+        switchedIds.add('retry');
+        return {};
+      },
+    );
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p-retry',
+      lastEventId: 1,
+    }));
+    const client = makeDispatchClient({
+      sessionContext: makeVerifiedSessionContext(switchedIds),
+      setSessionModel,
+      promptNonBlocking,
+    });
+
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix CI',
+      targetModelKey: TARGET_KEY,
+      client,
+      refreshModelContext: true,
+    });
+
+    expect(setSessionModel).toHaveBeenCalledWith(
+      'retry',
+      'm-target-retry',
+      undefined,
+      { persistDefault: false, modelSwitchGuard: 'guard-next-retry' },
+    );
+    expect(results[0]).toMatchObject({
+      status: 'succeeded',
+      modelSwitched: true,
+    });
+  });
+
+  it('classifies timeout-like switch and prompt outcomes as unconfirmed pending without retrying them', async () => {
+    const timeoutSwitch = makeCard('timeout-switch');
+    const timeoutPrompt = makeCard('timeout-prompt');
+    const candidates = prepareWithRows([
+      [timeoutSwitch, makeModelRow(timeoutSwitch)],
+      [timeoutPrompt, makeModelRow(timeoutPrompt)],
+    ]);
+    const switchedIds = new Set<string>();
+    const setSessionModel = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'timeout-switch') {
+        throw Object.assign(new Error('gateway timeout'), { status: 504 });
+      }
+      switchedIds.add(sessionId);
+      return {};
+    });
+    const promptNonBlocking = vi.fn(async (sessionId: string) => {
+      if (sessionId === 'timeout-prompt') {
+        throw new Error('socket hang up');
+      }
+      return { promptId: 'p1', lastEventId: 1 };
+    });
+    const client = makeDispatchClient({
+      sessionContext: makeVerifiedSessionContext(switchedIds),
+      setSessionModel,
+      promptNonBlocking,
+    });
+
+    const results = await runOverviewPrBatchDispatch({
+      candidates,
+      prompt: 'Fix CI',
+      targetModelKey: TARGET_KEY,
+      client,
+    });
+
+    expect(promptNonBlocking).toHaveBeenCalledTimes(1);
+    expect(promptNonBlocking).toHaveBeenCalledWith(
+      'timeout-prompt',
+      { prompt: [{ type: 'text', text: 'Fix CI' }] },
+      undefined,
+    );
+    expect(results.map((r) => [r.sessionId, r.status, r.failureStage])).toEqual(
+      [
+        ['timeout-switch', 'pending', 'model_switch'],
+        ['timeout-prompt', 'pending', 'prompt'],
+      ],
+    );
+    const resultMap = new Map<string, OverviewPrBatchItemResult>(
+      results.map((r) => [r.identity, r]),
+    );
+    expect(getRetryablePrBatchCandidates(candidates, resultMap)).toEqual([]);
   });
 
   it('aborts remaining items via AbortSignal and reports real-time progress', async () => {

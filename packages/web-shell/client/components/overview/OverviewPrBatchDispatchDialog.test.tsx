@@ -96,11 +96,37 @@ describe('OverviewPrBatchDispatchDialog', () => {
     document.body.replaceChildren();
   });
 
+  function renderOpenDialog(
+    client: OverviewPrBatchDispatchClient,
+    selectedRows: ModelRow[],
+  ): HTMLElement {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <OverviewPrBatchDispatchDialog
+            selectedRows={selectedRows}
+            client={client}
+          />
+        </I18nProvider>,
+      );
+    });
+    act(() => {
+      document
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-overview-pr-batch-trigger]',
+        )!
+        .click();
+    });
+    return document.querySelector<HTMLElement>(
+      '[data-web-shell-overview-pr-batch-dialog]',
+    )!;
+  }
+
   it('switches templates, edits prompt, switches model transiently, skips busy sessions, and retries only failed items', async () => {
     const switchedIds = new Set<string>();
     const setSessionModel = vi.fn(async (sessionId: string) => {
       if (sessionId === '202' && !switchedIds.has('retry')) {
-        throw new Error('rate limited');
+        throw Object.assign(new Error('rate limited'), { status: 429 });
       }
       switchedIds.add(sessionId);
       return {};
@@ -229,6 +255,12 @@ describe('OverviewPrBatchDispatchDialog', () => {
       'Custom PR fix prompt',
       expect.any(AbortSignal),
     );
+    expect(setSessionModel).toHaveBeenLastCalledWith(
+      '202',
+      'target-202',
+      undefined,
+      { persistDefault: false, modelSwitchGuard: 'next-202' },
+    );
     expect(
       dialog.querySelector('[data-web-shell-pr-batch-summary]')?.textContent,
     ).toContain('已派发 2/2，失败 0');
@@ -325,6 +357,56 @@ describe('OverviewPrBatchDispatchDialog', () => {
     expect(
       document.querySelector('[data-web-shell-overview-pr-batch-trigger]'),
     ).toBeNull();
+  });
+
+  it('dispatches through promptNonBlocking and renders unconfirmed outcomes without retry', async () => {
+    const promptNonBlocking = vi.fn(async (sessionId: string) => {
+      if (sessionId === '202') {
+        throw Object.assign(new Error('gateway timeout'), { status: 504 });
+      }
+      return { promptId: 'p1', lastEventId: 1 };
+    });
+    const client: OverviewPrBatchDispatchClient = {
+      promptNonBlocking:
+        promptNonBlocking as unknown as OverviewPrBatchDispatchClient['promptNonBlocking'],
+    };
+
+    const dialog = renderOpenDialog(client, [
+      makeModelRow('101'),
+      makeModelRow('202'),
+    ]);
+    const promptArea = dialog.querySelector<HTMLTextAreaElement>(
+      '[data-web-shell-pr-batch-prompt]',
+    )!;
+    setInputValue(promptArea, 'Run checks');
+
+    const confirmBtn = dialog.querySelector<HTMLButtonElement>(
+      '[data-web-shell-pr-batch-confirm]',
+    )!;
+    await act(async () => {
+      confirmBtn.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(promptNonBlocking).toHaveBeenCalledTimes(2);
+    expect(promptNonBlocking).toHaveBeenCalledWith(
+      '101',
+      { prompt: [{ type: 'text', text: 'Run checks' }] },
+      expect.any(AbortSignal),
+    );
+    expect(promptNonBlocking).toHaveBeenCalledWith(
+      '202',
+      { prompt: [{ type: 'text', text: 'Run checks' }] },
+      expect.any(AbortSignal),
+    );
+    expect(dialog.textContent).toContain('Unconfirmed');
+    expect(dialog.textContent).toContain(
+      'Prompt delivery unconfirmed; the session may already be running this prompt',
+    );
+    expect(
+      dialog.querySelector('[data-web-shell-pr-batch-summary]')?.textContent,
+    ).toBe('1 of 2 dispatched, 0 failed, 1 unconfirmed');
+    expect(dialog.querySelector('[data-web-shell-pr-batch-retry]')).toBeNull();
   });
 });
 
@@ -450,5 +532,109 @@ describe('OverviewDesktopFilterBar PR sub-filter integration', () => {
         .querySelector('[data-web-shell-overview-pr-subfilter="all"]')
         ?.getAttribute('aria-pressed'),
     ).toBe('true');
+  });
+
+  it('keeps the active PR sub-filter bar visible after the last open PR disappears so it can be reset', () => {
+    const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    const observedAt = '2026-12-22T10:00:00.000Z';
+    const openCards = [
+      makeModelRow('101', {
+        prs: [
+          {
+            number: 1,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1',
+            state: 'open',
+            activity: {
+              observedAt,
+              headSha,
+              mergeable: 'conflicting',
+              verification: {
+                status: 'failed',
+                headSha,
+                updatedAt: observedAt,
+              },
+            },
+          },
+        ],
+      }).card,
+    ];
+    const closedCards = [
+      makeModelRow('101', {
+        prs: [
+          {
+            number: 1,
+            url: 'https://github.com/QwenLM/qwen-code/pull/1',
+            state: 'merged',
+          },
+        ],
+      }).card,
+    ];
+
+    function Harness({ cards }: { cards: typeof openCards }) {
+      const [statusFilter, setStatusFilter] =
+        useState<SessionOverviewFilter>('all');
+      const prSub = useOverviewPrSubFilter(cards, statusFilter);
+      return (
+        <OverviewDesktopFilterBar
+          statusFilter={statusFilter}
+          onStatusFilterChange={setStatusFilter}
+          filterCounts={{
+            all: cards.length,
+            attention: 0,
+            error: 0,
+            running: 0,
+            background: 0,
+            prAttention: 0,
+            prMerged: 0,
+            idle: 0,
+          }}
+          prSub={prSub}
+          groupByParent={false}
+          onGroupByParentChange={() => {}}
+          groupByStack={false}
+          onGroupByStackChange={() => {}}
+          stackOnly={false}
+          onStackOnlyChange={() => {}}
+          isManagedOnly={false}
+        />
+      );
+    }
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <Harness cards={openCards} />
+        </I18nProvider>,
+      );
+    });
+    const toggle = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-pr-subfilter-toggle]',
+    )!;
+    expect(toggle).not.toBeNull();
+    act(() => toggle.click());
+    const verifyChip = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-pr-subfilter="failingVerification"]',
+    )!;
+    act(() => verifyChip.click());
+    expect(verifyChip.getAttribute('aria-pressed')).toBe('true');
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <Harness cards={closedCards} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      document.querySelector('[data-web-shell-overview-pr-subfilter-bar]'),
+    ).not.toBeNull();
+    const allChip = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-overview-pr-subfilter="all"]',
+    )!;
+    expect(allChip.disabled).toBe(false);
+    act(() => allChip.click());
+    expect(
+      document.querySelector('[data-web-shell-overview-pr-subfilter-bar]'),
+    ).toBeNull();
   });
 });

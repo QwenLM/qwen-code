@@ -33,6 +33,8 @@ export interface OverviewPrBatchTemplate {
   readonly prompt: string;
 }
 
+export const OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2;
+
 export const OVERVIEW_PR_BATCH_TEMPLATES: readonly OverviewPrBatchTemplate[] = [
   {
     id: 'triple_fix',
@@ -210,6 +212,8 @@ export function getRetryablePrBatchCandidates(
   candidates: readonly OverviewPrBatchCandidate[],
   results: ReadonlyMap<string, OverviewPrBatchItemResult>,
 ): OverviewPrBatchCandidate[] {
+  // Pending outcomes are unconfirmed and may already have applied server-side,
+  // so replaying them could duplicate work or switch/send twice.
   return candidates.filter(
     (candidate) => results.get(candidate.identity)?.status === 'failed',
   );
@@ -230,19 +234,33 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+function isUnconfirmedError(error: unknown): boolean {
+  // Mirrors runSwitch in overview-model-switch.ts: timeouts and non-HTTP
+  // failures leave the outcome unconfirmed instead of explicitly failed.
+  const code =
+    typeof error === 'object' && error !== null
+      ? (error as { status?: unknown }).status
+      : undefined;
+  return typeof code !== 'number' || code === 504 || code === 408;
+}
+
 async function performTransientModelSwitch(
   candidate: OverviewPrBatchCandidate,
   targetModelKey: string,
   client: OverviewPrBatchDispatchClient,
   refreshModelContext: boolean,
   onModelRowResult?: (row: ModelRow) => void,
-): Promise<{ ok: true; switched: boolean } | { ok: false; error: string }> {
+): Promise<
+  | { ok: true; switched: boolean }
+  | { ok: false; status: 'failed' | 'pending'; error: string }
+> {
   if (
     typeof client.setSessionModel !== 'function' ||
     typeof client.sessionContext !== 'function'
   ) {
     return {
       ok: false,
+      status: 'failed',
       error: 'Transient model switching is unavailable on this client',
     };
   }
@@ -252,10 +270,18 @@ async function performTransientModelSwitch(
   };
 
   let row = candidate.modelRow;
+  let inspected = false;
   if (refreshModelContext || !row || !row.guard || row.routes.length === 0) {
     row = await inspectModel(candidate.card, modelClient);
+    inspected = true;
   }
-  const status = previewStatus({ ...row, status: 'ready' }, targetModelKey);
+  let status = previewStatus({ ...row, status: 'ready' }, targetModelKey);
+  // A cached `unchanged` verdict skips the switch entirely, so confirm it
+  // against the server instead of trusting the dialog-open snapshot.
+  if (status === 'unchanged' && !inspected) {
+    row = await inspectModel(candidate.card, modelClient);
+    status = previewStatus({ ...row, status: 'ready' }, targetModelKey);
+  }
   if (status === 'unchanged') {
     return { ok: true, switched: false };
   }
@@ -263,6 +289,7 @@ async function performTransientModelSwitch(
   if (status !== 'ready' || !target || !row.guard) {
     return {
       ok: false,
+      status: 'failed',
       error: 'Target model route is unavailable for this session',
     };
   }
@@ -278,7 +305,11 @@ async function performTransientModelSwitch(
       },
     );
   } catch (error) {
-    return { ok: false, error: errorMessage(error) };
+    return {
+      ok: false,
+      status: isUnconfirmedError(error) ? 'pending' : 'failed',
+      error: errorMessage(error),
+    };
   }
 
   const verified = await inspectModel(candidate.card, modelClient);
@@ -293,6 +324,7 @@ async function performTransientModelSwitch(
 
   return {
     ok: false,
+    status: 'pending',
     error: 'Transient model switch could not be confirmed',
   };
 }
@@ -324,7 +356,7 @@ export async function runOverviewPrBatchDispatch({
   prompt,
   targetModelKey,
   client,
-  concurrency = 2,
+  concurrency = OVERVIEW_PR_BATCH_MAX_CONCURRENCY,
   refreshModelContext = false,
   signal,
   onProgress,
@@ -374,7 +406,11 @@ export async function runOverviewPrBatchDispatch({
 
   const workerCount = Math.max(
     1,
-    Math.min(Math.floor(concurrency) || 1, 2, runnable.length),
+    Math.min(
+      Math.floor(concurrency) || 1,
+      OVERVIEW_PR_BATCH_MAX_CONCURRENCY,
+      runnable.length,
+    ),
   );
   const iterator = runnable.values();
 
@@ -409,7 +445,7 @@ export async function runOverviewPrBatchDispatch({
           if (!switched.ok) {
             report({
               ...base,
-              status: 'failed',
+              status: switched.status,
               failureStage: 'model_switch',
               error: switched.error,
             });
@@ -442,7 +478,7 @@ export async function runOverviewPrBatchDispatch({
           }
           report({
             ...base,
-            status: 'failed',
+            status: isUnconfirmedError(error) ? 'pending' : 'failed',
             failureStage: 'prompt',
             error: errorMessage(error),
             modelSwitched,
