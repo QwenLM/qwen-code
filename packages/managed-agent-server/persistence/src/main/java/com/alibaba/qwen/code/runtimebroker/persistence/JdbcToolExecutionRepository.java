@@ -57,14 +57,19 @@ public final class JdbcToolExecutionRepository
     private final JdbcToolExecutionPhaseTimings phaseTimings;
 
     public JdbcToolExecutionRepository(DataSource dataSource) {
-        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
-        this.holds = new JdbcToolExecutionHolds(this.dataSource);
-        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource);
+        this(dataSource, null, true);
     }
 
     public JdbcToolExecutionRepository(
             DataSource dataSource, JdbcRuntimeBindingRepository csiBindings) {
-        this(dataSource);
+        this(dataSource, csiBindings, true);
+    }
+
+    public JdbcToolExecutionRepository(DataSource dataSource,
+            JdbcRuntimeBindingRepository csiBindings, boolean phaseTimingsPersistenceEnabled) {
+        this.dataSource = JdbcRepositorySupport.requireDataSource(dataSource);
+        this.holds = new JdbcToolExecutionHolds(this.dataSource);
+        this.phaseTimings = new JdbcToolExecutionPhaseTimings(this.dataSource, phaseTimingsPersistenceEnabled);
     }
 
     static void abandonByBinding(Connection connection, RuntimeBindingRecord binding)
