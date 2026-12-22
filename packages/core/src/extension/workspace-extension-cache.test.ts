@@ -711,4 +711,66 @@ describe('workspace extension cache review regressions (round 2)', () => {
     });
     expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
   });
+
+  function writeHooksFile(file: string, command: string): void {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(
+      file,
+      JSON.stringify({
+        hooks: { SessionStart: [{ hooks: [{ type: 'command', command }] }] },
+      }),
+    );
+  }
+
+  it('declines caching a native extension whose hooks file is outside its root', async () => {
+    const external = path.join(root, 'outside', 'hooks.json');
+    writeQwenExtension('external-hooks', { hooks: external });
+    writeHooksFile(external, 'echo v1');
+    const cold = manager();
+    await cold.refreshCache();
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    writeHooksFile(external, 'echo v2');
+    // The pre-load baseline only walks the extension root, so this edit is
+    // invisible to it; publishing would serve `echo v1` under `echo v2`'s stamp.
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('caches the same extension when its hooks file is inside the root', async () => {
+    const dir = writeQwenExtension('internal-hooks', {
+      hooks: 'hooks/hooks.json',
+    });
+    writeHooksFile(path.join(dir, 'hooks', 'hooks.json'), 'echo v1');
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
+
+  it('declines caching a workflow directory declared outside the extension root', async () => {
+    const outside = path.join(root, 'outside-workflows');
+    fs.mkdirSync(outside, { recursive: true });
+    writeQwenExtension('external-workflows', { workflows: outside });
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('declines caching a context file name that escapes the extension root', async () => {
+    fs.writeFileSync(path.join(root, 'shared.md'), 'outside context\n');
+    writeQwenExtension('escaping-context', {
+      contextFileName: '../shared.md',
+    });
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
+  });
+
+  it('still caches an absolute context file name, which the loader joins onto the root', async () => {
+    const dir = writeQwenExtension('absolute-context', {
+      contextFileName: '/QWEN.md',
+    });
+    fs.writeFileSync(path.join(dir, 'QWEN.md'), 'inside context\n');
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).not.toBeNull();
+  });
 });

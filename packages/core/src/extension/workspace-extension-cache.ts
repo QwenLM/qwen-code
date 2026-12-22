@@ -63,6 +63,26 @@ export interface ExtensionDirFingerprintParams {
   ) => ExtensionInstallMetadata | undefined;
 }
 
+/**
+ * Fingerprints which extension directories exist (install / uninstall) and
+ * each manifest's mtime and size (in-place edits).
+ *
+ * A pure function of on-disk state, deliberately independent of the current
+ * cache, so the same disk yields the same value before and after a refresh.
+ * A refresh never writes these paths, which is what makes it safe to commit
+ * the pre-load value — see `refreshCacheWithSnapshot`.
+ *
+ * Deliberately cheap: one `readdir`, one manifest `stat` per entry, and a
+ * sidecar read for linked entries, where `refreshCache()` parses every
+ * manifest and re-lists every extension skill directory. That difference is
+ * what lets a status read stay self-healing without becoming a directory
+ * scan.
+ *
+ * mtime-and-size is the usual stat-based approximation, so an edit that
+ * preserves both is not detected. That is acceptable here: this is only the
+ * out-of-band safety net — mutations made through the daemon invalidate
+ * explicitly and never rely on it.
+ */
 export function computeExtensionDirFingerprint(
   params: ExtensionDirFingerprintParams,
 ): string {
@@ -101,6 +121,8 @@ export function computeExtensionDirFingerprint(
   const parts: string[] = [];
   for (const entry of entries) {
     const stamp = stampExtensionRoot(path.join(params.configDir, entry));
+    // Entries with no manifest are not extensions — notably the enablement
+    // file, which lives in this directory and is created lazily by the store.
     if (stamp === '-') continue;
     parts.push(`ext:${entry}:${stamp}`);
   }
@@ -127,9 +149,20 @@ export function computeExtensionDirFingerprint(
   parts.push(
     `manifest:${params.isWorkspaceTrusted ? stampPathForFingerprint(getWorkspaceExtensionsManifestPath(params.workspaceDir), false) : 'untrusted'}`,
   );
+  // Sorted so directory iteration order cannot make an unchanged set look
+  // moved.
   return parts.sort().join('|');
 }
 
+/**
+ * Fingerprints the enablement file and the store's activation state — where
+ * `enable` / `disable` land.
+ *
+ * Unlike the directory part this is stamped *after* a refresh, because a
+ * refresh writes the store itself. That is safe: store mutations hold the
+ * store lock, so no external write can interleave with the refresh and be
+ * masked by the post-load stamp.
+ */
 export function computeExtensionStoreFingerprint(
   configFilePath: string,
   storeDir: string,
@@ -471,6 +504,36 @@ function declaresEnvironmentVariables(
   return false;
 }
 
+/**
+ * The pre-load baseline only walks the extension root, so a subresource path
+ * declared outside it can change between the load and the export stamp
+ * without being noticed — the snapshot would then serve the old content under
+ * the new stamp forever. Decline to cache such extensions.
+ */
+function declaresSubresourcesOutsideRoot(extension: Extension): boolean {
+  // Exactly the tree `captureExtensionRootStamps()` walks before the load.
+  const root = path.resolve(extension.path);
+  const candidates: string[] = [];
+  const collect = (value: unknown, honorAbsolute: boolean): void => {
+    for (const entry of Array.isArray(value) ? value : [value]) {
+      if (typeof entry !== 'string' || entry.trim().length === 0) continue;
+      candidates.push(
+        honorAbsolute && path.isAbsolute(entry)
+          ? entry
+          : path.join(extension.path, entry),
+      );
+    }
+  };
+  collect(extension.config.hooks, true);
+  collect(extension.config.workflows, true);
+  // Context file names are always joined onto the root, even when absolute.
+  collect(extension.config.contextFileName, false);
+  return candidates.some((entry) => {
+    const resolved = path.resolve(entry);
+    return resolved !== root && !resolved.startsWith(root + path.sep);
+  });
+}
+
 export function verifyExtensionWatchedStamps(
   stamps: ReadonlyArray<readonly [string, string]>,
 ): boolean {
@@ -666,6 +729,9 @@ export function exportExtensionManagerCacheSnapshot(
   }
   for (const extension of loaded) {
     if (extension.skillsDiscoveryHasErrors) {
+      return null;
+    }
+    if (declaresSubresourcesOutsideRoot(extension)) {
       return null;
     }
     if (
