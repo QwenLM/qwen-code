@@ -28,7 +28,9 @@ const SCHEMA_VERSION = 1;
 const MAX_STORED_WINDOWS = 64;
 const UNBOUNDED_OBSERVATION_TTL_MS = 24 * 60 * 60 * 1000;
 const EXPIRED_RETENTION_GRACE_MS = 24 * 60 * 60 * 1000;
-const MAX_FUTURE_RESET_MS = 366 * 24 * 60 * 60 * 1000;
+// Longest realistic provider quota window (monthly) with a day of slack;
+// rejects bogus far-future resets that would keep a window active for a year.
+const MAX_FUTURE_RESET_MS = 31 * 24 * 60 * 60 * 1000;
 
 export type UsageQuotaWindowStatus =
   | 'normal'
@@ -643,9 +645,14 @@ export function extractQuotaWindowSignalsFromError(
     const tier = subscriptionQuota.memberType;
     const isWeeklyTier = tier === 'lite' || tier === 'plus' || tier === 'pro';
     const windowName = isWeeklyTier ? 'weekly' : 'subscription';
-    const resetAt =
+    const subscriptionResetAtMs =
       subscriptionQuota.resetAt !== undefined
-        ? new Date(subscriptionQuota.resetAt * 1000).toISOString()
+        ? subscriptionQuota.resetAt * 1000
+        : undefined;
+    const resetAt =
+      subscriptionResetAtMs !== undefined &&
+      subscriptionResetAtMs - observedAtMs <= MAX_FUTURE_RESET_MS
+        ? new Date(subscriptionResetAtMs).toISOString()
         : undefined;
     pushUnique({
       id: buildWindowId(provider, undefined, windowName),
@@ -803,11 +810,15 @@ export function isQuotaWindowActive(
   window: UsageQuotaWindow,
   nowMs: number,
 ): boolean {
+  const observedMs = Date.parse(window.observedAt);
   if (window.resetAt) {
     const resetMs = Date.parse(window.resetAt);
-    return Number.isFinite(resetMs) && resetMs > nowMs;
+    if (!Number.isFinite(resetMs) || resetMs <= nowMs) return false;
+    return (
+      !Number.isFinite(observedMs) ||
+      resetMs - observedMs <= MAX_FUTURE_RESET_MS
+    );
   }
-  const observedMs = Date.parse(window.observedAt);
   return (
     Number.isFinite(observedMs) &&
     nowMs - observedMs <= UNBOUNDED_OBSERVATION_TTL_MS

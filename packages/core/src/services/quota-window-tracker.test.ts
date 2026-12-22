@@ -18,6 +18,7 @@ import {
   classifyQuotaUtilizationStatus,
   extractQuotaWindowSignalsFromError,
   extractQuotaWindowSignalsFromHeaders,
+  isQuotaWindowActive,
   loadActiveQuotaWindows,
   loadActiveQuotaWindowsAcrossRoots,
   recordQuotaWindowSignals,
@@ -356,5 +357,79 @@ describe('quota-window-tracker', () => {
         expect(active[0]?.window).toBe('cooldown');
       });
     });
+  });
+
+  it('caps future reset timestamps at 31 days and filters past or over-cap windows as inactive', () => {
+    const observedAt = new Date('2026-07-15T10:00:00.000Z');
+    const thirtyDaysOut = Math.floor(
+      new Date('2026-08-14T10:00:00.000Z').getTime() / 1000,
+    );
+    const thirtySixDaysOut = Math.floor(
+      new Date('2026-08-20T10:00:00.000Z').getTime() / 1000,
+    );
+
+    const overCap = extractQuotaWindowSignalsFromHeaders(
+      new Headers({
+        'anthropic-ratelimit-unified-5h-utilization': '0.82',
+        'anthropic-ratelimit-unified-5h-reset': String(thirtySixDaysOut),
+      }),
+      { provider: 'anthropic', model: 'claude-sonnet-4', observedAt },
+    );
+    expect(overCap).toHaveLength(1);
+    expect(overCap[0]?.resetAt).toBeUndefined();
+
+    const withinCap = extractQuotaWindowSignalsFromHeaders(
+      new Headers({
+        'anthropic-ratelimit-unified-7d-utilization': '0.94',
+        'anthropic-ratelimit-unified-7d-reset': String(thirtyDaysOut),
+      }),
+      { provider: 'anthropic', model: 'claude-sonnet-4', observedAt },
+    );
+    expect(withinCap[0]?.resetAt).toBe('2026-08-14T10:00:00.000Z');
+
+    const subscriptionOverCap = Object.assign(new Error('Insufficient quota'), {
+      status: 402,
+      subscriptionQuota: {
+        type: 'subscription_quota',
+        memberType: 'pro',
+        resetAt: thirtySixDaysOut,
+      },
+    });
+    const subSignals = extractQuotaWindowSignalsFromError(subscriptionOverCap, {
+      provider: 'qwen-oauth',
+      model: 'qwen3-coder',
+      failureReason: MODEL_FAILURE_REASON_QUOTA_EXCEEDED,
+      observedAt,
+    });
+    expect(subSignals[0]?.resetAt).toBeUndefined();
+
+    expect(
+      isQuotaWindowActive(
+        {
+          id: 'past',
+          provider: 'openai',
+          window: 'cooldown',
+          status: 'throttled',
+          resetAt: '2026-07-15T09:00:00.000Z',
+          observedAt: observedAt.toISOString(),
+          source: 'retry_after',
+        },
+        observedAt.getTime(),
+      ),
+    ).toBe(false);
+    expect(
+      isQuotaWindowActive(
+        {
+          id: 'over-cap-stored',
+          provider: 'anthropic',
+          window: '5h',
+          status: 'warning',
+          resetAt: '2026-08-20T10:00:00.000Z',
+          observedAt: observedAt.toISOString(),
+          source: 'ratelimit_headers',
+        },
+        observedAt.getTime(),
+      ),
+    ).toBe(false);
   });
 });

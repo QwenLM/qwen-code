@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useRef, useState, type KeyboardEvent } from 'react';
 import {
   useUsageDashboard,
   type DaemonUsageRange,
@@ -36,6 +36,16 @@ export const USAGE_DASHBOARD_HEATMAP_DAYS = Math.round(HEATMAP_MONTHS * 30.44);
 
 // The summary-period toggle (mockup: Today / 7D / 30D). `week`/`month` map to
 // core's trailing 7/30-day windows.
+const VIEW_TABS = ['overview', 'errors'] as const;
+type UsageView = (typeof VIEW_TABS)[number];
+const VIEW_TAB_IDS: Record<UsageView, string> = {
+  overview: 'usage-view-tab-overview',
+  errors: 'usage-view-tab-errors',
+};
+const VIEW_PANEL_IDS: Record<UsageView, string> = {
+  overview: 'usage-view-panel-overview',
+  errors: 'usage-view-panel-errors',
+};
 const RANGES: readonly DaemonUsageRange[] = ['today', 'week', 'month'];
 const PERIOD_LABEL_KEY: Record<DaemonUsageRange, string> = {
   today: 'daemon.usage.today',
@@ -214,21 +224,51 @@ function MiniBars({
  * loads on demand; the daemon caches it per range.
  */
 export function UsageDashboardTab() {
-  const { t, language } = useI18n();
+  const { t, language, isRtl } = useI18n();
   const labels = usageDashboardMessages[language];
   const errorMessages = usageErrorsMessages[language];
-  const [view, setView] = useState<'overview' | 'errors'>('overview');
+  const [view, setView] = useState<UsageView>('overview');
   const [range, setRange] = useState<DaemonUsageRange>('today');
   const [date, setDate] = useState<string>();
   const [expanded, setExpanded] = useState(false);
   const [lastToday, setLastToday] = useState<string>();
   const toolbar = useRef<HTMLDivElement>(null);
+  const viewTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const { dashboard, loading, error, reload } = useUsageDashboard({
     range,
     date,
     heatmapDays: USAGE_DASHBOARD_HEATMAP_DAYS,
     autoLoad: true,
   });
+
+  // WAI-ARIA tabs keyboard support: roving tabindex + Arrow/Home/End moving
+  // focus and selection across the Overview | Errors tablist.
+  const handleViewTabKeyDown = (
+    e: KeyboardEvent<HTMLButtonElement>,
+    index: number,
+  ): void => {
+    let next: number;
+    if (
+      e.key === (isRtl ? 'ArrowLeft' : 'ArrowRight') ||
+      e.key === 'ArrowDown'
+    ) {
+      next = (index + 1) % VIEW_TABS.length;
+    } else if (
+      e.key === (isRtl ? 'ArrowRight' : 'ArrowLeft') ||
+      e.key === 'ArrowUp'
+    ) {
+      next = (index - 1 + VIEW_TABS.length) % VIEW_TABS.length;
+    } else if (e.key === 'Home') {
+      next = 0;
+    } else if (e.key === 'End') {
+      next = VIEW_TABS.length - 1;
+    } else {
+      return;
+    }
+    e.preventDefault();
+    setView(VIEW_TABS[next]!);
+    viewTabRefs.current[next]?.focus();
+  };
 
   // Keep the daemon's calendar available while the next query loads or fails.
   const today = dashboard ? dashboard.recentDaily?.at(-1)?.date : lastToday;
@@ -237,6 +277,12 @@ export function UsageDashboardTab() {
   const current = date === 'yesterday' ? yesterday : (date ?? today);
   const earliest = today && shiftDay(today, -365);
   const failedCount = dashboard?.errors?.totalFailed ?? 0;
+  const panelProps = {
+    role: 'tabpanel' as const,
+    id: VIEW_PANEL_IDS[view],
+    'aria-labelledby': VIEW_TAB_IDS[view],
+    tabIndex: 0,
+  };
 
   function selectDay(day: string) {
     setDate(day);
@@ -251,20 +297,34 @@ export function UsageDashboardTab() {
         aria-label={errorMessages.viewSwitchLabel}
       >
         <button
+          ref={(el) => {
+            viewTabRefs.current[0] = el;
+          }}
           type="button"
           role="tab"
+          id={VIEW_TAB_IDS.overview}
           className={styles.segment}
           aria-selected={view === 'overview'}
+          aria-controls={VIEW_PANEL_IDS.overview}
+          tabIndex={view === 'overview' ? 0 : -1}
           onClick={() => setView('overview')}
+          onKeyDown={(e) => handleViewTabKeyDown(e, 0)}
         >
           {errorMessages.overview}
         </button>
         <button
+          ref={(el) => {
+            viewTabRefs.current[1] = el;
+          }}
           type="button"
           role="tab"
+          id={VIEW_TAB_IDS.errors}
           className={styles.segment}
           aria-selected={view === 'errors'}
+          aria-controls={VIEW_PANEL_IDS.errors}
+          tabIndex={view === 'errors' ? 0 : -1}
           onClick={() => setView('errors')}
+          onKeyDown={(e) => handleViewTabKeyDown(e, 1)}
         >
           {errorMessages.errors}
           {failedCount > 0 && (
@@ -347,7 +407,7 @@ export function UsageDashboardTab() {
 
   if (!dashboard || error) {
     return (
-      <div className={styles.usage}>
+      <div className={styles.usage} {...panelProps}>
         {periodToggle}
         {loading ? (
           <div className={styles.state}>{t('daemon.usage.loading')}</div>
@@ -464,7 +524,7 @@ export function UsageDashboardTab() {
       </>
     );
     return (
-      <div className={styles.usage} aria-busy={loading}>
+      <div className={styles.usage} {...panelProps} aria-busy={loading}>
         {periodToggle}
         <UsageErrorsView
           errors={dashboard.errors}
@@ -479,7 +539,7 @@ export function UsageDashboardTab() {
   }
 
   return (
-    <div className={styles.usage} aria-busy={loading}>
+    <div className={styles.usage} {...panelProps} aria-busy={loading}>
       {periodToggle}
 
       <header className={styles.hero}>

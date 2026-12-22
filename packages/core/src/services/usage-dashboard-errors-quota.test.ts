@@ -157,11 +157,10 @@ describe('usage-dashboard errors and quota windows', () => {
 
     const dashboard = buildUsageDashboard(
       records,
-      { range: 'week' },
+      { range: 'week', errorRecords },
       undefined,
       undefined,
       now,
-      errorRecords,
     );
 
     expect(dashboard.errors).toBeDefined();
@@ -237,11 +236,10 @@ describe('usage-dashboard errors and quota windows', () => {
 
     const dashboard = buildUsageDashboard(
       records,
-      { range: 'today' },
+      { range: 'today', errorRecords },
       undefined,
       undefined,
       now,
-      errorRecords,
     );
     expect(dashboard.errors!.totalFailed).toBe(3);
     expect(dashboard.errors!.totalRequests).toBe(5);
@@ -278,11 +276,10 @@ describe('usage-dashboard errors and quota windows', () => {
 
     const dashboard = buildUsageDashboard(
       [],
-      { range: 'today' },
+      { range: 'today', errorRecords },
       undefined,
       undefined,
       now,
-      errorRecords,
     );
     expect(dashboard.errors!.totalFailed).toBe(2);
     expect(dashboard.errors!.totalRequests).toBe(2);
@@ -322,24 +319,20 @@ describe('usage-dashboard errors and quota windows', () => {
 
     const withActive = buildUsageDashboard(
       [],
-      { range: 'today' },
+      { range: 'today', quotaWindows: windows },
       undefined,
       undefined,
       now,
-      [],
-      windows,
     );
     expect(withActive.quotaWindows).toHaveLength(1);
     expect(withActive.quotaWindows![0]?.id).toBe('active');
 
     const withOnlyExpired = buildUsageDashboard(
       [],
-      { range: 'today' },
+      { range: 'today', quotaWindows: [windows[0]!] },
       undefined,
       undefined,
       now,
-      [],
-      [windows[0]!],
     );
     expect(withOnlyExpired.quotaWindows).toBeUndefined();
   });
@@ -433,12 +426,14 @@ describe('usage-dashboard errors and quota windows', () => {
 
       const dashboard = buildUsageDashboard(
         sources.records,
-        { range: 'today' },
+        {
+          range: 'today',
+          errorRecords: sources.errorRecords,
+          quotaWindows: sources.quotaWindows,
+        },
         sources.ledgerDaily,
         sources.runtimeScopes,
         now,
-        sources.errorRecords,
-        sources.quotaWindows,
       );
       expect(dashboard.errors?.totalFailed).toBe(1);
       expect(dashboard.errors?.byReason[0]?.reason).toBe(

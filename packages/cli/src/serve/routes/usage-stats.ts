@@ -269,12 +269,16 @@ export function registerUsageStatsRoutes(
         if (!dashboard) {
           dashboard = buildUsageDashboard(
             entry.sources.records,
-            { range, heatmapDays, date },
+            {
+              range,
+              heatmapDays,
+              date,
+              errorRecords: entry.sources.errorRecords,
+              quotaWindows: entry.sources.quotaWindows,
+            },
             entry.sources.ledgerDaily,
             entry.sources.runtimeScopes,
             now,
-            entry.sources.errorRecords,
-            entry.sources.quotaWindows,
           );
           if (entry.dashboards.size >= MAX_CACHED_DASHBOARDS_PER_SNAPSHOT) {
             entry.dashboards.delete(entry.dashboards.keys().next().value!);

@@ -176,6 +176,24 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
     expect(tabs[1]!.textContent).toContain('Errors');
     expect(tabs[1]!.textContent).toContain('6');
+    expect(tabs[0]!.id).toBe('usage-view-tab-overview');
+    expect(tabs[0]!.getAttribute('aria-controls')).toBe(
+      'usage-view-panel-overview',
+    );
+    expect(tabs[0]!.tabIndex).toBe(0);
+    expect(tabs[1]!.id).toBe('usage-view-tab-errors');
+    expect(tabs[1]!.getAttribute('aria-controls')).toBe(
+      'usage-view-panel-errors',
+    );
+    expect(tabs[1]!.tabIndex).toBe(-1);
+    expect(container!.querySelector('[role="tabpanel"]')?.id).toBe(
+      'usage-view-panel-overview',
+    );
+    expect(
+      container!
+        .querySelector('[role="tabpanel"]')
+        ?.getAttribute('aria-labelledby'),
+    ).toBe('usage-view-tab-overview');
     // No quota signals -> quota section stays completely hidden.
     expect(
       container!.querySelector('[data-testid="usage-quota-windows"]'),
@@ -186,6 +204,16 @@ describe('UsageDashboardTab errors view & quota windows', () => {
       tabs[1]!.click();
     });
     expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(tabs[0]!.tabIndex).toBe(-1);
+    expect(tabs[1]!.tabIndex).toBe(0);
+    expect(container!.querySelector('[role="tabpanel"]')?.id).toBe(
+      'usage-view-panel-errors',
+    );
+    expect(
+      container!
+        .querySelector('[role="tabpanel"]')
+        ?.getAttribute('aria-labelledby'),
+    ).toBe('usage-view-tab-errors');
     expect(
       container!.querySelector('[data-testid="usage-errors-kpis"]')
         ?.textContent,
@@ -197,6 +225,56 @@ describe('UsageDashboardTab errors view & quota windows', () => {
     expect(
       container!.querySelector('svg[aria-label="Daily failures"]'),
     ).not.toBeNull();
+  });
+
+  it('supports WAI-ARIA tab keyboard navigation with Arrow/Home/End', () => {
+    mockState = {
+      dashboard: makeDashboard({
+        errors: {
+          totalRequests: 42,
+          totalFailed: 0,
+          errorRate: 0,
+          byReason: [],
+          daily: [
+            { date: '2026-07-14', failed: 0, requests: 20, errorRate: 0 },
+            { date: '2026-07-15', failed: 0, requests: 22, errorRate: 0 },
+          ],
+          byModel: [],
+        },
+      }),
+      loading: false,
+      error: null,
+      reload,
+    };
+
+    renderTab();
+    const tabs = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    );
+    tabs[0]!.focus();
+    act(() => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+      );
+    });
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[1]);
+
+    act(() => {
+      tabs[1]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Home', bubbles: true }),
+      );
+    });
+    expect(tabs[0]!.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[0]);
+
+    act(() => {
+      tabs[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'End', bubbles: true }),
+      );
+    });
+    expect(tabs[1]!.getAttribute('aria-selected')).toBe('true');
+    expect(document.activeElement).toBe(tabs[1]);
   });
 
   it('shows a clean empty state in Errors view when no failures occurred', () => {
