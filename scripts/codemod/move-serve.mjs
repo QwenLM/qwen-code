@@ -75,6 +75,19 @@ const MOVES_WITH_M = [
   'test-utils/worktree-session-retention-fixtures.ts',
 ];
 
+// Every module the move puts in support/. On a branch that merged the move
+// the old paths hold re-exports, or nothing, so the closure below no longer
+// finds them; new files on that branch may still name them.
+const SUPPORT_MODULES = [
+  'commands/channel/daemon-worker.ts',
+  'commands/channel/disconnect-channels.ts',
+  'commands/channel/loop-runtime.ts',
+  'commands/channel/memory-intent-classifier.ts',
+  'commands/channel/proxy.ts',
+  'test-utils/hosted-approval-hold.ts',
+  'test-utils/worktree-session-retention-fixtures.ts',
+];
+
 // Trees whose files may name a moved file by the serve package's name.
 const PACKAGE_SPECIFIER_TREES = ['packages/cli/', 'integration-tests/'];
 
@@ -268,6 +281,12 @@ const supportFiles = supportClosure();
 const moveMap = new Map();
 for (const f of serveFiles) moveMap.set(f, NEW + f.slice(OLD.length));
 for (const f of supportFiles) moveMap.set(f, SUPPORT + f.slice(CLI_SRC.length));
+const movedSupport = new Map(
+  SUPPORT_MODULES.filter((p) => tracked.has(`${SUPPORT}/${p}`)).map((p) => [
+    `${CLI_SRC}/${p}`,
+    `${SUPPORT}/${p}`,
+  ]),
+);
 report.moved = moveMap.size;
 report.supportMoves = supportFiles;
 
@@ -330,9 +349,12 @@ function newSpecifier(file, spec, kind) {
   // Where the target ends up, keeping the specifier's own extension.
   let newTarget = target;
   if (isUnder(target, OLD)) newTarget = NEW + target.slice(OLD.length);
-  else if (targetFile && moveMap.has(targetFile)) {
-    const dest = moveMap.get(targetFile);
-    newTarget = posix.join(posix.dirname(dest), posix.basename(target));
+  else {
+    const oldFile =
+      targetFile ?? target.replace(/\.(?:[cm]?js|jsx)$/, '') + '.ts';
+    const dest = moveMap.get(oldFile) ?? movedSupport.get(oldFile);
+    if (dest)
+      newTarget = posix.join(posix.dirname(dest), posix.basename(target));
   }
 
   if (inServe(from)) {
@@ -363,9 +385,9 @@ function newSpecifier(file, spec, kind) {
   // Outside serve.
   if (newTarget === target) return undefined;
   const isMock = kind.startsWith('vi.');
-  if (targetFile && supportImporters.has(targetFile) && !isMock) {
+  if (targetFile && !isMock && !isUnder(target, OLD)) {
     // The module keeps a re-export at its old path for importers like this.
-    supportImporters.get(targetFile).add(file);
+    supportImporters.get(targetFile)?.add(file);
     return undefined;
   }
   if (PACKAGE_SPECIFIER_TREES.some((t) => from.startsWith(t))) {
@@ -611,7 +633,7 @@ const CLI_RELATIVE = /(?<![\w/-])\.?\/?src\/serve(?![\w-])/;
 const outputs = new Map(); // final path -> content
 
 // Only files that can name a moved file are parsed.
-const supportNames = supportFiles.map((f) =>
+const supportNames = [...supportFiles, ...movedSupport.keys()].map((f) =>
   posix.basename(f).replace(/\.[^.]+$/, ''),
 );
 const mayReference = (file, source) =>

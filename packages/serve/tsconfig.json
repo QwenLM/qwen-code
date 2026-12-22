@@ -156,6 +156,8 @@
     "dist",
     "src/auth.test.ts",
     "src/server.test.ts",
+    // Suites split out of server.test.ts (#21085) that inherit its same
+    // pre-existing type errors. The other split suites type-check and stay in.
     "src/server.capabilities.test.ts",
     "src/server.extension-install.test.ts",
     "src/server.extension-management.test.ts",
