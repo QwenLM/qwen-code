@@ -426,6 +426,30 @@ describe('UnifiedChangesPanel', () => {
     expect(wtPreviewButtons).toHaveLength(0);
   });
 
+  it('returns to Uncommitted when git overview becomes available after a transient review-only mount', () => {
+    renderPanel({
+      gitOverviewEnabled: false,
+      turnChangesCount: 2,
+      initialScope: 'uncommitted',
+    });
+    expect(
+      container.querySelector('[data-testid="turn-changes-view"]'),
+    ).not.toBeNull();
+
+    // Git overview arrives (e.g., workspace actions finish resolving).
+    renderPanel({
+      gitOverviewEnabled: true,
+      turnChangesCount: 2,
+      initialScope: 'uncommitted',
+    });
+    expect(
+      container.querySelector('[data-testid="turn-changes-view"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('pending.ts');
+    const chips = Array.from(container.querySelectorAll('[role="tab"]'));
+    expect(chips[0]?.getAttribute('aria-selected')).toBe('true');
+  });
+
   it('falls back seamlessly to Turn without git chrome on a non-git workspace with turn edits', () => {
     mock.state = { gitAvailable: false, loading: false, units: [] };
     renderPanel({ turnChangesCount: 2, initialScope: 'uncommitted' });

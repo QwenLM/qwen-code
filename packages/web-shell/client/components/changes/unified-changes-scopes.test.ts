@@ -218,13 +218,18 @@ describe('resolveSelectedChangesScope', () => {
 });
 
 describe('getInitialChangesScope', () => {
-  it('honors turn when turn edits exist, defaults unspecified review tabs with edits to turn, and uses uncommitted when explicitly requested', () => {
+  it('honors turn when turn edits exist, defaults unspecified review tabs with edits to turn, and preserves an explicit uncommitted intent', () => {
     expect(getInitialChangesScope('turn', true, true)).toBe('turn');
     expect(getInitialChangesScope('turn', true, false)).toBe('uncommitted');
     expect(getInitialChangesScope('uncommitted', true, true)).toBe(
       'uncommitted',
     );
-    expect(getInitialChangesScope('uncommitted', false, true)).toBe('turn');
+    // Keep the explicit uncommitted intent even while git overview is not
+    // active yet; resolveSelectedChangesScope maps it to turn transiently and
+    // back to uncommitted once git overview becomes available.
+    expect(getInitialChangesScope('uncommitted', false, true)).toBe(
+      'uncommitted',
+    );
     expect(getInitialChangesScope(undefined, true, true)).toBe('turn');
     expect(getInitialChangesScope(undefined, true, false)).toBe('uncommitted');
   });

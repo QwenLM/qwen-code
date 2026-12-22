@@ -110,7 +110,7 @@ export function getInitialChangesScope(
   gitOverviewEnabled: boolean,
   hasTurnChanges: boolean,
 ): 'turn' | 'uncommitted' {
-  if (initialScope === 'uncommitted' && gitOverviewEnabled) {
+  if (initialScope === 'uncommitted') {
     return 'uncommitted';
   }
   if (hasTurnChanges) return 'turn';
