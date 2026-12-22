@@ -1898,6 +1898,15 @@ export function AutofixPrWatchesDialog({
         targets={batchMerge.dialogTargets}
         client={client}
         liveClassifiedByKey={batchMerge.liveClassifiedByKey}
+        onRefresh={batchMerge.refreshAfterMerge}
+        onWatchAffectedPrs={(siblings) => {
+          const items = siblings
+            .map((s) => batchMerge.liveClassifiedByKey.get(s.prKey))
+            .filter((x): x is ClassifiedFleetPr => Boolean(x?.canStart));
+          if (items.length > 0)
+            return startBatch(items).then((sum) => recordStarted(sum, items));
+          return undefined;
+        }}
         onClose={batchMerge.closeDialog}
       />
     </div>

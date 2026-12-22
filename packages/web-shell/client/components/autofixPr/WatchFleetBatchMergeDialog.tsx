@@ -32,6 +32,13 @@ import {
   type BatchMergeItemResult,
   type BatchMergeTarget,
 } from './watch-fleet-batch-merge';
+import {
+  derivePrNumberFromKey,
+  findPostMergeAffectedSiblings,
+  formatCollisionSharedFilesPreview,
+  orderBatchMergeTargets,
+  type PostMergeAffectedSibling,
+} from './watch-fleet-merge-order';
 import type { ClassifiedFleetPr } from './watch-fleet-model';
 
 const MERGE_METHODS: readonly DaemonSessionPrMergeMethod[] = [
@@ -46,6 +53,10 @@ export interface WatchFleetBatchMergeDialogProps {
   mergeClient?: BatchMergeClient;
   /** Latest fleet classification keyed by prKey; re-checked before every write. */
   liveClassifiedByKey?: ReadonlyMap<string, ClassifiedFleetPr>;
+  onRefresh?: () => void;
+  onWatchAffectedPrs?: (
+    siblings: readonly PostMergeAffectedSibling[],
+  ) => void | Promise<unknown>;
   onClose: (didMutate: boolean) => void;
 }
 
@@ -112,11 +123,15 @@ export function WatchFleetBatchMergeDialog({
   client,
   mergeClient,
   liveClassifiedByKey,
+  onRefresh,
+  onWatchAffectedPrs,
   onClose,
 }: WatchFleetBatchMergeDialogProps) {
   const { t } = useI18n();
   const [method, setMethod] = useState<DaemonSessionPrMergeMethod>('squash');
   const [allowAutoMergeFallback, setAllowAutoMergeFallback] = useState(false);
+  const [collisionSafeFirst, setCollisionSafeFirst] = useState(true);
+  const [watchDispatching, setWatchDispatching] = useState(false);
   const [phase, setPhase] = useState<DialogPhase>('confirm');
   const [results, setResults] = useState<BatchMergeItemResult[]>([]);
 
@@ -132,6 +147,41 @@ export function WatchFleetBatchMergeDialog({
     if (client) return createWorkspaceBatchMergeClient(client);
     return null;
   }, [client, mergeClient]);
+
+  const hasCollisionTargets = useMemo(
+    () => Boolean(targets?.some((target) => target.collision !== undefined)),
+    [targets],
+  );
+  const orderedTargets = useMemo(
+    () =>
+      targets ? orderBatchMergeTargets(targets, { collisionSafeFirst }) : [],
+    [targets, collisionSafeFirst],
+  );
+  const displayResults = useMemo<BatchMergeItemResult[]>(
+    () =>
+      phase === 'confirm' || results.length !== orderedTargets.length
+        ? orderedTargets.map((target) => ({ target, status: 'pending' }))
+        : results,
+    [orderedTargets, phase, results],
+  );
+  const cascadeSummary = useMemo(
+    () =>
+      phase === 'done'
+        ? findPostMergeAffectedSiblings(
+            displayResults,
+            liveClassifiedByKey ? [...liveClassifiedByKey.values()] : [],
+          )
+        : { mergedPrNumbers: [], affectedSiblings: [] },
+    [displayResults, liveClassifiedByKey, phase],
+  );
+  const watchableAffectedSiblings = useMemo(
+    () =>
+      cascadeSummary.affectedSiblings.filter((sibling) => {
+        const live = liveClassifiedByKey?.get(sibling.prKey);
+        return live ? live.canStart : true;
+      }),
+    [cascadeSummary.affectedSiblings, liveClassifiedByKey],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -149,23 +199,20 @@ export function WatchFleetBatchMergeDialog({
     abortRef.current?.abort();
     abortRef.current = null;
     runningRef.current = false;
+    setCollisionSafeFirst(true);
+    setWatchDispatching(false);
     setPhase('confirm');
-    setResults(
-      targets ? targets.map((target) => ({ target, status: 'pending' })) : [],
-    );
+    setResults([]);
   }, [targets]);
 
   if (!targets || targets.length === 0) return null;
 
-  const displayResults: BatchMergeItemResult[] =
-    results.length === targets.length
-      ? results
-      : targets.map((target) => ({ target, status: 'pending' }));
-
-  const isSingle = targets.length === 1;
+  const isSingle = orderedTargets.length === 1;
   const title = isSingle
-    ? t('watchFleet.batchMerge.titleSingle', { pr: targets[0]!.prNumber })
-    : t('watchFleet.batchMerge.titleBatch', { count: targets.length });
+    ? t('watchFleet.batchMerge.titleSingle', {
+        pr: orderedTargets[0]!.prNumber,
+      })
+    : t('watchFleet.batchMerge.titleBatch', { count: orderedTargets.length });
 
   const mergedCount = displayResults.filter(
     (item) => item.status === 'merged',
@@ -188,14 +235,14 @@ export function WatchFleetBatchMergeDialog({
     setPhase('running');
 
     const indexByKey = new Map(
-      targets.map((target, idx) => [target.prKey, idx]),
+      orderedTargets.map((target, idx) => [target.prKey, idx]),
     );
     const runKeySet = new Set(runTargets.map((target) => target.prKey));
     setResults((prev) => {
       const base =
-        prev.length === targets.length
+        prev.length === orderedTargets.length
           ? prev
-          : targets.map((target) => ({
+          : orderedTargets.map((target) => ({
               target,
               status: 'pending' as const,
             }));
@@ -256,7 +303,7 @@ export function WatchFleetBatchMergeDialog({
   };
 
   const handleConfirm = () => {
-    void executeTargets(targets);
+    void executeTargets(orderedTargets);
   };
 
   const handleRetryFailed = () => {
@@ -270,6 +317,29 @@ export function WatchFleetBatchMergeDialog({
   const handleClose = () => {
     if (phase === 'running') return;
     onClose(didMutate);
+  };
+
+  const handleRefreshAffected = () => {
+    if (onRefresh) onRefresh();
+    else onClose(didMutate);
+  };
+
+  const handleWatchAffected = async () => {
+    if (
+      !onWatchAffectedPrs ||
+      watchDispatching ||
+      watchableAffectedSiblings.length === 0
+    ) {
+      return;
+    }
+    setWatchDispatching(true);
+    try {
+      await onWatchAffectedPrs(watchableAffectedSiblings);
+    } catch {
+      // Caller surfaces watch-start failures through fleet notices.
+    } finally {
+      if (mountedRef.current) setWatchDispatching(false);
+    }
   };
 
   return (
@@ -335,6 +405,21 @@ export function WatchFleetBatchMergeDialog({
             />
             <span>{t('watchFleet.batchMerge.autoMergeFallback')}</span>
           </label>
+
+          {hasCollisionTargets && (
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+              <input
+                type="checkbox"
+                checked={collisionSafeFirst}
+                disabled={phase !== 'confirm'}
+                onChange={(event) =>
+                  setCollisionSafeFirst(event.target.checked)
+                }
+                data-testid="batch-merge-collision-safe-first"
+              />
+              <span>{t('watchFleet.batchMerge.collisionSafeFirst')}</span>
+            </label>
+          )}
         </div>
 
         {phase !== 'confirm' && (
@@ -350,6 +435,78 @@ export function WatchFleetBatchMergeDialog({
               failed: failedCount,
               total: displayResults.length,
             })}
+          </div>
+        )}
+
+        {phase === 'done' && cascadeSummary.affectedSiblings.length > 0 && (
+          <div
+            className="flex flex-col gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 p-3 text-xs"
+            data-testid="batch-merge-cascade-card"
+          >
+            <div className="flex items-center gap-1.5 font-medium text-amber-800 dark:text-amber-300">
+              <AlertTriangleIcon
+                className="size-3.5 shrink-0"
+                aria-hidden="true"
+              />
+              <span>
+                {t('watchFleet.batchMerge.cascadeTitle', {
+                  count: cascadeSummary.affectedSiblings.length,
+                })}
+              </span>
+            </div>
+            <ul className="flex flex-col gap-1 text-foreground">
+              {cascadeSummary.affectedSiblings.map((sibling) => {
+                const filePreview = formatCollisionSharedFilesPreview(
+                  sibling.sharedFiles,
+                );
+                return (
+                  <li
+                    key={sibling.prKey}
+                    className="truncate"
+                    data-testid={`batch-merge-cascade-sibling-${sibling.prNumber}`}
+                  >
+                    <span className="font-medium">
+                      {sibling.repo
+                        ? `${sibling.repo}#${sibling.prNumber}`
+                        : `#${sibling.prNumber}`}
+                    </span>
+                    {filePreview ? (
+                      <span className="text-muted-foreground">
+                        {` · ${filePreview}`}
+                      </span>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={handleRefreshAffected}
+                data-testid="batch-merge-cascade-refresh"
+              >
+                <RotateCwIcon className="size-3.5" aria-hidden="true" />
+                <span>{t('watchFleet.batchMerge.cascadeRefresh')}</span>
+              </Button>
+              {onWatchAffectedPrs && watchableAffectedSiblings.length > 0 && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={watchDispatching}
+                  onClick={() => void handleWatchAffected()}
+                  data-testid="batch-merge-cascade-watch"
+                >
+                  <span>
+                    {t('watchFleet.batchMerge.cascadeWatch', {
+                      count: watchableAffectedSiblings.length,
+                    })}
+                  </span>
+                </Button>
+              )}
+            </div>
           </div>
         )}
 
@@ -395,12 +552,44 @@ export function WatchFleetBatchMergeDialog({
                     </span>
                   </span>
                 </div>
+                {item.target.collision && (
+                  <div
+                    className="flex items-center gap-1 text-xs text-amber-700 dark:text-amber-400"
+                    data-testid={`batch-merge-collision-${item.target.prNumber}`}
+                  >
+                    <AlertTriangleIcon
+                      className="size-3 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      {t('watchFleet.batchMerge.collisionBadge', {
+                        prs: item.target.collision.collisionSize,
+                        files: formatCollisionSharedFilesPreview(
+                          item.target.collision.sharedFiles,
+                          item.target.collision.sharedFileCount,
+                        ),
+                      })}
+                    </span>
+                  </div>
+                )}
                 {item.reason && (
                   <div
                     className="text-xs text-destructive"
                     data-testid={`batch-merge-reason-${item.target.prNumber}`}
                   >
                     {item.reason}
+                  </div>
+                )}
+                {item.affectedByMergedPrKey && (
+                  <div
+                    className="text-xs text-amber-700 dark:text-amber-400"
+                    data-testid={`batch-merge-cascade-cause-${item.target.prNumber}`}
+                  >
+                    {t('watchFleet.batchMerge.affectedByMerged', {
+                      pr:
+                        derivePrNumberFromKey(item.affectedByMergedPrKey) ??
+                        item.affectedByMergedPrKey,
+                    })}
                   </div>
                 )}
               </li>

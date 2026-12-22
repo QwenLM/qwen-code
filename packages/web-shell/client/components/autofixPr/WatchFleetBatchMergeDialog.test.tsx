@@ -120,8 +120,13 @@ describe('WatchFleetBatchMergeDialog', () => {
       mergeClient,
       onClose,
     });
-    // Confirmation step: nothing called yet.
+    // Confirmation step: nothing called yet; no collision toggle when targets have no collision group.
     expect(mergeClient.getMergeInfo).not.toHaveBeenCalled();
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-collision-safe-first"]',
+      ),
+    ).toBeNull();
     expect(item(10)).not.toBeNull();
     expect(item(20)).not.toBeNull();
     await click('batch-merge-method-merge');
@@ -279,5 +284,228 @@ describe('WatchFleetBatchMergeDialog', () => {
     expect(mergeClient.merge).not.toHaveBeenCalled();
     expect(itemStatus(50)).toBe('failed');
     expect(itemReason(50)).toContain('verification');
+  });
+  it('shows collision badges and collision-safe-first toggle, reorders preview in confirm phase, and executes in selected order', async () => {
+    const colliding: BatchMergeTarget = {
+      ...makeTarget(60, HEAD_1),
+      collision: {
+        collisionGroupId:
+          'github.com/acme/widgets#60,github.com/acme/widgets#61',
+        collisionSize: 2,
+        sharedFiles: ['src/shared.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: ['github.com/acme/widgets#61'],
+      },
+    };
+    const safe = makeTarget(62, HEAD_2);
+    const mergedOrder: number[] = [];
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        makeInfo(target.prNumber, target.expectedHeadSha!),
+      ),
+      merge: vi.fn(async (target, opts) => {
+        mergedOrder.push(target.prNumber);
+        return {
+          merged: true,
+          method: opts.method,
+          sha: `sha-${target.prNumber}`,
+          message: 'Merged',
+        };
+      }),
+      enableAutoMerge: vi.fn(),
+    };
+
+    const listOrder = () =>
+      [
+        ...document.body.querySelectorAll('[data-testid^="batch-merge-item-"]'),
+      ].map((el) => el.getAttribute('data-testid'));
+
+    mount({ targets: [colliding, safe], mergeClient, onClose: vi.fn() });
+
+    // Default: collision-safe-first is enabled so safe PR #62 moves ahead of colliding PR #60.
+    const toggle = document.body.querySelector<HTMLInputElement>(
+      '[data-testid="batch-merge-collision-safe-first"]',
+    )!;
+    expect(toggle.checked).toBe(true);
+    expect(listOrder()).toEqual(['batch-merge-item-62', 'batch-merge-item-60']);
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-collision-60"]')
+        ?.textContent,
+    ).toContain('shared.ts');
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-collision-62"]'),
+    ).toBeNull();
+
+    // Unchecking restores original order immediately in confirm phase.
+    await act(async () => {
+      toggle.click();
+    });
+    expect(toggle.checked).toBe(false);
+    expect(listOrder()).toEqual(['batch-merge-item-60', 'batch-merge-item-62']);
+
+    await click('batch-merge-confirm');
+    await flush();
+    expect(mergedOrder).toEqual([60, 62]);
+  });
+  it('shows post-merge collision follow-up card with sibling cause, refresh, and watch actions when done', async () => {
+    const group = {
+      groupKey: 'g-cascade',
+      prKeys: [
+        'github.com/acme/widgets#70',
+        'github.com/acme/widgets#71',
+        'github.com/acme/widgets#72',
+      ],
+      sharedFiles: ['src/router.ts'],
+      activePrKey: null,
+    };
+    const target70: BatchMergeTarget = {
+      ...makeTarget(70, HEAD_1),
+      collision: {
+        collisionGroupId:
+          'github.com/acme/widgets#70,github.com/acme/widgets#71,github.com/acme/widgets#72',
+        collisionSize: 3,
+        sharedFiles: ['src/router.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [
+          'github.com/acme/widgets#71',
+          'github.com/acme/widgets#72',
+        ],
+      },
+    };
+    const target71: BatchMergeTarget = {
+      ...makeTarget(71, HEAD_2),
+      collision: {
+        collisionGroupId: target70.collision!.collisionGroupId,
+        collisionSize: 3,
+        sharedFiles: ['src/router.ts'],
+        sharedFileCount: 1,
+        siblingPrKeys: [
+          'github.com/acme/widgets#70',
+          'github.com/acme/widgets#72',
+        ],
+      },
+    };
+    const uncheckedSibling72: ClassifiedFleetPr = {
+      prKey: 'github.com/acme/widgets#72',
+      prNumber: 72,
+      prUrl: 'https://github.com/acme/widgets/pull/72',
+      repo: 'acme/widgets',
+      workspaceCwd: '/repo',
+      canStart: true,
+      headSha: HEAD_2,
+      bucket: 'watching',
+      isActivelyWatched: false,
+      isQueued: false,
+      isAutonomous: false,
+      hasConflict: false,
+      hasFailingVerification: false,
+      needsHumanCount: 0,
+      pendingStart: false,
+      collisionGroup: group,
+    };
+    const ready70: ClassifiedFleetPr = {
+      ...uncheckedSibling72,
+      prKey: target70.prKey,
+      prNumber: 70,
+      prUrl: target70.prUrl,
+      headSha: HEAD_1,
+      bucket: 'ready_to_merge',
+    };
+    const ready71: ClassifiedFleetPr = {
+      ...ready70,
+      prKey: target71.prKey,
+      prNumber: 71,
+      prUrl: target71.prUrl,
+      headSha: HEAD_2,
+    };
+
+    const mergeClient: BatchMergeClient = {
+      getMergeInfo: vi.fn(async (target) =>
+        target.prNumber === 70
+          ? makeInfo(70, HEAD_1)
+          : makeInfo(71, HEAD_2, { mergeable: 'conflicting' }),
+      ),
+      merge: vi.fn(async (target, opts) => ({
+        merged: true,
+        method: opts.method,
+        sha: `sha-${target.prNumber}`,
+        message: 'Merged',
+      })),
+      enableAutoMerge: vi.fn(),
+    };
+    const onRefresh = vi.fn();
+    const onWatchAffectedPrs = vi.fn();
+    const dialogTargets = [target70, target71];
+
+    mount({
+      targets: dialogTargets,
+      mergeClient,
+      liveClassifiedByKey: new Map([
+        [ready70.prKey, ready70],
+        [ready71.prKey, ready71],
+        [uncheckedSibling72.prKey, uncheckedSibling72],
+      ]),
+      onRefresh,
+      onWatchAffectedPrs,
+      onClose: vi.fn(),
+    });
+
+    await click('batch-merge-confirm');
+    await flush();
+
+    expect(itemStatus(70)).toBe('merged');
+    expect(itemStatus(71)).toBe('failed');
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-cascade-cause-71"]',
+      )?.textContent,
+    ).toContain('#70');
+
+    const card = document.body.querySelector(
+      '[data-testid="batch-merge-cascade-card"]',
+    );
+    expect(card).not.toBeNull();
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-cascade-sibling-71"]',
+      )?.textContent,
+    ).toContain('router.ts');
+    expect(
+      document.body.querySelector(
+        '[data-testid="batch-merge-cascade-sibling-72"]',
+      )?.textContent,
+    ).toContain('#72');
+
+    await click('batch-merge-cascade-refresh');
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+
+    await click('batch-merge-cascade-watch');
+    await flush();
+    expect(onWatchAffectedPrs).toHaveBeenCalledWith(
+      expect.arrayContaining([
+        expect.objectContaining({ prNumber: 71 }),
+        expect.objectContaining({ prNumber: 72 }),
+      ]),
+    );
+
+    // When all affected siblings are non-startable, keep the follow-up card visible but hide Watch.
+    rerender({
+      targets: dialogTargets,
+      mergeClient,
+      liveClassifiedByKey: new Map([
+        [ready70.prKey, ready70],
+        [ready71.prKey, { ...ready71, canStart: false }],
+        [uncheckedSibling72.prKey, { ...uncheckedSibling72, canStart: false }],
+      ]),
+      onRefresh,
+      onWatchAffectedPrs,
+      onClose: vi.fn(),
+    });
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-cascade-card"]'),
+    ).not.toBeNull();
+    expect(
+      document.body.querySelector('[data-testid="batch-merge-cascade-watch"]'),
+    ).toBeNull();
   });
 });

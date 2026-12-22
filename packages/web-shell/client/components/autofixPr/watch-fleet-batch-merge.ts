@@ -17,10 +17,19 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { matchesHexShaPrefix } from '../../utils/prAttention';
 import {
+  annotateAndOrderBatchMergeTargets,
+  extractBatchMergeCollisionInfo,
+  findMergedCollisionCause,
+  type BatchMergeCollisionInfo,
+  type BatchMergeOrderOptions,
+} from './watch-fleet-merge-order';
+import {
   isFleetPrVerificationBlocked,
   type ClassifiedFleetPr,
   type WatchFleetFilter,
 } from './watch-fleet-model';
+
+export type { BatchMergeCollisionInfo, BatchMergeOrderOptions };
 
 export interface BatchMergeTarget {
   prKey: string;
@@ -30,6 +39,7 @@ export interface BatchMergeTarget {
   title?: string;
   workspaceCwd: string;
   expectedHeadSha?: string;
+  collision?: BatchMergeCollisionInfo;
 }
 
 export type BatchMergeItemStatus =
@@ -45,6 +55,7 @@ export interface BatchMergeItemResult {
   method?: DaemonSessionPrMergeMethod;
   sha?: string;
   reason?: string;
+  affectedByMergedPrKey?: string;
 }
 
 export interface BatchMergeSummary {
@@ -115,11 +126,14 @@ export function isMergeableFleetPr(item: ClassifiedFleetPr): boolean {
 
 export function toBatchMergeTarget(
   item: ClassifiedFleetPr,
+  precomputedCollision?: BatchMergeCollisionInfo,
 ): BatchMergeTarget | null {
   if (!isMergeableFleetPr(item) || !item.workspaceCwd) return null;
   const expectedHeadSha =
     item.headSha ?? item.activity?.headSha ?? item.watchEntry?.watch.headSha;
   const repo = item.repo ?? item.prKey.split('#')[0];
+  const collision =
+    precomputedCollision ?? extractBatchMergeCollisionInfo(item);
   return {
     prKey: item.prKey,
     prNumber: item.prNumber,
@@ -128,21 +142,24 @@ export function toBatchMergeTarget(
     ...(item.title ? { title: item.title } : {}),
     workspaceCwd: item.workspaceCwd,
     ...(expectedHeadSha ? { expectedHeadSha } : {}),
+    ...(collision ? { collision } : {}),
   };
 }
 
 export function selectBatchMergeTargets(
   items: readonly ClassifiedFleetPr[],
+  options?: BatchMergeOrderOptions,
 ): BatchMergeTarget[] {
   const seen = new Set<string>();
-  const targets: BatchMergeTarget[] = [];
+  const mergeable: ClassifiedFleetPr[] = [];
   for (const item of items) {
-    const target = toBatchMergeTarget(item);
-    if (!target || seen.has(target.prKey)) continue;
-    seen.add(target.prKey);
-    targets.push(target);
+    if (!isMergeableFleetPr(item) || seen.has(item.prKey)) continue;
+    seen.add(item.prKey);
+    mergeable.push(item);
   }
-  return targets;
+  return annotateAndOrderBatchMergeTargets(mergeable, options)
+    .map(({ item, collision }) => toBatchMergeTarget(item, collision))
+    .filter((target): target is BatchMergeTarget => target !== null);
 }
 
 export function selectFailedBatchMergeTargets(
@@ -307,9 +324,32 @@ export async function runWatchFleetBatchMerge(
     status: 'pending',
   }));
 
+  const mergedTargets: BatchMergeTarget[] = [];
+
   const emit = (index: number, next: BatchMergeItemResult) => {
+    if (next.status === 'merged') mergedTargets.push(next.target);
     results[index] = next;
     options.onItemUpdate?.(index, next, [...results]);
+  };
+
+  const fail = (
+    index: number,
+    target: BatchMergeTarget,
+    reason: string,
+    knownConflict = false,
+  ) => {
+    const cause = findMergedCollisionCause(
+      target,
+      mergedTargets,
+      reason,
+      knownConflict,
+    );
+    emit(index, {
+      target,
+      status: 'failed',
+      reason,
+      ...(cause ? { affectedByMergedPrKey: cause } : {}),
+    });
   };
 
   let cancelled = false;
@@ -406,11 +446,7 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (info.mergeable === 'conflicting' || info.mergeStateStatus === 'dirty') {
-      emit(i, {
-        target,
-        status: 'failed',
-        reason: 'PR has merge conflicts',
-      });
+      fail(i, target, 'PR has merge conflicts', true);
       continue;
     }
 
@@ -424,20 +460,12 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (info.mergeable === 'unknown' || info.mergeStateStatus === 'unknown') {
-      emit(i, {
-        target,
-        status: 'failed',
-        reason: 'Mergeability is still being calculated by GitHub',
-      });
+      fail(i, target, 'Mergeability is still being calculated by GitHub', true);
       continue;
     }
 
     if (info.mergeable !== 'mergeable') {
-      emit(i, {
-        target,
-        status: 'failed',
-        reason: `PR is not mergeable (${info.mergeable})`,
-      });
+      fail(i, target, `PR is not mergeable (${info.mergeable})`, true);
       continue;
     }
 
@@ -477,20 +505,23 @@ export async function runWatchFleetBatchMerge(
     }
 
     if (blockedByProtection) {
+      const isBehind = info.mergeStateStatus === 'behind';
       if (!allowAutoMergeFallback) {
-        emit(i, {
+        fail(
+          i,
           target,
-          status: 'failed',
-          reason: `PR cannot be merged directly (${info.mergeStateStatus})`,
-        });
+          `PR cannot be merged directly (${info.mergeStateStatus})`,
+          isBehind,
+        );
         continue;
       }
       if (!info.autoMergeAllowed) {
-        emit(i, {
+        fail(
+          i,
           target,
-          status: 'failed',
-          reason: `PR is ${info.mergeStateStatus} and repository does not allow Auto-Merge`,
-        });
+          `PR is ${info.mergeStateStatus} and repository does not allow Auto-Merge`,
+          isBehind,
+        );
         continue;
       }
       const preAutoBlockReason = options.resolveBlockingReason?.(target);
@@ -553,12 +584,11 @@ export async function runWatchFleetBatchMerge(
         signal,
       );
       if (mergedRes.merged !== true) {
-        emit(i, {
+        fail(
+          i,
           target,
-          status: 'failed',
-          reason:
-            mergedRes.message?.trim() || 'Merge did not complete on GitHub',
-        });
+          mergedRes.message?.trim() || 'Merge did not complete on GitHub',
+        );
       } else {
         emit(i, {
           target,
@@ -617,19 +647,11 @@ export async function runWatchFleetBatchMerge(
             cancelled = true;
             break;
           }
-          emit(i, {
-            target,
-            status: 'failed',
-            reason: formatMergeError(autoError),
-          });
+          fail(i, target, formatMergeError(autoError));
           continue;
         }
       }
-      emit(i, {
-        target,
-        status: 'failed',
-        reason: formatMergeError(error),
-      });
+      fail(i, target, formatMergeError(error));
     }
   }
 
@@ -662,7 +684,10 @@ export function useWatchFleetBatchMerge({
   const [readySelectionTouched, setReadySelectionTouched] = useState(false);
 
   const visibleReadyTargets = useMemo(
-    () => selectBatchMergeTargets(visibleClassified),
+    () =>
+      selectBatchMergeTargets(visibleClassified, {
+        collisionSafeFirst: false,
+      }),
     [visibleClassified],
   );
   const liveClassifiedByKey = useMemo(
@@ -718,7 +743,9 @@ export function useWatchFleetBatchMerge({
   }, []);
 
   const batchTargets = useMemo(() => {
-    const selectedFromWatch = selectBatchMergeTargets(watchSelectedTargets);
+    const selectedFromWatch = selectBatchMergeTargets(watchSelectedTargets, {
+      collisionSafeFirst: false,
+    });
     const combined: BatchMergeTarget[] = [];
     const seen = new Set<string>();
     for (const target of selectedFromWatch) {
@@ -828,5 +855,6 @@ export function useWatchFleetBatchMerge({
     resolveRowSelection,
     openSingleMerge,
     closeDialog,
+    refreshAfterMerge: onRefreshAfterMerge,
   };
 }
