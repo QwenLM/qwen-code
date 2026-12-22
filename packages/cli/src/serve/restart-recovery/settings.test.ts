@@ -80,7 +80,58 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
     });
   });
 
-  it('fails closed when loadSettings throws an error', () => {
+  it('reads unversioned settings without rewriting files and strips workspace opt-in', () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'rr-auto-settings-'));
+    tempDirs.push(root);
+    const homeDir = path.join(root, 'home');
+    const workspaceDir = path.join(root, 'workspace');
+    const workspaceSettingsDir = path.join(workspaceDir, '.qwen');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(workspaceSettingsDir, { recursive: true });
+
+    const userSettingsPath = path.join(homeDir, 'settings.json');
+    const userSettings = JSON.stringify({
+      serve: { restartRecovery: { autoContinue: true, maxConcurrency: 2 } },
+    });
+    fs.writeFileSync(userSettingsPath, userSettings);
+
+    const workspaceSettingsPath = path.join(
+      workspaceSettingsDir,
+      'settings.json',
+    );
+    const workspaceSettings = JSON.stringify({
+      serve: { restartRecovery: { autoContinue: false } },
+    });
+    fs.writeFileSync(workspaceSettingsPath, workspaceSettings);
+
+    vi.stubEnv('QWEN_HOME', homeDir);
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+      path.join(root, 'missing-system-settings.json'),
+    );
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+      path.join(root, 'missing-system-defaults.json'),
+    );
+
+    const enabled = resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    expect(enabled.autoContinue).toBe(true);
+    expect(enabled.maxConcurrency).toBe(2);
+    expect(fs.readFileSync(userSettingsPath, 'utf8')).toBe(userSettings);
+    expect(fs.readFileSync(workspaceSettingsPath, 'utf8')).toBe(
+      workspaceSettings,
+    );
+
+    fs.rmSync(userSettingsPath);
+    const workspaceOnly =
+      resolveRestartRecoveryAutoContinueConfig(workspaceDir);
+    expect(workspaceOnly.autoContinue).toBe(false);
+    expect(fs.readFileSync(workspaceSettingsPath, 'utf8')).toBe(
+      workspaceSettings,
+    );
+  });
+
+  it('fails closed when the settings read throws an error', () => {
     const config = resolveRestartRecoveryAutoContinueConfig('/ws', () => {
       throw new Error('EACCES: permission denied');
     });

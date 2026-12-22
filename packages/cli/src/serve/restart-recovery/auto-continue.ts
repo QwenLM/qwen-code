@@ -436,7 +436,7 @@ export function createRestartRecoveryAutoContinueController(
       return { ok: false, reason: 'workspace_not_active' };
     }
     const runtime = entry.current.runtime;
-    if (runtime.routeFileSystemFactory.sshWorkspace) {
+    if (runtime.routeFileSystemFactory?.sshWorkspace) {
       return { ok: false, reason: 'workspace_ssh_unsupported' };
     }
     if (!runtime.trusted) {
@@ -1079,7 +1079,7 @@ export function createRestartRecoveryAutoContinueController(
           scheduleWorkspace(entry);
         },
       );
-      for (const entry of deps.workspaceRegistry.listEntries()) {
+      for (const entry of deps.workspaceRegistry.listEntries?.() ?? []) {
         scheduleWorkspace(entry);
       }
     },

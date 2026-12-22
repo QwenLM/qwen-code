@@ -37,11 +37,11 @@
 
 ### Fail-Closed 解析策略
 
-`resolveRestartRecoveryAutoContinueConfig(workspaceCwd)` 通过 `loadSettings(workspaceCwd, { skipLoadEnvironment: true })` 读取配置：
+`resolveRestartRecoveryAutoContinueConfig(workspaceCwd)` 通过无副作用快照（`readSettingsSnapshot(workspaceCwd, { environment: process.env, workspaceTrusted: true })`）读取配置，因此激活轮询不会迁移、规范化或回写工作区/用户配置文件：
 
-1. 若 `loadSettings` 抛出异常（例如任意层级配置文件解码失败抛出 `FatalConfigError` 或文件不可读），返回 `{ autoContinue: false, failClosedReason: 'settings_load_error' }`。
+1. 若快照读取抛出异常（例如任意层级配置文件 JSON 非法、文件不可读或版本不受支持），返回 `{ autoContinue: false, failClosedReason: 'settings_load_error' }`。
 2. 若 `LoadedSettings` 标记了文件损坏或自动恢复（`loaded.corruptedPath !== undefined || loaded.wasRecovered`），一律返回 `{ autoContinue: false, failClosedReason: 'settings_decode_error' }`，防止用户层设置损坏导致系统层/默认层的 `autoContinue: true` 覆盖用户原本的 opt-out。
-3. 仅当 `loaded.merged.serve?.restartRecovery?.autoContinue === true` 且无解码错误时才启用自动续跑。
+3. 仅当 `loaded.merged.serve?.restartRecovery?.autoContinue === true` 且无解码错误时才启用自动续跑；workspace 层的值由 `WORKSPACE_RESTRICTED_SETTINGS` 剥离，仓库配置无法开启。
 
 ## 持久化 Ledger 扩展与崩溃循环熔断
 

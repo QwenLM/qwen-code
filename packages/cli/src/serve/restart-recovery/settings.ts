@@ -10,7 +10,7 @@ import {
   MAX_RESTART_RECOVERY_MAX_CONCURRENCY,
 } from '@qwen-code/settings/config/serve-settings.js';
 import {
-  loadSettings,
+  readSettingsSnapshot,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import { RESTART_RECOVERY_CONTINUE_CONCURRENCY } from '../routes/session-restart-recovery-continue.js';
@@ -29,8 +29,16 @@ export interface RestartRecoveryAutoContinueConfig {
 
 export type LoadRestartRecoverySettings = (
   workspaceCwd: string,
-  options: { skipLoadEnvironment: true },
 ) => Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
+
+function loadRestartRecoverySettingsReadOnly(
+  workspaceCwd: string,
+): Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'> {
+  return readSettingsSnapshot(workspaceCwd, {
+    environment: process.env,
+    workspaceTrusted: true,
+  });
+}
 
 function clampInteger(
   value: unknown,
@@ -50,18 +58,19 @@ function clampInteger(
 /**
  * Resolves `serve.restartRecovery` with strict fail-closed semantics:
  * - Default is `autoContinue: false` (explicit opt-in).
- * - If loading throws (e.g. `FatalConfigError` on invalid JSON/unreadable
- *   settings) OR `LoadedSettings` reports corruption/recovery
+ * - Reads through a side-effect-free settings snapshot so activation checks
+ *   never migrate or rewrite workspace/user settings files.
+ * - If reading throws OR `LoadedSettings` reports corruption/recovery
  *   (`corruptedPath` / `wasRecovered`), returns `autoContinue: false` so a
  *   corrupt settings file can never silently override an operator opt-out.
  */
 export function resolveRestartRecoveryAutoContinueConfig(
   workspaceCwd: string,
-  loadSettingsFn: LoadRestartRecoverySettings = loadSettings,
+  loadSettingsFn: LoadRestartRecoverySettings = loadRestartRecoverySettingsReadOnly,
 ): RestartRecoveryAutoContinueConfig {
   let loaded: Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
   try {
-    loaded = loadSettingsFn(workspaceCwd, { skipLoadEnvironment: true });
+    loaded = loadSettingsFn(workspaceCwd);
   } catch (error) {
     return {
       autoContinue: false,
