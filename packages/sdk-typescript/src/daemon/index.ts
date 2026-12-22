@@ -181,10 +181,14 @@ export {
   reduceDaemonSessionEvents,
 } from './events.js';
 export {
+  DaemonSseIdleTimeoutError,
+  DEFAULT_SSE_READ_IDLE_TIMEOUT_MS,
   parseNamedSseStream,
   parseSseStream,
   SseFramingError,
+  SseMultiplexUnavailableError,
   type NamedSseFrame,
+  type SseStreamOptions,
 } from './sse.js';
 export {
   appendLocalUserTranscriptMessage,
@@ -828,6 +832,7 @@ export type {
   DaemonDeviceFlowState,
   DaemonSessionContextStatus,
   DaemonWorkspaceSessionContext,
+  DaemonWorkspaceSessionGoal,
   DaemonContinueSessionResult,
   DaemonLspServerStatus,
   DaemonSessionLspStatus,

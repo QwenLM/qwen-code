@@ -147,7 +147,9 @@ export function createInboxAutopilotTargetValidator(deps: {
   trustedWorkspaceIds: () => ReadonlySet<string>;
   inspect: InboxAutopilotInspector;
   now: () => number;
-  settleMs: () => number;
+  /** Live effective autopilot config; read once at entry for enabled+settleMs and once post-inspect for enabled. */
+  getConfig?: () => Partial<InboxAutopilotConfig> | undefined;
+  settleMs?: () => number;
   /** Live effective enabled state; external settings disables fail closed mid-revalidation. */
   isEnabled?: () => boolean;
 }): (
@@ -162,9 +164,18 @@ export function createInboxAutopilotTargetValidator(deps: {
   return async (target, signal) => {
     try {
       if (signal?.aborted) return false;
-      if (deps.isEnabled && deps.isEnabled() !== true) return false;
       if (!deps.trustedWorkspaceIds().has(target.workspaceId)) return false;
-      const settleMs = deps.settleMs();
+      let settleMs: number;
+      if (deps.getConfig) {
+        const entryConfig = resolveInboxAutopilotConfig(deps.getConfig());
+        if (!entryConfig.enabled) return false;
+        settleMs = entryConfig.settleMs;
+      } else {
+        if (deps.isEnabled && deps.isEnabled() !== true) return false;
+        settleMs = deps.settleMs
+          ? deps.settleMs()
+          : INBOX_AUTOPILOT_DEFAULT_SETTLE_MS;
+      }
       const checkFreshEvents = () => {
         const events = dedupeInboxEvents(deps.events());
         const blocked = collectAutopilotBlockedTargets(
@@ -193,11 +204,15 @@ export function createInboxAutopilotTargetValidator(deps: {
         sessionId: target.sessionId,
         signal: signal ?? new AbortController().signal,
       });
-      if (
-        !evidence ||
-        signal?.aborted ||
-        (deps.isEnabled && deps.isEnabled() !== true)
-      ) {
+      if (!evidence || signal?.aborted) {
+        return false;
+      }
+      const postEnabled = deps.getConfig
+        ? resolveInboxAutopilotConfig(deps.getConfig()).enabled
+        : deps.isEnabled
+          ? deps.isEnabled() === true
+          : true;
+      if (!postEnabled) {
         return false;
       }
       const postMatched = checkFreshEvents();
