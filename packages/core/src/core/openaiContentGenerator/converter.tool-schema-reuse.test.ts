@@ -794,12 +794,13 @@ describe('convertLlmToolsToOpenAI tool schema reuse', () => {
       }
     }
 
-    // Permuting declaration order on a warm cache must follow input order with zero recomputation
+    // Permuting declaration order on a warm cache must follow input order with zero recomputation;
+    // clone declarations so the round exercises the content-keyed byJson path, not the byObject fast path
     const relaxCallsBeforeReverse = vi.mocked(relaxSchemaForFunctionCalling)
       .mock.calls.length;
     for (const [compliance, openUndeclared] of modes) {
       const cachedReversed = await convertLlmToolsToOpenAI(
-        reversedTools,
+        structuredClone(reversedTools),
         compliance,
         openUndeclared,
       );
