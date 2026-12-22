@@ -473,6 +473,74 @@ describe('InboxScheduler', () => {
     );
   });
 
+  it('disables Pause while the settings draft is open', async () => {
+    const assist = {
+      ...view,
+      settings: {
+        ...settings,
+        mode: 'assist' as const,
+        modelServiceId: 'model1',
+      },
+    };
+    const { client, getInboxAgentSettings } = makeClient([], {});
+    getInboxAgentSettings.mockResolvedValue(assist);
+    renderScheduler(client);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    expect(button('Pause').disabled).toBe(false);
+    fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'draft' },
+    });
+    expect(button('Pause').disabled).toBe(true);
+    fireEvent.click(button('Needs my decision'));
+    expect(button('Pause').disabled).toBe(false);
+  });
+
+  it('keeps the open case detail after saving settings', async () => {
+    const item = makeCase();
+    const { client, getInboxCase, updateInboxAgentSettings } = makeClient(
+      [item],
+      {
+        [item.id]: {
+          case: item,
+          history: [{ at: 2, state: 'awaiting_user', reason: 'kept-detail' }],
+        },
+      },
+    );
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    expect(await screen.findByText(/kept-detail/)).toBeTruthy();
+    expect(getInboxCase).toHaveBeenCalledTimes(1);
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Save settings'));
+    await waitFor(() =>
+      expect(updateInboxAgentSettings).toHaveBeenCalledTimes(1),
+    );
+    await waitFor(() => expect(getInboxCase).toHaveBeenCalledTimes(2));
+    expect(await screen.findByText(/kept-detail/)).toBeTruthy();
+  });
+
+  it('clears a displayed preview when the draft is edited', async () => {
+    const item = makeCase();
+    const { client, previewInboxAgent } = makeClient([item], {
+      [item.id]: { case: item, history: [] },
+    });
+    previewInboxAgent.mockResolvedValueOnce({
+      matches: [{ eventId: 'draft-match', policyIds: ['p'], mode: 'observe' }],
+    });
+    renderScheduler(client);
+    await openCase('PR maintenance');
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.click(button('Preview matches'));
+    expect(await screen.findByText(/draft-match/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'edited' },
+    });
+    expect(screen.queryByText(/draft-match/)).toBeNull();
+    expect(previewInboxAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('clears a completed manual preview when the event snapshot changes', async () => {
     const v1 = {
       id: 'a',
@@ -763,6 +831,11 @@ describe('InboxScheduler', () => {
         expect(
           screen.queryByRole('button', { name: 'Redirect and replan' }),
         ).toBeNull();
+        expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+        expect(
+          screen.queryByRole('button', { name: 'Cancel case' }),
+        ).toBeNull();
+        expect(screen.getByRole('button', { name: /^back$/i })).toBeTruthy();
       });
       await waitFor(() => expect(decideInboxCase).toHaveBeenCalled());
     },

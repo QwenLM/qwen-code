@@ -172,6 +172,7 @@ export function InboxScheduler({
   const [bucket, setBucket] = useState<Bucket>(start);
   const [filter, setFilter] = useState<Filter>(start);
   const [detail, setDetail] = useState<DaemonInboxCaseDetail>();
+  const [staleDetail, setStaleDetail] = useState(false);
   const [editing, setEditing] = useState(false);
   const [preview, setPreview] = useState<{
     key: string;
@@ -332,7 +333,10 @@ export function InboxScheduler({
       id?: string,
       discover = false,
     ) => {
-      setDetail(undefined);
+      if (!id) {
+        setDetail(undefined);
+        setStaleDetail(false);
+      }
       setPreview(undefined);
       const useSnapshot =
         state === 'decisions' && Boolean(decisionsRef.current?.available);
@@ -354,7 +358,10 @@ export function InboxScheduler({
       if (cases) setPage(cases);
       if (id) {
         const next = await client.getInboxCase(id, signal);
-        if (!signal.aborted) setDetail(next);
+        if (!signal.aborted) {
+          setStaleDetail(false);
+          setDetail(next);
+        }
       }
     },
     [client, onOpen],
@@ -367,6 +374,7 @@ export function InboxScheduler({
     setPage(undefined);
     setStatus(undefined);
     setDetail(undefined);
+    setStaleDetail(false);
     setNotice('');
     setBucket(start);
     setFilter(start);
@@ -448,7 +456,7 @@ export function InboxScheduler({
         setView(saved);
         setEditing(false);
         setNotice('saved');
-        await load(signal, filter);
+        await load(signal, filter, item?.id);
       },
       { refreshDecisions: true },
     );
@@ -458,7 +466,7 @@ export function InboxScheduler({
     if (!item) return;
     const { id, revision } = item;
     const submit = (request: DaemonInboxCaseChoice) => {
-      setDetail(undefined);
+      setStaleDetail(true);
       void run(
         async (signal) => {
           await client.decideInboxCase(id, request, signal);
@@ -492,7 +500,10 @@ export function InboxScheduler({
   function openCase(id: string) {
     void run(async (signal) => {
       const selected = await client.getInboxCase(id, signal);
-      if (!signal.aborted) setDetail(selected);
+      if (!signal.aborted) {
+        setStaleDetail(false);
+        setDetail(selected);
+      }
     });
   }
 
@@ -658,14 +669,16 @@ export function InboxScheduler({
           })}
         </div>
       )}
-      <InboxDecisionCard
-        detail={detail}
-        busy={busy}
-        onDecide={decide}
-        settingsRevision={view?.revision}
-        unconfirmed={unconfirmed}
-      />
-      {(canRetry || showCancelRow) && (
+      {!staleDetail && (
+        <InboxDecisionCard
+          detail={detail}
+          busy={busy}
+          onDecide={decide}
+          settingsRevision={view?.revision}
+          unconfirmed={unconfirmed}
+        />
+      )}
+      {!staleDetail && (canRetry || showCancelRow) && (
         <div className={row}>
           {canRetry && (
             <Button
@@ -689,7 +702,7 @@ export function InboxScheduler({
           )}
         </div>
       )}
-      {unconfirmed && canAct && (
+      {!staleDetail && unconfirmed && canAct && (
         <p role="status" className="text-xs text-destructive">
           {label('unconfirmed')}
         </p>
@@ -770,7 +783,7 @@ export function InboxScheduler({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || editing}
                 onClick={() => save({ ...view.settings, mode: 'off' })}
               >
                 {label('pause')}
@@ -884,7 +897,10 @@ export function InboxScheduler({
               <InboxCaseLayout
                 list={caseList}
                 detail={caseDetail}
-                onBack={() => setDetail(undefined)}
+                onBack={() => {
+                  setDetail(undefined);
+                  setStaleDetail(false);
+                }}
               />
             </>
           )}

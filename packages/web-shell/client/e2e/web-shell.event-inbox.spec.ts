@@ -547,8 +547,18 @@ for (const width of [390, 1360]) {
     expect(
       await agent.evaluate((el) => el.scrollWidth - el.clientWidth),
     ).toBeLessThanOrEqual(1);
+    await expect(
+      agent.getByRole('button', { name: 'Pause', exact: true }),
+    ).toBeDisabled();
+    await agent
+      .getByRole('button', { name: 'Needs my decision', exact: true })
+      .click();
+    await expect(
+      agent.getByRole('button', { name: 'Pause', exact: true }),
+    ).toBeEnabled();
     await button('Pause').click();
     await expect(agent).toContainText('Settings saved');
+    await expect(agent).toContainText('review_required');
     expect(patches).toEqual([
       { revision: 1, settings: { ...settings, mode: 'off' } },
     ]);
