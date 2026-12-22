@@ -111,6 +111,8 @@ const READY_LINE_SENTINEL_RE = new RegExp(
   'gu',
 );
 
+const READY_LINE_PATTERN_CACHE = new Map<string, RegExp>();
+
 function compileReadyLinePattern(
   channelName: string,
   generation: number | undefined,
@@ -133,14 +135,17 @@ export function hasChannelReadyLine(
   logDelta: string,
   channelName: string,
 ): boolean {
-  const withGeneration = compileReadyLinePattern(
-    channelName,
-    READY_GEN_SENTINEL,
-  );
-  const withoutGeneration = compileReadyLinePattern(channelName, undefined);
-  return new RegExp(`^(?:${withGeneration}|${withoutGeneration})$`, 'mu').test(
-    logDelta,
-  );
+  let pattern = READY_LINE_PATTERN_CACHE.get(channelName);
+  if (!pattern) {
+    const withGeneration = compileReadyLinePattern(
+      channelName,
+      READY_GEN_SENTINEL,
+    );
+    const withoutGeneration = compileReadyLinePattern(channelName, undefined);
+    pattern = new RegExp(`^(?:${withGeneration}|${withoutGeneration})$`, 'mu');
+    READY_LINE_PATTERN_CACHE.set(channelName, pattern);
+  }
+  return pattern.test(logDelta);
 }
 
 export function channelChildLogName(channelName: string): string {
@@ -842,32 +847,41 @@ export async function startManagedLocalChannelChildren(
         return `${tail ? `: ${tail}` : `. See ${logPath}`}${readErrorNote}`;
       };
 
+      const throwStartupFailure = async (headline: string): Promise<never> => {
+        const suffix = await formatStartupSuffix();
+        throw new Error(`${headline}${suffix}`);
+      };
+
+      const stopLoopIfDone = async (): Promise<boolean> => {
+        if (!isRestart) {
+          const startupFailure = input.getStartupFailure?.();
+          if (startupFailure) {
+            throw startupFailure;
+          }
+        }
+        if (stopping || combinedSignal.aborted) {
+          if (!isRestart) {
+            throw new Error('Managed channel startup interrupted.');
+          }
+          await stopIfStillActive();
+          return true;
+        }
+        if (exitedReason !== undefined) {
+          if (!isRestart) {
+            await throwStartupFailure(
+              `Managed channel "${channel.name}" failed during startup (${exitedReason})`,
+            );
+          }
+          accountRestartFailure(exitedReason);
+          return true;
+        }
+        return false;
+      };
+
       try {
         const deadline = Date.now() + readyTimeoutMs;
         while (true) {
-          if (!isRestart) {
-            const startupFailure = input.getStartupFailure?.();
-            if (startupFailure) {
-              throw startupFailure;
-            }
-          }
-          if (stopping || combinedSignal.aborted) {
-            if (!isRestart) {
-              throw new Error('Managed channel startup interrupted.');
-            }
-            await stopIfStillActive();
-            return;
-          }
-          if (exitedReason !== undefined) {
-            if (!isRestart) {
-              const suffix = await formatStartupSuffix();
-              throw new Error(
-                `Managed channel "${channel.name}" failed during startup (${exitedReason})${suffix}`,
-              );
-            }
-            accountRestartFailure(exitedReason);
-            return;
-          }
+          if (await stopLoopIfDone()) return;
 
           const matchedReady = await scanLogForChannelReadyLine(
             logPath,
@@ -875,61 +889,44 @@ export async function startManagedLocalChannelChildren(
             readyCursor,
           );
 
-          if (!isRestart) {
-            const postScanFailure = input.getStartupFailure?.();
-            if (postScanFailure) {
-              throw postScanFailure;
-            }
-          }
-          if (stopping || combinedSignal.aborted) {
-            if (!isRestart) {
-              throw new Error('Managed channel startup interrupted.');
-            }
-            await stopIfStillActive();
-            return;
-          }
-          if (exitedReason !== undefined) {
-            if (!isRestart) {
-              const suffix = await formatStartupSuffix();
-              throw new Error(
-                `Managed channel "${channel.name}" failed during startup (${exitedReason})${suffix}`,
-              );
-            }
-            accountRestartFailure(exitedReason);
-            return;
-          }
+          if (await stopLoopIfDone()) return;
           if (matchedReady) {
             ready = true;
             return;
           }
           const remainingMs = deadline - Date.now();
-          if (remainingMs <= 0) break;
-          await waitForBackoff(Math.min(50, remainingMs), attemptAbort.signal);
-        }
+          if (remainingMs > 0) {
+            await waitForBackoff(
+              Math.min(50, remainingMs),
+              attemptAbort.signal,
+            );
+            continue;
+          }
 
-        if (!isRestart) {
-          const suffix = await formatStartupSuffix();
-          throw new Error(
-            `Managed channel "${channel.name}" did not become ready within ${readyTimeoutMs}ms${suffix}`,
+          if (!isRestart) {
+            await throwStartupFailure(
+              `Managed channel "${channel.name}" did not become ready within ${readyTimeoutMs}ms`,
+            );
+          }
+
+          // Mark failure before stopping so the child's resulting exit cannot
+          // charge the retry budget a second time.
+          failureHandled = true;
+          await stopIfStillActive();
+          if (stopping || combinedSignal.aborted) return;
+          const readError = await probeLogReadError(
+            logPath,
+            readyCursor.lastReadError,
           );
+          const readErrorNote = readError
+            ? ` (log read error: ${readError})`
+            : '';
+          scheduleRestart(
+            `did not become ready within ${readyTimeoutMs}ms${readErrorNote}`,
+            logPath,
+          );
+          return;
         }
-
-        // Mark failure before stopping so the child's resulting exit cannot
-        // charge the retry budget a second time.
-        failureHandled = true;
-        await stopIfStillActive();
-        if (stopping || combinedSignal.aborted) return;
-        const readError = await probeLogReadError(
-          logPath,
-          readyCursor.lastReadError,
-        );
-        const readErrorNote = readError
-          ? ` (log read error: ${readError})`
-          : '';
-        scheduleRestart(
-          `did not become ready within ${readyTimeoutMs}ms${readErrorNote}`,
-          logPath,
-        );
       } finally {
         combinedSignal.removeEventListener('abort', onCombinedAbort);
       }

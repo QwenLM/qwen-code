@@ -11,7 +11,7 @@ export function formatManagedChannelReadyLine(
 ): string {
   const safeLabel =
     typeof label === 'string'
-      ? label.replace(/[\r\n]+/gu, ' ').trim() || 'Channel'
+      ? label.replace(/[\r\n\u2028\u2029]+/gu, ' ').trim() || 'Channel'
       : 'Channel';
   if (
     typeof generation === 'number' &&

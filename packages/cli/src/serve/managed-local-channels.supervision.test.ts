@@ -460,7 +460,14 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
         },
         stopChild: vi.fn(async (child) => {
           stopped.push(child as EventEmitter & ChildProcess);
-          child.emit('exit', null, 'SIGTERM');
+          if (stopped.length === 1) {
+            // Deliver the predecessor's exit after the successor has spawned
+            // (30ms > 10ms backoff) so onExit's process-identity guard must
+            // not deregister the live successor.
+            setTimeout(() => child.emit('exit', null, 'SIGTERM'), 30);
+          } else {
+            child.emit('exit', null, 'SIGTERM');
+          }
         }),
       }),
     );
@@ -485,6 +492,54 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
 
     await handle.stopAll();
     expect(stopped).toEqual([spawned[1], spawned[2]]);
+  });
+
+  it('resets the readiness log offset when a replacement writes to a different log path', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-rot-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+
+    const spawned: Array<EventEmitter & ChildProcess> = [];
+    const stopChild = vi.fn(async (child) => {
+      (child as EventEmitter & ChildProcess).emit('exit', null, 'SIGTERM');
+    });
+
+    const handle = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark-rot'], logsDirectory, controller.signal, {
+        readyTimeoutMs: 150,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: () => {
+          const child = createFakeChild();
+          spawned.push(child);
+          const logPath = path.join(logsDirectory, `rot-${spawned.length}.log`);
+          const readyLine = formatManagedChannelReadyLine(
+            'Feishu',
+            'lark-rot',
+            spawned.length,
+          );
+          if (spawned.length === 1) {
+            writeFileSync(logPath, `${readyLine}\n${'a'.repeat(40)}\n`);
+          } else {
+            // Larger than attempt 1's size and carrying its ready line at the
+            // start: reusing attempt 1's byte offset would skip the line.
+            writeFileSync(logPath, `${readyLine}\n${'b'.repeat(200)}\n`);
+          }
+          return { child, logPath };
+        },
+        stopChild,
+      }),
+    );
+
+    spawned[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 3_000 });
+    await delay(250);
+    expect(stopChild).not.toHaveBeenCalled();
+
+    await handle.stopAll();
+    expect(stopChild).toHaveBeenCalledTimes(1);
+    expect(stopChild).toHaveBeenCalledWith(spawned[1], true);
   });
 
   it('exhausts the 3-restart budget after three timed-out replacements without double-counting SIGTERM exits', async () => {

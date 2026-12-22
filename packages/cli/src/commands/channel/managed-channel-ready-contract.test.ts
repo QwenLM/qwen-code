@@ -58,7 +58,13 @@ describe('managed channel ready-line producer/consumer contract', () => {
     ['ext', 'Demo', undefined],
     ['研发 $& [bot] 900719925474099', 'Demo Extension', undefined],
     ['blank-label', '', undefined],
+    ['crlf-label', 'Demo\r\nExtension', undefined],
+    ['nl-label', 'Demo\nExtension', undefined],
+    ['ls-label', 'Demo\u2028Extension', undefined],
+    ['ps-label', 'Demo\u2029Extension', undefined],
     ['nan-gen', 'Demo', Number.NaN],
+    ['neg-gen', 'Feishu', -1],
+    ['frac-gen', 'Feishu', 1.5],
   ])(
     'scanner accepts the actual stderr line emitted by managed-channel-command for "%s" (generation=%s)',
     async (channelName, label, generation) => {
@@ -144,8 +150,35 @@ describe('managed channel ready-line producer/consumer contract', () => {
       const emittedLine = emittedLines[0]!;
       expect(emittedLine).not.toContain('generation undefined');
       expect(emittedLine).not.toContain('generation NaN');
+      expect(emittedLine).not.toMatch(/[\r\n\u2028\u2029]/u);
+      const validGeneration =
+        typeof generation === 'number' &&
+        Number.isSafeInteger(generation) &&
+        generation >= 0;
+      if (!validGeneration) {
+        expect(emittedLine).not.toContain('(generation');
+      }
+      if (channelName === 'lark') {
+        expect(emittedLine).toBe(
+          'Managed Feishu channel "lark" is running (generation 1).',
+        );
+      }
+      if (channelName === 'zero-gen') {
+        expect(emittedLine).toBe(
+          'Managed Feishu channel "zero-gen" is running (generation 0).',
+        );
+      }
       if (channelName === 'ext') {
         expect(emittedLine).toBe('Managed Demo channel "ext" is running.');
+      }
+      if (channelName === 'blank-label') {
+        expect(emittedLine).toBe(
+          'Managed Channel channel "blank-label" is running.',
+        );
+      } else if (channelName.endsWith('-label')) {
+        expect(emittedLine).toBe(
+          `Managed Demo Extension channel "${channelName}" is running.`,
+        );
       }
       expect(hasChannelReadyLine(emittedLine, channelName)).toBe(true);
       expect(hasChannelReadyLine(emittedLine, `${channelName}-other`)).toBe(
