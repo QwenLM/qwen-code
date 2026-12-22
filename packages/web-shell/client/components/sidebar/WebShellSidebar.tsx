@@ -2,11 +2,13 @@ import { DaemonStatusFooterButton } from './DaemonHealthIndicator';
 import { FontSizeQuickSwitcher } from '../../typography/FontSizeQuickSwitcher';
 import {
   SessionSortMenu,
+  readFoldWorkingSessions,
   readSessionGroupBy,
   readSessionSort,
   resolveSessionSortState,
   sessionSortStamp,
   readWorkspaceFilter,
+  writeFoldWorkingSessions,
   writeSessionGroupBy,
   writeSessionSort,
   writeWorkspaceFilter,
@@ -367,6 +369,11 @@ import {
 import { StandaloneRecents } from './StandaloneRecents';
 import { RecentSessions } from './RecentSessions';
 import { ActivityDateSessions } from './ActivityDateSessions';
+import {
+  WorkingSessionsFold,
+  useWorkingSectionExpanded,
+} from './WorkingSessionsFold';
+import { partitionWorkingSessions } from './working-fold';
 import { LocalFilesControl } from '../LocalFilesControl';
 import { DesktopRelayControl } from '../DesktopRelayControl';
 import {
@@ -1610,6 +1617,11 @@ export function WebShellSidebar({
     } catch {
       // Embedded hosts may disable storage.
     }
+  };
+  const [foldWorking, setFoldWorking] = useState(readFoldWorkingSessions);
+  const changeFoldWorking = (next: boolean) => {
+    setFoldWorking(next);
+    writeFoldWorkingSessions(next);
   };
   const [activityNow, setActivityNow] = useState(Date.now);
   useEffect(() => {
@@ -6390,6 +6402,51 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
+  const primaryWorkingFoldScopeId = `ws:${primaryWorkspaceExpansionId}`;
+  const primaryWorkingFold = useWorkingSectionExpanded(
+    primaryWorkingFoldScopeId,
+  );
+  const isEditingPrimaryWorkingRow = useMemo(
+    () =>
+      editingSessionIdentity !== null
+        ? (session: DaemonSessionSummary) =>
+            getIdentityForSession(session) === editingSessionIdentity
+        : undefined,
+    [editingSessionIdentity, getIdentityForSession],
+  );
+  const primaryWorkingPartitionOptions = useMemo(
+    () => ({
+      enabled: foldWorking && !selectionMode,
+      isCurrentSession,
+      isSessionUnread,
+      isPinnedSession: isPinnedSectionMember,
+      isEditingSession: isEditingPrimaryWorkingRow,
+    }),
+    [
+      foldWorking,
+      isCurrentSession,
+      isEditingPrimaryWorkingRow,
+      isPinnedSectionMember,
+      isSessionUnread,
+      selectionMode,
+    ],
+  );
+  const primaryFilteredPartition = useMemo(
+    () =>
+      partitionWorkingSessions(
+        filteredSessions,
+        primaryWorkingPartitionOptions,
+      ),
+    [filteredSessions, primaryWorkingPartitionOptions],
+  );
+  const primaryScopedPartition = useMemo(
+    () =>
+      partitionWorkingSessions(
+        sourceScopedSessions,
+        primaryWorkingPartitionOptions,
+      ),
+    [primaryWorkingPartitionOptions, sourceScopedSessions],
+  );
   const {
     tree: sessionTree,
     primaryActiveSessionId,
@@ -6406,7 +6463,7 @@ export function WebShellSidebar({
     () =>
       selectedSessionSource === 'channel' && channelCatalogLoaded
         ? groupSessionsByChannelType(
-            filteredSessions,
+            primaryFilteredPartition.active,
             channelTypeCatalog,
             channelInstances,
             t('sidebar.channelType.other'),
@@ -6416,7 +6473,7 @@ export function WebShellSidebar({
       channelCatalogLoaded,
       channelInstances,
       channelTypeCatalog,
-      filteredSessions,
+      primaryFilteredPartition.active,
       selectedSessionSource,
       t,
     ],
@@ -6424,7 +6481,7 @@ export function WebShellSidebar({
 
   const sessionSections = useMemo<SessionSection[]>(() => {
     const { colorSections, remainingSessions } = partitionSessionsByColor(
-      sourceScopedSessions,
+      primaryScopedPartition.active,
       organizationEnabled,
     );
     const validGroupIds = new Set(groups.map((group) => group.id));
@@ -6503,7 +6560,7 @@ export function WebShellSidebar({
   }, [
     groups,
     organizationEnabled,
-    sourceScopedSessions,
+    primaryScopedPartition.active,
     selectedSessionSource,
     t,
   ]);
@@ -8113,6 +8170,26 @@ export function WebShellSidebar({
         ? (session: DaemonSessionSummary) =>
             getIdentityForSession(session) === editingSessionIdentity
         : undefined;
+    const renderWorkingFold = (
+      partition: typeof primaryFilteredPartition,
+      visible: DaemonSessionSummary[],
+    ) => {
+      if (partition.workingRootCount <= 0) return null;
+      const workingTree = buildSessionTreeRows(partition.working);
+      if (primaryWorkingFold.expanded) {
+        for (const row of workingTree.rows) visible.push(row.session);
+      }
+      return (
+        <WorkingSessionsFold
+          scopeId={primaryWorkingFoldScopeId}
+          count={partition.workingRootCount}
+          itemCount={workingTree.rootCount}
+          expanded={primaryWorkingFold.expanded}
+          onToggle={primaryWorkingFold.toggle}
+          renderChildren={(limit) => workingTree.renderNodes(limit)}
+        />
+      );
+    };
     const withLoadMore = (
       children?: ReactNode,
       flat?: {
@@ -8120,19 +8197,23 @@ export function WebShellSidebar({
         rootCount: number;
         visibleCount: number;
       },
+      workingFoldNode?: ReactNode,
     ) => (
-      <WorkspaceLoadMoreFooter
-        pages={primaryPagedSessions}
-        {...flat}
-        onExpandVisible={flat ? setProjectSessionVisibleCount : undefined}
-        buttonClassName={styles.showAllSessions}
-        errorClassName={styles.notice}
-      >
-        {children}
-      </WorkspaceLoadMoreFooter>
+      <>
+        <WorkspaceLoadMoreFooter
+          pages={primaryPagedSessions}
+          {...flat}
+          onExpandVisible={flat ? setProjectSessionVisibleCount : undefined}
+          buttonClassName={styles.showAllSessions}
+          errorClassName={styles.notice}
+        >
+          {children}
+        </WorkspaceLoadMoreFooter>
+        {workingFoldNode}
+      </>
     );
     const renderFlatSessions = () => {
-      const treeRows = sessionTree.buildRows(filteredSessions);
+      const treeRows = sessionTree.buildRows(primaryFilteredPartition.active);
       const { rootCount, visibleCount, previewLimited, displayedRows } =
         resolveSessionTreePreview({
           rows: treeRows,
@@ -8141,8 +8222,13 @@ export function WebShellSidebar({
           canLimit: true,
           isEditingSession: isEditingRow,
         });
+      const visible = displayedRows.map((row) => row.session);
+      const workingFoldNode = renderWorkingFold(
+        primaryFilteredPartition,
+        visible,
+      );
       return {
-        primaryVisibleSessions: displayedRows.map((row) => row.session),
+        primaryVisibleSessions: visible,
         body: withLoadMore(
           displayedRows.map((row) => (
             <Fragment key={row.session.sessionId}>
@@ -8152,6 +8238,7 @@ export function WebShellSidebar({
             </Fragment>
           )),
           { previewLimited, rootCount, visibleCount },
+          workingFoldNode,
         ),
       };
     };
@@ -8253,7 +8340,14 @@ export function WebShellSidebar({
           />
         );
       });
-      return { body: withLoadMore(nodes), primaryVisibleSessions: visible };
+      const workingFoldNode = renderWorkingFold(
+        primaryFilteredPartition,
+        visible,
+      );
+      return {
+        body: withLoadMore(nodes, undefined, workingFoldNode),
+        primaryVisibleSessions: visible,
+      };
     }
     if (selectedSessionSource === 'channel') {
       return renderFlatSessions();
@@ -8317,7 +8411,11 @@ export function WebShellSidebar({
         />
       );
     });
-    return { body: withLoadMore(nodes), primaryVisibleSessions: visible };
+    const workingFoldNode = renderWorkingFold(primaryScopedPartition, visible);
+    return {
+      body: withLoadMore(nodes, undefined, workingFoldNode),
+      primaryVisibleSessions: visible,
+    };
   }, [
     collapsedSessionSectionIds,
     canOrganizeWorkspace,
@@ -8325,7 +8423,7 @@ export function WebShellSidebar({
     daemonAvailable,
     editingSessionIdentity,
     error,
-    filteredSessions,
+    filteredSessions.length,
     getIdentityForSession,
     groupBusy,
     handleDeleteGroup,
@@ -8335,13 +8433,18 @@ export function WebShellSidebar({
     loading,
     organizationEnabled,
     pinnedExpanded,
+    pinnedSectionHostsEditing,
     primaryWorkspaceSessionLiveStateEnabled,
     sessionCatalogRequestsEnabled,
     pinnedSessions,
-    pinnedSectionHostsEditing,
     primaryActiveSessionId,
+    primaryFilteredPartition,
     primaryGroupVisibleCounts,
     primaryPagedSessions,
+    primaryScopedPartition,
+    primaryWorkingFold.expanded,
+    primaryWorkingFold.toggle,
+    primaryWorkingFoldScopeId,
     pending,
     rows.length,
     buildSessionTreeRows,
@@ -8407,6 +8510,24 @@ export function WebShellSidebar({
         }
         liveStateChangeToken={catalogChangeToken}
         consumeLiveStateDirtyWorkspaces={consumeLiveStateDirtyWorkspaces}
+        foldWorking={foldWorking}
+        isCurrentSession={(session, workspaceCwd) =>
+          workspaceCwd === undefined
+            ? connection.sessionContext?.kind === 'standalone' &&
+              connection.sessionId === session.sessionId
+            : isCurrentSession({ ...session, workspaceCwd })
+        }
+        isSessionUnread={(session, workspaceCwd) =>
+          workspaceCwd === undefined
+            ? false
+            : isSessionUnread({ ...session, workspaceCwd })
+        }
+        isEditingSession={(session, workspaceCwd) =>
+          workspaceCwd !== undefined &&
+          editingSessionIdentity !== null &&
+          getIdentityForSession({ ...session, workspaceCwd }) ===
+            editingSessionIdentity
+        }
         renderSession={(entry, ambiguousId) => {
           if (entry.workspaceCwd === undefined) {
             return adapter
@@ -10381,6 +10502,8 @@ export function WebShellSidebar({
                       <SessionSortMenu
                         detailed={detailed}
                         onDetailedChange={changeDetailed}
+                        foldWorking={foldWorking}
+                        onFoldWorkingChange={changeFoldWorking}
                         value={sessionSort}
                         onChange={changeSessionSort}
                         workspaceValue={workspaceFilter}
@@ -10697,6 +10820,8 @@ export function WebShellSidebar({
                         <SessionSortMenu
                           detailed={detailed}
                           onDetailedChange={changeDetailed}
+                          foldWorking={foldWorking}
+                          onFoldWorkingChange={changeFoldWorking}
                           value={sessionSort}
                           onChange={changeSessionSort}
                           workspaceValue={workspaceFilter}
@@ -10824,6 +10949,9 @@ export function WebShellSidebar({
                           onRetry={activity.retry}
                           editingSessionIdentity={editingSessionIdentity}
                           sessionIdentity={getIdentityForSession}
+                          foldWorking={foldWorking && !selectionMode}
+                          isCurrentSession={isCurrentSession}
+                          isSessionUnread={isSessionUnread}
                           renderSession={(entry) =>
                             renderSessionRow(entry.session)
                           }
@@ -11081,6 +11209,7 @@ export function WebShellSidebar({
                             showSessionDetails={sessionActionItems.has(
                               'details',
                             )}
+                            foldWorking={foldWorking}
                             isTouchActions={isTouchActions}
                             onGroupMenuOpenChange={handleSessionMenuOpenChange}
                             overviewEnabled={
@@ -11525,6 +11654,7 @@ export function WebShellSidebar({
                   <OtherHostProjects
                     onOpenHostSession={onOpenHostSession}
                     rankOf={rankOfHost}
+                    foldWorking={foldWorking}
                   />
                 )}
               </div>
@@ -11535,6 +11665,7 @@ export function WebShellSidebar({
                 <StandaloneRecents
                   sortBy={requestSort}
                   archiveState="active"
+                  foldWorking={foldWorking}
                   currentSessionId={
                     connection.sessionContext?.kind === 'standalone'
                       ? connection.sessionId

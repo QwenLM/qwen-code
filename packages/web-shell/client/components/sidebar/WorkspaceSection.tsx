@@ -58,6 +58,8 @@ import { sessionSortStamp, type SessionSort } from './SessionSortMenu';
 import { orderSessionFamilies } from './session-family-time';
 import { useSidebarOrderFreeze } from './use-sidebar-order-freeze';
 import { SessionGroupSection } from './SessionGroupSection';
+import { WorkingSessionsFold } from './WorkingSessionsFold';
+import { partitionWorkingSessions } from './working-fold';
 import { SessionDetailsTooltip } from './SessionDetailsTooltip';
 import {
   mergeSessionContentHits,
@@ -325,6 +327,8 @@ interface WorkspaceSectionProps {
    * selectable session rendered under this workspace.
    */
   selectionToggle?: WorkspaceSelectionToggle;
+  /** Fold autonomously running sessions without attention needs into a collapsible Working section. */
+  foldWorking?: boolean;
 }
 
 export interface WorkspaceSelectionToggle {
@@ -408,6 +412,7 @@ export function WorkspaceSection({
   isTouchActions = false,
   onGroupMenuOpenChange,
   selectionToggle,
+  foldWorking = false,
 }: WorkspaceSectionProps) {
   const available = useDaemonAvailability() === 'available';
   const availability = useDaemonAvailabilityController();
@@ -1114,10 +1119,47 @@ export function WorkspaceSection({
       row
     );
   };
+  const isEditingSessionRow = useMemo(
+    () =>
+      editingSessionId
+        ? (session: DaemonSessionSummary) =>
+            session.sessionId === editingSessionId
+        : undefined,
+    [editingSessionId],
+  );
+  const workingFoldActive =
+    Boolean(foldWorking) && !readOnly && !selectionToggle;
+  const workingPartitionOptions = useMemo(
+    () => ({
+      enabled: workingFoldActive,
+      isCurrentSession: activeSessionId
+        ? (session: DaemonSessionSummary) =>
+            session.sessionId === activeSessionId
+        : undefined,
+      isSessionUnread,
+      isPinnedSession: isPinnedSectionMember,
+      isEditingSession: isEditingSessionRow,
+    }),
+    [
+      activeSessionId,
+      isEditingSessionRow,
+      isPinnedSectionMember,
+      isSessionUnread,
+      workingFoldActive,
+    ],
+  );
+  const visiblePartition = useMemo(
+    () => partitionWorkingSessions(visibleSessions, workingPartitionOptions),
+    [visibleSessions, workingPartitionOptions],
+  );
+  const searchedPartition = useMemo(
+    () => partitionWorkingSessions(searchedSessions, workingPartitionOptions),
+    [searchedSessions, workingPartitionOptions],
+  );
   // Untrusted secondary workspaces render their own read-only rows, which have
   // no hover actions and no chevron, so they keep the flat list.
   const directTreeRows = readOnly
-    ? visibleSessions.map((session) => ({
+    ? visiblePartition.active.map((session) => ({
         session,
         depth: 0 as const,
         childCount: 0,
@@ -1125,10 +1167,7 @@ export function WorkspaceSection({
         isLastChild: false,
         childStatus: null,
       }))
-    : sessionTree.buildRows(visibleSessions);
-  const isEditingSessionRow = editingSessionId
-    ? (session: DaemonSessionSummary) => session.sessionId === editingSessionId
-    : undefined;
+    : sessionTree.buildRows(visiblePartition.active);
   const directPreview = resolveSessionTreePreview({
     rows: directTreeRows,
     baseRootLimit: visibleSessionCount,
@@ -1144,7 +1183,7 @@ export function WorkspaceSection({
     // workspaces keep the flat branch's read-only "trust to open" rows.
     if (channelGroupingEnabled || readOnly) return null;
     const { colorSections, remainingSessions } = partitionSessionsByColor(
-      searchedSessions,
+      searchedPartition.active,
       organizationEnabled,
     );
     const assigned = new Set<string>();
@@ -1185,7 +1224,7 @@ export function WorkspaceSection({
       scheduledSections: [...scheduledSections.values()],
       // Pinned sessions without a group stay Pinned-section-only; they never
       // spill into Ungrouped.
-      ungrouped: visibleSessions.filter(
+      ungrouped: visiblePartition.active.filter(
         (session) => !assigned.has(session.sessionId),
       ),
     };
@@ -1194,8 +1233,8 @@ export function WorkspaceSection({
     groups,
     organizationEnabled,
     readOnly,
-    searchedSessions,
-    visibleSessions,
+    searchedPartition.active,
+    visiblePartition.active,
   ]);
 
   const ungroupedTree = groupedSessions
@@ -1206,17 +1245,25 @@ export function WorkspaceSection({
     () =>
       channelGroupingEnabled && channelCatalog
         ? groupSessionsByChannelType(
-            visibleSessions,
+            visiblePartition.active,
             channelCatalog.catalog,
             channelCatalog.snapshot.instances,
             t('sidebar.channelType.other'),
           )
         : null,
-    [channelCatalog, channelGroupingEnabled, t, visibleSessions],
+    [channelCatalog, channelGroupingEnabled, t, visiblePartition.active],
   );
-
   const rendersSessionBody =
     renderSessions && (expanded || searchActive) && !loadError;
+
+  const activeWorkingPartition =
+    groupedSessions && !channelGroupingEnabled
+      ? searchedPartition
+      : visiblePartition;
+  const workingTree =
+    rendersSessionBody && activeWorkingPartition.working.length > 0
+      ? buildSessionTreeRows(activeWorkingPartition.working)
+      : null;
 
   const resolveGroupTreePreview = (
     groupKey: string,
@@ -1674,6 +1721,21 @@ export function WorkspaceSection({
                 className: sidebarStyles.showAllSessions,
               }
             : undefined
+      }
+      footer={
+        !loadError &&
+        !emptyCondition &&
+        workingTree &&
+        activeWorkingPartition.workingRootCount > 0 ? (
+          <WorkingSessionsFold
+            scopeId={`ws:${storageId}`}
+            count={activeWorkingPartition.workingRootCount}
+            itemCount={workingTree.rootCount}
+            forceExpanded={searchActive}
+            limitSessions={limitSessions}
+            renderChildren={(limit) => workingTree.renderNodes(limit)}
+          />
+        ) : undefined
       }
     >
       {pending}
