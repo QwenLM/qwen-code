@@ -57,7 +57,10 @@ import {
   normalizeHostedTurnRecords,
 } from './hosted-turn-history.js';
 import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
-import type { HostedModelSelection } from './hosted-model-selection.js';
+import {
+  applyHostedReasoningEffort,
+  type HostedModelSelection,
+} from './hosted-model-selection.js';
 
 const debugLogger = createDebugLogger('HOSTED_CONTEXT_COMPRESSION');
 
@@ -454,6 +457,12 @@ export class HostedContextCompression {
       if (!authType)
         throw new Error('Hosted compression authentication is unavailable.');
       await config.refreshAuth(authType, true);
+      const requestedReasoningEffort = sessionModelConfig
+        ? sessionModelConfig.reasoning
+          ? sessionModelConfig.reasoning.effort
+          : undefined
+        : intent.modelSelection?.reasoningEffort;
+      applyHostedReasoningEffort(config, requestedReasoningEffort);
       return config;
     } catch (cause) {
       await config.shutdown({
