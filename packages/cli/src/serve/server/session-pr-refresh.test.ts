@@ -10332,6 +10332,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
           title: 'Recovered PR',
           state: 'open' as const,
           headSha: 'f'.repeat(40),
+          mergeable: 'mergeable' as const,
           checks: 'passing' as const,
           failingChecks: [],
         },
