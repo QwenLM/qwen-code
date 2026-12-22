@@ -172,7 +172,7 @@ for (const { width, language, theme } of [
     await bar.evaluate((el) => {
       el.style.width = '200px';
     });
-    await expect(button).toHaveText('#123456 · 987.65M tok', {
+    await expect(button).toHaveText('#123456 · 987.65M', {
       useInnerText: true,
     });
     await expect(button).toHaveAccessibleName(/123456.*987\.65M/);
@@ -180,7 +180,16 @@ for (const { width, language, theme } of [
       await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
     await bar.evaluate((el) => {
-      el.style.width = '120px';
+      el.style.width = '240px';
+    });
+    await expect(button).toHaveText('#123456 · 987.65M tok', {
+      useInnerText: true,
+    });
+    expect(
+      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    await bar.evaluate((el) => {
+      el.style.width = '130px';
       el.style.fontSize = '12px';
     });
     await expect(button).toHaveText('#123456 · 987.65M', {

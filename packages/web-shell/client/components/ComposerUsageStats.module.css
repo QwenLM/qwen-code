@@ -56,7 +56,7 @@
   display: none;
 }
 
-@container (width < 11em) {
+@container (width < 13em) {
   .unit {
     display: none;
   }
