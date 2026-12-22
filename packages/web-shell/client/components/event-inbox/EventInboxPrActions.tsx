@@ -369,7 +369,7 @@ export function EventInboxPrActions({
               {t('eventInbox.fix')}
             </Button>
           </AlertDialogTrigger>
-          <AlertDialogContent>
+          <AlertDialogContent className="bg-background shadow-lg">
             <AlertDialogTitle>
               {card.label} · #{pr.number}
             </AlertDialogTitle>
@@ -400,7 +400,7 @@ export function EventInboxPrActions({
               {t('eventInbox.playbook.trigger')}
             </Button>
           </AlertDialogTrigger>
-          <AlertDialogContent>
+          <AlertDialogContent className="bg-background shadow-lg">
             <AlertDialogTitle>
               {card.label} · #{pr.number}
             </AlertDialogTitle>
@@ -454,7 +454,9 @@ export function EventInboxPrActions({
               {playbookPrompt}
             </AlertDialogDescription>
             <AlertDialogFooter>
-              <AlertDialogCancel>{t('common.cancel')}</AlertDialogCancel>
+              <AlertDialogCancel>
+                {t('sidebar.sessionPrActionCancel')}
+              </AlertDialogCancel>
               <AlertDialogAction
                 data-testid="event-inbox-pr-playbook-send"
                 onClick={() => void sendPlaybook()}
