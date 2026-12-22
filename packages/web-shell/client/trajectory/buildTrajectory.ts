@@ -63,27 +63,6 @@ function subagentIdFromPromptId(promptId?: string): string | undefined {
   return subagentId;
 }
 
-/**
- * A subagent id is `<agentType>-<parentCallId>` and the type itself may contain
- * `-`, so the split point is found by testing suffixes against the tool calls
- * actually seen. Subagents with no spawning tool call (the managed memory
- * extractor, for one) simply resolve to nothing.
- */
-function resolveParentToolCallId(
-  subagentId: string,
-  toolRowByCallId: ReadonlyMap<string, number>,
-): string | undefined {
-  for (
-    let i = subagentId.indexOf('-');
-    i >= 0;
-    i = subagentId.indexOf('-', i + 1)
-  ) {
-    const candidate = subagentId.slice(i + 1);
-    if (toolRowByCallId.has(candidate)) return candidate;
-  }
-  return undefined;
-}
-
 /** Only message and tool blocks can sit under a subagent's tool call. */
 function parentToolCallIdOf(block: DaemonTranscriptBlock): string | undefined {
   return 'parentToolCallId' in block ? block.parentToolCallId : undefined;
@@ -109,6 +88,7 @@ export function buildTrajectory(
   const turns: TrajectoryTurn[] = [];
   const rowIndexByKey = new Map<string, number>();
   const toolRowsInCurrentTurnByCallId = new Map<string, number>();
+  const toolRowsAcrossWindowByCallId = new Map<string, number[]>();
   const toolRowByBlockId = new Map<string, number>();
   const countedSubagentTools = new Map<number, Set<string>>();
 
@@ -171,11 +151,33 @@ export function buildTrajectory(
     return parent.subagentSummary;
   };
 
-  const summaryFor = (
-    parentCallId: string,
-  ): TrajectoryToolRow['subagentSummary'] => {
-    const parentIndex = toolRowsInCurrentTurnByCallId.get(parentCallId);
-    return parentIndex !== undefined ? summaryForRow(parentIndex) : undefined;
+  const resolveToolRowByCallId = (callId: string): number | undefined => {
+    const inTurn = toolRowsInCurrentTurnByCallId.get(callId);
+    if (inTurn !== undefined) return inTurn;
+    const acrossWindow = toolRowsAcrossWindowByCallId.get(callId);
+    return acrossWindow?.length === 1 ? acrossWindow[0] : undefined;
+  };
+
+  const resolveParentTool = (
+    subagentId: string,
+  ): { callId: string; rowIndex: number } | undefined => {
+    for (
+      let i = subagentId.indexOf('-');
+      i >= 0;
+      i = subagentId.indexOf('-', i + 1)
+    ) {
+      const candidate = subagentId.slice(i + 1);
+      const inTurn = toolRowsInCurrentTurnByCallId.get(candidate);
+      if (inTurn !== undefined) return { callId: candidate, rowIndex: inTurn };
+      const acrossWindow = toolRowsAcrossWindowByCallId.get(candidate);
+      if (acrossWindow !== undefined && acrossWindow.length > 0) {
+        if (acrossWindow.length === 1) {
+          return { callId: candidate, rowIndex: acrossWindow[0]! };
+        }
+        return undefined;
+      }
+    }
+    return undefined;
   };
 
   const countSubagentTool = (
@@ -241,13 +243,10 @@ export function buildTrajectory(
       // A delegated round is its own row but does not renumber the main
       // session, so main-session rows after it keep belonging to their request.
       row.subagentId = subagentId;
-      const parentCallId = resolveParentToolCallId(
-        subagentId,
-        toolRowsInCurrentTurnByCallId,
-      );
-      if (parentCallId !== undefined) {
-        row.parentToolCallId = parentCallId;
-        const summary = summaryFor(parentCallId);
+      const parent = resolveParentTool(subagentId);
+      if (parent !== undefined) {
+        row.parentToolCallId = parent.callId;
+        const summary = summaryForRow(parent.rowIndex);
         if (summary) {
           summary.requests += 1;
           summary.requestMs += timing.durationMs;
@@ -270,15 +269,9 @@ export function buildTrajectory(
     const fromSubagent =
       timing.subagentId ?? subagentIdFromPromptId(timing.promptId);
     if (fromSubagent !== undefined) {
-      const parentCallId = resolveParentToolCallId(
-        fromSubagent,
-        toolRowsInCurrentTurnByCallId,
-      );
-      if (parentCallId !== undefined) {
-        const parentIndex = toolRowsInCurrentTurnByCallId.get(parentCallId);
-        if (parentIndex !== undefined) {
-          countSubagentTool(parentIndex, timing.callId);
-        }
+      const parent = resolveParentTool(fromSubagent);
+      if (parent !== undefined) {
+        countSubagentTool(parent.rowIndex, timing.callId);
       }
     }
     const row = rows[toolRowsInCurrentTurnByCallId.get(timing.callId) ?? -1];
@@ -407,6 +400,10 @@ export function buildTrajectory(
         // turn is a replay of one call, while a new turn resolves its own
         // concrete invocation. Block-id lookup disambiguates a child tool whose
         // parent call id was reused in another turn.
+        const rowsForCall =
+          toolRowsAcrossWindowByCallId.get(tool.toolCallId) ?? [];
+        rowsForCall.push(index);
+        toolRowsAcrossWindowByCallId.set(tool.toolCallId, rowsForCall);
         if (!toolRowsInCurrentTurnByCallId.has(tool.toolCallId)) {
           toolRowsInCurrentTurnByCallId.set(tool.toolCallId, index);
         }
@@ -427,7 +424,7 @@ export function buildTrajectory(
               }
             }
             return tool.parentToolCallId !== undefined
-              ? toolRowsInCurrentTurnByCallId.get(tool.parentToolCallId)
+              ? resolveToolRowByCallId(tool.parentToolCallId)
               : undefined;
           })();
           if (parentIndex !== undefined) {

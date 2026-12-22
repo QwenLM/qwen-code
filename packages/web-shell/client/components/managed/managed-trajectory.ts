@@ -640,6 +640,18 @@ interface ActivityEntry {
   readonly identityKey: string;
 }
 
+interface ManagedActivityBindings {
+  readonly entryByOccurrenceKey: Map<string, ActivityEntry>;
+  readonly ownerByEntryKey: Map<string, string>;
+}
+
+function createManagedActivityBindings(): ManagedActivityBindings {
+  return {
+    entryByOccurrenceKey: new Map(),
+    ownerByEntryKey: new Map(),
+  };
+}
+
 function activityEntryIdentityKey(
   item: Schemas['ManagedActivityInvocation'],
   callId: string,
@@ -674,42 +686,56 @@ function activityToolNameMatches(
 /**
  * Pairs activity entries with concrete tool invocations only when the match is
  * unique on both sides: one compatible activity entry for this occurrence and
- * one compatible occurrence for that entry. Anything ambiguous is skipped so a
- * reused call id across turns can never attribute one call's task, timing, or
- * tool name to another.
+ * one compatible occurrence for that entry. Entries already bound to another
+ * concrete invocation on a newer/older transcript page are excluded. Anything
+ * ambiguous is skipped so a reused call id across turns can never attribute
+ * one call's task, timing, tool name, or child session to another.
  */
 function pairActivityOccurrences(
   inventory: ManagedToolInventory,
   entriesByCallId: ReadonlyMap<string, readonly ActivityEntry[]>,
-): Map<string, ActivityEntry> {
-  const paired = new Map<string, ActivityEntry>();
+  paired: Map<string, ActivityEntry>,
+  bindings?: ManagedActivityBindings,
+): void {
   for (const [callId, occurrences] of inventory.byCallId) {
-    const entries = entriesByCallId.get(callId) ?? [];
+    const pending = occurrences.filter(
+      (occurrence) => !paired.has(occurrence.key),
+    );
+    if (pending.length === 0) continue;
+    const entries = (entriesByCallId.get(callId) ?? []).filter(
+      (entry) => !bindings?.ownerByEntryKey.has(entry.identityKey),
+    );
     if (entries.length === 0) continue;
-    for (const occurrence of occurrences) {
+    for (const occurrence of pending) {
       const candidates = entries.filter((entry) =>
         activityToolNameMatches(occurrence, entry),
       );
       if (candidates.length !== 1) continue;
       const entry = candidates[0]!;
-      const occurrenceCandidates = occurrences.filter((candidate) =>
+      const occurrenceCandidates = pending.filter((candidate) =>
         activityToolNameMatches(candidate, entry),
       );
       if (occurrenceCandidates.length !== 1) continue;
       paired.set(occurrence.key, entry);
+      bindings?.entryByOccurrenceKey.set(occurrence.key, entry);
+      bindings?.ownerByEntryKey.set(entry.identityKey, occurrence.key);
     }
   }
-  return paired;
 }
 
 function occurrencesCovered(
   inventory: ManagedToolInventory,
   entriesByCallId: ReadonlyMap<string, readonly ActivityEntry[]>,
+  paired: ReadonlyMap<string, ActivityEntry>,
+  bindings?: ManagedActivityBindings,
 ): boolean {
   for (const [callId, occurrences] of inventory.byCallId) {
-    const entries = entriesByCallId.get(callId) ?? [];
-    if (entries.length === 0) return false;
+    const entries = (entriesByCallId.get(callId) ?? []).filter(
+      (entry) => !bindings?.ownerByEntryKey.has(entry.identityKey),
+    );
     for (const occurrence of occurrences) {
+      if (paired.has(occurrence.key)) continue;
+      if (entries.length === 0) return false;
       const candidates = entries.filter((entry) =>
         activityToolNameMatches(occurrence, entry),
       );
@@ -735,6 +761,7 @@ async function readToolTimings(
   request: ManagedAgentRequestOptions,
   inventory: ManagedToolInventory,
   budget: number,
+  bindings?: ManagedActivityBindings,
 ): Promise<ReadToolTimingsResult> {
   const timings = new Map<string, ToolTiming>();
   const extras = new Map<string, ToolPhaseExtra>();
@@ -744,72 +771,82 @@ async function readToolTimings(
   if (!listActivity || inventory.occurrences.length === 0) {
     return { timings, extras, taskLinks, toolNames };
   }
-  const entriesByCallId = new Map<string, ActivityEntry[]>();
-  let cursor: string | undefined;
-  try {
-    for (let page = 0; page < budget; page++) {
-      const answer = await listActivity(sessionId, {
-        ...request,
-        kind: 'tools',
-        limit: ACTIVITY_PAGE_SIZE,
-        ...(cursor !== undefined ? { cursor } : {}),
-      });
-      if (answer.kind !== 'tools') break;
-      for (const item of answer.items) {
-        const rawCallId = item.functionCallId;
-        const callId =
-          typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
-        if (typeof callId !== 'string' || !inventory.byCallId.has(callId)) {
-          continue;
-        }
-        const identityKey = activityEntryIdentityKey(item, callId);
-        const entry: ActivityEntry = {
-          item,
-          callId,
-          toolName:
-            typeof item.toolName === 'string' ? item.toolName.trim() : '',
-          identityKey,
-        };
-        const bucket = entriesByCallId.get(callId);
-        if (!bucket) {
-          entriesByCallId.set(callId, [entry]);
-          continue;
-        }
-        const existingIndex = bucket.findIndex(
-          (candidate) => candidate.identityKey === identityKey,
-        );
-        if (existingIndex < 0) {
-          bucket.push(entry);
-          continue;
-        }
-        const existing = bucket[existingIndex]!;
-        const existingDuration =
-          existing.item.measurements != null
-            ? measuredDurationMs(existing.item.measurements.executionDurationMs)
-            : undefined;
-        const newDuration =
-          item.measurements != null
-            ? measuredDurationMs(item.measurements.executionDurationMs)
-            : undefined;
-        if (existingDuration === undefined && newDuration !== undefined) {
-          bucket[existingIndex] = entry;
-        }
-      }
-      if (
-        occurrencesCovered(inventory, entriesByCallId) ||
-        !answer.hasMore ||
-        !answer.nextCursor ||
-        answer.nextCursor === cursor
-      ) {
-        break;
-      }
-      cursor = answer.nextCursor;
+  const paired = new Map<string, ActivityEntry>();
+  if (bindings) {
+    for (const occurrence of inventory.occurrences) {
+      const bound = bindings.entryByOccurrenceKey.get(occurrence.key);
+      if (bound) paired.set(occurrence.key, bound);
     }
-  } catch {
-    // Degrade to what was already joined; coverage reads name the gap.
   }
-
-  const paired = pairActivityOccurrences(inventory, entriesByCallId);
+  if (paired.size < inventory.occurrences.length) {
+    const entriesByCallId = new Map<string, ActivityEntry[]>();
+    let cursor: string | undefined;
+    try {
+      for (let page = 0; page < budget; page++) {
+        const answer = await listActivity(sessionId, {
+          ...request,
+          kind: 'tools',
+          limit: ACTIVITY_PAGE_SIZE,
+          ...(cursor !== undefined ? { cursor } : {}),
+        });
+        if (answer.kind !== 'tools') break;
+        for (const item of answer.items) {
+          const rawCallId = item.functionCallId;
+          const callId =
+            typeof rawCallId === 'string' ? rawCallId.trim() : rawCallId;
+          if (typeof callId !== 'string' || !inventory.byCallId.has(callId)) {
+            continue;
+          }
+          const identityKey = activityEntryIdentityKey(item, callId);
+          const entry: ActivityEntry = {
+            item,
+            callId,
+            toolName:
+              typeof item.toolName === 'string' ? item.toolName.trim() : '',
+            identityKey,
+          };
+          const bucket = entriesByCallId.get(callId);
+          if (!bucket) {
+            entriesByCallId.set(callId, [entry]);
+            continue;
+          }
+          const existingIndex = bucket.findIndex(
+            (candidate) => candidate.identityKey === identityKey,
+          );
+          if (existingIndex < 0) {
+            bucket.push(entry);
+            continue;
+          }
+          const existing = bucket[existingIndex]!;
+          const existingDuration =
+            existing.item.measurements != null
+              ? measuredDurationMs(
+                  existing.item.measurements.executionDurationMs,
+                )
+              : undefined;
+          const newDuration =
+            item.measurements != null
+              ? measuredDurationMs(item.measurements.executionDurationMs)
+              : undefined;
+          if (existingDuration === undefined && newDuration !== undefined) {
+            bucket[existingIndex] = entry;
+          }
+        }
+        if (
+          occurrencesCovered(inventory, entriesByCallId, paired, bindings) ||
+          !answer.hasMore ||
+          !answer.nextCursor ||
+          answer.nextCursor === cursor
+        ) {
+          break;
+        }
+        cursor = answer.nextCursor;
+      }
+    } catch {
+      // Degrade to what was already joined; coverage reads name the gap.
+    }
+    pairActivityOccurrences(inventory, entriesByCallId, paired, bindings);
+  }
   for (const occurrence of inventory.occurrences) {
     const entry = paired.get(occurrence.key);
     if (!entry) continue;
@@ -916,6 +953,7 @@ async function readManagedTrajectoryPage(
       cursor: string,
       projected: ProjectedSubagentScope,
     ) => void;
+    activityBindings?: ManagedActivityBindings;
   },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
@@ -963,6 +1001,7 @@ async function readManagedTrajectoryPage(
           request,
           toolInventory,
           DEFAULT_ACTIVITY_PAGE_BUDGET,
+          pageBounds?.activityBindings,
         )
       : Promise.resolve<ReadToolTimingsResult>({
           timings: new Map(),
@@ -1271,10 +1310,24 @@ export function createManagedTrajectoryTranscriptClient(
     string,
     Map<string, ProjectedSubagentScope>
   >();
+  const activityBindingsBySession = new Map<string, ManagedActivityBindings>();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
       if (opts.cursor === undefined) {
         projectedSubagentsBySession.delete(sessionId);
+      }
+      let activityBindings: ManagedActivityBindings;
+      if (opts.cursor === undefined) {
+        activityBindings = createManagedActivityBindings();
+        activityBindingsBySession.set(sessionId, activityBindings);
+      } else {
+        const existing = activityBindingsBySession.get(sessionId);
+        if (existing) {
+          activityBindings = existing;
+        } else {
+          activityBindings = createManagedActivityBindings();
+          activityBindingsBySession.set(sessionId, activityBindings);
+        }
       }
       const newerPageMinAt =
         opts.cursor !== undefined
@@ -1291,6 +1344,7 @@ export function createManagedTrajectoryTranscriptClient(
         request,
         options,
         {
+          activityBindings,
           ...(newerPageMinAt !== undefined ? { newerPageMinAt } : {}),
           onOlderPageCursor: (cursor, pageMinAt) => {
             let bounds = newerMinBySession.get(sessionId);
