@@ -717,7 +717,7 @@ export function createSessionRuntimeBaseIndex(): SessionRuntimeBaseIndex {
       }
     },
     getBaseSnapshot(runtimeBase: string): Promise<RuntimeBaseSnapshot> {
-      const key = path.resolve(runtimeBase);
+      const key = canonicalRuntimeBaseDir(runtimeBase);
       let pending = snapshots.get(key);
       if (!pending) {
         pending = syncRuntimeBaseSnapshot(key, seededChatsDirs).catch(
@@ -835,6 +835,10 @@ function resolveExistingOrAncestor(candidate: string): string {
   }
 }
 
+function canonicalRuntimeBaseDir(runtimeBase: string): string {
+  return resolveExistingOrAncestor(path.resolve(runtimeBase));
+}
+
 function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
   const currentBase = path.resolve(Storage.getRuntimeBaseDir());
   const realCurrentBase = resolveExistingOrAncestor(currentBase);
@@ -864,7 +868,19 @@ function getRuntimeBaseCandidates(projectRoots: readonly string[]): string[] {
     }
   }
 
-  return uniquePaths(candidates);
+  const deduped: string[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    const canonical = resolveExistingOrAncestor(candidate);
+    const key =
+      process.platform === 'win32' || process.platform === 'darwin'
+        ? canonical.toLowerCase()
+        : canonical;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(path.resolve(candidate));
+  }
+  return deduped;
 }
 
 type RuntimeStatusState = 'active' | 'dead' | 'unknown' | 'missing';
@@ -927,6 +943,20 @@ function getOrCreateRuntimeBaseCache(resolvedBase: string): CachedRuntimeBase {
   return cache;
 }
 
+type MissingChatsEntryState = 'absent' | 'entry-exists' | 'unreadable';
+
+async function inspectMissingChatsEntry(
+  chatsDir: string,
+): Promise<MissingChatsEntryState> {
+  try {
+    await fs.lstat(chatsDir);
+    return 'entry-exists';
+  } catch (error) {
+    if (isNodeError(error) && error.code === 'ENOENT') return 'absent';
+    return 'unreadable';
+  }
+}
+
 async function refreshProjectRuntimeEntry(
   projectsDir: string,
   projectName: string,
@@ -971,6 +1001,11 @@ async function refreshProjectRuntimeEntry(
       );
     } catch (error) {
       if (isNodeError(error) && error.code === 'ENOENT') {
+        const chatsEntry = await inspectMissingChatsEntry(chatsDir);
+        if (chatsEntry !== 'absent') {
+          baseCache.entries.delete(projectName);
+          return { files: [], unreadable: chatsEntry === 'unreadable' };
+        }
         const same = sameStatFingerprint(cached, projStat);
         const settled =
           same &&
@@ -999,6 +1034,11 @@ async function refreshProjectRuntimeEntry(
     chatsStat = await fs.stat(chatsDir, { bigint: true });
   } catch (error) {
     if (isNodeError(error) && error.code === 'ENOENT') {
+      const chatsEntry = await inspectMissingChatsEntry(chatsDir);
+      if (chatsEntry !== 'absent') {
+        baseCache.entries.delete(projectName);
+        return { files: [], unreadable: chatsEntry === 'unreadable' };
+      }
       try {
         const projStat = await fs.lstat(projDir, { bigint: true });
         if (projStat.isDirectory()) {
@@ -1096,9 +1136,10 @@ async function readAndCacheChatsDir(
 }
 
 async function syncRuntimeBaseSnapshot(
-  resolvedBase: string,
+  runtimeBase: string,
   seededChatsDirs?: ReadonlyMap<string, readonly string[]>,
 ): Promise<RuntimeBaseSnapshot> {
+  const resolvedBase = canonicalRuntimeBaseDir(runtimeBase);
   const projectsDir = path.join(resolvedBase, 'projects');
   let entries: Array<import('node:fs').Dirent>;
   try {

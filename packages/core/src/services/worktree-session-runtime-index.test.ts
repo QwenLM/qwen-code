@@ -42,6 +42,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   };
 });
 
+async function realOrResolved(targetPath: string): Promise<string> {
+  try {
+    return await fs.realpath(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
 describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
   let tmpRoot: string;
   let runtimeBase: string;
@@ -133,9 +141,9 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
       expect(results.get(`daemon-session-${i}`)).toBe('missing');
     }
 
-    const resolvedProjectsDir = path.resolve(projectsDir);
+    const resolvedProjectsDir = await realOrResolved(projectsDir);
     const projectsReaddirs = fsObserver.readdirPaths.filter(
-      (p) => p === resolvedProjectsDir,
+      (p) => p === resolvedProjectsDir || p === path.resolve(projectsDir),
     );
     expect(projectsReaddirs).toHaveLength(1);
 
@@ -411,8 +419,108 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
       ).resolves.toBe('active');
     });
     fsObserver.enabled = false;
-
+    const resolvedSeededChats = await realOrResolved(seededChats);
+    expect(fsObserver.readdirPaths).not.toContain(resolvedSeededChats);
     expect(fsObserver.readdirPaths).not.toContain(path.resolve(seededChats));
+  });
+
+  it('rechecks a dangling chats symlink once its target directory is restored', async () => {
+    const projectsDir = path.join(runtimeBase, 'projects');
+    const projDir = path.join(projectsDir, '-tmp-dangling-owner');
+    const restoredChats = path.join(tmpRoot, 'restored-chats');
+    await fs.mkdir(projDir, { recursive: true });
+    await fs.symlink(restoredChats, path.join(projDir, 'chats'));
+
+    let fakeMonoNs = 10_000_000_000n;
+    vi.spyOn(process.hrtime, 'bigint').mockImplementation(() => fakeMonoNs);
+    const scan = async () =>
+      Storage.runWithRuntimeBaseDir(runtimeBase, repoRoot, async () =>
+        inspectSessionRuntimeLiveness(
+          'restored-live',
+          [repoRoot, worktreeRoot],
+          { scanProjectRoots: false },
+        ),
+      );
+
+    await expect(scan()).resolves.toBe('missing');
+    fakeMonoNs += 3_000_000_000n;
+    await expect(scan()).resolves.toBe('missing');
+
+    await fs.mkdir(restoredChats, { recursive: true });
+    await writeRuntimeStatus(
+      path.join(restoredChats, 'restored-live.runtime.json'),
+      {
+        sessionId: 'restored-live',
+        pid: process.pid,
+        workDir: worktreeRoot,
+      },
+    );
+    await expect(scan()).resolves.toBe('active');
+    await expect(scan()).resolves.toBe('active');
+  });
+
+  it('deduplicates runtime base and project aliases pointing to the same physical directory', async () => {
+    const aliasRoot = path.join(tmpRoot, 'alias-root');
+    await fs.symlink(tmpRoot, aliasRoot);
+    const chatsDir = path.join(
+      runtimeBase,
+      'projects',
+      '-tmp-alias-proj',
+      'chats',
+    );
+    await fs.mkdir(chatsDir, { recursive: true });
+    await writeRuntimeStatus(path.join(chatsDir, 'alias-dead.runtime.json'), {
+      sessionId: 'alias-dead',
+      pid: 999_999_999,
+      workDir: worktreeRoot,
+    });
+    const aliasBase = path.join(aliasRoot, 'runtime-base');
+    const aliasRepo = path.join(aliasRoot, 'repo');
+    const aliasWorktree = path.join(aliasRoot, 'worktree');
+
+    fsObserver.enabled = true;
+    const result = await Storage.runWithRuntimeBaseDir(
+      aliasBase,
+      aliasRepo,
+      async () =>
+        inspectSessionRuntimeLiveness(
+          'alias-dead',
+          [aliasRepo, aliasWorktree],
+          {
+            scanProjectRoots: false,
+            runtimeBaseIndex: createSessionRuntimeBaseIndex(),
+          },
+        ),
+    );
+    fsObserver.enabled = false;
+
+    expect(result).toBe('inactive');
+    const realProjectsDir = await realOrResolved(
+      path.join(runtimeBase, 'projects'),
+    );
+    const realChatsDir = await realOrResolved(chatsDir);
+    expect(
+      fsObserver.readdirPaths.filter(
+        (p) =>
+          p === realProjectsDir ||
+          p === path.resolve(path.join(aliasBase, 'projects')),
+      ),
+    ).toHaveLength(1);
+    expect(
+      fsObserver.readdirPaths.filter(
+        (p) =>
+          p === realChatsDir ||
+          p ===
+            path.resolve(
+              path.join(aliasBase, 'projects', '-tmp-alias-proj', 'chats'),
+            ),
+      ),
+    ).toHaveLength(1);
+    expect(
+      fsObserver.readFilePaths.filter((p) =>
+        p.endsWith('alias-dead.runtime.json'),
+      ),
+    ).toHaveLength(1);
   });
 
   it('evicts the oldest per-base project entry when maxEntriesPerBase is exceeded', async () => {
@@ -443,12 +551,13 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
     await scan();
     fsObserver.enabled = false;
 
-    const totalChatsReaddirs = chatsDirs.reduce(
-      (sum, chats) =>
-        sum +
-        fsObserver.readdirPaths.filter((p) => p === path.resolve(chats)).length,
-      0,
-    );
+    const chatsTargets = new Set([
+      ...chatsDirs.map((chats) => path.resolve(chats)),
+      ...(await Promise.all(chatsDirs.map(realOrResolved))),
+    ]);
+    const totalChatsReaddirs = fsObserver.readdirPaths.filter((p) =>
+      chatsTargets.has(p),
+    ).length;
     // With a 2-entry cap at most two projects stay settled across scans, so
     // the third scan must re-read at least one chats dir (total > 6). Without
     // eviction all three settle in scan 2 and scan 3 reads none (total 6).
@@ -463,7 +572,7 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
       const base = path.join(tmpRoot, name);
       const chats = path.join(base, 'projects', '-proj', 'chats');
       await fs.mkdir(chats, { recursive: true });
-      return { base, chats };
+      return { base, chats: await realOrResolved(chats) };
     };
     const baseA = await makeBase('base-a');
     const baseB = await makeBase('base-b');
@@ -477,7 +586,7 @@ describe('SessionRuntimeBaseIndex and incremental runtime base cache', () => {
       });
     };
     const chatsReadCount = (chats: string) =>
-      fsObserver.readdirPaths.filter((p) => p === path.resolve(chats)).length;
+      fsObserver.readdirPaths.filter((p) => p === chats).length;
 
     fsObserver.enabled = true;
     await scan(baseA.base);

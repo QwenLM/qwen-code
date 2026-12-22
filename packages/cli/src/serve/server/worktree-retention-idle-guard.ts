@@ -6,6 +6,7 @@
 
 import * as fs from 'node:fs/promises';
 import { getCronFilePath } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
+import { SessionStorageEntryError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import { SessionOrganizationService } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -267,4 +268,23 @@ export class WorkspaceRetentionIdleGuard {
   reset(): void {
     this.saved = undefined;
   }
+}
+
+const SINGLE_ENTRY_FS_ERROR_CODES = new Set([
+  'ELOOP',
+  'EACCES',
+  'EPERM',
+  'EISDIR',
+  'ENOTDIR',
+  'EIO',
+]);
+
+export class InvalidPersistedSessionTimestampError extends Error {}
+
+export function isSingleEntrySessionError(error: unknown): boolean {
+  if (error instanceof SessionStorageEntryError) {
+    return true;
+  }
+  const code = (error as NodeJS.ErrnoException | undefined)?.code;
+  return typeof code === 'string' && SINGLE_ENTRY_FS_ERROR_CODES.has(code);
 }

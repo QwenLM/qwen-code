@@ -19,7 +19,6 @@ import {
   type WorktreeSnapshotPaths,
 } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { WorktreeSnapshotPruneError } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
-import { SessionStorageEntryError } from '@qwen-code/qwen-code-core/services/session-errors.js';
 import {
   createSessionRuntimeBaseIndex,
   inspectSessionRuntimeLiveness,
@@ -50,12 +49,14 @@ import {
 } from './worktree-orphan-cleanup.js';
 import { releaseDetachedSnapshotAnchorIfUnused } from './worktree-snapshot-anchor-cleanup.js';
 import {
+  InvalidPersistedSessionTimestampError,
   WorkspaceRetentionIdleGuard,
   computeWorkspaceRetentionFsFingerprint,
+  isSingleEntrySessionError,
   withIdleGuardReset,
 } from './worktree-retention-idle-guard.js';
 import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
-import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
+import { selectWorktreeEvictionOrderRecheckingOwners } from './worktree-retention-priority.js';
 import { hasOpenOwnedSessionPr } from './worktree-retention-pr-guard.js';
 import {
   isRetentionSweepEnabled,
@@ -529,8 +530,6 @@ async function loadScopes(
   return scopes;
 }
 
-class InvalidPersistedSessionTimestampError extends Error {}
-
 async function candidateActivityNs(
   service: ReturnType<typeof createWorkspaceRuntimeSessionService>,
   plan: WorktreeCleanupPlan,
@@ -572,23 +571,6 @@ function isSessionBound(
     boundSessions.has(sessionId) ||
     boundSessions.has(normalizeSessionIdForLookup(sessionId))
   );
-}
-
-const SINGLE_ENTRY_FS_ERROR_CODES = new Set([
-  'ELOOP',
-  'EACCES',
-  'EPERM',
-  'EISDIR',
-  'ENOTDIR',
-  'EIO',
-]);
-
-function isSingleEntrySessionError(error: unknown): boolean {
-  if (error instanceof SessionStorageEntryError) {
-    return true;
-  }
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return typeof code === 'string' && SINGLE_ENTRY_FS_ERROR_CODES.has(code);
 }
 
 async function collectEligible(
@@ -861,9 +843,20 @@ async function collectEligible(
       });
     }
   }
-  const ordered = await selectWorktreeEvictionOrder(candidates, scope.limit, {
-    cleanArchived: scope.cleanArchived,
-  });
+  const freshRuntimeBaseIndex = createSessionRuntimeBaseIndex();
+  const ordered = await selectWorktreeEvictionOrderRecheckingOwners(
+    candidates,
+    scope.limit,
+    {
+      cleanArchived: scope.cleanArchived,
+      isOwnerActive: (candidate) =>
+        ownerProcessActive(
+          candidate.plan.sessionId,
+          candidate.plan.sidecar,
+          freshRuntimeBaseIndex,
+        ),
+    },
+  );
   return {
     candidates: ordered.map((entry) => entry.plan),
     presentSessionIds: seen,
@@ -1817,45 +1810,48 @@ async function sweepWorktreeRetentionOnceInStorage(
     }
     if (
       options?.pruneSnapshots &&
-      scannedDirectories.length > 0 &&
       assertCurrentRuntime(registry, runtime, canContinue)
     ) {
-      try {
-        const pruned = await pruneWorktreeSnapshots({
-          directories: scannedDirectories,
-          referencedArchiveKeys,
-          repoDir: scope.repoTop,
-          withSnapshotConsumers: scope.repoTop
-            ? (operation, resolvedRepoCommonDir) =>
-                withWorkspaceSnapshotConsumers(
-                  registry,
-                  scope.repoTop!,
-                  operation,
-                  resolvedRepoCommonDir,
-                )
-            : undefined,
-        });
+      if (scannedDirectories.length === 0) {
         report.prunedSnapshots = true;
-        if (pruned.removedFiles > 0) {
-          snapshotPruneChanged = true;
-          writeStderrLine(
-            `qwen serve: worktree snapshot prune workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${pruned.removedGroups} freedBytes=${pruned.freedBytes}`,
-          );
-        }
-      } catch (error) {
-        if (error instanceof WorktreeSnapshotPruneError) {
-          if (error.partialReport.removedFiles > 0) {
+      } else {
+        try {
+          const pruned = await pruneWorktreeSnapshots({
+            directories: scannedDirectories,
+            referencedArchiveKeys,
+            repoDir: scope.repoTop,
+            withSnapshotConsumers: scope.repoTop
+              ? (operation, resolvedRepoCommonDir) =>
+                  withWorkspaceSnapshotConsumers(
+                    registry,
+                    scope.repoTop!,
+                    operation,
+                    resolvedRepoCommonDir,
+                  )
+              : undefined,
+          });
+          report.prunedSnapshots = true;
+          if (pruned.removedFiles > 0) {
             snapshotPruneChanged = true;
+            writeStderrLine(
+              `qwen serve: worktree snapshot prune workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${pruned.removedGroups} freedBytes=${pruned.freedBytes}`,
+            );
           }
-          const { removedGroups, removedFiles, freedBytes } =
-            error.partialReport;
-          writeStderrLine(
-            `qwen serve: worktree snapshot prune partial=true workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${removedGroups} removedFiles=${removedFiles} freedBytes=${freedBytes}`,
+        } catch (error) {
+          if (error instanceof WorktreeSnapshotPruneError) {
+            if (error.partialReport.removedFiles > 0) {
+              snapshotPruneChanged = true;
+            }
+            const { removedGroups, removedFiles, freedBytes } =
+              error.partialReport;
+            writeStderrLine(
+              `qwen serve: worktree snapshot prune partial=true workspace=${safeLogValue(runtime.workspaceCwd)} removedGroups=${removedGroups} removedFiles=${removedFiles} freedBytes=${freedBytes}`,
+            );
+          }
+          report.issues.push(
+            `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
-        report.issues.push(
-          `snapshot prune failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
       }
     }
     if (idleGuard) {
