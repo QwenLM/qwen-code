@@ -708,5 +708,44 @@ describe('applyChatNoiseMode', () => {
         'assistant:a1',
       ]);
     });
+
+    it('treats a trailing turn with an in-progress tool as active even when isResponding is false (e.g. post-replay reconnect)', () => {
+      const source: DisplayItem[] = [
+        itemOf(userMsg('u1', 'run checks', 1_000)),
+        itemOf(assistantMsg('narration', 'Running integration suite...')),
+        itemOf(
+          toolGroupMsg('tg-run', [
+            toolCall('ok-1', { status: 'completed' }),
+            toolCall('fail-1', { status: 'failed', toolName: 'shell' }),
+            toolCall('run-1', { status: 'in_progress', toolName: 'shell' }),
+          ]),
+        ),
+      ];
+
+      const zenOut = applyChatNoiseMode(source, {
+        mode: 'zen',
+        sourceItems: source,
+        isResponding: false,
+        activeTurnStartedAt: 4_000,
+      });
+      expect(itemSummary(zenOut)).toEqual([
+        'user:u1',
+        'tg:tg-run[fail-1:failed]',
+        'tc:u1(h=0,live=true,tools=0)',
+      ]);
+
+      const hideAllOut = applyChatNoiseMode(source, {
+        mode: 'hide-all',
+        sourceItems: source,
+        isResponding: false,
+        activeTurnStartedAt: 4_000,
+      });
+      expect(itemSummary(hideAllOut)).toEqual([
+        'user:u1',
+        'assistant:narration',
+        'tg:tg-run[fail-1:failed]',
+        'tc:u1(h=0,live=true,tools=0)',
+      ]);
+    });
   });
 });

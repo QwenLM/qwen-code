@@ -597,6 +597,23 @@ function hasPendingApprovalOrQuestion(
   });
 }
 
+function rangeHasRunningTool(
+  items: readonly DisplayItem[],
+  from: number,
+  to: number,
+): boolean {
+  for (let i = from; i <= to; i++) {
+    const item = items[i];
+    if (!item) continue;
+    if (item.type === 'message' && item.message.role === 'tool_group') {
+      if (item.message.tools.some(toolIsRunning)) return true;
+    } else if (item.type === 'parallel_agents') {
+      if (item.agents.some(toolIsRunning)) return true;
+    }
+  }
+  return false;
+}
+
 function makeLiveIndicatorItem(
   turnId: string,
   liveStartedAt: number,
@@ -650,7 +667,9 @@ function applyZenMode(options: ApplyChatNoiseModeOptions): DisplayItem[] {
     const head = sourceItems[start] as MessageDisplayItem;
     const turnId = head.message.id;
     const isLastTurn = k === userIdxs.length - 1;
-    const isActiveTurn = isLastTurn && isResponding;
+    const isActiveTurn =
+      isLastTurn &&
+      (isResponding || rangeHasRunningTool(sourceItems, start + 1, end));
 
     const { retained, hasTrailingAnswer } = collectZenRetainedAssistantIndices(
       sourceItems,
@@ -1037,7 +1056,13 @@ function applyToolFilterMode(
     result.push(item);
   }
 
-  if (mode === 'hide-all' && isResponding && lastTurnId !== null) {
+  const lastTurnBody =
+    lastTurnId !== null ? (sourceByTurnId.get(lastTurnId) ?? []) : [];
+  const lastTurnIsActive =
+    isResponding ||
+    rangeHasRunningTool(lastTurnBody, 0, lastTurnBody.length - 1);
+
+  if (mode === 'hide-all' && lastTurnIsActive && lastTurnId !== null) {
     const lastTurnSlice = result.slice(lastTurnResultStart);
     const hasLiveIndicator = lastTurnSlice.some(
       (item) =>
