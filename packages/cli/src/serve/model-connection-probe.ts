@@ -4,7 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { LookupAddress, LookupOptions } from 'node:dns';
 import * as dns from 'node:dns/promises';
 import * as net from 'node:net';
 import { Agent } from 'undici';
@@ -13,6 +12,10 @@ import { AUTH_ENV_MAPPINGS } from '@qwen-code/qwen-code-core/models/constants.js
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import type { LoadedSettings } from '@qwen-code/settings/config/settings.js';
 import { findModelConfiguration } from './model-configuration.js';
+import {
+  createPinnedLookup,
+  isPrivateOutboundAddress,
+} from './outbound-address-guard.js';
 import { isBlockedAuthProviderHost } from './server/auth-provider-helpers.js';
 
 export type ModelConnectionProbeCode =
@@ -282,7 +285,12 @@ export async function probeModelConfigurationConnection(
     };
   }
 
-  const isPrivateHost = isBlockedAuthProviderHost(parsedBaseUrl.hostname);
+  const bareHost = parsedBaseUrl.hostname
+    .replace(/\.$/, '')
+    .replace(/^\[|\]$/g, '');
+  const isPrivateHost =
+    isBlockedAuthProviderHost(parsedBaseUrl.hostname) ||
+    (net.isIP(bareHost) !== 0 && isPrivateOutboundAddress(bareHost));
   if (!options.allowPrivateBaseUrl && isPrivateHost) {
     return {
       ok: false,
@@ -367,11 +375,6 @@ export async function probeModelConfigurationConnection(
   if (options.signal) signals.push(options.signal);
   const combinedSignal = AbortSignal.any(signals);
 
-  const bareHost =
-    parsedBaseUrl.hostname.startsWith('[') &&
-    parsedBaseUrl.hostname.endsWith(']')
-      ? parsedBaseUrl.hostname.slice(1, -1)
-      : parsedBaseUrl.hostname;
   const shouldLookupDns =
     !options.allowPrivateBaseUrl &&
     net.isIP(bareHost) === 0 &&
@@ -417,7 +420,7 @@ export async function probeModelConfigurationConnection(
     if (
       validatedRecords.length === 0 ||
       validatedRecords.some((record) =>
-        isBlockedAuthProviderHost(record.address),
+        isPrivateOutboundAddress(record.address),
       )
     ) {
       return {
@@ -445,27 +448,15 @@ export async function probeModelConfigurationConnection(
     !options.fetchImpl &&
     validatedRecords.length > 0
   ) {
-    const pinnedLookup = (
-      _hostname: string,
-      opts: LookupOptions | undefined,
-      callback: (
-        err: NodeJS.ErrnoException | null,
-        address: string | LookupAddress[],
-        family?: number,
-      ) => void,
-    ) => {
-      const records = validatedRecords.map((r) => ({
-        address: r.address,
-        family: r.family ?? (net.isIPv6(r.address) ? 6 : 4),
-      }));
-      if (opts?.all) {
-        callback(null, records);
-      } else {
-        const first = records[0];
-        callback(null, first.address, first.family);
-      }
-    };
-    pinnedAgent = new Agent({ connect: { lookup: pinnedLookup } });
+    const addresses = validatedRecords.map((record) => ({
+      address: record.address,
+      family: record.family ?? (net.isIPv6(record.address) ? 6 : 4),
+    }));
+    pinnedAgent = new Agent({
+      connect: {
+        lookup: createPinnedLookup({ hostname: bareHost, addresses }),
+      },
+    });
     fetchInit.dispatcher = pinnedAgent;
   }
 
