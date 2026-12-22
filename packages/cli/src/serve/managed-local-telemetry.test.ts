@@ -138,7 +138,7 @@ describe('mountManagedLocalTelemetry', () => {
     expect(populated.body.timingSamplesByModel[modelKey]).toHaveLength(1);
     expect(populated.body.failuresByModel[modelKey]).toEqual({
       byKind: { '429': 1 },
-      recent: [{ at: baseMinute + 2_100, kind: '429' }],
+      recent: [{ executionId: 'exec-2', at: baseMinute + 2_100, kind: '429' }],
     });
     expect(populated.body.usageHistory.minutes).toHaveLength(1);
     expect(populated.body.usageHistory.turns).toHaveLength(2);

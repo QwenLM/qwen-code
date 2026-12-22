@@ -185,7 +185,13 @@ function makeTelemetry(
       ? {
           [key]: {
             byKind: { '429': 1 },
-            recent: [{ at: attempts[2].at, kind: '429' }],
+            recent: [
+              {
+                executionId: attempts[2].executionId,
+                at: attempts[2].at,
+                kind: '429',
+              },
+            ],
           },
         }
       : {},
@@ -282,7 +288,13 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(snapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(24);
     expect(snapshot.models[MODEL_KEY]?.failures).toEqual({
       byKind: { '429': 1 },
-      recent: [{ at: telemetry.attempts[2]!.at, kind: '429' }],
+      recent: [
+        {
+          executionId: telemetry.attempts[2]!.executionId,
+          at: telemetry.attempts[2]!.at,
+          kind: '429',
+        },
+      ],
     });
     expect(snapshot.timingSamplesTruncated).toBeUndefined();
     expect(snapshot.usageHistory?.minutes).toHaveLength(1);
@@ -518,6 +530,92 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(totalsSnapshot.models.totals?.failures?.recent).toHaveLength(50);
   });
 
+  it('dedupes snapshot and OTel recent failures by executionId while keeping distinct executions', () => {
+    const base = 1_700_000_040_000;
+    const stats = makeStats('sess-dedup');
+    stats.statistics!.totals.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 1,
+      other: 0,
+    };
+    stats.statistics!.models[0]!.metrics.failures = {
+      http: 0,
+      transport: 0,
+      timeout: 1,
+      other: 0,
+    };
+    stats.statistics!.recent = [
+      {
+        executionId: 'exec-same',
+        source: 'main',
+        modelKey: MODEL_KEY,
+        at: base + 1_000,
+        outcome: 'error',
+        durationMs: 100,
+        ttftMs: null,
+        generationMs: null,
+        outputTokens: null,
+        failureKind: 'timeout',
+        statusCode: null,
+        backoffRetryOrdinal: 0,
+      },
+    ];
+    const telemetry = {
+      ...makeTelemetry('sess-dedup', 1),
+      recordCount: 1,
+      timingSamplesByModel: {},
+      failuresByModel: {
+        [MODEL_KEY]: {
+          byKind: { TimeoutError: 1 },
+          recent: [
+            {
+              executionId: 'exec-same',
+              at: base + 1_001,
+              kind: 'TimeoutError',
+            },
+          ],
+        },
+      },
+    };
+    const snapshot = managedDiagnosticStatsToPanelSnapshot(stats, undefined, {
+      modelTelemetry: telemetry,
+    });
+    expect(snapshot.models[MODEL_KEY]?.failures?.recent).toEqual([
+      {
+        executionId: 'exec-same',
+        at: base + 1_001,
+        kind: 'TimeoutError',
+      },
+    ]);
+
+    const distinctSnapshot = managedDiagnosticStatsToPanelSnapshot(
+      makeStats('sess-dedup-2'),
+      undefined,
+      {
+        modelTelemetry: {
+          ...makeTelemetry('sess-dedup-2', 1),
+          recordCount: 2,
+          timingSamplesByModel: {},
+          failuresByModel: {
+            [MODEL_KEY]: {
+              byKind: { '429': 2 },
+              recent: [
+                { executionId: 'exec-a', at: base + 5_000, kind: '429' },
+                { executionId: 'exec-b', at: base + 5_000, kind: '429' },
+              ],
+            },
+          },
+        },
+      },
+    );
+    expect(
+      distinctSnapshot.models[MODEL_KEY]?.failures?.recent.map(
+        (item) => item.executionId,
+      ),
+    ).toEqual(['exec-a', 'exec-b']);
+  });
+
   it('derives trend window size from the selected OTel source and marks incomplete history separately', () => {
     const base = 1_700_000_040_000;
     const largeBucket = makeBucket({
@@ -566,6 +664,102 @@ describe('managed local OTel per-request telemetry integration', () => {
     expect(partialSnapshot.models[MODEL_KEY]?.timingSamples).toHaveLength(150);
     expect(partialSnapshot.timingSamplesTruncated).toBe(true);
     expect(partialSnapshot.timingWindowSize).toBe(150);
+  });
+
+  it('recomputes trend window from adopted sample rows and flags merged totals truncation', () => {
+    const base = 1_700_000_040_000;
+    const modelA = 'model-a';
+    const modelB = 'model-b';
+    const keyA = modelKeyFor(modelA);
+    const keyB = modelKeyFor(modelB);
+    const makeSamples = (offset: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        at: base + offset + i * 1_000,
+        ttftMs: 100,
+        generationMs: 200,
+        outputTokens: 50,
+      }));
+    const stats = makeStats('sess-multi');
+    stats.statistics!.totals = makeBucket({
+      total: 250,
+      success: 250,
+      failed: 0,
+      prompt: 100_000,
+      candidates: 20_000,
+      cached: 50_000,
+    });
+    const modelBucket = makeBucket({
+      total: 125,
+      success: 125,
+      failed: 0,
+      prompt: 50_000,
+      candidates: 10_000,
+      cached: 25_000,
+    });
+    stats.statistics!.models = [
+      {
+        key: keyA,
+        name: modelA,
+        nameTruncated: false,
+        metrics: modelBucket,
+      },
+      {
+        key: keyB,
+        name: modelB,
+        nameTruncated: false,
+        metrics: modelBucket,
+      },
+    ];
+    const multiSnapshot = managedDiagnosticStatsToPanelSnapshot(
+      stats,
+      undefined,
+      {
+        modelTelemetry: {
+          ...makeTelemetry('sess-multi', 1),
+          recordCount: 150,
+          timingSamplesByModel: {
+            [keyA]: makeSamples(0, 75),
+            [keyB]: makeSamples(500, 75),
+          },
+          timingSamplesTruncated: false,
+          failuresByModel: {},
+        },
+      },
+    );
+    expect(multiSnapshot.models[keyA]?.timingSamples).toHaveLength(75);
+    expect(multiSnapshot.models[keyB]?.timingSamples).toHaveLength(75);
+    expect(multiSnapshot.timingSamplesTruncated).toBe(true);
+    expect(multiSnapshot.timingWindowSize).toBe(150);
+
+    const totalsOnlyStats = makeStats('sess-totals-only');
+    totalsOnlyStats.statistics!.totals = makeBucket({
+      total: 250,
+      success: 250,
+      failed: 0,
+      prompt: 100_000,
+      candidates: 20_000,
+      cached: 50_000,
+    });
+    totalsOnlyStats.statistics!.models = [];
+    const totalsOnlySnapshot = managedDiagnosticStatsToPanelSnapshot(
+      totalsOnlyStats,
+      undefined,
+      {
+        modelTelemetry: {
+          ...makeTelemetry('sess-totals-only', 1),
+          recordCount: 250,
+          timingSamplesByModel: {
+            [keyA]: makeSamples(0, 125),
+            [keyB]: makeSamples(500, 125),
+          },
+          timingSamplesTruncated: false,
+          failuresByModel: {},
+        },
+      },
+    );
+    expect(totalsOnlySnapshot.models.totals?.timingSamples).toHaveLength(200);
+    expect(totalsOnlySnapshot.timingSamplesTruncated).toBe(true);
+    expect(totalsOnlySnapshot.timingWindowSize).toBe(200);
   });
 
   it('matches long model names via the stable model key even when the snapshot label is truncated', () => {

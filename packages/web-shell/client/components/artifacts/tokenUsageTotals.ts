@@ -47,6 +47,7 @@ export interface SessionUsageFailures {
   readonly byKind: Record<string, number>;
   /** Most recent failures, oldest first. */
   readonly recent: Array<{
+    readonly executionId?: string;
     readonly at: number;
     readonly kind: string;
     readonly source?: string;

@@ -899,6 +899,7 @@ export function startLLMRequestSpanWithContext(
   registerLocalLlmSpanIdentity(span, {
     ...(sessionId ? { sessionId } : {}),
     ...(options?.executionId ? { executionId: options.executionId } : {}),
+    ...(options?.source ? { source: options.source } : {}),
     promptId,
     model,
   });
@@ -934,15 +935,18 @@ export function endLLMRequestSpan(
     );
     return;
   }
-  if (
-    metadata?.responseModel ||
-    metadata?.executionId ||
-    metadata?.subagentName
-  ) {
+  if (metadata) {
     mergeLocalLlmSpanIdentity(spanCtx.span, {
       ...(metadata.responseModel ? { model: metadata.responseModel } : {}),
       ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
       ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
+      ...(metadata.source ? { source: metadata.source } : {}),
+      cancelled: metadata.cancelled === true,
+      ...(metadata.cancelled === true
+        ? { failureReason: 'cancelled' }
+        : metadata.failureReason
+          ? { failureReason: metadata.failureReason }
+          : {}),
     });
   }
 

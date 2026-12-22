@@ -75,8 +75,13 @@ function readPositiveSafeIntAttr(
   return value;
 }
 
-function resolveRequestSource(attrs: Attributes): OtelLlmRequestSource {
-  const explicit = readStringAttr(attrs, 'llm_request.source');
+function resolveRequestSource(
+  attrs: Attributes,
+  identitySource?: string,
+): OtelLlmRequestSource {
+  const explicit =
+    readIdentityString(identitySource) ??
+    readStringAttr(attrs, 'llm_request.source');
   if (
     explicit === 'main' ||
     explicit === 'compression' ||
@@ -92,8 +97,13 @@ function resolveRequestSource(attrs: Attributes): OtelLlmRequestSource {
   return 'other';
 }
 
-function resolveRequestOutcome(attrs: Attributes): OtelLlmRequestOutcome {
+function resolveRequestOutcome(
+  attrs: Attributes,
+  identityCancelled?: boolean,
+): OtelLlmRequestOutcome {
+  if (identityCancelled === true) return 'cancelled';
   if (attrs['success'] === true) return 'success';
+  if (identityCancelled === false) return 'error';
   if (readStringAttr(attrs, 'failure_reason') === 'cancelled') {
     return 'cancelled';
   }
@@ -163,14 +173,16 @@ export function spanToOtelLlmRequestRecord(
   const errorStatusCode = readPositiveSafeIntAttr(attrs, 'error_status_code');
   const errorType =
     readStringAttr(attrs, 'error_type') ?? readStringAttr(attrs, 'error.type');
-  const failureReason = readStringAttr(attrs, 'failure_reason');
+  const failureReason =
+    readIdentityString(identity?.failureReason) ??
+    readStringAttr(attrs, 'failure_reason');
 
   return {
     v: 1,
     executionId,
     sessionId,
     ...(promptId ? { promptId } : {}),
-    source: resolveRequestSource(attrs),
+    source: resolveRequestSource(attrs, identity?.source),
     ...(subagentName ? { subagentName } : {}),
     model,
     startedAt,
@@ -179,7 +191,7 @@ export function spanToOtelLlmRequestRecord(
     ...(ttftMs !== undefined ? { ttftMs } : {}),
     ...(generationMs !== undefined ? { generationMs } : {}),
     ...(firstVisibleOffsetMs !== undefined ? { firstVisibleOffsetMs } : {}),
-    outcome: resolveRequestOutcome(attrs),
+    outcome: resolveRequestOutcome(attrs, identity?.cancelled),
     ...(attempt !== undefined ? { attempt } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),

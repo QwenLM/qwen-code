@@ -66,6 +66,7 @@ export interface AggregatedTimingSample {
 }
 
 export interface AggregatedFailureSample {
+  executionId: string;
   at: number;
   kind: string;
   source?: string;
@@ -304,6 +305,7 @@ export function aggregatePerRequestTelemetry(
       pushCapped(
         modelFailures.recent,
         {
+          executionId: record.executionId,
           at: record.at,
           kind,
           ...(record.subagentName ? { source: record.subagentName } : {}),

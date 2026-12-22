@@ -354,6 +354,7 @@ function bucketFailures(
   const recentFailures = recent
     .filter((call) => call.outcome === 'error' && matches(call.modelKey))
     .map((call) => ({
+      executionId: call.executionId,
       at: call.at,
       kind:
         call.statusCode !== null
@@ -963,6 +964,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     base: SessionUsageModelMetrics['failures'] | undefined,
     incomingByKind: Readonly<Record<string, number>>,
     incomingRecent: ReadonlyArray<{
+      executionId?: string;
       at: number;
       kind: string;
       source?: string;
@@ -979,13 +981,26 @@ export function managedDiagnosticStatsToPanelSnapshot(
         : { ...(base?.byKind ?? {}) };
     const recentByKey = new Map<
       string,
-      { at: number; kind: string; source?: string }
+      {
+        executionId?: string;
+        at: number;
+        kind: string;
+        source?: string;
+      }
     >();
-    for (const item of [...(base?.recent ?? []), ...incomingRecent]) {
-      recentByKey.set(`${item.at}|${item.kind}|${item.source ?? ''}`, {
-        ...item,
-      });
-    }
+    const putRecent = (item: {
+      executionId?: string;
+      at: number;
+      kind: string;
+      source?: string;
+    }) => {
+      const key = item.executionId
+        ? `exec:${item.executionId}`
+        : `sample:${item.at}|${item.kind}|${item.source ?? ''}`;
+      recentByKey.set(key, { ...item });
+    };
+    for (const item of base?.recent ?? []) putRecent(item);
+    for (const item of incomingRecent) putRecent(item);
     const recent = Array.from(recentByKey.values())
       .sort((left, right) => left.at - right.at)
       .slice(-50);
@@ -993,6 +1008,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
   };
 
   let enrichedTimingFromTelemetry = false;
+  let mergedTotalsTimingTruncated = false;
   if (usableModelTelemetry) {
     const modelEntries = Object.entries(models);
     for (const [modelKey, modelRow] of modelEntries) {
@@ -1000,21 +1016,25 @@ export function managedDiagnosticStatsToPanelSnapshot(
       let nextFailures: SessionUsageModelMetrics['failures'] | undefined;
 
       if (modelKey === 'totals') {
-        const mergedSamples = Object.values(
+        const allMergedSamples = Object.values(
           usableModelTelemetry.timingSamplesByModel,
         )
           .flat()
-          .sort((a, b) => a.at - b.at)
-          .slice(-200);
+          .sort((a, b) => a.at - b.at);
+        const mergedSamples = allMergedSamples.slice(-200);
         if (
           mergedSamples.length > 0 &&
           mergedSamples.length >= (modelRow.timingSamples?.length ?? 0)
         ) {
           nextTimingSamples = mergedSamples.map((sample) => ({ ...sample }));
           enrichedTimingFromTelemetry = true;
+          if (allMergedSamples.length > mergedSamples.length) {
+            mergedTotalsTimingTruncated = true;
+          }
         }
         const mergedByKind: Record<string, number> = {};
         const mergedRecent: Array<{
+          executionId?: string;
           at: number;
           kind: string;
           source?: string;
@@ -1089,25 +1109,27 @@ export function managedDiagnosticStatsToPanelSnapshot(
   const telemetryCoversAllRequests =
     usableModelTelemetry !== undefined &&
     usableModelTelemetry.recordCount >= totals.requests.total;
+  const adoptedTimingSampleCount = Object.values(models).reduce(
+    (sum, row) =>
+      sum + (row.api.totalRequests > 0 ? (row.timingSamples?.length ?? 0) : 0),
+    0,
+  );
   let timingTruncationFields: {
     timingSamplesTruncated?: true;
     timingWindowSize?: number;
   } = {};
   if (enrichedTimingFromTelemetry && usableModelTelemetry) {
-    const sampleCounts = Object.values(
-      usableModelTelemetry.timingSamplesByModel,
-    ).map((samples) => samples.length);
-    const windowSize = usableModelTelemetry.timingSamplesTruncated
-      ? 200
-      : Math.max(0, ...sampleCounts);
     if (
       usableModelTelemetry.timingSamplesTruncated ||
+      mergedTotalsTimingTruncated ||
       !telemetryCoversAllRequests
     ) {
       timingTruncationFields = {
         timingSamplesTruncated: true,
         timingWindowSize:
-          windowSize > 0 ? windowSize : statistics.recent.length,
+          adoptedTimingSampleCount > 0
+            ? adoptedTimingSampleCount
+            : statistics.recent.length,
       };
     }
   } else if (statistics.samplesTruncated) {

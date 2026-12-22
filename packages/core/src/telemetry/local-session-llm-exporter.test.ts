@@ -386,6 +386,50 @@ describe('local-session-llm-exporter', () => {
     }
   });
 
+  it('preserves original source and cancellation state when attribute limits truncate them', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-short-'));
+    dirsToCleanup.push(dir);
+    const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+    process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '8';
+    try {
+      await initializeTelemetry(
+        createRuntimeConfig({
+          getTelemetryEnabled: () => false,
+          getLocalSessionTraceDir: () => dir,
+        }),
+      );
+      const { span } = startLLMRequestSpanWithContext(
+        'mock-model',
+        'prompt-short',
+        {
+          sessionId: 's1',
+          executionId: 'exec-source-cancel',
+          source: 'compression',
+        },
+      );
+      endLLMRequestSpan(span, {
+        success: false,
+        cancelled: true,
+        durationMs: 50,
+      });
+      await forceFlushTraces();
+      const { records } = await readLocalSessionLlmRecords(dir, 's1');
+      expect(records).toHaveLength(1);
+      expect(records[0]).toMatchObject({
+        executionId: 'exec-source-cancel',
+        source: 'compression',
+        outcome: 'cancelled',
+        failureReason: 'cancelled',
+      });
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+      } else {
+        process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = prevLimit;
+      }
+    }
+  });
+
   it('initializes local-only OTel SDK and flushes real LLM request spans to session JSONL', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-sdk-'));
     dirsToCleanup.push(dir);

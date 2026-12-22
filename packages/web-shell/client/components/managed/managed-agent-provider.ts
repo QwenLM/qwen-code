@@ -209,6 +209,7 @@ export interface ManagedSessionModelTelemetry {
       {
         readonly byKind: Readonly<Record<string, number>>;
         readonly recent: ReadonlyArray<{
+          readonly executionId?: string;
           readonly at: number;
           readonly kind: string;
           readonly source?: string;

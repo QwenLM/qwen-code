@@ -232,7 +232,13 @@ describe('request-telemetry-aggregation', () => {
     const maxKey = managedModelTelemetryKey('qwen3-max');
     expect(aggregate.failuresByModel[coderKey]).toEqual({
       byKind: { '429': 1 },
-      recent: [{ at: baseMinute + 1_200, kind: '429' }],
+      recent: [
+        {
+          executionId: 'exec-1-429',
+          at: baseMinute + 1_200,
+          kind: '429',
+        },
+      ],
     });
     expect(aggregate.timingSamplesByModel[coderKey]).toHaveLength(1);
     expect(aggregate.timingSamplesByModel[maxKey]).toHaveLength(1);

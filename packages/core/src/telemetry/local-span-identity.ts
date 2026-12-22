@@ -10,6 +10,9 @@ export interface LocalLlmSpanIdentity {
   readonly promptId?: string;
   readonly model?: string;
   readonly subagentName?: string;
+  readonly source?: string;
+  readonly cancelled?: boolean;
+  readonly failureReason?: string;
 }
 
 const identityBySpan = new WeakMap<object, LocalLlmSpanIdentity>();
@@ -26,7 +29,7 @@ export function mergeLocalLlmSpanIdentity(
   patch: LocalLlmSpanIdentity,
 ): void {
   const existing = identityBySpan.get(span);
-  const next: Record<string, string> = {};
+  const next: Record<string, unknown> = {};
   if (existing) {
     for (const [key, value] of Object.entries(existing)) {
       if (value !== undefined) next[key] = value;
