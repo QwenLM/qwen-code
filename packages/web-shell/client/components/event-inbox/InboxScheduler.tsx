@@ -252,7 +252,7 @@ export function InboxScheduler({
       setView(saved);
       setEditing(false);
       setNotice('saved');
-      await load(signal, filter);
+      await load(signal, filter, item?.id);
     });
   }
   function decide(choice: DaemonInboxCaseChoice['choice']) {
@@ -348,7 +348,7 @@ export function InboxScheduler({
               <Button
                 size="sm"
                 variant="outline"
-                disabled={busy}
+                disabled={busy || editing}
                 onClick={() => save({ ...view.settings, mode: 'off' })}
               >
                 {label('pause')}
