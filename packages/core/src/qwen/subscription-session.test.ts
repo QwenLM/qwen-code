@@ -10,6 +10,7 @@ import path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { QwenSubscriptionSession } from './subscription-session.js';
+import { resolveVideoGenerationModel } from '../models/video-generation-capability.js';
 import { ModelsConfig } from '../models/modelsConfig.js';
 import { AuthType } from '../core/contentGenerator.js';
 import { SubscriptionOAuthError } from './subscription-oauth-client.js';
@@ -107,6 +108,81 @@ function sceneResponse(data: unknown, status = 200) {
   };
 }
 
+it('fetches usage with a single token refresh and keeps exhausted balances', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const usage = { remainingPercent: 0, lowCredits: { zeroCredits: true } };
+  modelFetch
+    .mockResolvedValueOnce(modelResponse([], 401))
+    .mockResolvedValueOnce({
+      kind: 'response',
+      status: 200,
+      body: Buffer.from(JSON.stringify({ ...usage, email: user.email })),
+    });
+  await expect(session.getUsage()).resolves.toEqual(usage);
+  expect(client.refreshToken).toHaveBeenCalledTimes(1);
+  expect(modelFetch).toHaveBeenCalledTimes(2);
+  expect(modelFetch).toHaveBeenLastCalledWith(
+    'https://api.qwen.ai/api/v1/usage',
+    expect.objectContaining({
+      maxRedirects: 0,
+      headers: expect.objectContaining({
+        Authorization: `Bearer ${rotated.access_token}`,
+      }),
+    }),
+  );
+});
+
+it('discards usage when the account changes during the request', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  modelFetch.mockImplementationOnce(async () => {
+    await session.signIn(() => {});
+    return {
+      kind: 'response',
+      status: 200,
+      body: Buffer.from('{"remainingPercent":80}'),
+    };
+  });
+  await expect(session.getUsage()).rejects.toMatchObject({
+    code: 'session_changed',
+  });
+});
+
+it('does not infer video generation from input_modalities, prior settings or another login', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const selector = 'qwen-subscription:movie';
+  const persisted = {
+    'qwen-subscription': [
+      {
+        id: 'movie',
+        subscriptionScenes: ['video' as const],
+        baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      },
+    ],
+  };
+  modelFetch.mockResolvedValueOnce(sceneResponse({ video: [{ id: 'movie' }] }));
+  await session.getScenes();
+  expect(resolveVideoGenerationModel(persisted, selector)?.model).toBe('movie');
+  modelFetch.mockResolvedValueOnce(
+    sceneResponse({ vision: [{ id: 'movie', input_modalities: ['video'] }] }),
+  );
+  await session.getScenes();
+  expect(resolveVideoGenerationModel(persisted, selector)).toBeUndefined();
+  modelFetch.mockResolvedValueOnce(sceneResponse({ video: [{ id: 'movie' }] }));
+  await session.getScenes();
+  modelFetch.mockResolvedValueOnce(
+    sceneResponse({ video: [{ id: '' }], image: [{ id: 'image' }] }),
+  );
+  expect((await session.getScenes()).scenes.image).toEqual([{ id: 'image' }]);
+  expect(resolveVideoGenerationModel(persisted, selector)).toBeUndefined();
+  modelFetch.mockResolvedValueOnce(sceneResponse({ video: [{ id: 'movie' }] }));
+  await session.getScenes();
+  await session.signOut();
+  expect(resolveVideoGenerationModel(persisted, selector)).toBeUndefined();
+});
+
 it('persists both catalogs and restores them without a startup request', async () => {
   const session = new QwenSubscriptionSession();
   await session.signIn(() => {});
@@ -118,6 +194,10 @@ it('persists both catalogs and restores them without a startup request', async (
   });
   const scenes = {
     image: [{ id: 'image-model', display_name: 'Image' }],
+    video: [
+      { id: 'video-alias', input_modalities: ['text', 'image'] },
+      { id: 'chat-model' },
+    ],
     voice: [{ id: 'future-asr' }],
   };
   modelFetch.mockResolvedValue(sceneResponse(scenes));
@@ -147,6 +227,40 @@ it('persists both catalogs and restores them without a startup request', async (
   expect(restored.hasSubscriptionCatalog()).toBe(true);
   expect(restored.hasSubscriptionCatalog('image')).toBe(true);
   expect(restored.getSubscriptionModelIds()).toEqual(['chat-model']);
+  expect(restored.getSubscriptionModelIds('video')).toEqual([
+    'video-alias',
+    'chat-model',
+  ]);
+  expect(
+    restored.getAvailableModelsForAuthType(AuthType.QWEN_SUBSCRIPTION),
+  ).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: 'video-alias',
+        subscriptionScenes: ['video'],
+        subscriptionChatModel: false,
+      }),
+      expect.objectContaining({
+        id: 'chat-model',
+        subscriptionScenes: ['video'],
+        subscriptionChatModel: true,
+      }),
+    ]),
+  );
+  expect(restored.getAvailableModels().map((m) => m.id)).toEqual([
+    'chat-model',
+  ]);
+  const selector = 'qwen-subscription:video-alias';
+  expect(resolveVideoGenerationModel({}, selector)).toEqual({
+    model: 'video-alias',
+    baseUrl: 'https://api.qwen.ai/api/v1',
+    videoProtocol: 'dashscope-video',
+    subscriptionIdentity: credentials.revision,
+    inputModalities: ['text', 'image'],
+  });
+  expect(
+    resolveVideoGenerationModel({}, selector + '\0https://other.example'),
+  ).toBeUndefined();
   expect(restored.getSubscriptionModelIds('image')).toEqual(['image-model']);
   expect(modelFetch).toHaveBeenCalledTimes(3);
 });
@@ -539,6 +653,44 @@ it('validates thinking strengths without rejecting unknown levels', async () => 
   });
   modelFetch.mockResolvedValue(modelResponse(catalog.models));
   await session.getModels();
+});
+
+it('keeps the latest default paired with its levels across both cached catalogs', async () => {
+  const session = new QwenSubscriptionSession();
+  await session.signIn(() => {});
+  const row = {
+    id: 'shared',
+    thinking_strength: [
+      { level: 'low', budget_tokens: 4096 },
+      { level: 'high', budget_tokens: 131072 },
+    ],
+  };
+  modelFetch
+    .mockResolvedValueOnce(sceneResponse({ fast: [row] }))
+    .mockResolvedValueOnce(sceneResponse([{ ...row, default_effort: 'high' }]));
+  await session.getScenes();
+  await session.getModels();
+  modelFetch.mockResolvedValueOnce(sceneResponse({}, 503));
+  expect(await new QwenSubscriptionSession().getScenes()).toMatchObject({
+    cached: true,
+    scenes: { fast: [{ ...row, default_effort: 'high' }] },
+  });
+  modelFetch
+    .mockResolvedValueOnce(
+      sceneResponse({ fast: [{ ...row, default_effort: 'low' }] }),
+    )
+    .mockResolvedValueOnce(modelResponse([], 503));
+  await session.getScenes();
+  expect(await session.getModels()).toMatchObject({
+    cached: true,
+    modelMetadata: [{ id: 'shared', defaultEffort: 'low' }],
+  });
+  modelFetch.mockResolvedValueOnce(
+    sceneResponse([{ ...row, default_effort: 'future' }]),
+  );
+  expect((await session.getModels()).modelMetadata).toEqual([
+    { id: 'shared', thinkingStrength: row.thinking_strength },
+  ]);
 });
 
 it('retains scene thinking strengths in the directory cache', async () => {

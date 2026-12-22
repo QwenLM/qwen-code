@@ -1344,7 +1344,7 @@ jobs:
           # Run changed/related tests for the packages this fix touches.
           # Full rationale → qwen-autofix.md#af-013
           CHANGED_PKGS="$(git diff --name-only "origin/main...${BRANCH}" \
-            | bash "${RUNNER_TEMP}/resolve-owning-packages.sh")"
+            | bash "${RUNNER_TEMP}/resolve-owning-packages.sh" --tests)"
           if [[ -z "${CHANGED_PKGS}" ]]; then
             echo 'No package changes detected; skipping package tests.'
           else
