@@ -171,9 +171,11 @@ export function buildModelTriggerTooltip(
   label: string,
   health: WebShellModelRouteHealth | undefined,
   language: string,
+  pendingNotice?: string,
 ): string {
-  if (!isAlertingModelHealth(health)) return label;
-  return `${label} · ${formatModelHealthCompact(health, language)}`;
+  const base = pendingNotice ? `${label} · ${pendingNotice}` : label;
+  if (!isAlertingModelHealth(health)) return base;
+  return `${base} · ${formatModelHealthCompact(health, language)}`;
 }
 
 export function buildModelTriggerTitle(
@@ -231,6 +233,8 @@ export const ModelTriggerButton = forwardRef<
     ariaLabel: string;
     chipLabel: string;
     displayText: string;
+    pendingLabel?: string;
+    pendingNotice?: string;
     showModelLabel: boolean;
     icon: ReactNode;
     health: WebShellModelRouteHealth | undefined;
@@ -241,6 +245,8 @@ export const ModelTriggerButton = forwardRef<
     ariaLabel,
     chipLabel,
     displayText,
+    pendingLabel,
+    pendingNotice,
     showModelLabel,
     icon,
     health,
@@ -249,19 +255,53 @@ export const ModelTriggerButton = forwardRef<
   },
   ref,
 ) {
+  const fullAria = pendingNotice
+    ? `${ariaLabel} · ${pendingNotice}`
+    : ariaLabel;
+  const fullChip = pendingNotice
+    ? `${chipLabel} · ${pendingNotice}`
+    : chipLabel;
   return (
     <button
       ref={ref}
       {...rest}
       data-web-shell-model-button
       data-web-shell-toolbar-popover-trigger
-      aria-label={ariaLabel}
-      title={buildModelTriggerTitle(chipLabel, health, language)}
+      data-web-shell-model-pending-trigger={pendingLabel ? '' : undefined}
+      aria-label={fullAria}
+      title={buildModelTriggerTitle(fullChip, health, language)}
     >
       <span className={styles.toolBtnModelIcon}>{icon}</span>
       <ModelTriggerHealthDot health={health} />
+      {!showModelLabel && pendingLabel && (
+        <span
+          className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+          data-web-shell-model-pending-indicator
+          aria-hidden="true"
+        />
+      )}
       {showModelLabel && (
-        <span className={styles.toolBtnText}>{displayText}</span>
+        <span className={styles.toolBtnText}>
+          {pendingLabel ? (
+            <>
+              <span className="truncate">{displayText}</span>
+              <span
+                className="ml-1 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              >
+                →
+              </span>
+              <span
+                className="ml-1 truncate text-muted-foreground"
+                data-web-shell-model-pending-indicator
+              >
+                {pendingLabel}
+              </span>
+            </>
+          ) : (
+            displayText
+          )}
+        </span>
       )}
       <span className={styles.toolBtnArrow}>
         <ChevronDownIcon />

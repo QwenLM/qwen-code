@@ -4227,10 +4227,9 @@ export const ZH: Messages = {
 
   'model.setVision': '设置视觉模型',
   'model.switch': '切换模型',
-  'model.thisSession': '默认仅切换当前会话',
   'model.afterTurn': '本轮结束后切换',
-  'model.alsoDefault': (v) => `同时设为默认模型（${v?.scope}）`,
   'model.pending': (v) => `下轮生效：${v?.model}`,
+  'model.cancelPending': '撤销切换',
   'model.unknown': '未知',
   'resume.current': '当前',
   'resume.activePrompt': '正在运行',

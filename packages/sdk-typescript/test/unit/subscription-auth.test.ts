@@ -126,12 +126,11 @@ describe('Subscription transport', () => {
     ).toEqual([{}, { settingsScope: 'provider' }]);
   });
 
-  it('sends boundary and scope metadata and fails closed on legacy cancellation', async () => {
+  it('sends turn-boundary metadata and fails closed on legacy cancellation', async () => {
     const { client, fetch } = clientWith(200, {});
     await client.setSessionModel('s', 'a', 'c', {
-      persistDefault: true,
+      persistDefault: false,
       atTurnBoundary: true,
-      defaultScope: 'Workspace',
     });
     await client.setSessionModel('s', 'a', 'c', {
       persistDefault: false,
@@ -144,9 +143,8 @@ describe('Subscription transport', () => {
       {
         modelId: 'a',
         _meta: {
-          'qwen.session.modelPersistDefault': true,
+          'qwen.session.modelPersistDefault': false,
           modelAtTurnBoundary: true,
-          modelDefaultScope: 'Workspace',
         },
       },
       {

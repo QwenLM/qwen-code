@@ -10,17 +10,11 @@ export function selectSessionModel(
     session.sessionId,
     modelId,
     session.clientId,
-    selection.defaultScope
-      ? {
-          persistDefault: true,
-          atTurnBoundary: true,
-          defaultScope: selection.defaultScope,
-        }
-      : {
-          persistDefault: false,
-          atTurnBoundary: true,
-          cancelPending: selection.cancelPending,
-        },
+    {
+      persistDefault: false,
+      atTurnBoundary: true,
+      cancelPending: selection.cancelPending,
+    },
   );
 }
 
@@ -30,10 +24,7 @@ export function readModelBoundary(
   previous?: DaemonConnectionState['modelBoundary'],
 ): DaemonConnectionState['modelBoundary'] {
   if (!value || typeof value !== 'object') return undefined;
-  const { revision, id, modelId, defaultScope, epoch } = value as Record<
-    string,
-    unknown
-  >;
+  const { revision, id, modelId, epoch } = value as Record<string, unknown>;
   if (typeof revision !== 'number') return undefined;
   if (
     previous?.sessionId === sessionId &&
@@ -47,9 +38,5 @@ export function readModelBoundary(
     epoch: typeof epoch === 'string' ? epoch : undefined,
     id: typeof id === 'string' ? id : undefined,
     modelId: typeof modelId === 'string' ? modelId : undefined,
-    defaultScope:
-      defaultScope === 'User' || defaultScope === 'Workspace'
-        ? defaultScope
-        : undefined,
   };
 }

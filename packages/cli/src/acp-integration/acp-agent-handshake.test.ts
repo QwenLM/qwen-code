@@ -171,7 +171,7 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       experimental.generatedUi = false;
       await expect(context()).resolves.toMatchObject({
         sessionId: 'ui-owner-session',
-        state: { _meta: { generatedUi, modelDefaultScope: 'User' } },
+        state: { _meta: { generatedUi } },
       });
       effectiveGeneratedUi = {
         version: 1,

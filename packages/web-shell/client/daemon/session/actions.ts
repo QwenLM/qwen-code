@@ -2688,7 +2688,7 @@ export function createDaemonSessionActions({
                   status.state['modelBoundary'],
                   current.modelBoundary,
                 ),
-                ...(current.context
+                ...(readOnly && current.context
                   ? {
                       context: {
                         ...current.context,
@@ -2696,13 +2696,9 @@ export function createDaemonSessionActions({
                           ...current.context.state,
                           _meta: {
                             ...current.context.state._meta,
-                            ...(readOnly && {
-                              authType: status.state._meta?.['authType'],
-                            }),
-                            modelDefaultScope:
-                              status.state._meta?.['modelDefaultScope'],
+                            authType: status.state._meta?.['authType'],
                           },
-                          ...(readOnly && { models: status.state.models }),
+                          models: status.state.models,
                         },
                       },
                     }

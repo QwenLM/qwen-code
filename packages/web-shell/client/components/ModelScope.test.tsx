@@ -8,65 +8,104 @@ import {
   modelScopeProps,
   useModelScope,
 } from './ModelScope';
+import {
+  buildModelTriggerTooltip,
+  ModelTriggerButton,
+} from './ModelHealthBadge';
 import { readModelBoundary } from '../daemon/session/model-selection';
 import { normalizeDaemonEvent } from '@qwen-code/sdk/daemon';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
-describe('model selection scope', () => {
-  it('keeps the default opt-in local to one pick and one session', () => {
+describe('model selection scope and turn boundary', () => {
+  it('renders nothing in idle picker state and shows busy hint or pending cancel row inside the picker', () => {
     const onSelect = vi.fn();
-    function Picker({ sessionId }: { sessionId: string }) {
-      const { scopeControl, selectModel, pendingModel } = useModelScope(
-        {
-          busy: true,
-          defaultScope: 'Workspace',
-          pending: { sessionId, revision: 1, id: 'token', modelId: 'b' },
-        },
-        { sessionId },
-        true,
-        onSelect,
-        [{ id: 'b', label: 'Beta' }],
-        false,
-      );
+    function Picker({
+      busy,
+      pending,
+    }: {
+      busy: boolean;
+      pending?: {
+        sessionId: string;
+        revision: number;
+        id?: string;
+        modelId?: string;
+      };
+    }) {
+      const { scopeControl, selectModel, pendingLabel, pendingNotice } =
+        useModelScope(
+          { busy, pending },
+          onSelect,
+          [{ id: 'b', label: 'Beta' }],
+          false,
+        );
       return (
         <>
-          {scopeControl}
+          {scopeControl ?? <span data-no-scope />}
+          <span data-pending-label>{pendingLabel ?? ''}</span>
+          <span data-pending-notice>{pendingNotice ?? ''}</span>
           <button data-pick onClick={() => selectModel('x')}>
             X
           </button>
-          {pendingModel}
         </>
       );
     }
     const container = document.createElement('div');
     const root = createRoot(container);
-    const render = (sessionId: string) =>
+    const render = (
+      busy: boolean,
+      pending?: {
+        sessionId: string;
+        revision: number;
+        id?: string;
+        modelId?: string;
+      },
+    ) =>
       act(() => {
         root.render(
           <I18nProvider language="zh-CN">
-            <Picker sessionId={sessionId} />
+            <Picker busy={busy} pending={pending} />
           </I18nProvider>,
         );
       });
     const click = (query: string) =>
       act(() => container.querySelector<HTMLButtonElement>(query)!.click());
     try {
-      render('a');
-      expect(container.textContent).toContain('同时设为默认模型（Workspace）');
+      // Idle with boundary support: zero extra UI inside the picker.
+      render(false, { sessionId: 'a', revision: 0 });
+      expect(
+        container.querySelector('[data-web-shell-model-scope]'),
+      ).toBeNull();
+      expect(container.querySelector('[data-no-scope]')).not.toBeNull();
+      expect(container.querySelector('[role=checkbox]')).toBeNull();
+
+      // Busy without boundary support (legacy daemon): no misleading hint.
+      render(true, undefined);
+      expect(
+        container.querySelector('[data-web-shell-model-scope]'),
+      ).toBeNull();
+
+      // Busy with boundary support and no pending intent: single-line hint.
+      render(true, { sessionId: 'a', revision: 0 });
+      expect(container.textContent).toContain('本轮结束后切换');
+      expect(
+        container.querySelector('[data-web-shell-model-pending]'),
+      ).toBeNull();
+
+      // Pending intent: compact status + cancel action inside picker, plus trigger label.
+      render(true, { sessionId: 'a', revision: 1, id: 'token', modelId: 'b' });
       expect(container.textContent).toContain('下轮生效：Beta');
-      click('[data-pick]');
-      click('[role=checkbox]');
-      click('[data-pick]');
-      click('[data-pick]');
-      click('[role=checkbox]');
-      render('b');
+      expect(container.textContent).toContain('撤销切换');
+      expect(container.querySelector('[data-pending-label]')?.textContent).toBe(
+        'Beta',
+      );
+      expect(
+        container.querySelector('[data-pending-notice]')?.textContent,
+      ).toBe('下轮生效：Beta');
+
       click('[data-pick]');
       click('[data-web-shell-model-pending] button');
       expect(onSelect.mock.calls).toEqual([
-        ['x'],
-        ['x', { defaultScope: 'Workspace' }],
-        ['x'],
         ['x'],
         ['b', { cancelPending: 'token' }],
       ]);
@@ -74,17 +113,31 @@ describe('model selection scope', () => {
       act(() => root.unmount());
     }
   });
-  it('hides scope controls when the daemon does not report the boundary capability', () => {
+
+  it('tracks in-flight pending cancellation via scopeBusy so the popover stays open until settlement', async () => {
+    let finish!: () => void;
+    const onSelect = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          finish = () => resolve(true);
+        }),
+    );
     function Picker() {
-      const { scopeControl } = useModelScope(
-        { busy: true },
-        undefined,
-        false,
-        vi.fn(),
-        [],
+      const { scopeControl, scopeBusy } = useModelScope(
+        {
+          busy: true,
+          pending: { sessionId: 'a', revision: 1, id: 'token', modelId: 'b' },
+        },
+        onSelect,
+        [{ id: 'b', label: 'Beta' }],
         false,
       );
-      return <>{scopeControl ?? <span data-no-scope />}</>;
+      return (
+        <>
+          {scopeControl}
+          <span data-scope-busy>{String(scopeBusy)}</span>
+        </>
+      );
     }
     const container = document.createElement('div');
     const root = createRoot(container);
@@ -96,14 +149,101 @@ describe('model selection scope', () => {
           </I18nProvider>,
         );
       });
+      expect(container.querySelector('[data-scope-busy]')?.textContent).toBe(
+        'false',
+      );
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-model-pending] button',
+          )!
+          .click(),
+      );
+      expect(container.querySelector('[data-scope-busy]')?.textContent).toBe(
+        'true',
+      );
       expect(
-        container.querySelector('[data-web-shell-model-scope]'),
-      ).toBeNull();
-      expect(container.querySelector('[data-no-scope]')).not.toBeNull();
+        container.querySelector<HTMLButtonElement>(
+          '[data-web-shell-model-pending] button',
+        )!.disabled,
+      ).toBe(true);
+      await act(async () => {
+        finish();
+        await Promise.resolve();
+      });
+      expect(container.querySelector('[data-scope-busy]')?.textContent).toBe(
+        'false',
+      );
     } finally {
       act(() => root.unmount());
     }
   });
+
+  it('shows inline pending target on desktop trigger and compact dot on icon-only mobile trigger', () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    try {
+      act(() => {
+        root.render(
+          <ModelTriggerButton
+            ariaLabel="Select Model: Alpha"
+            chipLabel="Alpha"
+            displayText="Alpha"
+            pendingLabel="Beta"
+            pendingNotice="Next turn: Beta"
+            showModelLabel
+            icon={<span />}
+            health={undefined}
+            language="en"
+          />,
+        );
+      });
+      const desktopBtn = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      expect(
+        desktopBtn.hasAttribute('data-web-shell-model-pending-trigger'),
+      ).toBe(true);
+      expect(desktopBtn.getAttribute('aria-label')).toBe(
+        'Select Model: Alpha · Next turn: Beta',
+      );
+      expect(desktopBtn.getAttribute('title')).toBe('Alpha · Next turn: Beta');
+      expect(
+        buildModelTriggerTooltip('Alpha', undefined, 'en', 'Next turn: Beta'),
+      ).toBe('Alpha · Next turn: Beta');
+      expect(
+        desktopBtn.querySelector('[data-web-shell-model-pending-indicator]')
+          ?.textContent,
+      ).toBe('Beta');
+
+      act(() => {
+        root.render(
+          <ModelTriggerButton
+            ariaLabel="Select Model: Alpha"
+            chipLabel="Alpha"
+            displayText="Alpha"
+            pendingLabel="Beta"
+            pendingNotice="Next turn: Beta"
+            showModelLabel={false}
+            icon={<span />}
+            health={undefined}
+            language="en"
+          />,
+        );
+      });
+      const mobileBtn = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-model-button]',
+      )!;
+      const dot = mobileBtn.querySelector(
+        '[data-web-shell-model-pending-indicator]',
+      );
+      expect(dot).not.toBeNull();
+      expect(dot?.textContent).toBe('');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
+
   it('reports queued switches only when the daemon returned a pending intent', () => {
     expect(
       isQueuedModelSwitch({
@@ -116,6 +256,7 @@ describe('model selection scope', () => {
     expect(isQueuedModelSwitch({ _meta: { qwenModelSwitch: {} } })).toBe(false);
     expect(isQueuedModelSwitch(undefined)).toBe(false);
   });
+
   it('normalizes pending model events without adding transcript debug output', () => {
     expect(
       normalizeDaemonEvent({
@@ -131,7 +272,8 @@ describe('model selection scope', () => {
       } as Parameters<typeof normalizeDaemonEvent>[0]),
     ).toEqual([]);
   });
-  it('rejects stale pending snapshots and does not infer a scope from a workspace', () => {
+
+  it('rejects stale pending snapshots and binds boundary state to the active session', () => {
     const cleared = { sessionId: 'a', epoch: 'old', revision: 2 };
     expect(
       readModelBoundary(
@@ -154,22 +296,16 @@ describe('model selection scope', () => {
     );
     expect(
       modelScopeProps({ ...connection, modelBoundary: cleared }, false)
-        .modelScope?.defaultScope,
-    ).toBeUndefined();
+        .modelScope?.pending,
+    ).toEqual(cleared);
     expect(
       modelScopeProps(
         {
           ...connection,
-          modelBoundary: cleared,
-          context: {
-            v: 1,
-            sessionId: 'a',
-            workspaceCwd: '/w',
-            state: { _meta: { modelDefaultScope: 'User' } },
-          },
+          modelBoundary: { sessionId: 'other', epoch: 'old', revision: 3 },
         },
         false,
-      ).modelScope?.defaultScope,
-    ).toBe('User');
+      ).modelScope?.pending,
+    ).toBeUndefined();
   });
 });

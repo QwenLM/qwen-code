@@ -41,16 +41,16 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.session.setModel).not.toHaveBeenCalled();
   });
-  it('uses the selected default scope and waits for the exact selector', async () => {
+  it('keeps selections session-scoped and waits for the exact confirmed selector', async () => {
     const h = createModelRefreshHarness();
     const setSessionModel = vi.fn().mockResolvedValue({});
     Object.assign(h.session.client, { setSessionModel });
-    await h.actions.setModel('new-model', { defaultScope: 'User' });
+    await h.actions.setModel('new-model', {});
     expect(setSessionModel).toHaveBeenCalledWith(
       'session-a',
       'new-model',
       h.session.clientId,
-      { persistDefault: true, defaultScope: 'User', atTurnBoundary: true },
+      { persistDefault: false, atTurnBoundary: true, cancelPending: undefined },
     );
     expect(h.getConnection().currentModel).toBe('old-model');
     h.context.state.models = { currentModelId: 'new-model' };

@@ -2771,10 +2771,8 @@ export const ChatEditor = memo(
       modelRoutes,
     );
     const modelItems = guardModelItems(shortcutItems, rowBlocked, currentModel);
-    const { scopeControl, selectModel, pendingModel } = useModelScope(
+    const scope = useModelScope(
       modelScope,
-      modelPickerScope,
-      modelDropdownOpen,
       onSelectModel,
       modelItems,
       modelControlsDisabled,
@@ -2784,7 +2782,7 @@ export const ChatEditor = memo(
       currentModel,
       reasoning,
       disabled: modelControlsDisabled,
-      onModel: selectModel,
+      onModel: scope.selectModel,
       onEffort: onSelectReasoningEffort,
       open: modelDropdownOpen,
       close: () => {
@@ -2792,11 +2790,12 @@ export const ChatEditor = memo(
         if (!mobileModelSheet) core.focus();
       },
     });
+    const modelBusy = choices.busy || scope.scopeBusy;
     useEffect(() => {
-      if (modelControlsDisabled && !choices.busy && !mobileModelSheet) {
+      if (modelControlsDisabled && !modelBusy && !mobileModelSheet) {
         closePickers();
       }
-    }, [modelControlsDisabled, choices.busy, mobileModelSheet, closePickers]);
+    }, [modelControlsDisabled, modelBusy, mobileModelSheet, closePickers]);
     const [internalActiveContextMenu, setInternalActiveContextMenu] = useState<
       'workspace' | 'git' | 'branch' | null
     >(null);
@@ -4349,7 +4348,7 @@ export const ChatEditor = memo(
                   if (!modelScope?.busy) void modelRefresh?.refresh?.();
                 }
               }}
-              scopeControl={scopeControl}
+              scopeControl={scope.scopeControl}
               onSelect={handleModelSelect}
               itemTooltipMount={mountUnavailableModelTooltip}
               modelPicker={modelPicker}
@@ -4358,11 +4357,12 @@ export const ChatEditor = memo(
                 modelLabel,
                 modelHealthById?.get(currentModel),
                 language,
+                scope.pendingNotice,
               )}
               recentChoices={recent.length > 0 ? recent : null}
               reasoningControls={reasoningControls}
               currentReasoning={reasoning}
-              effortBusy={choices.busy || modelControlsDisabled}
+              effortBusy={modelBusy || modelControlsDisabled}
               onSelectEffort={
                 onSelectReasoningEffort
                   ? (modelId, value) => choices.selectModel(modelId, value)
@@ -4387,6 +4387,8 @@ export const ChatEditor = memo(
                   ariaLabel={`${t('model.select')}: ${normalizedModelChipLabel}`}
                   chipLabel={normalizedModelChipLabel}
                   displayText={normalizedModelChipLabel}
+                  pendingLabel={scope.pendingLabel}
+                  pendingNotice={scope.pendingNotice}
                   showModelLabel={mobileControls.showModelLabel}
                   icon={<ModelIcon />}
                   health={modelHealthById?.get(currentModel)}
@@ -4867,7 +4869,6 @@ export const ChatEditor = memo(
         onDragOver={cancelShellFileDrag}
         onDrop={cancelShellFileDrag}
       >
-        {pendingModel}
         {renderFirstTasks &&
           welcomeComposer &&
           !disabled &&

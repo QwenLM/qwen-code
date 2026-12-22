@@ -4,7 +4,6 @@ import type {
   SetSessionModelResponse,
 } from '@agentclientprotocol/sdk';
 import type { EventBus } from '../eventBus.js';
-import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '../bridgeTypes.js';
 
 export interface ModelTurnBoundaryOwner {
   sessionId: string;
@@ -21,7 +20,6 @@ export class ModelTurnBoundary {
   private pending?: {
     id: string;
     modelId: string;
-    defaultScope?: string;
     apply: Apply;
   };
   private readonly epoch = randomUUID();
@@ -36,7 +34,6 @@ export class ModelTurnBoundary {
       ...(pending && {
         id: pending.id,
         modelId: pending.modelId,
-        defaultScope: pending.defaultScope,
       }),
     };
   }
@@ -113,20 +110,10 @@ export class ModelTurnBoundary {
       return Promise.resolve({ _meta: { modelBoundary: this.snapshot() } });
     }
     if (meta?.['modelAtTurnBoundary'] !== true) return apply();
-    const scope = meta['modelDefaultScope'];
-    const persistDefault =
-      meta[SESSION_MODEL_PERSIST_DEFAULT_META_KEY] !== false;
-    if (persistDefault && scope !== 'User' && scope !== 'Workspace') {
-      throw new Error('Missing model default scope');
-    }
     if (owner.promptActive || owner.goalTurnActive || owner.backgroundTurn) {
       this.pending = {
         id: randomUUID(),
         modelId: req.modelId,
-        defaultScope:
-          persistDefault && (scope === 'User' || scope === 'Workspace')
-            ? scope
-            : undefined,
         apply,
       };
       this.publish(owner);

@@ -298,7 +298,6 @@ export interface DaemonModelPendingChangedData {
   revision: number;
   id?: string;
   modelId?: string;
-  defaultScope?: 'User' | 'Workspace';
   [key: string]: unknown;
 }
 
@@ -2899,10 +2898,7 @@ function isModelPendingChangedData(
     isNonNegativeInteger(value['revision']) &&
     (value['epoch'] === undefined || isNonEmptyString(value['epoch'])) &&
     (value['id'] === undefined || isNonEmptyString(value['id'])) &&
-    (value['modelId'] === undefined || isNonEmptyString(value['modelId'])) &&
-    (value['defaultScope'] === undefined ||
-      value['defaultScope'] === 'User' ||
-      value['defaultScope'] === 'Workspace')
+    (value['modelId'] === undefined || isNonEmptyString(value['modelId']))
   );
 }
 

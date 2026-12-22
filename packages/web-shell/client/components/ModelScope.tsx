@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import type {
   DaemonConnectionState,
   DaemonSessionActions,
 } from '../daemon/session/types';
 import { useI18n } from '../i18n';
-import { Checkbox } from './ui/checkbox';
+import { getModelDisplayName } from '../utils/modelDisplay';
 import { Button } from './ui/button';
 import type { SelectionResult } from './use-composer-effort';
 
@@ -36,15 +36,14 @@ export function guardModelItems<T extends { id: string; disabled?: boolean }>(
       : ({ ...item, disabled: true } as T),
   );
 }
+
 export interface ModelScopeState {
-  defaultScope?: ModelSelection['defaultScope'];
   busy: boolean;
   pending?: DaemonConnectionState['modelBoundary'];
 }
 
 function buildModelScopeProps(
   boundary: DaemonConnectionState['modelBoundary'] | undefined,
-  scope: unknown,
   busy: boolean,
   disabled: boolean,
 ): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
@@ -52,23 +51,15 @@ function buildModelScopeProps(
     modelControlsDisabled: disabled,
     modelScope: {
       busy,
-      defaultScope:
-        boundary && (scope === 'User' || scope === 'Workspace')
-          ? scope
-          : undefined,
       pending: boundary,
     },
   };
 }
 
 function scopeInputs(connection: DaemonConnectionState) {
-  const { sessionId, context, modelBoundary } = connection;
+  const { sessionId, modelBoundary } = connection;
   return {
     sessionId,
-    scope:
-      sessionId && context?.sessionId === sessionId
-        ? context.state?._meta?.['modelDefaultScope']
-        : undefined,
     boundary:
       sessionId && modelBoundary?.sessionId === sessionId
         ? modelBoundary
@@ -81,9 +72,9 @@ export function modelScopeProps(
   busy: boolean,
   disabled = false,
 ): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
-  const { sessionId, scope, boundary } = scopeInputs(connection);
+  const { sessionId, boundary } = scopeInputs(connection);
   if (!sessionId) return {};
-  return buildModelScopeProps(boundary, scope, busy, disabled);
+  return buildModelScopeProps(boundary, busy, disabled);
 }
 
 export function useModelScopeProps(
@@ -91,131 +82,108 @@ export function useModelScopeProps(
   busy: boolean,
   disabled = false,
 ): { modelScope?: ModelScopeState; modelControlsDisabled?: boolean } {
-  const { sessionId, scope, boundary } = scopeInputs(connection);
+  const { sessionId, boundary } = scopeInputs(connection);
   const hasSession = Boolean(sessionId);
   return useMemo(
-    () =>
-      hasSession ? buildModelScopeProps(boundary, scope, busy, disabled) : {},
-    [hasSession, boundary, scope, busy, disabled],
+    () => (hasSession ? buildModelScopeProps(boundary, busy, disabled) : {}),
+    [hasSession, boundary, busy, disabled],
   );
 }
 
 export function useModelScope(
   scope: ModelScopeState | undefined,
-  owner: object | undefined,
-  open: boolean,
   onSelect:
     | ((model: string, selection?: ModelSelection) => SelectionResult)
     | undefined,
   items: readonly { id: string; label: string }[],
   disabled: boolean,
 ) {
-  const [defaultTarget, setDefaultTarget] = useState<string>();
-  const targetKey =
-    scope?.defaultScope && JSON.stringify([owner, scope.defaultScope]);
-  const persist = !!targetKey && targetKey === defaultTarget;
-  useEffect(() => {
-    setDefaultTarget(undefined);
-  }, [open, targetKey]);
-  const defaultScope = scope?.defaultScope;
+  const { t } = useI18n();
+  const [cancelling, setCancelling] = useState(false);
+  const pending = scope?.pending;
+  const pendingModelId = pending?.id ? pending.modelId : undefined;
+  const pendingLabel = pendingModelId
+    ? (items.find((item) => item.id === pendingModelId)?.label ??
+      getModelDisplayName(pendingModelId))
+    : undefined;
+  const pendingNotice = pendingLabel
+    ? t('model.pending', { model: pendingLabel })
+    : undefined;
   const selectModel = useCallback(
-    (modelId: string): SelectionResult => {
-      const result = persist
-        ? onSelect?.(modelId, { defaultScope })
-        : onSelect?.(modelId);
-      setDefaultTarget(undefined);
-      return result;
+    (modelId: string): SelectionResult => onSelect?.(modelId),
+    [onSelect],
+  );
+  const cancelPending = useCallback(
+    (modelId: string, id: string) => {
+      setCancelling(true);
+      void Promise.resolve(onSelect?.(modelId, { cancelPending: id })).finally(
+        () => setCancelling(false),
+      );
     },
-    [defaultScope, onSelect, persist],
+    [onSelect],
   );
   const showScopeControl = Boolean(
-    scope && (scope.defaultScope || scope.pending),
+    pendingLabel || (scope?.busy && scope.pending),
   );
   return {
-    scopeControl:
-      showScopeControl && scope ? (
-        <ModelScope
-          scope={scope}
-          checked={persist}
-          onChange={(value) => setDefaultTarget(value ? targetKey : undefined)}
-        />
-      ) : undefined,
-    pendingModel: scope?.pending?.id && (
-      <PendingModel
-        pending={scope.pending}
-        label={items.find((item) => item.id === scope.pending?.modelId)?.label}
-        disabled={disabled}
-        onSelect={onSelect}
+    scopeControl: showScopeControl ? (
+      <ModelScope
+        pending={pending}
+        pendingLabel={pendingLabel}
+        disabled={disabled || cancelling}
+        onCancel={cancelPending}
       />
-    ),
+    ) : undefined,
+    scopeBusy: cancelling,
+    pendingLabel,
+    pendingNotice,
     selectModel,
   };
 }
 
 function ModelScope({
-  scope,
-  checked,
-  onChange,
-}: {
-  scope: ModelScopeState;
-  checked: boolean;
-  onChange: (value: boolean) => void;
-}) {
-  const { t } = useI18n();
-  return (
-    <div
-      className="shrink-0 border-b px-3 py-1 text-xs"
-      data-web-shell-model-scope
-    >
-      <div className="text-muted-foreground">
-        {scope.busy ? t('model.afterTurn') : t('model.thisSession')}
-      </div>
-      {scope.defaultScope && (
-        <label className="flex min-h-11 cursor-pointer items-center gap-2">
-          <Checkbox
-            checked={checked}
-            onCheckedChange={(value) => onChange(value === true)}
-          />
-          {t('model.alsoDefault', { scope: scope.defaultScope })}
-        </label>
-      )}
-    </div>
-  );
-}
-
-function PendingModel({
   pending,
-  label,
+  pendingLabel,
   disabled,
-  onSelect,
+  onCancel,
 }: {
   pending: ModelScopeState['pending'];
-  label?: string;
+  pendingLabel?: string;
   disabled: boolean;
-  onSelect?: (id: string, selection: ModelSelection) => void;
+  onCancel: (modelId: string, id: string) => void;
 }) {
   const { t } = useI18n();
-  if (!pending?.id || !pending.modelId) return null;
-  const { modelId, id, defaultScope } = pending;
   return (
     <div
-      role="status"
-      className="flex items-center justify-between gap-2 px-2 text-xs"
-      data-web-shell-model-pending
+      className="shrink-0 border-b px-3 py-1.5 text-xs"
+      data-web-shell-model-scope
     >
-      <span className="min-w-0 truncate" title={modelId}>
-        {t('model.pending', { model: label || modelId })}
-        {defaultScope && ` · ${defaultScope}`}
-      </span>
-      <Button
-        type="button"
-        variant="ghost"
-        className="min-h-11"
-        disabled={disabled}
-        onClick={() => onSelect?.(modelId, { cancelPending: id })}
-      >
-        {t('common.cancel')}
-      </Button>
+      {pending?.id && pending.modelId && pendingLabel ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2"
+          data-web-shell-model-pending
+        >
+          <span
+            className="min-w-0 truncate text-muted-foreground"
+            title={pending.modelId}
+          >
+            {t('model.pending', { model: pendingLabel })}
+          </span>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-7 shrink-0 px-2 text-xs [@media(pointer:coarse)]:min-h-11"
+            disabled={disabled}
+            onClick={() => onCancel(pending.modelId!, pending.id!)}
+          >
+            {t('model.cancelPending')}
+          </Button>
+        </div>
+      ) : (
+        <div className="text-muted-foreground">{t('model.afterTurn')}</div>
+      )}
     </div>
   );
 }

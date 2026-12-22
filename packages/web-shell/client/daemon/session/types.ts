@@ -163,7 +163,6 @@ export interface DaemonConnectionState {
     revision: number;
     id?: string;
     modelId?: string;
-    defaultScope?: 'User' | 'Workspace';
   };
   currentModel?: string;
   reasoning?: DaemonReasoningControls;
@@ -707,7 +706,7 @@ export interface DaemonSessionActions {
   retryNow(): Promise<{ skipped: boolean }>;
   setModel(
     modelId: string,
-    selection?: { defaultScope?: 'User' | 'Workspace'; cancelPending?: string },
+    selection?: { cancelPending?: string },
   ): Promise<SetModelResult>;
   refreshModels(
     beforeRefresh?: (target: {

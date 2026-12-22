@@ -13275,12 +13275,6 @@ export class Session implements SessionContext {
     return this.retryStatusNotifier.skipRetryDelay();
   }
 
-  getModelDefaultScope(): SettingScope | undefined {
-    return this.requiresManagedConversationBinding
-      ? undefined
-      : getPersistScopeForModelSelection(this.settings);
-  }
-
   /**
    * Sets the model for the current session.
    * Validates the model ID and switches the model via Config.
@@ -13289,16 +13283,6 @@ export class Session implements SessionContext {
     params: SetSessionModelRequest,
     options: { persistDefault?: boolean } = {},
   ): Promise<SetSessionModelResponse | void> {
-    const expectedScope = params._meta?.['modelDefaultScope'];
-    if (
-      expectedScope !== undefined &&
-      expectedScope !== this.getModelDefaultScope()
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'Model default scope changed. Refresh and try again.',
-      );
-    }
     const rawModelId = params.modelId.trim();
 
     if (!rawModelId) {
@@ -13400,15 +13384,6 @@ export class Session implements SessionContext {
       !this.requiresManagedConversationBinding &&
       (options.persistDefault ?? true);
     try {
-      if (
-        expectedScope !== undefined &&
-        expectedScope !== this.getModelDefaultScope()
-      ) {
-        throw RequestError.invalidParams(
-          undefined,
-          'Model default scope changed. Refresh and try again.',
-        );
-      }
       if (!sandboxed) {
         persistSubscriptionModel(
           this.settings,

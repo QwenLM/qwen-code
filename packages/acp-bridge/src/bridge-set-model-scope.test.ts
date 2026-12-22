@@ -105,7 +105,6 @@ describe('bridge session/set_model persistDefault metadata', () => {
           modelId,
           _meta: {
             modelAtTurnBoundary: true,
-            modelDefaultScope: 'User',
             cancelPendingModel,
             [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
           },
@@ -116,11 +115,10 @@ describe('bridge session/set_model persistDefault metadata', () => {
       const pending = async () =>
         (await bridge.getSessionContextStatus(sessionId)).state[
           'modelBoundary'
-        ] as { id?: string; modelId?: string; defaultScope?: string };
+        ] as { id?: string; modelId?: string };
       await select('a');
       const a = await pending();
       expect(a.modelId).toBe('a');
-      expect(a.defaultScope).toBeUndefined();
       await select('', a.id);
       expect((await pending()).id).toBeUndefined();
       await select('b');
@@ -202,7 +200,6 @@ describe('bridge session/set_model persistDefault metadata', () => {
         modelId: 'beta',
         _meta: {
           modelAtTurnBoundary: true,
-          modelDefaultScope: 'User',
           [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
         },
       });
@@ -269,7 +266,6 @@ describe('bridge session/set_model persistDefault metadata', () => {
         modelId: 'beta',
         _meta: {
           modelAtTurnBoundary: true,
-          modelDefaultScope: 'User',
           [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: false,
         },
       });
@@ -325,37 +321,6 @@ describe('bridge session/set_model persistDefault metadata', () => {
           },
         },
       ]);
-    } finally {
-      await bridge.shutdown();
-    }
-  });
-
-  it('rejects a boundary default-scope opt-in without a visible scope before dispatch', async () => {
-    const { bridge, setModelCalls } = setupSetModelBridge();
-    try {
-      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
-      await expect(
-        bridge.setSessionModel(session.sessionId, {
-          sessionId: session.sessionId,
-          modelId: 'beta',
-          _meta: {
-            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
-            modelAtTurnBoundary: true,
-          },
-        }),
-      ).rejects.toThrow('Missing model default scope');
-      await expect(
-        bridge.setSessionModel(session.sessionId, {
-          sessionId: session.sessionId,
-          modelId: 'beta',
-          _meta: {
-            [SESSION_MODEL_PERSIST_DEFAULT_META_KEY]: true,
-            modelAtTurnBoundary: true,
-            modelDefaultScope: 'Everyone',
-          },
-        }),
-      ).rejects.toThrow('Missing model default scope');
-      expect(setModelCalls).toEqual([]);
     } finally {
       await bridge.shutdown();
     }

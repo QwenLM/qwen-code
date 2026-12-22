@@ -38,7 +38,6 @@ it('recognizes model pending snapshots without counting them as unrecognized', (
       revision: 2,
       id: 'intent',
       modelId: 'next-model',
-      defaultScope: 'Workspace',
     },
   };
   expect(DAEMON_KNOWN_EVENT_TYPE_VALUES).toContain('model_pending_changed');
@@ -46,10 +45,7 @@ it('recognizes model pending snapshots without counting them as unrecognized', (
   const state = reduceDaemonSessionEvent(createDaemonSessionViewState(), event);
   expect(state.unrecognizedKnownEventCount).toBe(0);
   expect(
-    asKnownDaemonEvent({
-      ...event,
-      data: { ...event.data, defaultScope: 'System' },
-    }),
+    asKnownDaemonEvent({ ...event, data: { ...event.data, id: '' } }),
   ).toBeUndefined();
   expect(
     asKnownDaemonEvent({ ...event, data: { ...event.data, revision: -1 } }),

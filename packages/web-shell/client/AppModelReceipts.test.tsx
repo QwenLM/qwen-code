@@ -166,7 +166,6 @@ describe('composer selection receipts', () => {
           revision: 1,
           id: 'pending-1',
           modelId: 'model-b',
-          defaultScope: 'Workspace',
         },
       },
     });
@@ -175,14 +174,10 @@ describe('composer selection receipts', () => {
 
     await act(async () => {
       expect(
-        await testState.latestChatEditorProps?.onSelectModel?.('model-b', {
-          defaultScope: 'Workspace',
-        }),
+        await testState.latestChatEditorProps?.onSelectModel?.('model-b'),
       ).toBe('queued');
     });
-    expect(mockSessionActions.setModel).toHaveBeenLastCalledWith('model-b', {
-      defaultScope: 'Workspace',
-    });
+    expect(mockSessionActions.setModel).toHaveBeenLastCalledWith('model-b', {});
     expect(testState.latestChatEditorProps?.currentModel).toBe('model-a');
   });
 
