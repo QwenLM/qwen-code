@@ -880,4 +880,48 @@ describe('AutofixPrFleetBar', () => {
         ?.textContent,
     ).toBe('审计中 1');
   });
+
+  it('renders verification-failed badge and batch merge toolbar button', () => {
+    const onOpenBatchMerge = vi.fn();
+    const el = renderBar(
+      makeProps({ batchMerge: { count: 2, onOpen: onOpenBatchMerge } }),
+    );
+    const mergeBtn = el.querySelector<HTMLButtonElement>(
+      '[data-testid="watch-fleet-batch-merge"]',
+    );
+    expect(mergeBtn?.textContent).toContain('Batch merge (2)');
+    act(() => mergeBtn?.click());
+    expect(onOpenBatchMerge).toHaveBeenCalledTimes(1);
+
+    const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const [failedItem] = classifyOpenPrFleet([
+      {
+        prNumber: 777,
+        prUrl: 'https://github.com/acme/widgets/pull/777',
+        activity: {
+          headSha,
+          verification: {
+            status: 'failed',
+            headSha: headSha.slice(0, 7),
+            updatedAt: '2026-12-19T00:00:00Z',
+          },
+        },
+      },
+    ]);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <WatchFleetPrBadges item={failedItem!} />
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container.querySelector(
+        '[data-testid="watch-fleet-badge-verification-failed"]',
+      )?.textContent,
+    ).toContain('Verification failed');
+  });
 });
