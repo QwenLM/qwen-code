@@ -218,6 +218,7 @@ import {
   type BranchPointRecord,
 } from './branch-points.js';
 import {
+  beginTurnProjectionWarm,
   getPersistedTranscriptIndexCacheMinBytes,
   isPersistedTranscriptIndexCacheDisabled,
   lookupPersistedTranscriptIndex,
@@ -3409,6 +3410,7 @@ async function getCachedIndexOnce(params: {
     }
   };
   const task = createSharedAbortableTask(async (taskSignal) => {
+    let finishWarm: (() => Promise<void>) | undefined;
     try {
       const diskEligible =
         params.allowPersistedIndexCache === true &&
@@ -3490,6 +3492,21 @@ async function getCachedIndexOnce(params: {
             debugLogger.debug(
               `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
             );
+          }
+          // Advertise the actual cold build, including one started by a
+          // foreground reader before the warm timer fires. Debounced writes
+          // can outlive this task, so they cannot signal publication here.
+          if (
+            diskEligible &&
+            !effectiveBase &&
+            getPersistedTranscriptWriteDebounceMs() === 0 &&
+            hasColdNativeSelectAccess(params.filePath, params.fileIdentity)
+          ) {
+            finishWarm = await beginTurnProjectionWarm({
+              ...params,
+              runtimeBaseDir: params.runtimeBaseDir!,
+            });
+            taskSignal.throwIfAborted();
           }
           params.onCacheState?.('miss');
           // Carry the same permit through prefix decode + buildIndex so queued
@@ -3682,6 +3699,8 @@ async function getCachedIndexOnce(params: {
         }`,
       );
       throw error;
+    } finally {
+      if (finishWarm) await finishWarm();
     }
   }, clearIfOwned);
   owner.task = task;
