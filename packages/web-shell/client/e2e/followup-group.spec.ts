@@ -85,6 +85,55 @@ async function setup(page: Page, testInfo: TestInfo) {
   };
 }
 
+test('dismiss one suggestion or the entire group without sending @smoke', async ({
+  page,
+}, testInfo) => {
+  const { daemon, sessionId, promptId } = await setup(page, testInfo);
+  await daemon.sendEvent({
+    v: 1,
+    id: 4,
+    type: 'followup_suggestion',
+    data: {
+      sessionId,
+      promptId: 'history',
+      daemonPromptId: promptId,
+      suggestion: '',
+      suggestions: ['Run tests', 'Review changes', 'Open diff'],
+    },
+  });
+  const chips = page.locator('[data-web-shell-followup-chip]');
+  const dismiss = page.locator('[data-web-shell-followup-dismiss-item]');
+  const all = page.getByRole('button', { name: 'Dismiss all suggestions' });
+  const ghost = page.locator('.cm-followup-ghost');
+  await expect(ghost).toHaveText('Run tests');
+  await expect(chips).toHaveText(['Review changes', 'Open diff']);
+  await expect(all).toHaveCSS('opacity', '0');
+  await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  await chips.last().hover();
+  await expect(all).toHaveCSS('opacity', '1');
+  await expect(dismiss.last()).toHaveCSS('opacity', '1');
+  const groupBox = (await all.boundingBox())!;
+  const itemBox = (await dismiss.last().boundingBox())!;
+  expect(groupBox.x).toBeGreaterThan(itemBox.x + itemBox.width / 2);
+  await expect(dismiss.first()).toHaveCSS('opacity', '0');
+  await dismiss.last().click();
+  await expect(chips).toHaveText(['Review changes']);
+  await expect(ghost).toHaveText('Run tests');
+
+  const editor = page.locator('[data-web-shell-composer-editor] .cm-content');
+  await editor.click();
+  await page.keyboard.type('draft');
+  await expect(chips).toHaveText(['Run tests', 'Review changes']);
+  await page.mouse.move(0, 0);
+  await dismiss.first().focus();
+  await expect(dismiss.first()).toHaveCSS('opacity', '1');
+  await expect(all).toHaveCSS('opacity', '1');
+  await all.click();
+  await expect(chips).toHaveCount(0);
+  await expect(editor).toContainText('draft');
+  expect(daemon.promptRequests()).toHaveLength(0);
+});
+
 test('desktop multi options complete from the first ghost and keep it on mismatch @smoke', async ({
   page,
 }, testInfo) => {

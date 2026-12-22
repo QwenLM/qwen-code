@@ -29,7 +29,7 @@ async function restrictedReports(statement) {
   return result.messages.filter((m) => BOUNDARY_RULES.has(m.ruleId));
 }
 
-// Bare-directory specifiers resolve to packages/cli/src/serve/index.ts, a
+// Bare-directory specifiers resolve to packages/serve/src/index.ts, a
 // barrel re-exporting the full daemon surface — they must be caught by the
 // same guard that blocks deep serve/ internals (#8084).
 it.each(['../serve', '../../serve'])(
@@ -130,7 +130,7 @@ it('still blocks the rest of the serve package from acp-integration', async () =
 it.each(['../../..', '..\\..\\..', '.%2e/%2E%2e/%2e.'])(
   'blocks a support/ path that traverses into the CLI serve directory (%s)',
   async (parents) => {
-    const specifier = `@qwen-code/serve/support/${parents}/cli/src/serve/loopback-binds.js`;
+    const specifier = `@qwen-code/serve/support/${parents}/serve/src/loopback-binds.js`;
     const reports = await restrictedReports(
       `export * from ${JSON.stringify(specifier)};`,
     );

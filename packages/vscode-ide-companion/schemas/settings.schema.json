@@ -537,13 +537,14 @@
           "default": "auto"
         },
         "displayLanguage": {
-          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja",
+          "description": "Show the model's replies and opened thoughts translated into this language in the terminal and the Web Shell. The model answers as usual; the stored conversation, what the model reads and copied text keep the original. Each translated block costs one call to the fast model, or the session model when none is set. Works without installing anything or turning on experimental features. Options: off, zh-CN, en, ru, ja, ko",
           "enum": [
             "off",
             "zh-CN",
             "en",
             "ru",
-            "ja"
+            "ja",
+            "ko"
           ],
           "default": "off"
         },
@@ -1200,6 +1201,11 @@
     },
     "imageModel": {
       "description": "Model used by the built-in image_gen tool. Set with /model --image. The selected route must set supportsImageGeneration: true (or legacy imageOnly: true) in modelProviders.",
+      "type": "string",
+      "default": ""
+    },
+    "videoModel": {
+      "description": "Model for video_gen. Configure videoOnly, videoProtocol, baseUrl and envKey in modelProviders, then select with /model --video.",
       "type": "string",
       "default": ""
     },
@@ -5681,7 +5687,7 @@
           "default": false
         },
         "mcpEvents": {
-          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI. Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
+          "description": "Let the model subscribe to events from MCP servers (SEP-3415) in the interactive terminal UI and in ACP sessions (daemon, Web Shell, IDE). Each subscription needs your approval, and arriving events start a turn. Needs a server connected with the 2026-07-28 protocol (\"versionNegotiation\": \"auto\").",
           "type": "boolean",
           "default": false
         },

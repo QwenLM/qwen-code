@@ -67,6 +67,9 @@ import { useMessageSender } from '../../messageSenderContext';
 import flashStyles from '../MessageLocateFlash.module.css';
 import styles from './UserMessage.module.css';
 
+// Keep in sync with `.chatContentCollapsed` max-height in UserMessage.module.css.
+const COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX = 400;
+
 interface UserMessageImage {
   data: string;
   mimeType: string;
@@ -686,7 +689,9 @@ export const UserMessage = memo(function UserMessage({
   const measureOverflow = useCallback(() => {
     const el = contentRef.current;
     if (!el) return;
-    setHeightOverflowing(el.scrollHeight > 400);
+    setHeightOverflowing(
+      el.scrollHeight > COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX,
+    );
   }, []);
 
   const summarizedCommand = autofixPrCommand !== null;
@@ -727,8 +732,11 @@ export const UserMessage = memo(function UserMessage({
     // The initial observation also runs after layout. Only a capped bubble
     // needs a scrollHeight read to distinguish overflow from a 400px fit.
     const observer = new ResizeObserver(([entry]) => {
-      if (entry.contentRect.height < 400) setHeightOverflowing(false);
-      else measureOverflow();
+      if (entry.contentRect.height < COLLAPSED_USER_MESSAGE_MAX_HEIGHT_PX) {
+        setHeightOverflowing(false);
+      } else {
+        measureOverflow();
+      }
     });
     observer.observe(el);
     return () => observer.disconnect();

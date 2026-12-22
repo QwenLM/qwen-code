@@ -35,6 +35,7 @@ export const AUX_MODEL_SETTING_KEYS = new Set([
   'advisorModel',
   'compactionModel',
   'imageModel',
+  'videoModel',
   'fastModel',
   'visionModel',
   'voiceModel',
@@ -154,6 +155,7 @@ export function formatValue(
   if (
     (setting.key === 'advisorModel' ||
       setting.key === 'imageModel' ||
+      setting.key === 'videoModel' ||
       setting.key === 'voiceModel') &&
     effective === ''
   )
