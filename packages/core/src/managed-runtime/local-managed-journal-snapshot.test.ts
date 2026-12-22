@@ -24,6 +24,7 @@ import {
 } from '../utils/sessionStorageUtils.js';
 import { LocalJsonlManagedSessionJournalStore } from './local-jsonl-managed-session-journal-store.js';
 import { LocalManagedSessionAuthority } from './managed-session-authority.js';
+import * as journalStorage from './managed-session-storage.js';
 import { openManagedSession } from './managed-session-assembly.js';
 import { LocalManagedSessionResourceStore } from './managed-session-resources.js';
 import { encodeChannelInputEnvelope } from './managed-channel-operations.js';
@@ -34,6 +35,7 @@ import {
   parseLocalJournalBase,
   readLocalJournalBytes,
   readLocalJournalManifest,
+  readLocalManagedJournal,
 } from './local-managed-journal-snapshot.js';
 
 vi.mock('node:fs/promises', async (importOriginal) => ({
@@ -240,6 +242,27 @@ function moveTimestamps(file: string) {
 }
 
 describe('local native journal snapshots', () => {
+  it('scans the restored prefix only once when there is no tail', async () => {
+    const f = await fixture();
+    await f.first.authority.close();
+    const resumed = await f.open();
+    await resumed.authority.close();
+    const { bytes, base, manifest } = await snapshot(f);
+    expect(bytes.length).toBe(base.baseEnd);
+
+    const scan = vi.spyOn(journalStorage, 'scanManagedSessionJournal');
+    const restored = readLocalManagedJournal(f);
+    expect(scan).toHaveBeenCalledTimes(1);
+    expect(restored).toMatchObject({
+      committed: manifest.committedSequence,
+      lastMarkerDigest: manifest.lastCommitDigest,
+      lastRecordUuid: manifest.lastRecordUuid,
+      headerBytes: base.headerEnd,
+      committedBytes: bytes.length,
+      uncommittedBytes: 0,
+    });
+  });
+
   it('converts only sealed resume, preserves original bytes and command replay, then never rotates', async () => {
     const f = await fixture();
     const original = await fs.readFile(f.transcriptPath);
