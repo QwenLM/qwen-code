@@ -118,7 +118,7 @@ flowchart TB
 ## 7. Web Shell UI 复用
 
 - `BindSessionPrDialogContent` / `BindSessionPrDialog`：拆分为 daemon-free 内容模块（导出泛型 `useSessionPrBindController` 与 adapter 驱动的 `BindSessionPrDialog`）和薄 Daemon 容器（默认接线 `useWorkspace()`），Managed 导入内容模块并注入基于 `JavaManagedAgentClient` 的适配层：对 `#编号` 输入直接走会话级 `bindReference`（兼容独立 session worktree），对完整 URL 保留离线直接绑定。
-- `GitHubPrsDialogContent` / `GitHubPrDetailViewContent` / `GitHubPrsDialog` / `GitHubPrDetailView`：拆分为 daemon-free 内容模块（通过 render-slot 注入 Daemon 独有的行动作与 PR 决策面板，并将 `useWorkspacePrSessionLinks` 隔离至 `github-prs-session-links-daemon.ts`），确保 `managed-host` bundle 不引入 `daemon-react-sdk`。Managed 从 `GitHubPrsDialogContent` 导入 `GitHubPrsContent`，注入只读适配层并透传工作区 `defaultCwdRelative`（默认 `.`），隐藏创建、autofix 与写动作，完整复用列表、筛选、搜索、详情中的变更文件列表及增删行数统计，以及只读模式下保留的关联会话跳转入口。
+- `GitHubPrsDialogContent` / `GitHubPrDetailViewContent` / `GitHubPrsDialog` / `GitHubPrDetailView`：拆分为 daemon-free 内容模块（通过 render-slot 注入 Daemon 独有的行动作与 PR 决策面板，并将 `useWorkspacePrSessionLinks` 隔离至 `github-prs-session-links-daemon.ts`），确保 `managed-host` bundle 不引入 `daemon-react-sdk`。Managed 从 `GitHubPrsDialogContent` 导入 `GitHubPrsContent`，注入只读适配层并透传工作区 `defaultCwdRelative`（默认 `.`），隐藏创建、autofix 与写动作，完整复用列表、筛选、搜索、共用的 PR 活动富化（冲突与验证失败徽标）、详情中的变更文件列表及增删行数统计，以及只读模式下保留的关联会话跳转（同一 PR 绑定多个会话时提供会话选择器）。
 - `ManagedSessionNavigationRow`：直接复用 `SessionPrBadge` 渲染 `session.prs`。
 - `ManagedSessionsPage` 与 `ManagedWorkspaceNavigation`：接入会话 PR 绑定/刷新入口、工作区 Pull Requests 只读弹窗入口（透传 `defaultCwdRelative`），以及工作区 GitHub Token 配置/状态入口。
 
