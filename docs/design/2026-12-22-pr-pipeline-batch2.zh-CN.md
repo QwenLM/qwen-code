@@ -37,13 +37,13 @@
 - **有界 fail-closed 批量派发（`overview-pr-batch-dispatch.ts`）**：
   - 内置 4 套模板（`triple_fix` / `conflict` / `ci_and_verify` / `review_comments`）并支持自定义编辑。
   - 执行前预检可执行项与跳过项（忙碌/等待/不支持/无工作区）。
-  - 采用有界并发（`2`），在 `sendPrompt` 前执行瞬态切模（`persistDefault: false` + `modelSwitchGuard`）；切模失败或无法确认时该会话 fail-closed 不发 prompt，避免误烧贵模型。支持 `AbortSignal`、单条失败隔离及重取 guard 后重试失败项。
+  - 采用有界并发（`OVERVIEW_PR_BATCH_MAX_CONCURRENCY = 2`），在 `sendPrompt` 前执行瞬态切模（`persistDefault: false` + `modelSwitchGuard`）；切模失败或无法确认时该会话 fail-closed 不发 prompt，避免误烧贵模型。缓存判定的「已在目标模型」会先向服务端重新确认再采信。支持 `AbortSignal`、单条失败隔离，以及重取 guard 后**仅重试明确失败项**：超时与非 HTTP 错误（504/408/无状态码）在切模与发送两个阶段都保持 `pending`（「未确认」）且永不重放，与 `overview-model-switch.ts` 的 `runSwitch` 分类一致。
 
 ### 2. Event Inbox 降噪折叠与 PR 行内剧本（S5）
 
 - **排序与降噪分组（`event-inbox-model.ts`、`event-inbox-merged-group.ts`、`InboxMergedCleanupGroup.tsx`）**：
   - 将 `pr_ready_to_merge` 提升至 `p1` 并排在 `pr_merged_cleanup`（`p2`）之前。
-  - 将当前过滤后的活动列表拆为 `primaryItems` 与 `mergedCleanupItems`：两者均非空时底部默认折叠展示数量、展开/收起、一键全部已读及批量归档（复用 `InboxBatchDialog`）；仅剩清理项时自动展开避免空白；已处理标签页保持平铺。
+  - 将当前过滤后的活动列表拆为 `primaryItems` 与 `mergedCleanupItems`：两者均非空时底部默认折叠展示数量、展开/收起、一键全部已读及批量归档（复用 `InboxBatchDialog`）；仅剩清理项时自动展开避免空白；已处理标签页保持平铺。已合入清理的批量归档 hook 由 `EventInboxPanel` 持有而非列表持有，因此归档过程中列表被清空时，当前会话替换、失败重试计划与作用域刷新仍会照常完成。
 - **行内剧本与瞬态切模（`event-inbox-pr-playbooks.ts`、`EventInboxPrActions.tsx`）**：
   - 保留原有单步修复按钮，新增剧本弹窗（`triple_fix` / `fix_conflicts` / `fix_ci_and_verify` / `address_review`）并按 PR 信号自动预选推荐剧本（含 `failingVerification -> fix_ci_and_verify`）。
   - 可选执行模型经工作区信任与会话归属校验后调用 `DaemonClient.setSessionModel(target, { persistDefault: false })`；切模失败或旧 Daemon 不支持时 fail-closed 不发 prompt。
