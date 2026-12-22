@@ -24,6 +24,7 @@ const time = z.int().nonnegative();
 const journal = z.object({
   baseline: z.array(z.string()),
   initialized: z.array(z.string()).optional(),
+  missing: z.array(z.string()).optional(),
   seen: z.array(z.string()),
   pending: z.array(
     z.object({
@@ -190,13 +191,24 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const result = options.accept(batch);
       if (result === false) throw new Error('Admission unavailable');
       const accepted = new Set((result === true ? batch : result).map(ref));
-      if (batch.some((e) => !current.has(ref(e))))
+      const ids = new Set(events.map((e) => e.id));
+      const superseded = new Set(
+        batch.filter((e) => !current.has(ref(e)) && ids.has(e.id)).map(ref),
+      );
+      if (batch.some((e) => !current.has(ref(e)) && !superseded.has(ref(e))))
         lastError = 'Inbox evidence no longer visible';
-      if (!accepted.size) return current;
+      if (!accepted.size && !superseded.size) return current;
       save({
         ...state,
+        ...(superseded.size
+          ? {
+              missing: [...(state.missing ?? []), ...superseded].slice(-100),
+            }
+          : {}),
         seen: [...state.seen.filter((id) => current.has(id)), ...accepted],
-        pending: pending.filter((e) => !accepted.has(ref(e))),
+        pending: pending.filter(
+          (e) => !accepted.has(ref(e)) && !superseded.has(ref(e)),
+        ),
       });
     }
     return current;

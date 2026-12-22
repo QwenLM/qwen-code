@@ -414,6 +414,8 @@ async function daemonFixture(create = false) {
         (await api.get('/daemon/inbox/agent/status').set(auth).expect(200))
           .body,
       list: async () => (await api.get(base).set(auth).expect(200)).body.items,
+      detail: async (id: string) =>
+        (await api.get(`${base}/${id}`).set(auth).expect(200)).body,
       decide: (id: string, body: object) =>
         api.post(`${base}/${id}/decision`).set(auth).send(body),
     };
@@ -524,6 +526,105 @@ it('drives a real case from collector to approved admission and reconciles after
     );
     expect(f.admit).toHaveBeenCalledTimes(1);
     expect(f.run).toHaveBeenCalledTimes(1);
+  } finally {
+    await agent.stop();
+  }
+});
+
+it('keeps stale approvals blocked after restart while allowing rejection and cancellation', async () => {
+  const { f, start, events, notify } = await daemonFixture();
+  let agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0]?.decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    await agent.stop();
+    agent = start();
+    const [restarted] = await agent.list();
+    expect(restarted).toMatchObject({ id: c.id, state: 'awaiting_user' });
+    const decision = {
+      revision: restarted.revision,
+      decisionId: restarted.decision.id,
+    };
+    await agent
+      .decide(restarted.id, { ...decision, choice: 'accept' })
+      .expect(409);
+    const rejected = await agent
+      .decide(restarted.id, { ...decision, choice: 'reject' })
+      .expect(200);
+    expect(rejected.body.state).toBe('awaiting_user');
+    const cancelled = await agent
+      .decide(restarted.id, {
+        revision: rejected.body.revision,
+        decisionId: decision.decisionId,
+        choice: 'cancel',
+      })
+      .expect(200);
+    expect(cancelled.body.state).toBe('cancelled');
+  } finally {
+    await agent.stop();
+  }
+});
+
+it('correlates ready and merged notifications as human review without planning or completion', async () => {
+  const { f, start, events, notify } = await daemonFixture();
+  const agent = start();
+  try {
+    events.push(f.facts[0]!.event);
+    notify();
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6000);
+    notify();
+    await vi.waitFor(
+      async () => expect((await agent.list())[0]?.decision).toBeDefined(),
+      { timeout: 5000 },
+    );
+    const [c] = await agent.list();
+    expect(c.state).toBe('awaiting_user');
+    const calls = f.run.mock.calls.length;
+    events[0] = {
+      ...f.facts[0]!.event,
+      version: '2',
+      kind: 'pr_ready_to_merge',
+    };
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0]?.eventRefs).toEqual([
+        { id: c.eventRefs[0]!.id, version: '2' },
+      ]),
+    );
+    const [ready] = await agent.list();
+    expect(ready).toMatchObject({ state: 'awaiting_user' });
+    expect(ready.decision).toBeUndefined();
+    expect((await agent.status()).queued).toBe(0);
+    expect((await agent.detail(ready.id)).history.at(-1).reason).toBe(
+      'pr_ready_to_merge',
+    );
+    events[0] = {
+      ...f.facts[0]!.event,
+      version: '3',
+      kind: 'pr_merged_cleanup',
+    };
+    notify();
+    await vi.waitFor(async () =>
+      expect((await agent.list())[0]?.eventRefs).toEqual([
+        { id: c.eventRefs[0]!.id, version: '3' },
+      ]),
+    );
+    const [merged] = await agent.list();
+    expect(merged).toMatchObject({ state: 'awaiting_user' });
+    expect(merged.decision).toBeUndefined();
+    expect((await agent.status()).queued).toBe(0);
+    expect((await agent.detail(merged.id)).history.at(-1).reason).toBe(
+      'pr_merged_cleanup',
+    );
+    expect(f.run.mock.calls.length).toBe(calls);
   } finally {
     await agent.stop();
   }

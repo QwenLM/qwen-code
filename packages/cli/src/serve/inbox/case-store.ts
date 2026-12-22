@@ -115,11 +115,12 @@ const entry = z.strictObject({
 export const caseChoice = z
   .strictObject({
     revision,
-    decisionId: id,
+    decisionId: id.optional(),
     choice: z.enum(['accept', 'reject', 'redirect', 'defer', 'cancel']),
     sessionId: id.optional(),
   })
-  .refine((v) => (v.choice === 'redirect') === (v.sessionId !== undefined));
+  .refine((v) => (v.choice === 'redirect') === (v.sessionId !== undefined))
+  .refine((v) => v.choice === 'cancel' || v.decisionId !== undefined);
 const signal = z.strictObject({
   workspaceId: id,
   event: ref,
@@ -254,10 +255,14 @@ export function createInboxCaseStore(deps: Dependencies) {
     recoverInterrupted(id: string) {
       recover(lookup(id));
     },
-    ingest(value: z.input<typeof signal>, humanReview = false) {
+    ingest(
+      value: z.input<typeof signal>,
+      humanReview: boolean | string = false,
+    ) {
       const parsed = signal.safeParse(value);
       check(parsed.success, 400);
       const input = parsed.data;
+      const notice = typeof humanReview === 'string' ? humanReview : undefined;
       check(deps.visible(input.workspaceId), 403);
       const source = input.source;
       const origin =
@@ -342,7 +347,7 @@ export function createInboxCaseStore(deps: Dependencies) {
       if (!tracking && humanReview)
         return {
           accepted: true,
-          case: save(row, 'awaiting_user', 'human_review'),
+          case: save(row, 'awaiting_user', notice ?? 'human_review'),
         };
       return {
         accepted: true,
@@ -465,6 +470,23 @@ export function createInboxCaseStore(deps: Dependencies) {
       const parsed = caseChoice.safeParse(input);
       check(parsed.success, 400);
       const { revision, choice, decisionId, sessionId } = parsed.data;
+      if (choice === 'cancel') {
+        const row = edit(caseId, revision, [
+          'pending',
+          'analyzing',
+          'awaiting_user',
+          'ready',
+          'dispatching',
+          'running',
+          'verifying',
+          'deferred',
+        ]);
+        const d = row.case.decision;
+        if (d) check(d.id === decisionId);
+        else check(decisionId === undefined);
+        record(row, choice, 'cancelled');
+        return save(row, 'cancelled', choice);
+      }
       const row = edit(caseId, revision, [
         'awaiting_user',
         'ready',
@@ -474,15 +496,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         'deferred',
       ]);
       const d = row.case.decision;
-      check(
-        d &&
-          d.id === decisionId &&
-          d.settingsRevision === deps.settingsRevision(),
-      );
-      if (choice === 'cancel') {
-        record(row, choice, 'cancelled');
-        return save(row, 'cancelled', choice);
-      }
+      check(d && d.id === decisionId);
       const proposed =
         row.case.state === 'awaiting_user' && d.caseRevision === revision;
       const correction =
@@ -491,6 +505,7 @@ export function createInboxCaseStore(deps: Dependencies) {
         !row.intents.some((i) => !i.receipt);
       check(proposed || correction);
       if (choice === 'accept') {
+        check(d.settingsRevision === deps.settingsRevision());
         check(d.action !== 'escalate_human');
         row.ready = { revision: revision + 1, decisionId };
         record(row, choice, 'ready');

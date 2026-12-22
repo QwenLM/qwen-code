@@ -260,6 +260,46 @@ it.each(['case', 'settings'])(
   },
 );
 
+it('retires superseded PR versions without blocking the bound current version', async () => {
+  const journal = join(home, 'audit.runner');
+  const pr = (version: string): InboxEvent => ({
+    id: 'pr',
+    version,
+    workspaceId: 'a',
+    sessionId: 's',
+    summary: 'PR',
+    kind: 'pr_attention',
+    occurredAt: 1,
+  });
+  const a = pr('A');
+  const first = start({ resolvePr: () => undefined });
+  await first.enable();
+  first.emit(a);
+  await vi.waitFor(() =>
+    expect(JSON.parse(readFileSync(journal, 'utf8')).pending).toEqual([a]),
+  );
+  await stop();
+  const adapters = {
+    resolvePr: (e: InboxEvent) =>
+      e.version === 'B' ? { repository: 'github.com/o/r', pr: 7 } : undefined,
+    snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+    refresh: async () => true,
+  };
+  const second = start(adapters);
+  const b = pr('B');
+  second.emit(b);
+  await vi.waitFor(async () =>
+    expect((await second.get('/cases')).body.items).toHaveLength(1),
+  );
+  const items = (await second.get('/cases')).body.items;
+  expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  await vi.advanceTimersByTimeAsync(10000);
+  expect((await second.get('/status')).body.queued).toBe(0);
+  const state = JSON.parse(readFileSync(journal, 'utf8'));
+  expect(state.pending).toEqual([]);
+  expect(state.missing).toContain(JSON.stringify(['pr', 'A']));
+});
+
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');
   writeFileSync(file, '{', { mode: 0o600 });

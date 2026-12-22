@@ -12,4 +12,4 @@
 
 ## 限制与验收
 
-普通 ACP 无法禁止 SessionStart 或强制逐轮约束。绝不提供创建、恢复或派发动作。`prompt-ledger.ts` 保留显式终态 `turnId`；`pr-evidence-runtime.ts` 不得从 `promptId` 推导。真实受限轮次的生产端仍待实现。测试两个 ID 不同及拒绝仅有提示 ID 的情形。通过隔离 daemon HTTP、回环模型、夹具 `gh`、暂停及重启验证默认接线、取消和人工处置。无远端写入。
+普通 ACP 无法禁止 SessionStart 或强制逐轮约束。绝不提供创建、恢复或派发动作。`prompt-ledger.ts` 保留显式终态 `turnId`；`pr-evidence-runtime.ts` 不得从 `promptId` 推导。真实受限轮次的生产端仍待实现。测试两个 ID 不同及拒绝仅有提示 ID 的情形。过期决策在核验可见性与任务修订号后仍可拒绝、延后、重定向或取消，无提案的人工复核任务仅凭任务修订号即可取消；只有批准要求当前配置修订。通过隔离 daemon HTTP、回环模型、夹具 `gh`、暂停及重启验证默认接线、取消和人工处置。无远端写入。

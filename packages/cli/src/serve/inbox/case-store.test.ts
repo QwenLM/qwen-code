@@ -280,6 +280,98 @@ it('requires a separate plan after creation', () => {
   expect(store.reserve(p.id, p.revision, p.decisionId).fresh).toBe(false);
   expect(() => propose('create_session', 'automatic')).toThrow('409');
 });
+it('cancels human-review and pending cases without a decision', () => {
+  const human = store.ingest(
+    {
+      ...signal,
+      event: { id: 'permission', version: '1' },
+      source: { sessionId: 's', turnId: '1' },
+    },
+    true,
+  ).case;
+  expect(human).toMatchObject({ state: 'awaiting_user' });
+  expect(human.decision).toBeUndefined();
+  expect(
+    store.decide(human.id, {
+      revision: human.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+  const other = store.ingest(
+    {
+      ...signal,
+      event: { id: 'question', version: '1' },
+      source: { sessionId: 's', turnId: '2' },
+    },
+    true,
+  ).case;
+  expect(() =>
+    store.decide(other.id, {
+      revision: other.revision,
+      choice: 'cancel',
+      decisionId: 'placeholder',
+    }),
+  ).toThrow('409');
+  expect(() =>
+    store.decide(other.id, {
+      revision: other.revision + 1,
+      choice: 'cancel',
+    }),
+  ).toThrow('409');
+  const pending = store.ingest({
+    ...signal,
+    event: { id: 'other', version: '1' },
+    source: { repository: 'github.com/org/other', pr: 7 },
+  }).case;
+  expect(pending.state).toBe('pending');
+  expect(
+    store.decide(pending.id, {
+      revision: pending.revision,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it.each([
+  ['reject', 'awaiting_user'],
+  ['defer', 'deferred'],
+] as const)(
+  'allows %s from a stale settings revision without approving',
+  (choice, state) => {
+    const p = propose('resume_session', 'assist');
+    settings++;
+    expect(() => store.decide(p.id, { ...pick(p), choice: 'accept' })).toThrow(
+      '409',
+    );
+    expect(store.decide(p.id, { ...pick(p), choice }).state).toBe(state);
+  },
+);
+
+it('cancels a deferred stale proposal without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const deferred = store.decide(p.id, { ...pick(p), choice: 'defer' });
+  expect(
+    store.decide(p.id, {
+      revision: deferred.revision,
+      decisionId: p.decisionId,
+      choice: 'cancel',
+    }).state,
+  ).toBe('cancelled');
+});
+
+it('redirects a stale proposal to replanning without approving', () => {
+  const p = propose('resume_session', 'assist');
+  settings++;
+  const redirected = store.decide(p.id, {
+    ...pick(p),
+    choice: 'redirect',
+    sessionId: 's',
+  });
+  expect(redirected).toMatchObject({ state: 'pending', sessionId: 's' });
+  expect(redirected.decision).toBeUndefined();
+});
+
 it('holds ambiguous turns until the interrupted dispatch is reconciled', () => {
   const p = dispatch();
   const turn = {

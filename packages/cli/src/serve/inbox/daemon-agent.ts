@@ -246,7 +246,7 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         title: summary.slice(0, 512),
         summary,
       },
-      !pr,
+      !pr ? true : event.kind !== 'pr_attention' ? event.kind : false,
     );
     return true;
   }
@@ -349,15 +349,24 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
     inbox: { current: inbox.current, subscribe: () => inbox.subscribe(wake) },
     trusted: (id) => !closing() && trusted(id),
     accept(events) {
+      const live = new Map(
+        inbox.current().map((e) => [e.id, e.version] as const),
+      );
       const blocked = new Set<string>();
       return events.filter((event) => {
-        if (blocked.has(event.id)) return false;
+        const ref = JSON.stringify([event.id, event.version]);
+        const version = live.get(event.id);
+        if (
+          (version !== undefined && version !== event.version) ||
+          blocked.has(ref)
+        )
+          return false;
         try {
           if (accept(event)) return true;
         } catch {
           failure = 'Inbox admission unavailable';
         }
-        blocked.add(event.id);
+        blocked.add(ref);
         return false;
       });
     },
