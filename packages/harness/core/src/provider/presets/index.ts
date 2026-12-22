@@ -21,6 +21,7 @@ export {
   QWENCLOUD_PRESETS,
   THIRD_PARTY_PRESETS,
   alibabaStandardPreset,
+  amdTokenLabPreset,
   codingPlanPreset,
   customProviderPreset,
   deepseekPreset,

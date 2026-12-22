@@ -24,6 +24,7 @@ interface ProviderConfig {
 }
 
 const PROVIDER_BY_ENV_KEY: Readonly<Record<string, string>> = {
+  AMD_TOKENLAB_API_KEY: 'amd_tokenlab',
   ANTHROPIC_API_KEY: 'anthropic',
   BAILIAN_CODING_PLAN_API_KEY: 'dashscope',
   BAILIAN_TOKEN_PLAN_API_KEY: 'dashscope',
@@ -99,6 +100,7 @@ function providerFromHostname(hostname: string): string | undefined {
   if (isHostOrSubdomain(hostname, 'xiaomimimo.com')) return 'mimo';
   if (isHostOrSubdomain(hostname, 'openrouter.ai')) return 'openrouter';
   if (isHostOrSubdomain(hostname, 'requesty.ai')) return 'requesty';
+  if (isHostOrSubdomain(hostname, 'tokenlab.amd.com')) return 'amd_tokenlab';
   if (isHostOrSubdomain(hostname, 'anthropic.com')) return 'anthropic';
   if (isHostOrSubdomain(hostname, 'openai.com')) return 'openai';
   return undefined;
