@@ -81,4 +81,4 @@
 - **真实 MySQL 8.4 集成测试（`*MySqlIT`）**：
   - 在真实 MySQL 8.4 严格模式（`READ-COMMITTED`）下验证并发 `confirm-reattach`、私有注册与物化，确认零 500、仅单赢家、幂等回放以及审计与丢失证据落库。
 - **仓库门禁**：
-  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.155.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。
+  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.156.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。
