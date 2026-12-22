@@ -17,8 +17,23 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   createDaemonTurnNavigationStore,
+  turnLabelForOrdinal,
   type DaemonTurnNavigationClient,
 } from './turn-navigation-store.js';
+
+it('prefers the indexed label, then the bookmark, then the provisional label', () => {
+  const state = {
+    totalTurns: 2,
+    provisionalTurns: [
+      { provisionalId: 'local', promptId: 'p', label: 'pending' },
+    ],
+  };
+  const entries = new Map([[2, { label: 'indexed' }]]);
+  expect(turnLabelForOrdinal(state, entries, 2, 'saved')).toBe('indexed');
+  entries.clear();
+  expect(turnLabelForOrdinal(state, entries, 2, 'saved')).toBe('saved');
+  expect(turnLabelForOrdinal(state, entries, 2)).toBe('pending');
+});
 
 function turnPage(
   start: number,
