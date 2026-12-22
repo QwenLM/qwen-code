@@ -18,6 +18,7 @@ import org.springframework.lang.Nullable;
 import org.springframework.stereotype.Repository;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.ConcurrentReferenceHashMap;
 
@@ -189,16 +190,19 @@ public class JdbcSessionWorktreeStore
         for (int attempt = 0; attempt < 2 && row != null && "READY".equals(row.state()); attempt++) {
             try {
                 String verified = worktreeFiles.verify(row.plan(), row.identityJson());
-                // Verification may call a remote node outside a SQL transaction.
-                // Re-read the row before use so a concurrent state or revision
-                // change is never ignored.
-                Row current = find(jdbc, row.tenantId(), row.sessionId());
-                if (current == null) {
-                    return null;
-                }
-                if (!"READY".equals(current.state()) || current.revision() != row.revision()) {
-                    row = current;
-                    continue;
+                if (row.plan().isSsh()
+                        && !TransactionSynchronizationManager.isActualTransactionActive()) {
+                    // Remote verification runs outside any SQL transaction and
+                    // may take time; re-read the row before use so a concurrent
+                    // state or revision change is never ignored.
+                    Row current = find(jdbc, row.tenantId(), row.sessionId());
+                    if (current == null) {
+                        return null;
+                    }
+                    if (!"READY".equals(current.state()) || current.revision() != row.revision()) {
+                        row = current;
+                        continue;
+                    }
                 }
                 return row.descriptor(worktreeFiles.currentBranch(verified));
             } catch (ManagedAgentException exception) {
