@@ -13,9 +13,13 @@ import type { SessionCard, SessionOverviewFilter } from './overview-model';
 import { deriveSessionCards } from './overview-model';
 import type { ModelRow } from './overview-model-switch';
 import { OverviewDesktopFilterBar } from './OverviewDesktopFilterBar';
-import { useOverviewPrSubFilter } from './OverviewPrSubFilterBar';
+import {
+  OverviewPrSubFilterBar,
+  useOverviewPrSubFilter,
+} from './OverviewPrSubFilterBar';
 import { OverviewPrBatchDispatchDialog } from './OverviewPrBatchDispatchDialog';
 import type { OverviewPrBatchDispatchClient } from './overview-pr-batch-dispatch';
+import type { OverviewTriageFilter } from './overview-triage';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -153,14 +157,18 @@ describe('OverviewPrBatchDispatchDialog', () => {
         },
       },
     }));
-    const sendPrompt = vi.fn(async () => undefined);
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p1',
+      lastEventId: 1,
+    }));
     const onModelRowResult = vi.fn();
     const client: OverviewPrBatchDispatchClient = {
       sessionContext:
         sessionContext as unknown as OverviewPrBatchDispatchClient['sessionContext'],
       setSessionModel:
         setSessionModel as unknown as OverviewPrBatchDispatchClient['setSessionModel'],
-      sendPrompt,
+      promptNonBlocking:
+        promptNonBlocking as unknown as OverviewPrBatchDispatchClient['promptNonBlocking'],
     };
 
     const selectedRows = [
@@ -226,11 +234,11 @@ describe('OverviewPrBatchDispatchDialog', () => {
       await Promise.resolve();
     });
 
-    // 101 succeeded, 202 failed on model_switch (fail-closed: sendPrompt not called for 202).
-    expect(sendPrompt).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).toHaveBeenCalledWith(
+    // 101 succeeded, 202 failed on model_switch (fail-closed: prompt not sent for 202).
+    expect(promptNonBlocking).toHaveBeenCalledTimes(1);
+    expect(promptNonBlocking).toHaveBeenCalledWith(
       '101',
-      'Custom PR fix prompt',
+      { prompt: [{ type: 'text', text: 'Custom PR fix prompt' }] },
       expect.any(AbortSignal),
     );
     expect(dialog.textContent).toContain('切模失败，已跳过发送指令');
@@ -249,10 +257,10 @@ describe('OverviewPrBatchDispatchDialog', () => {
       await Promise.resolve();
     });
 
-    expect(sendPrompt).toHaveBeenCalledTimes(2);
-    expect(sendPrompt).toHaveBeenLastCalledWith(
+    expect(promptNonBlocking).toHaveBeenCalledTimes(2);
+    expect(promptNonBlocking).toHaveBeenLastCalledWith(
       '202',
-      'Custom PR fix prompt',
+      { prompt: [{ type: 'text', text: 'Custom PR fix prompt' }] },
       expect.any(AbortSignal),
     );
     expect(setSessionModel).toHaveBeenLastCalledWith(
@@ -270,7 +278,7 @@ describe('OverviewPrBatchDispatchDialog', () => {
   it('disables confirmation on empty prompt and aborts remaining items while in flight', async () => {
     let releaseFirst!: () => void;
     let releaseSecond!: () => void;
-    const sendPrompt = vi
+    const promptNonBlocking = vi
       .fn()
       .mockImplementationOnce(
         () => new Promise<void>((resolve) => (releaseFirst = resolve)),
@@ -278,8 +286,11 @@ describe('OverviewPrBatchDispatchDialog', () => {
       .mockImplementationOnce(
         () => new Promise<void>((resolve) => (releaseSecond = resolve)),
       )
-      .mockResolvedValue(undefined);
-    const client: OverviewPrBatchDispatchClient = { sendPrompt };
+      .mockResolvedValue({ promptId: 'p3', lastEventId: 3 });
+    const client: OverviewPrBatchDispatchClient = {
+      promptNonBlocking:
+        promptNonBlocking as unknown as OverviewPrBatchDispatchClient['promptNonBlocking'],
+    };
 
     act(() => {
       root.render(
@@ -337,7 +348,7 @@ describe('OverviewPrBatchDispatchDialog', () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(sendPrompt).toHaveBeenCalledTimes(2);
+    expect(promptNonBlocking).toHaveBeenCalledTimes(2);
     expect(dialog.textContent).toContain('Stopped');
   });
 
@@ -636,5 +647,53 @@ describe('OverviewDesktopFilterBar PR sub-filter integration', () => {
     expect(
       document.querySelector('[data-web-shell-overview-pr-subfilter-bar]'),
     ).toBeNull();
+  });
+
+  it('narrows PR sub-filter counts to cards matching an active triage filter', () => {
+    const headSha = 'abcdef1234567890abcdef1234567890abcdef12';
+    const observedAt = '2026-12-22T10:00:00.000Z';
+    const pr = {
+      number: 1,
+      url: 'https://github.com/QwenLM/qwen-code/pull/1',
+      state: 'open' as const,
+      activity: {
+        observedAt,
+        headSha,
+        mergeable: 'conflicting' as const,
+        verification: {
+          status: 'failed' as const,
+          headSha,
+          updatedAt: observedAt,
+        },
+      },
+    };
+    const prAttentionCard = makeModelRow('101', { prs: [pr] }).card;
+    const errorCard = makeModelRow('102', { status: 'error', prs: [pr] }).card;
+    const cards = [prAttentionCard, errorCard];
+
+    function Harness({
+      triageFilter,
+    }: {
+      triageFilter: OverviewTriageFilter | null;
+    }) {
+      const prSub = useOverviewPrSubFilter(cards, 'all', triageFilter);
+      return <OverviewPrSubFilterBar state={prSub} />;
+    }
+
+    const renderWith = (triageFilter: OverviewTriageFilter | null) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <Harness triageFilter={triageFilter} />
+          </I18nProvider>,
+        );
+      });
+      return document.querySelector<HTMLButtonElement>(
+        '[data-web-shell-overview-pr-subfilter="conflict"]',
+      )!;
+    };
+
+    expect(renderWith(null).textContent).toContain('2');
+    expect(renderWith('error').textContent).toContain('1');
   });
 });

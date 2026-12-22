@@ -106,12 +106,6 @@ export interface OverviewPrBatchDispatchClient {
   sessionContext?: DaemonClient['sessionContext'];
   setSessionModel?: DaemonClient['setSessionModel'];
   promptNonBlocking?: DaemonClient['promptNonBlocking'];
-  prompt?: DaemonClient['prompt'];
-  sendPrompt?: (
-    sessionId: string,
-    text: string,
-    signal?: AbortSignal,
-  ) => Promise<unknown>;
 }
 
 export interface PrepareOverviewPrBatchOptions {
@@ -335,20 +329,14 @@ async function dispatchPromptText(
   prompt: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  if (typeof client.sendPrompt === 'function') {
-    await client.sendPrompt(sessionId, prompt, signal);
-    return;
+  if (typeof client.promptNonBlocking !== 'function') {
+    throw new Error('Prompt dispatch is unavailable on this client');
   }
-  const request = { prompt: [{ type: 'text' as const, text: prompt }] };
-  if (typeof client.promptNonBlocking === 'function') {
-    await client.promptNonBlocking(sessionId, request, signal);
-    return;
-  }
-  if (typeof client.prompt === 'function') {
-    await client.prompt(sessionId, request, signal);
-    return;
-  }
-  throw new Error('Prompt dispatch is unavailable on this client');
+  await client.promptNonBlocking(
+    sessionId,
+    { prompt: [{ type: 'text' as const, text: prompt }] },
+    signal,
+  );
 }
 
 export async function runOverviewPrBatchDispatch({

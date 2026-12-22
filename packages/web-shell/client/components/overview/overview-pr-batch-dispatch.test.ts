@@ -118,9 +118,9 @@ function makeVerifiedSessionContext(
 }
 
 function makeDispatchClient(client: {
-  sessionContext: unknown;
-  setSessionModel: unknown;
-  promptNonBlocking: unknown;
+  sessionContext?: unknown;
+  setSessionModel?: unknown;
+  promptNonBlocking?: unknown;
 }): OverviewPrBatchDispatchClient {
   return client as OverviewPrBatchDispatchClient;
 }
@@ -326,15 +326,15 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       // `unconfirmed` resolves setSessionModel but sessionContext still reports old model.
       return {};
     });
-    const sendPrompt = vi.fn(async () => undefined);
-    const client: OverviewPrBatchDispatchClient = {
-      sessionContext: makeVerifiedSessionContext(
-        switchedIds,
-      ) as unknown as OverviewPrBatchDispatchClient['sessionContext'],
-      setSessionModel:
-        setSessionModel as unknown as OverviewPrBatchDispatchClient['setSessionModel'],
-      sendPrompt,
-    };
+    const promptNonBlocking = vi.fn(async () => ({
+      promptId: 'p-ok',
+      lastEventId: 1,
+    }));
+    const client = makeDispatchClient({
+      sessionContext: makeVerifiedSessionContext(switchedIds),
+      setSessionModel,
+      promptNonBlocking,
+    });
 
     const results = await runOverviewPrBatchDispatch({
       candidates,
@@ -343,8 +343,12 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       client,
     });
 
-    expect(sendPrompt).toHaveBeenCalledTimes(1);
-    expect(sendPrompt).toHaveBeenCalledWith('ok', 'Audit PR', undefined);
+    expect(promptNonBlocking).toHaveBeenCalledTimes(1);
+    expect(promptNonBlocking).toHaveBeenCalledWith(
+      'ok',
+      { prompt: [{ type: 'text', text: 'Audit PR' }] },
+      undefined,
+    );
     expect(results.map((r) => [r.sessionId, r.status, r.failureStage])).toEqual(
       [
         ['err-switch', 'failed', 'model_switch'],
@@ -565,11 +569,12 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
 
     const controller = new AbortController();
     const seen: string[] = [];
-    const sendPrompt = vi.fn(async (sessionId: string) => {
+    const promptNonBlocking = vi.fn(async (sessionId: string) => {
       seen.push(sessionId);
       if (sessionId === 'c1') {
         controller.abort();
       }
+      return { promptId: `p-${sessionId}`, lastEventId: 1 };
     });
     const progressEvents: Array<[string, string]> = [];
 
@@ -578,7 +583,7 @@ describe('runOverviewPrBatchDispatch execution guarantees', () => {
       prompt: 'Fix conflicts',
       concurrency: 1,
       signal: controller.signal,
-      client: { sendPrompt },
+      client: makeDispatchClient({ promptNonBlocking }),
       onProgress: (item) => progressEvents.push([item.sessionId, item.status]),
     });
 

@@ -853,7 +853,11 @@ function SessionOverviewPanelInner({
     () => deriveOverviewTriage(stackScopedCards),
     [stackScopedCards],
   );
-  const prSub = useOverviewPrSubFilter(stackScopedCards, statusFilter);
+  const prSub = useOverviewPrSubFilter(
+    stackScopedCards,
+    statusFilter,
+    triageFilter,
+  );
   const filteredCards = useMemo(() => {
     let list = stackScopedCards.filter((card) =>
       matchesOverviewFilters(card, statusFilter, prSub.value),

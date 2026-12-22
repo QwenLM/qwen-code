@@ -16,6 +16,10 @@ import {
   type SessionCard,
   type SessionOverviewFilter,
 } from './overview-model';
+import {
+  matchesOverviewTriage,
+  type OverviewTriageFilter,
+} from './overview-triage';
 
 export interface OverviewPrSubFilterState {
   readonly value: OverviewPrSubFilter;
@@ -28,13 +32,17 @@ export interface OverviewPrSubFilterState {
 export function useOverviewPrSubFilter(
   cards: readonly SessionCard[],
   statusFilter: SessionOverviewFilter,
+  triageFilter: OverviewTriageFilter | null = null,
 ): OverviewPrSubFilterState {
   const [value, setValue] = useState<OverviewPrSubFilter>('all');
   const reset = useCallback(() => setValue('all'), []);
-  const counts = useMemo(
-    () => countOverviewPrSubFilters(cards, statusFilter),
-    [cards, statusFilter],
-  );
+  const counts = useMemo(() => {
+    const scopedCards =
+      triageFilter === null
+        ? cards
+        : cards.filter((card) => matchesOverviewTriage(card, triageFilter));
+    return countOverviewPrSubFilters(scopedCards, statusFilter);
+  }, [cards, statusFilter, triageFilter]);
   const hasPrSessions = useMemo(() => cards.some(hasAnyOpenPr), [cards]);
   return { value, setValue, reset, counts, hasPrSessions };
 }
