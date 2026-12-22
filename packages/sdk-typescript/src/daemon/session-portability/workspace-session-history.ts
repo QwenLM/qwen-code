@@ -5,16 +5,42 @@
  */
 
 import type { DaemonClient } from '../DaemonClient.js';
+import { DaemonHttpError } from '../DaemonHttpError.js';
 import { readSessionBundle } from './session-bundle.js';
 import type {
   DaemonSessionBundleDownload,
   DaemonSessionBundleOptions,
+  DaemonSessionImportItem,
+  DaemonSessionImportOptions,
+  DaemonSessionImportResult,
 } from './types.js';
 import {
   DaemonCapabilityMissingError,
   type DaemonSessionExportFormat,
   type DaemonSessionExportResult,
 } from '../types.js';
+
+function isOperationId(id: string) {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+}
+
+function importFailure(
+  operationId: string,
+  error: DaemonHttpError,
+): DaemonSessionImportResult {
+  const body = error.body as
+    | { code?: string; error?: string; retryable?: boolean }
+    | undefined;
+  return {
+    operationId,
+    status: 'failed',
+    error: {
+      code: body?.code ?? 'session_import_failed',
+      message: typeof body?.error === 'string' ? body.error : error.message,
+      retryable: body?.retryable,
+    },
+  };
+}
 
 export class WorkspaceSessionHistory {
   constructor(
@@ -98,8 +124,122 @@ export class WorkspaceSessionHistory {
     return this.client.workspaceSessionRequest(
       this.workspaceSelector,
       `/session/${encodeURIComponent(sessionId)}/bundle?${query}`,
-      signal,
+      { headers: { Accept: 'application/zip' }, signal },
       (response) => readSessionBundle(response, sessionId),
     );
+  }
+
+  /** Upload one file at a time and keep results in input order. */
+  async importSessions(
+    items: readonly DaemonSessionImportItem[],
+    options: DaemonSessionImportOptions,
+  ): Promise<DaemonSessionImportResult[]> {
+    await this.requireCapability('workspace_session_import_v1', options);
+    const results: DaemonSessionImportResult[] = [];
+    for (const item of items) {
+      options.signal?.throwIfAborted();
+      results.push(await this.importSession(item, options));
+    }
+    return results;
+  }
+
+  private async importSession(
+    { file, operationId }: DaemonSessionImportItem,
+    { workspaceGeneration, idPolicy, signal }: DaemonSessionImportOptions,
+  ): Promise<DaemonSessionImportResult> {
+    if (!isOperationId(operationId)) {
+      return {
+        operationId,
+        status: 'failed',
+        error: {
+          code: 'invalid_operation_id',
+          message: 'Expected a session operation ID',
+        },
+      };
+    }
+    const body = new FormData();
+    body.set(
+      'options',
+      JSON.stringify({
+        workspaceGeneration,
+        idPolicy,
+        includeArtifacts: false,
+      }),
+    );
+    body.set('file', file, file.name);
+    try {
+      const result = await this.client.workspaceSessionRequest(
+        this.workspaceSelector,
+        '/session-imports',
+        { headers: { 'Idempotency-Key': operationId }, body, signal },
+        async (response) =>
+          (await response.json()) as DaemonSessionImportResult,
+      );
+      if (result.status && result.status !== 'pending') {
+        return this.checkImport(operationId, result);
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        error instanceof DaemonHttpError &&
+        (error.status < 500 || error.status === 507) &&
+        error.status !== 408
+      ) {
+        return importFailure(operationId, error);
+      }
+      // A request can commit before its response is lost. Only query its ID.
+    }
+    try {
+      for (;;) {
+        const result = await this.getSessionImport(operationId, signal);
+        if (result.status !== 'pending' || result.error) return result;
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        signal?.throwIfAborted();
+      }
+    } catch {
+      signal?.throwIfAborted();
+      return {
+        operationId,
+        status: 'pending',
+        error: {
+          code: 'session_import_unconfirmed',
+          message:
+            'Could not confirm import. Check this operation before retrying.',
+          retryable: true,
+        },
+      };
+    }
+  }
+
+  private checkImport(operationId: string, result: DaemonSessionImportResult) {
+    if (
+      result.operationId !== operationId ||
+      !['succeeded', 'pending', 'failed'].includes(result.status) ||
+      (result.status === 'succeeded' &&
+        (!result.sessionId ||
+          !result.workspaceCwd ||
+          typeof result.sessionId !== 'string' ||
+          typeof result.workspaceCwd !== 'string' ||
+          result.workspaceId !== decodeURIComponent(this.workspaceSelector)))
+    ) {
+      throw new Error('Invalid session import receipt');
+    }
+    return result;
+  }
+
+  async getSessionImport(
+    operationId: string,
+    signal?: AbortSignal,
+  ): Promise<DaemonSessionImportResult> {
+    if (!isOperationId(operationId))
+      throw new Error('Expected a session operation ID');
+    const result =
+      await this.client.workspaceJsonRequest<DaemonSessionImportResult>(
+        this.workspaceSelector,
+        `/session-imports/${operationId}`,
+        'GET /workspaces/:workspace/session-imports/:operationId',
+        { mode: 'rest', signal },
+      );
+    return this.checkImport(operationId, result);
   }
 }
