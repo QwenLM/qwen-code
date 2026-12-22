@@ -91,7 +91,7 @@ describe.runIf(resolveSessionScanner() && !isRustTranscriptSelectDisabled())(
       // The first page is read by a separate Serve process before the
       // restore process has finished building its full index.
       resetSessionTranscriptIndexCacheForTest();
-      const modes: NativeTranscriptSelectModeEvent['mode'][] = [];
+      const modes: Array<NativeTranscriptSelectModeEvent['mode']> = [];
       setNativeTranscriptSelectModeHookForTest((event) =>
         modes.push(event.mode),
       );
