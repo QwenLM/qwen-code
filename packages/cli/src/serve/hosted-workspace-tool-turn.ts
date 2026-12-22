@@ -6600,11 +6600,13 @@ export class HostedWorkspaceToolTurn {
         for (const { index, request } of executionBatch.calls) {
           // Only hold when the next commit is the following model attempt;
           // Runtime, foreground child, command and file-history paths commit a
-          // non-batchable checkpoint first, which would flush a one-entry batch
-          // after the authority already applied tool_result in memory.
+          // non-batchable checkpoint first, and PostToolUse Hooks read the
+          // Store first, either of which would flush a one-entry batch after
+          // the authority already applied tool_result in memory.
           this.holdToolResult =
             executionBatch === executionBatches.at(-1) &&
             index === executionBatch.calls.at(-1)!.index &&
+            !this.hooks &&
             paths.length === 0 &&
             !reserved.has(index) &&
             !request.command &&

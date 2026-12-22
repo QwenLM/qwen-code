@@ -437,7 +437,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'managed.permissionRules.description':
     '規則僅屬於當前會話，空閒時可編輯。拒絕優先，顯式詢問始終需要人工確認，包括 YOLO 模式。',
   'managed.permissionRules.syntax':
-    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；每類最多 32 條，合計 64 條。',
+    '每行一條：Read、Bash(git status*)、WebFetch(domain:example.com) 或 mcp__server__tool。暫不支援路徑規則；允許最多 64 條，詢問與拒絕各最多 32 條，合計 64 條。',
   'managed.permissionRules.allow': '允許',
   'managed.permissionRules.ask': '每次詢問',
   'managed.permissionRules.deny': '拒絕',
