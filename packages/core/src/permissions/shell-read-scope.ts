@@ -52,6 +52,30 @@ const EXPANSIONS = new Set([
 const BRACE_LIST = /\{[^}]*(?:,|\.\.)[^}]*\}/;
 const STANDARD_STREAM = /^\/dev\/(?:null|stdin|fd\/0)$/;
 
+function isPatternCommand(name: string, words: string[]): boolean {
+  return PATTERN_COMMANDS.has(name) || (name === 'git' && words[0] === 'grep');
+}
+
+/** Map argument positions to the file names supplied to the pattern reader. */
+export function patternFileOperands(
+  name: string,
+  words: string[],
+): Map<number, string> {
+  const files = new Map<number, string>();
+  if (!isPatternCommand(name, words)) return files;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === '--') break;
+    if (word === '-f' && i + 1 < words.length) {
+      files.set(i, words[i + 1]!);
+      i++;
+    } else if (word.startsWith('-f') && word.length > 2) {
+      files.set(i, word.slice(2));
+    }
+  }
+  return files;
+}
+
 type SyntaxNode = Awaited<ReturnType<typeof parseShellCommand>>['rootNode'];
 
 const isQuoted = (node: SyntaxNode): boolean =>
@@ -93,15 +117,15 @@ function staticWord(node: SyntaxNode): string | null {
 function locateAllowed(
   command: string,
   segments: readonly string[],
-  isAllowed: (segment: string) => boolean,
+  isAllowed: (segment: string, index: number) => boolean,
 ): Array<[start: number, end: number]> {
   const ranges: Array<[number, number]> = [];
   let end = 0;
-  for (const segment of segments) {
+  for (const [index, segment] of segments.entries()) {
     const start = command.indexOf(segment, end);
     if (start < 0 || !/^[\s;&|()]*$/.test(command.slice(end, start))) break;
     end = start + segment.length;
-    if (isAllowed(segment)) ranges.push([start, end]);
+    if (isAllowed(segment, index)) ranges.push([start, end]);
   }
   return ranges;
 }
@@ -212,14 +236,15 @@ async function readsOnlyAllowedPaths(
         continue;
       }
 
+      const patternFiles = patternFileOperands(name, words);
       let pattern =
-        (PATTERN_COMMANDS.has(name) ||
-          (name === 'git' && words[0] === 'grep')) &&
+        isPatternCommand(name, words) &&
         !words.some((word) => PATTERN_OPTION.test(word));
       const separator = SEPARATOR_OPTIONS.get(name);
       let optionsEnded = false;
       let previous = '';
-      for (const word of name === 'git' ? words.slice(1) : words) {
+      for (let i = name === 'git' ? 1 : 0; i < words.length; i++) {
+        const word = words[i]!;
         const isSeparator =
           !optionsEnded &&
           separator !== undefined &&
@@ -230,7 +255,13 @@ async function readsOnlyAllowedPaths(
           optionsEnded = true;
         } else if (!optionsEnded && word.startsWith('-') && word !== '-') {
           if (FILE_LIST_OPTION.test(word) && name !== 'rg') return false;
-          // `--file=/x`, `-f/x` and `-f../x` attach a path to the option.
+          const file = patternFiles.get(i);
+          if (file !== undefined) {
+            if (!allowed(file)) return false;
+            if (word === '-f') i++;
+            continue;
+          }
+          // Other options may also have a path attached.
           const equals = word.startsWith('--') ? word.indexOf('=') : -1;
           const value =
             equals >= 0
@@ -261,7 +292,7 @@ export async function isUnpromptedShellRead(
   canRead: (filePath: string) => boolean,
   granted?: {
     segments: readonly string[];
-    isAllowed: (segment: string) => boolean;
+    isAllowed: (segment: string, index: number) => boolean;
   },
   projectRoot?: string,
 ): Promise<boolean> {
