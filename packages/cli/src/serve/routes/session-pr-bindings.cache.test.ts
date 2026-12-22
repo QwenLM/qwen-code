@@ -448,4 +448,190 @@ describe('scanWorkspaceBindings fingerprint cache, negative cache, and log throt
     expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
     expect(readSpy).toHaveBeenCalledTimes(2);
   });
+
+  it('prevents a slow earlier scan from overwriting newer ownership after runtime status appears', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = path.join(tmpRoot, 'other-repo');
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    const originalBelongs =
+      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
+    let enteredA!: () => void;
+    let resumeA!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      enteredA = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resumeA = resolve;
+    });
+    vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    ).mockImplementationOnce(async function (
+      this: SessionService,
+      ...args: Parameters<typeof originalBelongs>
+    ) {
+      const result = await originalBelongs.apply(this, args);
+      enteredA();
+      await gate;
+      return result;
+    });
+
+    const outA: SessionPrBindingSummary[] = [];
+    const scanA = scanWorkspaceBindings(runtime, outA);
+    await atGate;
+    await fsp.writeFile(
+      runtimeStatusPath,
+      JSON.stringify({
+        schema_version: 1,
+        pid: 4242,
+        session_id: SESSION_A,
+        work_dir: workspaceCwd,
+        hostname: 'test-host',
+        started_at: 1_800_000_000_000,
+        qwen_version: '0.30.9',
+      }),
+      'utf8',
+    );
+    fakeNow += 10_000;
+
+    const outB: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    expect(outB[0]?.prs.map((p) => p.number)).toEqual([101]);
+
+    resumeA();
+    expect(await scanA).toBe(false);
+    expect(outA).toHaveLength(0);
+
+    for (const view of ['delivery', 'links'] as const) {
+      const outC: SessionPrBindingSummary[] = [];
+      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
+        false,
+      );
+      expect(outC[0]?.prs.map((p) => p.number)).toEqual([101]);
+    }
+  });
+
+  it('prevents a slow earlier scan from overwriting newer rejection after runtime status is removed', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = path.join(tmpRoot, 'other-repo');
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await fsp.writeFile(
+      runtimeStatusPath,
+      JSON.stringify({
+        schema_version: 1,
+        pid: 4242,
+        session_id: SESSION_A,
+        work_dir: workspaceCwd,
+        hostname: 'test-host',
+        started_at: 1_800_000_000_000,
+        qwen_version: '0.30.9',
+      }),
+      'utf8',
+    );
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    const originalBelongs =
+      SessionService.prototype.sessionPrSidecarBelongsToCurrentProject;
+    let enteredA!: () => void;
+    let resumeA!: () => void;
+    const atGate = new Promise<void>((resolve) => {
+      enteredA = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      resumeA = resolve;
+    });
+    vi.spyOn(
+      SessionService.prototype,
+      'sessionPrSidecarBelongsToCurrentProject',
+    ).mockImplementationOnce(async function (
+      this: SessionService,
+      ...args: Parameters<typeof originalBelongs>
+    ) {
+      const result = await originalBelongs.apply(this, args);
+      enteredA();
+      await gate;
+      return result;
+    });
+
+    const outA: SessionPrBindingSummary[] = [];
+    const scanA = scanWorkspaceBindings(runtime, outA);
+    await atGate;
+    await fsp.unlink(runtimeStatusPath);
+    fakeNow += 10_000;
+
+    const outB: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, outB)).toBe(false);
+    expect(outB).toHaveLength(0);
+
+    resumeA();
+    await scanA;
+
+    for (const view of ['delivery', 'links'] as const) {
+      const outC: SessionPrBindingSummary[] = [];
+      expect(await scanWorkspaceBindings(runtime, outC, undefined, view)).toBe(
+        false,
+      );
+      expect(outC).toHaveLength(0);
+    }
+  });
+
+  it('does not cache a negative ownership verdict when runtime status read fails transiently', async () => {
+    const { transcriptPath } = await seedSession(SESSION_A, [101]);
+    const record = JSON.parse(
+      (await fsp.readFile(transcriptPath, 'utf8')).trim(),
+    );
+    record.cwd = path.join(tmpRoot, 'other-repo');
+    await fsp.writeFile(transcriptPath, `${JSON.stringify(record)}\n`, 'utf8');
+    const runtimeStatusPath = path.join(chatsDir, `${SESSION_A}.runtime.json`);
+    await fsp.writeFile(
+      runtimeStatusPath,
+      JSON.stringify({
+        schema_version: 1,
+        pid: 4242,
+        session_id: SESSION_A,
+        work_dir: workspaceCwd,
+        hostname: 'test-host',
+        started_at: 1_800_000_000_000,
+        qwen_version: '0.30.9',
+      }),
+      'utf8',
+    );
+    const runtime = makeRuntime(workspaceCwd);
+    let fakeNow = Date.now() + 10_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+    const belongsSpy = vi
+      .spyOn(
+        SessionService.prototype,
+        'sessionPrSidecarBelongsToCurrentProject',
+      )
+      .mockResolvedValueOnce(false);
+
+    const out1: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out1)).toBe(false);
+    expect(out1).toHaveLength(0);
+
+    const out2: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out2)).toBe(false);
+    expect(out2[0]?.prs.map((p) => p.number)).toEqual([101]);
+
+    fakeNow += 7 * 24 * 60 * 60 * 1000;
+    const out3: SessionPrBindingSummary[] = [];
+    expect(await scanWorkspaceBindings(runtime, out3)).toBe(false);
+    expect(out3[0]?.prs.map((p) => p.number)).toEqual([101]);
+    expect(belongsSpy).toHaveBeenCalledTimes(2);
+  });
 });

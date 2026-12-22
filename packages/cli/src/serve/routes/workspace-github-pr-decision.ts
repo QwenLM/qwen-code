@@ -39,6 +39,7 @@ import { applyReadHeaders } from './workspace-file-read.js';
 import {
   envFingerprintForGh,
   isRuntimeCommitAllowed,
+  runtimeScopeKey,
   sanitizeGitHubPrErrorMessage,
   sendJsonWithWeakEtag,
 } from './workspace-github-prs.js';
@@ -459,18 +460,6 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
     error?: string;
   }
   const automationMemo = new Map<string, AutomationMemoEntry>();
-  const automationMemoKey = (
-    scopeKey: string,
-    workspaceCwd: string,
-    repo: string | undefined,
-    prNumber: number,
-    outcome: WorkspacePrDecisionCachedOutcome,
-  ): string =>
-    `${scopeKey}\u0000${workspaceCwd}\u0000${repo ?? ''}\u0000${prNumber}\u0000${outcome.fetchedAt}\u0000${
-      outcome.result.kind === 'ok'
-        ? (outcome.result.decision.headSha ?? '')
-        : ''
-    }`;
   const rememberAutomation = (
     key: string,
     entry: AutomationMemoEntry,
@@ -570,20 +559,66 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         const env = runtime.env.effectiveEnv ?? {};
         const envFingerprint = envFingerprintForGh(env);
         const scopeKey = `${findGitRoot(cwd) ?? cwd}\u0000${envFingerprint}`;
+        const runtimeScope = runtimeScopeKey(deps.workspaceRegistry, runtime);
         const canCommit = (): boolean =>
           isRuntimeCommitAllowed(deps.workspaceRegistry, runtime);
+        const automationMemoKey = (target: GitHubPullRequestDecision): string =>
+          `${scopeKey}\u0000${runtime.workspaceCwd}\u0000${runtimeScope}\u0000${repo ?? ''}\u0000${prNumber}\u0000${target.url}\u0000${target.headSha ?? ''}`;
+        const prepareAutomation = async (
+          target: GitHubPullRequestDecision,
+          signal: AbortSignal,
+          forceRefresh: boolean,
+        ): Promise<AutomationMemoEntry> => {
+          const memoKey = automationMemoKey(target);
+          const fetchReports = deps.fetchAutomationReports;
+          if (!fetchReports) return {};
+          try {
+            const reportResult = forceRefresh
+              ? await fetchReports(target, runtime, signal, { refresh: true })
+              : await fetchReports(target, runtime, signal);
+            const entry: AutomationMemoEntry = {};
+            if (Array.isArray(reportResult)) {
+              entry.reports = reportResult;
+            } else if (reportResult) {
+              entry.reports = reportResult.reports;
+              if (reportResult.warnings && reportResult.warnings.length > 0) {
+                entry.warnings = reportResult.warnings;
+              }
+            }
+            if (!signal.aborted && canCommit()) {
+              rememberAutomation(memoKey, entry);
+            }
+            return entry;
+          } catch (err) {
+            const entry: AutomationMemoEntry = {
+              error: sanitizeGitHubPrErrorMessage(
+                err instanceof Error ? err.message : String(err),
+                runtime.workspaceCwd,
+              ),
+            };
+            if (!signal.aborted && canCommit()) {
+              rememberAutomation(memoKey, entry);
+            }
+            return entry;
+          }
+        };
         const outcome = await cache.getOrLoad(
           runtime.workspaceCwd,
           repo,
           prNumber,
-          (signal) =>
-            fetchWorkspaceDecision(cwd, prNumber, {
+          async (signal) => {
+            const result = await fetchWorkspaceDecision(cwd, prNumber, {
               ...(repo !== undefined ? { repo } : {}),
               isResolvedHostAllowed: (host) =>
                 isAllowedHost(host, cwd, runtime.env.effectiveEnv),
               env,
               signal,
-            }),
+            });
+            if (result.kind === 'ok' && deps.fetchAutomationReports) {
+              await prepareAutomation(result.decision, signal, refresh);
+            }
+            return result;
+          },
           { refresh, signal: abortScope.signal, scopeKey, canCommit, runtime },
         );
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {
@@ -639,61 +674,20 @@ export function registerWorkspaceGitHubPrDecisionRoutes(
         let automationReportWarnings: string[] | undefined;
         let automationReportsError: string | undefined;
         if (deps.fetchAutomationReports) {
-          const memoKey = automationMemoKey(
-            scopeKey,
-            runtime.workspaceCwd,
-            repo,
-            prNumber,
-            outcome,
-          );
+          const memoKey = automationMemoKey(decision);
+          let memo = automationMemo.get(memoKey);
           const servingStale = outcome.stale === true && !refresh;
-          if (servingStale) {
-            const memo = automationMemo.get(memoKey);
-            if (memo) {
-              automationReports = memo.reports;
-              automationReportWarnings = memo.warnings;
-              automationReportsError = memo.error;
-            }
-          } else {
-            try {
-              const reportResult = refresh
-                ? await deps.fetchAutomationReports(
-                    decision,
-                    runtime,
-                    abortScope.signal,
-                    { refresh: true },
-                  )
-                : await deps.fetchAutomationReports(
-                    decision,
-                    runtime,
-                    abortScope.signal,
-                  );
-              if (Array.isArray(reportResult)) {
-                automationReports = reportResult;
-              } else if (reportResult) {
-                automationReports = reportResult.reports;
-                if (reportResult.warnings && reportResult.warnings.length > 0) {
-                  automationReportWarnings = reportResult.warnings;
-                }
-              }
-              rememberAutomation(memoKey, {
-                reports: automationReports,
-                warnings: automationReportWarnings,
-              });
-            } catch (err) {
-              if (
-                abortScope.signal.aborted ||
-                res.writableEnded ||
-                res.destroyed
-              ) {
-                return;
-              }
-              automationReportsError = sanitizeGitHubPrErrorMessage(
-                err instanceof Error ? err.message : String(err),
-                runtime.workspaceCwd,
-              );
-              rememberAutomation(memoKey, { error: automationReportsError });
-            }
+          if (!memo && !servingStale) {
+            memo = await prepareAutomation(
+              decision,
+              abortScope.signal,
+              refresh,
+            );
+          }
+          if (memo) {
+            automationReports = memo.reports;
+            automationReportWarnings = memo.warnings;
+            automationReportsError = memo.error;
           }
         }
         if (abortScope.signal.aborted || res.writableEnded || res.destroyed) {

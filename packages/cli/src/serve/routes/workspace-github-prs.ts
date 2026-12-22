@@ -276,6 +276,28 @@ export function isRuntimeCommitAllowed(
   return true;
 }
 
+const fallbackRuntimeScopeIds = new WeakMap<WorkspaceRuntime, number>();
+let nextFallbackRuntimeScopeId = 0;
+
+export function runtimeScopeKey(
+  workspaceRegistry: WorkspaceRegistry,
+  runtime: WorkspaceRuntime,
+): string {
+  const entry =
+    typeof workspaceRegistry.getEntryByWorkspaceId === 'function'
+      ? workspaceRegistry.getEntryByWorkspaceId(runtime.workspaceId)
+      : undefined;
+  if (entry?.current?.runtime === runtime) {
+    return `${runtime.workspaceId}:g${entry.current.generationId}`;
+  }
+  let fallbackId = fallbackRuntimeScopeIds.get(runtime);
+  if (fallbackId === undefined) {
+    fallbackId = ++nextFallbackRuntimeScopeId;
+    fallbackRuntimeScopeIds.set(runtime, fallbackId);
+  }
+  return `${runtime.workspaceId}:r${fallbackId}`;
+}
+
 /**
  * Weak ETag (`W/"..."`) over the JSON representation so it survives
  * `gzipJsonResponses` compression (RFC 9110 §8.8.3).

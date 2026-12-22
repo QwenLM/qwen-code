@@ -121,6 +121,7 @@ interface CachedBindingSessionEntry {
   transcriptStamp?: string;
   transcriptSeq?: number;
   runtimeStamp?: string;
+  runtimeSeq?: number;
   belongsToProject?: boolean;
   transcript?: CachedTranscriptSnapshot;
   archivedStamp?: string;
@@ -638,6 +639,8 @@ export async function scanWorkspaceBindings(
     cacheEntry: CachedBindingSessionEntry;
     transcriptProbe: FileFingerprint;
     transcriptSeq: number;
+    runtimeProbe: FileFingerprint;
+    runtimeSeq: number;
   }> => {
     const cacheKey = `${runtime.workspaceCwd}\u0000${prPath}`;
     seenCacheKeys.add(cacheKey);
@@ -672,12 +675,18 @@ export async function scanWorkspaceBindings(
       cacheEntry.runtimeStamp = runtimeProbe.racy
         ? undefined
         : runtimeProbe.stamp;
+      cacheEntry.runtimeSeq = nextBindingCacheSeq();
       cacheEntry.belongsToProject = undefined;
+    }
+    if (cacheEntry.runtimeSeq === undefined) {
+      cacheEntry.runtimeSeq = nextBindingCacheSeq();
     }
     return {
       cacheEntry,
       transcriptProbe,
       transcriptSeq: cacheEntry.transcriptSeq,
+      runtimeProbe,
+      runtimeSeq: cacheEntry.runtimeSeq,
     };
   };
 
@@ -687,23 +696,30 @@ export async function scanWorkspaceBindings(
         sessionId,
         'active',
       );
-      const { cacheEntry, transcriptProbe, transcriptSeq } =
-        await prepareSessionCacheEntry(sessionId, prPath);
+      const {
+        cacheEntry,
+        transcriptProbe,
+        transcriptSeq,
+        runtimeProbe,
+        runtimeSeq,
+      } = await prepareSessionCacheEntry(sessionId, prPath);
       // The sidecar enumeration also sees sessions of other projects whose
       // sanitized cwds collide onto this chats dir.
       const transcriptCacheCurrent =
         !transcriptProbe.racy &&
         cacheEntry.transcriptSeq === transcriptSeq &&
         cacheEntry.transcriptStamp === transcriptProbe.stamp;
+      const belongsCacheCurrent = (): boolean =>
+        transcriptCacheCurrent &&
+        !runtimeProbe.racy &&
+        cacheEntry.runtimeSeq === runtimeSeq &&
+        cacheEntry.runtimeStamp === runtimeProbe.stamp;
       let belongs: boolean;
-      if (transcriptCacheCurrent && cacheEntry.belongsToProject !== undefined) {
+      if (belongsCacheCurrent() && cacheEntry.belongsToProject !== undefined) {
         belongs = cacheEntry.belongsToProject;
       } else if (transcriptProbe.absent) {
         belongs = true;
-        if (
-          cacheEntry.transcriptSeq === transcriptSeq &&
-          cacheEntry.transcriptStamp === transcriptProbe.stamp
-        ) {
+        if (belongsCacheCurrent()) {
           cacheEntry.belongsToProject = true;
         }
       } else {
@@ -711,11 +727,11 @@ export async function scanWorkspaceBindings(
           sessionId,
           'active',
         );
-        if (
-          !transcriptProbe.racy &&
-          cacheEntry.transcriptSeq === transcriptSeq &&
-          cacheEntry.transcriptStamp === transcriptProbe.stamp
-        ) {
+        // With a runtime-status sidecar present, a transient read error is
+        // indistinguishable from a confirmed mismatch (both return false).
+        // Cache positive verdicts, and negative verdicts only when there is no
+        // sidecar whose read could have failed; retry the rest next scan.
+        if (belongsCacheCurrent() && (belongs || runtimeProbe.absent)) {
           cacheEntry.belongsToProject = belongs;
         }
       }
