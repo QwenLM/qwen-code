@@ -80,6 +80,10 @@ class ManagedAgentReadEntries {
         return turnPhaseTimings;
     }
 
+    AgentStoreRows storeRows() {
+        return storeRows;
+    }
+
     ActionParkingMetrics actionParkingMetrics() {
         return storeRows.actionParkingMetrics();
     }
