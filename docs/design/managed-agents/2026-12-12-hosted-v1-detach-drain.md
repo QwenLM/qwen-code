@@ -55,7 +55,7 @@ flowchart TD
 
 ## Acceptance cases
 
-Follow the repository policy for development databases by recreating them from the updated V1 baseline. Verify with all Broker replicas on the same version. [Database baseline](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V1__managed_schema.sql)
+Existing databases apply the incremental V8 migration and retain their data. Upgrade all Broker replicas to the same version before exercising the mount lease protocol. [V8 migration](../../../packages/managed-agent-server/persistence/src/main/resources/db/managed-schema/V8__runtime_mount_leases.sql)
 
 | Scenario                                | Expected outcome                                                                                                                                                                                                                                                                                                                                                                                            |
 | --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
