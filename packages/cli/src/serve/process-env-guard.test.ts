@@ -464,8 +464,8 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/managed/ssh-worktree.ts',
     {
       reason:
-        'Remote SSH worktree git subprocesses inherit the remote node deployment environment with GIT_TERMINAL_PROMPT=0 and LC_ALL=C so git runs non-interactively using the host PATH and locale.',
-      accesses: { whole: 1 },
+        'Remote SSH worktree git subprocesses run with a cleared environment that inherits only PATH from the bootstrap process (plus a private HOME, an empty global config, hooks/fsmonitor disabled and a fixed locale), so repository-controlled hooks/filters cannot read deployment or agent environment variables; PATH is read once to locate the git executable.',
+      accesses: { 'key:PATH': 1 },
     },
   ],
   [
