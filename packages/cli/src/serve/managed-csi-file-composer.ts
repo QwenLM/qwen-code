@@ -5,17 +5,18 @@
  */
 
 import { isDeepStrictEqual } from 'node:util';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
-import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { WriteFileTool } from '@qwen-code/qwen-code-core/tools/write-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
 import type { AnyDeclarativeTool } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { unregisterSessionModel } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { ManagedCsiFileBackend } from './managed-csi-file-backend.js';
 import { matchesCsiFilesProfile } from './managed-csi-file-profile.js';
 import type { ManagedCsiMount } from './managed-csi-mount.js';
 import { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
 import type { ManagedToolSet } from './managed-runtime-tool-executor.js';
+import { ManagedWorkerToolConfig } from './managed-worker-tool-config.js';
 
 export async function composeManagedCsiFiles(options: {
   mount: ManagedCsiMount;
@@ -60,22 +61,13 @@ export async function composeManagedCsiFiles(options: {
       );
       const storage = backend;
       const directory = storage.directory;
-      const config = new Config({
-        sessionId: options.runtimeSessionId,
-        targetDir: directory,
-        cwd: directory,
-        includeDirectories: [directory],
-        model: 'managed-runtime-worker',
-        debugMode: false,
-        usageStatisticsEnabled: false,
-        approvalMode: ApprovalMode.YOLO,
-        fileCheckpointingEnabled: false,
-        fileReadCacheDisabled: true,
-        // The CSI profile declares no record_artifact and its results carry
-        // no artifact metadata to the host.
-        artifactRecordingSupported: false,
-      });
-      config.setFileSystemService(storage);
+      const workerConfig = new ManagedWorkerToolConfig(
+        directory,
+        options.runtimeSessionId,
+        directory,
+      );
+      workerConfig.setFileSystemService(storage);
+      const config = workerConfig as unknown as Config;
       const history = new ManagedRuntimeFileHistory(
         options.ownerSessionId,
         directory,
@@ -154,6 +146,7 @@ export async function composeManagedCsiFiles(options: {
         }),
         close: () => {
           closed = true;
+          unregisterSessionModel(options.runtimeSessionId);
           closing ??= (async () => {
             const joined = await Promise.allSettled([
               history.history.drain(),
@@ -176,6 +169,7 @@ export async function composeManagedCsiFiles(options: {
       };
     });
   } catch (error) {
+    unregisterSessionModel(options.runtimeSessionId);
     const joined = await Promise.allSettled([backend?.close()]);
     const mountResult = await Promise.allSettled([options.mount.close()]);
     const errors = [

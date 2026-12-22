@@ -1,0 +1,289 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express, { type Request, type Response } from 'express';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  createManagedRuntimeHttpApp,
+  createManagedRuntimeJsonBodyMiddleware,
+} from './managed-runtime-http.js';
+import { handleManagedRuntimeJsonError } from './managed-runtime-attestation-contract.js';
+
+const openServers: http.Server[] = [];
+
+async function startServer(
+  listener: http.RequestListener,
+): Promise<{ port: number; server: http.Server }> {
+  const server = http.createServer(listener);
+  openServers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return { port: (server.address() as AddressInfo).port, server };
+}
+
+function sendRaw(
+  port: number,
+  method: string,
+  path: string,
+  headers: Record<string, string>,
+  body?: string | Buffer,
+): Promise<{
+  status: number;
+  headers: http.IncomingHttpHeaders;
+  body: string;
+}> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      { host: '127.0.0.1', port, method, path, headers },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (chunk: Buffer) => chunks.push(chunk));
+        res.on('end', () =>
+          resolve({
+            status: res.statusCode ?? 0,
+            headers: res.headers,
+            body: Buffer.concat(chunks).toString('utf8'),
+          }),
+        );
+      },
+    );
+    req.on('error', reject);
+    if (body !== undefined) req.write(body);
+    req.end();
+  });
+}
+
+afterEach(async () => {
+  while (openServers.length > 0) {
+    const server = openServers.pop()!;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+describe('managed-runtime-http', () => {
+  it('routes exact paths, escaped literal colons, and named params without express', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.disable('x-powered-by');
+    app.post(
+      '/internal/channel\\:begin',
+      createManagedRuntimeJsonBodyMiddleware(1024),
+      (req: Request, res: Response) => {
+        res.status(200).json({
+          body: req.body,
+          auth: req.get('Authorization'),
+          path: req.path,
+        });
+      },
+      handleManagedRuntimeJsonError,
+    );
+    app.put('/internal/packages/:digest', (req, res) => {
+      res
+        .status(200)
+        .type('application/json')
+        .send(JSON.stringify({ digest: req.params['digest'] }));
+    });
+
+    const { port } = await startServer(app);
+
+    const begin = await sendRaw(
+      port,
+      'POST',
+      '/internal/channel:begin',
+      {
+        'content-type': 'application/json; charset=utf-8',
+        authorization: 'Bearer tok-1',
+      },
+      JSON.stringify({ ok: true }),
+    );
+    expect(begin.status).toBe(200);
+    expect(begin.headers['x-powered-by']).toBeUndefined();
+    expect(JSON.parse(begin.body)).toEqual({
+      body: { ok: true },
+      auth: 'Bearer tok-1',
+      path: '/internal/channel:begin',
+    });
+
+    const upload = await sendRaw(
+      port,
+      'PUT',
+      '/internal/packages/sha256%3Aabcd',
+      {},
+    );
+    expect(upload.status).toBe(200);
+    expect(upload.headers['content-type']).toBe(
+      'application/json; charset=utf-8',
+    );
+    expect(JSON.parse(upload.body)).toEqual({ digest: 'sha256:abcd' });
+
+    const badEscape = await sendRaw(
+      port,
+      'PUT',
+      '/internal/packages/%E0%A4%A',
+      {},
+    );
+    expect(badEscape.status).toBe(400);
+
+    const missing = await sendRaw(port, 'GET', '/unknown', {});
+    expect(missing.status).toBe(404);
+  });
+
+  it('enforces JSON body limit, UTF-8 charset, no-inflate, strict mode, and verify hook', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.post(
+      '/json',
+      createManagedRuntimeJsonBodyMiddleware(24),
+      (req: Request, res: Response) => {
+        res.status(200).json({ body: req.body ?? null });
+      },
+      handleManagedRuntimeJsonError,
+    );
+    app.post(
+      '/verified',
+      createManagedRuntimeJsonBodyMiddleware(64, {
+        verify: (_req, _res, buf) => {
+          if (buf.includes(Buffer.from('forbidden'))) {
+            throw new SyntaxError('rejected by verify');
+          }
+        },
+      }),
+      (req: Request, res: Response) => {
+        res.status(200).json({ body: req.body });
+      },
+      handleManagedRuntimeJsonError,
+    );
+
+    const { port } = await startServer(app);
+
+    const emptyJson = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json' },
+      '',
+    );
+    expect(emptyJson.status).toBe(200);
+    expect(JSON.parse(emptyJson.body)).toEqual({ body: {} });
+
+    const wsJson = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json' },
+      '   ',
+    );
+    expect(wsJson.status).toBe(400);
+
+    const primitive = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json' },
+      '123',
+    );
+    expect(primitive.status).toBe(400);
+
+    const wrongCt = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'text/plain' },
+      '{"a":1}',
+    );
+    expect(wrongCt.status).toBe(200);
+    expect(JSON.parse(wrongCt.body)).toEqual({ body: null });
+
+    const latin1 = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json; charset=latin1' },
+      '{"a":1}',
+    );
+    expect(latin1.status).toBe(400);
+
+    const gzipped = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json', 'content-encoding': 'gzip' },
+      '{"a":1}',
+    );
+    expect(gzipped.status).toBe(400);
+
+    const tooLarge = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ x: '1234567890123456789012345' }),
+    );
+    expect(tooLarge.status).toBe(413);
+
+    const badUtf8 = await sendRaw(
+      port,
+      'POST',
+      '/json',
+      { 'content-type': 'application/json' },
+      Buffer.from([0x7b, 0xff, 0x7d]),
+    );
+    expect(badUtf8.status).toBe(400);
+
+    const rejectedVerify = await sendRaw(
+      port,
+      'POST',
+      '/verified',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ value: 'forbidden' }),
+    );
+    expect(rejectedVerify.status).toBe(400);
+
+    const acceptedVerify = await sendRaw(
+      port,
+      'POST',
+      '/verified',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ value: 'ok' }),
+    );
+    expect(acceptedVerify.status).toBe(200);
+    expect(JSON.parse(acceptedVerify.body)).toEqual({ body: { value: 'ok' } });
+  });
+
+  it('forwards async handler rejections to error middleware and interoperates with express()', async () => {
+    const app = createManagedRuntimeHttpApp();
+    app.post(
+      '/async-fail',
+      async () => {
+        throw new SyntaxError('boom');
+      },
+      handleManagedRuntimeJsonError,
+    );
+    const { port } = await startServer(app);
+    const failed = await sendRaw(port, 'POST', '/async-fail', {});
+    expect(failed.status).toBe(400);
+
+    // Ensure createManagedRuntimeJsonBodyMiddleware also works mounted on express()
+    const expressApp = express();
+    expressApp.post(
+      '/compat',
+      createManagedRuntimeJsonBodyMiddleware(64),
+      (req: Request, res: Response) => {
+        res.status(200).json({ body: req.body });
+      },
+      handleManagedRuntimeJsonError,
+    );
+    const compatServer = await startServer(expressApp);
+    const compatOk = await sendRaw(
+      compatServer.port,
+      'POST',
+      '/compat',
+      { 'content-type': 'application/json' },
+      JSON.stringify({ hello: 'world' }),
+    );
+    expect(compatOk.status).toBe(200);
+    expect(JSON.parse(compatOk.body)).toEqual({ body: { hello: 'world' } });
+  });
+});

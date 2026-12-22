@@ -96,7 +96,7 @@ public final class LocalRuntimeProviderFactory implements RuntimeProviderFactory
                         settings.getManagedExtensions().getCgroupRoot());
             }
             if (!broker.isDurableLocalProcess() && broker.getLocalWarmPoolSize() > 0) {
-                provider.withWarmPoolSize(broker.getLocalWarmPoolSize());
+                provider.withWarmPoolSize(broker.getLocalWarmPoolSize(), true);
             }
             return provider;
         } catch (RuntimeException | Error error) {

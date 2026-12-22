@@ -238,6 +238,10 @@ public final class LocalProcessRuntimeProvisioner
      * redirection and optional pre-spawn Linux cgroup enrollment.
      */
     public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize) {
+        return withWarmPoolSize(poolSize, false);
+    }
+
+    public LocalProcessRuntimeProvisioner withWarmPoolSize(int poolSize, boolean optimizeStandbyForSize) {
         if (poolSize < 0 || poolSize > LocalWarmWorkerPool.MAX_POOL_SIZE) {
             throw new IllegalArgumentException("Warm worker pool size must be between 0 and "
                     + LocalWarmWorkerPool.MAX_POOL_SIZE);
@@ -248,7 +252,8 @@ public final class LocalProcessRuntimeProvisioner
         if (poolSize == 0) {
             return installWarmPool(null);
         }
-        return installWarmPool(new LocalWarmWorkerPool(this::workerProcess, poolSize));
+        return installWarmPool(new LocalWarmWorkerPool(
+                () -> standbyWorkerProcess(optimizeStandbyForSize), poolSize));
     }
 
     int warmPoolReadyCount() {
@@ -934,7 +939,35 @@ public final class LocalProcessRuntimeProvisioner
         ProcessBuilder builder = new ProcessBuilder(command).directory(workingDirectory.toFile())
                 .redirectError(ProcessBuilder.Redirect.DISCARD);
         removeControlPlaneEnvironment(builder.environment());
+        applyWorkerNodeMemoryDefaults(builder.environment());
         return builder;
+    }
+
+    private ProcessBuilder standbyWorkerProcess(boolean optimizeForSize) {
+        ProcessBuilder builder = workerProcess();
+        if (optimizeForSize && command.size() >= 2 && !command.contains("--optimize-for-size")) {
+            List<String> standbyCommand = new ArrayList<>(command.size() + 1);
+            standbyCommand.add(command.get(0));
+            standbyCommand.add("--optimize-for-size");
+            standbyCommand.addAll(command.subList(1, command.size()));
+            builder.command(standbyCommand);
+        }
+        return builder;
+    }
+
+    static final String WORKER_MAX_OLD_SPACE_SIZE_FLAG = "--max-old-space-size=512";
+
+    static void applyWorkerNodeMemoryDefaults(Map<String, String> environment) {
+        String existing = environment.get("NODE_OPTIONS");
+        if (existing != null
+                && (existing.contains("--max-old-space-size")
+                        || existing.contains("--max_old_space_size"))) {
+            return;
+        }
+        environment.put("NODE_OPTIONS",
+                existing == null || existing.isBlank()
+                        ? WORKER_MAX_OLD_SPACE_SIZE_FLAG
+                        : existing.trim() + " " + WORKER_MAX_OLD_SPACE_SIZE_FLAG);
     }
 
     static void removeControlPlaneEnvironment(Map<String, String> environment) {

@@ -886,12 +886,9 @@ export function registerManagedContextRoutes(
           createBaseToolSet,
         );
         if (resident) {
-          const { restrictManagedToolMapToResident } =
+          const { restrictManagedToolSetToResident } =
             await loadManagedToolSetCacheModule();
-          toolSet = {
-            ...toolSet,
-            tools: restrictManagedToolMapToResident(toolSet.tools),
-          };
+          toolSet = restrictManagedToolSetToResident(toolSet);
         }
       } else {
         toolSet = await createBaseToolSet();

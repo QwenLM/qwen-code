@@ -545,13 +545,12 @@ export function setupManagedExtensionContext(
         resident: false,
       });
       trackExtensionAssetKey(reference.sessionId, assetKey);
-      const { pickManagedToolMap } = await import(
+      const { pickManagedToolSet } = await import(
         './managed-tool-set-cache.js'
       );
       return {
-        ...assetTools,
+        ...pickManagedToolSet(assetTools, invocation.toolName),
         extensionAssets: true,
-        tools: pickManagedToolMap(assetTools.tools, invocation.toolName),
         isActive: active,
       };
     }

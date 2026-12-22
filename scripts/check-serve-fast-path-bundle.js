@@ -285,20 +285,27 @@ const MANAGED_RUNTIME_WORKER_ROOT = {
 const MANAGED_WORKER_TOOLSET_ROOT = {
   label: 'Managed Runtime lazy toolset',
   suffixes: [
+    'packages/cli/src/serve/managed-tool-set-cache.ts',
+    'packages/cli/dist/src/serve/managed-tool-set-cache.js',
+    'packages/cli/src/serve/managed-worker-tool-config.ts',
+    'packages/cli/dist/src/serve/managed-worker-tool-config.js',
     'packages/cli/src/serve/managed-runtime-toolset.ts',
     'packages/cli/dist/src/serve/managed-runtime-toolset.js',
+  ],
+};
+
+const MANAGED_CSI_FILE_COMPOSER_ROOT = {
+  label: 'Managed CSI file composer',
+  suffixes: [
+    'packages/cli/src/serve/managed-csi-file-composer.ts',
+    'packages/cli/dist/src/serve/managed-csi-file-composer.js',
   ],
 };
 
 const CORE_BARREL_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[0];
 const CORE_CONFIG_INPUT = FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS[1];
 
-const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
-  CORE_BARREL_INPUT,
-  CORE_CONFIG_INPUT,
-  GEMINI_RUNTIME_INPUT,
-  ACP_RUNTIME_ROOT,
-  MANAGED_WORKER_TOOLSET_ROOT,
+const FORBIDDEN_EAGER_CORE_TOOL_INPUTS = [
   {
     label: 'Core shell tool runtime',
     suffixes: [
@@ -341,6 +348,15 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
       'packages/core/dist/src/tools/web-fetch.js',
     ],
   },
+];
+
+const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  MANAGED_WORKER_TOOLSET_ROOT,
+  ...FORBIDDEN_EAGER_CORE_TOOL_INPUTS,
   {
     label: 'Managed CSI worker runtime',
     suffixes: [
@@ -410,6 +426,10 @@ const FORBIDDEN_MANAGED_WORKER_SOURCE_INPUTS = [
 
 const FORBIDDEN_MANAGED_WORKER_PACKAGES = [
   ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'Express HTTP framework', packageName: 'express' },
+  { label: 'iconv-lite encoding tables', packageName: 'iconv-lite' },
+  { label: 'mime-db media-type tables', packageName: 'mime-db' },
+  { label: 'qs query-string parser', packageName: 'qs' },
   { label: 'OpenAI SDK', packageName: 'openai' },
   { label: 'Google GenAI SDK', packageName: '@google/genai' },
   { label: 'Google auth library', packageName: 'google-auth-library' },
@@ -426,9 +446,30 @@ const FORBIDDEN_MANAGED_TOOLSET_SOURCE_INPUTS = [
   CORE_CONFIG_INPUT,
   GEMINI_RUNTIME_INPUT,
   ACP_RUNTIME_ROOT,
+  ...FORBIDDEN_EAGER_CORE_TOOL_INPUTS,
 ];
 
 const FORBIDDEN_MANAGED_TOOLSET_PACKAGES = [
+  ...FORBIDDEN_ACP_UI_PACKAGES,
+  { label: 'OpenAI SDK', packageName: 'openai' },
+  { label: 'Google GenAI SDK', packageName: '@google/genai' },
+  { label: 'Google auth library', packageName: 'google-auth-library' },
+  { label: 'MCP SDK', packageName: '@modelcontextprotocol/sdk' },
+  { label: 'zod schema runtime', packageName: 'zod' },
+  { label: 'ajv schema validator', packageName: 'ajv' },
+  { label: 'yaml parser', packageName: 'yaml' },
+  { label: 'marked markdown parser', packageName: 'marked' },
+  { label: 'entities HTML codec', packageName: 'entities' },
+];
+
+const FORBIDDEN_MANAGED_CSI_COMPOSER_SOURCE_INPUTS = [
+  CORE_BARREL_INPUT,
+  CORE_CONFIG_INPUT,
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+];
+
+const FORBIDDEN_MANAGED_CSI_COMPOSER_PACKAGES = [
   ...FORBIDDEN_ACP_UI_PACKAGES,
   { label: 'OpenAI SDK', packageName: 'openai' },
   { label: 'Google GenAI SDK', packageName: '@google/genai' },
@@ -664,6 +705,20 @@ export function findManagedWorkerToolsetOffenders(metafile) {
   );
 }
 
+export function findManagedCsiFileComposerOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  const entryOutput = findSingleRootOutput(
+    outputs,
+    MANAGED_CSI_FILE_COMPOSER_ROOT,
+  );
+  return collectClosureOffenders(
+    outputs,
+    [entryOutput],
+    FORBIDDEN_MANAGED_CSI_COMPOSER_SOURCE_INPUTS,
+    FORBIDDEN_MANAGED_CSI_COMPOSER_PACKAGES,
+  );
+}
+
 export function findServeFastPathBundleOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
   const entryOutputs = findServePreListenRootOutputs(outputs);
@@ -811,6 +866,15 @@ export function checkManagedWorkerToolsetBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkManagedCsiFileComposerBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findManagedCsiFileComposerOffenders(
+    readMetafile(metafilePath),
+  );
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -908,6 +972,17 @@ function main() {
       process.exitCode = 1;
     }
 
+    const managedCsiComposerResult = checkManagedCsiFileComposerBoundary();
+    if (!managedCsiComposerResult.ok) {
+      console.error(
+        'Managed CSI file composer static closure includes forbidden heavy modules:\n' +
+          formatServeFastPathBundleOffenders(
+            managedCsiComposerResult.offenders,
+          ),
+      );
+      process.exitCode = 1;
+    }
+
     if (
       serveResult.ok &&
       acpResult.ok &&
@@ -915,7 +990,8 @@ function main() {
       entryResult.ok &&
       entryBoundaryResult.ok &&
       managedWorkerResult.ok &&
-      managedToolsetResult.ok
+      managedToolsetResult.ok &&
+      managedCsiComposerResult.ok
     ) {
       console.log('Startup bundle closure checks passed.');
     }

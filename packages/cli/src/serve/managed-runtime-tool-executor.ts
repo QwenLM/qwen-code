@@ -186,6 +186,45 @@ export interface ManagedToolInvocationView {
 }
 
 /** The reference identifies a different call than the recorded invocation. */
+const MAX_TOOL_INPUT_NESTING_DEPTH = 512;
+
+function serializeToolInput(input: Record<string, unknown>): string {
+  const stack: Array<{ value: unknown; depth: number }> = [
+    { value: input, depth: 1 },
+  ];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (current.depth > MAX_TOOL_INPUT_NESTING_DEPTH) {
+      throw new ManagedToolInvalidError(
+        'Managed Runtime tool request is invalid.',
+      );
+    }
+    const { value, depth } = current;
+    if (value === null || typeof value !== 'object') continue;
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        if (item !== null && typeof item === 'object') {
+          stack.push({ value: item, depth: depth + 1 });
+        }
+      }
+    } else {
+      for (const child of Object.values(value)) {
+        if (child !== null && typeof child === 'object') {
+          stack.push({ value: child, depth: depth + 1 });
+        }
+      }
+    }
+  }
+  try {
+    return JSON.stringify(input);
+  } catch {
+    throw new ManagedToolInvalidError(
+      'Managed Runtime tool request is invalid.',
+    );
+  }
+}
+
 export class ManagedToolConflictError extends Error {
   constructor(
     message: string,
@@ -233,6 +272,13 @@ export interface ManagedToolSet {
   /** Session project dir carried per-call so LRU eviction never drops it mid-flight. */
   readonly projectDir?: string;
   readonly tools: ReadonlyMap<string, AnyDeclarativeTool>;
+  /**
+   * Optional per-tool lazy loader so production workers dynamically import
+   * only the invoked tool module instead of loading all nine tools at once.
+   */
+  readonly resolveTool?: (
+    toolName: string,
+  ) => Promise<AnyDeclarativeTool | undefined>;
   /**
    * Whether a shell `directory` lies inside the tools' workspace. Calls run
    * without approval, so the executor enforces this boundary itself.
@@ -1117,9 +1163,9 @@ export class ManagedToolExecutor {
     const executor = new ManagedToolExecutor(
       () => {
         if (!toolsPromise) {
-          toolsPromise = import('./managed-runtime-toolset.js').then(
+          toolsPromise = import('./managed-worker-tool-config.js').then(
             (mod) => {
-              const tools = mod.createManagedToolSet(
+              const tools = mod.createLazyManagedToolSet(
                 workspaceCwd,
                 runtimeInstanceId,
                 workspaceCwd,
@@ -1377,14 +1423,7 @@ export class ManagedToolExecutor {
     }
     if (this.mcpCalls.has(reference.callId))
       throw new ManagedToolConflictError('Managed Runtime protocol conflicts.');
-    let inputJson: string;
-    try {
-      inputJson = JSON.stringify(input);
-    } catch {
-      throw new ManagedToolInvalidError(
-        'Managed Runtime tool request is invalid.',
-      );
-    }
+    const inputJson = serializeToolInput(input);
     const existing = this.entries.get(reference.callId);
     if (existing) {
       if (existing.version !== 2 || existing.measure !== measure) {
@@ -1432,7 +1471,30 @@ export class ManagedToolExecutor {
         'Managed context directory is unavailable.',
       );
     }
-    const tool = tools.tools.get(toolName);
+    const tool = tools.resolveTool
+      ? await tools.resolveTool(toolName)
+      : tools.tools.get(toolName);
+    if (tools.resolveTool) {
+      const raced = this.entries.get(reference.callId);
+      if (raced) {
+        if (raced.version !== 2 || raced.measure !== measure) {
+          throw new ManagedToolConflictError(
+            'Managed Runtime protocol conflicts.',
+          );
+        }
+        return join(raced, reference, toolName, inputJson);
+      }
+      if (!this.isAdmissionOpen) {
+        throw new ManagedToolUnavailableError(
+          'Managed Runtime worker is closing.',
+        );
+      }
+      if (tools.isActive?.() === false) {
+        throw new ManagedToolUnavailableError(
+          'Managed context directory is unavailable.',
+        );
+      }
+    }
     if (!tool && !this.isConfined) {
       throw new ManagedToolConflictError(
         `Managed Runtime does not admit tool ${toolName}.`,
@@ -1538,10 +1600,9 @@ export class ManagedToolExecutor {
       );
     }
     this.assertLegacySession(reference.sessionId);
-    let inputJson: string;
+    const inputJson = serializeToolInput(input);
     let inputDigest: string;
     try {
-      inputJson = JSON.stringify(input);
       inputDigest = managedToolDigest(input);
     } catch {
       throw new ManagedToolInvalidError(
@@ -1633,7 +1694,18 @@ export class ManagedToolExecutor {
         tools.projectDir,
       );
     }
-    const tool = tools.tools.get(toolName);
+    const tool = tools.resolveTool
+      ? await tools.resolveTool(toolName)
+      : tools.tools.get(toolName);
+    if (tools.resolveTool) {
+      if (this.entries.has(reference.callId)) return this.executeV3(request);
+      this.assertLegacySession(reference.sessionId);
+      if (!this.isAdmissionOpen || tools.isActive?.() === false) {
+        throw new ManagedToolUnavailableError(
+          'Managed Runtime worker is no longer active.',
+        );
+      }
+    }
     if (!tool)
       throw new ManagedToolUnavailableError('Foreground Shell is unavailable.');
     let prepared: Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>;

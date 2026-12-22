@@ -623,10 +623,22 @@ export async function runCliEntry(
     );
     return;
   }
+  async function enableEntryCompileCache(): Promise<void> {
+    const { default: nodeModule } = await import('node:module');
+    const { publishEntryCompileCache } = await import(
+      './config/compile-cache.js'
+    );
+    publishEntryCompileCache(
+      nodeModule.enableCompileCache?.(),
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
+  }
+
   if (
     rawArgv.length === 2 &&
     rawArgv[0] === 'managed-runtime-bootstrap-worker'
   ) {
+    await enableEntryCompileCache();
     const { runManagedRuntimeBootstrapWorker } = await import(
       './serve/managed-runtime-ssh-worker.js'
     );
@@ -700,19 +712,17 @@ export async function runCliEntry(
     }
   }
 
-  if (route === 'serve' || route === 'default') {
+  if (
+    route === 'serve' ||
+    route === 'default' ||
+    route === 'managed-runtime-worker'
+  ) {
     // The bin launcher only enables the cache for its in-process fast paths;
-    // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it. Publishing the
-    // directory also lets the ACP/tool children they spawn reuse the cache.
-    const { default: nodeModule } = await import('node:module');
-    const { publishEntryCompileCache } = await import(
-      './config/compile-cache.js'
-    );
-    publishEntryCompileCache(
-      nodeModule.enableCompileCache?.(),
-      nodeModule.constants?.compileCacheStatus?.ENABLED,
-    );
+    // direct `node dist/cli.js serve`, default CLI, and managed-runtime-worker
+    // launches pay for compiling every loaded chunk on each start without it.
+    // Publishing the directory also lets the ACP/tool children they spawn
+    // reuse the cache.
+    await enableEntryCompileCache();
   }
 
   if (route === 'serve') {

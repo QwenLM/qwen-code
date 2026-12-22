@@ -48,7 +48,10 @@ export function makeMetafile(outputs) {
         ],
       }),
       'dist/chunks/managed-runtime-toolset.js': output({
-        inputs: ['packages/cli/src/serve/managed-runtime-toolset.ts'],
+        inputs: ['packages/cli/src/serve/managed-tool-set-cache.ts'],
+      }),
+      'dist/chunks/managed-csi-file-composer.js': output({
+        inputs: ['packages/cli/src/serve/managed-csi-file-composer.ts'],
       }),
       ...outputs,
     },

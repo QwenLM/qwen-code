@@ -10,8 +10,10 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  checkManagedCsiFileComposerBoundary,
   checkManagedRuntimeWorkerBoundary,
   checkManagedWorkerToolsetBoundary,
+  findManagedCsiFileComposerOffenders,
   findManagedRuntimeWorkerOffenders,
   findManagedWorkerToolsetOffenders,
 } from '../check-serve-fast-path-bundle.js';
@@ -51,10 +53,19 @@ describe('Managed Runtime worker bundle closure check', () => {
       }),
       'dist/chunks/managed-runtime-toolset.js': output({
         inputs: [
-          'packages/cli/src/serve/managed-runtime-toolset.ts',
-          'packages/core/src/tools/shell.ts',
-          'packages/core/src/tools/read-file.ts',
+          'packages/cli/src/serve/managed-tool-set-cache.ts',
+          'packages/cli/src/serve/managed-worker-tool-config.ts',
         ],
+        imports: [
+          dynamicImport('dist/chunks/tool-read-file.js'),
+          dynamicImport('dist/chunks/tool-shell.js'),
+        ],
+      }),
+      'dist/chunks/tool-read-file.js': output({
+        inputs: ['packages/core/src/tools/read-file.ts'],
+      }),
+      'dist/chunks/tool-shell.js': output({
+        inputs: ['packages/core/src/tools/shell.ts'],
       }),
       'dist/chunks/lazy-subsystems.js': output({
         inputs: [
@@ -186,6 +197,10 @@ describe('Managed Runtime worker bundle closure check', () => {
     ],
     ['Ink TUI runtime', 'node_modules/ink/build/index.js'],
     ['React runtime', 'node_modules/react/index.js'],
+    ['Express HTTP framework', 'node_modules/express/index.js'],
+    ['iconv-lite encoding tables', 'node_modules/iconv-lite/lib/index.js'],
+    ['mime-db media-type tables', 'node_modules/mime-db/db.json'],
+    ['qs query-string parser', 'node_modules/qs/lib/index.js'],
     ['OpenAI SDK', 'node_modules/openai/index.mjs'],
     ['Google GenAI SDK', 'node_modules/@google/genai/dist/index.mjs'],
     [
@@ -213,16 +228,23 @@ describe('Managed Runtime worker bundle closure check', () => {
     },
   );
 
-  it('catches Core Config or heavy SDKs leaking into the lazy toolset closure', () => {
+  it('catches Core Config, eager tool classes, or heavy SDKs leaking into the lazy toolset or CSI composer closure', () => {
     const metafile = makeMetafile({
       'dist/chunks/managed-runtime-toolset.js': output({
-        inputs: ['packages/cli/src/serve/managed-runtime-toolset.ts'],
+        inputs: ['packages/cli/src/serve/managed-tool-set-cache.ts'],
         imports: [staticImport('dist/chunks/leaked-config.js')],
       }),
       'dist/chunks/leaked-config.js': output({
         inputs: [
           'packages/core/src/config/config.ts',
+          'packages/core/src/tools/shell.ts',
           'node_modules/openai/index.mjs',
+        ],
+      }),
+      'dist/chunks/managed-csi-file-composer.js': output({
+        inputs: [
+          'packages/cli/src/serve/managed-csi-file-composer.ts',
+          'packages/core/src/config/config.ts',
         ],
       }),
     });
@@ -234,8 +256,20 @@ describe('Managed Runtime worker bundle closure check', () => {
           matchedInput: 'packages/core/src/config/config.ts',
         }),
         expect.objectContaining({
+          label: 'Core shell tool runtime',
+          matchedInput: 'packages/core/src/tools/shell.ts',
+        }),
+        expect.objectContaining({
           label: 'OpenAI SDK',
           matchedInput: 'node_modules/openai/index.mjs',
+        }),
+      ]),
+    );
+    expect(findManagedCsiFileComposerOffenders(metafile)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Core config runtime',
+          matchedInput: 'packages/core/src/config/config.ts',
         }),
       ]),
     );
@@ -269,6 +303,10 @@ describe('Managed Runtime worker bundle closure check', () => {
         ],
       });
       expect(checkManagedWorkerToolsetBoundary({ metafilePath })).toEqual({
+        ok: true,
+        offenders: [],
+      });
+      expect(checkManagedCsiFileComposerBoundary({ metafilePath })).toEqual({
         ok: true,
         offenders: [],
       });

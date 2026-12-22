@@ -106,6 +106,7 @@ interface Operation {
 }
 
 const MAX_INFLIGHT = 32;
+const MAX_OPERATIONS = 1024;
 const MAX_MANIFEST_BYTES = 1024 * 1024;
 const MAX_RESULT_BYTES = 60 * 1024;
 const MAX_CATALOG_CATEGORY_BYTES = 16 * 1024;
@@ -299,6 +300,7 @@ export class ManagedMcpRuntime {
   private closing = false;
   private admissionSealed = false;
   private grantInstalled = false;
+  private hasObservedActivity = false;
   private readonly pendingStarts = new Map<string, number>();
   private readonly extensionPendingStarts = new Map<string, number>();
 
@@ -527,6 +529,7 @@ export class ManagedMcpRuntime {
       ).length,
       hasActivity:
         this.grantInstalled ||
+        this.hasObservedActivity ||
         this.operations.size > 0 ||
         this.connections.size > 0,
     };
@@ -665,6 +668,8 @@ export class ManagedMcpRuntime {
       done,
       resolve,
     };
+    this.pruneSettledOperations();
+    this.hasObservedActivity = true;
     this.operations.set(key, operation);
     if (control.kind === 'mcp-invoke') {
       this.invoke(operation, control);
@@ -1349,19 +1354,38 @@ export class ManagedMcpRuntime {
     }
   }
 
+  private pruneSettledOperations(): void {
+    if (this.operations.size < MAX_OPERATIONS) return;
+    for (const [opKey, entry] of this.operations) {
+      if (this.operations.size < MAX_OPERATIONS) break;
+      if (
+        entry.view.state === 'settled' ||
+        (entry.view.state !== 'running' &&
+          !entry.connection?.pending.has(entry.control.operationId))
+      ) {
+        this.operations.delete(opKey);
+      }
+    }
+  }
+
   private settled(
     operation: Operation,
     result: Pick<ManagedMcpOperationView, 'catalog' | 'response' | 'error'>,
   ): void {
-    if (operation.timer) clearTimeout(operation.timer);
-    operation.connection?.pending.delete(operation.control.operationId);
-    if (operation.connection) operation.connection.lastUsedAt = Date.now();
-    if (operation.connection?.pending.size === 0) {
-      for (const resolve of operation.connection.drained) resolve();
-      operation.connection.drained.clear();
-      if (operation.connection.retiring && !operation.connection.closed)
-        void this.closeConnection(operation.connection).catch(() => undefined);
+    if (operation.timer) {
+      clearTimeout(operation.timer);
+      operation.timer = undefined;
     }
+    const connection = operation.connection;
+    connection?.pending.delete(operation.control.operationId);
+    if (connection) connection.lastUsedAt = Date.now();
+    if (connection?.pending.size === 0) {
+      for (const resolve of connection.drained) resolve();
+      connection.drained.clear();
+      if (connection.retiring && !connection.closed)
+        void this.closeConnection(connection).catch(() => undefined);
+    }
+    operation.connection = undefined;
     operation.view = {
       operationId: operation.control.operationId,
       state: 'settled',
@@ -1372,7 +1396,10 @@ export class ManagedMcpRuntime {
 
   private unknown(operation: Operation, code: string): void {
     if (operation.view.state === 'settled') return;
-    if (operation.timer) clearTimeout(operation.timer);
+    if (operation.timer) {
+      clearTimeout(operation.timer);
+      operation.timer = undefined;
+    }
     operation.view = {
       operationId: operation.control.operationId,
       state: 'outcome_unknown',

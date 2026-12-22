@@ -69,6 +69,29 @@ public class LocalProcessRuntimeProvisionerTest {
     }
 
     @Test
+    void appliesWorkerNodeMemoryDefaultsWithoutOverridingExplicitHeapLimit() {
+        Map<String, String> empty = new HashMap<>();
+        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(empty);
+        assertEquals(LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG, empty.get("NODE_OPTIONS"));
+
+        Map<String, String> existingOther = new HashMap<>();
+        existingOther.put("NODE_OPTIONS", "--dns-result-order=ipv4first");
+        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(existingOther);
+        assertEquals("--dns-result-order=ipv4first " + LocalProcessRuntimeProvisioner.WORKER_MAX_OLD_SPACE_SIZE_FLAG,
+                existingOther.get("NODE_OPTIONS"));
+
+        Map<String, String> explicitLimit = new HashMap<>();
+        explicitLimit.put("NODE_OPTIONS", "--max-old-space-size=1024");
+        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(explicitLimit);
+        assertEquals("--max-old-space-size=1024", explicitLimit.get("NODE_OPTIONS"));
+
+        Map<String, String> explicitUnderscoreLimit = new HashMap<>();
+        explicitUnderscoreLimit.put("NODE_OPTIONS", "--max_old_space_size=1024");
+        LocalProcessRuntimeProvisioner.applyWorkerNodeMemoryDefaults(explicitUnderscoreLimit);
+        assertEquals("--max_old_space_size=1024", explicitUnderscoreLimit.get("NODE_OPTIONS"));
+    }
+
+    @Test
     void refusesDowngradedAndRewrittenReadyRecordsWithoutLeakingChildren() throws Exception {
         requireNode();
         Set<Long> before = childPids();
