@@ -5162,6 +5162,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.paused': '已暫停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
   'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
