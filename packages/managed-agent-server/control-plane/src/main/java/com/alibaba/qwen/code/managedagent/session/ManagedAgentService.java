@@ -2648,6 +2648,10 @@ public class ManagedAgentService implements UserMessagePolicy {
         return inputPolicy.authorizeUserMessageActor(tenantId, actorId, sessionId);
     }
 
+    public SessionRecord authorizeUserMessageRead(String tenantId, String actorId, String sessionId) {
+        return inputPolicy.authorizeUserMessageRead(tenantId, actorId, sessionId);
+    }
+
     public SessionRecord authorizeUserMessages(String tenantId, String actorId, String sessionId) {
         return inputPolicy.authorizeUserMessages(tenantId, actorId, sessionId);
     }
