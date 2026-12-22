@@ -9587,6 +9587,7 @@ export function createSessionControlPlane(
         state = restoreHint.state;
       } catch (err) {
         prefetchController?.abort();
+        void promptTimePrefetch?.then((batch) => batch?.dispose());
         if (restoreLifecycle.phase === 'abandoned') throw err;
         if (err instanceof SessionRestoreTimeoutError) throw err;
         restoreEvents.close();
