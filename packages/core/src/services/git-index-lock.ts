@@ -270,6 +270,67 @@ export async function resolveGitIndexPath(cwd: string): Promise<string | null> {
   }
 }
 
+export interface ShadowCachePolicy {
+  trustCtime: boolean;
+  oidBytes: 20 | 32;
+}
+
+const DEFAULT_SHADOW_CACHE_POLICY: ShadowCachePolicy = {
+  trustCtime: true,
+  oidBytes: 20,
+};
+
+async function resolveShadowCachePolicy(
+  cwd: string,
+): Promise<ShadowCachePolicy> {
+  try {
+    const { stdout } = await execFileAsync(
+      'git',
+      [
+        ...NO_EXEC_CONFIG,
+        'config',
+        '-z',
+        '--includes',
+        '--get-regexp',
+        '^(core\\.trustctime|core\\.checkstat|extensions\\.objectformat)$',
+      ],
+      {
+        cwd,
+        env: gitEnv(),
+        timeout: GIT_RESOLVE_TIMEOUT_MS,
+        encoding: 'utf8',
+      },
+    );
+    let trustCtime = true;
+    let checkStatMinimal = false;
+    let oidBytes: 20 | 32 = 20;
+    for (const record of stdout.split('\0')) {
+      if (record.length === 0) continue;
+      const separator = record.indexOf('\n');
+      const key = (
+        separator === -1 ? record : record.slice(0, separator)
+      ).toLowerCase();
+      const raw = (separator === -1 ? '' : record.slice(separator + 1))
+        .trim()
+        .toLowerCase();
+      if (key === 'core.trustctime') {
+        trustCtime = !['false', 'no', 'off', '0', ''].includes(raw);
+      } else if (key === 'core.checkstat') {
+        checkStatMinimal = raw !== '' && raw !== 'default';
+      } else if (key === 'extensions.objectformat') {
+        oidBytes = raw === 'sha256' ? 32 : 20;
+      }
+    }
+    return { trustCtime: trustCtime && !checkStatMinimal, oidBytes };
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 1) {
+      // `git config --get-regexp` exits 1 when neither key is configured.
+      return { ...DEFAULT_SHADOW_CACHE_POLICY };
+    }
+    return { trustCtime: false, oidBytes: 20 };
+  }
+}
+
 export async function resolveGitRepoTopLevel(
   cwd: string,
 ): Promise<string | null> {
@@ -1240,34 +1301,39 @@ export async function prepareTemporaryIndexCopy(
       ? defaultGitShadowIndexCache
       : options.shadowCache;
 
-  if (shadowCache !== null) {
-    const leased = await shadowCache.lease(
-      sourceIndexPath,
-      sourceLockPath,
-      sourceFingerprint,
-    );
-    if (leased.kind === 'locked') {
-      return { kind: 'locked', lockPath: leased.lockPath };
-    }
-    if (leased.kind === 'hit') {
-      return {
-        kind: 'ready',
-        tempDir: leased.tempDir,
-        tempIndexPath: leased.tempIndexPath,
+  if (shadowCache !== null && shadowCache.hasCachedEntry(sourceIndexPath)) {
+    const policy = await resolveShadowCachePolicy(cwd);
+    if (!policy.trustCtime) {
+      await shadowCache.invalidate(sourceIndexPath);
+    } else {
+      const leased = await shadowCache.lease(
         sourceIndexPath,
         sourceLockPath,
         sourceFingerprint,
-        fromShadowCache: true,
-      };
-    }
-    // Re-read fingerprint after a miss in case the source index changed during
-    // a stale-entry invalidation before we copy the source index below.
-    sourceFingerprint = await readIndexFingerprint(
-      sourceIndexPath,
-      MAX_TEMP_INDEX_COPY_BYTES,
-    );
-    if (!sourceFingerprint) {
-      return { kind: 'fallback' };
+      );
+      if (leased.kind === 'locked') {
+        return { kind: 'locked', lockPath: leased.lockPath };
+      }
+      if (leased.kind === 'hit') {
+        return {
+          kind: 'ready',
+          tempDir: leased.tempDir,
+          tempIndexPath: leased.tempIndexPath,
+          sourceIndexPath,
+          sourceLockPath,
+          sourceFingerprint,
+          fromShadowCache: true,
+        };
+      }
+      // Re-read fingerprint after a miss in case the source index changed
+      // during a stale-entry invalidation before we copy the source index below.
+      sourceFingerprint = await readIndexFingerprint(
+        sourceIndexPath,
+        MAX_TEMP_INDEX_COPY_BYTES,
+      );
+      if (!sourceFingerprint) {
+        return { kind: 'fallback' };
+      }
     }
   }
 
@@ -1331,6 +1397,12 @@ async function leaseRefreshedShadowIndex(
   const sourceIndexPath =
     options?.knownIndexPath || (await resolveGitIndexPath(cwd));
   if (!sourceIndexPath) return null;
+  if (!shadowCache.hasCachedEntry(sourceIndexPath)) return null;
+  const policy = await resolveShadowCachePolicy(cwd);
+  if (!policy.trustCtime) {
+    await shadowCache.invalidate(sourceIndexPath);
+    return null;
+  }
   const fingerprint = await readIndexFingerprint(
     sourceIndexPath,
     MAX_TEMP_INDEX_COPY_BYTES,
@@ -1513,12 +1585,16 @@ export async function captureStashCreateSafe(
           prep.sourceIndexPath &&
           prep.sourceFingerprint
         ) {
-          await shadowCache.store(
-            prep.sourceIndexPath,
-            prep.sourceFingerprint,
-            prep.tempIndexPath,
-            prep.sourceLockPath,
-          );
+          const policy = await resolveShadowCachePolicy(cwd);
+          if (policy.trustCtime) {
+            await shadowCache.store(
+              prep.sourceIndexPath,
+              prep.sourceFingerprint,
+              prep.tempIndexPath,
+              prep.sourceLockPath,
+              { requireStableStatBaseline: { oidBytes: policy.oidBytes } },
+            );
+          }
         }
         debugLogger.info(
           `captureStashCreateSafe recovered after silent exit 1: usedTempIndex=${usedTempIndex} fromShadowCache=${fromShadowCache} retried=true exitCode=0 durationMs=${Date.now() - startedAt} statRefreshRecovered=true`,

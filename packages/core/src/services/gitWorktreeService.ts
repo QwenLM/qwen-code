@@ -2822,7 +2822,12 @@ export class GitWorktreeService {
   async removeDeletedToDirectoryFiles(targetCwd: string): Promise<string[]> {
     const repoTop = await this.getRepoTopLevel().catch(() => null);
     if (repoTop === null) return [];
-    const removedPaths = await this.listDeletedToDirectory(repoTop);
+    const layout = await this.repoLayout.get().catch(() => null);
+    const removedPaths = await withRefreshedShadowIndex(
+      this.sourceRepoPath,
+      layout ? { knownIndexPath: layout.indexPath } : undefined,
+      (indexFilePath) => this.listDeletedToDirectory(repoTop, indexFilePath),
+    );
     if (removedPaths.length === 0) return [];
     const targetTop =
       (await new GitWorktreeService(targetCwd)

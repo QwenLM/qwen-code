@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   GitShadowIndexCache,
+  analyzeIndexStatBaseline,
   defaultGitShadowIndexCache,
   fingerprintEquals,
   readIndexFingerprint,
@@ -45,6 +46,143 @@ async function listCacheFiles(baseDir: string): Promise<string[]> {
   }
   return files;
 }
+
+function buildIndexBuffer(options: {
+  entries: Array<{ path: string; ctimeSec: number; mtimeSec: number }>;
+  oidBytes?: 20 | 32;
+  version?: 2 | 4;
+  extensions?: Array<{ signature: string; payload: Buffer }>;
+}): Buffer {
+  const oidBytes = options.oidBytes ?? 20;
+  const version = options.version ?? 2;
+  const header = Buffer.alloc(12);
+  header.write('DIRC', 0, 'latin1');
+  header.writeUInt32BE(version, 4);
+  header.writeUInt32BE(options.entries.length, 8);
+  const parts: Buffer[] = [header];
+  const fixedBytes = 40 + oidBytes + 2;
+  let previousPath = Buffer.alloc(0);
+  for (const [index, entrySpec] of options.entries.entries()) {
+    const pathBytes = Buffer.from(entrySpec.path, 'utf8');
+    const fixed = Buffer.alloc(fixedBytes);
+    fixed.writeUInt32BE(entrySpec.ctimeSec, 0);
+    fixed.writeUInt32BE(entrySpec.mtimeSec, 8);
+    fixed.writeUInt32BE(0o100644, 24);
+    fixed.writeUInt32BE(pathBytes.length, 36);
+    fixed.writeUInt16BE(Math.min(pathBytes.length, 0xfff), fixedBytes - 2);
+    if (version === 4) {
+      let stripLength = 0;
+      if (index > 0) {
+        const max = Math.min(previousPath.length, pathBytes.length);
+        while (
+          stripLength < max &&
+          previousPath[stripLength] === pathBytes[stripLength]
+        ) {
+          stripLength++;
+        }
+      }
+      const stripBytes: number[] = [];
+      let remaining = stripLength;
+      let byte = remaining & 0x7f;
+      remaining >>= 7;
+      while (remaining > 0) {
+        stripBytes.unshift(byte | 0x80);
+        remaining--;
+        byte = remaining & 0x7f;
+        remaining >>= 7;
+      }
+      stripBytes.push(byte);
+      parts.push(
+        fixed,
+        Buffer.from(stripBytes),
+        pathBytes.subarray(stripLength),
+        Buffer.from([0]),
+      );
+      previousPath = pathBytes;
+    } else {
+      const total = (fixedBytes + pathBytes.length + 8) & ~7;
+      const padded = Buffer.alloc(total);
+      fixed.copy(padded, 0);
+      pathBytes.copy(padded, fixedBytes);
+      parts.push(padded);
+    }
+  }
+  for (const extension of options.extensions ?? []) {
+    const headerPart = Buffer.alloc(8);
+    headerPart.write(extension.signature, 0, 'latin1');
+    headerPart.writeUInt32BE(extension.payload.length, 4);
+    parts.push(headerPart, extension.payload);
+  }
+  return Buffer.concat(parts);
+}
+
+describe('analyzeIndexStatBaseline', () => {
+  it('extracts max ctime/mtime seconds from v2 and v4 indexes and SHA-256 oid sizes', () => {
+    const v2 = buildIndexBuffer({
+      entries: [
+        { path: 'a.txt', ctimeSec: 100, mtimeSec: 120 },
+        { path: 'b.txt', ctimeSec: 150, mtimeSec: 110 },
+      ],
+    });
+    expect(analyzeIndexStatBaseline(v2, 20)).toEqual({
+      maxCtimeSeconds: 150,
+      maxMtimeSeconds: 120,
+    });
+
+    const v4 = buildIndexBuffer({
+      version: 4,
+      entries: [
+        { path: 'dir/a.txt', ctimeSec: 10, mtimeSec: 20 },
+        { path: 'dir/ab.txt', ctimeSec: 30, mtimeSec: 40 },
+      ],
+    });
+    expect(analyzeIndexStatBaseline(v4, 20)).toEqual({
+      maxCtimeSeconds: 30,
+      maxMtimeSeconds: 40,
+    });
+
+    const sha256 = buildIndexBuffer({
+      oidBytes: 32,
+      entries: [{ path: 'c.txt', ctimeSec: 5, mtimeSec: 7 }],
+    });
+    expect(analyzeIndexStatBaseline(sha256, 32)).toEqual({
+      maxCtimeSeconds: 5,
+      maxMtimeSeconds: 7,
+    });
+
+    const longPath = buildIndexBuffer({
+      entries: [
+        {
+          path: `${'d'.repeat(4096)}/x.txt`,
+          ctimeSec: 12,
+          mtimeSec: 34,
+        },
+      ],
+    });
+    expect(analyzeIndexStatBaseline(longPath, 20)).toEqual({
+      maxCtimeSeconds: 12,
+      maxMtimeSeconds: 34,
+    });
+  });
+
+  it('returns null for malformed buffers, unsupported versions, and split-index link extensions', () => {
+    expect(analyzeIndexStatBaseline(Buffer.from('DIRC'), 20)).toBeNull();
+    expect(
+      analyzeIndexStatBaseline(Buffer.from('NOPE000000000000', 'latin1'), 20),
+    ).toBeNull();
+
+    const truncated = buildIndexBuffer({
+      entries: [{ path: 'a.txt', ctimeSec: 1, mtimeSec: 1 }],
+    });
+    expect(analyzeIndexStatBaseline(truncated.subarray(0, 20), 20)).toBeNull();
+
+    const linked = buildIndexBuffer({
+      entries: [{ path: 'a.txt', ctimeSec: 1, mtimeSec: 1 }],
+      extensions: [{ signature: 'link', payload: Buffer.alloc(20) }],
+    });
+    expect(analyzeIndexStatBaseline(linked, 20)).toBeNull();
+  });
+});
 
 describe('readIndexFingerprint and fingerprintEquals', () => {
   let rootDir: string;
@@ -297,6 +435,101 @@ describe('GitShadowIndexCache', () => {
         Math.floor((await fs.lstat(lease.tempIndexPath)).mtimeMs / 1000),
       ).toBe(baselineSeconds);
     }
+  });
+
+  it('requires a stable stat baseline when caching: entry ctime/mtime must predate the refresh second', async () => {
+    const baselineSeconds = 1_700_000_500;
+    const make = async (name: string, index: Buffer) => {
+      const fixture = await createCheckoutFixture(name, 'source', 'unused');
+      await fs.writeFile(fixture.refreshedPath, index);
+      const baseline = new Date(baselineSeconds * 1000);
+      await fs.utimes(fixture.refreshedPath, baseline, baseline);
+      return fixture;
+    };
+    const storeWithBaselineCheck = (fixture: {
+      sourceIndexPath: string;
+      fingerprint: SourceIndexFingerprint;
+      refreshedPath: string;
+    }) =>
+      cache.store(
+        fixture.sourceIndexPath,
+        fixture.fingerprint,
+        fixture.refreshedPath,
+        undefined,
+        { requireStableStatBaseline: { oidBytes: 20 } },
+      );
+
+    const stable = await make(
+      'stable',
+      buildIndexBuffer({
+        entries: [
+          {
+            path: 'a.txt',
+            ctimeSec: baselineSeconds - 5,
+            mtimeSec: baselineSeconds - 5,
+          },
+          {
+            path: 'b.txt',
+            ctimeSec: baselineSeconds - 1,
+            mtimeSec: baselineSeconds - 2,
+          },
+        ],
+      }),
+    );
+    await storeWithBaselineCheck(stable);
+    expect(cache.size).toBe(1);
+
+    const ctimeSameSecond = await make(
+      'unstable-ctime',
+      buildIndexBuffer({
+        entries: [
+          {
+            path: 'a.txt',
+            ctimeSec: baselineSeconds,
+            mtimeSec: baselineSeconds - 5,
+          },
+        ],
+      }),
+    );
+    await storeWithBaselineCheck(ctimeSameSecond);
+    expect(cache.size).toBe(1);
+
+    const mtimeSameSecond = await make(
+      'unstable-mtime',
+      buildIndexBuffer({
+        entries: [
+          {
+            path: 'a.txt',
+            ctimeSec: baselineSeconds - 5,
+            mtimeSec: baselineSeconds,
+          },
+        ],
+      }),
+    );
+    await storeWithBaselineCheck(mtimeSameSecond);
+    expect(cache.size).toBe(1);
+
+    const futureMtime = await make(
+      'unstable-future',
+      buildIndexBuffer({
+        entries: [
+          {
+            path: 'a.txt',
+            ctimeSec: baselineSeconds - 5,
+            mtimeSec: baselineSeconds + 10,
+          },
+        ],
+      }),
+    );
+    await storeWithBaselineCheck(futureMtime);
+    expect(cache.size).toBe(1);
+
+    const unparseable = await make(
+      'unstable-unparseable',
+      Buffer.from('not-an-index'),
+    );
+    await storeWithBaselineCheck(unparseable);
+    expect(cache.size).toBe(1);
   });
 
   it('falls back to COPYFILE_EXCL when COPYFILE_FICLONE is unsupported', async () => {

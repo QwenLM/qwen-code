@@ -744,13 +744,30 @@ describe('captureStashCreateSafe silent exit-1 self-heal and error normalization
     return { stash, capturedEnvs };
   }
 
+  function buildStableV2IndexBuffer(): Buffer {
+    const header = Buffer.alloc(12);
+    header.write('DIRC', 0, 'latin1');
+    header.writeUInt32BE(2, 4);
+    header.writeUInt32BE(1, 8);
+    const name = Buffer.from('a.txt', 'utf8');
+    const total = (62 + name.length + 8) & ~7;
+    const entry = Buffer.alloc(total);
+    entry.writeUInt32BE(1_700_000_000, 0);
+    entry.writeUInt32BE(1_700_000_000, 8);
+    entry.writeUInt32BE(0o100644, 24);
+    entry.writeUInt32BE(name.length, 36);
+    entry.writeUInt16BE(name.length, 60);
+    name.copy(entry, 62);
+    return Buffer.concat([header, entry]);
+  }
+
   beforeEach(async () => {
     vi.clearAllMocks();
     tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-stash-safe-unit-'));
     const gitDir = path.join(tmpDir, '.git');
     await fs.mkdir(gitDir, { recursive: true });
     fakeIndexPath = path.join(gitDir, 'index');
-    await fs.writeFile(fakeIndexPath, 'DIRC');
+    await fs.writeFile(fakeIndexPath, buildStableV2IndexBuffer());
   });
 
   afterEach(async () => {

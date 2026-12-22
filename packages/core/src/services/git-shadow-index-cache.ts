@@ -38,6 +38,16 @@ export interface GitShadowIndexCacheOptions {
   baseDir?: string;
 }
 
+export interface ShadowIndexStoreOptions {
+  /**
+   * When set, only cache the refreshed index if every entry's ctime and mtime
+   * second is strictly older than the refreshed index's own write second.
+   * Entries still inside the refresh second (or with future mtimes) stay
+   * uncached until a later refresh proves a stable stat baseline.
+   */
+  requireStableStatBaseline?: { oidBytes: number };
+}
+
 interface ShadowIndexEntry {
   readonly fingerprint: SourceIndexFingerprint;
   readonly cachedFilePath: string;
@@ -130,6 +140,91 @@ async function restoreIndexMtimeBaseline(
   }
 }
 
+const INDEX_HEADER_BYTES = 12;
+const INDEX_FIXED_STATS_BYTES = 40;
+const INDEX_EXTENDED_FLAG = 0x4000;
+const INDEX_NAME_LENGTH_MASK = 0x0fff;
+
+export interface IndexStatBaseline {
+  maxCtimeSeconds: number;
+  maxMtimeSeconds: number;
+}
+
+/**
+ * Scan per-entry stat seconds from a v2/v3/v4 git index buffer. Returns null
+ * for unsupported layouts (unknown version/object size, split-index `link`
+ * extension, truncated data) so callers conservatively skip caching.
+ */
+export function analyzeIndexStatBaseline(
+  buffer: Buffer,
+  oidBytes: number,
+): IndexStatBaseline | null {
+  if (
+    buffer.length < INDEX_HEADER_BYTES ||
+    buffer.toString('latin1', 0, 4) !== 'DIRC' ||
+    (oidBytes !== 20 && oidBytes !== 32)
+  ) {
+    return null;
+  }
+  const version = buffer.readUInt32BE(4);
+  if (version < 2 || version > 4) {
+    return null;
+  }
+  const entryCount = buffer.readUInt32BE(8);
+  const fixedBytes = INDEX_FIXED_STATS_BYTES + oidBytes + 2;
+  let offset = INDEX_HEADER_BYTES;
+  let maxCtimeSeconds = 0;
+  let maxMtimeSeconds = 0;
+
+  for (let index = 0; index < entryCount; index++) {
+    if (offset + fixedBytes > buffer.length) {
+      return null;
+    }
+    const ctimeSeconds = buffer.readUInt32BE(offset);
+    const mtimeSeconds = buffer.readUInt32BE(offset + 8);
+    if (ctimeSeconds > maxCtimeSeconds) maxCtimeSeconds = ctimeSeconds;
+    if (mtimeSeconds > maxMtimeSeconds) maxMtimeSeconds = mtimeSeconds;
+    const flags = buffer.readUInt16BE(offset + fixedBytes - 2);
+    const extraFlags = (flags & INDEX_EXTENDED_FLAG) !== 0 ? 2 : 0;
+    const pathStart = offset + fixedBytes + extraFlags;
+    if (version === 4) {
+      let cursor = pathStart;
+      if (cursor >= buffer.length) return null;
+      while ((buffer[cursor]! & 0x80) !== 0) {
+        cursor++;
+        if (cursor >= buffer.length) return null;
+      }
+      cursor++;
+      const nameEnd = buffer.indexOf(0, cursor);
+      if (nameEnd === -1) return null;
+      offset = nameEnd + 1;
+    } else {
+      let nameLength = flags & INDEX_NAME_LENGTH_MASK;
+      if (nameLength === INDEX_NAME_LENGTH_MASK) {
+        const nameEnd = buffer.indexOf(0, pathStart);
+        if (nameEnd === -1) return null;
+        nameLength = nameEnd - pathStart;
+      }
+      if (pathStart + nameLength > buffer.length) return null;
+      offset += (fixedBytes + extraFlags + nameLength + 8) & ~7;
+    }
+  }
+
+  // Reject split-index files whose entries live in a separate shared index.
+  let extOffset = offset;
+  const trailerBytes = oidBytes;
+  while (extOffset + 8 <= buffer.length - trailerBytes) {
+    const signature = buffer.toString('latin1', extOffset, extOffset + 4);
+    if (!/^[A-Za-z][A-Za-z0-9]{3}$/.test(signature)) break;
+    if (signature === 'link') return null;
+    const size = buffer.readUInt32BE(extOffset + 4);
+    extOffset += 8 + size;
+    if (extOffset > buffer.length) return null;
+  }
+
+  return { maxCtimeSeconds, maxMtimeSeconds };
+}
+
 export async function readIndexFingerprint(
   indexPath: string,
   maxBytes: number = DEFAULT_MAX_INDEX_BYTES,
@@ -202,6 +297,10 @@ export class GitShadowIndexCache {
 
   get size(): number {
     return this.entries.size;
+  }
+
+  hasCachedEntry(sourceIndexPath: string): boolean {
+    return this.entries.has(normalizeCacheKey(sourceIndexPath));
   }
 
   async lease(
@@ -295,6 +394,7 @@ export class GitShadowIndexCache {
     fingerprint: SourceIndexFingerprint,
     refreshedTempIndexPath: string,
     sourceLockPath?: string,
+    options?: ShadowIndexStoreOptions,
   ): Promise<void> {
     const startGen = this.generation;
     const seq = ++this.fileCounter;
@@ -361,11 +461,31 @@ export class GitShadowIndexCache {
         await removeFileQuietly(stagingPath);
         return;
       }
-      const stagingSha256 = await sha256File(stagingPath);
-      if (stagingSha256 === null) {
+      let stagingBytes: Buffer;
+      try {
+        stagingBytes = await fs.readFile(stagingPath);
+      } catch {
         await removeFileQuietly(stagingPath);
         return;
       }
+      if (options?.requireStableStatBaseline) {
+        const baseline = analyzeIndexStatBaseline(
+          stagingBytes,
+          options.requireStableStatBaseline.oidBytes,
+        );
+        if (
+          !baseline ||
+          refreshedMtimeSeconds <= baseline.maxCtimeSeconds ||
+          refreshedMtimeSeconds <= baseline.maxMtimeSeconds
+        ) {
+          await removeFileQuietly(stagingPath);
+          return;
+        }
+      }
+      const stagingSha256 = crypto
+        .createHash('sha256')
+        .update(stagingBytes)
+        .digest('hex');
 
       if (this.generation !== startGen || (await isLockPresent(lockPath))) {
         await removeFileQuietly(stagingPath);
