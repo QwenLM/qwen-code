@@ -89,6 +89,32 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
+  it('binds a private prompt to the exact native generation and transcript', async () => {
+    const capture = { promptId: 'daemon-request' };
+    await session.prompt(
+      restricted,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      capture,
+    );
+    const turnId = generateContent.mock.calls[0]![4];
+    expect(turnId).toEqual(expect.any(String));
+    expect(turnId).not.toBe(capture.promptId);
+    expect(capture).toMatchObject({ turnId, generated: true });
+    expect(mockChatRecordingService.recordTurnResult).toHaveBeenCalledWith(
+      expect.objectContaining({
+        promptId: capture.promptId,
+        state: 'completed',
+      }),
+      turnId,
+    );
+    expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
+    await session.prompt(plain);
+    expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
   it('discards a late result after cancellation', async () => {
     const controller = new AbortController();
     generateContent.mockImplementationOnce(async () => {

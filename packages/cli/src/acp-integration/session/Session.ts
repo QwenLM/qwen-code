@@ -1303,6 +1303,12 @@ function extractTurnPromptText(content: ContentBlock[]): string {
   return hasImage ? IMAGE_ONLY_PROMPT_TEXT : '';
 }
 
+export interface RestrictedTurnCapture {
+  promptId: string;
+  turnId?: string;
+  generated?: boolean;
+}
+
 interface InFlightTurnRecording {
   promptId: string;
   originatorClientId?: string;
@@ -1598,6 +1604,7 @@ interface ChannelTaskResponseCapture {
 }
 
 interface AgentResponseCapture {
+  restricted?: RestrictedTurnCapture;
   turnId?: string;
   asyncUserQuestions?: boolean;
   channelTask?: ChannelTaskResponseCapture;
@@ -5838,8 +5845,10 @@ export class Session implements SessionContext {
     admissionCancellation?: AbortSignal,
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
+    restricted?: RestrictedTurnCapture,
   ): Promise<PromptResponse> {
-    if (hasToolCeiling(params._meta)) {
+    if (restricted || hasToolCeiling(params._meta)) {
+      if (!hasToolCeiling(params._meta)) throw RequestError.invalidParams();
       params = prepareToolFreePrompt(
         params,
         this.config,
@@ -5878,6 +5887,15 @@ export class Session implements SessionContext {
       ) {
         return { stopReason: 'end_turn' };
       }
+    }
+    if (restricted) {
+      if (this.config.getSessionId() !== params.sessionId)
+        throw RequestError.invalidParams();
+      invocationContext = {
+        version: 1,
+        sessionId: params.sessionId,
+        promptId: restricted.promptId,
+      };
     }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
     const controller = new AbortController();
@@ -5921,7 +5939,15 @@ export class Session implements SessionContext {
         scheduledGoalTurn,
         turnRecording,
         channelTask,
+        restricted,
       );
+      if (
+        restricted &&
+        (admissionCancellation?.aborted ||
+          turnRecording?.abortController?.signal.aborted)
+      ) {
+        result = { stopReason: 'cancelled' };
+      }
       if (channelTask && result.stopReason === 'end_turn') {
         result = await this.#waitForChannelTaskResult(channelTask, result);
       }
@@ -6085,6 +6111,7 @@ export class Session implements SessionContext {
     scheduledGoalTurn: AcpGoalTurn | undefined,
     turnRecording: InFlightTurnRecording | null,
     channelTask?: ChannelTaskResponseCapture,
+    restricted?: RestrictedTurnCapture,
   ): Promise<PromptResponse> {
     this.assertHistoryContextAvailable();
     if (this.closing) {
@@ -6354,6 +6381,7 @@ export class Session implements SessionContext {
     this.duplicateProviderToolCallResponseIds.clear();
     const channelDelivery = parsePromptChannelDelivery(params);
     const responseCapture: AgentResponseCapture = {
+      restricted,
       ...(channelTask ? { channelTask } : {}),
       ...(channelDelivery ? { channelDelivery: { finalText: '' } } : {}),
       ...(turnRecording ? { turnResult: turnRecording.finalAnswer } : {}),
@@ -6499,7 +6527,7 @@ export class Session implements SessionContext {
       this.#maybeEmitFollowupSuggestion(
         completedResult,
         pendingSend.signal,
-        channelPromptTurn || scheduledGoalTurn !== undefined,
+        !!restricted || channelPromptTurn || scheduledGoalTurn !== undefined,
         invocationContext?.promptId,
         followupCount === 0 ||
           followupCount === 1 ||
@@ -7235,13 +7263,18 @@ export class Session implements SessionContext {
             );
 
             if (hasToolCeiling(params._meta)) {
-              return runToolFreePrompt(
+              const { restricted } = responseCapture;
+              if (restricted) restricted.turnId = responseCapture.turnId;
+              const result = await runToolFreePrompt(
                 this.config,
                 promptText,
                 promptId,
                 pendingSend.signal,
                 (text) => this.emitModelText(text, {}),
               );
+              if (restricted)
+                restricted.generated = result.stopReason === 'end_turn';
+              return result;
             }
 
             // Retry: strip orphaned user entries so the model sees a clean
