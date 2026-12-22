@@ -1723,6 +1723,7 @@ export async function refreshBoundSessionPr(
     signal?: AbortSignal;
     suppressTransitionFiles?: Set<string>;
     viewFailures?: Map<string, PrWatchViewFailureStreak>;
+    observePrs?: SessionPrRefreshOptions['observePrs'];
     now?: () => number;
   },
 ): Promise<RefreshBoundSessionPrResult> {
@@ -1950,6 +1951,17 @@ export async function refreshBoundSessionPr(
       503,
       'pr_refresh_readback_failed',
       'The committed pull request snapshot could not be read back.',
+    );
+  }
+  if (
+    location === 'active' &&
+    committed.status === 'ok' &&
+    !runtime.generationGuard?.closed
+  ) {
+    options.observePrs?.(
+      runtime,
+      sessionId,
+      committed.prs.map(toSessionPrInfo),
     );
   }
   return { kind: 'ok', pr: toSessionPrInfo(pr) };
@@ -2539,6 +2551,7 @@ export function startSessionPrRefreshTimer(deps: {
               ? { suppressTransitionFiles: pendingSwitchFiles }
               : {}),
             viewFailures: prWatchViewFailures,
+            observePrs: deps.observePrs,
             now: deps.now,
           });
         } finally {

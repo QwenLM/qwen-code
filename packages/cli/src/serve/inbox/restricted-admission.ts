@@ -36,6 +36,7 @@ interface Options {
     'getByWorkspaceId' | 'resolveLiveSessionOwner'
   >;
   stateDir: string;
+  supportsCreate?: (workspaceId: string) => boolean;
   /** Trusted create-only primitive, never spawnOrAttach. Must reserve globally,
    * suppress workspace activation and recheck at any deferred commit. */
   createThread?: (request: {
@@ -75,6 +76,7 @@ function syncDirectory(dir: string) {
 export function createInboxRestrictedAdmission({
   registry,
   stateDir,
+  supportsCreate,
   createThread,
 }: Options): Admission & {
   boundSource(
@@ -92,7 +94,8 @@ export function createInboxRestrictedAdmission({
       rt.workspaceId === workspaceId &&
       rt.sessionRuntimeBaseDir &&
       !isInternalWorkspaceRuntime(rt) &&
-      !rt.routeFileSystemFactory.sshWorkspace
+      !rt.routeFileSystemFactory.sshWorkspace &&
+      !rt.generationGuard?.closed
     )
       return rt;
     return undefined;
@@ -144,7 +147,8 @@ export function createInboxRestrictedAdmission({
         action === 'create_session' &&
         sessionId === undefined &&
         !!createThread &&
-        !!current(workspaceId)
+        !!current(workspaceId) &&
+        (!supportsCreate || supportsCreate(workspaceId))
       );
     },
     async lookup(workspaceId, key) {
@@ -181,6 +185,7 @@ export function createInboxRestrictedAdmission({
         );
         return proof(existing);
       }
+      check(!supportsCreate || supportsCreate(workspaceId));
       const guard = () => {
         check(
           current(workspaceId) === runtime &&

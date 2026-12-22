@@ -17,6 +17,7 @@ import type { InboxAgentExecutor } from './executor.js';
 import { renderPlaybookPrompt } from './plan.js';
 import { matchInboxPolicies } from './policy.js';
 import {
+  matchesColdRestrictedCreate,
   matchesInboxIsolation,
   resolveInboxSession,
   type InboxLifecycleDeps,
@@ -82,6 +83,12 @@ export interface InboxExecutionDeps
     ): boolean;
     admit(operation: Operation): Promise<Proof>;
     lookup(workspaceId: string, key: string): Promise<Proof | undefined>;
+    boundSource?(
+      runtime: Parameters<typeof matchesInboxIsolation>[0],
+      key: string,
+      caseId: string,
+      sessionId: string,
+    ): string;
   };
 }
 
@@ -612,17 +619,32 @@ export function createInboxCaseExecution(deps: InboxExecutionDeps) {
       const receipt = validateProof(c, intent, proof);
       if (action === 'create_session') {
         const rt = runtime(c.workspaceId);
-        check(
-          rt &&
-            (await matchesInboxIsolation(
-              rt,
-              target,
-              intent.worktree ? `inbox-${target}` : undefined,
-            )) &&
-            runtime(c.workspaceId) === rt,
-        );
+        check(rt);
+        if (restricted?.boundSource) {
+          check(restricted.boundSource(rt, key, c.id, target) === receipt.id);
+        }
         const owner = registry.resolveLiveSessionOwner(target);
-        check(owner.kind === 'found' && owner.runtime === rt);
+        if (owner.kind === 'found') {
+          check(
+            owner.runtime === rt &&
+              (await matchesInboxIsolation(
+                rt,
+                target,
+                intent.worktree ? `inbox-${target}` : undefined,
+              )) &&
+              runtime(c.workspaceId) === rt,
+          );
+          const ownerAfter = registry.resolveLiveSessionOwner(target);
+          check(ownerAfter.kind === 'found' && ownerAfter.runtime === rt);
+        } else {
+          check(
+            owner.kind === 'not_found' &&
+              !intent.worktree &&
+              (await matchesColdRestrictedCreate(rt, target, receipt.id)) &&
+              runtime(c.workspaceId) === rt &&
+              registry.resolveLiveSessionOwner(target).kind === 'not_found',
+          );
+        }
       }
       authorized(c);
       store.acknowledge(id, key, receipt);

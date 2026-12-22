@@ -166,7 +166,7 @@ import {
 } from './routes/daemon-model-health.js';
 import type { DaemonInbox } from './inbox/collector.js';
 import {
-  startDaemonInboxAgent,
+  mountDaemonInboxAgent,
   type InboxAgentAdapters,
 } from './inbox/daemon-agent.js';
 import {
@@ -3279,21 +3279,16 @@ export function createServeApp(
       },
     });
     if (manageScheduledTaskSessions && opts.profile !== 'hosted-harness') {
-      const routes = express.Router();
-      app.use(routes);
-      const agent = serveAppLifecycle.whenAdmitted().then(
-        () =>
-          startDaemonInboxAgent(routes, {
-            ...shared,
-            inbox,
-            auditFilePath,
-            executor: inboxAgentHandle.executor,
-            adapters: deps.inboxAgentAdapters,
-            isClosing: () => runtimeStopsClosing,
-          }),
-        () => undefined,
-      );
-      serveAppLifecycle.addAppDrain(async () => (await agent)?.stop());
+      mountDaemonInboxAgent(app, serveAppLifecycle, {
+        ...shared,
+        inbox,
+        auditFilePath,
+        executor: inboxAgentHandle.executor,
+        requestedSessionIdAdmission,
+        userSettings: loadLiveSettings,
+        adapters: deps.inboxAgentAdapters,
+        isClosing: () => runtimeStopsClosing,
+      });
     }
     serveAppLifecycle.addAppDrain(inboxAgentHandle.stop);
   }
