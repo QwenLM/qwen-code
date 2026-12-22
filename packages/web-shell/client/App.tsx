@@ -437,6 +437,8 @@ import {
   isTopOverlay,
   useOverlayLayer,
 } from './components/overlays/overlay-stack';
+import type { DaemonModelConfiguration } from '@qwen-code/sdk/daemon';
+import { ModelProviderEditDialog } from './components/messages/ModelProviderEditDialog';
 import {
   ModelDialog,
   type ModelDialogModel,
@@ -654,6 +656,8 @@ import {
   buildFallbackModelOptions,
   buildModelDialogCatalogs,
   matchAuxSlashModelCommand,
+  matchInstalledModel,
+  type InstalledModel,
   readCurrentModelSettings,
   reloadModelSettingsAfterWrite,
   settingsKeyToModelDialogMode,
@@ -1072,6 +1076,7 @@ const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
   voice: 'model.setVoice',
   advisor: 'model.setAdvisor',
   image: 'model.setImage',
+  video: 'model.setVideo',
   vision: 'model.setVision',
 };
 
@@ -16742,6 +16747,11 @@ export function App({
   );
   const reloadModelConfigurations = modelConfigurations.reload;
   const [modelCatalogVersion, setModelCatalogVersion] = useState(0);
+  const videoModelConfigurations = useModelConfigurations(
+    projectFeaturesAvailable && modelDialogMode === 'video',
+    scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
+    'video',
+  );
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
     scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
@@ -16984,7 +16994,8 @@ export function App({
       (setting) =>
         setting.key !== 'voiceModel' &&
         (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
-        (setting.key !== 'imageModel' || sessionIsStandalone) &&
+        ((setting.key !== 'imageModel' && setting.key !== 'videoModel') ||
+          sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
@@ -17013,7 +17024,9 @@ export function App({
     settings.push(
       ...(qualifiedWorkspaceSettings?.settings.filter(
         (setting) =>
-          isVisionBridgeSetting(setting.key) || setting.key === 'imageModel',
+          isVisionBridgeSetting(setting.key) ||
+          setting.key === 'imageModel' ||
+          setting.key === 'videoModel',
       ) ?? []),
     );
     return settings;
@@ -17105,6 +17118,7 @@ export function App({
     compactionUserScopeSet,
     currentAdvisorModel,
     currentImageModel,
+    currentVideoModel,
     currentModelFallbacks,
   } = useMemo(
     () =>
@@ -17181,37 +17195,19 @@ export function App({
       t,
     ],
   );
+  const {
+    error: generationError,
+    data: generationCatalog,
+    loading: generationLoading,
+  } = modelDialogMode === 'video'
+    ? videoModelConfigurations
+    : imageModelConfigurations;
   useEffect(() => {
-    if (modelDialogMode !== 'image') return;
-    if (imageModelConfigurations.error)
-      pushToast('error', imageModelConfigurations.error.message);
-    else if (imageModelConfigurations.data?.modelCatalogWarning)
-      pushToast('warning', imageModelConfigurations.data.modelCatalogWarning);
-  }, [
-    modelDialogMode,
-    imageModelConfigurations.data,
-    imageModelConfigurations.error,
-    pushToast,
-  ]);
-  const imageModels = imageModelConfigurations.models.flatMap((model) =>
-    model.imageModel
-      ? [
-          {
-            id: model.imageModel,
-            disabled:
-              model.authType === 'qwen-subscription' &&
-              Boolean(imageModelConfigurations.error),
-            baseModelId: model.modelId,
-            label: model.name ?? model.modelId,
-            authType: model.authType,
-            channelKey: model.channelKey,
-            baseUrl: model.baseUrl,
-            envKey: model.envKey,
-            contextWindow: model.contextWindowSize,
-          },
-        ]
-      : [],
-  );
+    if (modelDialogMode !== 'image' && modelDialogMode !== 'video') return;
+    if (generationError) pushToast('error', generationError.message);
+    else if (generationCatalog?.modelCatalogWarning)
+      pushToast('warning', generationCatalog.modelCatalogWarning);
+  }, [modelDialogMode, generationError, generationCatalog, pushToast]);
   useLayoutEffect(() => {
     modelDialogModeRef.current = modelDialogMode;
     showFallbacksDialogRef.current = showFallbacksDialog;
@@ -17232,6 +17228,7 @@ export function App({
     voiceFeaturesRef,
     writeVoiceModelForTarget,
     openVoiceModelPicker,
+    reloadVoicePicker,
     handleVoiceModelSelect,
     cancelPendingSettingsVoicePicker,
     isPendingSettingsVoicePicker,
@@ -25688,7 +25685,7 @@ export function App({
     bumpCatalogVersion: bumpModelCatalogVersion,
     reloadModelConfigurations,
     reloadProviders,
-    reloadWorkspaceSettings,
+    reloadWorkspaceSettings: reloadTargetedWorkspaceSettings,
     reloadSecondaryModelConfigurations: secondaryModelConfigurations.reload,
     reloadSecondaryProviders: settingsCatalogProviders.reload,
     sessionOwnerGuard,
@@ -25950,39 +25947,87 @@ export function App({
     ],
   );
 
-  const imageModelsReady =
-    !imageModelConfigurations.loading &&
-    !imageModelConfigurations.error &&
-    imageModelConfigurations.data !== undefined;
+  function generationOptions(
+    key: 'imageModel' | 'videoModel',
+    catalog: typeof imageModelConfigurations,
+    current: unknown,
+  ): ModelDialogModel[] {
+    if (catalog.loading || catalog.error || catalog.data === undefined)
+      return [];
+    const options: ModelDialogModel[] = [
+      { id: '', label: t('model.disabled') },
+    ];
+    for (const model of catalog.models) {
+      const id = model[key];
+      if (!id) continue;
+      options.push({
+        id,
+        baseModelId: model.modelId,
+        channelKey: model.channelKey,
+        label: model.name ?? model.modelId,
+        authType: model.authType,
+        baseUrl: model.baseUrl,
+        envKey: model.envKey,
+        videoProtocol: model.videoProtocol,
+        contextWindow:
+          key === 'imageModel' ? model.contextWindowSize : undefined,
+      });
+    }
+    if (
+      typeof current === 'string' &&
+      current &&
+      !options.some((m) => m.id === current)
+    ) {
+      options.splice(1, 0, {
+        id: current,
+        label: current.split('\0')[0],
+        disabled: true,
+      });
+    }
+    return options;
+  }
+  const generationModels = {
+    imageModel: generationOptions(
+      'imageModel',
+      imageModelConfigurations,
+      currentImageModel,
+    ),
+    videoModel: generationOptions(
+      'videoModel',
+      videoModelConfigurations,
+      currentVideoModel,
+    ),
+  };
   const handleRoleModelSelect = (
-    key: 'advisorModel' | 'imageModel',
+    key: 'advisorModel' | 'imageModel' | 'videoModel',
     value: string,
   ) => {
     if (
       !projectFeaturesAvailable ||
       (key === 'advisorModel' && !roleModelsReady) ||
-      (key === 'imageModel' && !imageModelsReady) ||
-      !(
-        key === 'advisorModel'
-          ? advisorModels
-          : [{ id: '' }, ...imageModels.filter((model) => !model.disabled)]
-      ).some((model) => model.id === value)
+      !(key === 'advisorModel'
+        ? advisorModels.some((model) => model.id === value)
+        : generationModels[key].some(
+            (model) => !model.disabled && model.id === value,
+          ))
     )
       return;
     const owner = sessionOwnerGuard.capture();
     const save = writeScopedModelSetting(key, value, (scope, k, v) =>
-      key === 'imageModel'
-        ? writeModelSetting(scope, 'imageModel', v)
+      key !== 'advisorModel'
+        ? writeModelSetting(scope, key, v)
         : setWorkspaceSetting(scope, k, v),
     );
     void save
       .then(async (result) => {
         if (
           owner.isCurrent() &&
-          (key === 'imageModel' || modelSettingWorkspaceCwd)
+          (key !== 'advisorModel' || modelSettingWorkspaceCwd)
         ) {
           await reloadAfterModelWrite(
-            key === 'imageModel' ? reloadTargetedWorkspaceSettings : undefined,
+            key !== 'advisorModel'
+              ? reloadTargetedWorkspaceSettings
+              : undefined,
           ).catch((err: unknown) => {
             console.warn(
               `[web-shell] failed to reload settings after ${key} save`,
@@ -26004,7 +26049,13 @@ export function App({
         if (owner.isCurrent())
           reportError(
             error,
-            t(key === 'imageModel' ? 'model.setImage' : 'model.setAdvisor'),
+            t(
+              key === 'videoModel'
+                ? 'model.setVideo'
+                : key === 'imageModel'
+                  ? 'model.setImage'
+                  : 'model.setAdvisor',
+            ),
           );
       });
   };
@@ -26045,23 +26096,8 @@ export function App({
     ...(scopedCatalogActive
       ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
-    image: imageModelsReady
-      ? [
-          { id: '', label: t('model.disabled') },
-          ...(typeof currentImageModel === 'string' &&
-          currentImageModel &&
-          !imageModels.some((model) => model.id === currentImageModel)
-            ? [
-                {
-                  id: currentImageModel,
-                  label: currentImageModel.split('\0')[0],
-                  disabled: true,
-                },
-              ]
-            : []),
-          ...imageModels,
-        ]
-      : [],
+    video: generationModels.videoModel,
+    image: generationModels.imageModel,
   };
   const fastCanUseMain = modelSettingScope === 'user' || !fastUserScopeSet;
   const modelDialogDefaultLabel: Partial<Record<ModelDialogMode, string>> = {
@@ -26080,6 +26116,7 @@ export function App({
             (model) => model.id === `${currentAdvisorModel}\0`,
           )?.id ?? currentAdvisorModel)
         : '',
+    video: typeof currentVideoModel === 'string' ? currentVideoModel : '',
     image: typeof currentImageModel === 'string' ? currentImageModel : '',
   };
 
@@ -26091,7 +26128,113 @@ export function App({
     vision: handleVisionModelSelect,
     advisor: (id) => handleRoleModelSelect('advisorModel', id),
     image: (id) => handleRoleModelSelect('imageModel', id),
+    video: (id) => handleRoleModelSelect('videoModel', id),
   };
+
+  const [addingModel, setAddingModel] = useState<{
+    mode: Exclude<ModelDialogMode, 'main'>;
+    owner: ReturnType<typeof sessionOwnerGuard.capture>;
+    installed?: InstalledModel;
+  }>();
+  const addMode =
+    modelDialogMode &&
+    modelDialogMode !== 'main' &&
+    settingsDialogKeyRef.current === `${modelDialogMode}Model` &&
+    modelManagementPolicy.allowAdd &&
+    isItemVisible('builtin:model-management', settingsPresentation) &&
+    isSettingVisible(settingsDialogKeyRef.current, settingsPresentation)
+      ? modelDialogMode
+      : undefined;
+  const addTitle = addMode
+    ? t('settings.models.addRole', {
+        role: t(`settings.label.${addMode}Model`),
+      })
+    : '';
+  const adding =
+    addingModel && addingModel.mode === addMode && addingModel.owner.isCurrent()
+      ? addingModel
+      : undefined;
+
+  const [editingModel, setEditingModel] = useState<{
+    mode: Exclude<ModelDialogMode, 'main'>;
+    configuration: DaemonModelConfiguration;
+    workspaceCwd?: string;
+    owner: ReturnType<typeof sessionOwnerGuard.capture>;
+  }>();
+  const editing =
+    editingModel &&
+    editingModel.mode === addMode &&
+    editingModel.workspaceCwd === secondarySettingsWorkspaceCwd &&
+    editingModel.owner.isCurrent()
+      ? editingModel.configuration
+      : undefined;
+  useEffect(() => {
+    if (editingModel && !editing) setEditingModel(undefined);
+  }, [editing, editingModel]);
+
+  const refreshPicker = (mode: ModelDialogMode) =>
+    mode === 'video'
+      ? videoModelConfigurations.reload()
+      : mode === 'image'
+        ? imageModelConfigurations.reload()
+        : mode === 'voice'
+          ? reloadVoicePicker()
+          : Promise.resolve(true);
+
+  const handleAuxiliarySaved = async (
+    installed: InstalledModel,
+    syncFailed: boolean,
+  ) => {
+    if (!adding) return;
+    const { mode } = adding;
+    const [ready] = await Promise.all([
+      refreshPicker(mode).catch(() => false),
+      reloadModelManagementCatalogs(false, true),
+    ]);
+    if (!adding.owner.isCurrent()) return;
+    if (!ready || syncFailed || installed.modelIds.length !== 1) {
+      pushToast(
+        syncFailed || !ready ? 'warning' : 'info',
+        t(
+          syncFailed || !ready
+            ? 'settings.models.runtimeSyncFailed'
+            : 'settings.models.chooseSaved',
+        ),
+      );
+      setAddingModel((current) => (current === adding ? undefined : current));
+      return;
+    }
+    setAddingModel((current) =>
+      current === adding ? { ...adding, installed } : current,
+    );
+  };
+
+  const addedId = adding?.installed
+    ? matchInstalledModel(
+        adding.installed,
+        modelDialogModels[adding.mode] ?? connection.models ?? [],
+      )
+    : undefined;
+  const selectAdded =
+    addedId && adding ? modelHandlers[adding.mode] : undefined;
+
+  // The selection handlers validate against the catalog from the current render.
+  // Wait for the refreshed options before reusing the normal picker action.
+  useEffect(() => {
+    if (!addingModel) return;
+    if (!adding) {
+      setAddingModel(undefined);
+      return;
+    }
+    if (!adding.installed) return;
+    setAddingModel(undefined);
+    if (addedId && selectAdded) {
+      selectAdded(addedId);
+      setModelDialogMode(null);
+    } else {
+      pushToast('info', t('settings.models.chooseSaved'));
+    }
+  }, [addingModel, adding, addedId, selectAdded, pushToast, t]);
 
   // Once every settings-launched model surface is closed (the model picker via
   // modelDialogMode, the fallbacks dialog, or the Add Model / auth dialog),
@@ -28437,7 +28580,43 @@ export function App({
               />
             </DialogShell>
           )}
-          {modelDialogMode &&
+          {editing && editingModel && (
+            <ModelProviderEditDialog
+              open
+              editImmediately
+              entry={{
+                rowKey: editing.key,
+                modelId: editing.modelId,
+                name: editing.name ?? editing.modelId,
+                details: [],
+                configuration: editing,
+              }}
+              busy={modelActionBusy}
+              onOpenChange={(open) => {
+                if (!open) {
+                  setEditingModel((current) =>
+                    current === editingModel ? undefined : current,
+                  );
+                }
+              }}
+              onTestConnection={handleTestModelConnection}
+              onUpdateConfiguration={async (key, patch) => {
+                const result = await handleModelConfigurationUpdate(key, patch);
+                if (editingModel.owner.isCurrent()) {
+                  const ready = await refreshPicker(editingModel.mode).catch(
+                    () => false,
+                  );
+                  if (!ready || result.runtimeSync?.status === 'failed') {
+                    pushToast('warning', t('settings.models.runtimeSyncFailed'));
+                  } else if (result.requiresRestart) {
+                    pushToast('info', t('settings.models.windowSaved'));
+                  }
+                }
+                return result;
+              }}
+            />
+          )}
+          {modelDialogMode && !adding && !editing &&
             (projectFeaturesAvailable || modelDialogMode === 'main') && (
             <DialogShell
               title={t(MODE_TITLE_KEY[modelDialogMode])}
@@ -28445,6 +28624,24 @@ export function App({
               onClose={() => setModelDialogMode(null)}
             >
               <ModelDialog
+                editModel={
+                  addMode && settingsModelProps?.configurations &&
+                  !settingsModelProps.loading && !settingsModelProps.error
+                    ? {
+                        configurations: settingsModelProps.configurations,
+                        onClick: (configuration) => setEditingModel({
+                          mode: addMode,
+                          configuration,
+                          workspaceCwd: secondarySettingsWorkspaceCwd,
+                          owner: sessionOwnerGuard.capture(),
+                        }),
+                      }
+                    : undefined
+                }
+                addModel={addMode ? {
+                  label: addTitle,
+                  onClick: () => setAddingModel({ mode: addMode, owner: sessionOwnerGuard.capture() }),
+                } : undefined}
                 mode={modelDialogMode}
                 modelRefresh={
                   modelDialogMode === 'main' ? modelRefresh : undefined
@@ -28453,31 +28650,31 @@ export function App({
                 loading={
                   modelDialogMode === 'advisor'
                     ? providersState.loading || modelConfigurations.loading
-                    : modelDialogMode === 'image'
-                      ? imageModelConfigurations.loading
-                      : scopedCatalogActive &&
-                          (modelDialogMode === 'fast' ||
-                            modelDialogMode === 'compaction' ||
-                            modelDialogMode === 'vision')
-                        ? pickerProvidersState.loading
-                        : modelDialogMode === 'compaction' &&
-                            (connection.models ?? []).length === 0 &&
-                            providersState.loading
+                    : modelDialogMode === 'video' || modelDialogMode === 'image'
+                      ? generationLoading
+                        : scopedCatalogActive &&
+                            (modelDialogMode === 'fast' ||
+                              modelDialogMode === 'compaction' ||
+                              modelDialogMode === 'vision')
+                          ? pickerProvidersState.loading
+                          : modelDialogMode === 'compaction' &&
+                              (connection.models ?? []).length === 0 &&
+                              providersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
                     ? (providersState.error ?? modelConfigurations.error)
-                    : modelDialogMode === 'image'
-                      ? imageModelConfigurations.error
-                      : scopedCatalogActive &&
-                          (modelDialogMode === 'fast' ||
-                            modelDialogMode === 'compaction' ||
-                            modelDialogMode === 'vision')
-                        ? pickerProvidersState.error
-                        : modelDialogMode === 'compaction' &&
-                            (connection.models ?? []).length === 0
-                          ? providersState.error
-                          : undefined
+                    : modelDialogMode === 'video' || modelDialogMode === 'image'
+                      ? generationError
+                        : scopedCatalogActive &&
+                            (modelDialogMode === 'fast' ||
+                              modelDialogMode === 'compaction' ||
+                              modelDialogMode === 'vision')
+                          ? pickerProvidersState.error
+                          : modelDialogMode === 'compaction' &&
+                              (connection.models ?? []).length === 0
+                            ? providersState.error
+                            : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined
@@ -28670,8 +28867,14 @@ export function App({
               }}
             />
           )}
-          {modelManagementPolicy.allowAdd && showAuthDialog && (
+          {modelManagementPolicy.allowAdd && (showAuthDialog || adding) && (
             <AuthMessage
+              key={adding?.mode ?? 'auth'}
+              auxiliary={adding ? {
+                mode: adding.mode,
+                title: addTitle,
+                onSaved: handleAuxiliarySaved,
+              } : undefined}
               dialog
               standalone={isDesktopShell() && sessionIsStandalone}
               allowAdd={modelManagementPolicy.allowAdd}
@@ -28693,7 +28896,7 @@ export function App({
                     : { type: 'status', promptId: `local-command:${randomUUID()}`, text },
                 ]);
               }}
-              onClose={handleCloseAuthDialog}
+              onClose={adding ? () => setAddingModel(undefined) : handleCloseAuthDialog}
             />
           )}
           {projectFeaturesAvailable && showFallbacksDialog && (

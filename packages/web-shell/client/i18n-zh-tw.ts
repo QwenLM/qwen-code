@@ -4282,6 +4282,14 @@ export const ZH_TW: Record<string, MessageValue> = {
   'auth.purpose.chat': '對話',
   'auth.purpose.chatHint':
     '將此提供商用於對話。配置包含當前模型時會保留當前選擇。',
+  'auth.purpose.video': '影片生成',
+  'auth.purpose.videoHint': '選擇此 HTTPS 端點支援的影片生成協定。',
+  'auth.videoProtocol': '影片協定',
+  'auth.videoBaseUrl.dashscope-video':
+    '請填寫 API 基礎網址，例如 https://example.com/api/v1。系統會自動加上影片生成路徑（video-synthesis）。',
+  'auth.videoBaseUrl.openai-videos':
+    '請填寫 API 基礎網址，例如 https://example.com/v1，無需填寫結尾的 /videos。',
+  'model.setVideo': '設定影片生成模型',
   'auth.purpose.image': '生圖',
   'auth.purpose.voice': '語音轉寫',
   'auth.purpose.realtime': '實時語音',
@@ -6735,6 +6743,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.serve.newSessionModel.unavailable': '管道不可用，請重新選擇',
   'settings.option.serve.subSessionModel.unavailable': '管道不可用，請重新選擇',
   'settings.label.compactionModel': '壓縮模型',
+  'settings.label.videoModel': '影片生成模型',
+  'settings.description.videoModel':
+    '選擇已設定影片協定和 API 金鑰的影片生成模型。',
   'settings.label.imageModel': '生圖模型',
   'settings.label.voiceModel': '語音轉寫模型',
   'settings.description.advisorModel': '用於複查近期對話進展，預設使用主模型。',
@@ -6825,6 +6836,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.title': '模型',
   'settings.models.sessionDefaults': '工作階段預設模型',
   'settings.models.auxiliary': '輔助模型',
+  'settings.models.media': '多媒體',
   'settings.models.advanced': '進階設定',
   'settings.models.refresh': '重新整理',
   'settings.models.refreshModels': '重新整理模型列表',
@@ -6860,6 +6872,9 @@ export const ZH_TW: Record<string, MessageValue> = {
     `上下文視窗上限為 ${v?.tokens ?? ''} tokens，留空繼承。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
+  'settings.models.addRole': (v) => `新增${v?.role ?? ''}`,
+  'settings.models.saveAndUse': '儲存並使用',
+  'settings.models.chooseSaved': '已儲存，請從清單中選擇要使用的模型。',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
   'settings.models.providerConfiguration': '供應商設定',
   'settings.models.providerWarningsTitle': '供應商設定警告',
@@ -6883,6 +6898,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.scope': '作用域',
   'settings.models.invalidBaseUrl':
     '請輸入不含憑證、查詢參數或片段的 http(s) 網址。',
+  'settings.models.envKeyTooLong': '環境變數名稱不能超過 128 個字元。',
+  'settings.models.savedReference': '沿用已儲存的金鑰參照',
+  'settings.models.workspaceEndpoint':
+    '此位址缺少工作空間 ID，請在地域前加上工作空間 ID。',
   'settings.models.invalidEnvKey':
     '請使用以字母或底線開頭的環境變數名稱（僅限 A-Z、0-9、_）。',
   'settings.models.invalidVoiceWireApi':
