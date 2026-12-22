@@ -43,6 +43,7 @@ import type { PromptFile, PromptImage } from '../adapters/promptTypes';
 import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import type { PromptLinkSubmissionMeta } from './use-prompt-link-attribution';
+import { createPromptLinkFillToken } from '../utils/prompt-link-fill';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
 import { parseAsyncUserReply } from '@qwen-code/qwen-code-core/utils/async-user-reply.js';
@@ -112,6 +113,12 @@ interface UseQueuedPromptsArgs {
   editorRef: RefBox<EditorHandle | null>;
   reportError: (error: unknown, fallback: string) => void;
   t: ReturnType<typeof getTranslator>;
+  onRestorePromptLink?: (restore: {
+    promptLink: PromptLinkSubmissionMeta;
+    appliedText: string;
+    fillToken: string;
+    sessionId?: string;
+  }) => void;
 }
 
 class PromptDispatchBlockedError extends Error {}
@@ -552,7 +559,10 @@ export function useQueuedPrompts({
   editorRef,
   reportError,
   t,
+  onRestorePromptLink,
 }: UseQueuedPromptsArgs): UseQueuedPromptsResult {
+  const onRestorePromptLinkRef = useRef(onRestorePromptLink);
+  onRestorePromptLinkRef.current = onRestorePromptLink;
   const canQueryPendingPromptsRef = useRef(canQueryPendingPrompts);
   canQueryPendingPromptsRef.current = canQueryPendingPrompts;
   const dispatchPolicyRef = useRef(getPromptDispatchError);
@@ -1784,11 +1794,15 @@ export function useQueuedPrompts({
         .map((prompt) => prompt.text)
         .filter(Boolean)
         .join('\n');
+      const linkPrompt = [...restorable]
+        .reverse()
+        .find((prompt) => prompt.promptLink && prompt.text);
+      const fillToken = linkPrompt ? createPromptLinkFillToken() : undefined;
       let textWasRestored = false;
       if (restoredText) {
         const nextText = mergeRestoredPromptText(currentText, restoredText);
         if (nextText !== currentText) {
-          editor.setText(nextText);
+          editor.setText(nextText, fillToken ? { fillToken } : undefined);
           textWasRestored = true;
         }
       }
@@ -1817,6 +1831,16 @@ export function useQueuedPrompts({
       }
       for (const prompt of restorable) {
         restoredPromptIdsRef.current.add(prompt.id);
+      }
+      if (linkPrompt?.promptLink && fillToken) {
+        onRestorePromptLinkRef.current?.({
+          promptLink: linkPrompt.promptLink,
+          appliedText: linkPrompt.promptLink.promptLinkEdited
+            ? ''
+            : linkPrompt.text,
+          fillToken,
+          sessionId: linkPrompt.sessionId,
+        });
       }
       editor.focus();
       return true;

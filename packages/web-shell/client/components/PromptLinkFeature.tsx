@@ -8,6 +8,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -32,7 +33,6 @@ export interface PromptLinkFeatureProps {
   cwd?: string;
   workspaces: ReadonlyArray<{ id: string; cwd: string }>;
   version: number;
-  getCurrentSourceVersion: () => number;
   ready: boolean;
   attribution: PromptLinkAttributionController;
   onOpenSession?: (sessionId: string, workspaceCwd?: string) => void;
@@ -48,12 +48,13 @@ export function PromptLinkFeature({
   cwd,
   workspaces,
   version,
-  getCurrentSourceVersion,
   ready,
   attribution,
   onOpenSession,
   children,
 }: PromptLinkFeatureProps) {
+  const versionRef = useRef(version);
+  versionRef.current = version;
   const [managerOpen, setManagerOpen] = useState(false);
   const sameOrigin = !baseUrl || baseUrl === window.location.origin;
   const workspaceId = promptLinkWorkspaceId(workspaces, cwd);
@@ -84,7 +85,7 @@ export function PromptLinkFeature({
           cwd={cwd}
           workspaceId={workspaceId}
           version={version}
-          getCurrentSourceVersion={getCurrentSourceVersion}
+          getCurrentSourceVersion={() => versionRef.current}
           ready={ready && sameOrigin}
           transport={transport}
           onAppliedTrackedLink={attribution.arm}

@@ -1553,6 +1553,14 @@ const {
     queuedTexts: [] as string[],
     editLastQueuedPrompt: vi.fn(() => false),
     clearQueuedPrompts: vi.fn(() => false),
+    onRestorePromptLink: undefined as
+      | ((restore: {
+          promptLink: { promptLinkId: string; promptLinkEdited: boolean };
+          appliedText: string;
+          fillToken: string;
+          sessionId?: string;
+        }) => void)
+      | undefined,
     editorClear: vi.fn(),
     editorCommit: vi.fn(),
     editorFocus: vi.fn(),
@@ -1907,6 +1915,12 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     writeBlocked?: boolean;
     streamingState: string;
     sessionHasActivePrompt?: boolean;
+    onRestorePromptLink?: (restore: {
+      promptLink: { promptLinkId: string; promptLinkEdited: boolean };
+      appliedText: string;
+      fillToken: string;
+      sessionId?: string;
+    }) => void;
   }) => {
     testState.queuedPromptDispatchError = args.getPromptDispatchError;
     testState.queuedPromptWriteBlocked = args.writeBlocked === true;
@@ -1916,6 +1930,7 @@ vi.mock('../hooks/useQueuedPrompts', () => ({
     testState.queuedPromptStreamingState = args.streamingState;
     testState.queuedPromptSessionHasActivePrompt =
       args.sessionHasActivePrompt === true;
+    testState.onRestorePromptLink = args.onRestorePromptLink;
     return {
       queuedPrompts: testState.queuedPrompts,
       queuedTexts,

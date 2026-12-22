@@ -85,6 +85,17 @@ function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
     warn,
     error: vi.fn(),
   } as unknown as DaemonLogger;
+  const sendPromptMock = vi.fn(
+    (
+      _id: string,
+      _body: unknown,
+      _signal?: AbortSignal,
+      opts?: { onPromptAdmitted?: () => void },
+    ) => {
+      opts?.onPromptAdmitted?.();
+      return Promise.resolve({ stopReason: 'end_turn' });
+    },
+  );
 
   const bridge = {
     getSessionSummary: vi.fn((requestedId: string) => {
@@ -131,17 +142,7 @@ function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
     getSessionLastEventId: vi.fn(() => 2),
     getSessionEventEpoch: vi.fn(() => 'epoch-1'),
     getSessionMetadata: vi.fn(() => ({})),
-    sendPrompt: vi.fn(
-      (
-        _id: string,
-        _body: unknown,
-        _signal?: AbortSignal,
-        opts?: { onPromptAdmitted?: () => void },
-      ) => {
-        opts?.onPromptAdmitted?.();
-        return Promise.resolve({ stopReason: 'end_turn' });
-      },
-    ),
+    sendPrompt: sendPromptMock,
     getPromptReceipt: vi.fn(() => undefined),
   } as unknown as AcpSessionBridge;
 
@@ -196,7 +197,7 @@ function makeHarness(sharedPromptLinkStore?: PromptLinkStore) {
         : {},
   });
 
-  return { app, sessionId, warn, promptLinkStore };
+  return { app, sessionId, warn, promptLinkStore, sendPromptMock };
 }
 
 describe('session input-history write ordering', () => {
@@ -423,6 +424,102 @@ describe('session input-history write ordering', () => {
           error: 'simulated prompt disk failure',
         }),
       );
+    });
+  });
+
+  it('records a prompt-link sent event with the admitted promptId on POST /session/:id/prompt', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Primary route linked prompt' },
+      { kind: 'local' },
+    );
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'primary linked prompt' }],
+        promptLinkId: link.id,
+        promptLinkEdited: true,
+      });
+    expect(res.status).toBe(202);
+    expect(res.body.promptId).toEqual(expect.any(String));
+
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
+      expect(record?.events.at(-1)).toMatchObject({
+        kind: 'sent',
+        sessionId,
+        promptId: res.body.promptId,
+        edited: true,
+      });
+    });
+  });
+
+  it('rejects an invalid promptLinkId with 400 before admission on POST /session/:id/prompt', async () => {
+    const { app, sessionId, sendPromptMock } = makeHarness();
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'invalid link prompt' }],
+        promptLinkId: 'bad',
+      });
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'invalid_prompt_link_id' });
+    expect(sendPromptMock).not.toHaveBeenCalled();
+  });
+
+  it('does not record a prompt-link sent event when admission is rejected', async () => {
+    const { app, sessionId, promptLinkStore, sendPromptMock } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Rejected admission link' },
+      { kind: 'local' },
+    );
+    sendPromptMock.mockImplementationOnce(() => {
+      throw new Error('bridge rejected');
+    });
+
+    const res = await request(app)
+      .post(`/session/${sessionId}/prompt`)
+      .send({
+        prompt: [{ type: 'text', text: 'rejected admission prompt' }],
+        promptLinkId: link.id,
+        promptLinkEdited: false,
+      });
+    expect(res.status).not.toBe(202);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const [record] = await promptLinkStore.list({ kind: 'local' });
+    expect(record?.sentCount).toBe(0);
+    expect(
+      record?.events.filter((event) => event.kind === 'sent'),
+    ).toHaveLength(0);
+  });
+
+  it('does not double-count a prompt link on an idempotency-key retry', async () => {
+    const { app, sessionId, promptLinkStore } = makeHarness();
+    const link = await promptLinkStore.create(
+      { text: 'Idempotent primary prompt', maxUses: 5 },
+      { kind: 'local' },
+    );
+    const send = () =>
+      request(app)
+        .post(`/session/${sessionId}/prompt`)
+        .send({
+          prompt: [{ type: 'text', text: 'idempotent linked prompt' }],
+          promptLinkId: link.id,
+          promptLinkEdited: false,
+          idempotencyKey: 'retry-link-key-1',
+        });
+
+    const first = await send();
+    expect(first.status).toBe(202);
+    const second = await send();
+    expect(second.status).toBe(202);
+    expect(second.body.promptId).toBe(first.body.promptId);
+    await vi.waitFor(async () => {
+      const [record] = await promptLinkStore.list({ kind: 'local' });
+      expect(record?.sentCount).toBe(1);
     });
   });
 });

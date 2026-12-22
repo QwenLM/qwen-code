@@ -681,6 +681,7 @@ import { WorkspaceExecutionSelect } from './components/workspaces/WorkspaceExecu
 import { WorkspaceAddStatusDialog } from './components/dialogs/WorkspaceAddStatusDialog';
 import { StandaloneContext } from './config/standalone';
 import { PromptLinkFeature } from './components/PromptLinkFeature';
+import { createRestoredPromptLinkHandler } from './utils/prompt-link-restore';
 import {
   usePromptLinkAttribution,
   type PromptLinkSubmissionMeta,
@@ -15861,6 +15862,11 @@ export function App({
     editorRef,
     reportError,
     t,
+    onRestorePromptLink: createRestoredPromptLinkHandler(
+      promptLinkAttribution,
+      composerSourceVersionRef,
+      getComposerWorkspaceCwd,
+    ),
   });
 
   const mcpAppQueueBusyRef = useRef(queuedPrompts.length > 0);
@@ -28441,14 +28447,10 @@ export function App({
             cwd={composerWorkspaceCwd}
             workspaces={ordinaryWorkspaces}
             version={composerSourceVersionRef.current}
-            getCurrentSourceVersion={() => composerSourceVersionRef.current}
             ready={
               connected &&
-              mainView === 'chat' &&
               !activePanel &&
-              !isDisabled &&
-              !interactionBlocked &&
-              !approvalOverlayActive &&
+              !composerDisabled &&
               !sessionWriteBlocked &&
               hasComposerAttachments === false &&
               !hasQueuedPrompts &&

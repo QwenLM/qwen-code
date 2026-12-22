@@ -403,16 +403,41 @@ function formatTimestamp(ms: number): string {
   }
 }
 
-async function copyText(text: string): Promise<boolean> {
+function legacyCopyText(text: string): boolean {
+  if (
+    typeof document === 'undefined' ||
+    !document.body ||
+    typeof document.execCommand !== 'function'
+  ) {
+    return false;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.top = '-9999px';
+  document.body.appendChild(textarea);
+  textarea.select();
   try {
-    if (navigator.clipboard?.writeText) {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+async function copyText(text: string): Promise<boolean> {
+  if (navigator.clipboard?.writeText) {
+    try {
       await navigator.clipboard.writeText(text);
       return true;
+    } catch {
+      // Fall through to the legacy copy path when the clipboard API is
+      // unavailable or blocked (e.g. non-HTTPS LAN).
     }
-  } catch {
-    // Fallback below when clipboard API is unavailable (e.g. non-HTTPS LAN).
   }
-  return false;
+  return legacyCopyText(text);
 }
 
 export interface PromptLinksManagerDialogProps {
@@ -456,26 +481,49 @@ export function PromptLinksManagerDialog({
   const [currentActor, setCurrentActor] = useState<DaemonPromptLinkActor>();
   const [loadingList, setLoadingList] = useState(false);
   const [listError, setListError] = useState<string>();
-  const [busyLinkId, setBusyLinkId] = useState<string>();
+  const [busyLinkIds, setBusyLinkIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const listRefreshSeqRef = useRef(0);
+  const manualRefreshRef = useRef<AbortController | null>(null);
 
   const refreshList = useCallback(
     async (signal?: AbortSignal) => {
+      const seq = ++listRefreshSeqRef.current;
       setLoadingList(true);
       setListError(undefined);
       try {
         const res = await transport.list(signal);
-        if (signal?.aborted) return;
+        if (signal?.aborted || seq !== listRefreshSeqRef.current) return;
         setLinks(res.links);
         setCurrentActor(res.currentActor);
       } catch {
-        if (signal?.aborted) return;
+        if (signal?.aborted || seq !== listRefreshSeqRef.current) return;
         setListError(copy.loadError);
       } finally {
-        if (!signal?.aborted) setLoadingList(false);
+        if (seq === listRefreshSeqRef.current) setLoadingList(false);
       }
     },
     [transport, copy.loadError],
   );
+
+  const invalidateListRefresh = useCallback(() => {
+    listRefreshSeqRef.current += 1;
+    manualRefreshRef.current?.abort();
+    manualRefreshRef.current = null;
+    setLoadingList(false);
+  }, []);
+
+  const handleManualRefresh = () => {
+    manualRefreshRef.current?.abort();
+    const controller = new AbortController();
+    manualRefreshRef.current = controller;
+    void refreshList(controller.signal).finally(() => {
+      if (manualRefreshRef.current === controller) {
+        manualRefreshRef.current = null;
+      }
+    });
+  };
 
   const initialSnapshotRef = useRef({ initialDraft, workspaceId });
   initialSnapshotRef.current = { initialDraft, workspaceId };
@@ -499,9 +547,15 @@ export function PromptLinksManagerDialog({
     setFormError(undefined);
     setCreatedUrl(undefined);
     setCopiedId(undefined);
+    manualRefreshRef.current?.abort();
+    manualRefreshRef.current = null;
     const controller = new AbortController();
     void refreshList(controller.signal);
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      manualRefreshRef.current?.abort();
+      manualRefreshRef.current = null;
+    };
   }, [open, refreshList]);
 
   const handleCreate = async () => {
@@ -540,6 +594,7 @@ export function PromptLinksManagerDialog({
         expiresInMs: EXPIRY_OPTIONS[expiry],
         maxUses: maxUses === '1' ? 1 : null,
       });
+      invalidateListRefresh();
       const url = buildTrackedPromptLinkUrl(new URL(window.location.href), {
         id: link.id,
         workspaceId: link.workspaceId,
@@ -572,7 +627,8 @@ export function PromptLinksManagerDialog({
   };
 
   const handleRevoke = async (id: string) => {
-    setBusyLinkId(id);
+    setBusyLinkIds((prev) => new Set(prev).add(id));
+    invalidateListRefresh();
     setListError(undefined);
     try {
       const { link } = await transport.revoke(id);
@@ -580,12 +636,18 @@ export function PromptLinksManagerDialog({
     } catch {
       setListError(copy.loadError);
     } finally {
-      setBusyLinkId(undefined);
+      setBusyLinkIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
   const handleDelete = async (id: string) => {
-    setBusyLinkId(id);
+    setBusyLinkIds((prev) => new Set(prev).add(id));
+    invalidateListRefresh();
     setListError(undefined);
     try {
       await transport.remove(id);
@@ -593,7 +655,12 @@ export function PromptLinksManagerDialog({
     } catch {
       setListError(copy.loadError);
     } finally {
-      setBusyLinkId(undefined);
+      setBusyLinkIds((prev) => {
+        if (!prev.has(id)) return prev;
+        const next = new Set(prev);
+        next.delete(id);
+        return next;
+      });
     }
   };
 
@@ -682,7 +749,7 @@ export function PromptLinksManagerDialog({
               size="sm"
               variant="ghost"
               disabled={loadingList}
-              onClick={() => void refreshList()}
+              onClick={handleManualRefresh}
               data-testid="prompt-links-refresh"
             >
               <RefreshCwIcon className="h-3.5 w-3.5" aria-hidden="true" />
@@ -847,7 +914,7 @@ export function PromptLinksManagerDialog({
                     .reverse()
                     .find((event) => event.kind === 'sent');
                   const recentEvents = record.events.slice(-4).reverse();
-                  const busy = busyLinkId === record.id;
+                  const busy = busyLinkIds.has(record.id);
                   return (
                     <li
                       key={record.id}

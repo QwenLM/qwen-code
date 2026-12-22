@@ -426,6 +426,31 @@ describe('App tracked prompt-link attribution', () => {
     ).toBeUndefined();
   });
 
+  it('re-arms attribution when a queued prompt is restored to the editor', async () => {
+    mountAppWithTrackedLink();
+    await flush();
+    expect(testState.onRestorePromptLink).toBeTypeOf('function');
+
+    await act(async () => {
+      testState.onRestorePromptLink?.({
+        promptLink: { promptLinkId: linkId, promptLinkEdited: false },
+        appliedText: linkedPrompt,
+        fillToken: 'queued-restore-token',
+        sessionId: 'session-1',
+      });
+      testState.prompt = linkedPrompt;
+      testState.latestChatEditorProps?.onSubmit(linkedPrompt);
+      await Promise.resolve();
+    });
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledTimes(1);
+    expect(mockSessionActions.sendPrompt.mock.calls[0][1]).toEqual(
+      expect.objectContaining({
+        promptLinkId: linkId,
+        promptLinkEdited: false,
+      }),
+    );
+  });
+
   it('carries composer attribution onto a queued prompt and clears it after enqueue', async () => {
     rawEnqueuePrompt.mockClear();
     rawEnqueuePrompt.mockReturnValue(true);

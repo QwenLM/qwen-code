@@ -336,4 +336,274 @@ describe('PromptLinksManagerDialog', () => {
       'session',
     );
   });
+
+  it('ignores a manual refresh snapshot that resolves after revoke', async () => {
+    const activeLink: DaemonPromptLinkRecord = {
+      id: 'raceLinkId12345678901',
+      text: 'Audit race',
+      workspaceId: 'ws-1',
+      createdAt: 1_700_000_100_000,
+      maxUses: 1,
+      createdBy: { kind: 'local' },
+      status: 'active',
+      usageStage: 'unused',
+      openCount: 0,
+      applyCount: 0,
+      dismissCount: 0,
+      sentCount: 0,
+      events: [],
+    };
+    let resolveRefresh:
+      | ((value: {
+          links: readonly DaemonPromptLinkRecord[];
+          currentActor: { kind: 'local' };
+        }) => void)
+      | undefined;
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce({
+        links: [activeLink],
+        currentActor: { kind: 'local' },
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRefresh = resolve;
+          }),
+      );
+    const transport: PromptLinkTransport = {
+      list,
+      create: vi.fn(),
+      get: vi.fn(),
+      recordEvent: vi.fn(),
+      revoke: vi.fn(async () => ({
+        link: {
+          ...activeLink,
+          status: 'revoked' as const,
+          revokedAt: 1_700_000_200_000,
+        },
+      })),
+      remove: vi.fn(),
+    };
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PromptLinksManagerDialog
+            open
+            onOpenChange={() => {}}
+            transport={transport}
+            initialDraft="Audit race"
+            workspaceId="ws-1"
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    clickTestId('prompt-links-tab-shared');
+    clickTestId('prompt-links-refresh');
+    clickTestId(`prompt-link-revoke-${activeLink.id}`);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain('Revoked');
+
+    await act(async () => {
+      resolveRefresh?.({
+        links: [activeLink],
+        currentActor: { kind: 'local' },
+      });
+      await Promise.resolve();
+    });
+    expect(document.body.textContent).toContain('Revoked');
+    expect(
+      document.body.querySelector(
+        `[data-testid="prompt-link-revoke-${activeLink.id}"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it('tracks concurrent revoke and delete busy state independently', async () => {
+    const makeLink = (id: string, text: string): DaemonPromptLinkRecord => ({
+      id,
+      text,
+      workspaceId: 'ws-1',
+      createdAt: 1_700_000_100_000,
+      maxUses: 1,
+      createdBy: { kind: 'local' },
+      status: 'active',
+      usageStage: 'unused',
+      openCount: 0,
+      applyCount: 0,
+      dismissCount: 0,
+      sentCount: 0,
+      events: [],
+    });
+    const first = makeLink('busyLinkA12345678901', 'First busy link');
+    const second = makeLink('busyLinkB12345678902', 'Second busy link');
+    let resolveRevoke!: (value: { link: DaemonPromptLinkRecord }) => void;
+    let resolveRemove!: (value: { deleted: true }) => void;
+    const transport: PromptLinkTransport = {
+      list: vi.fn(async () => ({
+        links: [first, second],
+        currentActor: { kind: 'local' as const },
+      })),
+      create: vi.fn(),
+      get: vi.fn(),
+      recordEvent: vi.fn(),
+      revoke: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveRevoke = resolve;
+          }),
+      ),
+      remove: vi.fn(
+        () =>
+          new Promise((resolve) => {
+            resolveRemove = resolve;
+          }),
+      ),
+    };
+
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <PromptLinksManagerDialog
+            open
+            onOpenChange={() => {}}
+            transport={transport}
+            initialDraft="Audit busy"
+            workspaceId="ws-1"
+          />
+        </I18nProvider>,
+      ),
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+    clickTestId('prompt-links-tab-shared');
+    clickTestId(`prompt-link-revoke-${first.id}`);
+    clickTestId(`prompt-link-delete-${second.id}`);
+    expect(
+      (
+        document.body.querySelector(
+          `[data-testid="prompt-link-delete-${second.id}"]`,
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      resolveRevoke({
+        link: { ...first, status: 'revoked', revokedAt: 1_700_000_200_000 },
+      });
+      await Promise.resolve();
+    });
+    expect(
+      (
+        document.body.querySelector(
+          `[data-testid="prompt-link-delete-${second.id}"]`,
+        ) as HTMLButtonElement
+      ).disabled,
+    ).toBe(true);
+
+    await act(async () => {
+      resolveRemove({ deleted: true });
+      await Promise.resolve();
+    });
+    expect(
+      document.body.querySelector(
+        `[data-testid="prompt-link-row-${second.id}"]`,
+      ),
+    ).toBeNull();
+  });
+
+  it('falls back to legacy copy when the clipboard API rejects', async () => {
+    const originalClipboard = navigator.clipboard;
+    const originalExecCommand = Object.getOwnPropertyDescriptor(
+      document,
+      'execCommand',
+    );
+    const writeText = vi.fn(async () => {
+      throw new Error('clipboard blocked');
+    });
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommand,
+    });
+    try {
+      const createdLink: DaemonPromptLinkRecord = {
+        id: 'copyLinkId12345678901',
+        text: 'Copy fallback',
+        workspaceId: 'ws-1',
+        createdAt: 1_700_000_100_000,
+        maxUses: 1,
+        createdBy: { kind: 'local' },
+        status: 'active',
+        usageStage: 'unused',
+        openCount: 0,
+        applyCount: 0,
+        dismissCount: 0,
+        sentCount: 0,
+        events: [],
+      };
+      const transport: PromptLinkTransport = {
+        list: vi.fn(async () => ({
+          links: [],
+          currentActor: { kind: 'local' as const },
+        })),
+        create: vi.fn(async () => ({ link: createdLink })),
+        get: vi.fn(),
+        recordEvent: vi.fn(),
+        revoke: vi.fn(),
+        remove: vi.fn(),
+      };
+      act(() =>
+        root.render(
+          <I18nProvider language="en">
+            <PromptLinksManagerDialog
+              open
+              onOpenChange={() => {}}
+              transport={transport}
+              initialDraft="Copy fallback"
+              workspaceId="ws-1"
+            />
+          </I18nProvider>,
+        ),
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      clickTestId('prompt-links-create-submit');
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining('#promptLink=copyLinkId12345678901'),
+      );
+      expect(execCommand).toHaveBeenCalledWith('copy');
+      expect(document.body.textContent).toContain('Copied');
+    } finally {
+      if (originalClipboard === undefined) {
+        delete (navigator as unknown as Record<string, unknown>).clipboard;
+      } else {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: originalClipboard,
+        });
+      }
+      if (originalExecCommand) {
+        Object.defineProperty(document, 'execCommand', originalExecCommand);
+      } else {
+        delete (document as unknown as Record<string, unknown>).execCommand;
+      }
+    }
+  });
 });

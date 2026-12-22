@@ -92,6 +92,13 @@ interface HarnessOptions {
   canQueryPendingPrompts?: boolean;
   streamingState?: DaemonStreamingState;
   sessionHasActivePrompt?: boolean;
+  holdQueuedPromptsLocally?: boolean;
+  onRestorePromptLink?: (restore: {
+    promptLink: { promptLinkId: string; promptLinkEdited: boolean };
+    appliedText: string;
+    fillToken: string;
+    sessionId?: string;
+  }) => void;
 }
 
 function createHarness() {
@@ -115,6 +122,7 @@ function createHarness() {
   const stableEditorRef = { current: stableEditor } as never;
   const stableT = getTranslator('en') as never;
   const stableReportError = vi.fn();
+  const restorePromptLink = vi.fn();
   const stableWorkspaceFileActions = {
     stat: vi.fn(async () => ({
       type: 'file',
@@ -146,12 +154,13 @@ function createHarness() {
       workspaceFileActions: stableWorkspaceFileActions as never,
       streamingState: opts.streamingState ?? 'responding',
       sessionHasActivePrompt: opts.sessionHasActivePrompt ?? false,
-      holdQueuedPromptsLocally: false,
+      holdQueuedPromptsLocally: opts.holdQueuedPromptsLocally ?? false,
       sessionActions: sdkMock.actions as never,
       store: stableStore as never,
       editorRef: stableEditorRef,
       reportError: stableReportError,
       t: stableT,
+      onRestorePromptLink: opts.onRestorePromptLink ?? restorePromptLink,
     });
     return null;
   }
@@ -184,6 +193,7 @@ function createHarness() {
     },
     editor: stableEditor,
     reportError: stableReportError,
+    restorePromptLink,
   };
 }
 
@@ -331,6 +341,51 @@ describe('useQueuedPrompts prompt-link attribution', () => {
           promptLinkEdited: true,
         }),
       );
+    } finally {
+      await harness.dispose();
+    }
+  });
+
+  it('re-arms attribution with a fill token when editing a queued prompt restores it', async () => {
+    const harness = createHarness();
+    try {
+      await harness.render({
+        streamingState: 'idle',
+        sessionHasActivePrompt: false,
+        holdQueuedPromptsLocally: true,
+      });
+      await act(async () => {
+        harness
+          .result()
+          .enqueuePrompt(
+            'edited tracked prompt',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            'edited tracked prompt',
+            undefined,
+            promptLink,
+          );
+        await Promise.resolve();
+      });
+      const row = harness.result().queuedPrompts[0];
+      expect(row?.text).toBe('edited tracked prompt');
+      await act(async () => {
+        await harness.result().editQueuedPrompt(row!.id);
+        for (let i = 0; i < 4; i += 1) await Promise.resolve();
+      });
+      expect(harness.editor.setText).toHaveBeenCalledWith(
+        'edited tracked prompt',
+        { fillToken: expect.stringMatching(/^prompt-link-fill-/) },
+      );
+      expect(harness.restorePromptLink).toHaveBeenCalledWith({
+        promptLink,
+        appliedText: '',
+        fillToken: expect.stringMatching(/^prompt-link-fill-/),
+        sessionId: 'session-a',
+      });
     } finally {
       await harness.dispose();
     }
