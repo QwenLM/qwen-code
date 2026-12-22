@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExtensionManager } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
+
 export interface ServeInstallationInfo {
   packageManager: string;
   isGlobal: boolean;
@@ -84,6 +86,14 @@ export interface ServeSelfUpdateHost {
 export interface ServeHost {
   getVersion(): Promise<string>;
   getDefaultSandboxImage?(): Promise<string | undefined>;
+  /**
+   * Loads the host's extension support and resolves to the function that
+   * builds an extension manager for a workspace. The two steps stay apart so
+   * a caller can tell a load failure from a failure to read extensions.
+   */
+  loadExtensionManagerFactory?(): Promise<
+    (workspaceDir: string) => Promise<ExtensionManager>
+  >;
   readonly selfUpdate?: ServeSelfUpdateHost;
 }
 

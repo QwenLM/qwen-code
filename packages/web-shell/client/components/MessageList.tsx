@@ -72,6 +72,7 @@ import {
   useSessionReading,
   type SessionReading,
 } from './session-reading';
+import { useTranscriptRowMeasurements } from './useTranscriptRowMeasurements';
 import { useTranscriptBottomScrollSettle } from './message-list-restore-scroll';
 import { Checkbox } from './ui/checkbox';
 import { streamingTailUpdatePosition } from './streaming-tail';
@@ -4538,6 +4539,7 @@ export const MessageList = memo(
     const userScrollIntentUntil = useRef(0);
     const userScrollGeneration = useRef(0);
     const lastScrollTop = useRef(0);
+    const plainRowHeights = useRef(new Map<string, number>());
     const olderHistoryLoadInFlight = useRef(false);
     const olderHistoryLoadGeneration = useRef(0);
     const scrollCooldown = useRef(false);
@@ -4621,6 +4623,8 @@ export const MessageList = memo(
     // session switch below and the /clear effect; each caller keeps its
     // remaining resets at the call site.
     const resetSessionScopedViewState = useCallback(() => {
+      plainRowHeights.current.clear();
+      lastScrollTop.current = 0;
       cancelBottomScrollRef.current();
       if (pendingFollowRecheckFrame.current !== undefined) {
         window.cancelAnimationFrame(pendingFollowRecheckFrame.current);
@@ -5223,6 +5227,8 @@ export const MessageList = memo(
     );
     const estimateItemSize = useCallback(
       (index: number) => {
+        const measured = plainRowHeights.current.get(getItemKey(index));
+        if (measured !== undefined) return measured;
         if (hasHeader && index === HEADER_INDEX) return ESTIMATE_HEADER;
         if (hasTailContent && index === tailContentIndex) return ESTIMATE_TAIL;
         const item = virtualizerItems[index - headerOffset];
@@ -5232,6 +5238,7 @@ export const MessageList = memo(
         return ESTIMATE_MESSAGE;
       },
       [
+        getItemKey,
         hasHeader,
         hasTailContent,
         headerOffset,
@@ -5369,8 +5376,16 @@ export const MessageList = memo(
       },
       estimateItemSize,
     );
+    // TanStack otherwise starts at zero when enabled on an existing list.
+    // Reuse the plain rows' sizes so the same offset still identifies the
+    // same content, including when the reader is halfway through a table.
+    const virtualScrollActive = useRef(useVirtualScroll);
     const virtualizer = useVirtualizer({
       ...initialReading,
+      initialOffset: () =>
+        plainRowHeights.current.size
+          ? lastScrollTop.current
+          : (initialReading?.initialOffset ?? 0),
       count: totalCount,
       enabled: useVirtualScroll,
       getScrollElement,
@@ -5400,6 +5415,23 @@ export const MessageList = memo(
       useAnimationFrameWithResizeObserver: true,
       directDomUpdates: true,
     });
+    useLayoutEffect(() => {
+      const entering = useVirtualScroll && !virtualScrollActive.current;
+      if (!useVirtualScroll && virtualScrollActive.current) {
+        plainRowHeights.current.clear();
+      }
+      virtualScrollActive.current = useVirtualScroll;
+      if (
+        entering &&
+        !catchingUp &&
+        !followPausedByUserRef.current &&
+        shouldFollow.current &&
+        !pendingScrollRef.current &&
+        !olderHistoryLoadInFlight.current
+      ) {
+        scrollToBottom();
+      }
+    }, [useVirtualScroll, catchingUp, scrollToBottom]);
     const measureVirtualRow = useCallback(
       (node: HTMLDivElement | null) => {
         virtualizer.measureElement(node);
@@ -6432,10 +6464,8 @@ export const MessageList = memo(
       syncNarrowTurnHeader(getScrollElement());
     }, [getScrollElement, syncNarrowTurnHeader]);
 
-    useEffect(() => {
-      const el = getScrollElement();
-      if (!el || typeof ResizeObserver === 'undefined') return;
-      const observer = new ResizeObserver((entries) => {
+    const handleTranscriptResize = useCallback(
+      (el: HTMLElement, entries: ResizeObserverEntry[]) => {
         if (entries.some((entry) => entry.target === el)) {
           syncNarrowTurnHeader(el);
           scheduleSessionTimelineRangeUpdate();
@@ -6455,37 +6485,25 @@ export const MessageList = memo(
         }
         setShouldFollow(true);
         scrollToBottom();
-      });
-      observer.observe(el);
-      for (const child of Array.from(el.children)) {
-        observer.observe(child);
-      }
-      const mutationObserver = new MutationObserver((mutations) => {
-        for (const mutation of mutations) {
-          for (const node of Array.from(mutation.addedNodes)) {
-            if (node instanceof HTMLElement) observer.observe(node);
-          }
-          for (const node of Array.from(mutation.removedNodes)) {
-            if (node instanceof HTMLElement) observer.unobserve(node);
-          }
-        }
-        scheduleScrollOverflowReport();
-      });
-      mutationObserver.observe(el, { childList: true });
-      scheduleScrollOverflowReport();
-      return () => {
-        observer.disconnect();
-        mutationObserver.disconnect();
-      };
-    }, [
+      },
+      [
+        loadOlderHistoryIfUnderfilled,
+        scheduleScrollOverflowReport,
+        scheduleSessionTimelineRangeUpdate,
+        scrollToBottom,
+        setShouldFollow,
+        syncNarrowTurnHeader,
+      ],
+    );
+    useTranscriptRowMeasurements({
       getScrollElement,
-      loadOlderHistoryIfUnderfilled,
+      virtual: useVirtualScroll,
+      virtualScrollActive,
+      interactive: transcriptRenderMode === 'interactive',
+      plainRowHeights,
+      onResize: handleTranscriptResize,
       scheduleScrollOverflowReport,
-      scheduleSessionTimelineRangeUpdate,
-      scrollToBottom,
-      setShouldFollow,
-      syncNarrowTurnHeader,
-    ]);
+    });
 
     // Clear screen (e.g. /clear) → reset to follow mode, drop stale per-turn
     // collapse overrides, and disarm any deferred scroll so it can't fire
@@ -7022,8 +7040,8 @@ export const MessageList = memo(
       ? totalVirtualSize
       : messages;
 
-    // Passive updates follow the resize notification after layout. Keep
-    // the initial position and explicit new-prompt scroll before paint.
+    // Appended plain rows are observed before paint. A virtual list can
+    // replace a row without resizing its sizer, so still scroll it explicitly.
     useLayoutEffect(() => {
       if (catchingUp) return;
       const isNewUserMessage = pendingNewUserSmoothScroll.current;
@@ -7031,10 +7049,12 @@ export const MessageList = memo(
         initialBottomFollowPending.current && messages.length > 0;
       if (isInitialContent) initialBottomFollowPending.current = false;
       if (
-        !isNewUserMessage &&
+        (!isNewUserMessage ||
+          (!useVirtualScroll && !pendingFollowRecheck.current)) &&
         !isInitialContent &&
         typeof ResizeObserver !== 'undefined'
       ) {
+        pendingNewUserSmoothScroll.current = false;
         return;
       }
       if (scrollCooldown.current && !isNewUserMessage) {
@@ -7063,6 +7083,7 @@ export const MessageList = memo(
       }
     }, [
       autoScrollContentSignal,
+      useVirtualScroll,
       totalCount,
       catchingUp,
       messages.length,

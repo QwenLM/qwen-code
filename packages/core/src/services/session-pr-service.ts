@@ -119,6 +119,7 @@ export interface SessionPrActivity {
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True when earlier review threads were outside the sampled window, making the count a lower bound. */
   unresolvedReviewThreadsTruncated?: true;
 }
 
@@ -450,9 +451,7 @@ function isValidActivity(value: unknown): value is SessionPrActivity {
         v['unresolvedReviewThreads'] > 0 &&
         v['unresolvedReviewThreads'] <= 10_000)) &&
     (v['unresolvedReviewThreadsTruncated'] === undefined ||
-      (v['unresolvedReviewThreadsTruncated'] === true &&
-        typeof v['unresolvedReviewThreads'] === 'number' &&
-        v['unresolvedReviewThreads'] > 0))
+      v['unresolvedReviewThreadsTruncated'] === true)
   );
 }
 

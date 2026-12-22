@@ -79,18 +79,23 @@ test('collapsed live command rows never render terminal output or a line count @
 
   const html = await summary.evaluate((el) => el.outerHTML);
   const text = await summary.innerText();
+  const lineCountPattern =
+    /\b\d+\s*(?:output\s+)?lines?\b|\blines?\s*[:=]\s*["']?\d+/i;
   expect(text).not.toContain('supersecret');
   expect(html).not.toMatch(/supersecret|token=abcd|DB_PASS/);
-  expect(text).not.toMatch(/\d+ lines?/);
+  expect(text).not.toMatch(lineCountPattern);
+  expect(html).not.toMatch(lineCountPattern);
   // Positive controls: the derived facts are still rendered.
   expect(text).toContain('Build project');
   expect(text).toContain('npm run build');
   expect(text).toContain('sleep 30');
   expect(await summary.locator('time').count()).toBeGreaterThan(0);
-  // The running-shell chevron carries the live hint while collapsed.
-  expect(await summary.locator('[class*="chatChevronRightLive"]').count()).toBe(
-    1,
-  );
+  // The running-shell chevron carries the live hint and non-zero geometry
+  // while collapsed (Playwright visibility requires a non-empty box, catching
+  // a dropped base chatChevronRight token).
+  const liveChevron = summary.locator('[class*="chatChevronRightLive"]');
+  await expect(liveChevron).toHaveCount(1);
+  await expect(liveChevron).toBeVisible();
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect
