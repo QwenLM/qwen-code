@@ -19,6 +19,8 @@ import {
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
+  setSessionTranscriptIndexCacheMaxBytesForTest,
+  setSessionTranscriptIndexCacheOversizedMaxBytesForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   type TranscriptIndexBuildModeEvent,
@@ -31,7 +33,9 @@ import {
 import {
   flushColdNativeIndexWarmsForTest,
   hasColdNativeSelectAccess,
+  noteColdNativeAdmissionRefusal,
   noteColdNativeIndexRefusal,
+  noteColdNativeRestoreAndWarm,
   noteColdNativeSelectAccess,
   resetColdNativeSelectWarmStateForTest,
   scheduleColdNativeIndexWarm,
@@ -104,6 +108,47 @@ describe('session-transcript-native-warm scheduler', () => {
     resetColdNativeSelectWarmStateForTest();
     noteColdNativeSelectAccess(file, id, 5000, 1000);
     expect(hasColdNativeSelectAccess(file, id, 1500)).toBe(true);
+  });
+
+  it('suppresses diversion permanently for oversized admission refusal and temporarily for class-full refusal', async () => {
+    const idPerm = { dev: 1, ino: 201 };
+    const filePerm = '/tmp/admission-oversized.jsonl';
+    noteColdNativeSelectAccess(filePerm, idPerm, 5000, 1000);
+    noteColdNativeAdmissionRefusal(filePerm, idPerm, { permanent: true });
+    expect(hasColdNativeSelectAccess(filePerm, idPerm, 1500)).toBe(false);
+    noteColdNativeSelectAccess(filePerm, idPerm, 5000, 1500);
+    expect(hasColdNativeSelectAccess(filePerm, idPerm, 1600)).toBe(false);
+
+    let warmed = 0;
+    noteColdNativeRestoreAndWarm(
+      {
+        filePath: filePerm,
+        fileIdentity: idPerm,
+        snapshotSize: 4096,
+        lastUpdated: '2026-06-01T00:00:00.000Z',
+        allowPersistedIndexCache: false,
+      },
+      5000,
+      async () => {
+        warmed += 1;
+      },
+    );
+    await flushColdNativeIndexWarmsForTest();
+    expect(warmed).toBe(0);
+
+    const idTemp = { dev: 1, ino: 202 };
+    const fileTemp = '/tmp/admission-class-full.jsonl';
+    noteColdNativeSelectAccess(fileTemp, idTemp, 5000, 1000);
+    noteColdNativeAdmissionRefusal(fileTemp, idTemp, {
+      permanent: false,
+      ttlMs: 3000,
+      now: 1500,
+    });
+    expect(hasColdNativeSelectAccess(fileTemp, idTemp, 2000)).toBe(false);
+    noteColdNativeSelectAccess(fileTemp, idTemp, 5000, 2000);
+    expect(hasColdNativeSelectAccess(fileTemp, idTemp, 4499)).toBe(false);
+    // Once the class-full cooldown expires, the session can arm diversion again.
+    expect(hasColdNativeSelectAccess(fileTemp, idTemp, 4500)).toBe(true);
   });
 
   it('serializes background warms to one active task at a time', async () => {
@@ -508,6 +553,40 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       ]);
     });
 
+    it('resumes native paging after an appended index exceeds the cache budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000017';
+      const lines = makeTranscriptLines(sid, 64);
+      const filePath = await writeTranscript(sid, lines.slice(0, 24));
+      await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+      const { byteSize } = getSessionTranscriptIndexCacheStatsForTest();
+      setSessionTranscriptIndexCacheMaxBytesForTest(byteSize);
+      setSessionTranscriptIndexCacheOversizedMaxBytesForTest(byteSize);
+      await fs.appendFile(filePath, lines.slice(24).join('\n') + '\n');
+
+      const builds: TranscriptIndexBuildModeEvent[] = [];
+      const selects: NativeTranscriptSelectModeEvent[] = [];
+      setSessionTranscriptIndexBuildModeHookForTest((e) => builds.push(e));
+      setNativeTranscriptSelectModeHookForTest((e) => selects.push(e));
+
+      const page = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      const next = await reader.readPage(sid, {
+        cursor: encodeSessionTranscriptCursor(
+          page.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      expect(next.records.at(-1)?.uuid).toBe('r-0057');
+      expect(builds.map((e) => e.mode)).toEqual(['incremental']);
+      expect(selects).toHaveLength(1);
+    });
+
     it('caches repeated pages again after transient heap pressure clears', async () => {
       const sid = '21840000-0000-4000-8000-000000000009';
       await writeTranscript(sid, makeTranscriptLines(sid, 30));
@@ -670,6 +749,163 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       await reader.readPage(sid, { limit: 6 }).catch(() => undefined);
 
       expect(hasColdNativeSelectAccess(filePath, identity)).toBe(false);
+    });
+
+    it('stops diverting and skips persisting .v4.json when memory cache admission rejects an oversized index', async () => {
+      const sidTrusted = '21840000-0000-4000-8000-000000000013';
+      const sidUntrusted = '21840000-0000-4000-8000-000000000014';
+      const trustedPath = await writeTranscript(
+        sidTrusted,
+        makeTranscriptLines(sidTrusted, 30),
+      );
+      const untrustedPath = await writeTranscript(
+        sidUntrusted,
+        makeTranscriptLines(sidUntrusted, 30),
+      );
+      const trustedCachePath =
+        getSessionTranscriptPersistedIndexCachePathForTest(
+          runtimeDir,
+          trustedPath,
+        );
+      const untrustedReader = new SessionTranscriptReader(
+        workspaceDir,
+        undefined,
+        runtimeDir,
+        { allowPersistedIndexCache: false },
+      );
+
+      setSessionTranscriptIndexCacheMaxBytesForTest(1);
+      setSessionTranscriptIndexCacheOversizedMaxBytesForTest(1);
+
+      const selectEvents: NativeTranscriptSelectModeEvent[] = [];
+      const buildEvents: TranscriptIndexBuildModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => selectEvents.push(e));
+      setSessionTranscriptIndexBuildModeHookForTest((e) => buildEvents.push(e));
+
+      for (const [targetReader, sid, filePath] of [
+        [reader, sidTrusted, trustedPath],
+        [untrustedReader, sidUntrusted, untrustedPath],
+      ] as const) {
+        selectEvents.length = 0;
+        buildEvents.length = 0;
+
+        const p1 = await targetReader.readPage(sid, {
+          direction: 'backward',
+          limit: 6,
+        });
+        const p2 = await targetReader.readPage(sid, {
+          cursor: encodeSessionTranscriptCursor(
+            p1.nextCursorState!,
+            workspaceDir,
+          ),
+          limit: 6,
+        });
+        const p3 = await targetReader.readPage(sid, {
+          cursor: encodeSessionTranscriptCursor(
+            p2.nextCursorState!,
+            workspaceDir,
+          ),
+          limit: 6,
+        });
+        const p4 = await targetReader.readPage(sid, {
+          cursor: encodeSessionTranscriptCursor(
+            p3.nextCursorState!,
+            workspaceDir,
+          ),
+          limit: 6,
+        });
+        await flushPersistedTranscriptIndexWrites();
+
+        expect(p1.records).toHaveLength(6);
+        expect(p2.records).toHaveLength(6);
+        expect(p3.records).toHaveLength(6);
+        expect(p4.records).toHaveLength(6);
+        expect(buildEvents.map((e) => e.mode)).toEqual(['full']);
+        expect(selectEvents.map((e) => `${e.op}:${e.mode}`)).toEqual([
+          'page:rust',
+          'page:rust',
+          'page:rust',
+        ]);
+        expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+          entries: 0,
+          byteSize: 0,
+        });
+        const stats = await fs.stat(filePath);
+        expect(
+          hasColdNativeSelectAccess(filePath, {
+            dev: stats.dev,
+            ino: stats.ino,
+          }),
+        ).toBe(false);
+      }
+
+      await expect(fs.stat(trustedCachePath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    });
+
+    it('clears diversion and skips persisting when shared memory class is temporarily full', async () => {
+      const sidFiller = '21840000-0000-4000-8000-000000000015';
+      const sidTarget = '21840000-0000-4000-8000-000000000016';
+      await writeTranscript(sidFiller, makeTranscriptLines(sidFiller, 24));
+      const targetPath = await writeTranscript(
+        sidTarget,
+        makeTranscriptLines(sidTarget, 24),
+      );
+      const targetCachePath =
+        getSessionTranscriptPersistedIndexCachePathForTest(
+          runtimeDir,
+          targetPath,
+        );
+
+      // Warm filler into the shared class, then set shared budget tight enough
+      // that target fits alone (<= sharedBudget) but not alongside filler.
+      await reader.readRestoreProjection(sidFiller, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+      const fillerStats = getSessionTranscriptIndexCacheStatsForTest();
+      expect(fillerStats.entries).toBe(1);
+      setSessionTranscriptIndexCacheMaxBytesForTest(
+        Math.floor(fillerStats.byteSize * 1.5),
+      );
+
+      const selectEvents: NativeTranscriptSelectModeEvent[] = [];
+      const buildEvents: TranscriptIndexBuildModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => selectEvents.push(e));
+      setSessionTranscriptIndexBuildModeHookForTest((e) => buildEvents.push(e));
+
+      const p1 = await reader.readPage(sidTarget, {
+        direction: 'backward',
+        limit: 6,
+      });
+      const p2 = await reader.readPage(sidTarget, {
+        cursor: encodeSessionTranscriptCursor(
+          p1.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      const p3 = await reader.readPage(sidTarget, {
+        cursor: encodeSessionTranscriptCursor(
+          p2.nextCursorState!,
+          workspaceDir,
+        ),
+        limit: 6,
+      });
+      await flushPersistedTranscriptIndexWrites();
+
+      expect(p1.records).toHaveLength(6);
+      expect(p2.records).toHaveLength(6);
+      expect(p3.records).toHaveLength(6);
+      expect(buildEvents.map((e) => e.mode)).toEqual(['full']);
+      expect(selectEvents.map((e) => `${e.op}:${e.mode}`)).toEqual([
+        'page:rust',
+        'page:rust',
+      ]);
+      await expect(fs.stat(targetCachePath)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
     });
   },
 );
