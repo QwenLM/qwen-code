@@ -632,6 +632,7 @@ export function PromptLinksManagerDialog({
     setListError(undefined);
     try {
       const { link } = await transport.revoke(id);
+      invalidateListRefresh();
       setLinks((prev) => prev.map((item) => (item.id === id ? link : item)));
     } catch {
       setListError(copy.loadError);
@@ -651,6 +652,7 @@ export function PromptLinksManagerDialog({
     setListError(undefined);
     try {
       await transport.remove(id);
+      invalidateListRefresh();
       setLinks((prev) => prev.filter((item) => item.id !== id));
     } catch {
       setListError(copy.loadError);

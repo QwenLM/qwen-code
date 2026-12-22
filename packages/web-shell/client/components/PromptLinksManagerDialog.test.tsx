@@ -391,24 +391,26 @@ describe('PromptLinksManagerDialog', () => {
     );
   });
 
-  it('ignores a manual refresh snapshot that resolves after revoke', async () => {
-    const activeLink = makeLink('raceLinkId12345678901', 'Audit race');
-    let resolveRefresh:
-      | ((value: {
-          links: readonly DaemonPromptLinkRecord[];
-          currentActor: { kind: 'local' };
-        }) => void)
-      | undefined;
+  it('ignores stale manual refresh snapshots around revoke and delete', async () => {
+    const revokeTarget = makeLink('raceLinkId12345678901', 'Audit race');
+    const deleteTarget = makeLink('raceLinkId12345678902', 'Delete race');
+    type RefreshResult = {
+      links: DaemonPromptLinkRecord[];
+      currentActor: { kind: 'local' };
+    };
+    const refreshes: Array<(value: RefreshResult) => void> = [];
+    let resolveRevoke!: (value: { link: DaemonPromptLinkRecord }) => void;
+    let resolveRemove!: (value: { deleted: true }) => void;
     const list = vi
       .fn()
       .mockResolvedValueOnce({
-        links: [activeLink],
+        links: [revokeTarget, deleteTarget],
         currentActor: { kind: 'local' },
       })
-      .mockImplementationOnce(
+      .mockImplementation(
         () =>
-          new Promise((resolve) => {
-            resolveRefresh = resolve;
+          new Promise<RefreshResult>((resolve) => {
+            refreshes.push(resolve);
           }),
       );
     const transport: PromptLinkTransport = {
@@ -416,14 +418,18 @@ describe('PromptLinksManagerDialog', () => {
       create: vi.fn(),
       get: vi.fn(),
       recordEvent: vi.fn(),
-      revoke: vi.fn(async () => ({
-        link: {
-          ...activeLink,
-          status: 'revoked' as const,
-          revokedAt: 1_700_000_200_000,
-        },
-      })),
-      remove: vi.fn(),
+      revoke: vi.fn(
+        () =>
+          new Promise<{ link: DaemonPromptLinkRecord }>((resolve) => {
+            resolveRevoke = resolve;
+          }),
+      ),
+      remove: vi.fn(
+        () =>
+          new Promise<{ deleted: true }>((resolve) => {
+            resolveRemove = resolve;
+          }),
+      ),
     };
 
     act(() =>
@@ -444,23 +450,40 @@ describe('PromptLinksManagerDialog', () => {
     });
     clickTestId('prompt-links-tab-shared');
     clickTestId('prompt-links-refresh');
-    clickTestId(`prompt-link-revoke-${activeLink.id}`);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(document.body.textContent).toContain('Revoked');
+    clickTestId(`prompt-link-revoke-${revokeTarget.id}`);
+    clickTestId('prompt-links-refresh');
+    clickTestId(`prompt-link-delete-${deleteTarget.id}`);
+    clickTestId('prompt-links-refresh');
+    expect(refreshes).toHaveLength(3);
 
     await act(async () => {
-      resolveRefresh?.({
-        links: [activeLink],
-        currentActor: { kind: 'local' },
+      resolveRevoke({
+        link: {
+          ...revokeTarget,
+          status: 'revoked',
+          revokedAt: 1_700_000_200_000,
+        },
       });
       await Promise.resolve();
     });
+    await act(async () => {
+      resolveRemove({ deleted: true });
+      await Promise.resolve();
+    });
+
+    for (const resolveRefresh of refreshes) {
+      await act(async () => {
+        resolveRefresh({
+          links: [revokeTarget, deleteTarget],
+          currentActor: { kind: 'local' },
+        });
+        await Promise.resolve();
+      });
+    }
     expect(document.body.textContent).toContain('Revoked');
     expect(
       document.body.querySelector(
-        `[data-testid="prompt-link-revoke-${activeLink.id}"]`,
+        `[data-testid="prompt-link-row-${deleteTarget.id}"]`,
       ),
     ).toBeNull();
   });
