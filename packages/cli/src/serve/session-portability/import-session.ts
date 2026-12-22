@@ -18,6 +18,7 @@ import {
 import { z } from 'zod';
 import lockfile from 'proper-lockfile';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { SessionWriterError } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import { atomicWriteFile } from '@qwen-code/qwen-code-core/atomicFileWrite';
 import { preparePortableSession } from '@qwen-code/qwen-code-core/services/portable-session.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
@@ -28,7 +29,11 @@ import {
 } from '../session-id-admission.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import { invalidateSessionListsAndMarkCatalog } from '../routes/session-catalog.js';
-import type { SessionArchiveCoordinator } from '../server/session-archive.js';
+import { SessionArchivingError } from '../acp-session-bridge.js';
+import {
+  DaemonDrainingError,
+  type SessionArchiveCoordinator,
+} from '../server/session-archive.js';
 import {
   check,
   PortabilityError,
@@ -52,12 +57,22 @@ export const importOptions = z
 
 export function portabilityError(error: unknown) {
   if (error instanceof PortabilityError) return error;
+  if (error instanceof SessionWriterError)
+    return new PortabilityError(
+      error.httpStatus,
+      error.errorKind,
+      error.message,
+    );
   if (error instanceof RequestedSessionIdAdmissionError)
     return new PortabilityError(
-      409,
+      error.code === 'session_id_admission_unavailable' ? 503 : 409,
       error.code,
-      'The session ID is unavailable.',
+      error.message,
     );
+  if (error instanceof DaemonDrainingError)
+    return new PortabilityError(503, error.code, error.message);
+  if (error instanceof SessionArchivingError)
+    return new PortabilityError(409, 'session_archiving', error.message);
   const code = (error as NodeJS.ErrnoException)?.code;
   if (code === 'ENOSPC')
     return new PortabilityError(
@@ -65,6 +80,8 @@ export function portabilityError(error: unknown) {
       'insufficient_space',
       'Not enough free space.',
     );
+  if (code === 'EIO')
+    return new PortabilityError(503, 'io_error', 'Session storage I/O failed.');
   if (code === 'EEXIST' || code === 'ELOCKED')
     return new PortabilityError(
       409,
@@ -151,7 +168,7 @@ interface ImportRecord {
     workspaceCwd: string;
     sessionId?: string;
     artifacts: Array<{ artifactId: string; title: string; status: string }>;
-    error?: { code: string; message: string };
+    error?: { code: string; message: string; retryable?: boolean };
   };
 }
 
@@ -160,6 +177,12 @@ function importSessionId(record: ImportRecord) {
   const id = record.state.sessionId;
   check(id);
   return id;
+}
+
+function failImport(record: ImportRecord, error: unknown) {
+  const { code, message, status } = portabilityError(error);
+  record.state.status = 'failed';
+  record.state.error = { code, message, retryable: status >= 500 };
 }
 
 async function reconcile(
@@ -174,13 +197,20 @@ async function reconcile(
     record.historyDigest &&
     (await service.getSessionLocation(importSessionId(record)))
   ) {
-    await verifyImport(ctx, record);
-    record.state.status = 'succeeded';
-    invalidateSessionListsAndMarkCatalog(ctx.runtime, ['active']);
+    try {
+      await verifyImport(ctx, record);
+      record.state.status = 'succeeded';
+    } catch (error) {
+      ctx.assertCurrent();
+      failImport(record, error);
+    }
+    if (record.state.status === 'succeeded')
+      invalidateSessionListsAndMarkCatalog(ctx.runtime, ['active']);
   } else {
     record.state.status = 'failed';
     record.state.error = {
       code: 'import_interrupted',
+      retryable: true,
       message:
         'Import interrupted before publication. Retry with the same file.',
     };
@@ -195,7 +225,8 @@ async function reconcile(
       stat.ino === record.candidate.ino
     ) {
       ctx.assertCurrent();
-      await unlink(temp);
+      // Cleanup must not keep a verified outcome pending on a read-only directory.
+      await unlink(temp).catch(() => undefined);
     }
   }
   await recordOperation(journal, record);
@@ -279,7 +310,7 @@ async function publish(
   const temp = file + '.import-' + suffix;
   const lease = await service.acquireSessionWriterLease(sessionId, {
     processKind: 'daemon',
-    reclaimPolicy: 'never',
+    reclaimPolicy: 'local',
   });
   try {
     await writeFile(temp, jsonl, { flag: 'wx', mode: 0o600, flush: true });
@@ -350,7 +381,11 @@ export async function importSession(
       const existing = await previous();
       if (existing) {
         await reconcile(ctx, journal, existing);
-        if (existing.state.status === 'succeeded') return existing;
+        if (
+          existing.state.status === 'succeeded' ||
+          existing.state.error?.code === 'target_changed'
+        )
+          return existing;
       }
       const record: ImportRecord = {
         input,
@@ -417,9 +452,10 @@ export async function importSession(
           sessionId,
           runtime,
         );
-        return await deps.archiveCoordinator.runExclusiveMany(
-          [sessionId],
+        return await deps.archiveCoordinator.runExclusiveAfterShared(
+          sessionId,
           async () => {
+            ctx.assertCurrent();
             await publish(ctx, record, journal, jsonl, stage);
             record.state.status = 'succeeded';
             await recordOperation(journal, record);
@@ -429,9 +465,7 @@ export async function importSession(
         );
       } catch (error) {
         if (record.state.status !== 'succeeded') {
-          const { code, message } = portabilityError(error);
-          record.state.status = 'failed';
-          record.state.error = { code, message };
+          failImport(record, error);
           await recordOperation(journal, record);
         }
         throw error;
