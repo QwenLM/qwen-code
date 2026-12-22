@@ -137,7 +137,7 @@ qwen serve --managed --managed-only --open
   - 使用轻量纯 Managed 本地网关替代完整 Node Local Daemon（启动输出标明
     `Mode: managed-only (no legacy local daemon)`）。
   - WebShell 展示纯 Managed 侧栏界面，并在侧栏提供克制的“本地服务状态”图标按钮，
-    用于查看 Java 就绪、Hosted Harness 健康、H2 存储、持久 Worker、租约接管与脱敏日志
+    用于查看 Java 就绪、Hosted Harness 健康、H2/MySQL 存储、持久 Worker、租约接管与脱敏日志
     （外部独立网关 `--managed-web-config` 仍绝不暴露本地诊断路由或按钮）。
   - 保持与 `qwen daemon` 发现记录及健康/状态探活的兼容（`/health`、`/daemon/status`，
     并在发现记录中写入 `managedLocal.managedOnly: true`）。
@@ -195,15 +195,19 @@ Managed Agent 实例：
 # 后台启动并等待就绪（loopback 默认复用 state.json 中的持久 token）
 qwen daemon start --managed --wait
 
-# 指定独立数据目录与部署级默认审批模式
+# 指定独立数据目录、部署级默认审批模式以及外接 MySQL 配置
 qwen daemon start --managed \
   --managed-data-dir /absolute/private/data \
   --managed-approval-mode auto-edit \
+  --managed-db-url 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false&allowPublicKeyRetrieval=true' \
+  --managed-db-username qwen_managed \
+  --managed-db-password-file /absolute/path/mysql.pw \
   --port 4170 \
   --wait
 
-# 查看运行状态（表格标注 [managed-local] / [managed-local:only]，--json 输出完整非敏感元数据）
+# 查看运行状态（表格标注 [managed-local] / [managed-local:only]，--detail 显示 db=h2|mysql(...)，--json 输出完整非敏感元数据）
 qwen daemon status
+qwen daemon status --detail
 qwen daemon status --json
 
 # 查看或持续跟踪前门、Java 控制面、Hosted Harness 日志
@@ -211,10 +215,11 @@ qwen daemon logs --port 4170 --source daemon --follow
 qwen daemon logs --port 4170 --source server --lines 100
 qwen daemon logs --port 4170 --source harness --follow
 
-# 优雅停止（为前门 + 顺序停止 Harness 与 Java/H2 提供 75 秒优雅停机窗口）
+# 优雅停止（为前门 + 顺序停止 Harness 与 Java 提供 75 秒优雅停机窗口）
 qwen daemon stop --port 4170
 
-# 原地重启（自动回放端口、监听地址、数据目录、审批模式与启动工作区）
+# 原地重启（自动回放端口、监听地址、数据目录、审批模式与启动工作区；
+# MySQL 实例需通过 --managed-db-*、QWEN_MANAGED_LOCAL_DB_* 或 managed.database 提供与绑定目标一致的配置）
 qwen daemon restart --port 4170
 ```
 
@@ -222,10 +227,15 @@ qwen daemon restart --port 4170
   与 `qwen daemon restart` 允许省略 `--token` / `QWEN_SERVER_TOKEN`，自动沿用 `state.json`
   中持久化的 `publicToken`；非 loopback 监听（如 `--hostname 0.0.0.0`）仍强制要求提供
   `--token` 或 `QWEN_SERVER_TOKEN`。启用 `--save-token` 时始终要求提供显式 token。
-- **数据库环境变量**：宿主环境中的 `QWEN_MANAGED_LOCAL_DB_*` 会保留传递给后台子进程，
-  同时继续剥离父会话与私有归属环境变量。
-- **安全守卫**：发现记录绝不写入 token、signingKey 或数据库凭据；`daemon start --managed`
-  会提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 保持 HTTPS
+- **数据库配置与凭据卫生**：`qwen daemon start --managed` 与 `qwen daemon restart` 均支持
+  `--managed-db-url`、`--managed-db-username`、`--managed-db-password` 与
+  `--managed-db-password-file`（相对路径密码文件按调用方工作目录提前解析；CLI 传入的
+  `--managed-db-password` 会通过子进程环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递而不会落入后台子进程命令行，同时在 stderr 给出进程列表可见性警告）。settings 中相对的
+  `managed.database.passwordFile` 按后台实例工作目录解析（双轨为主 `--workspace`，`--managed-only` 为调用目录），建议使用绝对路径。宿主环境中的
+  `QWEN_MANAGED_LOCAL_DB_*` 继续保留传递给后台子进程，同时剥离父会话与私有归属环境变量。
+- **安全守卫**：发现记录仅保存非敏感的 `databaseEngine`、脱敏 `databaseTarget` 与是否设置过密码的非敏感布尔标志，绝不写入
+  token、signingKey 或数据库凭据；`daemon start --managed` 在启动子进程前预校验 MySQL 配置，并提前拒绝与已存活实例共用同一规范化数据目录的启动请求；`daemon restart` 在停机前校验
+  MySQL 配置、目标一致性、密码保护状态以及只读存储元数据/目录兼容性（缺少配置、目标不匹配、用空密码替换受密码保护的实例、升级前记录仅从磁盘推断出 MySQL 却遗漏密码且未显式选择空密码、记录的数据目录为软链接或非目录、解析出的密码含 NUL 字节、记录元数据损坏或属于 H2 时绝不先停掉健康运行中的实例），同时保持 HTTPS
   拒绝与 `hostedBy` 防自杀重启守卫；`daemon logs --source server|harness` 严格校验目录归属并拒绝软链接。
 
 ## Workspace 与持久数据
@@ -347,9 +357,9 @@ worker 边界，并自动为连接池应用 `STRICT_TRANS_TABLES`、`READ COMMIT
   目标（`mysql://host:port/database`）。对已用于 H2 的目录切入 MySQL、对已绑定
   MySQL 的目录回退 H2，或在同一 `--managed-data-dir` 下切换不同 MySQL 库都会被
   fail-closed 拒绝，以保证工作区、`state.json` 与持久化 worker 状态一致。
-- **备份与 Schema 升级**：Flyway 会在启动时自动初始化空库并执行增量升级（不支持
-  降级）。MySQL 模式下跳过 H2 升级前文件快照；请配合 `mysqldump` 备份 MySQL 库
-  以及对应的 Managed 数据目录。
+- **备份与 Schema 升级**：Flyway 会在启动时自动初始化空库并执行增量升级（只有当
+  所有更新的迁移都标记为兼容时才能降级启动）。MySQL 模式下跳过 H2 升级前文件快照；
+  请配合 `mysqldump` 备份 MySQL 库以及对应的 Managed 数据目录。
 - **不含 H2 → MySQL 自动迁移**：原有 H2 数据仍保留在各自数据目录中不受影响；
   MySQL 模式从专属空库与独立数据目录起步。
 

@@ -211,6 +211,7 @@ import {
 } from './restore-request-fields.js';
 import {
   parseClientIdHeader,
+  isLocalDesktopRequest,
   parseOptionalWorkspaceCwd,
   requireSessionId,
   safeBody,
@@ -255,7 +256,11 @@ import {
   type ArtifactLibraryRemovalResult,
   type WorkspaceSessionArtifactsEnvelope,
 } from '../server/session-artifact-library.js';
-import { readWorkspaceSessionContext } from '../server/workspace-session-context.js';
+import {
+  WORKSPACE_SESSION_READ_SUFFIX,
+  readWorkspaceSessionResource,
+  sendWorkspaceSessionAttachmentResponse,
+} from '../server/workspace-session-context.js';
 import {
   InvalidWorktreeRootError,
   type ParsedWorktreeRoot,
@@ -6190,19 +6195,30 @@ export function registerSessionRoutes(
 
   // Persisted workspace management neither borrows a session client identity
   // nor loads cold sessions.
-  for (const operation of ['read', 'remove', 'context'] as const) {
+  for (const operation of [
+    'read',
+    'remove',
+    'context',
+    'goal',
+    'attachments',
+    'attachment',
+  ] as const) {
+    const isArtifactOp = operation === 'read' || operation === 'remove';
     const route =
       '/workspaces/:workspace/session/:id' +
-      (operation === 'context'
-        ? '/context'
-        : '/artifact-library' + (operation === 'remove' ? '/:artifactId' : ''));
+      (isArtifactOp
+        ? '/artifact-library' + (operation === 'remove' ? '/:artifactId' : '')
+        : WORKSPACE_SESSION_READ_SUFFIX[operation]);
     const handler: RequestHandler = async (req, res) => {
       const sessionId = requireSessionId(req, res);
       if (sessionId === null) return;
-      if (
-        operation !== 'context' &&
-        deps.sessionArtifactsPersistenceAvailable === false
-      ) {
+      const attachmentId =
+        operation === 'attachment' ? req.params['attachmentId'] : undefined;
+      if (operation === 'attachment' && !attachmentId) {
+        res.status(400).json({ error: '`attachmentId` is required' });
+        return;
+      }
+      if (isArtifactOp && deps.sessionArtifactsPersistenceAvailable === false) {
         res.status(409).json({
           code: 'artifact_library_unavailable',
           error: 'Artifact persistence is unavailable',
@@ -6261,10 +6277,12 @@ export function registerSessionRoutes(
                   () => assertOpen?.(),
                 );
               }
-              return readWorkspaceSessionContext(
+              return readWorkspaceSessionResource(
+                operation,
                 runtime,
                 sessionId,
                 liveOwner.kind === 'found',
+                attachmentId,
               );
             },
           );
@@ -6276,11 +6294,14 @@ export function registerSessionRoutes(
             ? archiveCoordinator.runExclusiveMany([sessionId], run)
             : archiveCoordinator.runSharedMany([sessionId], run),
         );
-        if (result)
-          res.status(200).set('Cache-Control', 'no-store').json(result);
-      } catch (error) {
-        if (operation !== 'context' && sendArtifactValidationError(res, error))
+        if (!result) return;
+        if (operation === 'attachment') {
+          sendWorkspaceSessionAttachmentResponse(res, result);
           return;
+        }
+        res.status(200).set('Cache-Control', 'no-store').json(result);
+      } catch (error) {
+        if (isArtifactOp && sendArtifactValidationError(res, error)) return;
         sendBridgeError(res, error, { route, sessionId });
       }
     };
@@ -7368,6 +7389,7 @@ export function registerSessionRoutes(
                   idempotencyKey,
                   requestDeadlineMs,
                   clientId,
+                  localDesktopRequest: isLocalDesktopRequest(req),
                   delivery,
                   signal: abort.signal,
                   onPromptId: (promptId) =>

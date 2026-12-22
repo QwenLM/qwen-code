@@ -298,6 +298,7 @@ export interface SessionPromptAdmissionInput {
   idempotencyKey?: string;
   requestDeadlineMs?: number;
   clientId?: string;
+  localDesktopRequest?: true;
   delivery?: ReturnType<typeof parseChannelDelivery>;
   signal?: AbortSignal;
   /**
@@ -441,6 +442,11 @@ export function admitSessionPrompt(
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
         userPrompt: true,
+        ...(input.localDesktopRequest &&
+        !classification.requestedChannelPrompt &&
+        !delivery
+          ? { localDesktopRequest: true as const }
+          : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),

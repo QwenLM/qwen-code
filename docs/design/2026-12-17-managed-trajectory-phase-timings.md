@@ -119,6 +119,10 @@ ALTER TABLE ma_tool_execution
 - **Configuration toggle (`qwen.managed-agent.diagnostics.expose-trace-id`, default `true`):**
   - Declared in `ManagedAgentSettings.Diagnostics`, `ManagedAgentProperties.Diagnostics`, and `application.yml`, synchronized with `packages/managed-agent-server/configuration-descriptions.json` and the generated EN/ZH configuration references.
   - When `false`, Turn and Tool diagnostic responses return `traceId: null`, and component-timing diagnostics (`component-timings` / `session-component-timings/query`) redact `recentTurns[].traceId`, `recentTurns[].traceUrl`, and `slowCalls[].traceId` to `null` while keeping all timing fields. On turn-timings pages whose entries only carry a redacted `traceId`, `availability` reports `not_recorded` so hidden trace presence is not leaked. When `true`, only a non-zero 32-char lowercase hex `traceId` validated via `TraceContext.normalizeTraceId` is emitted; `tracestate` and `spanId` are never exposed.
+- **Persistence toggle (`qwen.managed-agent.diagnostics.phase-timings-persistence-enabled`, default `true`, follow-up #21706):**
+  - Declared alongside `expose-trace-id` in `ManagedAgentSettings.Diagnostics`, `ManagedAgentProperties.Diagnostics`, and `application.yml` (`QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED`), synchronized with `configuration-descriptions.json` and the EN/ZH configuration references.
+  - When `false`, the three writers stop at the persistence layer: `AgentTurnPhaseTimings.mergeTurnPhaseTimings` (Turn dispatch and retries), `JdbcToolExecutionPhaseTimings.merge*` (Tool execution), and the approval-wait backfill in `JdbcManagedActionStore`. None of them issues `phase_timings_json` SQL. Callers still collect timings in memory, so OpenTelemetry spans, span attributes, Micrometer metrics, and `traceparent` propagation are unchanged.
+  - Schema validation and diagnostic reads are unchanged. Both V7 columns stay required, timings recorded before the toggle was turned off stay visible, and new Turns and Tools report `phaseTimings: null`, so Web Shell Trajectory shows only P0 Turn phases, executor-measured `executionDurationMs`, and the optional `traceId` for them.
 - **Dual-surface read-only Turn phase timings endpoints (`Cache-Control: private, no-store`, strictly gated by `sessions.requireReadableSession` with uniform 404 for cross-tenant/unauthorized actors):**
   - Public: `GET /v1/agents/sessions/{sessionId}/turn-timings` (optional `turn_id` single-turn filter, or subject-bound `cursor` + `limit` in `1..100`, default `20`; `cursor` and `turn_id` are mutually exclusive and combining them returns HTTP 400 `invalid_cursor`).
   - WebShell: `POST /api/agent/web-shell/v1/session-turn-timings/query` (`WebShellTurnTimingsQueryRequest`: required `sessionId`, optional `turnIds` up to 100 items, `cursor` mutually exclusive with `turnIds` returning HTTP 400 `invalid_cursor`, `limit` in `1..100` — defaults to `20` when paginating without `turnIds`, returns all matching requested `turnIds` up to 100 when `limit` is omitted, and caps at `limit` with `nextCursor` omitted and `hasMore: true` only when matches exceed `limit`; unknown fields rejected).
@@ -168,6 +172,12 @@ ALTER TABLE ma_tool_execution
 3. `session-activity/query` (`kind=tools`) merges tool `phaseTimings` and `traceId` without altering existing `measurements.executionDurationMs`, degrades cleanly to `null` when `ToolExecutionRepository` is absent, and leaves `kind=files|skills` unchanged.
 4. `ManagedAgentApiContractTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ModuleArchitectureTest`, `ClassSizeRatchetTest`, both Checkstyle profiles, SpotBugs, and `packages/cli` `capability-parity.test.ts` all pass.
 5. `packages/web-shell` regenerates `managed-agent-api.ts` with zero drift, passes focused provider/client/boundary tests plus package typecheck/build, and remains compatible with legacy servers omitting the new fields.
+
+### Follow-up #21706 Acceptance Criteria (Phase Timings Persistence Toggle)
+
+1. Omitting `qwen.managed-agent.diagnostics.phase-timings-persistence-enabled` or setting it to `true` keeps persistence and diagnostics unchanged.
+2. When set to `false`, Turn timing merges, Tool timing merges, and the approval-wait backfill issue no `phase_timings_json` SQL, and the columns stay `NULL` for new rows.
+3. The toggle changes neither schema validation nor previously persisted timings.
 
 ### S1 / S3 / S5 Acceptance Criteria (Locally Verified)
 
