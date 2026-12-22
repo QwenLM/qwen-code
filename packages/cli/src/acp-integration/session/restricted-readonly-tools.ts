@@ -496,11 +496,23 @@ function readDirectoryEntriesBounded(
   }
 }
 
+function isSkippedWalkDirectory(
+  canonicalRoot: string,
+  dirPath: string,
+): boolean {
+  const relPath = toPosix(relative(canonicalRoot, dirPath));
+  if (!relPath || relPath === '.') return false;
+  return relPath.split('/').some((segment) => SKIP_WALK_DIRS.has(segment));
+}
+
 function walkWorkspaceFiles(
   canonicalRoot: string,
   searchRealDir: string,
   signal?: AbortSignal,
 ): WalkOutcome {
+  if (isSkippedWalkDirectory(canonicalRoot, searchRealDir)) {
+    return { files: [], truncated: false, skippedLargeDirs: 0 };
+  }
   const files: WalkOutcome['files'] = [];
   let truncated = false;
   let skippedLargeDirs = 0;
@@ -955,15 +967,11 @@ interface ExtractedStepCalls {
 
 function assertCompletionFinishReason(response: GenerateContentResponse): void {
   const finishReason = response.candidates?.[0]?.finishReason;
-  if (
-    finishReason === undefined ||
-    finishReason === FinishReason.FINISH_REASON_UNSPECIFIED ||
-    finishReason === FinishReason.STOP
-  ) {
+  if (finishReason === FinishReason.STOP) {
     return;
   }
   throw policyError(
-    `Restricted read-only turn ended abnormally (${finishReason})`,
+    `Restricted read-only turn ended abnormally (${finishReason ?? 'missing'})`,
   );
 }
 

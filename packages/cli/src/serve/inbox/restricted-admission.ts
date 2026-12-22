@@ -406,13 +406,13 @@ export function createInboxRestrictedAdmission({
         return proof(existing);
       }
       check(!supportsCreate || supportsCreate(workspaceId));
-      const guard = () => {
+      const guard = (options?: { reserved?: boolean }) => {
         check(
           current(workspaceId) === runtime &&
             storage(runtime) === claim.storage,
         );
         runtime.generationGuard?.assertOpen();
-        assertCurrent();
+        (assertCurrent as (options?: { reserved?: boolean }) => void)(options);
       };
       check(
         registry.resolveLiveSessionOwner(sessionId).kind === 'not_found' &&
@@ -433,7 +433,7 @@ export function createInboxRestrictedAdmission({
         sessionId,
         sourceType: 'inbox-agent',
         sourceId,
-        assertCurrent: guard,
+        assertCurrent: () => guard({ reserved: true }),
       });
       check(created.sessionId === sessionId && created.attached === false);
       const metadata = await runWithWorkspaceRuntimeStorage(runtime, () =>

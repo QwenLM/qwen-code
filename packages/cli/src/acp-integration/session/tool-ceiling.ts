@@ -5,6 +5,7 @@ import {
 } from '@agentclientprotocol/sdk';
 import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
@@ -94,6 +95,9 @@ export function validateToolCeiling(params: PromptRequest): void {
   if (
     params._meta?.[KEY] !== 'deny-all-tools' ||
     Object.keys(params._meta).length !== 1 ||
+    // ACP strips unknown top-level fields such as `retry`; daemon retries use
+    // `_meta['qwen.daemon.retry']` and fail the single-key check above. Keep
+    // the direct guard for in-process Session callers.
     'retry' in params ||
     params.prompt.length !== 1 ||
     block?.type !== 'text' ||
@@ -215,13 +219,20 @@ export async function runToolFreePrompt(
   if (signal.aborted) return { stopReason: 'cancelled' };
   if (
     response.functionCalls?.length ||
-    response.candidates?.some((candidate) =>
-      candidate.content?.parts?.some((part) => part.functionCall),
+    response.candidates?.some((item) =>
+      item.content?.parts?.some((part) => part.functionCall),
     )
   ) {
     throw new RequestError(-32000, 'Tool calls are disabled for this prompt');
   }
-  const answer = response.candidates?.[0]?.content?.parts
+  const candidate = response.candidates?.[0];
+  if (candidate?.finishReason !== FinishReason.STOP) {
+    throw new RequestError(
+      -32000,
+      'Expected a normally completed text response',
+    );
+  }
+  const answer = candidate.content?.parts
     ?.filter((part) => !part.thought)
     .map((part) => part.text)
     .join('');

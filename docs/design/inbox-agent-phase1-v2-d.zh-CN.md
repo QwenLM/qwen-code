@@ -26,7 +26,7 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 - 有效协议（以及设置了 `security.auth.enforcedType` 时的强制协议）必须为 `AuthType.USE_OPENAI`（仅 OpenAI Chat Completions；拒绝 `openai-responses`、`wireApi: 'responses'`、`anthropic`、`gemini`、`vertex-ai`、`qwen-oauth`、`qwen-subscription`）。
 - 模型 ID 非空、无控制字符，且非媒体/非对话/仅视觉/仅语音/仅生图/仅实时模型。存在同名多 provider 且缺少精确 `model.baseUrl` 消歧，或 `model.baseUrl` 与实际 provider 不匹配时直接拒绝，绝不静默回退到其他端点。
 - `baseUrl` 不含空白、控制字符、userinfo、query 或 hash，且仅允许 `https://` 或 `http://127.0.0.1`（与 `restricted-worker.ts` 的 `assertBaseUrl` 一致）。
-- `apiKey` 去首尾空白后非空且无控制字符。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
+- `apiKey` 去首尾空白后非空、无控制字符且不是未展开的环境变量占位符（`$VAR`/`${VAR}`）。命中声明了 `envKey` 的 provider 时仅读取 `env[envKey]`，绝不回退 `OPENAI_API_KEY` 或 `security.auth.apiKey`。
 - `contextWindowSize` 必须为显式正安全整数（provider 模型取 `modelProvider.generationConfig.contextWindowSize`，非 provider 模型取 `settings.model.generationConfig.contextWindowSize`）；禁止 `knownTokenLimit` 猜测与任何 `/props` 或网络探测。
 
 ## Daemon 级私有受限线程运行时治理
@@ -35,7 +35,7 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 
 - **默认生产接线：** 当调用方未注入 `deps.adapters` 时，`daemon-agent.ts` 创建 `createInboxRestrictedRuntime` 并接通 `createInboxRestrictedAdmission({ registry, stateDir, supportsCreate, createThread })`（保留测试 `adapters` 显式注入），同时继续保留 V2-B `createInboxRestrictedTurns(...).completedTurn` 到 `createInboxPrEvidence` 的接线。
 - **`server.ts` 行数收敛：** 在 `daemon-agent.ts` 提取 `mountDaemonInboxAgent` 封装路由挂载、准入启动与 drain 注册，使 `server.ts` 透传 `requestedSessionIdAdmission` 与冻结环境的 `userSettings` 快照读取器的同时，相对 `main` 基线快照（`b9536f40d57d`）将净增行数降至 `+29` 行（相对 PR 6 `1b4d1bbc2a17` 净增为 `0`），位于 `+30` 棘轮硬门禁以内。
-- **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；新请求在占位前检查容量，已占位请求在握手中复查授权、代际、预算与证据但不将自身槽位重复计入上限；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
+- **并发上限与空闲回收：** 在任何异步步骤前原子占用并发槽位（受 `maxConcurrentThreads` 限制）；容量检查在设置 `attempted` 之前完成，最后一个名额被明确拒绝时通过 `notDelivered` 释放预留意图而非留下 `receipt_unknown`；只有自身槽位已占用的握手才豁免自身容量并继续复查授权、代际、预算与证据；闲置达到 `idleTimeoutMs`（默认 `5` 分钟）后关闭私有 worker，释放桥预留并删除临时 `worker-*` `HOME`，不删除会话转录与持久收据；正在执行中的 worker 免于回收并延后重计。
 - **暂停、撤权、移除与停止：** 当暂停（`mode: 'off'`）、移出工作区授权、开启 `useWorktree`、设置 `executionModelServiceId`、工作区取消信任/移除/代际关闭、继承模型或凭据变更/失效（以不含明文密钥的 SHA-256 指纹追踪）、或 daemon 停止时，通过 `AbortSignal` 即时中止创建中握手并优雅关闭受影响的私有 worker。
 - **内部 V2-E 边界保留：** `restoreThread` 与 `runToolFreeTurn` 作为内部方法保留并受同一并发、空闲、授权与关闭治理，绝不通过 `supports()` 暴露给生产 `resume_session` 或 `dispatch_playbook`。
 
@@ -48,6 +48,6 @@ V2-D 将 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-C](inbox-agent-phase1-v2
 
 ## 验证与后续演进
 
-- **单元测试：** `restricted-runtime.test.ts` 与 `restricted-runtime.integration.test.ts` 覆盖模型解析正反例、冻结环境设置快照、每个 `supports` 门禁的独立反例、最后一个并发名额成功与下一请求被拒、空闲回收、创建中中止、暂停/撤权/移除/停止治理（含无效模型配置）、内部冷恢复与无工具轮边界、重启对账（已提交 vs 悬空/篡改/外来/歧义/存储位置冲突）、`daemon-agent.ts` 默认生产路径以及旧手动 API 与 Autopilot 兼容性；测试夹具解析临时目录真实路径以兼容 macOS。
+- **单元测试：** `restricted-runtime.test.ts` 与 `restricted-runtime.integration.test.ts` 覆盖模型解析正反例（含设置中未展开的 API key 占位符）、冻结环境设置快照、每个 `supports` 门禁的独立反例、最后一个并发名额成功与下一请求被拒、准入前容量丧失经 `not_delivered` 释放调度名额、空闲回收、创建中中止、暂停/撤权/移除/停止治理（含无效模型配置）、内部冷恢复与无工具轮边界、重启对账（已提交 vs 悬空/篡改/外来/歧义/存储位置冲突）、`daemon-agent.ts` 默认生产路径以及旧手动 API 与 Autopilot 兼容性；测试夹具解析临时目录真实路径以兼容 macOS。
 - **隔离打包 Daemon HTTP E2E：** 基于最新 `dist/cli.js` 在空白临时 `QWEN_HOME`、随机端口、受控回环模型、假 `gh` 与含 `SessionStart` hook/MCP 计数器及诱饵 `QWEN.md`/`.env` 的临时 Git 仓库实测：(a) 默认 `useWorktree: true` 拒绝 `create_session`；(b) `useWorktree: false` + `allowCreate: true` + `strategy: new_per_case` 真实 fork `--inbox-restricted-worker`，写入 `session_source` 与持久回执，绑定新 `sessionId` 回 `pending`，下一轮仅向模型提供 `defer`/`escalate_human`，Hook/MCP 计数均为 `0` 且无额外生成或 `/props` 探测，暂停/停止后 worker 退出且重启不重复创建。
 - **后续方向（V2-E）：** 在生产开放 `dispatch_playbook` 或 `resume_session` 之前，设计显式受审的工作区级只读/受限工具白名单契约（或明确的用户授权 worktree 隔离方案），使受限执行线程既满足工具能力需求又维持可验证的最小权限边界。

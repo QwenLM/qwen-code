@@ -394,6 +394,33 @@ describe('resolveInboxRestrictedModel', () => {
         { INBOX_KEY: 'sk-1' },
       ),
     ).toBeUndefined();
+    for (const placeholder of ['$REVIEW_EXEC_KEY', '${REVIEW_EXEC_KEY}']) {
+      const settings = validUserSettings({
+        model: { name: 'qwen-test' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'qwen-test',
+              baseUrl: 'https://api.example.com/v1',
+              generationConfig: { contextWindowSize: 32768 },
+            },
+          ],
+        },
+      });
+      settings.security ??= {};
+      settings.security.auth = {
+        selectedType: AuthType.USE_OPENAI,
+        apiKey: placeholder,
+      };
+      expect(resolveInboxRestrictedModel(settings, {})).toBeUndefined();
+      settings.security.auth.apiKey = 'sk-setting-direct';
+      expect(resolveInboxRestrictedModel(settings, {})).toEqual({
+        model: 'qwen-test',
+        baseUrl: 'https://api.example.com/v1',
+        apiKey: 'sk-setting-direct',
+        contextWindowSize: 32768,
+      });
+    }
   });
 });
 
@@ -456,6 +483,52 @@ describe('createRestrictedModelSettingsReader', () => {
       model: 'qwen-test',
       baseUrl: 'http://127.0.0.1:43210/v1',
       apiKey: 'sk-1',
+      contextWindowSize: 32768,
+    });
+  });
+
+  it('rejects unresolved settings apiKey placeholders and accepts expanded ones', () => {
+    const base = realpathSync(
+      mkdtempSync(join(tmpdir(), 'restricted-placeholder-')),
+    );
+    onTestFinished(() => rmSync(base, { recursive: true, force: true }));
+    const workspace = join(base, 'repo');
+    mkdirSync(workspace, { recursive: true });
+    const settings = validUserSettings({
+      model: { name: 'qwen-test' },
+      modelProviders: {
+        openai: [
+          {
+            id: 'qwen-test',
+            baseUrl: 'https://api.example.com/v1',
+            generationConfig: { contextWindowSize: 32768 },
+          },
+        ],
+      },
+    });
+    settings.security ??= {};
+    settings.security.auth = {
+      selectedType: AuthType.USE_OPENAI,
+      apiKey: '$REVIEW_EXEC_KEY',
+    };
+    writeFileSync(join(base, 'settings.json'), JSON.stringify(settings));
+    const env = { QWEN_HOME: base, HOME: base };
+    expect(
+      resolveInboxRestrictedModel(
+        createRestrictedModelSettingsReader(workspace, env)(),
+        env,
+      ),
+    ).toBeUndefined();
+    const withKey = { ...env, REVIEW_EXEC_KEY: 'sk-exec' };
+    expect(
+      resolveInboxRestrictedModel(
+        createRestrictedModelSettingsReader(workspace, withKey)(),
+        withKey,
+      ),
+    ).toEqual({
+      model: 'qwen-test',
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-exec',
       contextWindowSize: 32768,
     });
   });
@@ -630,16 +703,26 @@ describe('concurrency, idle reclamation, authorization revocation, and internal 
   it('keeps the last capacity slot usable for a reserved handshake and rejects the next request', async () => {
     const f = await createRuntimeFixture({ maxConcurrentThreads: 1 });
     const op = f.makeOp();
-    op.assertCurrent = vi.fn(() => {
-      expect(f.runtime.canCreate(f.workspaceId, { reserved: true })).toBe(true);
+    const optionsSeen: Array<{ reserved?: boolean } | undefined> = [];
+    op.assertCurrent = vi.fn((options?: { reserved?: boolean }) => {
+      optionsSeen.push(options);
+      expect(f.runtime.canCreate(f.workspaceId, options)).toBe(true);
       expect(
-        f.admission.supports(f.workspaceId, 'create_session', undefined, {
-          reserved: true,
-        }),
+        f.admission.supports(
+          f.workspaceId,
+          'create_session',
+          undefined,
+          options,
+        ),
       ).toBe(true);
     });
     await f.admission.admit(op);
     expect(op.assertCurrent).toHaveBeenCalledTimes(3);
+    expect(optionsSeen).toEqual([
+      undefined,
+      { reserved: true },
+      { reserved: true },
+    ]);
     expect(f.runtime.activeCount()).toBe(1);
     expect(f.admission.supports(f.workspaceId, 'create_session')).toBe(false);
     await expect(f.admission.admit(f.makeOp())).rejects.toThrow();

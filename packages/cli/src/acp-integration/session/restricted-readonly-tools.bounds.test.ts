@@ -34,6 +34,74 @@ import {
 } from './restricted-readonly-tools.js';
 
 describe('restricted read-only directory scan bounds', () => {
+  it('pins the documented tool, loop, and search ceilings', () => {
+    expect(RESTRICTED_READONLY_LIMITS).toMatchObject({
+      maxIterations: 6,
+      maxToolCallsPerStep: 8,
+      maxFileBytes: 65_536,
+      maxTotalToolResultBytes: 262_144,
+      maxDirEntries: 200,
+      maxDirScanEntries: 1_000,
+      maxWalkEntries: 5_000,
+      maxWalkDepth: 16,
+      maxGlobMatches: 200,
+      maxGrepMatches: 100,
+      maxGrepLineChars: 500,
+      maxPatternLength: 256,
+    });
+  });
+
+  it('finds a target at exactly 4,999 entries and conservatively drops the budget-final directory at 5,000', () => {
+    const root = mkdtempSync(join(tmpdir(), 'ro-budget-edge-'));
+    onTestFinished(() => rmSync(root, { recursive: true, force: true }));
+    for (const name of ['a', 'b', 'c', 'd']) {
+      const dir = join(root, name);
+      mkdirSync(dir);
+      for (let i = 0; i < 1000; i++) {
+        writeFileSync(join(dir, `f${i}.txt`), 'x\n');
+      }
+    }
+    const e = join(root, 'e');
+    mkdirSync(e);
+    writeFileSync(join(e, 'marker.txt'), 'BUDGET_EDGE_MARKER\n');
+    for (let i = 0; i < 993; i++) {
+      writeFileSync(join(e, `g${i}.txt`), 'x\n');
+    }
+    // 5 root directory entries + 4 * 1,000 + 994 = 4,999 enumerated entries.
+    const globUnder = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'glob', {
+        pattern: '**/marker.txt',
+      }),
+    );
+    expect(globUnder.files).toEqual(['e/marker.txt']);
+    expect(globUnder.truncated).toBe(false);
+    const grepUnder = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'grep_search', {
+        pattern: 'BUDGET_EDGE_MARKER',
+      }),
+    );
+    expect(grepUnder.matches).toHaveLength(1);
+    expect(grepUnder.truncated).toBe(false);
+
+    writeFileSync(join(e, 'overflow.txt'), 'x\n');
+    // 5 root directory entries + 4 * 1,000 + 995 = 5,000 enumerated entries:
+    // the final directory cannot be confirmed complete within budget and is dropped whole.
+    const globAtCap = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'glob', {
+        pattern: '**/marker.txt',
+      }),
+    );
+    expect(globAtCap.files).toEqual([]);
+    expect(globAtCap.truncated).toBe(true);
+    const grepAtCap = JSON.parse(
+      executeRestrictedReadOnlyTool(root, 'grep_search', {
+        pattern: 'BUDGET_EDGE_MARKER',
+      }),
+    );
+    expect(grepAtCap.matches).toEqual([]);
+    expect(grepAtCap.truncated).toBe(true);
+  });
+
   it('counts oversized directory scans against the global walk budget', () => {
     const root = mkdtempSync(join(tmpdir(), 'ro-bounds-'));
     onTestFinished(() => rmSync(root, { recursive: true, force: true }));

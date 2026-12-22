@@ -267,6 +267,7 @@ export async function connectRestrictedThread(
         async run<T>(operation: (client: ClientSideConnection) => Promise<T>) {
           check(!closed && !locked && !active && child.connected);
           locked = true;
+          slot.markActivityChanged();
           const guardedClient = new Proxy(client, {
             get(target, prop, receiver) {
               if (prop === 'extMethod') {
@@ -274,6 +275,7 @@ export async function connectRestrictedThread(
                   // Only expose busy state once pre-flight assertCurrent() checks
                   // have passed and the worker RPC is actually dispatched.
                   active = true;
+                  slot.markActivityChanged();
                   return target.extMethod(method, params);
                 };
               }
@@ -286,6 +288,7 @@ export async function connectRestrictedThread(
           } finally {
             active = false;
             locked = false;
+            slot.markActivityChanged();
           }
         },
       };

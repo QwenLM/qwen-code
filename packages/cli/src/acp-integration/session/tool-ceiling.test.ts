@@ -5,6 +5,13 @@ import { join } from 'node:path';
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
+  AgentSideConnection,
+  ClientSideConnection,
+  ndJsonStream,
+  type Agent,
+} from '@agentclientprotocol/sdk';
+import { USER_CANCEL_ABORT_REASON } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
   agentMessageChunks,
   createEmptyStream,
   mockChat,
@@ -12,10 +19,13 @@ import {
   mockConfig,
   mockLlmClient,
   mockClient,
+  mockSettings,
   session,
   setupSessionTests,
 } from './__tests__/session-test-fixture.js';
-import { runRestrictedTurn } from './tool-ceiling.js';
+import * as core from '@qwen-code/qwen-code-core';
+import { FinishReason } from '@qwen-code/qwen-code-core/core/genai-compat.js';
+import { runRestrictedTurn, validateToolCeiling } from './tool-ceiling.js';
 
 const plain = {
   sessionId: 'test-session-id',
@@ -25,7 +35,14 @@ const restricted = {
   ...plain,
   _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
 };
-const answer = { candidates: [{ content: { parts: [{ text: 'done' }] } }] };
+const answer = {
+  candidates: [
+    {
+      content: { parts: [{ text: 'done' }] },
+      finishReason: FinishReason.STOP,
+    },
+  ],
+};
 const call = { name: 'read_file', args: {}, id: 'one' };
 
 describe('native ACP per-prompt tool ceiling', () => {
@@ -71,6 +88,67 @@ describe('native ACP per-prompt tool ceiling', () => {
     await session.prompt(plain);
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
     expect(generateContent).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['MAX_TOKENS', 'partial'],
+    ['SAFETY', 'filtered'],
+    [undefined, 'missing-finish'],
+  ])(
+    'rejects an abnormal finish reason %s before committing or emitting',
+    async (finishReason, text) => {
+      generateContent.mockResolvedValueOnce({
+        candidates: [
+          {
+            content: { parts: [{ text }] },
+            ...(finishReason ? { finishReason } : {}),
+          },
+        ],
+      });
+      await expect(session.prompt(restricted)).rejects.toMatchObject({
+        code: -32000,
+      });
+      expect(mockChat.addHistory).not.toHaveBeenCalled();
+      expect(mockChatRecordingService.recordUserMessage).not.toHaveBeenCalled();
+      expect(recordAssistantTurn).not.toHaveBeenCalled();
+      expect(agentMessageChunks().join('')).toBe('');
+      await session.prompt(plain);
+      expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('suppresses follow-up suggestions for a direct ceiling prompt', async () => {
+    (mockSettings as unknown as { merged: { ui?: unknown } }).merged.ui = {
+      enableFollowupSuggestions: true,
+    };
+    vi.mocked(core.generatePromptSuggestion)
+      .mockReset()
+      .mockResolvedValue({ suggestion: 'Next step' });
+    vi.mocked(mockChat.getHistory).mockReturnValue([
+      { role: 'user', parts: [{ text: 'hello' }] },
+      { role: 'model', parts: [{ text: 'hi back' }] },
+    ]);
+    await expect(session.prompt(restricted)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    await Promise.resolve();
+    expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
+    expect(mockClient.extNotification).not.toHaveBeenCalledWith(
+      'qwen/notify/session/prompt-suggestion',
+      expect.anything(),
+    );
+    await expect(session.prompt(plain)).resolves.toMatchObject({
+      stopReason: 'end_turn',
+    });
+    await vi.waitFor(() =>
+      expect(core.generatePromptSuggestion).toHaveBeenCalledOnce(),
+    );
+    await vi.waitFor(() =>
+      expect(mockClient.extNotification).toHaveBeenCalledWith(
+        'qwen/notify/session/prompt-suggestion',
+        expect.objectContaining({ suggestion: 'Next step' }),
+      ),
+    );
   });
 
   it.each([
@@ -133,6 +211,52 @@ describe('native ACP per-prompt tool ceiling', () => {
     expect(mockChat.addHistory).not.toHaveBeenCalled();
     expect(recordAssistantTurn).not.toHaveBeenCalled();
     await session.prompt(plain);
+    expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('settles cancellation when the aborted request rejects', async () => {
+    const controller = new AbortController();
+    generateContent.mockImplementationOnce(
+      (_contents: unknown, _config: unknown, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new Error('Request was aborted.')),
+            { once: true },
+          );
+        }),
+    );
+    const pending = session.prompt(restricted, undefined, controller.signal);
+    await vi.waitFor(() => expect(generateContent).toHaveBeenCalled());
+    controller.abort(USER_CANCEL_ABORT_REASON);
+    await expect(pending).resolves.toMatchObject({ stopReason: 'cancelled' });
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    expect(recordAssistantTurn).not.toHaveBeenCalled();
+    await session.prompt(plain);
+    expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
+  });
+
+  it('settles a superseded request as cancelled when the abort rejects', async () => {
+    class APIUserAbortError extends Error {}
+    generateContent.mockImplementationOnce(
+      (_contents: unknown, _config: unknown, signal: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => reject(new APIUserAbortError('Request was aborted.')),
+            { once: true },
+          );
+        }),
+    );
+    const superseded = session.prompt(restricted);
+    await vi.waitFor(() => expect(generateContent).toHaveBeenCalled());
+    const successor = session.prompt(plain);
+    await expect(superseded).resolves.toMatchObject({
+      stopReason: 'cancelled',
+    });
+    await expect(successor).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(mockChat.addHistory).not.toHaveBeenCalled();
+    expect(recordAssistantTurn).not.toHaveBeenCalled();
     expect(mockChat.sendMessageStream).toHaveBeenCalledOnce();
   });
 
@@ -244,6 +368,7 @@ describe('native ACP per-prompt tool ceiling', () => {
                 },
               ],
             },
+            finishReason: FinishReason.STOP,
           },
         ],
       })
@@ -254,6 +379,7 @@ describe('native ACP per-prompt tool ceiling', () => {
               role: 'model',
               parts: [{ text: 'note.txt says secret-free-fact=42' }],
             },
+            finishReason: FinishReason.STOP,
           },
         ],
       });
@@ -351,5 +477,163 @@ describe('native ACP per-prompt tool ceiling', () => {
     });
     expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
     expect(generateContent).not.toHaveBeenCalled();
+  });
+});
+
+describe('tool ceiling ACP wire contract', () => {
+  it('strips unknown top-level retry and rejects daemon retry metadata', async () => {
+    const seen: Array<Record<string, unknown>> = [];
+    const agent = {
+      prompt: async (request: Record<string, unknown>) => {
+        validateToolCeiling(request as never);
+        seen.push(request);
+        return { stopReason: 'end_turn' as const };
+      },
+    } as unknown as Agent;
+    const clientToAgent = new TransformStream<Uint8Array, Uint8Array>();
+    const agentToClient = new TransformStream<Uint8Array, Uint8Array>();
+    new AgentSideConnection(
+      () => agent,
+      ndJsonStream(agentToClient.writable, clientToAgent.readable),
+    );
+    const client = new ClientSideConnection(
+      () => ({
+        sessionUpdate: async () => {},
+        requestPermission: async () => ({
+          outcome: { outcome: 'cancelled' as const },
+        }),
+      }),
+      ndJsonStream(clientToAgent.writable, agentToClient.readable),
+    );
+    const request = {
+      sessionId: 'wire-session',
+      prompt: [{ type: 'text' as const, text: 'hello' }],
+      _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
+    };
+    await expect(
+      client.prompt({ ...request, retry: true } as never),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' });
+    expect(seen).toHaveLength(1);
+    expect('retry' in seen[0]!).toBe(false);
+    await expect(
+      client.prompt({
+        ...request,
+        _meta: { ...request._meta, 'qwen.daemon.retry': true },
+      }),
+    ).rejects.toMatchObject({ code: -32602 });
+    expect(seen).toHaveLength(1);
+  });
+});
+
+describe('private restricted-turn handler', () => {
+  const SID = '11111111-1111-4111-8111-111111111111';
+  const cwd = '/tmp/workspace';
+  const config = (overrides: Record<string, unknown> = {}) =>
+    ({
+      getSessionId: () => SID,
+      getTargetDir: () => cwd,
+      getChatRecordingService: () => undefined,
+      ...overrides,
+    }) as never;
+  const params = () => ({
+    sessionId: SID,
+    promptId: randomUUID(),
+    cwd,
+    runtimeBaseDir: Storage.getRuntimeBaseDir(),
+    text: 'hello',
+  });
+
+  it('rejects untrusted, stale, busy or malformed requests before prompt', async () => {
+    const prompt = vi.fn();
+    const base = params();
+    for (const [request, cfg, canStart] of [
+      [base, undefined, () => true],
+      [base, config({ getSessionId: () => 'other' }), () => true],
+      [{ ...base, cwd: '/other' }, config(), () => true],
+      [{ ...base, runtimeBaseDir: '/other' }, config(), () => true],
+      [base, config(), () => false],
+      [{ ...base, promptId: 'not-a-uuid' }, config(), () => true],
+      [{ ...base, text: 1 }, config(), () => true],
+      [{ ...base, extra: true }, config(), () => true],
+    ] as const) {
+      await expect(
+        runRestrictedTurn(request, cfg, canStart, prompt),
+      ).rejects.toMatchObject({ code: -32602 });
+    }
+    expect(prompt).not.toHaveBeenCalled();
+  });
+
+  it('returns completed only after a generated, flushed native turn', async () => {
+    const flush = vi.fn().mockResolvedValue(undefined);
+    const prompt = vi.fn(async (request, capture) => {
+      expect(request._meta).toEqual({ 'qwen.toolCeiling': 'deny-all-tools' });
+      expect(request.prompt).toEqual([{ type: 'text', text: 'hello' }]);
+      capture.generated = true;
+      capture.turnId = 'native-turn';
+      return { stopReason: 'end_turn' as const };
+    });
+    const request = params();
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        prompt,
+      ),
+    ).resolves.toEqual({
+      sessionId: SID,
+      promptId: request.promptId,
+      turnId: 'native-turn',
+      terminal: 'completed',
+    });
+    expect(flush).toHaveBeenCalledOnce();
+  });
+
+  it('returns error for thrown, incomplete or unflushed turns', async () => {
+    const request = params();
+    const incomplete = vi.fn(async (_req, capture) => {
+      capture.generated = true;
+      return { stopReason: 'end_turn' as const };
+    });
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush: vi.fn() }) }),
+        () => true,
+        incomplete,
+      ),
+    ).resolves.toMatchObject({ terminal: 'error', turnId: undefined });
+    const throws = vi.fn().mockRejectedValue(new Error('boom'));
+    await expect(
+      runRestrictedTurn(request, config(), () => true, throws),
+    ).resolves.toMatchObject({ terminal: 'error' });
+    const flush = vi.fn().mockRejectedValue(new Error('flush'));
+    const generated = vi.fn(async (_req, capture) => {
+      capture.generated = true;
+      capture.turnId = 'native-turn';
+      return { stopReason: 'end_turn' as const };
+    });
+    await expect(
+      runRestrictedTurn(
+        request,
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        generated,
+      ),
+    ).resolves.toMatchObject({ terminal: 'error' });
+  });
+
+  it('returns cancelled without flushing when the native prompt is cancelled', async () => {
+    const flush = vi.fn();
+    const prompt = vi.fn(async () => ({ stopReason: 'cancelled' as const }));
+    await expect(
+      runRestrictedTurn(
+        params(),
+        config({ getChatRecordingService: () => ({ flush }) }),
+        () => true,
+        prompt,
+      ),
+    ).resolves.toMatchObject({ terminal: 'cancelled' });
+    expect(flush).not.toHaveBeenCalled();
   });
 });

@@ -23,18 +23,18 @@ V2-E2 在 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-D](inbox-agent-phase1-v
   - 相对 `..` 逃逸、越界绝对路径、指向工作区外的符号链接或中间目录符号链接、损坏的符号链接，以及非普通文件/目录（FIFO、socket、块/字符设备）一律 fail closed 拒绝。
   - 读取普通文件时使用 `O_RDONLY | O_NONBLOCK | O_NOFOLLOW` 打开规范路径，并结合 `fstatSync(fd).isFile()` 与有界 `readSync` 读取，消除 TOCTOU 符号链接替换与 FIFO 阻塞风险。
   - 敏感环境文件（`.env`、`.env.*`、`.envrc`，白名单放行 `.env.example`、`.env.sample`、`.env.template`）与 `.git` 内部敏感路径（`.git`、`.git/config`、`.git/credentials`、`.git/hooks`、`.git-credentials` 及嵌套 `.git/*`）在词法路径与 `realpathSync` 目标路径双侧均拒绝访问，并在列目录与递归遍历中隐藏。
-  - 递归遍历（`glob`、`grep_search`）永不跟随符号链接，拒绝以 `/` 开头或含 `..` 段的模式，自动跳过二进制文件（NUL 字节检测）、常见依赖/构建目录（`node_modules`、`.git`、`dist`、`build` 等）与超大目录（单目录超过 `1,000` 项）。目录使用 `opendir` 逐项枚举，单目录最多读取其扫描上限再加一项溢出探测；被跳过的超大目录中已读项同样计入 `5,000` 项全局遍历预算，且仅对有界候选集排序。
+  - 递归遍历（`glob`、`grep_search`）永不跟随符号链接，拒绝以 `/` 开头或含 `..` 段的模式，自动跳过二进制文件（NUL 字节检测）、常见依赖/构建目录（`node_modules`、`.git`、`dist`、`build` 等；跳过列表同样适用于显式 `path` 根目录）与超大目录（单目录超过 `1,000` 项）。目录使用 `opendir` 逐项枚举，单目录最多读取其扫描上限再加一项溢出探测；被跳过的超大目录中已读项同样计入 `5,000` 项全局遍历预算，且仅对有界候选集排序。当剩余全局遍历预算不足以覆盖某个目录的扫描（含一项溢出探测）时，该目录会被保守地整目录舍弃，即使其中包含匹配文件。
 - **有界执行（超限即 fail closed）：**
   - 单轮最大工具迭代轮数：`6`（`RESTRICTED_READONLY_LIMITS.maxIterations`）。
   - 单次模型响应最大工具调用数：`8`（`maxToolCallsPerStep`）。
   - 单文件读取字节上限：`64 KiB`（`maxFileBytes`）；`read_file` 超限时 fail closed 抛错，`grep_search` 跳过超大文件。
   - 单轮工具结果累计字节上限：`256 KiB`（`maxTotalToolResultBytes`）。
-  - 目录列表最多返回 `200` 项（`maxDirEntries`，单目录扫描上限 `1,000`，以多于上限至多一项的溢出探测增量读取）；遍历上限 `5,000` 项 / 深度 `16`；`glob` 最多 `200` 条命中；`grep_search` 最多 `100` 条命中（单行截断 `500` 字符），且仅在观察到超过上限的匹配后才报告 `truncated: true`；正则与 glob 模式长度上限 `256`。
-  - 任一上限超出、请求未授权工具或次候选工具调用、候选结束原因为非正常值（如 `MAX_TOKENS`、`SAFETY`）、或最终无非空文本答复时立即抛出 `RequestError(-32000)` fail closed，不提交残缺历史、不产出 `completedTurn` 证明。
+  - 目录列表最多返回 `200` 项（`maxDirEntries`，单目录扫描上限 `1,000`，以多于上限至多一项的溢出探测增量读取）；遍历上限 `5,000` 项 / 深度 `16`；`glob` 最多 `200` 条命中；`grep_search` 最多 `100` 条命中（单行截断 `500` 字符），在观察到超过上限的匹配或底层遍历本身在检查完所有候选前被截断时报告 `truncated: true`；正则与 glob 模式长度上限 `256`。
+  - 任一上限超出、请求未授权工具或次候选工具调用、候选结束原因不是 `STOP`（如 `MAX_TOKENS`、`SAFETY`、显式 `FINISH_REASON_UNSPECIFIED` 或缺失结束原因）、或最终无非空文本答复时立即抛出 `RequestError(-32000)` fail closed，不提交残缺历史、不产出 `completedTurn` 证明。
 
 ## 干净转录与 V2-C 冷恢复兼容
 
-全部只读工具调用与结果仅在 `runReadOnlyWorkspacePrompt` 内存循环中流转。仅当模型输出校验通过的非空纯文本答复、候选结束原因为 `STOP`/`FINISH_REASON_UNSPECIFIED`/缺失且 `signal` 未取消时，才提交唯一一对纯文本 `(user, assistant)` 至 `chat.addHistory`、`recordUserMessage` 和 `recordAssistantTurn`（聚合多步 token 用量），流式输出文本并标记 `restricted.generated = true`，由 `Session.ts` 结算原生 `turn_result`（真实 `turnId !== promptId`、`state: 'completed'`、`stopReason: 'end_turn'`）。
+全部只读工具调用与结果仅在 `runReadOnlyWorkspacePrompt` 内存循环中流转。仅当模型输出校验通过的非空纯文本答复、候选结束原因为 `STOP` 且 `signal` 未取消时，才提交唯一一对纯文本 `(user, assistant)` 至 `chat.addHistory`、`recordUserMessage` 和 `recordAssistantTurn`（聚合多步 token 用量），流式输出文本并标记 `restricted.generated = true`，由 `Session.ts` 结算原生 `turn_result`（真实 `turnId !== promptId`、`state: 'completed'`、`stopReason: 'end_turn'`）。
 
 由于持久化 JSONL 转录与 `apiHistory` 中不含任何 `tool_use`/`tool_result` 记录，V2-C 冷恢复（`restricted-worker.ts` `history()`）在不放宽任何校验的前提下继续 100% 零生成通过。
 
@@ -54,6 +54,6 @@ V2-E2 在 [V2-A](inbox-agent-phase1-v2-a.zh-CN.md)–[V2-D](inbox-agent-phase1-v
 
 ## 验证与验收标准
 
-- **单元测试：** `restricted-readonly-tools.test.ts`、`restricted-readonly-tools.bounds.test.ts`、`tool-ceiling.test.ts`、`restricted-turn.test.ts` 与 `restricted-runtime.test.ts` 覆盖 4 个工具正向能力、路径穿越、越界绝对路径、符号链接逃逸、FIFO、`.env`/`.git` 拒绝与 `.env.example`/`.sample`/`.template` 放行、越权工具（`write_file`、`edit`、`run_shell_command`、`web_fetch`）、超步数/超调用数/超单文件/超累计字节拒绝、非正常 `MAX_TOKENS` 结束原因、`grep_search` 恰好满额与跨文件截断区分、目录枚举有界性、公开 `session/prompt` 拒绝 `read-only-workspace`、中途取消不污染历史、旧记录兼容以及生产 `supports === false`。
-- **隔离打包进程 E2E：** `restricted-readonly.process.test.ts` 使用最新构建的 `dist/cli.js --inbox-restricted-worker` 与含诱饵 `.env`、外部符号链接、`QWEN.md` 及 `SessionStart` hook/MCP 计数器的临时 Git 仓库、配本地回环 OpenAI 模型实测：多步 `list_directory`/`glob`/`grep_search`/`read_file` 调查得出正确结论、捕获真实 `turnId !== promptId` 与 `completedTurn` 证明、关闭后冷恢复零生成、后续 `deny-all-tools` 续聊保留上下文、尝试越界 symlink / `run_shell_command` / `.env` / `.git/config` 立即 fail closed 且不产出完成证明、`finish_reason: "length"` 截断最终答复 fail closed、项目 Hook/MCP 计数为 `0`。
+- **单元测试：** `restricted-readonly-tools.test.ts`、`restricted-readonly-tools.bounds.test.ts`、`tool-ceiling.test.ts`、`restricted-turn.test.ts` 与 `restricted-runtime.test.ts` 覆盖 4 个工具正向能力、路径穿越、越界绝对路径、符号链接逃逸、FIFO、`.env`/`.git` 拒绝与 `.env.example`/`.sample`/`.template` 放行、越权工具（`write_file`、`edit`、`run_shell_command`、`web_fetch`）、超步数/超调用数/超单文件/超累计字节拒绝、非 `STOP` 结束原因（含 `MAX_TOKENS`、显式 `FINISH_REASON_UNSPECIFIED` 与缺失）、`grep_search` 恰好满额与跨文件截断区分、目录枚举有界性（含 4,999/5,000 项预算边界）、显式路径跳过依赖目录、固定上限常量、公开 `session/prompt` 拒绝 `read-only-workspace`、中途取消不污染历史、旧记录兼容以及生产 `supports === false`。
+- **隔离打包进程 E2E：** `restricted-readonly.process.test.ts` 使用最新构建的 `dist/cli.js --inbox-restricted-worker` 与含诱饵 `.env`、外部符号链接、`QWEN.md` 及 `SessionStart` hook/MCP 计数器的临时 Git 仓库、配本地回环 OpenAI 模型实测：多步 `list_directory`/`glob`/`grep_search`/`read_file` 调查得出正确结论、捕获真实 `turnId !== promptId` 与 `completedTurn` 证明、关闭后冷恢复零生成、后续 `deny-all-tools` 续聊保留上下文、尝试越界 symlink / `run_shell_command` / `.env` / `.git/config` 立即 fail closed 且不产出完成证明、`finish_reason: "length"` 截断最终答复与 `finish_reason: "error_finish"` 非流式错误响应 fail closed、项目 Hook/MCP 计数为 `0`。
 - **门禁：** 全仓 `npm run build`、`npm run typecheck`、`npm run bundle`、定向 `vitest` 零跳过通过、改动文件 ESLint/Oxlint/Prettier 零错零警、以及 `node scripts/ts-file-size-ratchet.mjs` 零新增阻断。
