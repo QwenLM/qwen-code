@@ -12,10 +12,12 @@ import {
   encodeSessionTranscriptCursor,
   flushPersistedTranscriptIndexWrites,
   getSessionTranscriptIndexCacheStatsForTest,
+  getSessionTranscriptPersistedIndexCacheDirForTest,
   getSessionTranscriptPersistedIndexCachePathForTest,
   resetSessionTranscriptIndexCacheForTest,
   SessionTranscriptReader,
   setSessionTranscriptAvailableHeapBudgetForTest,
+  setSessionTranscriptIndexBuildCompleteHookForTest,
   setSessionTranscriptIndexBuildModeHookForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptPersistedIndexCacheMinBytesForTest,
@@ -313,6 +315,29 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       }
 
       expect(events).toEqual([]);
+    });
+
+    it('advertises the active build and releases its marker even if indexing fails', async () => {
+      const sid = '21840000-0000-4000-8000-000000000099';
+      await writeTranscript(sid, makeTranscriptLines(sid, 40));
+      const cacheDir =
+        getSessionTranscriptPersistedIndexCacheDirForTest(runtimeDir);
+      const markers = async () =>
+        (await fs.readdir(cacheDir)).filter((name) =>
+          name.endsWith('.warm.lock'),
+        );
+      let active: string[] = [];
+      setSessionTranscriptIndexBuildCompleteHookForTest(async () => {
+        active = await markers();
+        throw new Error('simulated build failure');
+      });
+      await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      await flushColdNativeIndexWarmsForTest();
+      expect(active).toHaveLength(1);
+      expect(active[0]).not.toContain(sid);
+      expect(await markers()).toEqual([]);
     });
 
     it('never repeats cold native page scans when readPage runs immediately after cold readRestoreProjection', async () => {
