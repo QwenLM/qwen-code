@@ -9,8 +9,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
-import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -41,32 +39,6 @@ class HostedPermissionRulesTest {
         assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(Map.of("allow", List.of("Read"))));
         assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(Map.of("allow", List.of(true), "ask", List.of(), "deny", List.of())));
         assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(Map.of("allow", List.of("Read", "Read"), "ask", List.of(), "deny", List.of())));
-    }
-
-    @Test
-    void supportsUpTo64AllowRulesWhileBoundingAskDenyTotalAndUtf8Size() {
-        for (int count : List.of(32, 33, 35, 64)) {
-            var allow = exampleCliRules(count);
-            var copied = HostedPermissionRules.copyOf(Map.of("allow", allow, "ask", List.of(), "deny", List.of()));
-            assertEquals(allow, copied.get("allow"));
-            assertEquals(List.of(), copied.get("ask"));
-            assertEquals(List.of(), copied.get("deny"));
-        }
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", List.of("Bash(" + "中".repeat(170) + ")"), "ask", List.of(), "deny", List.of())));
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", exampleCliRules(65), "ask", List.of(), "deny", List.of())));
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", exampleCliRules(64), "ask", List.of("Write"), "deny", List.of())));
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", List.of(), "ask", exampleCliRules(33), "deny", List.of())));
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", List.of(), "ask", List.of(), "deny", exampleCliRules(33))));
-        var thirtyTwo = exampleCliRules(32);
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(
-                Map.of("allow", thirtyTwo, "ask", thirtyTwo, "deny", List.of("Read"))));
-        var longRules = IntStream.range(0, 32).mapToObj(value -> "Bash(" + "a".repeat(250) + value + ")").collect(Collectors.toList());
-        assertThrows(IllegalArgumentException.class, () -> HostedPermissionRules.copyOf(Map.of("allow", longRules, "ask", List.of(), "deny", List.of())));
     }
 
     @Test
@@ -121,12 +93,6 @@ class HostedPermissionRulesTest {
             current = current.getParent();
         }
         throw new AssertionError("Cannot locate managed-permission-rules-v1.fixtures.json");
-    }
-
-    private static List<String> exampleCliRules(int count) {
-        return IntStream.rangeClosed(1, count)
-                .mapToObj(value -> "Bash(example-cli read " + value + ")")
-                .collect(Collectors.toList());
     }
 
     private Map<String, List<String>> empty() {

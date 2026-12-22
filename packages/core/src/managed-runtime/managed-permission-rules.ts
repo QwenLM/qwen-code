@@ -16,6 +16,8 @@ const MAX_RULES_BY_KIND: Record<(typeof RULE_KINDS)[number], number> = {
   ask: 32,
   deny: 32,
 };
+const MAX_TOTAL_RULES = 64;
+const MAX_JSON_BYTES = 8192;
 const SHELL = new Set([
   'Bash',
   'Shell',
@@ -80,7 +82,10 @@ export function parseManagedPermissionRules(
     total += rules.length;
     result[kind] = [...rules] as string[];
   }
-  if (total > 64 || encoder.encode(JSON.stringify(result)).length > 8192)
+  if (
+    total > MAX_TOTAL_RULES ||
+    encoder.encode(JSON.stringify(result)).length > MAX_JSON_BYTES
+  )
     throw invalid();
   return result;
 }
