@@ -287,6 +287,13 @@ import {
   type SessionLiveRestoreProjection,
   type SessionRestoreProjection,
 } from './session-transcript-reader.js';
+import {
+  readOwnedPersistedSession,
+  readPersistedSessionContext,
+  readPersistedSessionGoal,
+  verifyPersistedSessionOwnership,
+  type PersistedTranscriptReadDeps,
+} from './session-transcript-context.js';
 import { SessionExecutionEngineError } from './session-execution-engine.js';
 import {
   getSessionWriterLockPath,
@@ -4396,27 +4403,45 @@ export class SessionService {
     };
   }
 
+  private readPersisted<T>(
+    sessionId: string,
+    reader: (deps: PersistedTranscriptReadDeps) => Promise<T>,
+  ) {
+    return readOwnedPersistedSession({
+      findSessionIdIgnoringCase: () =>
+        this.findSessionIdIgnoringCase(sessionId, (c) =>
+          this.getMaintainableSessionLocation(c),
+        ),
+      isCaseConflict: (e) => e instanceof SessionIdCaseConflictError,
+      getLocation: (id) => this.getMaintainableSessionLocation(id),
+      read: (id, loc) =>
+        this.transcriptReader.readPersistedWith(
+          id,
+          loc,
+          (rec) =>
+            rec.sessionId.toLowerCase() === sessionId.toLowerCase() &&
+            this.sessionBelongsToCurrentProject(rec.sessionId, rec.cwd),
+          reader,
+        ),
+    });
+  }
+
   async readPersistedSessionContext(sessionId: string) {
-    let storedId: string | undefined;
-    try {
-      storedId = await this.findSessionIdIgnoringCase(sessionId, (candidate) =>
-        this.getMaintainableSessionLocation(candidate),
-      );
-    } catch (error) {
-      if (error instanceof SessionIdCaseConflictError)
-        return 'conflict' as const;
-      throw error;
-    }
-    if (!storedId) return undefined;
-    const location = await this.getMaintainableSessionLocation(storedId);
-    if (!location || location === 'conflict') return location;
-    return this.transcriptReader.readPersistedContext(
-      storedId,
-      location,
-      (record) =>
-        record.sessionId.toLowerCase() === sessionId.toLowerCase() &&
-        this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    const r = await this.readPersisted(sessionId, readPersistedSessionContext);
+    return !r || r === 'conflict' ? r : r.value;
+  }
+
+  async readPersistedSessionGoal(sessionId: string) {
+    const r = await this.readPersisted(sessionId, readPersistedSessionGoal);
+    return !r || r === 'conflict' ? r : r.value;
+  }
+
+  async resolveOwnedPersistedSessionId(sessionId: string) {
+    const r = await this.readPersisted(
+      sessionId,
+      verifyPersistedSessionOwnership,
     );
+    return !r || r === 'conflict' ? r : r.value ? r.storedId : undefined;
   }
 
   async readSessionArtifactSnapshot(sessionId: string) {
