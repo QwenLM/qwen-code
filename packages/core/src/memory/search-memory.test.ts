@@ -859,6 +859,59 @@ describe('executeSearchMemory', () => {
     expect(result.results).toEqual([]);
   });
 
+  it.each([
+    ['生产配置', '生产配置文档'],
+    ['配置', '生产环境配置文档'],
+    ['k8s配置', '生产环境k8s配置文档'],
+    ['api', '调用api接口'],
+  ])(
+    'matches stored keyword %j inside the CJK query %j written without a separator',
+    async (stored, query) => {
+      const result = expectContentResult(
+        await executeSearchMemory(
+          { mode: 'search', keywords: [query] },
+          options([
+            doc('project/cjk.md', {
+              title: 'Operational note',
+              keywords: [stored],
+            }),
+          ]),
+        ),
+        'search',
+      );
+
+      expect(result.results.map((item) => [item.ref, item.matches])).toEqual([
+        [
+          'project:project/cjk.md',
+          [{ keyword: query, source: 'keyword', kind: 'contains' }],
+        ],
+      ]);
+    },
+  );
+
+  it.each([
+    ['Git文档', 'Legit文档'],
+    ['k8s配置', 'ak8s配置文档'],
+  ])(
+    'still needs a boundary at the non-CJK edge of stored keyword %j',
+    async (stored, query) => {
+      const result = expectContentResult(
+        await executeSearchMemory(
+          { mode: 'search', keywords: [query] },
+          options([
+            doc('project/cjk-edges.md', {
+              title: 'Operational note',
+              keywords: [stored],
+            }),
+          ]),
+        ),
+        'search',
+      );
+
+      expect(result.results).toEqual([]);
+    },
+  );
+
   it('includes team memory in a trusted default scan', async () => {
     const teamDoc = doc('shared.md', {
       scope: 'team',
