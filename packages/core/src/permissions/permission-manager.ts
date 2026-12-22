@@ -25,10 +25,7 @@ import {
 } from './rule-parser.js';
 import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
-import {
-  extractShellOperationsAcrossCommand,
-  shellWords,
-} from './shell-semantics.js';
+import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
@@ -37,6 +34,7 @@ import {
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
 import {
+  stripShellWrapper,
   getShellConfiguration,
   normalizeMonitorCommand,
 } from '../utils/shell-utils.js';
@@ -472,7 +470,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperations(command, cwdForOps);
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       virtualDecision = this.evaluateShellVirtualOps(ops, pathCtx);
       // deny short-circuits — most restrictive verdict possible.
       if (virtualDecision === 'deny') return 'deny';
@@ -657,7 +655,7 @@ export class PermissionManager {
       // the top of `evaluate()` handles `cd && wrapper` patterns —
       // per-segment unwrapping handles wrappers in isolation.
       const virtualDecision = this.evaluateShellVirtualOps(
-        this.shellOperations(command, cwd),
+        extractShellOperationsAcrossCommand(command, cwd),
         pathCtx,
       );
       if (
@@ -708,24 +706,6 @@ export class PermissionManager {
           restrictive,
         ),
       );
-  }
-
-  private shellOperations(command: string, cwd: string): ShellOperation[] {
-    const ops = extractShellOperationsAcrossCommand(command, cwd);
-    // Include both file operands in rule selection and in deny/ask checks.
-    if (this.canReadPath && /^\s*git\s+diff\s+--no-index\s/.test(command)) {
-      const files = shellWords(command).slice(3);
-      if (files[0] === '--') files.shift();
-      if (files.length === 2 && files.every((file) => /^[^-~$]/.test(file))) {
-        for (const file of files) {
-          ops.push({
-            virtualTool: 'read_file',
-            filePath: path.resolve(cwd, file),
-          });
-        }
-      }
-    }
-    return ops;
   }
 
   /**
@@ -821,7 +801,7 @@ export class PermissionManager {
     const changesDirectory = subCommands.some((command) =>
       /^\s*(?:cd|pushd)(?:\s|$)/.test(command),
     );
-    let fullCommandDefaultDecision: 'allow' | 'ask' | undefined;
+    let fullCommandDefaultDecision: ResolvedDecision | undefined;
 
     for (const subCmd of subCommands) {
       const subCtx: PermissionCheckContext = {
@@ -843,9 +823,11 @@ export class PermissionManager {
           fullCommandDefaultDecision ??= await this.resolveDefaultPermission(
             ctx.command!,
             ctx.cwd ?? this.config.getCwd?.(),
-            (segment) =>
-              subCommands.includes(segment) &&
-              this.evaluateSingle({ ...ctx, command: segment }) === 'allow',
+            {
+              segments: subCommands,
+              isAllowed: (segment) =>
+                this.evaluateSingle({ ...ctx, command: segment }) === 'allow',
+            },
           );
           decision = fullCommandDefaultDecision;
         } else {
@@ -1211,33 +1193,40 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'deny' when a rule
+   * denies reading one of the files, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
     cwd?: string,
-    isAllowedSegment?: (segment: string) => boolean,
-  ): Promise<'allow' | 'ask'> {
+    granted?: Parameters<typeof isUnpromptedShellRead>[3],
+  ): Promise<'allow' | 'ask' | 'deny'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
       const { canReadPath } = this;
+      let readDenied = false;
       const isReadOnly =
         cwd && canReadPath
-          ? await isUnpromptedShellRead(command, cwd, (filePath, segment) => {
-              if (canReadPath(filePath)) return true;
-              const rule = this.evaluateSingle({
-                toolName: ToolNames.READ_FILE,
-                filePath,
-                cwd,
-              });
-              if (rule !== 'default') return rule === 'allow';
-              return (
-                segment !== undefined && isAllowedSegment?.(segment) === true
-              );
-            })
+          ? await isUnpromptedShellRead(
+              command,
+              cwd,
+              (filePath) => {
+                const rule = this.evaluateSingle({
+                  toolName: ToolNames.READ_FILE,
+                  filePath,
+                  cwd,
+                });
+                readDenied ||= rule === 'deny';
+                return rule === 'default'
+                  ? canReadPath(filePath)
+                  : rule === 'allow';
+              },
+              granted,
+            )
           : cwd
             ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
             : await isShellCommandReadOnlyAST(command);
+      if (readDenied) return 'deny';
       if (isReadOnly) {
         return 'allow';
       }
@@ -1599,7 +1588,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperations(command, cwdForOps);
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1828,13 +1817,29 @@ export class PermissionManager {
       return true;
     }
 
+    // The path check in `evaluate()` reads commands that the extractor below
+    // does not know, so any rule for reading files can matter to it. It does
+    // not look inside `bash -c`, which the tool's default handles.
+    if (
+      isShellTool &&
+      this.canReadPath &&
+      stripShellWrapper(command) === command.trim() &&
+      [...allowRules, ...restrictiveRules].some(
+        (rule) =>
+          !rule.invalid &&
+          toolMatchesRuleToolName(rule.toolName, ToolNames.READ_FILE),
+      )
+    ) {
+      return true;
+    }
+
     // ── Cross-command virtual-op pass (shell tools only) ─────────────────
     // Run before the splitCompound recursion so cd tracking and recursive
     // wrapper unwrapping see the FULL original command. Required so
     // rules like `Write(.qwen/settings.json)` are recognised as relevant
     // for `cd .qwen && bash -lc 'echo > settings.json'`.
     if (isShellTool && this.hasVirtualOpRules()) {
-      const ops = this.shellOperations(command, cwdForOps);
+      const ops = extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
           if (
@@ -1926,7 +1931,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : this.shellOperations(command, cwdForOps);
+          : extractShellOperationsAcrossCommand(command, cwdForOps);
       if (
         ops.some((op) => {
           if (

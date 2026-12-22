@@ -81,41 +81,44 @@ function staticWord(node: SyntaxNode): string | null {
   return words.length === 1 ? words[0]! : null;
 }
 
-function inputRedirectSegment(
+/**
+ * Where the segments that `isAllowed` accepts sit in the command. A segment
+ * that does not directly follow the previous one cannot be placed for certain,
+ * so it and the rest are left out.
+ */
+function locateAllowed(
   command: string,
-  redirect: SyntaxNode,
-): string | undefined {
-  const statement = redirect.parent;
-  if (
-    redirect.firstChild?.type !== '<' ||
-    statement?.type !== 'redirected_statement' ||
-    statement.namedChildCount !== 2
-  ) {
-    return undefined;
+  segments: readonly string[],
+  isAllowed: (segment: string) => boolean,
+): Array<[start: number, end: number]> {
+  const ranges: Array<[number, number]> = [];
+  let end = 0;
+  for (const segment of segments) {
+    const start = command.indexOf(segment, end);
+    if (start < 0 || !/^[\s;&|()]*$/.test(command.slice(end, start))) break;
+    end = start + segment.length;
+    if (isAllowed(segment)) ranges.push([start, end]);
   }
-  // In `cd src && wc -l < file`, the redirect wraps the entire list.
-  const body = statement.childForFieldName('body');
-  const owner = body?.type === 'list' ? body.lastNamedChild : body;
-  return owner?.type === 'command'
-    ? command.slice(owner.startIndex, redirect.endIndex)
-    : undefined;
+  return ranges;
 }
 
 /**
  * Whether every path a read-only command names passes `canRead`. Anything
  * that cannot be resolved without running the shell counts as not readable.
+ * Parts inside `allowedRanges` already have permission and are not checked.
  */
 async function readsOnlyAllowedPaths(
   command: string,
   cwd: string,
-  canRead: (filePath: string, segment?: string) => boolean,
+  canRead: (filePath: string) => boolean,
+  allowedRanges: ReadonlyArray<[start: number, end: number]>,
 ): Promise<boolean> {
   const tree = await parseShellCommand(command);
   try {
     // A relative word is checked against each directory the command may be in.
     let directories = [cwd];
     const cdMustSucceed = !RUNS_AFTER_FAILURE.test(command);
-    const allowed = (word: string, segment?: string): boolean => {
+    const allowed = (word: string): boolean => {
       if (STANDARD_STREAM.test(word)) return true;
       if (word.startsWith('~')) {
         if (word !== '~' && !word.startsWith('~/')) return false;
@@ -125,14 +128,9 @@ async function readsOnlyAllowedPaths(
         process.platform === 'win32'
           ? [word, word.replace(/\\/g, '/')]
           : [word];
-      // A segment grant only applies to the same absolute operand after cd.
-      const absolute =
-        segment && path.isAbsolute(word) ? path.resolve(word) : undefined;
       return spellings.every((spelling) =>
         directories.every((directory) =>
-          resolveBothWays(directory, spelling).every((filePath) =>
-            canRead(filePath, filePath === absolute ? segment : undefined),
-          ),
+          resolveBothWays(directory, spelling).every(canRead),
         ),
       );
     };
@@ -141,21 +139,22 @@ async function readsOnlyAllowedPaths(
       tree.rootNode,
       new Set(['command', 'file_redirect']),
     )) {
+      const hasPermission = allowedRanges.some(
+        ([start, end]) => node.startIndex >= start && node.endIndex <= end,
+      );
       if (node.type === 'file_redirect') {
+        if (hasPermission) continue;
         const target = node.childForFieldName('destination');
         const word = target && staticWord(target);
         if (word === null) return false;
         // Descriptor copies such as `2>&1` name no file.
-        if (
-          !/^(?:\d+|-)$/.test(word) &&
-          !allowed(word, inputRedirectSegment(command, node))
-        ) {
-          return false;
-        }
+        if (!/^(?:\d+|-)$/.test(word) && !allowed(word)) return false;
         continue;
       }
 
       const name = getCommandName(node) ?? '';
+      // A `cd` still decides where the commands after it read.
+      if (hasPermission && name !== 'cd') continue;
       const argNodes = getArgumentNodes(node);
       // The shell itself lists a directory to expand `echo /etc/*`.
       const expandsGlob = argNodes.some(
@@ -173,7 +172,8 @@ async function readsOnlyAllowedPaths(
       if (name === 'cd') {
         const target = words.find((word) => !/^-[LPe@]*$|^--$/.test(word));
         // Without a target, or with `-`, the destination is not in the command.
-        if (!target || words.includes('-') || !allowed(target)) return false;
+        if (!target || words.includes('-')) return false;
+        if (!hasPermission && !allowed(target)) return false;
         const targets = directories.flatMap((directory) =>
           resolveBothWays(directory, target),
         );
@@ -188,12 +188,14 @@ async function readsOnlyAllowedPaths(
         continue;
       }
 
+      // Commands such as `ls` read the directory they run in.
+      if (!allowed('.')) return false;
+
       let pattern =
         (PATTERN_COMMANDS.has(name) ||
           (name === 'git' && words[0] === 'grep')) &&
         !words.some((word) => PATTERN_OPTION.test(word));
       const separator = SEPARATOR_OPTIONS.get(name);
-      const segment = node.text;
       let optionsEnded = false;
       let previous = '';
       for (const word of name === 'git' ? words.slice(1) : words) {
@@ -216,7 +218,7 @@ async function readsOnlyAllowedPaths(
           if (!allowed(value)) return false;
         } else if (pattern) {
           pattern = false;
-        } else if (word !== '-' && !allowed(word, segment)) {
+        } else if (word !== '-' && !allowed(word)) {
           return false;
         }
       }
@@ -229,16 +231,28 @@ async function readsOnlyAllowedPaths(
 
 /**
  * Whether a shell command may run without approval: it only reads, and only
- * files that the file tools could read without approval too.
+ * files that the file tools could read without approval too. `granted` holds the
+ * command's segments and tells which of them a rule already allows.
  */
 export async function isUnpromptedShellRead(
   command: string,
   cwd: string,
-  canRead: (filePath: string, segment?: string) => boolean,
+  canRead: (filePath: string) => boolean,
+  granted?: {
+    segments: readonly string[];
+    isAllowed: (segment: string) => boolean;
+  },
 ): Promise<boolean> {
   return (
     (await isShellCommandReadOnlyASTInDirectory(command, cwd)) &&
-    (await readsOnlyAllowedPaths(command, cwd, canRead))
+    (await readsOnlyAllowedPaths(
+      command,
+      cwd,
+      canRead,
+      granted
+        ? locateAllowed(command, granted.segments, granted.isAllowed)
+        : [],
+    ))
   );
 }
 

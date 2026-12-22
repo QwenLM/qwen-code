@@ -52,6 +52,20 @@ const mockConfig = (overrides: Partial<Config> = {}): Config =>
     ...overrides,
   }) as unknown as Config;
 
+function readableWorkspace(root: string): Partial<Config> {
+  return {
+    getTargetDir: () => root,
+    getWorkspaceContext: () => createMockWorkspaceContext(root),
+    getPlansDir: () => '/state/plans',
+    storage: {
+      getUserSkillsDirs: () => [],
+      getProjectTempDir: () => '/state/tmp',
+      getProjectDir: () => '/state/project',
+      getWorkflowRunsDir: () => '/state/workflows',
+    } as unknown as Config['storage'],
+  };
+}
+
 describe('getToolApprovalMode', () => {
   it.each([
     ApprovalMode.YOLO,
@@ -347,6 +361,7 @@ describe('evaluatePermissionFlow', () => {
 
     const config = mockConfig({
       getPermissionManager: vi.fn().mockReturnValue(pm),
+      ...readableWorkspace('/test'),
     });
     const result = await evaluatePermissionFlow(
       config,
@@ -635,7 +650,12 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     const decide = async (
       command: string,
       allow: string[],
-      { directory = cwd, deny = [] as string[], sandbox = false } = {},
+      {
+        directory = cwd,
+        deny = [] as string[],
+        sandbox = false,
+        byDefault = 'ask',
+      } = {},
     ) => {
       const pm = new PermissionManager(
         {
@@ -651,25 +671,27 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       pm.initialize();
       const flow = await evaluatePermissionFlow(
         mockConfig({ getPermissionManager: () => pm }),
-        mockInvocation(),
+        mockInvocation({
+          getDefaultPermission: vi.fn().mockResolvedValue(byDefault),
+        }),
         toolName,
         { command, directory },
       );
       return flow.finalPermission;
     };
 
-    it.each([diff, `git diff --no-index -- ${shared}/notes.txt README.md`])(
-      'honors Read for the outside input of %s',
-      async (command) => {
-        expect(await decide(command, [read])).toBe('allow');
-        expect(await decide(command, [])).toBe('ask');
-        expect(await decide(command, [`Read(${prefix}/other.txt)`])).toBe(
-          'ask',
-        );
-        expect(await decide(command, [read], { sandbox: true })).toBe('ask');
-        expect(await decide(command, [read], { deny: [read] })).toBe('deny');
-      },
-    );
+    it.each([
+      diff,
+      `git diff --no-index -- ${shared}/notes.txt README.md`,
+      `git diff --stat --no-index ${shared}/notes.txt README.md`,
+      `git grep --no-index foo ${shared}/notes.txt`,
+    ])('honors Read for the outside input of %s', async (command) => {
+      expect(await decide(command, [read])).toBe('allow');
+      expect(await decide(command, [])).toBe('ask');
+      expect(await decide(command, [`Read(${prefix}/other.txt)`])).toBe('ask');
+      expect(await decide(command, [read], { sandbox: true })).toBe('ask');
+      expect(await decide(command, [read], { deny: [read] })).toBe('deny');
+    });
 
     it('checks both files after the Git option terminator', async () => {
       const command = `git diff --no-index -- ${shared}/notes.txt ${shared}/other.txt`;
@@ -677,6 +699,28 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       const other = `Read(${prefix}/other.txt)`;
       expect(await decide(command, [notes])).toBe('ask');
       expect(await decide(command, [read], { deny: [other] })).toBe('deny');
+    });
+
+    it('checks the directory a command without paths runs in', async () => {
+      const directory = path.resolve('/mock/elsewhere');
+      expect(await decide('ls', [read], { directory })).toBe('ask');
+      expect(await decide('ls', [read], { directory: shared })).toBe('allow');
+      expect(await decide('ls', [read])).toBe('allow');
+    });
+
+    it('covers a redirected and piped command, and lets a Read deny win', async () => {
+      const allow = ['Shell(cat *)'];
+      expect(await decide(`cd src && ${cat} 2>&1 | head -5`, allow)).toBe(
+        'allow',
+      );
+      expect(await decide(`cd src && ${cat}`, allow, { deny: [read] })).toBe(
+        'deny',
+      );
+    });
+
+    it('leaves a wrapped command to the default of the tool', async () => {
+      const options = { byDefault: 'allow' as const };
+      expect(await decide('bash -c "ls"', [read], options)).toBe('allow');
     });
 
     it('matches relative Read rules from the invocation directory', async () => {
@@ -690,25 +734,40 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       );
     });
 
-    it.each([cat, `ls ${shared}/`, `wc -l < ${shared}/notes.txt`])(
-      'keeps a Shell grant scoped to %s after cd',
-      async (segment) => {
-        const compound = `cd src && ${segment}`;
-        const allow = [`Shell(${segment})`];
-        expect(await decide(compound, allow)).toBe('allow');
-        expect(await decide(compound, [])).toBe('ask');
-        expect(await decide(compound, allow, { deny: [read] })).toBe('deny');
-        expect(await decide(compound, allow, { sandbox: true })).toBe('ask');
-        expect(
-          await decide(`${compound} && cat ${shared}/other.txt`, allow),
-        ).toBe('ask');
+    it('checks what an allowed cd and a repeated command leave uncovered', async () => {
+      const allow = ['Shell(cd *)', 'Shell(cat notes.txt)'];
+      const outside = `cd ${shared} && cat notes.txt`;
+      expect(await decide(outside, allow)).toBe('allow');
+      expect(await decide(`${outside} && cat b.txt`, allow)).toBe('ask');
+      expect(await decide(`${outside} && ls`, allow)).toBe('ask');
+      expect(
+        await decide(`cd src && cat notes.txt && wc -l ${shared}/a`, allow),
+      ).toBe('ask');
+    });
 
-        vi.mocked(paths.realpathNearestExisting).mockImplementation((file) =>
-          file.replace(path.resolve(shared), path.resolve('/mock/other')),
-        );
-        expect(await decide(compound, allow)).toBe('ask');
-      },
-    );
+    it.each([
+      cat,
+      `ls ${shared}/`,
+      `wc -l < ${shared}/notes.txt`,
+      'cat ../../shared/notes.txt',
+      `grep -f${shared}/notes.txt a.txt`,
+    ])('keeps a Shell grant scoped to %s after cd', async (segment) => {
+      const compound = `cd src && ${segment}`;
+      const allow = [`Shell(${segment})`];
+      expect(await decide(compound, allow)).toBe('allow');
+      expect(await decide(compound, [])).toBe('ask');
+      expect(await decide(compound, allow, { sandbox: true })).toBe('ask');
+      expect(
+        await decide(`${compound} && cat ${shared}/other.txt`, allow),
+      ).toBe('ask');
+
+      // A Shell rule covers its command alike with and without the cd.
+      vi.mocked(paths.realpathNearestExisting).mockImplementation((file) =>
+        file.replace(path.resolve(shared), path.resolve('/mock/other')),
+      );
+      expect(await decide(segment, allow)).toBe('allow');
+      expect(await decide(compound, allow)).toBe('allow');
+    });
   },
 );
 
@@ -748,16 +807,7 @@ describe('unattended shell file permissions', () => {
     'asks when an allowed command carries a read outside the workspace (%#)',
     async ({ allowOnly }) => {
       const { config, pm } = session(['Shell(npm test)'], allowOnly);
-      Object.assign(config, {
-        getWorkspaceContext: () => createMockWorkspaceContext('/test'),
-        getPlansDir: () => '/state/plans',
-        storage: {
-          getUserSkillsDirs: () => [],
-          getProjectTempDir: () => '/state/tmp',
-          getProjectDir: () => '/state/project',
-          getWorkflowRunsDir: () => '/state/workflows',
-        },
-      });
+      Object.assign(config, readableWorkspace('/test'));
       expect(await pm.isCommandAllowed('npm test && cat a.txt')).toBe('allow');
       expect(await pm.isCommandAllowed('npm test && cat /other/a.txt')).toBe(
         'ask',

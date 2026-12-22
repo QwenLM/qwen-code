@@ -16,10 +16,12 @@ This is a permission default, not a sandbox. Out of scope: commands that are not
 
 `packages/core/src/permissions/shell-read-scope.ts` answers one question for a command that is already classified as read-only: does every path it names pass a given check? Shell and Monitor use it for their default permission and to choose which parts of a compound command the prompt lists. The permission manager uses it when it resolves the default for a command no rule matched; otherwise an allowed command could carry an outside read with it (`npm test && cat /etc/passwd`).
 
-- **Allowed locations** are those of `read_file`: the workspace and the product's own temporary, skill, plan and similar directories. In the permission manager, a `Read(...)` allow rule also counts. A matching Shell allow rule still allows the command outright.
+- **Allowed locations** are those of `read_file`: the workspace and the product's own temporary, skill, plan and similar directories. In the permission manager, `Read(...)` rules also count: an allow rule permits the path, and a deny rule denies the command. Any rule for reading files therefore sends a shell command through the full rule evaluation, because this check knows more commands than the rule prefilter does.
+- **A matching Shell allow rule covers its command**, whatever it reads, also as one part of a compound command. The other parts are still checked.
 - **Every word is a path unless known otherwise.** Search patterns, `sed` and `awk` programs, field separators, `/dev/null`, and the arguments of commands that open no files, such as `echo`, are exempt.
 - **What cannot be resolved asks**: variables, brace lists, patterns that can match `..`, `cd` without a target, and options that read file names from a file.
-- **`cd` is followed.** After `cd x && ...`, paths are resolved from `x`. Where a later command could run although `cd` failed, paths must be allowed from both directories.
+- **The current directory counts as a path**, since commands such as `ls` read it.
+- **`cd` is followed**, even when a rule allows it. After `cd x && ...`, paths are resolved from `x`. Where a later command could run although `cd` failed, paths must be allowed from both directories.
 - **Links are followed** before the check, in both the way `cd` and the way opening a file treats `..`.
 
 ## Limits

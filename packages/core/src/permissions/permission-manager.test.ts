@@ -4011,7 +4011,11 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
 
     expect(decision).toBe('ask');
     expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo');
+    expect(resolveSpy).toHaveBeenCalledWith(
+      fallbackCmd,
+      '/repo',
+      expect.anything(),
+    );
 
     // Also verify `fullCommandDefaultDecision ??=` memoization directly when
     // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
@@ -4026,7 +4030,11 @@ describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization
       }),
     ).toBe('allow');
     expect(resolveSpy).toHaveBeenCalledTimes(1);
-    expect(resolveSpy).toHaveBeenCalledWith(readOnlyCdCmd, '/repo');
+    expect(resolveSpy).toHaveBeenCalledWith(
+      readOnlyCdCmd,
+      '/repo',
+      expect.anything(),
+    );
   });
 
   it('skips further resolveDefaultPermission calls once mostRestrictive is ask while still catching trailing deny rules', async () => {
