@@ -14,6 +14,8 @@ import com.alibaba.qwen.code.managedagent.persistence.ProjectedMessageParts.Veri
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -34,7 +36,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * object-store latency cannot hold database connections or stall concurrent event appenders.
  */
 final class ProjectedMessageBatchPreparation {
-    private static final int MAX_PREPARED_ATTEMPTS = 3;
+    private static final Logger LOG = LoggerFactory.getLogger(ProjectedMessageBatchPreparation.class);
+    static final int MAX_PREPARED_ATTEMPTS = 3;
 
     private ProjectedMessageBatchPreparation() {
     }
@@ -63,39 +66,18 @@ final class ProjectedMessageBatchPreparation {
             }
 
             // 1. Fetch existing external bodies outside any DB transaction or open connection.
-            Map<String, byte[]> prefetchedBodies = prefetchBodies(objects, snapshot.existingResources());
+            Map<String, byte[]> prefetchedBodies = new HashMap<>(
+                    prefetchBodies(objects, snapshot.existingResources()));
 
             // 2. Simulate batch flushes in memory to discover all >64 KiB bodies to store.
             Map<String, PendingBody> pendingBodies = simulateLargeBodies(
                     projection, storeRows, tenantId, sessionId, snapshot, prefetchedBodies);
 
             // 3. Check if any planned resource_id already exists in ma_resource, then verify/upload outside tx.
-            Map<String, StoredBody> alreadyPresent = pendingBodies.isEmpty()
-                    ? Map.of()
-                    : readExistingResources(jdbc, tenantId, sessionId, pendingBodies.keySet());
-            Map<String, PreparedUpload> preUploaded = new LinkedHashMap<>();
             List<PreparedUpload> uploaded = new ArrayList<>();
             try {
-                for (var entry : pendingBodies.entrySet()) {
-                    String resourceId = entry.getKey();
-                    PendingBody body = entry.getValue();
-                    StoredBody existing = alreadyPresent.get(resourceId);
-                    if (existing != null && "OSS_OBJECT".equals(existing.storageKind())) {
-                        verifyExistingOssBody(objects, resourceId, existing.objectKey(),
-                                existing.byteLength(), existing.sha256(), verifiedExisting);
-                        continue;
-                    }
-                    if (existing != null) {
-                        continue;
-                    }
-                    String key = ProjectedMessageParts.newOssObjectKey(
-                            settings, tenantId, sessionId, body.itemId(), body.revision(), body.digest());
-                    PreparedUpload upload = new PreparedUpload(
-                            resourceId, key, new AtomicBoolean(false), new AtomicBoolean(false));
-                    uploaded.add(upload);
-                    objects.putIfAbsent(key, body.bytes());
-                    preUploaded.put(resourceId, upload);
-                }
+                Map<String, PreparedUpload> preUploaded = prepareUploads(
+                        jdbc, objects, settings, tenantId, sessionId, pendingBodies, verifiedExisting, uploaded);
 
                 long throughSequence = snapshot.events().getLast().sequence();
                 PreparedBatch prepared = new PreparedBatch(
@@ -117,8 +99,49 @@ final class ProjectedMessageBatchPreparation {
                 cleanupUncommitted(objects, uploaded);
             }
         }
+        LOG.warn("Projection batch preparation drifted after {} attempts; falling back to locked pass"
+                        + " tenant={} session={}",
+                MAX_PREPARED_ATTEMPTS, tenantId, sessionId);
         return projectionTx.execute(
                 status -> projection.materializeNextBatchLocked(tenantId, sessionId, limit, PreparedBatch.EMPTY));
+    }
+
+    static Map<String, PreparedUpload> prepareUploads(
+            JdbcTemplate jdbc,
+            ToolPublicationObjectStore objects,
+            ManagedAgentSettings settings,
+            String tenantId,
+            String sessionId,
+            Map<String, PendingBody> pendingBodies,
+            Map<String, VerifiedExistingBody> verifiedExisting,
+            List<PreparedUpload> uploaded) {
+        if (pendingBodies.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, StoredBody> alreadyPresent = readExistingResources(
+                jdbc, tenantId, sessionId, pendingBodies.keySet());
+        Map<String, PreparedUpload> preUploaded = new LinkedHashMap<>();
+        for (var entry : pendingBodies.entrySet()) {
+            String resourceId = entry.getKey();
+            PendingBody body = entry.getValue();
+            StoredBody existing = alreadyPresent.get(resourceId);
+            if (existing != null && "OSS_OBJECT".equals(existing.storageKind())) {
+                verifyExistingOssBody(objects, resourceId, existing.objectKey(),
+                        existing.byteLength(), existing.sha256(), verifiedExisting);
+                continue;
+            }
+            if (existing != null) {
+                continue;
+            }
+            String key = ProjectedMessageParts.newOssObjectKey(
+                    settings, tenantId, sessionId, body.itemId(), body.revision(), body.digest());
+            PreparedUpload upload = new PreparedUpload(
+                    resourceId, key, new AtomicBoolean(false), new AtomicBoolean(false));
+            uploaded.add(upload);
+            objects.putIfAbsent(key, body.bytes());
+            preUploaded.put(resourceId, upload);
+        }
+        return preUploaded;
     }
 
     private static Snapshot readUnlockedSnapshot(JdbcTemplate jdbc, AgentStoreRows storeRows,
@@ -209,7 +232,7 @@ final class ProjectedMessageBatchPreparation {
         return new Snapshot(covered, false, events, existingItems, existingResources, fallbackTurnInputs);
     }
 
-    private static Map<String, StoredBody> readExistingResources(JdbcTemplate jdbc,
+    static Map<String, StoredBody> readExistingResources(JdbcTemplate jdbc,
             String tenantId, String sessionId, Set<String> resourceIds) {
         List<Object> args = new ArrayList<>(resourceIds.size() + 3);
         args.add(tenantId);
@@ -230,7 +253,7 @@ final class ProjectedMessageBatchPreparation {
         return result;
     }
 
-    private static Map<String, byte[]> prefetchBodies(ToolPublicationObjectStore objects,
+    static Map<String, byte[]> prefetchBodies(ToolPublicationObjectStore objects,
             Map<String, StoredBody> resources) {
         if (resources.isEmpty()) {
             return Map.of();
@@ -242,7 +265,7 @@ final class ProjectedMessageBatchPreparation {
         return resolved;
     }
 
-    private static void verifyExistingOssBody(ToolPublicationObjectStore objects, String resourceId,
+    static void verifyExistingOssBody(ToolPublicationObjectStore objects, String resourceId,
             String objectKey, long byteLength, String sha256,
             Map<String, VerifiedExistingBody> verifiedExisting) {
         VerifiedExistingBody current = verifiedExisting.get(resourceId);
@@ -258,6 +281,8 @@ final class ProjectedMessageBatchPreparation {
                     objects, objectKey, byteLength, sha256, "unavailable", "mismatch");
             verifiedExisting.put(resourceId, new VerifiedExistingBody(objectKey, bytes));
         } catch (IllegalStateException unavailableOrMismatch) {
+            LOG.warn("Verification of existing external message body failed resource={} key={} reason={}",
+                    resourceId, objectKey, unavailableOrMismatch.getMessage(), unavailableOrMismatch);
             verifiedExisting.put(resourceId, new VerifiedExistingBody(objectKey, null));
         }
     }
@@ -293,7 +318,7 @@ final class ProjectedMessageBatchPreparation {
         long expected = snapshot.coveredSequence() + 1;
         for (EventRecord event : snapshot.events()) {
             if (event.sequence() != expected) {
-                flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+                flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending, prefetchedBodies);
             }
             switch (event.type()) {
                 case "turn.accepted", "item.input.added" -> {
@@ -306,7 +331,8 @@ final class ProjectedMessageBatchPreparation {
                         itemId = StoreModels.inputItemId(event.turnId());
                     }
                     if (projectedParts.containsKey(itemId)) {
-                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending,
+                                prefetchedBodies);
                     }
                     SimulatedRow existing = table.get(itemId);
                     if (existing == null) {
@@ -332,7 +358,8 @@ final class ProjectedMessageBatchPreparation {
                     }
                 }
                 case "user_shell.completed", "context.compacted" ->
-                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending,
+                                prefetchedBodies);
                 case "item.output_text.delta", "item.reasoning.delta" -> {
                     String text = AgentMessageProjection.string(event.data().get("text"));
                     if (text != null && !text.isEmpty()) {
@@ -356,11 +383,12 @@ final class ProjectedMessageBatchPreparation {
                 case "item.tool_call.updated", "item.tool_result.updated" -> {
                     String itemId = EventIdentity.toolItemId(event.turnId(), event.sequence(), event.data());
                     if (projectedParts.containsKey(itemId)) {
-                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+                        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending,
+                                prefetchedBodies);
                     }
                 }
                 case "turn.completed", "turn.failed", "turn.cancelled" -> {
-                    flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+                    flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending, prefetchedBodies);
                     String settledStatus = switch (event.type()) {
                         case "turn.completed" -> "completed";
                         case "turn.cancelled" -> "cancelled";
@@ -379,7 +407,7 @@ final class ProjectedMessageBatchPreparation {
             }
             expected = event.sequence() + 1;
         }
-        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
+        flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending, prefetchedBodies);
         return pending;
     }
 
@@ -396,7 +424,7 @@ final class ProjectedMessageBatchPreparation {
 
     private static void flushSimulated(AgentStoreRows storeRows, String tenantId, String sessionId,
             Map<String, ProjectedItem> projectedParts, Map<String, SimulatedRow> table,
-            Map<String, PendingBody> pending) {
+            Map<String, PendingBody> pending, Map<String, byte[]> prefetchedBodies) {
         if (projectedParts.isEmpty()) {
             return;
         }
@@ -413,6 +441,7 @@ final class ProjectedMessageBatchPreparation {
                         tenantId, sessionId, itemId, revision, digest);
                 resourceRef = resourceId;
                 pending.putIfAbsent(resourceId, new PendingBody(itemId, revision, digest, bytes));
+                prefetchedBodies.putIfAbsent(resourceId, bytes);
             }
             SimulatedRow row = table.get(itemId);
             if (row == null) {
@@ -431,7 +460,7 @@ final class ProjectedMessageBatchPreparation {
         projectedParts.clear();
     }
 
-    private static void cleanupUncommitted(ToolPublicationObjectStore objects, List<PreparedUpload> uploads) {
+    static void cleanupUncommitted(ToolPublicationObjectStore objects, List<PreparedUpload> uploads) {
         for (PreparedUpload upload : uploads) {
             if (!upload.committed().get()) {
                 ProjectedMessageParts.deleteQuietly(objects, upload.objectKey(), upload.cleaned());
@@ -470,7 +499,7 @@ final class ProjectedMessageBatchPreparation {
             String itemId, String turnId, String status,
             String partsJson, String bodyResourceRef, long revision) {}
 
-    private record PendingBody(String itemId, long revision, String digest, byte[] bytes) {}
+    record PendingBody(String itemId, long revision, String digest, byte[] bytes) {}
 
     private static final class SimulatedRow {
         private String turnId;

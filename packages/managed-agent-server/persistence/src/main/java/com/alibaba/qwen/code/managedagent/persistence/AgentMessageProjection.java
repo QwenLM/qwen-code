@@ -66,6 +66,18 @@ final class AgentMessageProjection {
         this.projectionTx = projectionTx;
     }
 
+    boolean ossEnabled() {
+        return ProjectedMessageParts.ossEnabled(settings, objects);
+    }
+
+    ToolPublicationObjectStore objects() {
+        return objects;
+    }
+
+    ManagedAgentSettings settings() {
+        return settings;
+    }
+
     static final TypeReference<List<ItemPartRecord>> PARTS_TYPE = new TypeReference<>() {};
 
     static final long MESSAGE_PAGE_BYTES = 8L * 1024 * 1024;
@@ -409,7 +421,7 @@ final class AgentMessageProjection {
                 now, now, tenantId, sessionId);
     }
 
-    void rebuildTurnText(String tenantId, String sessionId, String turnId, long now) {
+    void rebuildTurnText(String tenantId, String sessionId, String turnId, long now, PreparedBatch prepared) {
         Long covered =
                 jdbc.queryForObject(
                         "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
@@ -417,6 +429,9 @@ final class AgentMessageProjection {
                         Long.class,
                         tenantId,
                         sessionId);
+        if (prepared.prepared() && (covered == null || covered.longValue() != prepared.expectedCoveredSequence())) {
+            throw new ProjectedMessageBatchPreparation.PreparedBatchDriftException();
+        }
         List<RebuildRow> rawRows = jdbc.query(
                 "SELECT item_id, parts_json, body_resource_ref, revision FROM ma_message WHERE tenant_id = ?"
                         + " AND session_id = ? AND turn_id = ? AND item_role = 'assistant' AND"
@@ -426,7 +441,8 @@ final class AgentMessageProjection {
                 tenantId, sessionId, turnId);
         Map<String, ProjectedItem> parts = new LinkedHashMap<>();
         for (RebuildRow raw : rawRows) {
-            var retained = new ArrayList<>(readParts(raw.partsJson(), raw.resourceRef(), tenantId, sessionId));
+            var retained = new ArrayList<>(readParts(raw.partsJson(), raw.resourceRef(), tenantId, sessionId,
+                    prepared));
             retained.removeIf(part -> "output_text".equals(part.type()) || "reasoning".equals(part.type()));
             parts.put(raw.itemId(), new ProjectedItem(retained, true, raw.revision(), raw.resourceRef()));
         }
@@ -450,7 +466,7 @@ final class AgentMessageProjection {
                 materializeText(
                         event,
                         "item.reasoning.delta".equals(event.type()) ? "reasoning" : "output_text",
-                        parts, PreparedBatch.EMPTY);
+                        parts, prepared);
             }
         }
         var iterator = parts.entrySet().iterator();
@@ -497,7 +513,7 @@ final class AgentMessageProjection {
             }
             item.applyRebuild(turnId, first, last, created, updated, status);
         }
-        flushParts(tenantId, sessionId, parts, PreparedBatch.EMPTY);
+        flushParts(tenantId, sessionId, parts, prepared);
         jdbc.update(
                 "UPDATE ma_event_stream SET projection_version = projection_version + 1,"
                     + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?"

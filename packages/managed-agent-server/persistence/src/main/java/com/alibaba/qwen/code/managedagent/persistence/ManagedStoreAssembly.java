@@ -98,15 +98,15 @@ final class ManagedStoreAssembly {
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
                 properties.getRuntimeBroker().privateRootfs() != null);
+        TransactionTemplate defaultTx = txManager == null ? null : new TransactionTemplate(txManager);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
-                properties.getDispatch().getLeaseDuration());
+                properties.getDispatch().getLeaseDuration(), defaultTx);
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
         boolean phaseTimingsPersistenceEnabled = properties.getDiagnostics() == null
                 || properties.getDiagnostics().isPhaseTimingsPersistenceEnabled();
         this.turnPhaseTimings = new AgentTurnPhaseTimings(jdbc, phaseTimingsPersistenceEnabled);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
-        TransactionTemplate compactionTx = txManager == null ? null : new TransactionTemplate(txManager);
-        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks, compactionTx);
+        this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks, defaultTx);
     }
 
     AgentStoreRows storeRows() {

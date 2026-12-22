@@ -312,7 +312,7 @@ class ManagedSessionConcurrencyMySqlIT {
                 lockStream.setString(2, session);
                 lockStream.executeQuery();
             }
-            executor.submit(() -> inTransactionOf(ManagedAgentStore.class, "recordHarnessEvents", 6, () -> {
+            executor.submit(() -> withoutTransaction(ManagedAgentStore.class, "recordHarnessEvents", 6, () -> {
                 store.recordHarnessEvents(tenant, session, turnId, owner, epoch,
                         List.of(new HarnessEvent(1, "boot-1:" + epoch + ":1", null)));
                 return null;

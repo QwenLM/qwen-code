@@ -4,7 +4,11 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.AssistantTextReconciliation;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ItemPartRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResult;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRef;
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
@@ -25,7 +29,11 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -312,6 +320,332 @@ class SessionOssMaterializationOutOfTxTest {
         assertThat(bodies.get(ChildMessageBodyText.bodyKey(searchSession, resId))).contains(bodyText);
     }
 
+    @Test
+    void turnTextRebuildsRunOssGetAndPutOutsideTransactionAcrossRetractionAndReconciliation() {
+        List<Integer> connsOnPut = new ArrayList<>();
+        List<Integer> connsOnOpen = new ArrayList<>();
+        List<Integer> connsOnDelete = new ArrayList<>();
+        List<Boolean> txOnPut = new ArrayList<>();
+        List<Boolean> txOnOpen = new ArrayList<>();
+        List<Boolean> txOnDelete = new ArrayList<>();
+        AtomicBoolean recording = new AtomicBoolean(false);
+        ToolPublicationObjectStore observed = observingStore(backingObjects,
+                key -> {
+                    if (recording.get()) {
+                        txOnPut.add(TransactionSynchronizationManager.isActualTransactionActive());
+                        connsOnPut.add(openConnections.get());
+                    }
+                },
+                key -> {
+                    if (recording.get()) {
+                        txOnOpen.add(TransactionSynchronizationManager.isActualTransactionActive());
+                        connsOnOpen.add(openConnections.get());
+                    }
+                },
+                key -> {
+                    if (recording.get()) {
+                        txOnDelete.add(TransactionSynchronizationManager.isActualTransactionActive());
+                        connsOnDelete.add(openConnections.get());
+                    }
+                });
+        ManagedAgentStore store = agentStore(jdbc, ossEnabledProperties(), observed);
+        String session = createSession(store, "create-rebuild-out-of-tx");
+        String owner = "worker-rebuild";
+        String turnId = admitActiveTurn(store, session, "submit-rebuild", owner, "boot-1", "epoch-1");
+
+        // 1. retractHarnessTurnOutput: blanking delta #1 forces reassignIdentity to change delta #2's
+        // content_part_id while surviving text remains >64 KiB; OSS GET & PUT run outside tx with 0 drift.
+        String survivingBody = "k".repeat(70_000);
+        store.recordHarnessEvents(TENANT, session, turnId, owner, "epoch-1", List.of(
+                new HarnessEvent(2L, "boot-1:epoch-1:2",
+                        new ProjectedEvent("item.output_text.delta", Map.of("text", "retract-me-"),
+                                false, null, null, null)),
+                new HarnessEvent(3L, "boot-1:epoch-1:3",
+                        new ProjectedEvent("item.output_text.delta", Map.of("text", survivingBody),
+                                false, null, null, null))));
+        assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
+
+        recording.set(true);
+        store.retractHarnessTurnOutput(TENANT, session, turnId, owner, "epoch-1",
+                2L, 4L, "boot-1", "epoch-1", 2L);
+        recording.set(false);
+        assertThat(txOnOpen).containsExactly(false);
+        assertThat(connsOnOpen).containsExactly(0);
+        assertThat(txOnPut).containsExactly(false);
+        assertThat(connsOnPut).containsExactly(0);
+        assertThat(txOnDelete).isEmpty();
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody);
+
+        // 2. retractContinuationOutput: blanking an earlier boot/epoch delta rebuilds >64 KiB body outside tx.
+        txOnOpen.clear();
+        connsOnOpen.clear();
+        txOnPut.clear();
+        connsOnPut.clear();
+        txOnDelete.clear();
+        connsOnDelete.clear();
+        tx.executeWithoutResult(status -> store.appendPublicEventIfAbsent(
+                TENANT, session, turnId, "item.output_text.delta",
+                Map.of("text", "-drop-continuation"), false, "boot-old:epoch-old:1"));
+        assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
+
+        recording.set(true);
+        store.retractContinuationOutput(TENANT, session, turnId, owner, "boot-old", "epoch-old");
+        recording.set(false);
+        assertThat(txOnOpen).containsExactly(false);
+        assertThat(connsOnOpen).containsExactly(0);
+        assertThat(txOnPut).containsExactly(false);
+        assertThat(connsOnPut).containsExactly(0);
+        assertThat(txOnDelete).isEmpty();
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody);
+
+        // 3. recordHarnessEvents divergent textReconciliation: blanks ephemeral message and rebuilds >64 KiB
+        // body outside tx, then appends corrected completion text.
+        txOnOpen.clear();
+        connsOnOpen.clear();
+        txOnPut.clear();
+        connsOnPut.clear();
+        txOnDelete.clear();
+        connsOnDelete.clear();
+        tx.executeWithoutResult(status -> store.appendPublicEventIfAbsent(
+                TENANT, session, turnId, "item.output_text.delta",
+                Map.of("text", "-wrong-ephemeral"), false, "boot-1:epoch-1:d:msg-ephem:4:1"));
+        assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
+
+        recording.set(true);
+        store.recordHarnessEvents(TENANT, session, turnId, owner, "epoch-1", List.of(
+                new HarnessEvent(5L, "boot-1:epoch-1:5", null,
+                        new AssistantTextReconciliation("msg-ephem", "-corrected-tail"))));
+        recording.set(false);
+        assertThat(txOnOpen).containsExactly(false);
+        assertThat(connsOnOpen).containsExactly(0);
+        assertThat(txOnPut).containsExactly(false);
+        assertThat(connsOnPut).containsExactly(0);
+        assertThat(txOnDelete).isEmpty();
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody);
+        assertThat(store.materializeNextBatch(TENANT, session, 200).advanced()).isTrue();
+        assertThat(assistantText(store, session)).isEqualTo(survivingBody + "-corrected-tail");
+
+        // 4. Failed retraction cleans up pre-uploaded OSS object outside tx/connections with zero leaks.
+        txOnPut.clear();
+        txOnDelete.clear();
+        connsOnDelete.clear();
+        Set<String> keysBeforeFailure = backingObjects.keys();
+        recording.set(true);
+        assertThatThrownBy(() -> store.retractHarnessTurnOutput(TENANT, session, turnId, "wrong-owner",
+                "epoch-1", 5L, 6L, "boot-1", "epoch-1", 5L))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("lease was lost");
+        recording.set(false);
+        assertThat(txOnPut).containsExactly(false);
+        assertThat(txOnDelete).containsExactly(false);
+        assertThat(connsOnDelete).containsExactly(0);
+        assertThat(backingObjects.keys()).isEqualTo(keysBeforeFailure);
+    }
+
+    @Test
+    void sustainedCoveredDriftExhaustsPreparedAttemptsAndFallsBackToLockedPass() {
+        List<Boolean> txOnPut = new ArrayList<>();
+        List<Integer> connsOnPut = new ArrayList<>();
+        List<Boolean> txOnDelete = new ArrayList<>();
+        List<Integer> connsOnDelete = new ArrayList<>();
+        AtomicInteger driftInjectionsRemaining = new AtomicInteger(3);
+        ManagedAgentStore normalStore = agentStore(jdbc, ossEnabledProperties(), backingObjects);
+
+        String session = createSession(normalStore, "create-sustained-drift");
+        String basePayload = "x".repeat(70_000);
+        appendDelta(normalStore, session, "turn-1", "msg-sd", basePayload, "ev-sd-1");
+        appendDelta(normalStore, session, "turn-1", "msg-sd", "-1", "ev-sd-2");
+        appendDelta(normalStore, session, "turn-1", "msg-sd", "-2", "ev-sd-3");
+        appendDelta(normalStore, session, "turn-1", "msg-sd", "-3", "ev-sd-4");
+        appendDelta(normalStore, session, "turn-1", "msg-sd", "-4", "ev-sd-5");
+
+        ToolPublicationObjectStore observed = observingStore(backingObjects,
+                key -> {
+                    txOnPut.add(TransactionSynchronizationManager.isActualTransactionActive());
+                    connsOnPut.add(openConnections.get());
+                    if (driftInjectionsRemaining.getAndDecrement() > 0) {
+                        normalStore.materializeNextBatch(TENANT, session, 1);
+                    }
+                },
+                key -> {},
+                key -> {
+                    txOnDelete.add(TransactionSynchronizationManager.isActualTransactionActive());
+                    connsOnDelete.add(openConnections.get());
+                });
+        ManagedAgentStore driftStore = agentStore(jdbc, ossEnabledProperties(), observed);
+
+        MaterializationResult result = driftStore.materializeNextBatch(TENANT, session, 200);
+        assertThat(result.advanced()).isTrue();
+        // 3 drifted out-of-tx pre-uploads + 1 locked fallback upload inside tx.
+        assertThat(txOnPut).containsExactly(false, false, false, true);
+        assertThat(connsOnPut.subList(0, 3)).containsExactly(0, 0, 0);
+        // All 3 stale pre-uploads are cleaned up outside tx with zero open DB connections.
+        assertThat(txOnDelete).containsExactly(false, false, false);
+        assertThat(connsOnDelete).containsExactly(0, 0, 0);
+
+        var page = tx.execute(status -> normalStore.findMessagePage(TENANT, session, null, 10, false, 0));
+        assertThat(page.items()).singleElement().satisfies(item ->
+                assertThat(item.content().getFirst().text()).isEqualTo(basePayload + "-1-2-3-4"));
+    }
+
+    @Test
+    void mixedEventBatchMatchesLockedProjectionParityWithZeroDrift() {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-22T00:00:00Z"), ZoneOffset.UTC);
+        List<Boolean> txOnPut = new ArrayList<>();
+        List<Integer> connsOnPut = new ArrayList<>();
+        List<Boolean> txOnOpen = new ArrayList<>();
+        List<Boolean> txOnDelete = new ArrayList<>();
+        AtomicBoolean recording = new AtomicBoolean(false);
+        ToolPublicationObjectStore observed = observingStore(backingObjects,
+                key -> {
+                    if (recording.get()) {
+                        txOnPut.add(TransactionSynchronizationManager.isActualTransactionActive());
+                        connsOnPut.add(openConnections.get());
+                    }
+                },
+                key -> {
+                    if (recording.get()) {
+                        txOnOpen.add(TransactionSynchronizationManager.isActualTransactionActive());
+                    }
+                },
+                key -> {
+                    if (recording.get()) {
+                        txOnDelete.add(TransactionSynchronizationManager.isActualTransactionActive());
+                    }
+                });
+        ManagedAgentStore outOfTxStore = agentStore(jdbc, ossEnabledProperties(), observed, fixedClock);
+        ManagedAgentStore lockedStore = agentStore(jdbc, ossEnabledProperties(), backingObjects, fixedClock);
+
+        SeededSession outSeed = seedMixedEventSession(outOfTxStore, "create-parity-out");
+        SeededSession lockedSeed = seedMixedEventSession(lockedStore, "create-parity-locked");
+
+        recording.set(true);
+        MaterializationResult preparedResult = outOfTxStore.materializeNextBatch(TENANT, outSeed.sessionId(), 200);
+        recording.set(false);
+        MaterializationResult lockedResult = tx.execute(
+                status -> lockedStore.materializeNextBatch(TENANT, lockedSeed.sessionId(), 200));
+
+        assertThat(preparedResult).isEqualTo(lockedResult);
+        assertThat(txOnPut).hasSize(2).containsOnly(false);
+        assertThat(connsOnPut).containsOnly(0);
+        assertThat(txOnOpen).isEmpty();
+        assertThat(txOnDelete).isEmpty();
+
+        List<Map<String, Object>> outRows = messageRowSnapshots(outSeed.sessionId(), outSeed.turnId());
+        List<Map<String, Object>> lockedRows = messageRowSnapshots(lockedSeed.sessionId(), lockedSeed.turnId());
+        assertThat(outRows).isEqualTo(lockedRows);
+        assertThat(outRows).anySatisfy(row -> {
+            assertThat(row.get("item_role")).isEqualTo("assistant");
+            assertThat(row.get("externalized")).isEqualTo(true);
+            assertThat(row.get("storage_kind")).isEqualTo("OSS_OBJECT");
+        });
+
+        var outPage = tx.execute(
+                status -> outOfTxStore.findMessagePage(TENANT, outSeed.sessionId(), null, 20, false, 0));
+        var lockedPage = tx.execute(
+                status -> lockedStore.findMessagePage(TENANT, lockedSeed.sessionId(), null, 20, false, 0));
+        assertThat(outPage.items()).hasSameSizeAs(lockedPage.items());
+        for (int i = 0; i < outPage.items().size(); i++) {
+            var left = outPage.items().get(i);
+            var right = lockedPage.items().get(i);
+            assertThat(left.type()).isEqualTo(right.type());
+            assertThat(left.role()).isEqualTo(right.role());
+            assertThat(left.status()).isEqualTo(right.status());
+            assertThat(normalizeParts(left.content(), outSeed.turnId()))
+                    .isEqualTo(normalizeParts(right.content(), lockedSeed.turnId()));
+        }
+    }
+
+    private record SeededSession(String sessionId, String turnId) {}
+
+    private SeededSession seedMixedEventSession(ManagedAgentStore store, String idemKey) {
+        String session = createSession(store, idemKey);
+        String turnId = tx.execute(status -> store.insertTurnCommand(
+                TENANT, "SUBMIT_TURN", "turn-" + idemKey, "digest-" + idemKey,
+                session, List.of(Map.of("type", "text", "text", "fallback-prompt-text")), "payload-" + idemKey))
+                .turnId();
+        // Force turn.accepted to have empty input data so fallbackTurnInputs reads ma_turn.
+        tx.executeWithoutResult(status -> {
+            jdbc.update("UPDATE ma_public_event SET data_json = '{}' WHERE tenant_id = ? AND session_id = ?"
+                    + " AND event_type = 'turn.accepted'", TENANT, session);
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.reasoning.delta",
+                    Map.of("text", "thinking-"), false, "mix-1");
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.output_text.delta",
+                    Map.of("text", "b".repeat(70_000)), false, "mix-2");
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.tool_call.updated",
+                    Map.of("toolCallId", "call-1", "name", "bash", "status", "completed"), false, "mix-3");
+            store.appendPublicEventIfAbsent(TENANT, session, null, "user_shell.completed",
+                    Map.of("id", "shell-1", "command", "ls", "exitCode", 0), false, "mix-4");
+            store.appendPublicEventIfAbsent(TENANT, session, null, "context.compacted",
+                    ContextCompactionProjection.eventData(1L, Map.of("summary", "compacted")), false, "mix-5");
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "item.output_text.delta",
+                    Map.of("text", "-after-flush"), false, "mix-6");
+            store.appendPublicEventIfAbsent(TENANT, session, turnId, "turn.completed",
+                    Map.of(), true, "mix-7");
+        });
+        return new SeededSession(session, turnId);
+    }
+
+    private List<Map<String, Object>> messageRowSnapshots(String sessionId, String turnId) {
+        return jdbc.query(
+                "SELECT item_type, item_role, item_status, revision, parts_json, body_resource_ref"
+                        + " FROM ma_message WHERE tenant_id = ? AND session_id = ?"
+                        + " ORDER BY first_sequence ASC, item_id ASC",
+                (row, index) -> {
+                    Map<String, Object> snapshot = new LinkedHashMap<>();
+                    snapshot.put("item_type", row.getString("item_type"));
+                    snapshot.put("item_role", row.getString("item_role"));
+                    snapshot.put("item_status", row.getString("item_status"));
+                    snapshot.put("revision", row.getLong("revision"));
+                    String partsJson = row.getString("parts_json");
+                    snapshot.put("parts_json", partsJson == null ? null : partsJson.replace(turnId, "<turn>"));
+                    String bodyRef = row.getString("body_resource_ref");
+                    snapshot.put("externalized", bodyRef != null);
+                    if (bodyRef != null) {
+                        String resourceId = ManagedIdentityRef.decode(
+                                bodyRef.getBytes(StandardCharsets.US_ASCII)).get(2);
+                        var res = jdbc.queryForMap(
+                                "SELECT storage_kind, byte_length FROM ma_resource"
+                                        + " WHERE tenant_id = ? AND session_id = ? AND resource_id = ?",
+                                TENANT, sessionId, resourceId);
+                        snapshot.put("storage_kind", res.get("storage_kind"));
+                        snapshot.put("byte_length", ((Number) res.get("byte_length")).longValue());
+                    }
+                    return snapshot;
+                },
+                TENANT, sessionId);
+    }
+
+    private static List<String> normalizeParts(List<ItemPartRecord> parts, String turnId) {
+        return parts.stream()
+                .map(part -> part.partId().replace(turnId, "<turn>") + "|" + part.type() + "|" + part.text()
+                        + "|" + part.firstSequence() + "|" + part.lastSequence() + "|" + part.revision())
+                .toList();
+    }
+
+    private String admitActiveTurn(ManagedAgentStore store, String sessionId, String idemKey,
+            String owner, String bootId, String epoch) {
+        return tx.execute(status -> {
+            String turnId = store.insertTurnCommand(TENANT, "SUBMIT_TURN", idemKey, "digest-" + idemKey,
+                    sessionId, List.of(Map.of("type", "text", "text", "task")), "payload-" + idemKey).turnId();
+            assertThat(store.claimTurn(TENANT, sessionId, turnId, owner, Duration.ofMinutes(1))).isPresent();
+            assertThat(store.bindHarness(TENANT, sessionId, turnId, owner, bootId)).isTrue();
+            store.markSubmissionAttempted(TENANT, sessionId, turnId, owner);
+            store.recordAdmission(TENANT, sessionId, turnId, owner, epoch, 1L);
+            return turnId;
+        });
+    }
+
+    private String assistantText(ManagedAgentStore store, String sessionId) {
+        var page = tx.execute(status -> store.findMessagePage(TENANT, sessionId, null, 20, true, 0));
+        return page.items().stream()
+                .filter(item -> "assistant".equals(item.role()) && "message".equals(item.type()))
+                .flatMap(item -> item.content().stream())
+                .filter(part -> "output_text".equals(part.type()))
+                .map(part -> part.text())
+                .reduce("", String::concat);
+    }
+
     private ManagedAgentProperties ossEnabledProperties() {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionResources().setEnabled(true);
@@ -321,8 +655,13 @@ class SessionOssMaterializationOutOfTxTest {
 
     private ManagedAgentStore agentStore(JdbcTemplate template, ManagedAgentProperties properties,
             ToolPublicationObjectStore objects) {
+        return agentStore(template, properties, objects, Clock.systemUTC());
+    }
+
+    private ManagedAgentStore agentStore(JdbcTemplate template, ManagedAgentProperties properties,
+            ToolPublicationObjectStore objects, Clock clock) {
         return new ManagedAgentStore(
-                template, JSON, Clock.systemUTC(), ignored -> {},
+                template, JSON, clock, ignored -> {},
                 new JdbcManagedWorkspaceRegistry(template), properties, new SdkHarnessRules(),
                 null, new JdbcManagedSessionSkills(template, JSON, new RequestDigests(), null),
                 null, null, null, null, null, null, null, null, null, manager, objects);
