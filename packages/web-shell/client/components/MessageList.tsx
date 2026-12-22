@@ -6277,6 +6277,8 @@ export const MessageList = memo(
       if (curr < prev - 1) {
         // Container resizes can clamp scrollTop downward while the viewport is
         // still at the tail. Treat that as follow mode, not a manual scroll-up.
+        // Any other upward scroll away from the tail pauses follow, including
+        // programmatic scrolls, so layout observers cannot pull it back.
         const isNearBottom = distanceFromBottom < FOLLOW_BOTTOM_THRESHOLD_PX;
         if (hasUserScrollIntent) {
           cancelTranscriptReload();
@@ -6287,6 +6289,7 @@ export const MessageList = memo(
           setShouldFollow(true);
         } else if (!followPausedByUserRef.current) {
           cancelTranscriptReload();
+          followPausedByUserRef.current = true;
           setShouldFollow(false);
         }
         return;

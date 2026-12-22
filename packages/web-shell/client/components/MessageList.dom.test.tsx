@@ -6809,6 +6809,36 @@ describe('MessageList — turn collapse (DOM)', () => {
     expect(writeScrollTop).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps a programmatic scroll away from the tail paused across a transcript resize', async () => {
+    resizeObserversFireOnObserve = false;
+    const container = mount([userMsg('u1'), asstMsg('a1')]);
+    const list = container.querySelector<HTMLElement>(
+      '[data-web-shell-message-list]',
+    )!;
+    let scrollTop = 600;
+    Object.defineProperties(list, {
+      scrollHeight: { configurable: true, value: 1500 },
+      clientHeight: { configurable: true, value: 600 },
+      scrollTop: {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = Math.max(0, Math.min(value, 900));
+        },
+      },
+    });
+    await nextFrame();
+    await nextFrame();
+    expect(scrollTop).toBe(900);
+    act(() => {
+      list.scrollTop = 0;
+      list.dispatchEvent(new Event('scroll'));
+    });
+    act(triggerResizeObservers);
+    await nextFrame();
+    expect(scrollTop).toBe(0);
+  });
+
   it.each([false, true])(
     'does not scroll again for a content-only update in a virtual transcript (Mod log=%s)',
     async (withModLog) => {
