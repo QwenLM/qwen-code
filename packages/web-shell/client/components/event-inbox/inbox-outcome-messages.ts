@@ -51,6 +51,13 @@ const labels: Record<string, [string, string, string, string, string]> = {
     'Результат доставки не подтверждён',
     'نتيجة التسليم غير مؤكدة',
   ],
+  'title.dispatch_failed': [
+    'Dispatch failed',
+    '派发执行失败',
+    '派發執行失敗',
+    'Ошибка отправки',
+    'فشل الإرسال',
+  ],
   'title.not_delivered': [
     'Not delivered to session',
     '未能投递至会话',
@@ -113,6 +120,13 @@ const labels: Record<string, [string, string, string, string, string]> = {
     '任務已取消，但先前的派發仍無確認回執；操作前請先核對相關工作階段。',
     'Задача отменена, но для более ранней отправки всё ещё нет подтверждения доставки. Проверьте сеанс перед действием.',
     'أُلغيت المهمة، لكن إرسالًا سابقًا ما يزال بلا إيصال مؤكد. تحقّق من الجلسة قبل المتابعة.',
+  ],
+  'summary.dispatch_failed': [
+    'The daemon confirmed the dispatch failed and did not complete. Re-check status before deciding next steps.',
+    '守护进程已确认本次派发失败且未完成，请重新核对状态后再决定下一步。',
+    '守護程序已確認本次派發失敗且未完成，請重新核對狀態後再決定下一步。',
+    'Демон подтвердил, что отправка не удалась и не завершилась. Повторно проверьте статус перед следующим шагом.',
+    'أكّد الخادم الخفي أن الإرسال فشل ولم يكتمل. أعد التحقق من الحالة قبل تحديد الخطوة التالية.',
   ],
   'summary.not_delivered': [
     'The dispatch did not reach the target session. Review history or re-check status before deciding next steps.',

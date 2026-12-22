@@ -183,6 +183,7 @@ export function InboxScheduler({
   onDismissBriefing,
   onRefreshSessions,
   onOpenSession,
+  resolveOpenSessionCwd,
   onSelectedCaseChange,
   onViewContextChange,
   onStatusChange,
@@ -197,6 +198,7 @@ export function InboxScheduler({
   onDismissBriefing?: () => void;
   onRefreshSessions?: () => void;
   onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onSelectedCaseChange?: (item: DaemonInboxCase | undefined) => void;
   onViewContextChange?: (bucket: Bucket, visibleCount: number) => void;
   onStatusChange?: (status: DaemonInboxAgentStatus | undefined) => void;
@@ -490,6 +492,20 @@ export function InboxScheduler({
     });
   }
 
+  function recheckCase(workspaceId: string, id: string) {
+    void run(async (signal) => {
+      const selected = await client.getInboxCase(id, signal);
+      if (signal.aborted) return;
+      setDetail((current) =>
+        current &&
+        current.case.workspaceId === workspaceId &&
+        current.case.id === id
+          ? selected
+          : current,
+      );
+    });
+  }
+
   if (!open && !view && !notice) return null;
 
   const caseList = (
@@ -658,8 +674,9 @@ export function InboxScheduler({
       <InboxCaseOutcomeCard
         detail={detail}
         busy={busy}
-        onRecheck={() => openCase(detail.case.id)}
+        onRecheck={() => recheckCase(detail.case.workspaceId, detail.case.id)}
         onOpenSession={onOpenSession}
+        resolveOpenSessionCwd={resolveOpenSessionCwd}
       />
       <InboxCaseProgress item={detail.case} history={detail.history} />
     </div>

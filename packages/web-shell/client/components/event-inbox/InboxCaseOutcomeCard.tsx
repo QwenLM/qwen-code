@@ -18,6 +18,7 @@ export interface InboxCaseOutcomeCardProps {
   detail: DaemonInboxCaseDetail;
   busy?: boolean;
   onOpenSession?: (workspaceId: string, sessionId: string) => void;
+  resolveOpenSessionCwd?: (workspaceId: string) => string | undefined;
   onRecheck?: () => void;
 }
 
@@ -39,6 +40,7 @@ export function InboxCaseOutcomeCard({
   detail,
   busy = false,
   onOpenSession,
+  resolveOpenSessionCwd,
   onRecheck,
 }: InboxCaseOutcomeCardProps) {
   const { t } = useI18n();
@@ -58,11 +60,17 @@ export function InboxCaseOutcomeCard({
       ? 'summary.delivery_uncertain_cancelled'
       : `summary.${outcome.kind}`;
   const evidencedSessionId = outcome.evidencedSessionId;
-  const canOpenSession = Boolean(evidencedSessionId && onOpenSession);
+  const openSession =
+    evidencedSessionId &&
+    onOpenSession &&
+    (!resolveOpenSessionCwd ||
+      Boolean(resolveOpenSessionCwd(detail.case.workspaceId)))
+      ? () => onOpenSession(detail.case.workspaceId, evidencedSessionId)
+      : undefined;
   const hasFacts = Boolean(
     evidencedSessionId || durationText !== undefined || outcome.attempts > 0,
   );
-  const hasActions = Boolean(onRecheck || canOpenSession);
+  const hasActions = Boolean(onRecheck || openSession);
 
   return (
     <section
@@ -127,16 +135,14 @@ export function InboxCaseOutcomeCard({
               {label('recheck')}
             </Button>
           )}
-          {evidencedSessionId && onOpenSession && (
+          {openSession && (
             <Button
               type="button"
               size="xs"
               variant="outline"
               className={styles.actionButton}
               disabled={busy}
-              onClick={() =>
-                onOpenSession(detail.case.workspaceId, evidencedSessionId)
-              }
+              onClick={openSession}
             >
               {label('openSession')}
             </Button>

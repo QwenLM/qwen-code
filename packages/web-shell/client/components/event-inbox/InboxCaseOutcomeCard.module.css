@@ -91,7 +91,7 @@
 .badgeOk {
   border-color: color-mix(in srgb, #16a34a 35%, var(--border));
   background: color-mix(in srgb, #16a34a 14%, transparent);
-  color: color-mix(in srgb, #22c55e 62%, var(--foreground));
+  color: var(--foreground);
 }
 
 .badgeInfo {
@@ -115,7 +115,7 @@
 .badgeError {
   border-color: color-mix(in srgb, var(--destructive) 45%, var(--border));
   background: color-mix(in srgb, var(--destructive) 14%, transparent);
-  color: var(--destructive);
+  color: var(--foreground);
 }
 
 .summary {

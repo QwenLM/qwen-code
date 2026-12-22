@@ -12,7 +12,6 @@ import type {
 import { describe, expect, it } from 'vitest';
 import {
   classifyInboxCaseOutcome,
-  countCaseAnomalies,
   formatOutcomeDuration,
 } from './inbox-case-outcome';
 
@@ -446,6 +445,43 @@ describe('classifyInboxCaseOutcome', () => {
     });
   });
 
+  it('resolves cancelled intent or receipt_unknown via dispatch_failed without delivery uncertainty', () => {
+    const cancelledAfterIntent = classifyInboxCaseOutcome(
+      makeCase({ state: 'cancelled', sessionId: 'worker-1', attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('cancelled', 'cancel', 50_000),
+        entry('cancelled', 'dispatch_failed', 60_000),
+      ],
+    );
+    expect(cancelledAfterIntent).toMatchObject({
+      kind: 'dispatch_failed',
+      severity: 'error',
+      isTerminal: true,
+      isAnomaly: true,
+      latestReason: 'dispatch_failed',
+      finishedAt: 75_000,
+    });
+    expect(cancelledAfterIntent.evidencedSessionId).toBeUndefined();
+
+    const unknownThenFailed = classifyInboxCaseOutcome(
+      makeCase({ state: 'awaiting_user', sessionId: 'worker-1', attempts: 1 }),
+      [
+        entry('dispatching', 'intent', 20_000),
+        entry('awaiting_user', 'receipt_unknown', 30_000),
+        entry('awaiting_user', 'dispatch_failed', 60_000),
+      ],
+    );
+    expect(unknownThenFailed).toMatchObject({
+      kind: 'dispatch_failed',
+      severity: 'error',
+      isTerminal: false,
+      isAnomaly: true,
+      latestReason: 'dispatch_failed',
+    });
+    expect(unknownThenFailed.evidencedSessionId).toBeUndefined();
+  });
+
   it('classifies readonly_diagnosis_ready as readonly_diagnosed with strict receipt proof for handler', () => {
     const diagnosed = classifyInboxCaseOutcome(
       makeCase({
@@ -564,32 +600,6 @@ describe('classifyInboxCaseOutcome', () => {
     expect(skewed.durationMs).toBeUndefined();
     expect(skewed.attempts).toBe(0);
     expect(skewed.evidencedSessionId).toBeUndefined();
-  });
-});
-
-describe('countCaseAnomalies', () => {
-  it('counts only cases classified as anomalous', () => {
-    expect(countCaseAnomalies([])).toBe(0);
-    const items: DaemonInboxCase[] = [
-      makeCase({ id: 'ok-wait', state: 'awaiting_user', attempts: 1 }),
-      makeCase({ id: 'ok-run', state: 'running', attempts: 1 }),
-      makeCase({
-        id: 'ok-dismiss',
-        state: 'completed',
-        attempts: 0,
-        decision: { ...baseDecision, action: 'dismiss_event' },
-      }),
-      makeCase({ id: 'ok-cancel', state: 'cancelled', attempts: 0 }),
-      makeCase({ id: 'anom-retry', state: 'awaiting_user', attempts: 2 }),
-      makeCase({ id: 'anom-run', state: 'running', attempts: 3 }),
-      makeCase({
-        id: 'anom-unverified',
-        state: 'completed',
-        attempts: 1,
-        decision: { ...baseDecision, action: 'dispatch_playbook' },
-      }),
-    ];
-    expect(countCaseAnomalies(items)).toBe(3);
   });
 });
 

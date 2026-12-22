@@ -16,6 +16,7 @@ export type InboxCaseOutcomeKind =
   | 'cancelled'
   | 'readonly_diagnosed'
   | 'delivery_uncertain'
+  | 'dispatch_failed'
   | 'not_delivered'
   | 'needs_attention_retry'
   | 'in_progress'
@@ -43,6 +44,7 @@ const DELIVERY_REASONS = new Set([
   'receipt_unknown',
   'receipt',
   'not_delivered',
+  'dispatch_failed',
   'bound',
   'late_receipt',
 ]);
@@ -163,6 +165,7 @@ function resolveEvidencedSessionId(
         currentDelivery &&
         (currentDelivery.reason === 'receipt_unknown' ||
           currentDelivery.reason === 'not_delivered' ||
+          currentDelivery.reason === 'dispatch_failed' ||
           currentDelivery.reason === 'intent')
       ) {
         return undefined;
@@ -213,6 +216,7 @@ function resolveEvidencedSessionId(
         entry &&
         (entry.reason === 'redirect' ||
           entry.reason === 'not_delivered' ||
+          entry.reason === 'dispatch_failed' ||
           entry.reason === 'receipt_unknown')
       ) {
         return undefined;
@@ -314,6 +318,20 @@ export function classifyInboxCaseOutcome(
       ...(durationMs !== undefined ? { durationMs } : {}),
       attempts,
       latestReason: unresolvedUnknown?.reason ?? currentDelivery?.reason,
+      ...(verifiedAt !== undefined ? { verifiedAt } : {}),
+      ...(finishedAt !== undefined ? { finishedAt } : {}),
+    };
+  }
+
+  if (currentDelivery?.reason === 'dispatch_failed') {
+    return {
+      kind: 'dispatch_failed',
+      severity: 'error',
+      isTerminal,
+      isAnomaly: true,
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      attempts,
+      latestReason: 'dispatch_failed',
       ...(verifiedAt !== undefined ? { verifiedAt } : {}),
       ...(finishedAt !== undefined ? { finishedAt } : {}),
     };
@@ -448,16 +466,6 @@ export function classifyInboxCaseOutcome(
     ...(lastEntry?.reason ? { latestReason: lastEntry.reason } : {}),
     ...(verifiedAt !== undefined ? { verifiedAt } : {}),
   };
-}
-
-export function countCaseAnomalies(items: readonly DaemonInboxCase[]): number {
-  let count = 0;
-  for (const item of items) {
-    if (classifyInboxCaseOutcome(item).isAnomaly) {
-      count += 1;
-    }
-  }
-  return count;
 }
 
 export function formatOutcomeDuration(

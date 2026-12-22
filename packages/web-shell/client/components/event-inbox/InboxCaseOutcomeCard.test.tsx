@@ -374,6 +374,73 @@ describe('InboxCaseOutcomeCard', () => {
     expect(screen.queryByRole('button', { name: 'Open session' })).toBeNull();
   });
 
+  it('hides Open session when the workspace cannot resolve to a visible trusted cwd', () => {
+    const onOpenSession = vi.fn();
+    const detail = makeDetail(
+      { state: 'completed', sessionId: 'worker-1', attempts: 1 },
+      [
+        {
+          at: 20_000,
+          state: 'running',
+          reason: 'receipt',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 90_000,
+          state: 'verifying',
+          reason: 'verify',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 135_000,
+          state: 'completed',
+          reason: 'completed',
+          decisionId: baseDecision.id,
+        },
+      ],
+    );
+
+    const { unmount } = renderCard({
+      detail,
+      onOpenSession,
+      resolveOpenSessionCwd: () => undefined,
+    });
+    expect(screen.queryByRole('button', { name: 'Open session' })).toBeNull();
+    unmount();
+
+    const resolveOpenSessionCwd = vi.fn(() => '/repo/alpha');
+    renderCard({ detail, onOpenSession, resolveOpenSessionCwd });
+    expect(resolveOpenSessionCwd).toHaveBeenCalledWith('ws-alpha');
+    fireEvent.click(screen.getByRole('button', { name: 'Open session' }));
+    expect(onOpenSession).toHaveBeenCalledWith('ws-alpha', 'worker-1');
+  });
+
+  it('renders dispatch_failed distinct from not_delivered and never offers Open session', () => {
+    const detail = makeDetail(
+      { state: 'cancelled', sessionId: 'worker-1', attempts: 1 },
+      [
+        {
+          at: 20_000,
+          state: 'dispatching',
+          reason: 'intent',
+          decisionId: baseDecision.id,
+        },
+        {
+          at: 135_000,
+          state: 'cancelled',
+          reason: 'dispatch_failed',
+          decisionId: baseDecision.id,
+        },
+      ],
+    );
+    renderCard({ detail, onRecheck: vi.fn() });
+    const card = screen.getByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('dispatch_failed');
+    expect(card.getAttribute('data-outcome-severity')).toBe('error');
+    expect(screen.getByText('Dispatch failed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Open session' })).toBeNull();
+  });
+
   it('renders zero action buttons on clean cancelled case when onRecheck is omitted', () => {
     const { container } = renderCard({
       detail: makeDetail({ state: 'cancelled', attempts: 0 }),

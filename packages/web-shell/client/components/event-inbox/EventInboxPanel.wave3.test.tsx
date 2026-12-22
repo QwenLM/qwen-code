@@ -37,6 +37,15 @@ const mocks = vi.hoisted(() => ({
         { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
       ],
       features: ['session_live_state'],
+    } as {
+      workspaceCwd: string;
+      workspaces: Array<{
+        id: string;
+        cwd: string;
+        primary?: boolean;
+        trusted: boolean;
+      }>;
+      features: string[];
     },
   },
 }));
@@ -133,6 +142,39 @@ vi.mock('./EventInboxSidePane', () => ({
 
 import { EventInboxPanel } from './EventInboxPanel';
 
+function makeBetaVerified(): DaemonInboxCaseDetail {
+  const beta = makeCase('done-beta', {
+    workspaceId: 'beta',
+    state: 'completed',
+    sessionId: 'worker-done-beta',
+    attempts: 1,
+    title: 'Beta Done PR',
+  });
+  return {
+    case: beta,
+    history: [
+      {
+        at: 10_000,
+        state: 'running',
+        reason: 'receipt',
+        decisionId: 'dec-done-beta-3',
+      },
+      {
+        at: 60_000,
+        state: 'verifying',
+        reason: 'verify',
+        decisionId: 'dec-done-beta-3',
+      },
+      {
+        at: 121_000,
+        state: 'completed',
+        reason: 'completed',
+        decisionId: 'dec-done-beta-3',
+      },
+    ],
+  };
+}
+
 function makeCase(
   id: string,
   overrides: Partial<DaemonInboxCase> = {},
@@ -169,6 +211,13 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
     vi.clearAllMocks();
     window.localStorage.removeItem(PREFERENCE_SIGNALS_STORAGE_KEY);
     mocks.scopedSessions = [];
+    mocks.outerConnection.capabilities = {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+      ],
+      features: ['session_live_state'],
+    };
     vi.stubGlobal(
       'ResizeObserver',
       class {
@@ -451,5 +500,210 @@ describe('EventInboxPanel Wave 3 integration (S11 / S12)', () => {
         { name: 'Open session' },
       ),
     ).toBeNull();
+  });
+
+  it('hides Open session on a locked panel when the case belongs to another visible workspace', async () => {
+    const onOpenSession = vi.fn();
+    mocks.outerConnection.capabilities = {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'beta', cwd: '/repo/beta', trusted: true },
+      ],
+      features: ['session_live_state'],
+    };
+    const detail = makeBetaVerified();
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [] } : { items: [detail.case] },
+    );
+    mockClient.getInboxCase.mockResolvedValue(detail);
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel
+            includeOtherWorkspaces
+            workspaceCwd="/repo/alpha"
+            onOpenSession={onOpenSession}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Beta Done PR/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(card.getAttribute('data-outcome-kind')).toBe('verified_completed');
+    expect(
+      within(card).queryByRole('button', { name: 'Open session' }),
+    ).toBeNull();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  async function expectBetaOpenSessionHidden(
+    workspaces: Array<{
+      id: string;
+      cwd: string;
+      primary?: boolean;
+      trusted: boolean;
+    }>,
+  ) {
+    mocks.outerConnection.capabilities.workspaces = workspaces;
+    const detail = makeBetaVerified();
+    const onOpenSession = vi.fn();
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [] } : { items: [detail.case] },
+    );
+    mockClient.getInboxCase.mockResolvedValue(detail);
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel
+            includeOtherWorkspaces
+            onOpenSession={onOpenSession}
+          />
+        </I18nProvider>,
+      );
+    });
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Beta Done PR/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    expect(
+      within(card).queryByRole('button', { name: 'Open session' }),
+    ).toBeNull();
+    expect(onOpenSession).not.toHaveBeenCalled();
+  }
+
+  it('hides Open session when the case workspace is unregistered', async () => {
+    await expectBetaOpenSessionHidden([
+      { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+    ]);
+  });
+
+  it('hides Open session when the case workspace is untrusted', async () => {
+    await expectBetaOpenSessionHidden([
+      { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+      { id: 'beta', cwd: '/repo/beta', trusted: false },
+    ]);
+  });
+
+  it('opens a cross-workspace trusted handler session when the panel is unlocked', async () => {
+    const onOpenSession = vi.fn();
+    mocks.outerConnection.capabilities = {
+      workspaceCwd: '/repo/alpha',
+      workspaces: [
+        { id: 'alpha', cwd: '/repo/alpha', primary: true, trusted: true },
+        { id: 'beta', cwd: '/repo/beta', trusted: true },
+      ],
+      features: ['session_live_state'],
+    };
+    const detail = makeBetaVerified();
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [] } : { items: [detail.case] },
+    );
+    mockClient.getInboxCase.mockResolvedValue(detail);
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel
+            includeOtherWorkspaces
+            onOpenSession={onOpenSession}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Beta Done PR/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    fireEvent.click(within(card).getByRole('button', { name: 'Open session' }));
+    expect(onOpenSession).toHaveBeenCalledWith(
+      'worker-done-beta',
+      '/repo/beta',
+    );
+  });
+
+  it('keeps the detail closed when a pending recheck resolves after navigating back', async () => {
+    const verified = makeCase('done-1', {
+      state: 'completed',
+      sessionId: 'worker-done-1',
+      title: 'Verified Done PR',
+      attempts: 1,
+    });
+    const detail: DaemonInboxCaseDetail = {
+      case: verified,
+      history: [
+        {
+          at: 10_000,
+          state: 'running',
+          reason: 'receipt',
+          decisionId: 'dec-done-1-3',
+        },
+        {
+          at: 60_000,
+          state: 'verifying',
+          reason: 'verify',
+          decisionId: 'dec-done-1-3',
+        },
+        {
+          at: 121_000,
+          state: 'completed',
+          reason: 'completed',
+          decisionId: 'dec-done-1-3',
+        },
+      ],
+    };
+    mockClient.listInboxCases.mockImplementation(
+      async ({ state }: { state?: string }) =>
+        state === 'awaiting_user' ? { items: [] } : { items: [verified] },
+    );
+    let resolveRecheck: ((value: DaemonInboxCaseDetail) => void) | undefined;
+    const recheckResponse = new Promise<DaemonInboxCaseDetail>((resolve) => {
+      resolveRecheck = resolve;
+    });
+    mockClient.getInboxCase
+      .mockResolvedValueOnce(detail)
+      .mockReturnValueOnce(recheckResponse);
+
+    await act(async () => {
+      render(
+        <I18nProvider language="en">
+          <EventInboxPanel includeOtherWorkspaces onOpenSession={vi.fn()} />
+        </I18nProvider>,
+      );
+    });
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Completed' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: /Verified Done PR/ }),
+    );
+    const card = await screen.findByTestId('inbox-case-outcome-card');
+    fireEvent.click(
+      within(card).getByRole('button', { name: 'Re-check status' }),
+    );
+    await waitFor(() =>
+      expect(mockClient.getInboxCase.mock.calls.length).toBe(2),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'back' }));
+    expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull();
+
+    await act(async () => {
+      resolveRecheck?.(detail);
+      await recheckResponse;
+    });
+    expect(screen.queryByTestId('inbox-case-outcome-card')).toBeNull();
+    expect(
+      screen.getByRole('button', { name: /Verified Done PR/ }),
+    ).toBeTruthy();
   });
 });
