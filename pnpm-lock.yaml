@@ -99,6 +99,9 @@ importers:
       '@qwen-code/sdk-protocol':
         specifier: workspace:*
         version: link:packages/sdk-protocol
+      '@qwen-code/serve':
+        specifier: workspace:*
+        version: link:packages/serve
       '@qwen-code/web-shell':
         specifier: workspace:*
         version: link:packages/web-shell

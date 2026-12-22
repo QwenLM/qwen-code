@@ -164,6 +164,9 @@ function resolveFile(target) {
   return undefined;
 }
 
+/** The `.ts` file a `.js` specifier target names, whether it exists or not. */
+const sourceName = (target) => target.replace(/\.(?:[cm]?js|jsx)$/, '') + '.ts';
+
 const STUB_RE =
   /^export \* from '(@qwen-code\/(?:serve|settings)\/[^']+)';\s*$/m;
 /** The specifier a re-export stub left by an earlier move points at. */
@@ -194,6 +197,7 @@ const VI_METHODS = new Set([
 /** Every statically named module specifier, with the literal's position. */
 function findSpecifiers(sf) {
   const found = [];
+  const mockedImports = new Set();
   const add = (kind, lit) => {
     if (
       lit &&
@@ -221,16 +225,22 @@ function findSpecifiers(sf) {
     else if (ts.isCallExpression(node)) {
       const callee = node.expression;
       const first = node.arguments[0];
-      if (callee.kind === ts.SyntaxKind.ImportKeyword)
-        add('dynamic-import', first);
-      else if (ts.isIdentifier(callee) && callee.text === 'require')
+      if (callee.kind === ts.SyntaxKind.ImportKeyword) {
+        if (!mockedImports.has(node)) add('dynamic-import', first);
+      } else if (ts.isIdentifier(callee) && callee.text === 'require')
         add('require', first);
       else if (ts.isPropertyAccessExpression(callee)) {
         const obj = callee.expression;
         const name = callee.name.text;
-        if (ts.isIdentifier(obj) && obj.text === 'vi' && VI_METHODS.has(name))
-          add(`vi.${name}`, first);
-        else if (
+        if (ts.isIdentifier(obj) && obj.text === 'vi' && VI_METHODS.has(name)) {
+          // `vi.mock(import('./x.js'), ...)` names the module to mock too.
+          const imported =
+            first &&
+            ts.isCallExpression(first) &&
+            first.expression.kind === ts.SyntaxKind.ImportKeyword;
+          if (imported) mockedImports.add(first);
+          add(`vi.${name}`, imported ? first.arguments[0] : first);
+        } else if (
           ts.isIdentifier(obj) &&
           obj.text === 'require' &&
           name === 'resolve'
@@ -343,15 +353,26 @@ function newSpecifier(file, spec, kind) {
   }
   if (!text.startsWith('.')) return undefined;
 
-  const target = posix.join(posix.dirname(file), text);
-  const targetFile = resolveFile(target);
+  let target = posix.join(posix.dirname(file), text);
+  let targetFile = resolveFile(target);
+  if (!targetFile && isUnder(file, NEW) && !existsSync(target)) {
+    // Git moved the file in a merge, but an import the branch had added to it
+    // still counts from the old directory.
+    const oldFile = isUnder(file, SUPPORT)
+      ? CLI_SRC + file.slice(SUPPORT.length)
+      : OLD + file.slice(NEW.length);
+    const oldTarget = posix.join(posix.dirname(oldFile), text);
+    if (resolveFile(oldTarget) || movedSupport.has(sourceName(oldTarget))) {
+      target = oldTarget;
+      targetFile = resolveFile(oldTarget);
+    }
+  }
 
   // Where the target ends up, keeping the specifier's own extension.
   let newTarget = target;
   if (isUnder(target, OLD)) newTarget = NEW + target.slice(OLD.length);
   else {
-    const oldFile =
-      targetFile ?? target.replace(/\.(?:[cm]?js|jsx)$/, '') + '.ts';
+    const oldFile = targetFile ?? sourceName(target);
     const dest = moveMap.get(oldFile) ?? movedSupport.get(oldFile);
     if (dest)
       newTarget = posix.join(posix.dirname(dest), posix.basename(target));
@@ -437,23 +458,21 @@ function isAnchor(node, names, sf) {
   );
 }
 
-let cliDirSet;
-const cliDirs = () => {
-  if (!cliDirSet) {
-    cliDirSet = new Set();
+let dirSet;
+/** Whether `path` is a tracked file or directory of the CLI or of serve. */
+const exists = (path) => {
+  if (!dirSet) {
+    dirSet = new Set();
     for (const f of allTracked) {
-      if (!isUnder(f, 'packages/cli')) continue;
-      for (
-        let d = posix.dirname(f);
-        d !== 'packages/cli';
-        d = posix.dirname(d)
-      ) {
-        if (cliDirSet.has(d)) break;
-        cliDirSet.add(d);
+      if (!isUnder(f, 'packages/cli') && !isUnder(f, 'packages/serve'))
+        continue;
+      for (let d = posix.dirname(f); d !== 'packages'; d = posix.dirname(d)) {
+        if (dirSet.has(d)) break;
+        dirSet.add(d);
       }
     }
   }
-  return cliDirSet;
+  return tracked.has(path) || dirSet.has(path);
 };
 
 const plainString = (n) =>
@@ -564,13 +583,14 @@ function pathLiteralEdits(file, sf) {
     if (plainString(node) && !handled.has(node)) {
       const m = /^(\.\/)?(src\/[\w@./-]*?)(\/?)$/.exec(node.text);
       const target = m && posix.join('packages/cli', m[2]);
+      const fromOld = target && isUnder(target, OLD);
+      const dest = fromOld
+        ? NEW + target.slice(OLD.length)
+        : (moveMap.get(target) ?? target);
+      // On a branch that merged the move, the file is in the new directory.
       if (
-        target &&
-        (tracked.has(target) || (isUnder(target, OLD) && cliDirs().has(target)))
+        fromOld ? exists(target) || exists(dest) : target && tracked.has(target)
       ) {
-        const dest = isUnder(target, OLD)
-          ? NEW + target.slice(OLD.length)
-          : (moveMap.get(target) ?? target);
         let rel = posix.relative('packages/serve', dest);
         if (m[1] && !rel.startsWith('.')) rel = './' + rel;
         rel += m[3];
@@ -638,6 +658,7 @@ const supportNames = [...supportFiles, ...movedSupport.keys()].map((f) =>
 );
 const mayReference = (file, source) =>
   moveMap.has(file) ||
+  isUnder(file, NEW) ||
   source.includes('serve') ||
   supportNames.some((n) => source.includes(n));
 

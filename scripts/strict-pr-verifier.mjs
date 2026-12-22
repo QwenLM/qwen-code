@@ -712,7 +712,7 @@ async function withScratchEnv(fn) {
   }
 }
 
-function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
+export function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (!scratchEnv?.HOME) {
     throw new Error('Scratch HOME is required for package commands.');
   }
@@ -729,7 +729,7 @@ function buildPackageEnv(pkgRel, scratchEnv, baseEnv = process.env) {
   if (pkgRel === 'packages/web-shell') {
     opts.push('--no-experimental-webstorage');
   }
-  if (pkgRel === 'packages/cli') {
+  if (pkgRel === 'packages/cli' || pkgRel === 'packages/serve') {
     opts.push('--max-old-space-size=6144');
   }
   if (opts.length > 0) {
