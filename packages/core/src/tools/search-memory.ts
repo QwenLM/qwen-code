@@ -93,9 +93,13 @@ class SearchMemoryToolInvocation extends BaseToolInvocation<
     const preCallBodyPresentVersions = new Map(bodyPresentVersions);
     const preCallBodyCoverage = structuredClone(bodyCoverage);
     const preCallExhaustedBodyRefs = new Set(exhaustedBodyRefs);
+    const reads = new Set<string>();
     let result: SearchMemoryToolResult;
     try {
       result = await executeSearchMemory(this.params, {
+        ...(this.params.mode !== 'explore' && {
+          onBodyRead: (file: string) => reads.add(file),
+        }),
         projectRoot: this.config.getProjectRoot(),
         projectMemoryOwner: this.config.getProjectMemoryOwner?.(),
         abortSignal: signal,
@@ -207,6 +211,8 @@ class SearchMemoryToolInvocation extends BaseToolInvocation<
       }
     });
     const content = JSON.stringify(result, null, 2);
+    for (const file of reads)
+      memoryManager.usage?.record(this.config, file, 'read');
     return {
       llmContent: content,
       ...codeModeFields(() => result),

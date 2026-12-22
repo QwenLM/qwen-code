@@ -7,6 +7,13 @@
 // Traduccions en català per al CLI de Qwen Code per Jordi Mas i Hernàndez <jmas@softcatala.org>
 
 export default {
+  Usage: 'Ús',
+  Account: 'Compte',
+  'Subscription plan': 'Pla de subscripció',
+  'Remaining credits': 'Crèdits restants',
+  'Credits exhausted': 'Crèdits esgotats',
+  'Estimated weekly reset': 'Reinici setmanal previst',
+  'Weekly reset': 'Reinici setmanal',
   user: 'usuari',
   assistant: 'assistent',
   thinking: 'raonament',
@@ -149,7 +156,6 @@ export default {
   Auth: 'Autenticació',
   Model: 'Model',
   'Fast Model': 'Model ràpid',
-  'Agent Loop': 'Bucle agent',
   Sandbox: 'Entorn aïllat',
   'Session ID': 'ID de sessió',
   'Base URL': 'Base URL',
@@ -246,6 +252,8 @@ export default {
     'No es pot retrocedir a un torn que ha estat comprimit. Prova amb un torn més recent.',
   'Cannot rewind the conversation to this turn: it no longer matches the model history (for example, after a retry). Try a more recent turn.':
     "No es pot retrocedir la conversa a aquest torn: ja no correspon a l'historial del model (per exemple, després d'un reintent). Prova amb un torn més recent.",
+  'Cannot safely restore {{files}}. The files changed or their history is incomplete.':
+    'No es pot restaurar {{files}} de manera segura. Els fitxers han canviat o tenen un historial incomplet.',
   'File restore is unavailable for this turn (no captured file changes, or this turn predates the current session).':
     'La restauració de fitxers no està disponible per a aquest torn (no s’han capturat canvis, o aquest torn és anterior a la sessió actual).',
   '(+{{insertions}} -{{deletions}} in {{count}} file)':
@@ -2006,8 +2014,10 @@ export default {
     '(Useu les fletxes ↑ ↓ per navegar, Return per seleccionar, Ctrl+C per sortir)\n',
   'Switch to plan mode or exit plan mode':
     'Canviar al mode de planificació o sortir del mode de planificació',
-  'Set how hard reasoning-capable models think ({{tiers}}); mapped and clamped per provider.':
-    'Defineix la intensitat de raonament dels models compatibles ({{tiers}}); mapejada i limitada segons el proveïdor.',
+  'Set the reasoning effort for the current model.':
+    'Defineix la intensitat de raonament del model actual.',
+  'The current model does not expose reasoning effort tiers.':
+    'El model actual no permet triar el nivell de raonament.',
   'Exited plan mode. Previous approval mode restored.':
     "S'ha sortit del mode de planificació. S'ha restaurat el mode d'aprovació anterior.",
   'Enabled plan mode. The agent will analyze and plan without executing tools.':
@@ -2483,6 +2493,8 @@ export default {
   'toolDisplayName.ExitWorktree': "Surt de l'arbre de treball",
   'toolDisplayName.Workflow': 'Flux de treball',
   'toolDisplayName.ReadMcpResource': 'Llegeix recurs MCP',
+  'toolDisplayName.McpEvents': 'Consulta esdeveniments MCP',
+  'toolDisplayName.SubscribeMcpEvent': 'Subscriu-te a un esdeveniment MCP',
 
   // ============================================================================
   // Ordres noves i noves cadenes

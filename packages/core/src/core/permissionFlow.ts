@@ -28,11 +28,57 @@ import {
   buildPermissionCheckContext,
   evaluatePermissionRules,
 } from './permission-helpers.js';
-import { parseRule } from '../permissions/rule-parser.js';
-import type { PermissionDecision } from '../permissions/types.js';
+import { PermissionManager } from '../permissions/permission-manager.js';
+import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
+import type {
+  PermissionCheckContext,
+  PermissionDecision,
+} from '../permissions/types.js';
 import type { ToolCallConfirmationDetails } from '../tools/tools.js';
 
 export type PermissionFlowPermission = PermissionDecision;
+
+export function createSessionPermissionManager(
+  config: Config,
+): PermissionManager {
+  if (!config.permissionsAllowOnly.length) return new PermissionManager(config);
+
+  // File operations inside a command never reach evaluatePermissionFlow as
+  // separate calls. Keep the old deny rules for those operations alone, using
+  // the same command matching as user rules (including Monitor and heredocs).
+  const writes = new PermissionManager({
+    getPermissionsAllow: () => [],
+    getPermissionsAsk: () => [],
+    getPermissionsDeny: () => [...config.permissionsAllowOnly],
+    getProjectRoot: () => config.getProjectRoot(),
+    getCwd: () => config.getCwd(),
+  });
+  writes.initialize();
+  const deniedWrite = (ctx: PermissionCheckContext) =>
+    ctx.command !== undefined && SHELL_TOOL_NAMES.has(ctx.toolName)
+      ? writes.findMatchingDenyRule(ctx)
+      : undefined;
+
+  class UnattendedPermissionManager extends PermissionManager {
+    override hasRelevantRules(ctx: PermissionCheckContext): boolean {
+      return super.hasRelevantRules(ctx) || !!deniedWrite(ctx);
+    }
+
+    override async evaluate(
+      ctx: PermissionCheckContext,
+    ): Promise<PermissionDecision> {
+      return deniedWrite(ctx) ? 'deny' : super.evaluate(ctx);
+    }
+
+    override findMatchingDenyRule(
+      ctx: PermissionCheckContext,
+    ): string | undefined {
+      return super.findMatchingDenyRule(ctx) ?? deniedWrite(ctx);
+    }
+  }
+
+  return new UnattendedPermissionManager(config);
+}
 
 export function canUsePortableApproval(
   config: Config,
@@ -146,6 +192,17 @@ export async function evaluatePermissionFlow(
     pmCtx,
     requiresUserInteraction,
   };
+
+  // A one-shot run has nobody to approve a write. Decide here, where every
+  // agent's calls pass, because subagents can run in a more permissive mode
+  // than the session. Memory agents still get `allow` for their own folders.
+  if (
+    (effectivePermission === 'ask' || effectivePermission === 'default') &&
+    config.permissionsAllowOnly?.includes(toolName)
+  ) {
+    result.finalPermission = 'deny';
+    result.denyMessage = `Tool "${toolName}" was not run: it needs the user's confirmation, which this non-interactive run cannot ask for, so calling it again will be declined the same way. Tell the user what you could not do.`;
+  }
 
   // Add deny message if denied
   if (finalPermission === 'deny') {

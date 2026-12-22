@@ -439,7 +439,6 @@ describe('shared-pool test timeout', () => {
     'packages/channels/weixin',
     'packages/chrome-extension',
     'packages/qwen',
-    'packages/serve',
     'packages/settings',
     'packages/web-shell',
   ] as const;
@@ -453,6 +452,7 @@ describe('shared-pool test timeout', () => {
   const OFF_POOL_PINNED: Readonly<Record<string, number>> = {
     'packages/cli': 15_000,
     'packages/core': 15_000,
+    'packages/serve': 15_000,
   };
 
   async function expectOffPoolCeilings() {
@@ -816,8 +816,8 @@ describe('autofix-gate per-file ceiling floor', () => {
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const guarded = [
     'packages/cli/src/ui/auth/SubscriptionDialog.test.tsx',
-    'packages/cli/src/serve/server/session-pr-refresh.test.ts',
-    'packages/cli/src/serve/managed-runtime-terminal.test.ts',
+    'packages/serve/src/server/session-pr-refresh.test.ts',
+    'packages/serve/src/managed-runtime-terminal.test.ts',
     'packages/core/src/hooks/file-changed-watcher.test.ts',
   ];
   it('keeps the tuned suites from overriding the granted testTimeout', () => {

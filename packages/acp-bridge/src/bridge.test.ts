@@ -47,19 +47,19 @@ import {
   WorkspaceMismatchError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
-import { SessionRetirementLedger } from './session-retirement.js';
+import { SessionRetirementLedger } from './session/session-retirement.js';
 import {
   DAEMON_OWNED_STANDALONE_CREATION_KEY,
   SCHEDULED_TASK_RUN_SOURCE_ID_PREFIX,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
   SESSION_SOURCE_META_KEY,
-} from './session-source.js';
+} from './session/session-source.js';
 import {
   classifyTurnErrorKind,
   extractErrorMessage,
   extractErrorCode,
 } from './bridge.js';
-import { NdJsonQueueLimitError } from './ndJsonStream.js';
+import { NdJsonQueueLimitError } from './channel/ndJsonStream.js';
 import { BridgeClient } from './bridgeClient.js';
 import {
   BridgeChannelClosedError,
@@ -71,23 +71,23 @@ import {
 import {
   EXTERNAL_TOOL_GUARD_READY_META_KEY,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
-} from './externalToolGuard.js';
-import type { ChannelFactory } from './channel.js';
+} from './permission/externalToolGuard.js';
+import type { ChannelFactory } from './channel/channel.js';
 import type {
   BridgeOptions,
   BridgeFreshSessionAdmissionContext,
   BridgeRuntimeEpochSource,
   BridgeTelemetry,
 } from './bridgeOptions.js';
-import { createInMemoryChannel } from './inMemoryChannel.js';
-import { createTranscriptHookLifecycleUpdate } from './transcript-replay.js';
+import { createInMemoryChannel } from './channel/inMemoryChannel.js';
+import { createTranscriptHookLifecycleUpdate } from './replay/transcript-replay.js';
 import {
   EventBus,
   DEFAULT_RING_MAX_BYTES,
   MAX_RING_MAX_BYTES,
   type BridgeEvent,
 } from './eventBus.js';
-import { TurnBoundaryCompactionEngine } from './compactionEngine.js';
+import { TurnBoundaryCompactionEngine } from './replay/compactionEngine.js';
 import {
   ACTIVE_WORK_HEARTBEAT_INTERVAL_MS,
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -131,8 +131,8 @@ import {
   CHANNEL_LIVENESS_INTERVAL_MS,
   CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   CHANNEL_LIVENESS_TIMEOUT_CODE,
-} from './channel-liveness.js';
-import { sampleChannelProcess } from './channel-process-sample.js';
+} from './channel/channel-liveness.js';
+import { sampleChannelProcess } from './channel/channel-process-sample.js';
 import {
   ApprovalMode,
   SESSION_ARTIFACT_PERSISTENCE_VERSION,
@@ -170,14 +170,14 @@ import {
 import {
   SessionArtifactAuthorizationError,
   SessionArtifactStore,
-} from './sessionArtifacts.js';
-import { SessionAttachmentStore } from './sessionAttachments.js';
-import { MultiClientPermissionMediator } from './permissionMediator.js';
+} from './session/sessionArtifacts.js';
+import { SessionAttachmentStore } from './session/sessionAttachments.js';
+import { MultiClientPermissionMediator } from './permission/permissionMediator.js';
 
 // The wiring tests below control the process snapshot deterministically;
 // every other test in this file runs channels without a pid, where the real
 // sampler returns undefined anyway.
-vi.mock('./channel-process-sample.js', () => ({
+vi.mock('./channel/channel-process-sample.js', () => ({
   sampleChannelProcess: vi.fn(() => undefined),
 }));
 
@@ -1024,6 +1024,7 @@ describe('createAcpSessionBridge', () => {
       ).toEqual({
         'qwen.goalProposals': true,
         'qwen.asyncUserQuestions': true,
+        'qwen.structuredQuestions': true,
         'qwen.mcpAppHost': true,
         'qwen.modRows': ['AssistantMessage', 'Thinking'],
       });
@@ -1516,6 +1517,43 @@ describe('createAcpSessionBridge', () => {
       );
       // Partially applying it would have cleared the hold.
       expect(bridge.activeWork).toBe(true);
+
+      await bridge.shutdown();
+    });
+
+    it('emits the detach reason when a detached session closes unheld', async () => {
+      // The automatic paths pass no `closeOpts`, so
+      // `reason: opts.closeReason` inside `closeIfChildUnheld` is the only
+      // source of the emitted reason there. Observe it through the lifecycle
+      // hook: subscribing to the session would pin it as a watched Session and
+      // skip the close-on-last-detach path entirely.
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const removed: Array<{ sessionId: string; reason: string }> = [];
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        sessionReapIntervalMs: 0,
+        sessionLifecycle: (event) => {
+          if (event.type === 'removed')
+            removed.push({ sessionId: event.sessionId, reason: event.reason });
+        },
+      });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      await sendActiveWorkSnapshot(handle, 1, [
+        { sessionId: session.sessionId, holds: [] },
+      ]);
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.waitFor(() =>
+        expect(
+          removed.find((entry) => entry.sessionId === session.sessionId),
+        ).toBeDefined(),
+      );
+      expect(
+        removed.find((entry) => entry.sessionId === session.sessionId)?.reason,
+      ).toBe('last_client_detached');
 
       await bridge.shutdown();
     });
@@ -30631,6 +30669,9 @@ describe('createAcpSessionBridge', () => {
         displayName: 'Fix login button on mobile',
         titleSource: 'auto',
       });
+      expect(bridge.getSessionSummary(session.sessionId).displayName).toBe(
+        'Fix login button on mobile',
+      );
       abort.abort();
       await bridge.shutdown();
     });
@@ -32245,13 +32286,69 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       await bridge.closeSession(session.sessionId);
+      // The count verifies removal from the session map. The drain and
+      // `session_closed` assertion verify the separate event-bus teardown.
+      expect(bridge.sessionCount).toBe(0);
       await drain;
 
-      expect(bridge.sessionCount).toBe(0);
       const closedEvent = events.find((e) => e.type === 'session_closed');
       expect(closedEvent).toBeDefined();
       expect((closedEvent?.data as { reason: string }).reason).toBe(
         'client_close',
+      );
+
+      await bridge.shutdown();
+    });
+
+    it('closes the session when a conditional close finds no active work', async () => {
+      const handle = makeChannel({
+        initializeImpl: () => activeWorkInitializeResponse(),
+        extMethodImpl: activeWorkCloseImpl,
+      });
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+      const events: BridgeEvent[] = [];
+      const abort = new AbortController();
+      const collecting = (async () => {
+        for await (const ev of bridge.subscribeEvents(session.sessionId, {
+          signal: abort.signal,
+        }))
+          events.push(ev);
+      })();
+      await new Promise((r) => setImmediate(r));
+
+      await bridge.closeSession(session.sessionId, undefined, {
+        closeIfUnheld: true,
+        reason: 'scheduled_task_deleted',
+      });
+      // A granted close must publish `session_closed` on the bus. Waiting for
+      // that event is what makes a bus left open observable; the
+      // `sessionCount` assertion below cannot stand in for it, because the
+      // teardown deletes from `byId` before it closes the bus.
+      await vi.waitFor(() =>
+        expect(events.some((e) => e.type === 'session_closed')).toBe(true),
+      );
+      abort.abort();
+      await collecting;
+
+      expect(bridge.sessionCount).toBe(0);
+      expect(
+        handle.agent.extMethodCalls.filter(
+          (call) =>
+            call.method === SERVE_CONTROL_EXT_METHODS.sessionClose &&
+            call.params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true,
+        ),
+      ).toHaveLength(1);
+      // Pins the wire-level reason on the explicit path. This case cannot
+      // witness the `reason: opts.closeReason` hand-off in
+      // `closeIfChildUnheld`: the spread of `closeOpts` already carries the
+      // same literal, so dropping the hand-off leaves this green. The
+      // automatic paths (no `closeOpts`) are where it is the only source.
+      const closedEvent = events.find((e) => e.type === 'session_closed');
+      expect(closedEvent).toBeDefined();
+      expect((closedEvent?.data as { reason: string }).reason).toBe(
+        'scheduled_task_deleted',
       );
 
       await bridge.shutdown();
@@ -32343,10 +32440,7 @@ describe('createAcpSessionBridge', () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
         loadSessionImpl: () => lateRestore.promise,
-        extMethodImpl: (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({
         sessionScope: 'thread',
@@ -32399,10 +32493,7 @@ describe('createAcpSessionBridge', () => {
     it('atomically refuses a required-idle close until active work settles', async () => {
       const handle = makeChannel({
         initializeImpl: () => activeWorkInitializeResponse(),
-        extMethodImpl: async (method) =>
-          method === SERVE_CONTROL_EXT_METHODS.sessionClose
-            ? { closed: true, holds: [] }
-            : {},
+        extMethodImpl: activeWorkCloseImpl,
       });
       const bridge = makeBridge({ channelFactory: async () => handle.channel });
       const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
@@ -33164,7 +33255,10 @@ describe('createAcpSessionBridge', () => {
 
         expect(
           bridge.initializeSessionTitle?.(sessionId, 'First prompt'),
-        ).toEqual({ displayName: undefined });
+        ).toEqual({ displayName: 'First prompt' });
+        expect(bridge.getSessionSummary(sessionId).displayName).toBe(
+          'First prompt',
+        );
         await vi.waitFor(() => expect(titleUpdates).toHaveLength(1));
         expect(titleUpdates[0]).toEqual({
           sessionId,
@@ -33408,12 +33502,13 @@ describe('createAcpSessionBridge', () => {
       await new Promise((r) => setImmediate(r));
 
       const pr = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...pr, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr,
       });
 
-      expect(effective.prs).toEqual([pr]);
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([pr]);
+      expect(effective.prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
         (e) =>
@@ -33421,7 +33516,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof pr> }).prs).toEqual([pr]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33453,14 +33549,15 @@ describe('createAcpSessionBridge', () => {
       bridge.seedSessionPrs?.(session.sessionId, [persisted]);
 
       const fresh = { number: 9517, url: 'https://github.com/o/r/pull/9517' };
+      const bound = { ...fresh, source: 'create' as const };
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: fresh,
       });
 
-      expect(effective.prs).toEqual([persisted, fresh]);
+      expect(effective.prs).toEqual([persisted, bound]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
         persisted,
-        fresh,
+        bound,
       ]);
       await new Promise((r) => setImmediate(r));
       const metaEvent = events.find(
@@ -33469,10 +33566,8 @@ describe('createAcpSessionBridge', () => {
           (e.data as { prs?: unknown }).prs !== undefined,
       );
       expect(metaEvent).toBeDefined();
-      expect((metaEvent?.data as { prs: Array<typeof fresh> }).prs).toEqual([
-        persisted,
-        fresh,
-      ]);
+      const eventPrs = (metaEvent?.data as { prs: unknown[] }).prs;
+      expect(eventPrs).toEqual([persisted, bound]);
 
       await bridge.closeSession(session.sessionId);
       await drain;
@@ -33493,7 +33588,9 @@ describe('createAcpSessionBridge', () => {
         { number: 1, url: 'https://github.com/o/r/pull/1' },
       ]);
 
-      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([bound]);
+      expect(bridge.getSessionSummary(session.sessionId).prs).toEqual([
+        { ...bound, source: 'create' },
+      ]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33692,7 +33789,9 @@ describe('createAcpSessionBridge', () => {
       const effective = bridge.updateSessionMetadata(session.sessionId, {
         pr: prB,
       });
-      expect(effective.prs).toEqual([prA, prB]);
+      const boundA = { ...prA, source: 'create' as const };
+      const boundB = { ...prB, source: 'create' as const };
+      expect(effective.prs).toEqual([boundA, boundB]);
 
       const prA2 = {
         number: 9500,
@@ -33701,7 +33800,7 @@ describe('createAcpSessionBridge', () => {
       const rebound = bridge.updateSessionMetadata(session.sessionId, {
         pr: prA2,
       });
-      expect(rebound.prs).toEqual([prB, prA2]);
+      expect(rebound.prs).toEqual([boundB, { ...prA2, source: 'create' }]);
 
       await bridge.closeSession(session.sessionId);
       await bridge.shutdown();
@@ -33773,6 +33872,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: prUrl,
           state: 'open',
+          source: 'create',
           role: 'fix',
           activity: daemonActivity,
         },
@@ -33819,6 +33919,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33872,6 +33973,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517?v=2',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
@@ -33915,7 +34017,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/repo-b/o/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/repo-b/o/pull/9517',
+          source: 'create',
+        },
       ]);
       expect(bridge.getSessionSummary(session.sessionId).prs).toEqual(
         effective.prs,
@@ -34007,6 +34113,7 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
           issues,
         },
       ]);
@@ -34053,9 +34160,14 @@ describe('createAcpSessionBridge', () => {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'open',
+          source: 'create',
           issues: seeded,
         },
-        { number: 9501, url: 'https://github.com/o/r/pull/9501' },
+        {
+          number: 9501,
+          url: 'https://github.com/o/r/pull/9501',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34121,6 +34233,7 @@ describe('createAcpSessionBridge', () => {
           number: 9517,
           url: 'https://github.com/o/r/pull/9517',
           state: 'merged',
+          source: 'create',
         },
       ]);
       expect(bridge.getSessionCatalogVersion().revision).toBe(before + 2);
@@ -34159,7 +34272,11 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 5, url: 'https://github.com/repo-b/r/pull/5' },
+        {
+          number: 5,
+          url: 'https://github.com/repo-b/r/pull/5',
+          source: 'create',
+        },
       ]);
 
       await bridge.closeSession(session.sessionId);
@@ -34194,11 +34311,16 @@ describe('createAcpSessionBridge', () => {
       });
 
       expect(effective.prs).toEqual([
-        { number: 9517, url: 'https://github.com/o/r/pull/9517' },
+        {
+          number: 9517,
+          url: 'https://github.com/o/r/pull/9517',
+          source: 'create',
+        },
         {
           number: 9500,
           url: 'https://github.com/o/r/pull/9500',
           state: 'merged',
+          source: 'create',
         },
       ]);
 
@@ -37206,7 +37328,14 @@ describe('preheat', () => {
             workspaceCwd: WS_A,
             initialized: true,
             discoveryState: 'completed',
-            servers: [{ name: 'aone', mcpStatus: 'connected' }],
+            servers: [
+              { name: 'aone', mcpStatus: 'connected' },
+              {
+                name: 'generated-ui',
+                mcpStatus: 'connected',
+                configOrigin: 'bundled',
+              },
+            ],
           };
         }
         if (
@@ -37246,6 +37375,11 @@ describe('preheat', () => {
           }),
         ]),
       );
+      expect(
+        firstHandle.agent.extMethodCalls.filter(
+          (call) => call.params['serverName'] === 'generated-ui',
+        ),
+      ).toEqual([]);
 
       await vi.advanceTimersByTimeAsync(50);
       await expect(status).resolves.toMatchObject({

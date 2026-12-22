@@ -2870,6 +2870,18 @@ class ManagedWorkspaceAdmissionTest {
         }
     }
 
+    // The dispatcher trusts this gate and does not read the worktree again after its claim.
+    @ParameterizedTest
+    @ValueSource(strings = {"PREPARING", "FAILED", "BLOCKED", "REMOVING", "REMOVED"})
+    void everyUnreadyWorktreeGatesTheClaim(String state) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        var admission = boundServiceWithWorkingHarness().submitTurn(tenant, "actor-a", "initial", session,
+                List.of(new InputBlock("text", "go")));
+        persistWorktree(tenant, session, state);
+        assertThat(store.claimTurn(tenant, session, admission.turnId(), "owner", Duration.ofSeconds(30))).isEmpty();
+    }
+
     @Test
     void worktreePreparationGatesDispatchButPreservesCancellation() throws Exception {
         String tenant = UUID.randomUUID().toString();

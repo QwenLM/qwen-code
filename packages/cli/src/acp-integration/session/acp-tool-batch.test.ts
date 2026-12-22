@@ -182,7 +182,6 @@ describe('runAcpToolBatch', () => {
   let log: Array<[string, unknown]>;
   let host: AcpToolBatchHost;
   let requestPermission: ReturnType<typeof vi.fn>;
-  const isEventBusAgentLoopEnabled = vi.fn();
   const getToolOutputBatchBudget = vi.fn();
   const recordToolResult = vi.fn();
   const recordCompletedToolCall = vi.fn();
@@ -369,7 +368,6 @@ describe('runAcpToolBatch', () => {
           config: host.ctx.config,
           signal: abort.signal,
           deferRecording: true,
-          useEventBus: false,
           onModelEvent: () => {},
         },
       );
@@ -418,6 +416,59 @@ describe('runAcpToolBatch', () => {
       }
     },
   );
+
+  it('passes the selected single-choice label to the batch confirmation', async () => {
+    const questions = [
+      {
+        header: 'Color',
+        question: 'Which color?',
+        options: [
+          { label: 'Red', description: 'Warm' },
+          { label: 'Blue', description: 'Cool' },
+        ],
+      },
+    ];
+    const request = { ...read, name: 'ask_user_question', args: { questions } };
+    host.requestPermission = async ({ options }) => ({
+      outcome: {
+        outcome: 'selected',
+        optionId: options.find((option) => option.name === 'Blue')!.optionId,
+      },
+    });
+    const confirmed = deferred<void>();
+    const onConfirm = vi.fn(async () => confirmed.resolve());
+    batch.run = async () => {
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'awaiting_approval',
+          request,
+          tool: { kind: 'think' },
+          invocation,
+          confirmationDetails: {
+            type: 'ask_user_question',
+            title: 'Color',
+            questions,
+            onConfirm,
+          },
+        },
+      ]);
+      await confirmed.promise;
+      return { parts: [] };
+    };
+
+    await runAcpToolBatch(host, {
+      requests: [request],
+      loop,
+      signal: new AbortController().signal,
+      duplicates: { handled: new Map(), responded: new Set() },
+    });
+    expect(onConfirm).toHaveBeenCalledWith(
+      ToolConfirmationOutcome.ProceedOnce,
+      {
+        answers: { '0': 'Blue' },
+      },
+    );
+  });
 
   it('uses form elicitation for ask_user_question in shared-loop batches and falls back on non-abort error', async () => {
     const question: ToolCallRequestInfo = {
@@ -492,9 +543,8 @@ describe('runAcpToolBatch', () => {
     requestPermission.mockResolvedValueOnce({
       outcome: {
         outcome: 'selected',
-        optionId: ToolConfirmationOutcome.ProceedOnce,
+        optionId: ToolConfirmationOutcome.Cancel,
       },
-      answers: { '0': 'Polling' },
     });
     const fallbackConfirmed = deferred<void>();
     const fallbackOnConfirm = vi.fn(async () => {
@@ -528,9 +578,15 @@ describe('runAcpToolBatch', () => {
 
     expect(requestElicitation).toHaveBeenCalledTimes(2);
     expect(requestPermission).toHaveBeenCalledOnce();
+    expect(requestPermission).toHaveBeenCalledWith(
+      expect.objectContaining({
+        options: [expect.objectContaining({ kind: 'reject_once' })],
+      }),
+      expect.any(AbortSignal),
+    );
     expect(fallbackOnConfirm).toHaveBeenCalledWith(
-      ToolConfirmationOutcome.ProceedOnce,
-      { answers: { '0': 'Polling' } },
+      ToolConfirmationOutcome.Cancel,
+      { cancelMessage: 'Tool "ask_user_question" was canceled by the user.' },
     );
   });
 
@@ -538,7 +594,6 @@ describe('runAcpToolBatch', () => {
     batch.execute = undefined;
     recordToolResult.mockClear();
     recordCompletedToolCall.mockClear();
-    isEventBusAgentLoopEnabled.mockReturnValue(false);
     getToolOutputBatchBudget.mockReturnValue(Number.POSITIVE_INFINITY);
     log = [];
     const record =
@@ -556,7 +611,6 @@ describe('runAcpToolBatch', () => {
       getApprovalMode: () => 'default',
       setApprovalMode: vi.fn(),
       getLlmClient: () => ({ recordCompletedToolCall }),
-      isEventBusAgentLoopEnabled,
       getToolOutputBatchBudget,
     };
     host = {
@@ -603,7 +657,6 @@ describe('runAcpToolBatch', () => {
     requests: ToolCallRequestInfo[],
     signal: AbortSignal,
   ) {
-    isEventBusAgentLoopEnabled.mockReturnValue(true);
     const client = {
       async *sendMessageStream() {
         for (const request of requests) {
@@ -623,7 +676,6 @@ describe('runAcpToolBatch', () => {
         config: host.ctx.config,
         signal,
         deferRecording: false,
-        useEventBus: true,
         onModelEvent: () => {},
       },
     );
@@ -741,12 +793,6 @@ describe('runAcpToolBatch', () => {
       );
       expect(events()).toContainEqual(['error', undefined]);
       expect(recordToolResult).toHaveBeenCalledTimes(1);
-      // This cancellation settles with a recorded response, so it takes the
-      // fallback path that reads the kernel switch for the 'acp' surface; a
-      // wrong-but-valid label there must red this, not pass silently.
-      const kernelCalls = isEventBusAgentLoopEnabled.mock.calls;
-      expect(kernelCalls.length).toBeGreaterThan(0);
-      expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
     } finally {
       confirmation.resolve();
       await running;

@@ -48,7 +48,9 @@ Worker boot 的 storage 描述仍使用原有字段。先升级同库所有注�
 
 显式登记为 `workspace` 时，外部 Files 供应方及生命周期能力就绪后，列表才将该 Workspace 标记为可创建会话。
 能力不可用时，属主仍可查看已登记的 Workspace。公开 API 和 WebShell 的创建入口都会规范化所选目录，
-并在创建会话前拒绝父目录段。挂载根 `.` 及其下已存在的子目录均可使用。
+并在创建会话前拒绝父目录段。挂载根 `.` 及其下受校验的子目录均可使用；在 `workspace`
+隔离的外部 Worker 上，`installContext` 会按需创建 `mountRoot` 下缺失的子目录，同时保持
+严格的目录围栏与禁止符号链接穿越校验（见[共享外部工作区子目录设计](2026-12-21-external-workspace-shared-subdirectories.zh-CN.md)）。
 Broker 以挂载根、Workspace 代次与能力摘要识别运行绑定，因此不同目录下的会话可以共用一台 Worker。
 Worker 在安装会话上下文时从实际挂载验证目录。关闭会话仅释放自身的运行引用，其他会话可继续使用该 Worker。
 退役已注册的存储绑定时，Broker 验证原 Worker 的身份并取得其停止回执。正在执行的文件操作必须完成并获确认，Worker 才能回证停止。

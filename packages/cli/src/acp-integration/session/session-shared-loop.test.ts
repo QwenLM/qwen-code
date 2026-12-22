@@ -45,8 +45,6 @@ import { runAgentLoop } from '@qwen-code/qwen-code-core/core/agent-loop.js';
 import { CANCEL_SETTLEMENT_CAP_MS } from '@qwen-code/qwen-code-core/event-bus/conversation.js';
 import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 
-import * as agentLoopRollout from '@qwen-code/qwen-code-core/config/agent-loop-rollout.js';
-
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 
 import type { Content, FunctionCall, Part } from '@google/genai';
@@ -69,7 +67,7 @@ import { SPEAK_TO_USER_TOOL_NAME } from '../live/live-speak-to-user.js';
 describe('Session', () => {
   setupSessionTests();
 
-  describe.each([false, true])('shared loop round (kernel=%s)', (kernel) => {
+  describe('shared loop round', () => {
     type RoundEvent = core.ServerLlmStreamEvent;
 
     beforeEach(() => {
@@ -77,16 +75,14 @@ describe('Session', () => {
     });
 
     afterEach(() => {
-      // Each round ran in its own `runAgentLoop` call, on the kernel when on.
+      // Each round ran in its own `runAgentLoop` call.
       for (const [options] of vi.mocked(runAgentLoop).mock.calls) {
-        expect(options).toMatchObject({ maxRounds: 1, useEventBus: kernel });
+        expect(options).toMatchObject({ maxRounds: 1 });
       }
     });
 
     /** Streams each round's events from LlmClient, then empty rounds. */
     function useSharedRounds(...rounds: RoundEvent[][]) {
-      mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-      mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
       agentTelemetry.getActiveInteractionSpan.mockReturnValue(
         agentTelemetry.span,
       );
@@ -485,13 +481,6 @@ describe('Session', () => {
       expect(result.stopReason).toBe('end_turn');
       expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
       expect(send).toHaveBeenCalledOnce();
-      // The kernel getter's ACP reads must pass 'acp', so a wrong label
-      // at any of the three ACP kernel sites is caught.
-      const kernelCalls = (
-        mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-      ).mock.calls;
-      expect(kernelCalls.length).toBeGreaterThan(0);
-      expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
       expect(send.mock.calls[0][3]).toMatchObject({
         type: core.SendMessageType.UserQuery,
         userTurn: {
@@ -2458,8 +2447,6 @@ describe('Session', () => {
           [Part[], AbortSignal, string, Record<string, unknown>]
         > = [];
         let pushCount = 0;
-        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(true);
-        mockConfig.isEventBusAgentLoopEnabled = vi.fn().mockReturnValue(kernel);
         agentTelemetry.getActiveInteractionSpan.mockReturnValue(
           agentTelemetry.span,
         );
@@ -2522,7 +2509,6 @@ describe('Session', () => {
           );
 
       it('runs a cron fire as a Cron round and records its prompt once sent', async () => {
-        const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
         fireCron('nightly report');
         const sends = automaticRounds((index) =>
           index === 1 ? [text('cron result'), finished()] : [finished()],
@@ -2547,18 +2533,6 @@ describe('Session', () => {
         );
         await vi.waitFor(() => expect(agentText()).toContain('cron result'));
         expect(mockChat.sendMessageStream).not.toHaveBeenCalled();
-        // The kernel getter's ACP reads must pass 'acp', so a wrong label
-        // at any of the three ACP kernel sites is caught.
-        const kernelCalls = (
-          mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(kernelCalls.length).toBeGreaterThan(0);
-        expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // Both the primary prompt and the cron turn must log the acp entry
-        // marker; deleting the cron-tick site drops this from 2 to 1.
-        expect(entrySpy).toHaveBeenCalledTimes(2);
-        expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-        entrySpy.mockRestore();
       });
 
       it('records a cron prompt before the response its round records', async () => {
@@ -2793,7 +2767,6 @@ describe('Session', () => {
       });
 
       it('runs a background notification as a Notification round and shows its response once', async () => {
-        const entrySpy = vi.spyOn(agentLoopRollout, 'logAgentLoopEntry');
         const sends = automaticRounds(() => [
           text('agent '),
           text('done'),
@@ -2842,18 +2815,6 @@ describe('Session', () => {
         ).toEqual(['agent done', '']);
         // Not streamed piece by piece as a prompt's response is.
         expect(agentText()).not.toContain('agent ');
-        // The kernel getter's ACP reads must pass 'acp', so a wrong label
-        // at any of the three ACP kernel sites is caught.
-        const kernelCalls = (
-          mockConfig.isEventBusAgentLoopEnabled as ReturnType<typeof vi.fn>
-        ).mock.calls;
-        expect(kernelCalls.length).toBeGreaterThan(0);
-        expect(kernelCalls.every(([surface]) => surface === 'acp')).toBe(true);
-        // Only the notification turn runs here (no primary prompt), so the
-        // entry marker fires exactly once — at the notification site.
-        expect(entrySpy).toHaveBeenCalledTimes(1);
-        expect(entrySpy).toHaveBeenCalledWith(mockConfig, 'acp');
-        entrySpy.mockRestore();
       });
 
       it('ends a notification turn that loop protection stopped as partial', async () => {

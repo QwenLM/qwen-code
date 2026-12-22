@@ -43,9 +43,6 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     `Refreshing PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Refresh failed. Showing the previous snapshot.',
-  'sidebar.sessionPrActionsMenu': 'PR actions',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `Actions for PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'Update branch',
   'sidebar.sessionPrUpdatingBranch': 'Updating…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -60,7 +57,6 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     'Merging the base branch on GitHub triggers a new CI run and may dismiss existing approvals depending on repository rules.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'Update branch',
   'sidebar.sessionPrDismissReview': 'Dismiss review…',
-  'sidebar.sessionPrDismissReviewMenu': 'Dismiss requested changes…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `Dismiss requested changes on PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -122,6 +118,10 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
     'This pull request has merge conflicts that must be resolved before merging.',
   'sidebar.sessionPrMergeBlockedHint':
     'Merge rules or checks are not yet satisfied. Direct merge may be rejected by GitHub; consider enabling auto-merge instead.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Auto-merge is unavailable in this state — merge now or wait for those checks to finish.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Required merge rules are satisfied, but some non-required checks are still running or failed. Enable auto-merge to add this pull request to the base branch merge queue.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Commit title (optional)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -129,6 +129,8 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrMergeCommitMessageLabel': 'Commit description (optional)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Optional extended commit message…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Preview truncated at 4,000 characters; leave unchanged to use GitHub’s full default message.',
   'sidebar.sessionPrMergeNow': 'Merge now',
   'sidebar.sessionPrMerging': 'Merging…',
   'sidebar.sessionPrMergeSucceeded': 'Pull request merged.',
@@ -245,8 +247,6 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRefreshingFor': (v) =>
     `正在刷新 PR #${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed': '刷新失败，仍显示上一份快照。',
-  'sidebar.sessionPrActionsMenu': 'PR 操作',
-  'sidebar.sessionPrActionsMenuFor': (v) => `PR #${v?.['number'] ?? ''} 操作`,
   'sidebar.sessionPrUpdateBranch': '更新分支',
   'sidebar.sessionPrUpdatingBranch': '正在更新…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -260,7 +260,6 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     '在 GitHub 上合并目标分支会触发新一轮 CI，并可能因仓库规则使现有批准失效。',
   'sidebar.sessionPrUpdateBranchConfirmAction': '确认更新',
   'sidebar.sessionPrDismissReview': '解除修改请求…',
-  'sidebar.sessionPrDismissReviewMenu': '解除修改请求…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `解除 PR #${v?.['number'] ?? ''} 的修改请求`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -313,11 +312,17 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
     '此 PR 存在合并冲突，请先解决冲突后再合并。',
   'sidebar.sessionPrMergeBlockedHint':
     '合并规则或检查尚未全部满足，直接合并可能被 GitHub 拒绝，可改用自动合并。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。此状态下无法使用自动合并，你可以立即合并，或等待这些检查完成。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必需的合并规则已满足，但仍有非必需检查正在运行或失败。可开启自动合并将本 PR 加入目标分支的合并队列。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': '提交标题（可选）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空则使用 GitHub 默认标题',
   'sidebar.sessionPrMergeCommitMessageLabel': '提交说明（可选）',
   'sidebar.sessionPrMergeCommitMessagePlaceholder': '可选的详细提交说明…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    '预览已在 4,000 字符处截断；保持未修改将使用 GitHub 完整默认说明。',
   'sidebar.sessionPrMergeNow': '立即合并',
   'sidebar.sessionPrMerging': '正在合并…',
   'sidebar.sessionPrMergeSucceeded': 'PR 已合并。',
@@ -425,9 +430,6 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     `Обновление PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrRefreshFailed':
     'Не удалось обновить. Показан предыдущий снимок.',
-  'sidebar.sessionPrActionsMenu': 'Действия с PR',
-  'sidebar.sessionPrActionsMenuFor': (v) =>
-    `Действия с PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrUpdateBranch': 'Обновить ветку',
   'sidebar.sessionPrUpdatingBranch': 'Обновление…',
   'sidebar.sessionPrUpdateBranchFor': (v) =>
@@ -442,7 +444,6 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'Слияние базовой ветки на GitHub запустит новые проверки CI и может сбросить текущие одобрения в зависимости от правил репозитория.',
   'sidebar.sessionPrUpdateBranchConfirmAction': 'Обновить ветку',
   'sidebar.sessionPrDismissReview': 'Снять замечания…',
-  'sidebar.sessionPrDismissReviewMenu': 'Снять запрос правок…',
   'sidebar.sessionPrDismissReviewTitle': (v) =>
     `Снять запрос правок для PR №${v?.['number'] ?? ''}`,
   'sidebar.sessionPrDismissReviewDesc':
@@ -501,6 +502,10 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'В PR есть конфликты слияния; разрешите их перед слиянием.',
   'sidebar.sessionPrMergeBlockedHint':
     'Не все проверки или правила слияния выполнены. Прямое слияние может быть отклонено GitHub — попробуйте включить автослияние.',
+  'sidebar.sessionPrMergeUnstableHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Автослияние в этом состоянии недоступно — можно слить сейчас или дождаться их завершения.',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    'Обязательные правила слияния выполнены, но некоторые необязательные проверки ещё идут или завершились с ошибкой. Включите автослияние, чтобы добавить этот PR в очередь слияния целевой ветки.',
   'sidebar.sessionPrMergeHeadLabel': (v) => `Коммит ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': 'Заголовок коммита (необязательно)',
   'sidebar.sessionPrMergeCommitTitlePlaceholder':
@@ -509,6 +514,8 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
     'Описание коммита (необязательно)',
   'sidebar.sessionPrMergeCommitMessagePlaceholder':
     'Дополнительное описание коммита…',
+  'sidebar.sessionPrMergeCommitMessageTruncatedHint':
+    'Предпросмотр обрезан на 4 000 символах; оставьте без изменений, чтобы использовать полное сообщение GitHub по умолчанию.',
   'sidebar.sessionPrMergeNow': 'Слить сейчас',
   'sidebar.sessionPrMerging': 'Слияние…',
   'sidebar.sessionPrMergeSucceeded': 'PR успешно слит.',

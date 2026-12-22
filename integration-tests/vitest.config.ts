@@ -7,6 +7,7 @@
 import { defineConfig } from 'vitest/config';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { caseTimings } from './case-timings.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const timeoutMinutes = Number(process.env['TB_TIMEOUT_MINUTES'] || '5');
@@ -79,7 +80,7 @@ export default defineConfig({
     // fails at the ceiling the suite already enforces.
     hookTimeout: testTimeoutMs,
     globalSetup: './globalSetup.ts',
-    reporters: ['default'],
+    reporters: ['default', ...caseTimings(process.env['QWEN_E2E_TIMINGS'])],
     include: ['**/*.test.ts'],
     exclude: [
       '**/installed/**',

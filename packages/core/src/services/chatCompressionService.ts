@@ -1980,6 +1980,7 @@ export class ChatCompressionService {
     let extraHistory: Content[] = [];
     let canCalculateNewTokenCount = false;
     let restorationTokenCount = 0;
+    let retryOverhead = 0;
 
     if (!isSummaryEmpty) {
       const transcriptPath = await opts.getExistingTranscriptPath?.();
@@ -2148,6 +2149,7 @@ export class ChatCompressionService {
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
+        !opts.prepareRetry &&
         !coldInputReduced &&
         typeof compressionInputTokenCount === 'number' &&
         compressionInputTokenCount > 0 &&
@@ -2198,8 +2200,12 @@ export class ChatCompressionService {
           curatedHistory,
           slimmingConfig.imageTokenEstimate,
         );
+        // The recovery turn and the provider's system/tool remainder both
+        // occupy the retry window, even when one is much larger than the other.
+        const retry = opts.prepareRetry?.(extraHistory);
+        retryOverhead = retry?.overhead ?? 0;
         const estimatedNewVisibleTokenCount = estimateContentTokens(
-          extraHistory,
+          retry?.history ?? extraHistory,
           slimmingConfig.imageTokenEstimate,
         );
         if (
@@ -2237,15 +2243,6 @@ export class ChatCompressionService {
       }
     }
 
-    let retryOverhead = 0;
-    if (canCalculateNewTokenCount && opts.prepareRetry) {
-      const retry = opts.prepareRetry(extraHistory);
-      retryOverhead = retry.overhead;
-      newTokenCount = Math.max(
-        newTokenCount,
-        estimateContentTokens(retry.history, slimmingConfig.imageTokenEstimate),
-      );
-    }
     logChatCompression(
       config,
       makeChatCompressionEvent({
