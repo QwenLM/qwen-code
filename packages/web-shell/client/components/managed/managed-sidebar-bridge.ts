@@ -274,6 +274,12 @@ export function buildManagedWorkspaceLabelMap(
   return map;
 }
 
+function foldManagedSearchCase(value: string): string {
+  // The server matches with simple Unicode case folding; JS full lowercase
+  // expands U+0130 to i + combining dot, which would drop server-returned hits.
+  return value.replace(/\u0130/g, 'i').toLowerCase();
+}
+
 export function matchesManagedSearchQuery(
   candidate: {
     sessionId: string;
@@ -284,19 +290,18 @@ export function matchesManagedSearchQuery(
   },
   query: string,
 ): boolean {
-  const normalized = query.trim().toLowerCase();
+  const normalized = foldManagedSearchCase(query.trim());
   if (!normalized) return true;
   if (
-    `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`
-      .toLowerCase()
-      .includes(normalized)
+    foldManagedSearchCase(
+      `${candidate.title} ${candidate.sessionId} ${candidate.workspaceLabel ?? ''} ${candidate.workspaceId ?? ''}`,
+    ).includes(normalized)
   ) {
     return true;
   }
   if (!candidate.snippet) return false;
   const collapsed = normalized.replace(/\s+/g, ' ');
-  return candidate.snippet
-    .toLowerCase()
+  return foldManagedSearchCase(candidate.snippet)
     .replace(/\s+/g, ' ')
     .includes(collapsed);
 }

@@ -109,7 +109,15 @@ function HighlightArchivedSnippet({
   if (start === undefined || end === undefined) return snippet;
   // Keep the highlighted range inside the visible single-line truncation even
   // when the server prefixes the snippet with its full lookbehind budget.
-  const windowStart = Math.max(0, start - SNIPPET_PREFIX_CHARS);
+  let windowStart = Math.max(0, start - SNIPPET_PREFIX_CHARS);
+  // Never slice between a surrogate pair: a lone surrogate renders as U+FFFD.
+  if (
+    windowStart > 0 &&
+    snippet.charCodeAt(windowStart) >= 0xdc00 &&
+    snippet.charCodeAt(windowStart) <= 0xdfff
+  ) {
+    windowStart -= 1;
+  }
   const prefix =
     windowStart > 0
       ? `…${snippet.slice(windowStart, start)}`

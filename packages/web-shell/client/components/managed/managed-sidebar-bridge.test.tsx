@@ -681,6 +681,21 @@ describe('V1 managed sidebar parity (search, archive, workspace filter, rename)'
     ).toEqual(['arch-tr']);
   });
 
+  it('folds dotted capital I to plain i like the server simple case fold', () => {
+    const candidate = { sessionId: 's', title: 'İstanbul plan' };
+    expect(matchesManagedSearchQuery(candidate, 'istanbul')).toBe(true);
+    const session = makeSession('arch-dot', 'Notes', 'ws-alpha', 'archived');
+    const matches = new Map<string, ManagedSessionSearchMatch>([
+      ['arch-dot', { field: 'content', snippet: 'İstanbul rollout' }],
+    ]);
+    expect(
+      filterManagedArchivedSessions([session], {
+        searchQuery: 'istanbul',
+        searchMatches: matches,
+      }).map((s) => s.sessionId),
+    ).toEqual(['arch-dot']);
+  });
+
   it('falls back seamlessly on HTTP 404 with real createJavaManagedAgentProvider in ManagedArchivedSessions', async () => {
     vi.useFakeTimers();
     const requests: Array<{ path: string; body: Record<string, unknown> }> = [];
