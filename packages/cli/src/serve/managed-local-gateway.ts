@@ -270,7 +270,7 @@ export async function startManagedLocalGateway(
     ...options.managedLocalWeb,
     dataDirectory,
     managedOnly: true,
-    ...(options.restartForUpdate ? { localUpdateAvailable: true } : {}),
+    localUpdateAvailable: Boolean(options.restartForUpdate),
   };
   const java = parseManagedLocalJavaUrl(managedWebOptions.javaUrl);
   const qwenCodeVersion =

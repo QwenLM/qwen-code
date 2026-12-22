@@ -62,7 +62,7 @@ macOS 的 JAVA_HOME 通常以 `Contents/Home` 结尾。Java 缺失或版本不�
 JAR 前提示安装/配置错误，Qwen 不会下载 Java。带 Java 版始终使用自己的 Java，payload
 损坏时不会回退本机 Java。
 
-也可使用完整 `qwen-code-managed-local-<platform>-<arch>.tar.gz`，解压后运行
+也可使用完整 `qwen-code-managed-local-<target>` 压缩包（macOS/Linux 为 `.tar.gz`，Windows 为 `.zip`），解压后运行
 `./qwen-code/bin/qwen serve --managed --open`。
 
 前门 daemon 默认监听 `127.0.0.1:4170`。可以用 `--port 0` 选择空闲端口，或指定固定端口。
@@ -204,7 +204,7 @@ Managed UI 中等待批准。
 - 新版本拉起后会自动按 `managed-runtime-manifest.json` 解析/下载匹配的 Java Server JAR
   （若新版尚未发布或离线则回退复用兼容本地缓存），执行 H2 升级前备份与 Flyway 迁移，
   前门重新就绪后 Web Shell 自动刷新到新版本。
-- 同置完整发行包（`qwen-code-managed-local-<target>.tar.gz`，内置 JRE/Runtime）以及显式
+- 同置完整发行包（`qwen-code-managed-local-<target>`，macOS/Linux 为 `.tar.gz`、Windows 为 `.zip`，内置 JRE/Runtime）以及显式
   设置了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR` 的实例仍会提示有新版本可用，但仅展示手动更新
   说明，不会自动覆盖内置 runtime。
 - 外部部署网关 `--managed-web-config` 绝不暴露本地更新接口或按钮。

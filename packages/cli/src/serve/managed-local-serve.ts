@@ -71,6 +71,7 @@ import {
 } from './managed-local-state.js';
 import { captureLogOffset } from './managed-local-storage-doctor.js';
 import { signedManagedHeaders } from './managed-local-web.js';
+import { isWorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 import {
   prewarmServeRuntimeModules,
   runQwenServe,
@@ -365,6 +366,15 @@ export interface ManagedLocalServeDeps {
   restartForUpdate?: (launcher: string) => Promise<void>;
 }
 
+export function managedLocalStandaloneArtifactName(
+  platform: NodeJS.Platform = process.platform,
+  arch: string = process.arch,
+): string {
+  const targetPlatform = platform === 'win32' ? 'win' : platform;
+  const extension = platform === 'win32' ? 'zip' : 'tar.gz';
+  return `qwen-code-managed-local-${targetPlatform}-${arch}.${extension}`;
+}
+
 function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
   managedOnly: boolean | undefined,
@@ -374,12 +384,12 @@ function buildManagedLocalManualUpdateInstructions(
     : 'qwen serve --managed';
   if (source === 'colocated') {
     return (latestVersion: string) => [
-      `Download and extract qwen-code-managed-local-${process.platform}-${process.arch} v${latestVersion}, then restart ${restartCmd}.`,
+      `Download and extract ${managedLocalStandaloneArtifactName()} (v${latestVersion}), then restart ${restartCmd}.`,
     ];
   }
   if (source === 'explicit') {
     return (latestVersion: string) => [
-      `Update Qwen Code and QWEN_MANAGED_LOCAL_RUNTIME_DIR to v${latestVersion}, then restart ${restartCmd}.`,
+      `Update Qwen Code to v${latestVersion}, point QWEN_MANAGED_LOCAL_RUNTIME_DIR at a matching runtime build, then restart ${restartCmd}.`,
     ];
   }
   return undefined;
@@ -532,11 +542,16 @@ export async function runManagedLocalServe(
   });
   const shutdown = (
     code: number,
-    shutdownOptions: { finishProcess?: boolean } = {},
+    shutdownOptions: {
+      finishProcess?: boolean;
+      abortOnFrontDoorCloseError?: boolean;
+    } = {},
   ): Promise<void> => {
     const finishProcess = shutdownOptions.finishProcess ?? true;
+    const abortOnFrontDoorCloseError =
+      shutdownOptions.abortOnFrontDoorCloseError ?? false;
     closing ??= (async () => {
-      shutdownAbort.abort();
+      if (!abortOnFrontDoorCloseError) shutdownAbort.abort();
       let exitCode = code;
       const cleanup = async (action: () => Promise<unknown>) => {
         try {
@@ -548,7 +563,27 @@ export async function runManagedLocalServe(
           );
         }
       };
-      await cleanup(async () => frontDoor?.close());
+      let frontDoorError: unknown;
+      try {
+        await frontDoor?.close();
+      } catch (error) {
+        frontDoorError = error;
+        exitCode = 1;
+        writeStderrLine(
+          `Managed shutdown: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (abortOnFrontDoorCloseError && frontDoorError !== undefined) {
+        const listenerStillOpen = frontDoor?.server?.listening === true;
+        if (
+          isWorktreeRetentionFlushError(frontDoorError) ||
+          listenerStillOpen
+        ) {
+          closing = undefined;
+          throw frontDoorError;
+        }
+      }
+      shutdownAbort.abort();
       // Wait for any in-flight channel startup to finish stopping its partial
       // children, then stop running managed channel adapters while the Java
       // control plane is still serving /internal/managed-channels/v1 so each
@@ -1233,7 +1268,7 @@ export async function runManagedLocalServe(
         ...launcherBaseEnv,
         ...Object.fromEntries(scrubbedDatabaseEnv),
       };
-      let updateShutdownStarted = false;
+      let updateTeardownStarted = false;
       const baseRestarter = createDaemonUpdateRestarter({
         argv: deps.updateRestartArgv,
         env: restartEnv,
@@ -1244,8 +1279,11 @@ export async function runManagedLocalServe(
           if (closing) {
             throw new Error('Managed server is already shutting down');
           }
-          updateShutdownStarted = true;
-          await shutdown(0, { finishProcess: false });
+          await shutdown(0, {
+            finishProcess: false,
+            abortOnFrontDoorCloseError: true,
+          });
+          updateTeardownStarted = true;
         },
       });
       if (baseRestarter) {
@@ -1258,8 +1296,9 @@ export async function runManagedLocalServe(
           } catch (error) {
             // If this update restart already tore down the front door and
             // children before execve() threw, resolve `finished` so the CLI
-            // exits instead of hanging.
-            if (updateShutdownStarted) {
+            // exits instead of hanging. An aborted teardown keeps the server
+            // alive so the update route can report the failure.
+            if (updateTeardownStarted) {
               finish(1);
             }
             throw error;

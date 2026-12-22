@@ -15,9 +15,13 @@ import {
   HOSTED_HARNESS_HEALTH_FILENAME,
   HOSTED_HARNESS_HEALTH_FORMAT,
 } from './hosted-harness-health.js';
-import { runManagedLocalServe } from './managed-local-serve.js';
+import {
+  managedLocalStandaloneArtifactName,
+  runManagedLocalServe,
+} from './managed-local-serve.js';
 import type { ManagedLocalState } from './managed-local-state.js';
 import type { ManagedLocalRuntimeSource } from './managed-local-runtime.js';
+import { WorktreeRetentionFlushError } from './server/workspace-shutdown.js';
 
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
@@ -191,6 +195,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       url: `http://127.0.0.1:${port}`,
       port,
       server: Object.assign(new EventEmitter(), {
+        listening: true,
         address: () => ({ port, address: '127.0.0.1', family: 'IPv4' }),
       }),
       close: frontDoorClose,
@@ -286,6 +291,44 @@ describe('runManagedLocalServe update restart wiring', () => {
     // Crucial: finished must NOT resolve before execve replaces the process.
     await new Promise((resolve) => setImmediate(resolve));
     expect(finishedSettled).toBe(false);
+  });
+
+  it('passes --managed-db-password to the restarter via exec env instead of replayed argv', async () => {
+    await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen',
+        databaseUsername: 'qwen',
+        databasePassword: 'cli-db-secret',
+      },
+      {
+        updateRestartArgv: [
+          'serve',
+          '--managed',
+          '--managed-db-password',
+          'cli-db-secret',
+          '--port',
+          '0',
+        ],
+      },
+    );
+    const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    mocks.execve.mockReturnValue(undefined as never);
+    await serveDeps.restartForUpdate!(launcherFile);
+
+    const [, execArgs, execEnv] = mocks.execve.mock.calls[0] as [
+      string,
+      string[],
+      NodeJS.ProcessEnv,
+    ];
+    expect(execArgs).not.toContain('--managed-db-password');
+    expect(execArgs).not.toContain('cli-db-secret');
+    expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe('cli-db-secret');
+    expect(execEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE']).toBeUndefined();
   });
 
   it('wires restartForUpdate for --managed-only and resolves finished with 1 if execve throws after shutdown', async () => {
@@ -391,4 +434,82 @@ describe('runManagedLocalServe update restart wiring', () => {
     expect(mocks.execve).not.toHaveBeenCalled();
     expect(await handle.finished).toBe(0);
   });
+
+  it('aborts update restart without execve, teardown, or exit when frontDoor close hits a worktree retention flush error', async () => {
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+      },
+      {
+        updateRestartArgv: ['serve', '--managed', '--port', '0'],
+      },
+    );
+    const serveDeps = mocks.startWeb.mock.calls[0]![1] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    const retentionError = new WorktreeRetentionFlushError([
+      new Error('worktree ownership flush failed'),
+    ]);
+    frontDoorClose.mockRejectedValueOnce(retentionError);
+    let finishedSettled = false;
+    void handle.finished.then(() => {
+      finishedSettled = true;
+    });
+
+    await expect(serveDeps.restartForUpdate!(launcherFile)).rejects.toBe(
+      retentionError,
+    );
+    expect(mocks.execve).not.toHaveBeenCalled();
+    expect(releaseLock).not.toHaveBeenCalled();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(finishedSettled).toBe(false);
+
+    // A later normal shutdown still works after the aborted restart.
+    await handle.close();
+    expect(await handle.finished).toBe(0);
+    expect(releaseLock).toHaveBeenCalledTimes(1);
+  });
+
+  it('aborts --managed-only update restart when the gateway listener remains open after a close error', async () => {
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: ['serve', '--managed', '--managed-only'],
+      },
+    );
+    const gwOpts = mocks.startGateway.mock.calls[0]![0] as {
+      restartForUpdate?: (launcher: string) => Promise<void>;
+    };
+    const closeError = new Error('gateway listener did not close');
+    frontDoorClose.mockRejectedValueOnce(closeError);
+
+    await expect(gwOpts.restartForUpdate!(launcherFile)).rejects.toBe(
+      closeError,
+    );
+    expect(mocks.execve).not.toHaveBeenCalled();
+    expect(releaseLock).not.toHaveBeenCalled();
+
+    await handle.close();
+    expect(await handle.finished).toBe(0);
+  });
+
+  it.each([
+    ['linux', 'x64', 'qwen-code-managed-local-linux-x64.tar.gz'],
+    ['darwin', 'arm64', 'qwen-code-managed-local-darwin-arm64.tar.gz'],
+    ['win32', 'x64', 'qwen-code-managed-local-win-x64.zip'],
+  ])(
+    'names the standalone artifact for %s/%s as %s',
+    (platform, arch, expected) => {
+      expect(
+        managedLocalStandaloneArtifactName(platform as NodeJS.Platform, arch),
+      ).toBe(expected);
+    },
+  );
 });

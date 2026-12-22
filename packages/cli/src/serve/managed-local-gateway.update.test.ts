@@ -172,6 +172,7 @@ describe('managed-local pure gateway self-update routes', () => {
         actorId: 'actor-1',
         productScope: 'local:test',
         agentId: 'qwen-code',
+        localUpdateAvailable: true,
         localOps: { startedAt: new Date().toISOString() },
       },
     };

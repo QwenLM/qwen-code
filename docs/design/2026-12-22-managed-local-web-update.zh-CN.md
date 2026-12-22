@@ -21,13 +21,13 @@
 1. 同时为 **双轨 `qwen serve --managed`** 和 **纯 `--managed-only`（`qwen serve --managed --managed-only`）**（含 `qwen daemon start --managed [--managed-only]`）补齐 Web Shell 一键更新与手动检查/准备能力。
 2. 原地 `execve` 替换进程前，按序优雅关闭整棵 Managed Local 进程树（前门网关、托管通道、Hosted Harness、Java 控制面、H2 文件锁与发现记录），保持 PID、监听端口、Bearer Token 与 MySQL 凭据不变。
 3. 在重放的 `argv` 中剥离一次性启动参数（`--reset-local-storage`、`--no-reset-local-storage`、`--open`、`--open-with-auth`、`--token`、`--managed-db-password`），确保更新重启绝不会触发本地存储归档复位、不会意外弹出浏览器标签页、也不会把凭据留在命令行上。
-4. 保护同置完整包（`qwen-code-managed-local-<platform>-<arch>.tar.gz`，`runtime.source === 'colocated'`）与显式指定的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`（`runtime.source === 'explicit'`），避免普通 standalone 更新覆盖内置 JRE/Runtime：仍上报新版本可用，但返回 `canInstall: false` 及明确的手动更新指令。
+4. 保护同置完整包（`qwen-code-managed-local-<target>`，macOS/Linux 为 `.tar.gz`、Windows 为 `.zip`，`runtime.source === 'colocated'`）与显式指定的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`（`runtime.source === 'explicit'`），避免普通 standalone 更新覆盖内置 JRE/Runtime：仍上报新版本可用，但返回 `canInstall: false` 及明确的手动更新指令。
 5. 保持外部独立部署 `--managed-web-config` 与嵌入式 `managed-host` 宿主完全不受影响：对 `/daemon/update*` 零请求、`managed-host.tsx` 保持零 daemon 运行时依赖、与外部 systemd 升级开关（`enableDeploymentUpgrade`）完全隔离。
 
 ### 非目标
 
 - 不改变外部 systemd 部署升级机制（`enableDeploymentUpgrade` / `ManagedUpgrade` / `qwen-managed-agent-upgrade`）。
-- 不为同置完整包 `qwen-code-managed-local-*.tar.gz` 在线替换内置 JRE；该安装形态统一展示手动下载覆盖指令。
+- 不为同置完整包 `qwen-code-managed-local-<target>` 在线替换内置 JRE；该安装形态统一展示手动下载覆盖指令。
 - 不新增 Java 侧自更新接口；原地重启后由新版 CLI 借助 `managed-runtime-manifest.json` 自动解析/下载匹配 JAR（支持兼容缓存回退），并自动执行 H2 升级前快照与 Flyway 迁移。
 
 ## 架构设计
@@ -41,7 +41,8 @@
   - 新增可选参数 `deps?: ManagedLocalServeDeps`（`updateRestartArgv`、`restartForUpdate`）；`packages/cli/src/commands/serve.ts` 传入 `{ updateRestartArgv: process.argv.slice(2) }`。
   - 为 `shutdown()` 增加 `{ finishProcess?: boolean }`（默认 `true`）。当 `finishProcess: false` 时，完成前门排空、通道停止、后台任务取消、Hosted Harness 与 Java 顺序关闭、信号监听移除、`<dataDir>/.lock` 释放以及脱敏数据库环境变量还原，**但不 resolve `handle.finished`**（防止 `commands/serve.ts` 抢在 `process.execve` 之前执行 `process.exit(0)`）。
   - 仅在传入 `execve` 的重启环境变量中合回 `scrubbedDatabaseEnv`（绝不泄漏给子进程）。
-  - 包裹重启器：若 `closing` 已完成停机后 `execve` 本身抛错，兜底调用 `finish(1)`，避免进程永久挂起。
+  - 若关闭前门遇到 worktree retention flush 错误（或监听仍未关闭），在停止子进程与释放数据目录锁之前中止本次更新重启，保持服务存活并回传错误。
+  - 包裹重启器：若完成停机后 `execve` 本身抛错，兜底调用 `finish(1)`，避免进程永久挂起。
 - `packages/cli/src/serve/run-qwen-serve.ts`、`server.ts`、`daemon-maintenance.ts`：
   - 支持调用方（`runManagedLocalServe`）注入自定义 `restartForUpdate` 回调与可选 `daemonUpdateManualOnlyInstructions` 钩子并透传至 `registerDaemonUpdateRoutes`。
 

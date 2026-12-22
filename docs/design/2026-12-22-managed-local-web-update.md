@@ -21,13 +21,13 @@ Operators running Local Managed Agent (foreground `qwen serve --managed` or back
 1. Support Web Shell one-click update and manual update check/prepare in both **dual-track `qwen serve --managed`** and **pure `qwen serve --managed --managed-only`** (including `qwen daemon start --managed [--managed-only]`).
 2. Shut down the full Managed Local process tree (front door, managed channels, Hosted Harness, Java control plane, H2 file lock, and discovery record) cleanly before replacing the launcher process in-place via `execve`, preserving the PID, bound port, bearer token, and MySQL database credentials.
 3. Strip one-shot startup flags (`--reset-local-storage`, `--no-reset-local-storage`, `--open`, `--open-with-auth`, `--token`, `--managed-db-password`) from the replayed `argv` so an update restart never archives/resets local storage, never opens a stray browser tab, and never leaves credentials on the command line.
-4. Protect colocated complete bundles (`qwen-code-managed-local-<platform>-<arch>.tar.gz`, `runtime.source === 'colocated'`) and explicit `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides (`runtime.source === 'explicit'`) from destructive plain-CLI overwrites by surfacing `canInstall: false` with clear manual update instructions while still reporting update availability.
+4. Protect colocated complete bundles (`qwen-code-managed-local-<target>`, `.tar.gz` on macOS/Linux and `.zip` on Windows, `runtime.source === 'colocated'`) and explicit `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides (`runtime.source === 'explicit'`) from destructive plain-CLI overwrites by surfacing `canInstall: false` with clear manual update instructions while still reporting update availability.
 5. Keep external `--managed-web-config` deployments and embedded `managed-host` consumers completely unchanged: zero `/daemon/update*` requests, zero daemon runtime imports in `managed-host.tsx`, and zero overlap with external systemd deployment upgrade (`enableDeploymentUpgrade`).
 
 ### Non-goals
 
 - Changing external systemd deployment upgrades (`enableDeploymentUpgrade` / `ManagedUpgrade` / `qwen-managed-agent-upgrade`).
-- Auto-downloading or replacing bundled JREs inside a colocated `qwen-code-managed-local-*.tar.gz` standalone bundle; those bundles report manual instructions instead.
+- Auto-downloading or replacing bundled JREs inside a colocated `qwen-code-managed-local-<target>` standalone bundle; those bundles report manual instructions instead.
 - Adding a separate Java-side update endpoint; on restart, the new CLI binary resolves/downloads the matching server JAR via `managed-runtime-manifest.json` (with compatible cache fallback) and runs H2 pre-upgrade backup plus Flyway migrations automatically.
 
 ## Design
@@ -41,7 +41,8 @@ Operators running Local Managed Agent (foreground `qwen serve --managed` or back
   - Accepts optional `deps?: ManagedLocalServeDeps` (`updateRestartArgv`, `restartForUpdate`); `packages/cli/src/commands/serve.ts` passes `{ updateRestartArgv: process.argv.slice(2) }`.
   - Adds `{ finishProcess?: boolean }` (default `true`) to `shutdown()`. When `finishProcess: false`, `shutdown()` drains the front door, stops managed channels, cancels background tasks, stops Hosted Harness and Java in order, removes signal handlers, releases `<dataDir>/.lock`, and restores scrubbed database env vars **without** resolving `handle.finished` (preventing `commands/serve.ts` from racing `process.exit(0)` ahead of `process.execve`).
   - Merges `scrubbedDatabaseEnv` back into the `execve` restart environment only (never into child processes).
-  - Wraps the restarter so that if `execve` itself throws after `closing` has already torn down the server, `finish(1)` is called so the process exits cleanly instead of hanging.
+  - If closing the front door fails with a worktree retention flush error (or leaves the listener open), the update restart aborts before stopping children or releasing the data-directory lock, keeping the server alive to report the error.
+  - Wraps the restarter so that if `execve` itself throws after the teardown has already torn down the server, `finish(1)` is called so the process exits cleanly instead of hanging.
 - `packages/cli/src/serve/run-qwen-serve.ts`, `server.ts`, `daemon-maintenance.ts`:
   - Allow callers (`runManagedLocalServe`) to supply a custom `restartForUpdate` callback and optional `daemonUpdateManualOnlyInstructions` hook to `registerDaemonUpdateRoutes`.
 

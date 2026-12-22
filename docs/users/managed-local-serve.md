@@ -72,8 +72,9 @@ Java produces an installation/configuration error before downloading the JAR; Qw
 The bundled edition always uses its own Java and does not fall back to the
 machine's Java if its payload is damaged.
 
-The optional complete `qwen-code-managed-local-<platform>-<arch>.tar.gz` also
-works: extract it and run `./qwen-code/bin/qwen serve --managed --open`.
+The optional complete `qwen-code-managed-local-<target>` archive (`.tar.gz` on
+macOS/Linux, `.zip` on Windows) also works: extract it and run
+`./qwen-code/bin/qwen serve --managed --open`.
 
 The front-door daemon binds to `127.0.0.1:4170` by default. Use `--port 0` for
 an available port, or select a fixed port. Keep the terminal open; Ctrl+C shuts
@@ -251,10 +252,11 @@ and standard standalone CLI installations:
   `managed-runtime-manifest.json` (falling back to a compatible cached runtime
   if unpublished or offline), takes a pre-upgrade H2 snapshot, and runs Flyway
   migrations before Web Shell reloads automatically.
-- Colocated complete bundles (`qwen-code-managed-local-<target>.tar.gz`, with a
-  bundled JRE in `managed-runtime/`) and explicit `QWEN_MANAGED_LOCAL_RUNTIME_DIR`
-  overrides still report update availability in Web Shell, but show manual
-  instructions instead of overwriting the installation automatically.
+- Colocated complete bundles (`qwen-code-managed-local-<target>`, `.tar.gz` on
+  macOS/Linux and `.zip` on Windows, with a bundled JRE in `managed-runtime/`)
+  and explicit `QWEN_MANAGED_LOCAL_RUNTIME_DIR` overrides still report update
+  availability in Web Shell, but show manual instructions instead of overwriting
+  the installation automatically.
 - External `--managed-web-config` gateways never expose local self-update
   endpoints or controls.
 
