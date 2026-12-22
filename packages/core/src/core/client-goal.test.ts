@@ -1245,7 +1245,9 @@ describe('LlmClient Goal admission', () => {
     await drain(userQuery(client, 'hello', 'user-turn', { heldGoal }));
 
     expect(runtime.beginTurn).toHaveBeenCalledWith('user-turn');
-    expect(runtime.finishTurn).toHaveBeenCalledWith(permit);
+    expect(runtime.finishTurn).toHaveBeenCalledWith(permit, {
+      completedUserTurn: true,
+    });
   });
 
   it('rejects a continuation if the held Goal is now running', async () => {

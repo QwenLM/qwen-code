@@ -27,6 +27,7 @@ import {
 import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
 import { type LlmPreparedRequest } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import { HostedWorkspaceBroker } from './hosted-workspace-broker.js';
+import { HostedReasoningEffortUnsupportedError } from './hosted-model-selection.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 
 describe('Hosted Harness no-tool session', () => {
@@ -667,5 +668,162 @@ describe('Hosted Harness no-tool session', () => {
     expect(
       state.model.mock.calls.map(([input]) => input.modelSelection),
     ).toEqual([modelSelection, modelSelection]);
+  });
+
+  it('preserves modelSelection.reasoningEffort across cold-load recovery and rejects conflicting replay', async () => {
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    state.model.mockImplementationOnce(async (input) => {
+      const prepare = (
+        input as unknown as {
+          prepareModel(
+            prepared: LlmPreparedRequest,
+            round: number,
+            pending: boolean,
+          ): Promise<
+            | import('@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js').ManagedSessionDurableRef
+            | undefined
+          >;
+        }
+      ).prepareModel;
+      const ref = await prepare(
+        {
+          request: {
+            model: 'gpt-5.4',
+            contents: [{ role: 'user', parts: [{ text: 'restore effort' }] }],
+            config: {},
+          },
+          history: [],
+          completedToolCallIds: [],
+          routeSelector: 'openai:gpt-5.4',
+          providerPin: 'a'.repeat(64),
+          promptTokensForClamp: 0,
+        },
+        0,
+        false,
+      );
+      await input.modelScope!.beginMainAttempt('gpt-5.4', ref);
+      throw new HostedToolRecoveryRequiredError('interrupted');
+    });
+    const prompt = [{ type: 'text', text: 'restore effort' }];
+    const payloadDigest = `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`;
+    const modelSelection = {
+      modelId: 'gpt-5.4',
+      revision: 3,
+      reasoningEffort: 'xhigh' as const,
+    };
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        modelSelection,
+        payloadDigest,
+      })
+      .expect(202);
+    const conflict = await headers(
+      supertest(server).post(`/session/${SESSION_ID}/prompt`),
+    )
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        modelSelection: {
+          modelId: 'gpt-5.4',
+          revision: 3,
+          reasoningEffort: 'low',
+        },
+        payloadDigest,
+      });
+    expect(conflict.status).toBe(409);
+
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', created.body.clientId);
+        expect(status.body.hasActivePrompt).toBe(false);
+        expect(status.body.recoveryBlocked).toBe(true);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    await headers(supertest(server).post(`/session/${SESSION_ID}/detach`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .expect(204);
+    const replacement = await app();
+    const loaded = await headers(
+      supertest(replacement).post(`/session/${SESSION_ID}/load`),
+    )
+      .send({ managedSessionStore: store(), driveRuntimeRecovery: true })
+      .expect(200);
+    await vi.waitFor(() => expect(state.model).toHaveBeenCalledTimes(2), {
+      timeout: settleTimeoutMs(),
+    });
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(replacement).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', loaded.body.clientId);
+        expect(status.body.hasActivePrompt).toBe(false);
+        expect(status.body.recoveryBlocked).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    expect(
+      state.model.mock.calls.map(([input]) => input.modelSelection),
+    ).toEqual([modelSelection, modelSelection]);
+  });
+
+  it('surfaces HostedReasoningEffortUnsupportedError as reasoning_effort_unsupported turn_error', async () => {
+    const server = await app();
+    const created = await headers(supertest(server).post('/session')).send({
+      sessionId: SESSION_ID,
+      sessionScope: 'thread',
+      managedSessionStore: store(),
+    });
+    state.model.mockRejectedValueOnce(
+      new HostedReasoningEffortUnsupportedError(),
+    );
+    const prompt = [{ type: 'text', text: 'unsupported effort' }];
+    await headers(supertest(server).post(`/session/${SESSION_ID}/prompt`))
+      .set('X-Qwen-Client-Id', created.body.clientId)
+      .send({
+        prompt,
+        promptId: PROMPT_ID,
+        modelSelection: {
+          modelId: 'qwen3.5-plus',
+          revision: 1,
+          reasoningEffort: 'high',
+        },
+        payloadDigest: `sha256:${createHash('sha256').update(JSON.stringify(prompt)).digest('hex')}`,
+      })
+      .expect(202);
+    await vi.waitFor(
+      async () => {
+        const status = await headers(
+          supertest(server).get(`/session/${SESSION_ID}/status`),
+        ).set('X-Qwen-Client-Id', created.body.clientId);
+        expect(status.body.hasActivePrompt).toBe(false);
+      },
+      { timeout: settleTimeoutMs() },
+    );
+    const journal = await LocalJsonlManagedSessionJournalStore.read({
+      transcriptPath: path.join(state.root, `${SESSION_ID}.jsonl`),
+      runtimeBaseDir: state.root,
+      sessionKey: {
+        tenantId: 'tenant',
+        workspaceId: 'workspace',
+        sessionId: SESSION_ID,
+      },
+    });
+    const settled = journal.events.find(
+      (event) => event.kind === 'turn.settled',
+    );
+    expect(settled?.payload['outcome']).toBe('error');
+    expect(settled?.payload['stopReason']).toBe('reasoning_effort_unsupported');
   });
 });

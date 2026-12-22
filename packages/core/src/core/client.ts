@@ -6550,7 +6550,11 @@ export class LlmClient {
         if (queuedGoalTurnKey) {
           goalRuntime.beginTurn(queuedGoalTurnKey);
         }
-        await goalRuntime.finishTurn(goalPermit);
+        if (goalOrigin === 'user') {
+          await goalRuntime.finishTurn(goalPermit, { completedUserTurn: true });
+        } else {
+          await goalRuntime.finishTurn(goalPermit);
+        }
         goalPermitReleased = true;
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
