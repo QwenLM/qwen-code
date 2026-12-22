@@ -64,6 +64,53 @@ describe('Hosted Session model configuration', () => {
     },
   );
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'maps generation_config.reasoning_effort=%s into reasoning without leaking it into samplingParams',
+    (effort) => {
+      expect(
+        parseHostedModelConfig(
+          {
+            digest,
+            config: {
+              ...config,
+              generation_config: {
+                temperature: 0.4,
+                reasoning_effort: effort,
+              },
+            },
+          },
+          digest,
+        ),
+      ).toEqual({
+        authType: config.protocol,
+        model: config.model,
+        baseUrl: config.base_url,
+        apiKey: config.api_key,
+        samplingParams: { temperature: 0.4 },
+        reasoning: { effort },
+      });
+
+      expect(
+        parseHostedModelConfig(
+          {
+            digest,
+            config: {
+              ...config,
+              generation_config: { reasoning_effort: effort },
+            },
+          },
+          digest,
+        ),
+      ).toEqual({
+        authType: config.protocol,
+        model: config.model,
+        baseUrl: config.base_url,
+        apiKey: config.api_key,
+        reasoning: { effort },
+      });
+    },
+  );
+
   it.each([
     { protocol: 'qwen-oauth' },
     { api_key: '' },
@@ -78,6 +125,13 @@ describe('Hosted Session model configuration', () => {
     { generation_config: { top_p: -1 } },
     { generation_config: { max_tokens: 0.5 } },
     { generation_config: { seed: 2147483648 } },
+    { generation_config: { reasoning_effort: 'none' } },
+    { generation_config: { reasoning_effort: 'default' } },
+    { generation_config: { reasoning_effort: 'HIGH' } },
+    { generation_config: { reasoning_effort: 'med' } },
+    { generation_config: { reasoning_effort: '' } },
+    { generation_config: { reasoning_effort: null } },
+    { generation_config: { reasoning_effort: 2 } },
     { generation_config: null },
   ])('rejects invalid configuration: %j', (overrides) => {
     expect(() =>
