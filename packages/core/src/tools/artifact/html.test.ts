@@ -210,11 +210,23 @@ describe('artifact html helpers', () => {
       );
     });
 
+    it('preserves the document title when the opening head tag is omitted', () => {
+      const html = wrapArtifactHtml(
+        '<!doctype html><html><meta name="description" content="Using <svg>"><title>Annual Report</title><body>...</body></html>',
+        'Fallback',
+      );
+
+      expect(html.match(/<title>.*?<\/title>/g)).toEqual([
+        '<title>Annual Report</title>',
+      ]);
+    });
+
     it.each([
       '<!doctype html><html><body><p>Hi</p></body></html>',
       '<html><body><p>Hi</p></body></html>',
       '<body><p>Hi</p></body>',
       '<!doctype html><p>Hi</p>',
+      '<!doctype html><p>Hi</p><svg><title>Chart</title></svg>',
     ])(
       'synthesizes head and CSP for full document without <head>: %s',
       (doc) => {

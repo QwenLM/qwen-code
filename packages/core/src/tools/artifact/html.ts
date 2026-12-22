@@ -289,14 +289,27 @@ function matchOpenTag(
   return end === -1 ? null : { start: pos, end };
 }
 
-function hasTitleInHead(html: string, headContentStart: number): boolean {
-  const rest = html.slice(headContentStart);
-  const headEndMatch = /<\/head\s*>|<body[\s>]/i.exec(rest);
-  const headContent = headEndMatch ? rest.slice(0, headEndMatch.index) : rest;
-  const cleaned = headContent
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
-  return /<title[\s>]/i.test(cleaned);
+function hasTitleInHead(html: string, start: number): boolean {
+  let pos = skipWhitespaceAndComments(html, start);
+  while (pos < html.length) {
+    // The first non-metadata element ends an implicit head.
+    const name = /^<(title|meta|link|base|script|style|noscript|template)\b/i
+      .exec(html.slice(pos))?.[1]
+      .toLowerCase();
+    if (!name) return false;
+    const tag = matchOpenTag(html, pos, name);
+    if (!tag) return false;
+    if (name === 'title') return true;
+
+    pos = tag.end;
+    if (name !== 'meta' && name !== 'link' && name !== 'base') {
+      const close = new RegExp(`</${name}\\s*>`, 'i').exec(html.slice(pos));
+      if (!close) return false;
+      pos += close.index + close[0].length;
+    }
+    pos = skipWhitespaceAndComments(html, pos);
+  }
+  return false;
 }
 
 const MAX_PREAMBLE_BYTES = 900;
@@ -356,21 +369,19 @@ ${source}
 `;
   }
 
+  const titleTag = hasTitleInHead(source, preambleEnd)
+    ? ''
+    : `\n<title>${safeTitle}</title>`;
   if (headTag) {
     const trailingNewline =
       source[headTag.end] === '\n' || source[headTag.end] === '\r' ? '' : '\n';
-    const titleTag = hasTitleInHead(source, headTag.end)
-      ? ''
-      : `\n<title>${safeTitle}</title>`;
     return `${doctypePrefix}${preamble}\n<meta charset="utf-8">\n${ARTIFACT_CSP_META}${titleTag}${trailingNewline}${source.slice(headTag.end)}`;
   }
 
   const injectedHead = `<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-${ARTIFACT_CSP_META}
-<title>${safeTitle}</title>
-</head>
+${ARTIFACT_CSP_META}${titleTag}
 `;
   return `${doctypePrefix}${preamble}${injectedHead}${source.slice(pos)}`;
 }
