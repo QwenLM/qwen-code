@@ -29,15 +29,50 @@ const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 export type EligiblePreferenceAction =
   | 'dispatch_playbook'
   | 'create_session'
-  | 'defer'
   | 'dismiss_event';
 
 const ELIGIBLE_ACTIONS = new Set<string>([
   'dispatch_playbook',
   'create_session',
-  'defer',
   'dismiss_event',
 ]);
+
+export interface ApprovalEventRef {
+  id: string;
+  version: string;
+}
+
+export interface ApprovalEventKindSource extends ApprovalEventRef {
+  kind: string;
+  workspaceId?: string;
+}
+
+export function resolveApprovalEventKind(
+  workspaceId: string,
+  refs: readonly ApprovalEventRef[],
+  events: readonly ApprovalEventKindSource[] | undefined,
+): string | undefined {
+  if (refs.length === 0 || !events || events.length === 0) return undefined;
+  const kinds = new Set<string>();
+  for (const ref of refs) {
+    let matched = false;
+    for (const event of events) {
+      if (
+        event.id !== ref.id ||
+        event.version !== ref.version ||
+        event.workspaceId !== workspaceId
+      ) {
+        continue;
+      }
+      const kind = normalizeId(event.kind);
+      if (!kind) continue;
+      kinds.add(kind);
+      matched = true;
+    }
+    if (!matched) return undefined;
+  }
+  return kinds.size === 1 ? [...kinds][0] : undefined;
+}
 
 export interface PreferenceApprovalInput {
   workspaceId: string;

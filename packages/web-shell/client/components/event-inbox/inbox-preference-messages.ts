@@ -59,7 +59,6 @@ const labels: Record<
     'Создать сеанс',
     'إنشاء جلسة',
   ],
-  'action.defer': ['Defer', '延后处理', '延後處理', 'Отложить', 'تأجيل'],
   'action.dismiss_event': [
     'Dismiss event',
     '忽略事件',

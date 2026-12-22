@@ -25,6 +25,7 @@ import {
   derivePreferenceSuggestions,
   dismissPreferenceSuggestion,
   recordPreferenceApproval,
+  resolveApprovalEventKind,
   usePreferenceStoreState,
   type InboxPreferenceSuggestion,
   type PreferenceStoreState,
@@ -205,7 +206,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
           workspaceId: 'ws-main',
           caseId: 'case-1',
           decisionId: 'dec-1',
-          action: 'defer',
+          action: 'create_session',
           eventKind: 'turn_completed',
           approvedAt: 1_000,
         },
@@ -214,7 +215,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
           workspaceId: 'ws-main',
           caseId: 'case-1',
           decisionId: 'dec-1',
-          action: 'defer',
+          action: 'create_session',
           eventKind: 'turn_completed',
           approvedAt: 2_000,
         },
@@ -223,7 +224,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
           workspaceId: 'ws-main',
           caseId: 'case-1',
           decisionId: 'dec-1',
-          action: 'defer',
+          action: 'create_session',
           eventKind: 'turn_completed',
           approvedAt: 3_000,
         },
@@ -277,7 +278,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
       window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
     ).toBeNull();
 
-    // All four safe actions qualify after 3 distinct approvals.
+    // All three safe actions qualify after 3 distinct approvals.
     const safePatterns = [
       {
         action: 'dispatch_playbook' as const,
@@ -287,10 +288,6 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
       {
         action: 'create_session' as const,
         eventKind: 'turn_errored',
-      },
-      {
-        action: 'defer' as const,
-        eventKind: 'turn_completed',
       },
       {
         action: 'dismiss_event' as const,
@@ -316,10 +313,99 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     const derived = derivePreferenceSuggestions(settings);
     expect(derived.map((s) => s.action).sort()).toEqual([
       'create_session',
-      'defer',
       'dismiss_event',
       'dispatch_playbook',
     ]);
+  });
+
+  it('never counts defer, reject, or cancel choices as preference approvals', () => {
+    for (let i = 0; i < 4; i += 1) {
+      expect(
+        recordPreferenceApproval({
+          workspaceId: 'ws-main',
+          caseId: `defer-${i}`,
+          decisionId: `d-${i}`,
+          action: 'defer',
+          eventKind: 'turn_completed',
+          approvedAt: 1_000 + i,
+        }),
+      ).toBe(false);
+    }
+    expect(derivePreferenceSuggestions(makeSettings())).toEqual([]);
+    expect(
+      window.localStorage.getItem(PREFERENCE_SIGNALS_STORAGE_KEY),
+    ).toBeNull();
+  });
+
+  it('resolves approval event kinds only for an exact workspace, ID, and version match with a unique kind', () => {
+    const refs = [
+      { id: 'ev-1', version: 'v2' },
+      { id: 'ev-2', version: 'v1' },
+    ];
+    const events = [
+      { id: 'ev-1', version: 'v1', kind: 'turn_errored', workspaceId: 'ws' },
+      { id: 'ev-1', version: 'v2', kind: 'turn_completed', workspaceId: 'ws' },
+      { id: 'ev-2', version: 'v1', kind: 'turn_completed', workspaceId: 'ws' },
+    ];
+
+    // Exact id+version+workspace match resolves the current kind, not the stale version.
+    expect(resolveApprovalEventKind('ws', refs, events)).toBe('turn_completed');
+    // Stale snapshots and missing events never fabricate a kind.
+    expect(
+      resolveApprovalEventKind('ws', [{ id: 'ev-1', version: 'v3' }], events),
+    ).toBeUndefined();
+    // Every case ref must be backed by the snapshot; partial info is skipped.
+    expect(
+      resolveApprovalEventKind(
+        'ws',
+        [...refs, { id: 'ev-3', version: 'v1' }],
+        events,
+      ),
+    ).toBeUndefined();
+    expect(resolveApprovalEventKind('ws', refs, undefined)).toBeUndefined();
+    expect(resolveApprovalEventKind('ws', refs, [])).toBeUndefined();
+    // A different workspace or missing event workspace is rejected.
+    expect(resolveApprovalEventKind('other', refs, events)).toBeUndefined();
+    expect(
+      resolveApprovalEventKind(
+        'ws',
+        refs,
+        events.map((event) => ({ ...event, workspaceId: undefined })),
+      ),
+    ).toBeUndefined();
+    // Ambiguous kinds across matched refs skip recommendation instead of guessing.
+    const mixed = [
+      ...events,
+      {
+        id: 'ev-2',
+        version: 'v2',
+        kind: 'permission_requested',
+        workspaceId: 'ws',
+      },
+    ];
+    expect(
+      resolveApprovalEventKind(
+        'ws',
+        [...refs, { id: 'ev-2', version: 'v2' }],
+        mixed,
+      ),
+    ).toBeUndefined();
+    // Duplicate events for the same ref with different kinds are ambiguous too.
+    expect(
+      resolveApprovalEventKind(
+        'ws',
+        [{ id: 'ev-1', version: 'v2' }],
+        [
+          ...events,
+          {
+            id: 'ev-1',
+            version: 'v2',
+            kind: 'permission_requested',
+            workspaceId: 'ws',
+          },
+        ],
+      ),
+    ).toBeUndefined();
   });
 
   it('suppresses unauthorized workspaces, dismissed patterns, and patterns covered by enabled policies', () => {
@@ -338,7 +424,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: 'ws-unauthorized',
         caseId: `unauth-${i}`,
         decisionId: `d-${i}`,
-        action: 'defer',
+        action: 'create_session',
         eventKind: 'turn_completed',
         approvedAt: 2_000 + i,
       });
@@ -409,8 +495,9 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: 'ws-main',
         caseId: `a-${i}`,
         decisionId: `da-${i}`,
-        action: 'defer',
-        eventKind: 'turn_completed',
+        action: 'dispatch_playbook',
+        playbookId: 'diagnose_pr_readonly',
+        eventKind: 'pr_attention',
         approvedAt: 1_000 + i,
       });
     }
@@ -439,7 +526,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     expect(suggestions.map((s) => s.action)).toEqual([
       'create_session',
       'dismiss_event',
-      'defer',
+      'dispatch_playbook',
     ]);
   });
 
@@ -522,7 +609,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: 'ws-main',
         caseId: `case-${i}`,
         decisionId: `dec-${i}`,
-        action: 'defer',
+        action: 'dismiss_event',
         eventKind: 'turn_completed',
         approvedAt: 1_000 + i,
       });
@@ -567,7 +654,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: '__proto__',
         caseId: 'c1',
         decisionId: 'd1',
-        action: 'defer',
+        action: 'dismiss_event',
         eventKind: 'turn_completed',
       }),
     ).toBe(false);
@@ -577,7 +664,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
 
     window.localStorage.setItem(
       PREFERENCE_SIGNALS_STORAGE_KEY,
-      '{"version":1,"__proto__":{"polluted":true},"events":[{"workspaceId":"__proto__","caseId":"c1","decisionId":"d1","action":"defer","eventKind":"turn_completed","approvedAt":1}],"dismissed":[{"patternKey":"__proto__","dismissedAt":1}]}',
+      '{"version":1,"__proto__":{"polluted":true},"events":[{"workspaceId":"__proto__","caseId":"c1","decisionId":"d1","action":"dismiss_event","eventKind":"turn_completed","approvedAt":1}],"dismissed":[{"patternKey":"__proto__","dismissedAt":1}]}',
     );
     expect(derivePreferenceSuggestions(makeSettings())).toEqual([]);
     expect(({} as Record<string, unknown>)['polluted']).toBeUndefined();
@@ -600,7 +687,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
           workspaceId: 'ws-main',
           caseId: `mem-${i}`,
           decisionId: `md-${i}`,
-          action: 'defer',
+          action: 'create_session',
           eventKind: 'turn_completed',
           approvedAt: 1_000 + i,
         }),
@@ -687,7 +774,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: 'a:b',
         caseId: 'c',
         decisionId: 'd',
-        action: 'defer',
+        action: 'create_session',
         eventKind: 'turn_completed',
         approvedAt: 1_000,
       }),
@@ -697,7 +784,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
         workspaceId: 'a',
         caseId: 'b:c',
         decisionId: 'd',
-        action: 'defer',
+        action: 'create_session',
         eventKind: 'turn_completed',
         approvedAt: 1_001,
       }),
@@ -706,10 +793,10 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
     // Non-ASCII workspace ID still yields a valid non-empty policy ID.
     const draft = buildDraftPolicyFromSuggestion(
       {
-        patternKey: '["工作区","turn_completed","","defer",""]',
+        patternKey: '["工作区","turn_completed","","dismiss_event",""]',
         workspaceId: '工作区',
         eventKind: 'turn_completed',
-        action: 'defer',
+        action: 'dismiss_event',
         approvalCount: 3,
         lastApprovedAt: 2_000,
       },
@@ -740,7 +827,7 @@ describe('inbox-preference-suggestions constants, safety, and derivation', () =>
             workspaceId: 'ws-main',
             caseId: 'sec-case',
             decisionId: 'sec-dec',
-            action: 'defer',
+            action: 'dismiss_event',
             eventKind: 'turn_completed',
             approvedAt: 9_000,
           }),

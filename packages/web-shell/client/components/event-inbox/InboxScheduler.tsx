@@ -51,50 +51,11 @@ import {
   derivePreferenceSuggestions,
   dismissPreferenceSuggestion,
   recordPreferenceApproval,
+  resolveApprovalEventKind,
   usePreferenceStoreState,
 } from './inbox-preference-suggestions';
 import { InboxSchedulerSettings } from './InboxSchedulerSettings';
 import type { InboxDecisionSnapshot } from './use-inbox-decision-snapshot';
-
-const KNOWN_EVENT_REF_KINDS = new Set([
-  'permission_requested',
-  'question_asked',
-  'turn_errored',
-  'sub_session_failed',
-  'turn_completed',
-  'sub_session_completed',
-  'pr_attention',
-  'pr_ready_to_merge',
-  'pr_merged_cleanup',
-  'daemon_issue',
-]);
-
-function inferApprovalEventKind(
-  item: DaemonInboxCase,
-  playbookId: string | undefined,
-  events: readonly DaemonInboxEvent[] | undefined,
-): string {
-  if (events && events.length > 0) {
-    const refIds = new Set(item.eventRefs.map((ref) => ref.id));
-    const matched = events.find((entry) => refIds.has(entry.id));
-    if (matched?.kind) return matched.kind;
-  }
-  for (const ref of item.eventRefs) {
-    const idx = ref.id.lastIndexOf('::');
-    if (idx >= 0) {
-      const suffix = ref.id.slice(idx + 2);
-      if (KNOWN_EVENT_REF_KINDS.has(suffix)) return suffix;
-    }
-  }
-  if (
-    playbookId === 'diagnose_pr_readonly' ||
-    playbookId === 'maintain_pr' ||
-    item.correlationKey.startsWith('pr:')
-  ) {
-    return 'pr_attention';
-  }
-  return 'case_event';
-}
 
 const buckets = {
   decisions: ['awaiting_user'],
@@ -218,6 +179,7 @@ export function InboxScheduler({
   const [editing, setEditing] = useState(false);
   const [pendingDraftPolicy, setPendingDraftPolicy] = useState<{
     key: number;
+    revision: number;
     policy: DaemonInboxAgentPolicy;
   }>();
   const [preview, setPreview] = useState<DaemonInboxAgentPreview>();
@@ -413,6 +375,7 @@ export function InboxScheduler({
         error.status === 409;
       setNotice(conflict ? 'conflict' : 'failed');
       if (reloadOnError || conflict) {
+        setPendingDraftPolicy(undefined);
         setView(undefined);
         try {
           await load(signal, filter, item?.id);
@@ -460,20 +423,24 @@ export function InboxScheduler({
     }
     const approvedItem = item;
     const approvedProposal = proposal;
+    const approvedEventKind =
+      choice === 'accept'
+        ? resolveApprovalEventKind(
+            approvedItem.workspaceId,
+            approvedItem.eventRefs,
+            events,
+          )
+        : undefined;
     void run(async (signal) => {
       await client.decideInboxCase(approvedItem.id, payload, signal);
-      if (choice === 'accept') {
+      if (approvedEventKind) {
         recordPreferenceApproval({
           workspaceId: approvedItem.workspaceId,
           caseId: approvedItem.id,
           decisionId: approvedProposal.id,
           action: approvedProposal.action,
           playbookId: approvedProposal.playbookId,
-          eventKind: inferApprovalEventKind(
-            approvedItem,
-            approvedProposal.playbookId,
-            events,
-          ),
+          eventKind: approvedEventKind,
         });
       }
       if (!signal.aborted) await load(signal, filter, approvedItem.id);
@@ -685,6 +652,7 @@ export function InboxScheduler({
           variant={open && editing ? 'secondary' : 'ghost'}
           disabled={!view || busy}
           onClick={() => {
+            if (open && editing) return;
             setPendingDraftPolicy(undefined);
             onOpen(true);
             setEditing(true);
@@ -816,6 +784,7 @@ export function InboxScheduler({
                       );
                       setPendingDraftPolicy((prev) => ({
                         key: (prev?.key ?? 0) + 1,
+                        revision: view.revision,
                         policy,
                       }));
                       setPreview(undefined);
