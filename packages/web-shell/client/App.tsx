@@ -507,6 +507,12 @@ import {
   type SideTaskListItem,
 } from './components/artifacts/ArtifactPanel';
 import {
+  buildUnifiedChangesTab,
+  dedupeRestoredChangesTabs,
+  parseLegacyChangeOverviewTab,
+  restoreUncommittedChangesTab,
+} from './components/changes/unified-changes-scopes';
+import {
   RIGHT_PANEL_DRAWER_FULLSCREEN_CLASSES,
   RIGHT_PANEL_DRAWER_WIDTH_CLASSES,
 } from './components/right-panel/RightPanelShell';
@@ -2119,6 +2125,7 @@ type PersistedArtifactPanelTab =
       | 'sourceTurnId'
       | 'sourceSessionId'
       | 'sourceToolCallIds'
+      | 'initialScope'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'file' }>,
@@ -2182,10 +2189,6 @@ type PersistedArtifactPanelTab =
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'trajectory' }>,
       'id' | 'kind' | 'title' | 'sessionId'
-    >
-  | Pick<
-      Extract<ArtifactPanelTab, { kind: 'change_overview' }>,
-      'id' | 'kind' | 'title' | 'workspaceCwd' | 'workspaceId' | 'sessionId'
     >
   | Pick<
       Extract<ArtifactPanelTab, { kind: 'token_usage' }>,
@@ -2395,6 +2398,10 @@ function parsePersistedArtifactPanelTab(
         sourceTurnId: tab['sourceTurnId'],
         sourceSessionId: tab['sourceSessionId'],
         sourceToolCallIds: tab['sourceToolCallIds'],
+        ...(tab['initialScope'] === 'turn' ||
+        tab['initialScope'] === 'uncommitted'
+          ? { initialScope: tab['initialScope'] }
+          : {}),
       } as PersistedArtifactPanelTab;
     case 'file':
       if (typeof tab['workspacePath'] !== 'string') return;
@@ -2534,16 +2541,7 @@ function parsePersistedArtifactPanelTab(
         sessionId: tab['sessionId'],
       } as PersistedArtifactPanelTab;
     case 'change_overview':
-      if (typeof tab['workspaceCwd'] !== 'string') return;
-      return {
-        ...common,
-        kind: 'change_overview',
-        workspaceCwd: tab['workspaceCwd'],
-        ...(typeof tab['workspaceId'] === 'string'
-          ? { workspaceId: tab['workspaceId'] }
-          : {}),
-        sessionId: tab['sessionId'],
-      } as PersistedArtifactPanelTab;
+      return parseLegacyChangeOverviewTab(tab);
     case 'token_usage':
     case 'context_usage':
       if (typeof tab['sessionId'] !== 'string') return;
@@ -2611,6 +2609,7 @@ function serializeArtifactPanelTabs(
             sourceTurnId: tab.sourceTurnId,
             sourceSessionId: tab.sourceSessionId,
             sourceToolCallIds: tab.sourceToolCallIds,
+            ...(tab.initialScope ? { initialScope: tab.initialScope } : {}),
           },
         ];
       case 'file':
@@ -2738,19 +2737,6 @@ function serializeArtifactPanelTabs(
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
       case 'artifacts':
         return [{ id, kind: tab.kind, title, sessionId: tab.sessionId }];
-      case 'change_overview':
-        // Persist the identity like the neighbouring trajectory/workflow arms;
-        // the panel refetches its content from git on mount.
-        return [
-          {
-            id,
-            kind: tab.kind,
-            title,
-            workspaceCwd: tab.workspaceCwd,
-            workspaceId: tab.workspaceId,
-            sessionId: tab.sessionId,
-          },
-        ];
       case 'pending': {
         const common = {
           id,
@@ -5967,6 +5953,7 @@ export function App({
   const [reviewChanges, setReviewChanges] = useState<
     readonly TurnOutputFileChange[]
   >([]);
+  const changesScopeRequestIdRef = useRef(0);
   const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(
     null,
   );
@@ -6859,6 +6846,8 @@ export function App({
         ...(sourceTurnId ? { sourceTurnId } : {}),
         ...(sourceSessionId ? { sourceSessionId } : {}),
         sourceToolCallIds: sourceChanges.map((change) => change.toolCallId),
+        initialScope: 'turn',
+        scopeRequestId: ++changesScopeRequestIdRef.current,
       };
       setArtifactPanelTabs((tabs) =>
         tabs.some((item) => item.id === reviewTab.id)
@@ -6903,18 +6892,18 @@ export function App({
   const openChangeOverviewPanel = useCallback(() => {
     const cwd = activeWorkspaceCwd;
     if (!cwd) return;
-    const workspaceId = resolveArtifactWorkspaceOwner(
-      workspaceCapabilitiesRef.current,
-      cwd,
-    )?.id;
-    const tab: ArtifactPanelTab = {
-      id: 'change_overview',
-      kind: 'change_overview',
-      title: t('changeOverview.title'),
+    const tab: ArtifactPanelTab = buildUnifiedChangesTab({
+      title: t('turnOutputs.review'),
       workspaceCwd: cwd,
-      ...(workspaceId ? { workspaceId } : {}),
-      ...(connection.sessionId ? { sessionId: connection.sessionId } : {}),
-    };
+      workspaceId: resolveArtifactWorkspaceOwner(
+        workspaceCapabilitiesRef.current,
+        cwd,
+      )?.id,
+      sessionId: connection.sessionId,
+      latestReviewChanges,
+      latestReviewTurnId,
+      scopeRequestId: ++changesScopeRequestIdRef.current,
+    });
     setArtifactPanelTabs((tabs) =>
       tabs.some((item) => item.id === tab.id)
         ? tabs.map((item) => (item.id === tab.id ? tab : item))
@@ -6925,20 +6914,26 @@ export function App({
       artifactPanelOpenRef.current ? width : getDefaultReviewPanelWidth(),
     );
     setArtifactPanelOpen(true);
-  }, [activeWorkspaceCwd, connection.sessionId, getDefaultReviewPanelWidth, t]);
-  // A change-overview tab opened on the new-task page has no session yet; when
-  // the first prompt materializes one, adopt the live session id so the per-PR
-  // units and worktree scoping appear without reopening the tab. Only tabs that
-  // lack a session are touched, so the draft-adoption path stays untouched.
+  }, [
+    activeWorkspaceCwd,
+    connection.sessionId,
+    getDefaultReviewPanelWidth,
+    latestReviewChanges,
+    latestReviewTurnId,
+    t,
+  ]);
+  // A Changes tab opened on the new-task page has no session yet; when the
+  // first prompt materializes one, adopt the live session id so per-PR units
+  // and worktree scoping load without reopening the tab.
   useEffect(() => {
     const liveSessionId = connection.sessionId;
     if (!liveSessionId) return;
     setArtifactPanelTabs((tabs) => {
       let changed = false;
       const next = tabs.map((tab) => {
-        if (tab.kind === 'change_overview' && !tab.sessionId) {
+        if (tab.kind === 'review' && !tab.sourceSessionId) {
           changed = true;
-          return { ...tab, sessionId: liveSessionId };
+          return { ...tab, sourceSessionId: liveSessionId };
         }
         return tab;
       });
@@ -7548,6 +7543,7 @@ export function App({
     const owner = sessionOwnerGuard.capture();
     for (const tab of artifactPanelTabsRef.current) {
       if (tab.kind !== 'review') continue;
+      if (!(tab.unfilteredChanges?.length || tab.changes?.length)) continue;
       const sourceSessionId = tab.sourceSessionId ?? connection.sessionId;
       if (!sourceSessionId) continue;
       void filterReviewChanges(
@@ -8346,9 +8342,35 @@ export function App({
                 case 'turn_calls':
                   return { ...tab, sessionId: connection.sessionId };
                 case 'review': {
+                  if (
+                    tab.initialScope === 'uncommitted' &&
+                    !tab.sourceTurnId &&
+                    !tab.sourceToolCallIds?.length
+                  ) {
+                    if (!rightPanelItems.includes('changeOverview'))
+                      return undefined;
+                    const cwd = tab.workspaceCwd ?? connection.workspaceCwd;
+                    const workspaceId =
+                      tab.workspaceId ??
+                      resolveArtifactWorkspaceOwner(workspace.capabilities, cwd)
+                        ?.id;
+                    return restoreUncommittedChangesTab({
+                      id: tab.id,
+                      title: tab.title,
+                      workspaceCwd: cwd,
+                      workspaceId,
+                      sessionId: tab.sourceSessionId ?? connection.sessionId,
+                      latestReviewChanges: restoreInputs.latestReviewChanges,
+                    });
+                  }
                   const reviewSessionId =
                     tab.sourceSessionId ?? connection.sessionId;
                   if (!reviewSessionId) return undefined;
+                  const normalizedScope =
+                    tab.initialScope === 'uncommitted' &&
+                    !rightPanelItems.includes('changeOverview')
+                      ? undefined
+                      : tab.initialScope;
                   if (reviewSessionId === connection.sessionId) {
                     const cwd =
                       connection.workspaceCwd ||
@@ -8378,6 +8400,7 @@ export function App({
                     if (changes && complete)
                       return {
                         ...tab,
+                        initialScope: normalizedScope,
                         sourceSessionId: reviewSessionId,
                         workspaceCwd:
                           tab.workspaceCwd ?? connection.workspaceCwd,
@@ -8626,33 +8649,29 @@ export function App({
                   if (!artifactsHeaderItemVisible) return undefined;
                   // Identity only; the list reads the live artifacts prop.
                   return tab;
-                case 'change_overview':
-                  // A stored tab outlives the host's opt-in, so a host that
-                  // has stopped listing the item must not get the panel back
-                  // — and fetching with it — through the browser profile.
-                  if (!rightPanelItems.includes('changeOverview')) {
-                    return undefined;
-                  }
-                  // Identity only; the panel refetches from git on mount. A
-                  // tab saved without a session picks up the live one via the
-                  // session-id reconciliation effect.
-                  return tab;
               }
             },
           ),
         )
       ).filter((tab): tab is ArtifactPanelTab => tab !== undefined);
+      const rawDesiredActiveTabId =
+        savedState?.activeTabId ?? persisted?.activeTabId ?? null;
+      const dedupedRestored = dedupeRestoredChangesTabs(
+        restoredTabs,
+        rawDesiredActiveTabId,
+      );
       const savedRuntimeTabIds = new Set(savedRuntimeTabs.map((tab) => tab.id));
       const mergedRestoredTabs = [
-        ...restoredTabs.filter((tab) => !savedRuntimeTabIds.has(tab.id)),
+        ...dedupedRestored.tabs.filter(
+          (tab) => !savedRuntimeTabIds.has(tab.id),
+        ),
         ...savedRuntimeTabs,
       ];
       if (cancelled) return;
       artifactPanelStateBySessionRef.current.delete(nextSessionId);
       artifactPanelRestoredSessionKeyRef.current = nextSessionId;
       setArtifactPanelRestoring(false);
-      const desiredActiveTabId =
-        savedState?.activeTabId ?? persisted?.activeTabId ?? null;
+      const desiredActiveTabId = dedupedRestored.activeTabId;
       const tabsOpenedDuringRestore = artifactPanelTabsRef.current;
       const openedById = new Map(
         tabsOpenedDuringRestore.map((tab) => [tab.id, tab]),
@@ -27357,7 +27376,8 @@ export function App({
     tabs: lockedWorkspaceTabs(artifactPanelTabs, lockedWorkspaceCwd),
     contextUsageControls,
     activeTabId: activeArtifactPanelTabId,
-    reviewChanges,
+    reviewChanges:
+      reviewChanges.length > 0 ? reviewChanges : latestReviewChanges,
     selectedReviewPath,
     workspaceCwd: panelWorkspaceCwd || '',
     currentSessionId: connection.sessionId ?? undefined,

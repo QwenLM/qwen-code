@@ -1,0 +1,273 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type { ChangeOverviewUnit } from '../artifacts/change-overview';
+
+export type ChangesScopeItem =
+  | ChangeOverviewUnit
+  | {
+      kind: 'turn';
+      id: 'turn';
+      filesCount: number;
+    };
+
+export interface BuildChangesScopesOptions {
+  gitOverviewEnabled: boolean;
+  gitAvailable: boolean;
+  units: readonly ChangeOverviewUnit[];
+  turnChangesCount: number;
+}
+
+/**
+ * Assemble the scope list shown in the unified Changes panel:
+ * 1. `Uncommitted` always stays first when git is available.
+ * 2. `Turn` follows `Uncommitted` whenever turn-level tool edits exist.
+ * 3. Bound PRs follow in reverse binding order (preserved from `units`).
+ * 4. Uncovered loose commits follow PRs (preserved from `units`).
+ */
+export function buildChangesScopes({
+  gitOverviewEnabled,
+  gitAvailable,
+  units,
+  turnChangesCount,
+}: BuildChangesScopesOptions): ChangesScopeItem[] {
+  const scopes: ChangesScopeItem[] = [];
+  const hasGitUnits = gitOverviewEnabled && gitAvailable && units.length > 0;
+  const hasTurn = turnChangesCount > 0;
+
+  if (hasGitUnits) {
+    const uncommitted = units.find((unit) => unit.kind === 'uncommitted');
+    if (uncommitted) {
+      scopes.push(uncommitted);
+    }
+    if (hasTurn) {
+      scopes.push({ kind: 'turn', id: 'turn', filesCount: turnChangesCount });
+    }
+    for (const unit of units) {
+      if (unit.kind !== 'uncommitted') {
+        scopes.push(unit);
+      }
+    }
+    return scopes;
+  }
+
+  if (hasTurn) {
+    scopes.push({ kind: 'turn', id: 'turn', filesCount: turnChangesCount });
+  }
+  return scopes;
+}
+
+export interface ResolveChangesScopeOptions {
+  scopes: readonly ChangesScopeItem[];
+  selectedId: string;
+  gitOverviewEnabled: boolean;
+  gitAvailable: boolean;
+  loading: boolean;
+  loadFailed: boolean;
+  hasTurnChanges: boolean;
+}
+
+/**
+ * Resolve the effective active scope id from user selection + live state:
+ * - Selecting `turn` stays active whenever turn changes exist, even while git
+ *   scopes are loading or transiently failed.
+ * - Selecting `uncommitted` falls back to `turn` once a workspace is confirmed
+ *   non-git and turn edits exist, avoiding a dead non-git screen.
+ * - Stale PR/commit ids after a refresh fall back to the first available scope.
+ */
+export function resolveSelectedChangesScope({
+  scopes,
+  selectedId,
+  gitOverviewEnabled,
+  gitAvailable,
+  loading,
+  loadFailed,
+  hasTurnChanges,
+}: ResolveChangesScopeOptions): string | undefined {
+  if (selectedId === 'turn' && hasTurnChanges) {
+    return 'turn';
+  }
+  if (scopes.some((scope) => scope.id === selectedId)) {
+    return selectedId;
+  }
+  if (selectedId === 'uncommitted' && gitOverviewEnabled) {
+    if (!loading && !loadFailed && !gitAvailable && hasTurnChanges) {
+      return 'turn';
+    }
+    if (loading || loadFailed || !gitAvailable) {
+      return 'uncommitted';
+    }
+  }
+  return scopes[0]?.id;
+}
+
+export function getInitialChangesScope(
+  initialScope: 'turn' | 'uncommitted' | undefined,
+  gitOverviewEnabled: boolean,
+  hasTurnChanges: boolean,
+): 'turn' | 'uncommitted' {
+  if (initialScope === 'uncommitted' && gitOverviewEnabled) {
+    return 'uncommitted';
+  }
+  if (hasTurnChanges) return 'turn';
+  return gitOverviewEnabled ? 'uncommitted' : 'turn';
+}
+
+export interface RestorableChangesTabLike {
+  id: string;
+  kind: string;
+  initialScope?: 'turn' | 'uncommitted';
+  changes?: readonly unknown[];
+  sourceTurnId?: string;
+  sourceToolCallIds?: readonly string[];
+}
+
+export interface BuildUnifiedChangesTabInput<
+  TChange extends { toolCallId: string },
+> {
+  title: string;
+  workspaceCwd: string;
+  workspaceId?: string;
+  sessionId?: string;
+  latestReviewChanges: readonly TChange[];
+  latestReviewTurnId?: string;
+  scopeRequestId?: number;
+}
+
+export function buildUnifiedChangesTab<TChange extends { toolCallId: string }>({
+  title,
+  workspaceCwd,
+  workspaceId,
+  sessionId,
+  latestReviewChanges,
+  latestReviewTurnId,
+  scopeRequestId,
+}: BuildUnifiedChangesTabInput<TChange>) {
+  const hasTurn = latestReviewChanges.length > 0;
+  return {
+    id: 'review',
+    kind: 'review' as const,
+    title,
+    workspaceCwd,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(sessionId ? { sourceSessionId: sessionId } : {}),
+    ...(hasTurn
+      ? {
+          changes: latestReviewChanges,
+          unfilteredChanges: latestReviewChanges,
+          ...(latestReviewTurnId ? { sourceTurnId: latestReviewTurnId } : {}),
+          sourceToolCallIds: latestReviewChanges.map((c) => c.toolCallId),
+        }
+      : {}),
+    initialScope: 'uncommitted' as const,
+    ...(scopeRequestId !== undefined ? { scopeRequestId } : {}),
+  };
+}
+
+export interface RestoreUncommittedChangesTabInput<TChange> {
+  id?: string;
+  title: string;
+  workspaceCwd?: string;
+  workspaceId?: string;
+  sessionId?: string;
+  latestReviewChanges: readonly TChange[];
+}
+
+export function parseLegacyChangeOverviewTab(tab: Record<string, unknown>) {
+  if (typeof tab['workspaceCwd'] !== 'string') return undefined;
+  return {
+    id: 'review',
+    kind: 'review' as const,
+    // Empty title lets ArtifactPanel resolve the localized Changes label rather
+    // than carrying over the retired "Change overview" title.
+    title: '',
+    workspaceCwd: tab['workspaceCwd'],
+    ...(typeof tab['workspaceId'] === 'string'
+      ? { workspaceId: tab['workspaceId'] }
+      : {}),
+    ...(typeof tab['sessionId'] === 'string'
+      ? { sourceSessionId: tab['sessionId'] }
+      : {}),
+    initialScope: 'uncommitted' as const,
+  };
+}
+
+export function restoreUncommittedChangesTab<TChange>({
+  id = 'review',
+  title,
+  workspaceCwd,
+  workspaceId,
+  sessionId,
+  latestReviewChanges,
+}: RestoreUncommittedChangesTabInput<TChange>) {
+  if (!workspaceCwd) return undefined;
+  return {
+    id,
+    kind: 'review' as const,
+    title,
+    workspaceCwd,
+    ...(workspaceId ? { workspaceId } : {}),
+    ...(sessionId ? { sourceSessionId: sessionId } : {}),
+    initialScope: 'uncommitted' as const,
+    ...(latestReviewChanges.length > 0
+      ? {
+          changes: latestReviewChanges,
+          unfilteredChanges: latestReviewChanges,
+        }
+      : {}),
+  };
+}
+
+/**
+ * Collapse duplicate `'review'` tabs produced when a browser profile persisted
+ * both a legacy `review` tab and a legacy `change_overview` tab (now migrated
+ * to `id: 'review'`), and remap a legacy `'change_overview'` activeTabId.
+ */
+export function dedupeRestoredChangesTabs<T extends RestorableChangesTabLike>(
+  tabs: readonly T[],
+  activeTabId: string | null,
+): { tabs: T[]; activeTabId: string | null } {
+  const mappedActiveTabId =
+    activeTabId === 'change_overview' ? 'review' : activeTabId;
+  let reviewIndex = -1;
+  const result: T[] = [];
+
+  for (const tab of tabs) {
+    if (tab.id !== 'review') {
+      result.push(tab);
+      continue;
+    }
+    if (reviewIndex === -1) {
+      reviewIndex = result.length;
+      result.push(
+        activeTabId === 'change_overview'
+          ? { ...tab, initialScope: 'uncommitted' }
+          : tab,
+      );
+      continue;
+    }
+    const existing = result[reviewIndex]!;
+    const existingHasTurn = Boolean(
+      existing.sourceTurnId ||
+        existing.sourceToolCallIds?.length ||
+        existing.changes?.length,
+    );
+    const incomingHasTurn = Boolean(
+      tab.sourceTurnId || tab.sourceToolCallIds?.length || tab.changes?.length,
+    );
+    const base = !existingHasTurn && incomingHasTurn ? tab : existing;
+    const initialScope =
+      activeTabId === 'change_overview'
+        ? 'uncommitted'
+        : (base.initialScope ?? existing.initialScope ?? tab.initialScope);
+    result[reviewIndex] = {
+      ...base,
+      ...(initialScope ? { initialScope } : {}),
+    };
+  }
+
+  return { tabs: result, activeTabId: mappedActiveTabId };
+}

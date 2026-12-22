@@ -41,7 +41,6 @@ import {
   CirclePlusIcon,
   Code2Icon,
   EyeIcon,
-  FileDiffIcon,
   GaugeIcon,
   GlobeIcon,
   FolderIcon as FilesIcon,
@@ -173,7 +172,8 @@ import { WebPreviewPanel } from '../preview/WebPreviewPanel';
 import { SavedWebPreview } from '../preview/SavedWebPreview';
 import type { WebPreviewState } from '../preview/web-preview';
 import { ArtifactsListPanel } from './ArtifactsListPanel';
-import { ChangeOverviewPanel } from './ChangeOverviewPanel';
+import { UnifiedChangesPanel } from '../changes/UnifiedChangesPanel';
+import { fileChangeOwnerSessionId } from './workspace-file-changes';
 import { SessionAnalyticsTabPanel } from './SessionAnalyticsTabPanel';
 import type { TrajectoryNavigation } from '../../trajectory/trajectory-links';
 import type { TrajectoryPageLoader } from '../../trajectory/useTrajectoryWindow';
@@ -269,6 +269,8 @@ export type ArtifactPanelTab =
       sourceTurnId?: string;
       sourceSessionId?: string;
       sourceToolCallIds?: readonly string[];
+      initialScope?: 'turn' | 'uncommitted';
+      scopeRequestId?: number;
     }
   | {
       id: string;
@@ -439,14 +441,6 @@ export type ArtifactPanelTab =
     }
   | {
       id: string;
-      kind: 'change_overview';
-      title: string;
-      workspaceCwd: string;
-      workspaceId?: string;
-      sessionId?: string;
-    }
-  | {
-      id: string;
       kind: 'workflow';
       title: string;
       sessionId?: string;
@@ -466,7 +460,7 @@ export type ArtifactPanelTab =
 type WorkspaceScopedArtifactPanelTab = Extract<
   ArtifactPanelTab,
   {
-    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'change_overview';
+    kind: 'review' | 'file' | 'artifact' | 'scheduled_task';
   }
 >;
 
@@ -477,8 +471,7 @@ function isWorkspaceScopedTab(
     tab.kind === 'review' ||
     tab.kind === 'file' ||
     tab.kind === 'artifact' ||
-    tab.kind === 'scheduled_task' ||
-    tab.kind === 'change_overview'
+    tab.kind === 'scheduled_task'
   );
 }
 
@@ -934,9 +927,27 @@ export function ArtifactPanel({
         ),
       ));
   const attachmentPreview = previewAttachmentId === activeTab?.id;
-  const showReviewMenuItem =
-    items.includes('review') &&
+  const hasTurnChangesItem = items.includes('review');
+  const hasGitChangesItem =
+    items.includes('changeOverview') &&
+    changeOverviewAvailable &&
+    Boolean(onOpenChangeOverview);
+  const hasChangesEntry = hasTurnChangesItem || hasGitChangesItem;
+  const showChangesMenuItem =
+    hasChangesEntry &&
     !tabs.some((tab) => getArtifactPanelTabKind(tab) === 'review');
+  const openChangesHandler = hasGitChangesItem
+    ? onOpenChangeOverview
+    : onOpenLatestReview;
+  const changesEntryDisabled = hasGitChangesItem
+    ? false
+    : !latestReviewAvailable || !onOpenLatestReview;
+  const changesEmptyHint =
+    hasTurnChangesItem && hasGitChangesItem
+      ? t('changes.unifiedDescription')
+      : hasGitChangesItem
+        ? t('changeOverview.description')
+        : t('turnOutputs.reviewLatest');
   const showSideTaskMenuItems =
     items.includes('sideTask') &&
     sideTaskAvailable &&
@@ -960,11 +971,6 @@ export function ArtifactPanel({
         tab.workspaceCwd === workspaceCwd &&
         tab.workspaceId === filesOwner?.id,
     );
-  const showChangeOverviewMenuItem =
-    items.includes('changeOverview') &&
-    changeOverviewAvailable &&
-    Boolean(onOpenChangeOverview) &&
-    !tabs.some((tab) => tab.id === 'change_overview');
   const activeWorkspaceIdentity =
     activeTab && isWorkspaceScopedTab(activeTab)
       ? {
@@ -1033,15 +1039,18 @@ export function ArtifactPanel({
       <WrenchIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'trajectory' ? (
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
-    ) : tab.kind === 'change_overview' ? (
-      <FileDiffIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : (
       <TabScheduledTaskIcon />
     );
   };
   const tabDescriptors: RightPanelTabDescriptor[] = tabs.map((tab) => ({
     id: tab.id,
-    title: tab.kind === 'turn_calls' ? t('turnCalls.title') : tab.title,
+    title:
+      tab.kind === 'turn_calls'
+        ? t('turnCalls.title')
+        : tab.kind === 'review' && !tab.title
+          ? t('turnOutputs.review')
+          : tab.title,
     icon: tab.kind === 'session' ? undefined : renderTabIcon(tab),
     iconClassName:
       getArtifactPanelTabKind(tab) === 'artifact'
@@ -1059,35 +1068,18 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showReviewMenuItem
+    ...(showChangesMenuItem
       ? [
           {
             key: 'review',
             icon: <TabReviewIcon />,
             label: t('turnOutputs.review'),
-            disabled: !latestReviewAvailable || !onOpenLatestReview,
-            onSelect: onOpenLatestReview,
+            disabled: changesEntryDisabled,
+            onSelect: openChangesHandler,
           },
         ]
       : []),
-    ...(showChangeOverviewMenuItem
-      ? [
-          {
-            key: 'changeOverview',
-            icon: (
-              <FileDiffIcon
-                className={styles.sideTaskNewIcon}
-                strokeWidth={1.6}
-                aria-hidden="true"
-              />
-            ),
-            label: t('changeOverview.title'),
-            onSelect: onOpenChangeOverview,
-          },
-        ]
-      : []),
-    ...((showReviewMenuItem || showChangeOverviewMenuItem) &&
-    showSideTaskMenuItems
+    ...(showChangesMenuItem && showSideTaskMenuItems
       ? [{ key: 'sep-review-side-task', separator: true as const }]
       : []),
     ...(showSideTaskMenuItems
@@ -1107,7 +1099,7 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(showTerminalMenuItem && (showReviewMenuItem || showSideTaskMenuItems)
+    ...(showTerminalMenuItem && (showChangesMenuItem || showSideTaskMenuItems)
       ? [{ key: 'sep-terminal', separator: true as const }]
       : []),
     ...(showTerminalMenuItem
@@ -1166,26 +1158,15 @@ export function ArtifactPanel({
           },
         ]
       : []),
-    ...(items.includes('review')
+    ...(hasChangesEntry
       ? [
           {
             key: 'review',
             icon: <TabReviewIcon />,
             title: t('turnOutputs.review'),
-            hint: t('turnOutputs.reviewLatest'),
-            disabled: !latestReviewAvailable || !onOpenLatestReview,
-            onSelect: onOpenLatestReview,
-          },
-        ]
-      : []),
-    ...(showChangeOverviewMenuItem
-      ? [
-          {
-            key: 'changeOverview',
-            icon: <FileDiffIcon strokeWidth={1.6} />,
-            title: t('changeOverview.title'),
-            hint: t('changeOverview.description'),
-            onSelect: onOpenChangeOverview,
+            hint: changesEmptyHint,
+            disabled: changesEntryDisabled,
+            onSelect: openChangesHandler,
           },
         ]
       : []),
@@ -1576,41 +1557,73 @@ export function ArtifactPanel({
             {t('workspace.notFoundDescription')}
           </div>
         ) : activeTab.kind === 'review' ? (
-          <ReviewChanges
-            changes={activeTab.changes ?? reviewChanges}
-            selectedPath={activeTab.selectedPath ?? selectedReviewPath}
-            workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
-            onOpenFilePreview={
+          <UnifiedChangesPanel
+            key={`${activeTab.id}\0${activeTab.workspaceCwd ?? ''}\0${activeTab.sourceSessionId ? fileChangeOwnerSessionId(activeTab.sourceSessionId) : (currentSessionId ?? '')}`}
+            workspaceCwd={activeTab.workspaceCwd}
+            sessionId={
+              activeTab.sourceSessionId
+                ? fileChangeOwnerSessionId(activeTab.sourceSessionId)
+                : currentSessionId
+            }
+            gitOverviewEnabled={
+              items.includes('changeOverview') &&
+              Boolean(activeWorkspaceActions) &&
+              Boolean(activeTab.workspaceCwd)
+            }
+            turnChangesCount={(activeTab.changes ?? reviewChanges).length}
+            initialScope={activeTab.initialScope}
+            scopeRequestId={activeTab.scopeRequestId}
+            onOpenFilePreviewPath={
               activeWorkspaceActions
-                ? (change) =>
+                ? (path) =>
                     onOpenFilePreview(
-                      change,
+                      path,
                       activeTab.workspaceCwd ?? workspaceCwd,
                       activeTab.workspaceId,
                     )
                 : undefined
             }
-            onDownloadFile={
-              activeWorkspaceActions
-                ? (change, isCancelled) =>
-                    downloadWorkspaceFile(
-                      activeWorkspaceActions,
-                      change.path,
-                      getReviewDownloadMimeType(change.path),
-                      isCancelled,
-                    )
-                : undefined
-            }
-            onDownloadError={(downloadError) => {
-              const message = t('common.downloadFailed', {
-                message: extractErrorDetail(downloadError),
-              });
-              if (onError) {
-                onError(new Error(message, { cause: downloadError }), message);
-              } else {
-                console.error(message, downloadError);
-              }
-            }}
+            renderTurnChanges={() => (
+              <ReviewChanges
+                changes={activeTab.changes ?? reviewChanges}
+                selectedPath={activeTab.selectedPath ?? selectedReviewPath}
+                workspaceCwd={activeTab.workspaceCwd ?? workspaceCwd}
+                onOpenFilePreview={
+                  activeWorkspaceActions
+                    ? (change) =>
+                        onOpenFilePreview(
+                          change,
+                          activeTab.workspaceCwd ?? workspaceCwd,
+                          activeTab.workspaceId,
+                        )
+                    : undefined
+                }
+                onDownloadFile={
+                  activeWorkspaceActions
+                    ? (change, isCancelled) =>
+                        downloadWorkspaceFile(
+                          activeWorkspaceActions,
+                          change.path,
+                          getReviewDownloadMimeType(change.path),
+                          isCancelled,
+                        )
+                    : undefined
+                }
+                onDownloadError={(downloadError) => {
+                  const message = t('common.downloadFailed', {
+                    message: extractErrorDetail(downloadError),
+                  });
+                  if (onError) {
+                    onError(
+                      new Error(message, { cause: downloadError }),
+                      message,
+                    );
+                  } else {
+                    console.error(message, downloadError);
+                  }
+                }}
+              />
+            )}
           />
         ) : activeTab.kind === 'file' ? (
           activeTab.attachmentId &&
@@ -1803,12 +1816,6 @@ export function ArtifactPanel({
             artifacts={sessionArtifacts ?? artifacts}
             loading={loading}
             onOpenArtifact={onOpenArtifact}
-          />
-        ) : activeTab.kind === 'change_overview' ? (
-          <ChangeOverviewPanel
-            key={activeTab.id}
-            workspaceCwd={activeTab.workspaceCwd}
-            sessionId={activeTab.sessionId}
           />
         ) : activeTab.kind === 'turn_calls' ? (
           <TurnCallsPanel

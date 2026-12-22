@@ -251,6 +251,9 @@ export const RU_PART6: Record<
     'Отправьте сообщение, чтобы начать сессию. Здесь можно следить за её статусом.',
   'changeOverview.emptyUncommitted':
     'Измените файл в рабочей области и обновите список, чтобы увидеть изменения вне коммитов.',
+  'changes.scopeTurn': 'Ход',
+  'changes.unifiedDescription':
+    'Просмотр изменений хода, незафиксированных правок и PR.',
   'sessionsOverview.loadFailed': 'Не удалось загрузить сессии',
   'sessionsOverview.loading': 'Загрузка сессий…',
   'sessionsOverview.noData': 'Нет подходящих сессий',
