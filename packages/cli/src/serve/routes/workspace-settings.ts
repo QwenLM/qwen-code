@@ -502,6 +502,49 @@ function buildSettingsResponse(
       continue;
     }
 
+    if (isSessionEffortPolicy(key)) {
+      const options = optionsForWebShellSetting(key, def) ?? [];
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        return normalized && validValues.has(normalized)
+          ? normalized
+          : undefined;
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
+      );
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      settings.push({
+        key,
+        type: 'enum',
+        label: def.label,
+        description: def.description,
+        category: def.category,
+        requiresRestart: false,
+        default: def.default,
+        options,
+        writableScopes: ['workspace', 'user'],
+        values: {
+          effective,
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
+        },
+      });
+      continue;
+    }
+
     const mergedEffective = getNestedProperty(
       loaded.merged as Record<string, unknown>,
       key,

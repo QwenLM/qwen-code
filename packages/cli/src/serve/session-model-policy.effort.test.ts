@@ -566,7 +566,7 @@ describe('workspace-settings routes for two-scope session model & effort policie
       },
       workspaceServe: {
         newSessionModel: gpt54Channel,
-        newSessionEffort: 'lowest',
+        newSessionEffort: ' lowest ',
       },
     });
     const res = await request(app).get('/workspace/settings').expect(200);
