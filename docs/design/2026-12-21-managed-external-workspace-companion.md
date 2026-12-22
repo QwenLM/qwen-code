@@ -53,7 +53,7 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
 ### 3. External WebSocket Web Terminal Admission
 
 - Independent opt-in flag `qwen.managed-agent.runtime-broker.external-web-terminal` (default `false`, env `QWEN_MANAGED_AGENT_EXTERNAL_WEB_TERMINAL`), kept completely separate from local `web-terminal` and `external-user-shell`.
-- `WorkspaceRuntimeResolver.terminalCapable` and `WorkspaceTerminalRelayService.terminalBinding` admit `external-workspace` bindings whose static `capabilityDigest` is shell-capable (`DEVELOPER_CAPABILITY_DIGEST` or `EXTERNAL_SHELL_CAPABILITY_DIGEST`) only when `external-web-terminal=true`. Capability digests remain statically derived from immutable session tool profiles and never flip with remote online/offline state.
+- `WorkspaceRuntimeResolver.externalTerminalHints` and `WorkspaceTerminalRelayService.terminalBinding` admit `external-workspace` bindings whose static `capabilityDigest` is shell-capable (`DEVELOPER_CAPABILITY_DIGEST` or `EXTERNAL_SHELL_CAPABILITY_DIGEST`) only when `external-web-terminal=true`. Capability digests remain statically derived from immutable session tool profiles and never flip with remote online/offline state.
 - `TerminalRelayHandler` explicitly sets `HttpClient.Redirect.NEVER` and enforces `BrokerValues.requireOrigin` on `workerUri` (preserving strict origin without path prefixes; outbound HTTP and WS requests already carry `X-Qwen-Managed-Lease-Id`, `X-Qwen-Managed-Lease-Epoch`, and `Authorization: Bearer <leaseToken>` for single-port gateway routing).
 
 ### 4. Dual-Gated Owner-Confirmed External Recovery (`confirm-reattach`)
@@ -81,4 +81,4 @@ Before this change, `external-workspace` had four narrow gaps that prevented it 
 - **Real MySQL 8.4 integration test (`*MySqlIT`)**:
   - Concurrent `confirm-reattach` calls and concurrent registration/materialization against real MySQL 8.4 strict mode (`READ-COMMITTED`), verifying zero 500s, single winner, idempotent replay, and persisted audit/loss evidence.
 - **Repository gates**:
-  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.158.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.
+  - `ClassSizeRatchetTest`, `ModuleArchitectureTest`, `SurfaceRegistryGateTest`, `SurfaceAdmissionAcceptanceTest`, `ManagedSurfaceCaptureTest`, `ManagedAgentApiContractTest`, Checkstyle across all modules, OpenAPI contract version check (`1.160.0`), Web Shell generated API type sync, configuration reference check, and `server-local` unchanged.

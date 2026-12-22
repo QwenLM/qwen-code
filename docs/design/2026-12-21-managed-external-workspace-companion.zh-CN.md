@@ -53,7 +53,7 @@
 ### 3. `external-workspace` 标准 WebSocket Web 终端准入
 
 - 新增独立开关 `qwen.managed-agent.runtime-broker.external-web-terminal`（默认 `false`，环境变量 `QWEN_MANAGED_AGENT_EXTERNAL_WEB_TERMINAL`），与本地 `web-terminal` 及 `external-user-shell` 完全隔离。
-- `WorkspaceRuntimeResolver.terminalCapable` 与 `WorkspaceTerminalRelayService.terminalBinding` 仅在 `external-web-terminal=true` 时放行静态 `capabilityDigest` 具备 Shell 能力的 `external-workspace` binding（`DEVELOPER_CAPABILITY_DIGEST` 或 `EXTERNAL_SHELL_CAPABILITY_DIGEST`）；`capabilityDigest` 仍由不可变会话 `toolProfile` 静态推导，绝不随远端在线/离线状态翻转。
+- `WorkspaceRuntimeResolver.externalTerminalHints` 与 `WorkspaceTerminalRelayService.terminalBinding` 仅在 `external-web-terminal=true` 时放行静态 `capabilityDigest` 具备 Shell 能力的 `external-workspace` binding（`DEVELOPER_CAPABILITY_DIGEST` 或 `EXTERNAL_SHELL_CAPABILITY_DIGEST`）；`capabilityDigest` 仍由不可变会话 `toolProfile` 静态推导，绝不随远端在线/离线状态翻转。
 - `TerminalRelayHandler` 显式配置 `HttpClient.Redirect.NEVER` 并在 `workerUri` 中执行 `BrokerValues.requireOrigin` 校验（保持 `lease.endpoint` 为无路径前缀的严格 origin；HTTP 与 WS 出向请求均已透传 `X-Qwen-Managed-Lease-Id`、`X-Qwen-Managed-Lease-Epoch` 与 `Authorization: Bearer <leaseToken>`，供网关单端口按头路由）。
 
 ### 4. 双重门禁的归属者确认恢复（`confirm-reattach`）
@@ -81,4 +81,4 @@
 - **真实 MySQL 8.4 集成测试（`*MySqlIT`）**：
   - 在真实 MySQL 8.4 严格模式（`READ-COMMITTED`）下验证并发 `confirm-reattach`、私有注册与物化，确认零 500、仅单赢家、幂等回放以及审计与丢失证据落库。
 - **仓库门禁**：
-  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.158.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。
+  - `ClassSizeRatchetTest`、`ModuleArchitectureTest`、`SurfaceRegistryGateTest`、`SurfaceAdmissionAcceptanceTest`、`ManagedSurfaceCaptureTest`、`ManagedAgentApiContractTest`、全模块 Checkstyle、OpenAPI 版本检查（`1.160.0`）、Web Shell 生成 API 类型同步、配置文档生成校验以及 `server-local` 零改动。

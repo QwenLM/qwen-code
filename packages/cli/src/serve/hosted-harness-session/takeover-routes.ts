@@ -38,6 +38,7 @@ import {
   HostedImageInputUnsupportedError,
   HostedModelApiError,
   HostedModelRoundLimitError,
+  HostedReasoningEffortUnsupportedError,
   hostedToolOutputBudget,
   runHostedHarnessTextTurn,
 } from '../hosted-harness-model.js';
@@ -901,6 +902,11 @@ export function registerHostedTakeoverRoutes({
                 cause instanceof HostedImageInputUnsupportedError
               )
                 failureReason = 'image_input_unsupported';
+              if (
+                state === 'error' &&
+                cause instanceof HostedReasoningEffortUnsupportedError
+              )
+                failureReason = 'reasoning_effort_unsupported';
               if (
                 state === 'error' &&
                 cause instanceof HostedModelUnavailableError
