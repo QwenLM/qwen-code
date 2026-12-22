@@ -205,7 +205,6 @@ describe('StatusTail PR summary inspection and stale refresh', () => {
         repo: 'git.corp.example/org/proj',
         prState: 'draft',
         workspaceCwd: '/repo',
-        gitSessionId: 's1',
       });
       expect(derivePrAttention('s1', pr).hasNewComment).toBe(false);
       expect(portalRoot.querySelector('[role="dialog"]')).toBeNull();

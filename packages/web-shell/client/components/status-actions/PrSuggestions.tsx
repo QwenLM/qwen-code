@@ -144,7 +144,6 @@ function PrSuggestionBarSlot({
               ...(parsed?.repoSlug ? { repo: parsed.repoSlug } : {}),
               prState: isDraft ? 'draft' : pr.state,
               workspaceCwd,
-              gitSessionId: sessionId,
             });
             if (opened) {
               acknowledgePrAttention(sessionId, pr);
