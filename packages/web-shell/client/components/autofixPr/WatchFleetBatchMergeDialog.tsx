@@ -511,7 +511,7 @@ export function WatchFleetBatchMergeDialog({
         )}
 
         <ul
-          className="flex max-h-72 flex-col gap-2 overflow-y-auto"
+          className="flex max-h-56 flex-col gap-2 overflow-y-auto"
           data-testid="batch-merge-list"
         >
           {displayResults.map((item) => {
