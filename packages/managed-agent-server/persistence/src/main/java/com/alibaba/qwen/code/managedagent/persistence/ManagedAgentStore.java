@@ -119,22 +119,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics) {
         this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
                 creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords,
-                modelConfigs, journalPacks, tracer, actionParkingMetrics, null);
-    }
-
-    public ManagedAgentStore(JdbcTemplate jdbc, ObjectMapper objectMapper,
-            Clock clock, CommittedEventPublisher eventPublisher,
-            JdbcManagedWorkspaceRegistry workspaces, ManagedAgentSettings properties, HarnessRules harnessRules,
-            WorktreeFiles worktreeFiles, JdbcManagedSessionSkills creationSkills, ExtensionPackages extensionPackages,
-            @Nullable JdbcWorkspaceLifecycleStore lifecycle, @Nullable JdbcManagedAgentDefinitionStore definitions,
-            @Nullable JdbcSessionWorktreeStore sessionWorktrees,
-            @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
-            @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer,
-            @Nullable ActionParkingMetrics actionParkingMetrics,
-            @Nullable PlatformTransactionManager transactionManager) {
-        this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
-                creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords,
-                modelConfigs, journalPacks, tracer, actionParkingMetrics, transactionManager, null);
+                modelConfigs, journalPacks, tracer, actionParkingMetrics, null, null);
     }
 
     @Autowired
