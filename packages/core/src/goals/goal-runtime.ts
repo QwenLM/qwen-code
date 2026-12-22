@@ -134,8 +134,12 @@ export class GoalPersistenceUnavailableError extends Error {
 }
 
 export interface GoalTurnHost {
+  isBackgroundShellRunning?(taskId: string): boolean;
   startGoalTurn(
-    input: { permit: GoalTurnPermit } & GoalContinuationTurn,
+    input: {
+      permit: GoalTurnPermit;
+      waitForShellId?: string;
+    } & GoalContinuationTurn,
   ): Promise<void>;
   preemptGoalTurn(reason: string): void;
 }
@@ -210,6 +214,7 @@ export interface GoalRuntime {
     settlement?: { interruptedForUserInput: boolean },
   ): Promise<void>;
   getGoalForWorker(permit: GoalTurnPermit): Promise<GoalWorkerView>;
+  requestShellWait?(permit: GoalTurnPermit, taskId: string): boolean;
   recordTerminalProposal(
     permit: GoalTurnPermit,
     proposal: GoalTerminalProposal,
@@ -314,6 +319,7 @@ export function createGoalRuntime(
    * record; one finished under someone else's text leaves the hand-off owed.
    */
   let windDownTurnId: string | undefined;
+  let shellWait: { turnId: string; taskId: string } | undefined;
   let restorePreparation: Promise<void> | undefined;
   let restoreActivation: Promise<void> | undefined;
   let preparedRestoreCause: GoalStateCause | undefined;
@@ -569,7 +575,11 @@ export function createGoalRuntime(
     currentTurnDelivered = false;
   };
 
-  const flushContinuation = (cause?: GoalStateCause, windDown = false) => {
+  const flushContinuation = (
+    cause?: GoalStateCause,
+    windDown = false,
+    waitForShellId?: string,
+  ) => {
     if (
       !continuationQueued ||
       !host ||
@@ -670,6 +680,7 @@ export function createGoalRuntime(
     try {
       started = scheduledHost.startGoalTurn({
         permit: startedPermit,
+        ...(waitForShellId ? { waitForShellId } : {}),
         continuationContext,
         ...(objectiveUpdated ? { objectiveUpdated } : {}),
         ...(windDown ? { windDown } : {}),
@@ -683,7 +694,10 @@ export function createGoalRuntime(
     void started.catch(handleStartFailure);
   };
 
-  const queueContinuation = (cause?: GoalStateCause) => {
+  const queueContinuation = (
+    cause?: GoalStateCause,
+    waitForShellId?: string,
+  ) => {
     if (
       restoreActivationPending ||
       snapshot.goal?.status !== 'active' ||
@@ -707,7 +721,7 @@ export function createGoalRuntime(
       return;
     }
     continuationQueued = true;
-    flushContinuation(cause);
+    flushContinuation(cause, false, waitForShellId);
   };
 
   const enqueue = <T>(operation: () => Promise<T>): Promise<T> => {
@@ -1023,6 +1037,17 @@ export function createGoalRuntime(
   return {
     getSnapshot,
     getSnapshotForPermit,
+    requestShellWait(permit, taskId) {
+      getSnapshotForPermit(permit);
+      if (
+        windDownTurnId === permit.turnId ||
+        currentProposal ||
+        !currentPermitHost?.isBackgroundShellRunning?.(taskId)
+      )
+        return false;
+      shellWait = { turnId: permit.turnId, taskId };
+      return true;
+    },
     getRecoveryCause(): GoalStateCause | undefined {
       return recoveryCause;
     },
@@ -1270,6 +1295,11 @@ export function createGoalRuntime(
           // else's text leaves no marker, and the next continuation grants
           // the hand-off again instead of stopping cold.
           const heldWindDown = windDownTurnId === permit.turnId;
+          const waitForShellId =
+            shellWait?.turnId === permit.turnId && !currentProposal
+              ? shellWait.taskId
+              : undefined;
+          shellWait = undefined;
           const finishedWindDown = heldWindDown && delivered;
           // What this turn produced, and so whether it moved the Goal along.
           // A turn is idle only when it was the runtime's own continuation
@@ -1281,7 +1311,12 @@ export function createGoalRuntime(
           const turnToolResults = takeTurnToolResults(permit.turnId);
           let noProgressTurns: number | undefined;
           if (turnToolResults !== undefined && !heldWindDown) {
-            if (!delivered || turnToolResults > 0 || currentProposal) {
+            if (
+              !delivered ||
+              turnToolResults > 0 ||
+              currentProposal ||
+              waitForShellId
+            ) {
               noProgressTurns = 0;
             } else if (!settlement?.interruptedForUserInput) {
               noProgressTurns = (snapshot.goal.noProgressTurns ?? 0) + 1;
@@ -1415,7 +1450,7 @@ export function createGoalRuntime(
           // rather than left to decline.
           broadcast(noProgressSnapshot ? 'pause' : 'turn_finished');
           if (!noProgressSnapshot && !verifying && !currentPermit) {
-            queueContinuation();
+            queueContinuation(undefined, waitForShellId);
           }
           return verificationAttempt
             ? { verification: verificationAttempt }

@@ -782,8 +782,9 @@ export const useLlmStream = (
   goalQueueRef?: React.RefObject<{
     peekNextUserBatchKey: (goalTurnActive?: boolean) => string | undefined;
     claimDirectUserAdmission?: () => DirectUserAdmission;
-    claimGoalTurn?: () => QueuedGoalTurn | undefined;
+    claimGoalTurn?: (origin?: 'user') => QueuedGoalTurn | undefined;
     hasQueuedUserMessages?: () => boolean;
+    getWaitingShellId?: () => string | undefined;
     getPendingSubmissionCount?: () => number;
     waitForReservationSettlement?: () => Promise<void>;
     submissionInFlightRef?: React.RefObject<boolean>;
@@ -1723,6 +1724,12 @@ export const useLlmStream = (
     }
   }, [streamingState, config, history]);
 
+  const preemptedShellWaits = useRef(new Set<string>());
+  const rememberPreemptedShellWait = useCallback(() => {
+    const waiting = goalQueueRef?.current?.getWaitingShellId?.();
+    if (waiting) preemptedShellWaits.current.add(waiting);
+  }, [goalQueueRef]);
+
   const cancelOngoingRequest = useCallback((): boolean => {
     // Set for one call by `$.turn.abort`: the same cancel, without its
     // notice, the loop stop or the composer restore.
@@ -1752,6 +1759,8 @@ export const useLlmStream = (
     ) {
       return false;
     }
+    // Esc restores the draft and drains the queue before Goal pause settles.
+    if (!quiet && activeGoalTurnRef.current) rememberPreemptedShellWait();
     // The person stopped the session's work: the Mods' prompts still queued
     // do not start once it is idle, nor do those the stopped turn's hooks
     // submit. A Mod that ends a turn keeps them.
@@ -1902,6 +1911,7 @@ export const useLlmStream = (
   }, [
     streamingState,
     isCommandCancellationBlocked,
+    rememberPreemptedShellWait,
     addItem,
     commitItemInOrder,
     commitPendingThought,
@@ -4755,7 +4765,7 @@ export const useLlmStream = (
           if (metadata?.userAdmission) {
             const goal =
               metadata.userAdmission.goal ??
-              goalQueueRef?.current?.claimGoalTurn?.();
+              goalQueueRef?.current?.claimGoalTurn?.('user');
             userAdmission = {
               turnKey: metadata.userAdmission.turnKey,
               ...(goal ? { goal } : {}),
@@ -5860,11 +5870,15 @@ export const useLlmStream = (
     stripTrailingTextsFromLastPrompt,
   ]);
 
-  const preemptGoalTurn = useCallback((reason: string) => {
-    const active = activeGoalAdmissionRef.current;
-    if (!active || active.controller.signal.aborted) return;
-    active.controller.abort(reason);
-  }, []);
+  const preemptGoalTurn = useCallback(
+    (reason: string) => {
+      rememberPreemptedShellWait();
+      const active = activeGoalAdmissionRef.current;
+      if (!active || active.controller.signal.aborted) return;
+      active.controller.abort(reason);
+    },
+    [rememberPreemptedShellWait],
+  );
 
   const handleApprovalModeChange = useCallback(
     async (newApprovalMode: ApprovalMode) => {
@@ -7776,6 +7790,9 @@ export const useLlmStream = (
 
   // ─── Unified notification queue (cron + background agents) ──────
   const notificationQueueRef = useRef<QueuedNotification[]>([]);
+  // The one result that unblocks this Goal must survive even when every
+  // ordinary queue slot is occupied by a protected notification.
+  const awaitedShellResult = useRef<QueuedNotification | undefined>(undefined);
   const [notificationTrigger, setNotificationTrigger] = useState(0);
   /**
    * Notifications lost to queue overflow since the last drain, reported as one
@@ -7801,6 +7818,15 @@ export const useLlmStream = (
    */
   const admitNotification = useCallback(
     (item: QueuedNotification): void => {
+      if (
+        item.kind === 'shell' &&
+        item.taskId &&
+        item.taskId === goalQueueRef?.current?.getWaitingShellId?.()
+      ) {
+        awaitedShellResult.current = item;
+        setNotificationTrigger((n) => n + 1);
+        return;
+      }
       const queue = notificationQueueRef.current;
       const admission = decideNotificationAdmission(queue, item, {
         max: MAX_BACKGROUND_NOTIFICATION_QUEUE,
@@ -7830,7 +7856,7 @@ export const useLlmStream = (
       queue.push(item);
       setNotificationTrigger((n) => n + 1);
     },
-    [config],
+    [config, goalQueueRef],
   );
   // Last time an interim-monitor-led notification batch started a model turn
   // (#10818 cooldown).
@@ -7842,6 +7868,13 @@ export const useLlmStream = (
     claimGoalTurn?: () => QueuedGoalTurn | undefined;
   } => {
     if (goalQueueRef?.current?.hasQueuedUserMessages?.()) {
+      return { ready: false };
+    }
+    const waiting = goalQueueRef?.current?.getWaitingShellId?.();
+    if (
+      waiting &&
+      config.getBackgroundShellRegistry().get(waiting)?.status === 'running'
+    ) {
       return { ready: false };
     }
     let goalOwnsTurn = false;
@@ -7876,6 +7909,8 @@ export const useLlmStream = (
       return;
     }
     notificationQueueSessionIdRef.current = sessionStates.sessionId;
+    preemptedShellWaits.current.clear();
+    awaitedShellResult.current = undefined;
     notificationQueueRef.current = [];
     droppedNotificationsRef.current.clear();
     pendingDroppedSummaryRef.current = undefined;
@@ -8082,11 +8117,43 @@ export const useLlmStream = (
     if (
       streamingState !== StreamingState.Idle ||
       isSubmittingQueryRef.current ||
-      notificationQueueRef.current.length === 0
+      (!awaitedShellResult.current && notificationQueueRef.current.length === 0)
     ) {
       return undefined;
     }
     {
+      const waiting = goalQueueRef?.current?.getWaitingShellId?.();
+      const pending = notificationQueueRef.current;
+      if (preemptedShellWaits.current.size) {
+        const reserved = awaitedShellResult.current;
+        for (const item of reserved ? [reserved, ...pending] : [...pending]) {
+          if (
+            item.kind === 'shell' &&
+            item.taskId &&
+            preemptedShellWaits.current.delete(item.taskId) &&
+            item.taskId !== waiting
+          ) {
+            if (item === reserved) {
+              awaitedShellResult.current = undefined;
+            } else {
+              pending.splice(pending.indexOf(item), 1);
+            }
+            addItem(
+              { type: 'notification', text: item.displayText },
+              Date.now(),
+            );
+          }
+        }
+        if (!pending.length && !awaitedShellResult.current) return;
+      }
+      // Give the awaited result first claim on the reserved turn, even
+      // when a cron prompt or a throttled monitor pulse arrived earlier.
+      if (waiting) {
+        const index = pending.findIndex(
+          (item) => item.kind === 'shell' && item.taskId === waiting,
+        );
+        if (index > 0) pending.unshift(...pending.splice(index, 1));
+      }
       // #10818: interim monitor pulses arrive at whatever rate the monitored
       // command prints; without a session-level minimum interval each pulse
       // starts its own model turn and the session never returns to idle (Esc
@@ -8094,10 +8161,12 @@ export const useLlmStream = (
       // interim (status 'running') monitor-led batches; terminal notifications
       // and cron fires stay prompt. Checking queue[0] before the cancelled-
       // monitor prune inside is conservative in the right direction.
-      const waitMs = interimMonitorWaitMs(
-        notificationQueueRef.current,
-        lastInterimMonitorTurnAtRef.current,
-      );
+      const waitMs = awaitedShellResult.current
+        ? 0
+        : interimMonitorWaitMs(
+            notificationQueueRef.current,
+            lastInterimMonitorTurnAtRef.current,
+          );
       if (waitMs > 0) {
         // Re-fire this effect when the window elapses so queued pulses
         // still batch into a single catch-up turn even if the monitor
@@ -8122,6 +8191,12 @@ export const useLlmStream = (
         const admission = claimSystemGoalTurn();
         if (!admission.ready) return;
         const queue = notificationQueueRef.current;
+        // Splice into the batch only after admission, never while deferred.
+        const result = awaitedShellResult.current;
+        if (result) {
+          awaitedShellResult.current = undefined;
+          queue.unshift(result);
+        }
         const monitorRegistry = config.getMonitorRegistry();
         for (let i = queue.length - 1; i >= 0; i--) {
           const monitor = queue[i]!.monitor;
@@ -8161,6 +8236,10 @@ export const useLlmStream = (
           pendingDroppedSummaryRef.current = droppedSummary;
         };
         const restoreBatch = (batch: QueuedNotification[]) => {
+          if (result && batch[0] === result) {
+            awaitedShellResult.current = result;
+            batch.shift();
+          }
           queue.unshift(...batch);
           while (queue.length > MAX_BACKGROUND_NOTIFICATION_QUEUE) {
             const admission = decideNotificationAdmission(
@@ -8287,6 +8366,7 @@ export const useLlmStream = (
     notificationTrigger,
     addItem,
     config,
+    goalQueueRef,
     claimSystemGoalTurn,
     goalQueuePendingCount,
   ]);

@@ -1071,6 +1071,60 @@ describe('useMessageQueue', () => {
     expect(result.current.messageQueue).toEqual(['queued user']);
   });
 
+  it('holds a wait permit out of auto-drain but lets the notification claim it exactly once', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const permit = { goalId: 'goal', revision: 1, turnId: 'next' };
+    act(() =>
+      result.current.enqueueGoalTurn({
+        permit,
+        continuationContext: 'continue',
+        waitForShellId: 'bg_1',
+      }),
+    );
+    expect(result.current.popNextSubmission('priority')).toBeNull();
+    expect(result.current.popNextSubmission()).toBeNull();
+    expect(result.current.getWaitingShellId()).toBe('bg_1');
+    act(() => {
+      expect(result.current.claimGoalTurn()?.permit).toEqual(permit);
+      expect(result.current.claimGoalTurn()).toBeUndefined();
+    });
+    expect(result.current.getWaitingShellId()).toBeUndefined();
+  });
+
+  it('admits user input during a wait and discards the wait on preemption', () => {
+    const { result } = renderHook(() => useMessageQueue());
+    const entry = {
+      permit: { goalId: 'goal', revision: 1, turnId: 'next' },
+      continuationContext: 'continue',
+      waitForShellId: 'bg_1',
+    };
+    act(() => {
+      result.current.enqueueGoalTurn(entry);
+      result.current.addMessage('also check the log');
+    });
+    act(() => {
+      expect(result.current.popNextSubmission('priority')).toMatchObject({
+        kind: 'user',
+        modelText: 'also check the log',
+      });
+      expect(result.current.claimDirectUserAdmission().goal?.permit).toEqual(
+        entry.permit,
+      );
+      expect(result.current.getWaitingShellId()).toBe('bg_1');
+      expect(result.current.removeGoalTurns()).toEqual([]);
+      expect(result.current.getWaitingShellId()).toBeUndefined();
+      result.current.enqueueGoalTurn(entry);
+      expect(result.current.claimGoalTurn('user')?.permit).toEqual(
+        entry.permit,
+      );
+      expect(result.current.getWaitingShellId()).toBe('bg_1');
+      result.current.enqueueGoalTurn({ ...entry, waitForShellId: undefined });
+      expect(result.current.getWaitingShellId()).toBeUndefined();
+      expect(result.current.removeGoalTurns()).toEqual(['goal-runtime:next']);
+      expect(result.current.claimGoalTurn()).toBeUndefined();
+    });
+  });
+
   it('drains a hidden Goal continuation before ordinary queued input', () => {
     const { result } = renderHook(() => useMessageQueue());
     act(() => {

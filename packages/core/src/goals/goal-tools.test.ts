@@ -532,6 +532,66 @@ describe('UpdateGoalTool', () => {
       updatedAt: 1,
     });
 
+  it('reserves only the next turn for a live shell without proposing completion or counting idle work', async () => {
+    const runtime = createGoalRuntime({
+      journal: fakeGoalJournal(),
+      ledger: { takeGoalTurnTokens: () => 0, takeGoalTurnToolResults: () => 0 },
+    });
+    const starts: Array<Parameters<GoalTurnHost['startGoalTurn']>[0]> = [];
+    let running = true;
+    runtime.bindHost({
+      async startGoalTurn(input) {
+        starts.push(input);
+      },
+      preemptGoalTurn: vi.fn(),
+      isBackgroundShellRunning: (id) => id === 'bg_1' && running,
+    });
+    await runtime.dispatch({
+      action: 'create',
+      objective: 'verify the result',
+    });
+    const turn = starts[0]!.permit;
+    const config = { ...makeConfig(runtime), isInteractive: () => true };
+    const wait = (task_id: string) =>
+      buildUpdate(config, turn, {
+        status: 'waiting',
+        task_id,
+        reason: 'Need the result',
+      }).execute(new AbortController().signal);
+    runtime.markTurnDelivered(`goal-runtime:${turn.turnId}`);
+    await expect(wait('unknown')).rejects.toThrow(/cannot wait/i);
+    expect(await wait('bg_1')).toMatchObject({ terminateTurn: true });
+    running = false; // Notification can arrive before the turn settles.
+    await runtime.finishTurn(turn);
+    expect(runtime.getSnapshot().goal?.status).toBe('active');
+    expect(runtime.getSnapshot().goal?.noProgressTurns ?? 0).toBe(0);
+    expect(runtime.takePendingTerminalProposal()).toBeUndefined();
+    expect(starts[1]?.waitForShellId).toBe('bg_1');
+    await expect(wait('bg_1')).rejects.toThrow(
+      'Goal turn permit is no longer valid',
+    );
+    await runtime.finishTurn(starts[1]!.permit);
+    expect(starts).toHaveLength(3);
+    expect(starts[2]?.waitForShellId).toBeUndefined();
+  });
+
+  it('requires a task id and only offers waiting on interactive hosts', () => {
+    const config = makeConfig({});
+    const interactive = { ...config, isInteractive: () => true };
+    const params = { status: 'waiting' as const, reason: 'Need the result' };
+    expect(() => buildUpdate(interactive, permit, params)).toThrow(/task_id/);
+    expect(() =>
+      buildUpdate(config, permit, { ...params, task_id: 'bg_1' }),
+    ).toThrow();
+    expect(() =>
+      buildUpdate(interactive, permit, {
+        ...params,
+        status: 'complete',
+        task_id: 'bg_1',
+      }),
+    ).toThrow(/task_id/);
+  });
+
   it('exposes the transcript-tail evidence contract', () => {
     const tool = new UpdateGoalTool(makeConfig({}));
     const schema = tool.schema.parametersJsonSchema as {

@@ -19,6 +19,7 @@ import type { PeerQueuedDelivery } from '../../peerMessaging/peer-messaging.js';
 
 export interface QueuedGoalTurn extends GoalContinuationTurn {
   kind: 'goal';
+  waitForShellId?: string;
   permit: GoalTurnPermit;
   turnKey: string;
 }
@@ -92,9 +93,10 @@ export interface UseMessageQueueReturn {
   ) => void;
   peekNextUserBatchKey: (goalTurnActive?: boolean) => string | undefined;
   hasQueuedUserMessages: () => boolean;
+  getWaitingShellId: () => string | undefined;
   getPendingSubmissionCount: () => number;
   getQueuedPeerCount: () => number;
-  claimGoalTurn: () => QueuedGoalTurn | undefined;
+  claimGoalTurn: (origin?: 'user') => QueuedGoalTurn | undefined;
   claimDirectUserAdmission: () => DirectUserAdmission;
   removeGoalTurns: () => string[];
   popNextSubmission: (
@@ -227,6 +229,9 @@ export function useMessageQueue(): UseMessageQueueReturn {
   const [queuedGoalTurns, setQueuedGoalTurns] = useState<QueuedGoalTurn[]>([]);
   const queueRef = useRef<QueuedMessage[]>([]);
   const goalQueueRef = useRef<QueuedGoalTurn[]>([]);
+  // A user can claim the reserved turn and then interrupt it before the
+  // worker has a chance to request the wait again.
+  const userShellWait = useRef<string | undefined>(undefined);
   const nextMessageKey = useCallback(() => `message-queue:${randomUUID()}`, []);
 
   const addMessage = useCallback(
@@ -291,6 +296,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
       ) {
         return;
       }
+      userShellWait.current = undefined;
       const { permit, ...continuation } = input;
       const entry: QueuedGoalTurn = {
         kind: 'goal',
@@ -325,17 +331,22 @@ export function useMessageQueue(): UseMessageQueueReturn {
     [],
   );
 
-  const claimGoalTurn = useCallback((): QueuedGoalTurn | undefined => {
-    const [goal, ...remainingGoals] = goalQueueRef.current;
-    if (goal) {
-      goalQueueRef.current = remainingGoals;
-      setQueuedGoalTurns(remainingGoals);
-    }
-    return goal;
-  }, []);
+  const claimGoalTurn = useCallback(
+    (origin?: 'user'): QueuedGoalTurn | undefined => {
+      const [goal, ...remainingGoals] = goalQueueRef.current;
+      if (goal) {
+        userShellWait.current =
+          origin === 'user' ? goal.waitForShellId : undefined;
+        goalQueueRef.current = remainingGoals;
+        setQueuedGoalTurns(remainingGoals);
+      }
+      return goal;
+    },
+    [],
+  );
 
   const claimDirectUserAdmission = useCallback((): DirectUserAdmission => {
-    const goal = claimGoalTurn();
+    const goal = claimGoalTurn('user');
     return {
       turnKey: nextMessageKey(),
       ...(goal ? { goal } : {}),
@@ -343,6 +354,7 @@ export function useMessageQueue(): UseMessageQueueReturn {
   }, [claimGoalTurn, nextMessageKey]);
 
   const removeGoalTurns = useCallback((): string[] => {
+    userShellWait.current = undefined;
     const keys = goalQueueRef.current.map(({ turnKey }) => turnKey);
     if (keys.length === 0) return [];
     goalQueueRef.current = [];
@@ -369,7 +381,10 @@ export function useMessageQueue(): UseMessageQueueReturn {
           setQueuedMessages(queueRef.current);
           return aggregateUserMessages([goalCommand]);
         }
-        if (goalControlMode === 'priority') {
+        if (
+          goalControlMode === 'priority' &&
+          !goalQueueRef.current[0]?.waitForShellId
+        ) {
           return claimGoalTurn() ?? null;
         }
         if (goalControlMode === 'only') return null;
@@ -422,7 +437,9 @@ export function useMessageQueue(): UseMessageQueueReturn {
         return aggregateUserMessages([userHead]);
       }
 
-      return claimGoalTurn() ?? null;
+      return goalQueueRef.current[0]?.waitForShellId
+        ? null
+        : (claimGoalTurn() ?? null);
     },
     [claimGoalTurn],
   );
@@ -551,6 +568,8 @@ export function useMessageQueue(): UseMessageQueueReturn {
     enqueueGoalTurn,
     peekNextUserBatchKey,
     hasQueuedUserMessages,
+    getWaitingShellId: () =>
+      goalQueueRef.current[0]?.waitForShellId ?? userShellWait.current,
     getPendingSubmissionCount,
     getQueuedPeerCount,
     claimGoalTurn,
