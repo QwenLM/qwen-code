@@ -11,6 +11,7 @@ export {
   computePhysicalKey,
   constantTimeEquals,
   constantTimeSecretEquals,
+  deriveWorkspaceId,
   normalizeUserCode,
   sha256Hex,
 } from './crypto-utils.js';
@@ -27,8 +28,12 @@ export {
   type RegisterExternalStorageInput,
 } from './java-workspace-client.js';
 export {
+  RESERVED_TERMINAL_CALL_ID_PREFIX,
+  assertNoReservedTerminalCallId,
   buildVirtualMountRoot,
   isAttestPath,
+  isOrdinaryToolExecutionPath,
+  isSafeRuntimeIdentifier,
   isValidCanonicalHostPath,
   isValidJavaIdentifier,
   isValidJavaRegisteredPath,

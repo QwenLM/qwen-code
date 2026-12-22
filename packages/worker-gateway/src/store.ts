@@ -37,6 +37,7 @@ export interface HeartbeatUpdate {
 
 export interface GatewayStore {
   close(): void;
+  runInTransaction<T>(fn: () => T): T;
 
   // Pairing sessions & enrollment tokens
   insertPairing(record: PairingSessionRecord): void;
@@ -409,6 +410,22 @@ export class SqliteGatewayStore implements GatewayStore {
     this.#db.close();
   }
 
+  runInTransaction<T>(fn: () => T): T {
+    this.#db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = fn();
+      this.#db.exec('COMMIT');
+      return result;
+    } catch (error) {
+      try {
+        this.#db.exec('ROLLBACK');
+      } catch {
+        // Ignore rollback failure when transaction is already aborted.
+      }
+      throw error;
+    }
+  }
+
   insertPairing(record: PairingSessionRecord): void {
     this.#db
       .prepare(
@@ -484,10 +501,15 @@ export class SqliteGatewayStore implements GatewayStore {
              actor_id = ?,
              display_name = COALESCE(?, display_name),
              updated_at = ?
-         WHERE user_code_hash = ?
-           AND kind = 'DEVICE_CODE'
-           AND state = 'PENDING'
-           AND expires_at > ?`,
+         WHERE pairing_id = (
+           SELECT pairing_id FROM pairing_sessions
+           WHERE user_code_hash = ?
+             AND kind = 'DEVICE_CODE'
+             AND state = 'PENDING'
+             AND expires_at > ?
+           ORDER BY created_at DESC
+           LIMIT 1
+         )`,
       )
       .run(tenantId, actorId, displayNameOverride, now, userCodeHash, now);
     return Number(res.changes) === 1;
@@ -498,10 +520,15 @@ export class SqliteGatewayStore implements GatewayStore {
       .prepare(
         `UPDATE pairing_sessions
          SET state = 'DENIED', updated_at = ?
-         WHERE user_code_hash = ?
-           AND kind = 'DEVICE_CODE'
-           AND state = 'PENDING'
-           AND expires_at > ?`,
+         WHERE pairing_id = (
+           SELECT pairing_id FROM pairing_sessions
+           WHERE user_code_hash = ?
+             AND kind = 'DEVICE_CODE'
+             AND state = 'PENDING'
+             AND expires_at > ?
+           ORDER BY created_at DESC
+           LIMIT 1
+         )`,
       )
       .run(now, userCodeHash, now);
     return Number(res.changes) === 1;

@@ -55,7 +55,30 @@ export class HttpJavaWorkspaceClient
   readonly #timeoutMs: number;
 
   constructor(config: JavaWorkspaceApiConfig) {
-    this.#baseUrl = config.baseUrl.replace(/\/+$/, '');
+    const trimmed = config.baseUrl.trim().replace(/\/+$/, '');
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new Error('javaWorkspaceApi.baseUrl must be a valid HTTP(S) URL.');
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username.length > 0 ||
+      parsed.password.length > 0 ||
+      parsed.search.length > 0 ||
+      parsed.hash.length > 0
+    ) {
+      throw new Error(
+        'javaWorkspaceApi.baseUrl must be an HTTP(S) URL without credentials, query, or fragment.',
+      );
+    }
+    if (!config.operatorAuth.token.trim()) {
+      throw new Error(
+        'javaWorkspaceApi.operatorAuth.token must be a non-empty secret.',
+      );
+    }
+    this.#baseUrl = trimmed;
     this.#operatorToken = config.operatorAuth.token;
     this.#operatorHeaderName =
       config.operatorAuth.headerName?.trim() || 'Authorization';
@@ -132,6 +155,7 @@ export class HttpJavaWorkspaceClient
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
+        redirect: 'manual',
         signal: AbortSignal.timeout(this.#timeoutMs),
       });
     } catch (error) {
@@ -139,6 +163,19 @@ export class HttpJavaWorkspaceClient
         503,
         errorCode,
         `Failed to reach Managed Agent Server at ${routePath}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+
+    if (response.status >= 300 && response.status < 400) {
+      try {
+        await response.body?.cancel();
+      } catch {
+        // Ignore cancellation failures on rejected redirects.
+      }
+      throw new GatewayError(
+        502,
+        'java_redirect_refused',
+        `Managed Agent Server attempted an HTTP ${response.status} redirect for ${routePath}.`,
       );
     }
 

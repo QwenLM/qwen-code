@@ -57,14 +57,26 @@ function asNonEmptyString(value: unknown): string | null {
     : null;
 }
 
-function canonicalizeValue(value: unknown): unknown {
+const MAX_HANDLE_DEPTH = 16;
+
+function canonicalizeValue(value: unknown, depth = 0): unknown {
+  if (depth > MAX_HANDLE_DEPTH) {
+    throw new GatewayError(
+      400,
+      'invalid_handle',
+      'External runtime handle nesting exceeds maximum depth.',
+    );
+  }
   if (Array.isArray(value)) {
-    return value.map(canonicalizeValue);
+    return value.map((item) => canonicalizeValue(item, depth + 1));
   }
   if (value && typeof value === 'object') {
     const sorted: Record<string, unknown> = {};
     for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      sorted[key] = canonicalizeValue((value as Record<string, unknown>)[key]);
+      sorted[key] = canonicalizeValue(
+        (value as Record<string, unknown>)[key],
+        depth + 1,
+      );
     }
     return sorted;
   }
@@ -76,7 +88,7 @@ function normalizeHandle(
 ): { readonly key: string; readonly raw: ExternalProviderHandle } | null {
   const str = asNonEmptyString(value);
   if (str !== null) {
-    return { key: str, raw: str };
+    return { key: `str:${str}`, raw: str };
   }
   const obj = asObject(value);
   if (obj !== null && Object.keys(obj).length > 0) {
@@ -86,7 +98,17 @@ function normalizeHandle(
   return null;
 }
 
+function normalizeStoredHandleKey(stored: string): string {
+  if (stored.startsWith('str:') || stored.startsWith('json:')) {
+    return stored;
+  }
+  return `str:${stored}`;
+}
+
 function decodeStoredHandle(stored: string): ExternalProviderHandle {
+  if (stored.startsWith('str:')) {
+    return stored.slice('str:'.length);
+  }
   if (stored.startsWith('json:')) {
     try {
       const parsed: unknown = JSON.parse(stored.slice('json:'.length));
@@ -180,6 +202,9 @@ export class ExternalProviderService {
       asNonEmptyString(bootContext?.['workspaceId']) ??
       asNonEmptyString(bootObj?.['workspaceId']);
     const physicalKey = asNonEmptyString(bootStorage?.['physicalKey']);
+    const storageProviderId = asNonEmptyString(bootStorage?.['providerId']);
+    const rawRegistrationRevision = bootStorage?.['registrationRevision'];
+    const scopeWorkspaceCwd = asNonEmptyString(scope?.['workspaceCwd']);
 
     if (!tenantId || (!workspaceId && !physicalKey)) {
       throw new GatewayError(
@@ -206,6 +231,30 @@ export class ExternalProviderService {
         409,
         'external_storage_registration_mismatch',
         'Provision storage physicalKey does not match the registered personal workspace.',
+      );
+    }
+    if (storageProviderId && workspace.providerId !== storageProviderId) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Provision storage providerId does not match the registered personal workspace.',
+      );
+    }
+    if (
+      rawRegistrationRevision !== undefined &&
+      rawRegistrationRevision !== workspace.registrationRevision
+    ) {
+      throw new GatewayError(
+        409,
+        'external_storage_registration_mismatch',
+        'Provision storage registrationRevision does not match the registered personal workspace.',
+      );
+    }
+    if (scopeWorkspaceCwd && scopeWorkspaceCwd !== workspace.virtualMountRoot) {
+      throw new GatewayError(
+        409,
+        'external_storage_scope_mismatch',
+        'Provision scope workspaceCwd does not match the registered virtual mountRoot.',
       );
     }
 
@@ -250,16 +299,39 @@ export class ExternalProviderService {
     }
 
     const normalizedHandle = normalizeHandle(body['handle']);
-    const handleKey = normalizedHandle ? normalizedHandle.key : newHandleId();
+    const generatedHandle = newHandleId();
+    const handleKey = normalizedHandle
+      ? normalizedHandle.key
+      : `str:${generatedHandle}`;
     const handleValue: ExternalProviderHandle = normalizedHandle
       ? normalizedHandle.raw
-      : handleKey;
-    const existingByHandle = this.#store.findLeaseByHandle(handleKey);
-    if (existingByHandle && existingByHandle.leaseId !== translated.leaseId) {
+      : generatedHandle;
+    const existingByHandle = normalizedHandle
+      ? this.#findLeaseByNormalizedHandle(normalizedHandle)
+      : this.#store.findLeaseByHandle(handleKey);
+    if (
+      existingByHandle &&
+      (existingByHandle.leaseId !== translated.leaseId ||
+        existingByHandle.tenantId !== workspace.tenantId ||
+        existingByHandle.workspaceId !== workspace.workspaceId)
+    ) {
       throw new GatewayError(
         409,
         'handle_conflict',
-        'Provision handle is already bound to a different runtime lease.',
+        'Provision handle is already bound to a different runtime lease or workspace.',
+      );
+    }
+    const existingByLeaseId = this.#store.findLeaseById(translated.leaseId);
+    if (
+      existingByLeaseId &&
+      (existingByLeaseId.tenantId !== workspace.tenantId ||
+        existingByLeaseId.workspaceId !== workspace.workspaceId ||
+        normalizeStoredHandleKey(existingByLeaseId.handle) !== handleKey)
+    ) {
+      throw new GatewayError(
+        409,
+        'lease_conflict',
+        'Lease ID is already bound to a different workspace or provision handle.',
       );
     }
     const provisionRequestId =
@@ -297,7 +369,8 @@ export class ExternalProviderService {
     if (
       ready['runtimeInstanceId'] !== translated.runtimeInstanceId ||
       ready['runtimeIncarnation'] !== translated.runtimeIncarnation ||
-      ready['leaseId'] !== translated.leaseId
+      ready['leaseId'] !== translated.leaseId ||
+      (ready['epoch'] !== undefined && ready['epoch'] !== translated.leaseEpoch)
     ) {
       throw new GatewayError(
         502,
@@ -361,7 +434,7 @@ export class ExternalProviderService {
 
     const lease =
       (normalizedHandle
-        ? this.#store.findLeaseByHandle(normalizedHandle.key)
+        ? this.#findLeaseByNormalizedHandle(normalizedHandle)
         : null) ??
       (provisionRequestId
         ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
@@ -401,7 +474,7 @@ export class ExternalProviderService {
     }
 
     const lease =
-      this.#store.findLeaseByHandle(normalizedHandle.key) ??
+      this.#findLeaseByNormalizedHandle(normalizedHandle) ??
       (provisionRequestId
         ? this.#store.findLeaseByProvisionRequestId(provisionRequestId)
         : null);
@@ -581,6 +654,24 @@ export class ExternalProviderService {
       handle: publicHandle,
       state: 'UNKNOWN',
     };
+  }
+
+  #findLeaseByNormalizedHandle(normalized: {
+    readonly key: string;
+    readonly raw: ExternalProviderHandle;
+  }): RuntimeLeaseRecord | null {
+    const byKey = this.#store.findLeaseByHandle(normalized.key);
+    if (byKey) {
+      return byKey;
+    }
+    if (
+      typeof normalized.raw === 'string' &&
+      !normalized.raw.startsWith('json:') &&
+      !normalized.raw.startsWith('str:')
+    ) {
+      return this.#store.findLeaseByHandle(normalized.raw);
+    }
+    return null;
   }
 
   #resolveWorkspace(

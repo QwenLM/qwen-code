@@ -26,8 +26,11 @@ import {
 } from './http-utils.js';
 import { HttpJavaWorkspaceClient } from './java-workspace-client.js';
 import {
+  assertNoReservedTerminalCallId,
   isAttestPath,
+  isSafeRuntimeIdentifier,
   mapVirtualPathToHost,
+  normalizeRuntimeRoutePath,
   translateAttestRequestBody,
   translateAttestResponseBody,
 } from './path-mapping.js';
@@ -53,10 +56,71 @@ const PROVIDER_BODY_LIMIT_BYTES = 256 * 1024;
 const REPLY_ENVELOPE_OVERHEAD_BYTES = 64 * 1024;
 const DEFAULT_MAX_PAYLOAD_BYTES = 8 * 1024 * 1024;
 const DEFAULT_SWEEP_INTERVAL_MS = 10_000;
+const DEFAULT_TERMINAL_OPEN_TIMEOUT_MS = 15_000;
+const DEFAULT_MAX_TERMINAL_CHANNELS_PER_NODE = 32;
+const DEFAULT_HTTP_HEADERS_TIMEOUT_MS = 30_000;
+const DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS = 65_000;
 const MAX_TERMINAL_PENDING_FRAMES = 64;
 const MAX_TERMINAL_PENDING_BYTES = 1024 * 1024;
 const MAX_UPSTREAM_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
 const TENANT_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+function tryParseRequestUrl(rawUrl: string | undefined): URL | null {
+  try {
+    return new URL(rawUrl ?? '/', 'http://localhost');
+  } catch {
+    return null;
+  }
+}
+
+function parseRequestUrl(rawUrl: string | undefined): URL {
+  const parsed = tryParseRequestUrl(rawUrl);
+  if (!parsed) {
+    throw new GatewayError(400, 'invalid_url', 'Request URL is malformed.');
+  }
+  return parsed;
+}
+
+function isStopDrainedConfirmed(rawBody: string | undefined): boolean {
+  if (!rawBody) {
+    return false;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return false;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return false;
+  }
+  return (parsed as Record<string, unknown>)['state'] === 'drained';
+}
+
+function isValidReplayParam(value: string): boolean {
+  return (
+    value === '0' || value === '1' || value === 'true' || value === 'false'
+  );
+}
+
+function parseIsolationClass(value: unknown): WorkspaceIsolationClass {
+  if (value === undefined || value === null || value === '') {
+    return 'session';
+  }
+  if (value === 'session' || value === 'workspace') {
+    return value;
+  }
+  throw new GatewayError(
+    400,
+    'invalid_request',
+    'isolationClass must be "session" or "workspace".',
+  );
+}
+
+function configureHttpServer(server: http.Server): void {
+  server.headersTimeout = DEFAULT_HTTP_HEADERS_TIMEOUT_MS;
+  server.keepAliveTimeout = DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT_MS;
+}
 
 export interface WorkerGatewayInstance {
   readonly publicUrl: string;
@@ -189,6 +253,7 @@ function closeServer(server: http.Server): Promise<void> {
       return;
     }
     server.close(() => resolve());
+    server.closeIdleConnections();
   });
 }
 
@@ -233,6 +298,14 @@ export async function createWorkerGateway(
     config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES,
   );
   const relayTimeoutMs = config.relayTimeoutMs ?? 30_000;
+  const terminalOpenTimeoutMs = Math.max(
+    100,
+    config.terminalOpenTimeoutMs ?? DEFAULT_TERMINAL_OPEN_TIMEOUT_MS,
+  );
+  const maxTerminalChannelsPerNode = Math.max(
+    1,
+    config.maxTerminalChannelsPerNode ?? DEFAULT_MAX_TERMINAL_CHANNELS_PER_NODE,
+  );
 
   const store = new SqliteGatewayStore(config.dbPath);
   const relayCoordinator = new RelayCoordinator({
@@ -281,7 +354,7 @@ export async function createWorkerGateway(
         workerService.markConnectionOffline(tenantId, nodeId, connectionId);
       },
     },
-    { now },
+    { now, maxTerminalChannelsPerNode },
   );
   streamRegistryRef = streamRegistry;
 
@@ -402,6 +475,36 @@ export async function createWorkerGateway(
       );
     }
 
+    const incarnationHeader = singleHeader(
+      headers,
+      'x-qwen-managed-runtime-incarnation',
+    );
+    if (
+      incarnationHeader !== null &&
+      incarnationHeader !== lease.runtimeIncarnation
+    ) {
+      throw new GatewayError(
+        403,
+        'lease_fenced',
+        'X-Qwen-Managed-Runtime-Incarnation does not match the active lease.',
+      );
+    }
+
+    const storageRevisionHeader = singleHeader(
+      headers,
+      'x-qwen-managed-storage-revision',
+    );
+    if (
+      storageRevisionHeader !== null &&
+      storageRevisionHeader !== String(lease.registrationRevision)
+    ) {
+      throw new GatewayError(
+        403,
+        'storage_revision_mismatch',
+        'X-Qwen-Managed-Storage-Revision does not match the active lease.',
+      );
+    }
+
     const node = store.findNodeById(lease.tenantId, lease.nodeId);
     if (!node || node.status !== 'ACTIVE' || node.actorId !== lease.actorId) {
       throw new GatewayError(
@@ -425,7 +528,7 @@ export async function createWorkerGateway(
     res: http.ServerResponse,
   ): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = parseRequestUrl(req.url);
     const pathname = url.pathname;
 
     if (method === 'GET' && pathname === '/healthz') {
@@ -711,9 +814,7 @@ export async function createWorkerGateway(
     if (method === 'POST' && pathname === '/v1/personal-workers/workspaces') {
       const { tenantId, actorId } = requireActorHeaders(req);
       const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
-      const rawIsolation = asOptionalString(body['isolationClass']);
-      const isolationClass: WorkspaceIsolationClass =
-        rawIsolation === 'workspace' ? 'workspace' : 'session';
+      const isolationClass = parseIsolationClass(body['isolationClass']);
       const workspace = await workerService.registerWorkspace({
         tenantId,
         actorId,
@@ -829,9 +930,7 @@ export async function createWorkerGateway(
 
       if (action === 'workspaces' && method === 'POST') {
         const body = await readJsonObjectBody(req, CONTROL_BODY_LIMIT_BYTES);
-        const rawIsolation = asOptionalString(body['isolationClass']);
-        const isolationClass: WorkspaceIsolationClass =
-          rawIsolation === 'workspace' ? 'workspace' : 'session';
+        const isolationClass = parseIsolationClass(body['isolationClass']);
         const workspace = await workerService.registerWorkspace({
           tenantId,
           actorId,
@@ -854,9 +953,18 @@ export async function createWorkerGateway(
       writeError(res, error);
     });
   });
+  configureHttpServer(publicServer);
 
   publicServer.on('upgrade', (req, socket: net.Socket, head) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+      writeUpgradeHttpError(socket, 405, 'Method Not Allowed');
+      return;
+    }
+    const url = tryParseRequestUrl(req.url);
+    if (!url) {
+      writeUpgradeHttpError(socket, 400, 'Bad Request');
+      return;
+    }
     if (url.pathname !== '/v1/worker/v1/stream') {
       writeUpgradeHttpError(socket, 404, 'Not Found');
       return;
@@ -878,7 +986,7 @@ export async function createWorkerGateway(
     res: http.ServerResponse,
   ): Promise<void> => {
     const method = (req.method ?? 'GET').toUpperCase();
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = parseRequestUrl(req.url);
     const pathname = url.pathname;
 
     const bearer = parseBearerToken(req.headers['authorization']);
@@ -919,6 +1027,7 @@ export async function createWorkerGateway(
       writeError(res, error);
     });
   });
+  configureHttpServer(providerServer);
 
   // --- 3. Single-Port HTTP + WS Lease Proxy Server ---
   const terminalWss = new WebSocketServer({
@@ -944,11 +1053,13 @@ export async function createWorkerGateway(
     }
 
     const method = (req.method ?? 'GET').toUpperCase();
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    const url = parseRequestUrl(req.url);
     const pathname = url.pathname;
     const rawBodyBuf = await readBoundedBody(req, maxPayloadBytes);
     let bodyText: string | undefined =
       rawBodyBuf.byteLength > 0 ? rawBodyBuf.toString('utf8') : undefined;
+
+    assertNoReservedTerminalCallId(pathname, bodyText);
 
     if (isAttestPath(pathname)) {
       bodyText = translateAttestRequestBody(
@@ -971,11 +1082,30 @@ export async function createWorkerGateway(
       timeoutMs: relayTimeoutMs,
     });
 
+    const status = reply.status;
+    if (!Number.isInteger(status) || status < 200 || status > 599) {
+      throw new GatewayError(
+        502,
+        'personal_worker_invalid_response',
+        'Personal worker returned an invalid HTTP status code.',
+      );
+    }
+    if (status >= 300 && status <= 399) {
+      throw new GatewayError(
+        502,
+        'personal_worker_redirect_refused',
+        'Personal worker HTTP redirects are not permitted on lease proxy routes.',
+      );
+    }
+
+    const normalizedRoutePath = normalizeRuntimeRoutePath(pathname);
     if (
-      (pathname === '/internal/managed-runtime/v2/publication:stop-drained' ||
-        pathname === '/internal/managed-runtime/v2/stop-drained') &&
-      reply.status >= 200 &&
-      reply.status < 300
+      method === 'POST' &&
+      (normalizedRoutePath ===
+        '/internal/managed-runtime/v2/publication:stop-drained' ||
+        normalizedRoutePath === '/internal/managed-runtime/v2/stop-drained') &&
+      status === 200 &&
+      isStopDrainedConfirmed(reply.body)
     ) {
       store.updateLeaseState(lease.leaseId, 'STOPPED', now());
     }
@@ -988,15 +1118,6 @@ export async function createWorkerGateway(
           lease.virtualMountRoot,
           lease.canonicalRoot,
         ) ?? responseBody;
-    }
-
-    const status = reply.status;
-    if (!Number.isInteger(status) || status < 200 || status > 599) {
-      throw new GatewayError(
-        502,
-        'personal_worker_invalid_response',
-        'Personal worker returned an invalid HTTP status code.',
-      );
     }
 
     const outHeaders = filterOutgoingHeaders(reply.headers);
@@ -1014,9 +1135,18 @@ export async function createWorkerGateway(
       writeError(res, error);
     });
   });
+  configureHttpServer(proxyServer);
 
   proxyServer.on('upgrade', (req, socket: net.Socket, head) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
+    if ((req.method ?? 'GET').toUpperCase() !== 'GET') {
+      writeUpgradeHttpError(socket, 405, 'Method Not Allowed');
+      return;
+    }
+    const url = tryParseRequestUrl(req.url);
+    if (!url) {
+      writeUpgradeHttpError(socket, 400, 'Bad Request');
+      return;
+    }
     if (url.pathname !== '/internal/managed-runtime/v3/terminal') {
       writeUpgradeHttpError(socket, 404, 'Not Found');
       return;
@@ -1042,14 +1172,22 @@ export async function createWorkerGateway(
     }
 
     const terminalId = url.searchParams.get('terminalId')?.trim() ?? '';
-    if (!terminalId) {
+    if (!terminalId || !isSafeRuntimeIdentifier(terminalId)) {
       writeUpgradeHttpError(socket, 400, 'Bad Request');
       return;
     }
     const rawCwd = url.searchParams.get('cwd')?.trim() || undefined;
     let mappedCwd: string | undefined;
     let sessionId = url.searchParams.get('sessionId')?.trim() ?? '';
+    if (sessionId && !isSafeRuntimeIdentifier(sessionId)) {
+      writeUpgradeHttpError(socket, 400, 'Bad Request');
+      return;
+    }
     const replay = url.searchParams.get('replay')?.trim() || undefined;
+    if (replay !== undefined && !isValidReplayParam(replay)) {
+      writeUpgradeHttpError(socket, 400, 'Bad Request');
+      return;
+    }
     if (rawCwd) {
       if (rawCwd.startsWith('/')) {
         try {
@@ -1062,9 +1200,16 @@ export async function createWorkerGateway(
           writeUpgradeHttpError(socket, 400, 'Bad Request');
           return;
         }
-      } else if (!sessionId) {
+      } else if (
+        !sessionId &&
+        isSafeRuntimeIdentifier(rawCwd) &&
+        !rawCwd.includes('..')
+      ) {
         // Java TerminalRelayHandler passes the Managed sessionId in the `cwd` query parameter.
         sessionId = rawCwd;
+      } else {
+        writeUpgradeHttpError(socket, 400, 'Bad Request');
+        return;
       }
     }
 
@@ -1078,6 +1223,16 @@ export async function createWorkerGateway(
       return;
     }
 
+    if (
+      streamRegistry.countTerminalChannels(
+        leaseCtx.lease.tenantId,
+        leaseCtx.lease.nodeId,
+      ) >= maxTerminalChannelsPerNode
+    ) {
+      writeUpgradeHttpError(socket, 429, 'Too Many Requests');
+      return;
+    }
+
     terminalWss.handleUpgrade(req, socket, head, (upstreamWs) => {
       let opened = false;
       let closed = false;
@@ -1087,6 +1242,14 @@ export async function createWorkerGateway(
         payload: Buffer | string;
       }> = [];
       let channelId: string | null = null;
+      let openTimer: NodeJS.Timeout | null = null;
+
+      const clearOpenTimer = () => {
+        if (openTimer) {
+          clearTimeout(openTimer);
+          openTimer = null;
+        }
+      };
 
       const teardown = (
         code: number,
@@ -1097,6 +1260,7 @@ export async function createWorkerGateway(
           return;
         }
         closed = true;
+        clearOpenTimer();
         pendingFrames.length = 0;
         const activeChannelId = channelId;
         channelId = null;
@@ -1142,6 +1306,7 @@ export async function createWorkerGateway(
             if (closed) {
               return;
             }
+            clearOpenTimer();
             opened = true;
             for (const queued of pendingFrames.splice(0)) {
               if (!sendToWorker(queued.isBinary, queued.payload)) {
@@ -1181,6 +1346,13 @@ export async function createWorkerGateway(
         teardown(TERMINAL_LOST_CLOSE_CODE, 'worker_stream_unavailable', false);
         return;
       }
+
+      openTimer = setTimeout(() => {
+        if (!opened && !closed) {
+          teardown(TERMINAL_LOST_CLOSE_CODE, 'terminal_open_timeout', true);
+        }
+      }, terminalOpenTimeoutMs);
+      openTimer.unref();
 
       upstreamWs.on('message', (data, isBinary) => {
         if (closed) {

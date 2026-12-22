@@ -288,8 +288,8 @@ export class RelayCoordinator {
       return false;
     }
     if (
-      connectionId !== null &&
-      entry.claimedByConnectionId !== null &&
+      entry.claimedByConnectionId === null ||
+      connectionId === null ||
       entry.claimedByConnectionId !== connectionId
     ) {
       return false;

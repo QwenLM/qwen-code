@@ -711,7 +711,7 @@ describe('Worker Gateway E2E', () => {
     const deviceToken = String(enrolled.json['deviceToken']);
 
     let sawExternalStorage = false;
-    let sawStopDrained = false;
+    let stopDrainedCalls = 0;
     const worker = await connectSimulatedWorker({
       publicUrl: gateway.publicUrl,
       deviceToken,
@@ -766,15 +766,46 @@ describe('Worker Gateway E2E', () => {
             }),
           };
         }
+        if (req['kind'] === 'OBSERVE') {
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+              state: 'alive',
+              runtimeInstanceId: 'rt-obj-1',
+              runtimeIncarnation: 'inc-obj-1',
+            }),
+          };
+        }
         if (
           req['path'] ===
           '/internal/managed-runtime/v2/publication:stop-drained'
         ) {
-          sawStopDrained = true;
+          stopDrainedCalls++;
+          if (stopDrainedCalls === 1) {
+            return {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                'cache-control': 'no-store',
+              },
+              body: JSON.stringify({
+                protocolVersion: 2,
+                state: 'undrained',
+                channels: ['events'],
+              }),
+            };
+          }
           return {
             status: 200,
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ stopped: true }),
+            headers: {
+              'content-type': 'application/json',
+              'cache-control': 'no-store',
+            },
+            body: JSON.stringify({
+              protocolVersion: 2,
+              state: 'drained',
+            }),
           };
         }
         return { status: 200, headers: {}, body: '{}' };
@@ -823,17 +854,38 @@ describe('Worker Gateway E2E', () => {
     expect(provisioned.json['handle']).toEqual(javaHandle);
     expect(sawExternalStorage).toBe(true);
 
-    const stopped = await postJson(
+    const stopHeaders = {
+      Authorization: 'Bearer lease-tok-obj-1',
+      'X-Qwen-Managed-Lease-Id': 'lease-obj-1',
+      'X-Qwen-Managed-Lease-Epoch': '1',
+      'X-Qwen-Managed-Runtime-Incarnation': 'inc-obj-1',
+      'X-Qwen-Managed-Storage-Revision': '1',
+    };
+    const undrained = await postJson(
       `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
-      {},
-      {
-        Authorization: 'Bearer lease-tok-obj-1',
-        'X-Qwen-Managed-Lease-Id': 'lease-obj-1',
-        'X-Qwen-Managed-Lease-Epoch': '1',
-      },
+      { protocolVersion: 2, channel: 'all' },
+      stopHeaders,
     );
-    expect(stopped.status).toBe(200);
-    expect(sawStopDrained).toBe(true);
+    expect(undrained.status).toBe(200);
+    expect(undrained.json['state']).toBe('undrained');
+
+    // `undrained` must NOT mark the lease STOPPED so Java Broker can finish draining.
+    const observedWhileUndrained = await postJson(
+      `${gateway.providerUrl}/observe`,
+      { protocolVersion: 1, handle: javaHandle },
+      { Authorization: 'Bearer java-provider-secret' },
+    );
+    expect(observedWhileUndrained.status).toBe(200);
+    expect(observedWhileUndrained.json['state']).toBe('RUNNING');
+
+    const drained = await postJson(
+      `${gateway.proxyOrigin}/internal/managed-runtime/v2/publication:stop-drained`,
+      { protocolVersion: 2, channel: 'all' },
+      stopHeaders,
+    );
+    expect(drained.status).toBe(200);
+    expect(drained.json['state']).toBe('drained');
+    expect(stopDrainedCalls).toBe(2);
 
     const observedAfterStop = await postJson(
       `${gateway.providerUrl}/observe`,

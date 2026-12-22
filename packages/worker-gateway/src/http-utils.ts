@@ -20,9 +20,18 @@ const HOP_BY_HOP_HEADERS = new Set([
   'content-length',
 ]);
 
+const STRIPPED_OUTGOING_HEADERS = new Set([
+  ...HOP_BY_HOP_HEADERS,
+  'location',
+  'set-cookie',
+]);
+
 export function parseBearerToken(
   authorization: string | string[] | undefined,
 ): string | null {
+  if (Array.isArray(authorization) && authorization.length !== 1) {
+    return null;
+  }
   const header = Array.isArray(authorization)
     ? authorization[0]
     : authorization;
@@ -80,7 +89,7 @@ export function filterOutgoingHeaders(
   for (const [key, value] of Object.entries(headers)) {
     const lower = key.toLowerCase();
     if (
-      HOP_BY_HOP_HEADERS.has(lower) ||
+      STRIPPED_OUTGOING_HEADERS.has(lower) ||
       !HEADER_NAME_TOKEN_PATTERN.test(lower)
     ) {
       continue;
@@ -109,7 +118,11 @@ export async function readBoundedBody(
   const contentLengthHeader = singleHeader(req.headers, 'content-length');
   if (contentLengthHeader !== null) {
     const declared = Number(contentLengthHeader);
-    if (!Number.isFinite(declared) || declared < 0) {
+    if (
+      !/^[0-9]+$/.test(contentLengthHeader) ||
+      !Number.isSafeInteger(declared) ||
+      declared < 0
+    ) {
       throw new GatewayError(
         400,
         'invalid_content_length',

@@ -216,6 +216,8 @@ export interface WorkerGatewayConfig {
   readonly maxNodesPerTenant?: number;
   readonly offlineGraceMs?: number;
   readonly relayTimeoutMs?: number;
+  readonly terminalOpenTimeoutMs?: number;
+  readonly maxTerminalChannelsPerNode?: number;
   readonly maxPayloadBytes?: number;
   readonly sweepIntervalMs?: number;
   readonly now?: () => number;

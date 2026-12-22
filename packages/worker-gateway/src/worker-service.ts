@@ -9,6 +9,7 @@ import {
   computeExternalStorageRef,
   computePhysicalKey,
   constantTimeEquals,
+  deriveWorkspaceId,
   newDeviceCode,
   newDeviceToken,
   newEnrollmentToken,
@@ -16,7 +17,6 @@ import {
   newPairingId,
   newRequestId,
   newUserCode,
-  newWorkspaceId,
   normalizeUserCode,
   sha256Hex,
 } from './crypto-utils.js';
@@ -201,17 +201,6 @@ export class WorkerService {
     this.#requireClientVersionSupported(params.clientVersion);
 
     const now = this.#now();
-    this.#store.expireStalePairings(now);
-    if (
-      this.#store.countActivePendingPairings(now) >= this.#maxPendingPairings
-    ) {
-      throw new GatewayError(
-        429,
-        'personal_worker_pairing_rate_limited',
-        'Too many pending personal worker pairing sessions; retry later.',
-      );
-    }
-
     const cleanName = sanitizeDisplayName(params.displayName, params.platform);
     const cleanPlatform = sanitizeShort(params.platform, 32);
     const cleanVersion = sanitizeShort(params.clientVersion, 64);
@@ -220,23 +209,36 @@ export class WorkerService {
     const deviceCode = newDeviceCode();
     const userCode = newUserCode();
 
-    this.#store.insertPairing({
-      pairingId,
-      kind: 'DEVICE_CODE',
-      deviceCodeHash: sha256Hex(deviceCode),
-      userCodeHash: sha256Hex(normalizeUserCode(userCode)),
-      tenantId: null,
-      actorId: null,
-      displayName: cleanName,
-      platform: cleanPlatform,
-      clientVersion: cleanVersion,
-      protocolVersion,
-      state: 'PENDING',
-      nodeId: null,
-      attemptCount: 0,
-      expiresAt,
-      createdAt: now,
-      updatedAt: now,
+    this.#store.runInTransaction(() => {
+      this.#store.expireStalePairings(now);
+      if (
+        this.#store.countActivePendingPairings(now) >= this.#maxPendingPairings
+      ) {
+        throw new GatewayError(
+          429,
+          'personal_worker_pairing_rate_limited',
+          'Too many pending personal worker pairing sessions; retry later.',
+        );
+      }
+
+      this.#store.insertPairing({
+        pairingId,
+        kind: 'DEVICE_CODE',
+        deviceCodeHash: sha256Hex(deviceCode),
+        userCodeHash: sha256Hex(normalizeUserCode(userCode)),
+        tenantId: null,
+        actorId: null,
+        displayName: cleanName,
+        platform: cleanPlatform,
+        clientVersion: cleanVersion,
+        protocolVersion,
+        state: 'PENDING',
+        nodeId: null,
+        attemptCount: 0,
+        expiresAt,
+        createdAt: now,
+        updatedAt: now,
+      });
     });
 
     return {
@@ -385,43 +387,61 @@ export class WorkerService {
         'Pairing session is missing owner metadata.',
       );
     }
-    this.#enforceQuotas(session.tenantId, session.actorId);
     const nodeId = newNodeId();
-    const consumed = this.#store.consumeApprovedPairing(
-      deviceCodeHash,
-      'DEVICE_CODE',
-      nodeId,
-      now,
-    );
-    if (!consumed || !consumed.tenantId || !consumed.actorId) {
-      throw new GatewayError(
-        409,
-        'personal_worker_pairing_consumed',
-        'Pairing session is no longer available to claim.',
-      );
-    }
     const deviceToken = newDeviceToken(nodeId);
-    this.#store.insertNode({
-      tenantId: consumed.tenantId,
-      actorId: consumed.actorId,
-      nodeId,
-      displayName: consumed.displayName,
-      tokenHash: sha256Hex(deviceToken),
-      tokenGeneration: 1,
-      status: 'ACTIVE',
-      onlineState: 'OFFLINE',
-      activeConnectionId: null,
-      agentBootId: null,
-      hostBootId: null,
-      protocolVersion: consumed.protocolVersion,
-      clientVersion: consumed.clientVersion,
-      platform: consumed.platform,
-      capabilities: [],
-      allowedRoots: [],
-      lastHeartbeatAt: 0,
-      revokedAt: null,
-      createdAt: now,
-      updatedAt: now,
+    const consumed = this.#store.runInTransaction(() => {
+      const current = this.#store.findPairingByDeviceCodeHash(deviceCodeHash);
+      if (
+        !current ||
+        current.kind !== 'DEVICE_CODE' ||
+        current.state !== 'APPROVED' ||
+        current.expiresAt <= now ||
+        !current.tenantId ||
+        !current.actorId
+      ) {
+        throw new GatewayError(
+          409,
+          'personal_worker_pairing_consumed',
+          'Pairing session is no longer available to claim.',
+        );
+      }
+      this.#enforceQuotas(current.tenantId, current.actorId);
+      const claimed = this.#store.consumeApprovedPairing(
+        deviceCodeHash,
+        'DEVICE_CODE',
+        nodeId,
+        now,
+      );
+      if (!claimed || !claimed.tenantId || !claimed.actorId) {
+        throw new GatewayError(
+          409,
+          'personal_worker_pairing_consumed',
+          'Pairing session is no longer available to claim.',
+        );
+      }
+      this.#store.insertNode({
+        tenantId: claimed.tenantId,
+        actorId: claimed.actorId,
+        nodeId,
+        displayName: claimed.displayName,
+        tokenHash: sha256Hex(deviceToken),
+        tokenGeneration: 1,
+        status: 'ACTIVE',
+        onlineState: 'OFFLINE',
+        activeConnectionId: null,
+        agentBootId: null,
+        hostBootId: null,
+        protocolVersion: claimed.protocolVersion,
+        clientVersion: claimed.clientVersion,
+        platform: claimed.platform,
+        capabilities: [],
+        allowedRoots: [],
+        lastHeartbeatAt: 0,
+        revokedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return claimed;
     });
 
     return {
@@ -495,65 +515,69 @@ export class WorkerService {
     this.#requireClientVersionSupported(params.clientVersion);
 
     const tokenHash = sha256Hex(params.enrollmentToken.trim());
-    const candidate = this.#store.findPairingByDeviceCodeHash(tokenHash);
     const now = this.#now();
-    if (
-      !candidate ||
-      candidate.kind !== 'ENROLLMENT_TOKEN' ||
-      candidate.state !== 'APPROVED' ||
-      candidate.expiresAt <= now ||
-      !candidate.tenantId ||
-      !candidate.actorId
-    ) {
-      throw new GatewayError(
-        401,
-        'invalid_enrollment_token',
-        'Enrollment token is invalid, expired, or already used.',
-      );
-    }
-
-    this.#enforceQuotas(candidate.tenantId, candidate.actorId);
     const nodeId = newNodeId();
-    const consumed = this.#store.consumeApprovedPairing(
-      tokenHash,
-      'ENROLLMENT_TOKEN',
-      nodeId,
-      now,
-    );
-    if (!consumed || !consumed.tenantId || !consumed.actorId) {
-      throw new GatewayError(
-        401,
-        'invalid_enrollment_token',
-        'Enrollment token has already been used.',
-      );
-    }
-
-    const resolvedName =
-      consumed.displayName.length > 0
-        ? consumed.displayName
-        : sanitizeDisplayName(params.displayName, params.platform);
     const deviceToken = newDeviceToken(nodeId);
-    this.#store.insertNode({
-      tenantId: consumed.tenantId,
-      actorId: consumed.actorId,
-      nodeId,
-      displayName: resolvedName,
-      tokenHash: sha256Hex(deviceToken),
-      tokenGeneration: 1,
-      status: 'ACTIVE',
-      onlineState: 'OFFLINE',
-      activeConnectionId: null,
-      agentBootId: null,
-      hostBootId: null,
-      protocolVersion,
-      clientVersion: sanitizeShort(params.clientVersion, 64),
-      platform: sanitizeShort(params.platform, 32),
-      capabilities: [],
-      allowedRoots: [],
-      lastHeartbeatAt: 0,
-      revokedAt: null,
-      createdAt: now,
-      updatedAt: now,
+
+    const resolvedName = this.#store.runInTransaction(() => {
+      const candidate = this.#store.findPairingByDeviceCodeHash(tokenHash);
+      if (
+        !candidate ||
+        candidate.kind !== 'ENROLLMENT_TOKEN' ||
+        candidate.state !== 'APPROVED' ||
+        candidate.expiresAt <= now ||
+        !candidate.tenantId ||
+        !candidate.actorId
+      ) {
+        throw new GatewayError(
+          401,
+          'invalid_enrollment_token',
+          'Enrollment token is invalid, expired, or already used.',
+        );
+      }
+
+      this.#enforceQuotas(candidate.tenantId, candidate.actorId);
+      const consumed = this.#store.consumeApprovedPairing(
+        tokenHash,
+        'ENROLLMENT_TOKEN',
+        nodeId,
+        now,
+      );
+      if (!consumed || !consumed.tenantId || !consumed.actorId) {
+        throw new GatewayError(
+          401,
+          'invalid_enrollment_token',
+          'Enrollment token has already been used.',
+        );
+      }
+
+      const name =
+        consumed.displayName.length > 0
+          ? consumed.displayName
+          : sanitizeDisplayName(params.displayName, params.platform);
+      this.#store.insertNode({
+        tenantId: consumed.tenantId,
+        actorId: consumed.actorId,
+        nodeId,
+        displayName: name,
+        tokenHash: sha256Hex(deviceToken),
+        tokenGeneration: 1,
+        status: 'ACTIVE',
+        onlineState: 'OFFLINE',
+        activeConnectionId: null,
+        agentBootId: null,
+        hostBootId: null,
+        protocolVersion,
+        clientVersion: sanitizeShort(params.clientVersion, 64),
+        platform: sanitizeShort(params.platform, 32),
+        capabilities: [],
+        allowedRoots: [],
+        lastHeartbeatAt: 0,
+        revokedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      });
+      return name;
     });
 
     return {
@@ -652,8 +676,8 @@ export class WorkerService {
       protocolVersion,
       clientVersion: sanitizeShort(command.clientVersion, 64),
       platform: sanitizeShort(command.platform, 32),
-      capabilities: command.capabilities ?? [],
-      allowedRoots: command.allowedRoots ?? [],
+      capabilities: sanitizeStringList(command.capabilities, 64, 64),
+      allowedRoots: sanitizeStringList(command.allowedRoots, 128, 1024),
       now,
     });
     if (!updated) {
@@ -964,14 +988,14 @@ export class WorkerService {
       return existing;
     }
 
-    const workspaceId = newWorkspaceId();
-    const virtualMountRoot = buildVirtualMountRoot(workspaceId);
     const physicalKey = computePhysicalKey(
       params.tenantId,
       params.actorId,
       node.nodeId,
       canonicalRoot,
     );
+    const workspaceId = deriveWorkspaceId(physicalKey);
+    const virtualMountRoot = buildVirtualMountRoot(workspaceId);
     const registrationRevision = 1;
     const storageRef = computeExternalStorageRef(
       this.#providerId,
@@ -1184,6 +1208,30 @@ function sanitizeShort(value: string | undefined, maxLength: number): string {
     return '';
   }
   return value.trim().slice(0, maxLength);
+}
+
+function sanitizeStringList(
+  items: readonly string[] | undefined,
+  maxItems: number,
+  maxItemLength: number,
+): string[] {
+  if (!items || items.length === 0) {
+    return [];
+  }
+  const out: string[] = [];
+  for (const item of items) {
+    if (out.length >= maxItems) {
+      break;
+    }
+    if (typeof item !== 'string' || item.includes('\0')) {
+      continue;
+    }
+    const trimmed = item.trim();
+    if (trimmed.length > 0) {
+      out.push(trimmed.slice(0, maxItemLength));
+    }
+  }
+  return out;
 }
 
 function requireFilesystemPath(rawPath: string): string {

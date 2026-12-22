@@ -62,6 +62,17 @@ export function newWorkspaceId(): string {
   return `pw_${randomBytes(8).toString('hex')}`;
 }
 
+/**
+ * Derives a deterministic workspace ID from the workspace's `physicalKey`.
+ * Retrying registration for the same `(tenantId, actorId, nodeId, canonicalRoot)`
+ * after a partial Java control-plane failure therefore reuses the exact same
+ * `tenantWorkspaceId`, `mountRoot`, and default idempotency key instead of
+ * triggering a permanent `409 alias_conflict` on `ma_storage_owner`.
+ */
+export function deriveWorkspaceId(physicalKey: string): string {
+  return `pw_${sha256Hex(`personal-worker-workspace/1\0${physicalKey}`).slice(0, 16)}`;
+}
+
 export function newHandleId(): string {
   return `pwg_${randomBytes(12).toString('hex')}`;
 }

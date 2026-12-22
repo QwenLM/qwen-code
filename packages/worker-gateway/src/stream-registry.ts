@@ -16,6 +16,8 @@ export const TOKEN_REVOKED_CLOSE_CODE = 4401;
 
 const MAX_OUTBOUND_FRAME_BYTES = 8 * 1024 * 1024;
 const MAX_WS_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_TERMINAL_DATA_BYTES = 1024 * 1024;
+const DEFAULT_MAX_TERMINAL_CHANNELS_PER_NODE = 32;
 const DRAIN_BATCH_SIZE = 8;
 const MAX_DRAIN_ITEMS_PER_PASS = 64;
 const DEFAULT_HELLO_TIMEOUT_MS = 15_000;
@@ -66,6 +68,7 @@ interface TerminalChannel {
   readonly key: string;
   readonly connectionId: string;
   readonly listener: TerminalChannelListener;
+  opened: boolean;
 }
 
 export interface OpenTerminalParams {
@@ -152,6 +155,7 @@ export class WorkerStreamRegistry {
   readonly #auth: StreamWorkerAuthAdapter;
   readonly #now: () => number;
   readonly #helloTimeoutMs: number;
+  readonly #maxTerminalChannelsPerNode: number;
   readonly #active = new Map<string, ActiveStreamConnection>();
   readonly #channels = new Map<string, TerminalChannel>();
   readonly #unsubNotify: () => void;
@@ -159,12 +163,21 @@ export class WorkerStreamRegistry {
   constructor(
     relay: RelayCoordinator,
     auth: StreamWorkerAuthAdapter,
-    options?: { now?: () => number; helloTimeoutMs?: number },
+    options?: {
+      now?: () => number;
+      helloTimeoutMs?: number;
+      maxTerminalChannelsPerNode?: number;
+    },
   ) {
     this.#relay = relay;
     this.#auth = auth;
     this.#now = options?.now ?? (() => Date.now());
     this.#helloTimeoutMs = options?.helloTimeoutMs ?? DEFAULT_HELLO_TIMEOUT_MS;
+    this.#maxTerminalChannelsPerNode = Math.max(
+      1,
+      options?.maxTerminalChannelsPerNode ??
+        DEFAULT_MAX_TERMINAL_CHANNELS_PER_NODE,
+    );
     this.#unsubNotify = this.#relay.addStreamNotifier((tenantId, nodeId) => {
       this.scheduleDrain(tenantId, nodeId);
     });
@@ -369,7 +382,10 @@ export class WorkerStreamRegistry {
           }
           const channelId = asString(frame['channelId']);
           const channel = this.#verifyChannelOwner(registered, channelId);
-          channel?.listener.onOpened();
+          if (channel && !channel.opened) {
+            channel.opened = true;
+            channel.listener.onOpened();
+          }
           break;
         }
         case 'terminal.data': {
@@ -391,22 +407,41 @@ export class WorkerStreamRegistry {
           if (!channel || typeof frame['data'] !== 'string') {
             return;
           }
-          const encoding = asString(frame['encoding']).toLowerCase();
+          const rawEncoding = frame['encoding'];
+          const encoding =
+            rawEncoding === undefined
+              ? 'utf8'
+              : typeof rawEncoding === 'string'
+                ? rawEncoding.trim().toLowerCase()
+                : '';
+          if (encoding !== 'utf8' && encoding !== 'base64') {
+            this.#abortTerminalChannel(
+              registered,
+              channelId,
+              channel,
+              'invalid_terminal_encoding',
+            );
+            return;
+          }
+          if (
+            Buffer.byteLength(frame['data'], 'utf8') > MAX_TERMINAL_DATA_BYTES
+          ) {
+            this.#abortTerminalChannel(
+              registered,
+              channelId,
+              channel,
+              'terminal_frame_too_large',
+            );
+            return;
+          }
           if (encoding === 'base64') {
             if (!isStrictBase64(frame['data'])) {
-              if (this.#channels.get(channelId) === channel) {
-                this.#channels.delete(channelId);
-                this.#sendJson(registered, {
-                  type: 'terminal.close',
-                  channelId,
-                  code: TERMINAL_LOST_CLOSE_CODE,
-                  reason: 'invalid_base64',
-                });
-                channel.listener.onClosed(
-                  TERMINAL_LOST_CLOSE_CODE,
-                  'invalid_base64',
-                );
-              }
+              this.#abortTerminalChannel(
+                registered,
+                channelId,
+                channel,
+                'invalid_base64',
+              );
               return;
             }
             channel.listener.onBinary(Buffer.from(frame['data'], 'base64'));
@@ -447,6 +482,21 @@ export class WorkerStreamRegistry {
     ws.on('error', cleanup);
   }
 
+  countTerminalChannels(tenantId: string, nodeId: string): number {
+    const key = nodeKey(tenantId, nodeId);
+    const conn = this.#active.get(key);
+    if (!conn) {
+      return 0;
+    }
+    let count = 0;
+    for (const channel of this.#channels.values()) {
+      if (channel.key === key && channel.connectionId === conn.connectionId) {
+        count++;
+      }
+    }
+    return count;
+  }
+
   openTerminalChannel(params: OpenTerminalParams): string | null {
     const key = nodeKey(params.tenantId, params.nodeId);
     const conn = this.#active.get(key);
@@ -463,6 +513,12 @@ export class WorkerStreamRegistry {
       this.#evictIfCurrent(conn);
       return null;
     }
+    if (
+      this.countTerminalChannels(params.tenantId, params.nodeId) >=
+      this.#maxTerminalChannelsPerNode
+    ) {
+      return null;
+    }
 
     const channelId = newChannelId();
     const channel: TerminalChannel = {
@@ -470,6 +526,7 @@ export class WorkerStreamRegistry {
       key,
       connectionId: conn.connectionId,
       listener: params.listener,
+      opened: false,
     };
     this.#channels.set(channelId, channel);
 
@@ -641,6 +698,7 @@ export class WorkerStreamRegistry {
       let dispatched = 0;
       while (
         conn.ws.readyState === WebSocket.OPEN &&
+        conn.ws.bufferedAmount <= MAX_WS_BUFFERED_BYTES &&
         dispatched < MAX_DRAIN_ITEMS_PER_PASS
       ) {
         if (
@@ -719,11 +777,33 @@ export class WorkerStreamRegistry {
     }
   }
 
+  #abortTerminalChannel(
+    conn: ActiveStreamConnection,
+    channelId: string,
+    channel: TerminalChannel,
+    reason: string,
+  ): void {
+    if (this.#channels.get(channelId) !== channel) {
+      return;
+    }
+    this.#channels.delete(channelId);
+    this.#sendJson(conn, {
+      type: 'terminal.close',
+      channelId,
+      code: TERMINAL_LOST_CLOSE_CODE,
+      reason,
+    });
+    channel.listener.onClosed(TERMINAL_LOST_CLOSE_CODE, reason);
+  }
+
   #sendJson(
     conn: ActiveStreamConnection,
     payload: Record<string, unknown>,
   ): boolean {
-    if (conn.ws.readyState !== WebSocket.OPEN) {
+    if (
+      conn.ws.readyState !== WebSocket.OPEN ||
+      conn.ws.bufferedAmount > MAX_WS_BUFFERED_BYTES
+    ) {
       return false;
     }
     const text = JSON.stringify(payload);

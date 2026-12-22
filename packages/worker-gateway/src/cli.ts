@@ -100,7 +100,12 @@ async function main(): Promise<void> {
     process.stdout.write(
       `[worker-gateway] received ${signal}, shutting down...\n`,
     );
+    const forceExit = setTimeout(() => {
+      process.exit(1);
+    }, 5_000);
+    forceExit.unref();
     void gateway.close().finally(() => {
+      clearTimeout(forceExit);
       process.exit(0);
     });
   };

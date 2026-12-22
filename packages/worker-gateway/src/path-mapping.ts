@@ -8,7 +8,7 @@ import { GatewayError } from './errors.js';
 
 const JAVA_IDENTIFIER_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const JAVA_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/;
-const ABSOLUTE_HOST_PATH_PATTERN = /^(?:\/|[A-Za-z]:[\\/]|\\\\)/;
+const ABSOLUTE_HOST_PATH_PATTERN = /^(?:\/|[A-Za-z]:[\\/])/;
 const MAXIMUM_MOUNT_ROOT_BYTES = 4096;
 
 export function isValidJavaIdentifier(value: string): boolean {
@@ -82,7 +82,18 @@ export function isValidCanonicalHostPath(value: string): boolean {
   if (Buffer.byteLength(value, 'utf8') > MAXIMUM_MOUNT_ROOT_BYTES) {
     return false;
   }
-  return !hasControlChars(value);
+  if (hasControlChars(value)) {
+    return false;
+  }
+  const body = /^[A-Za-z]:[\\/]/.test(value) ? value.slice(3) : value.slice(1);
+  if (body.length > 0) {
+    for (const seg of body.split(/[\\/]/)) {
+      if (seg === '.' || seg === '..') {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function isWindowsStylePath(hostPath: string): boolean {
@@ -318,10 +329,15 @@ export function translateBootForWorker(
   };
 }
 
+export function normalizeRuntimeRoutePath(pathname: string): string {
+  return pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname;
+}
+
 export function isAttestPath(pathname: string): boolean {
+  const normalized = normalizeRuntimeRoutePath(pathname);
   return (
-    pathname === '/internal/managed-runtime/v3/attest' ||
-    pathname === '/internal/managed-runtime/v2/attest'
+    normalized === '/internal/managed-runtime/v3/attest' ||
+    normalized === '/internal/managed-runtime/v2/attest'
   );
 }
 
@@ -359,6 +375,98 @@ export function translateAttestRequestBody(
   return changed ? JSON.stringify(obj) : rawBody;
 }
 
+export const RESERVED_TERMINAL_CALL_ID_PREFIX = 'terminal-attach:';
+
+const SAFE_RUNTIME_IDENTIFIER_RE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+const ORDINARY_TOOL_EXECUTION_PATHS = new Set([
+  '/internal/managed-runtime/v2/execute',
+  '/internal/managed-runtime/v3/execute',
+  '/internal/managed-runtime/v3/executions',
+  '/internal/managed-runtime/v3/shells',
+  '/internal/managed-runtime/v3/user-shell',
+  '/internal/managed-runtime/v3/monitors',
+]);
+
+const CALL_ID_FIELD_NAMES = new Set([
+  'executionCallId',
+  'callId',
+  'operationId',
+  'executionId',
+  'processOf',
+]);
+
+const MAX_CALL_ID_SCAN_DEPTH = 8;
+
+export function isSafeRuntimeIdentifier(value: string): boolean {
+  return SAFE_RUNTIME_IDENTIFIER_RE.test(value);
+}
+
+export function isOrdinaryToolExecutionPath(pathname: string): boolean {
+  return ORDINARY_TOOL_EXECUTION_PATHS.has(normalizeRuntimeRoutePath(pathname));
+}
+
+/**
+ * Enforces the #21807 reserved `terminal-attach:` namespace constraint:
+ * ordinary tool execution routes must never carry a `terminal-attach:` call ID
+ * (those identifiers are reserved exclusively for interactive terminal holds).
+ */
+export function assertNoReservedTerminalCallId(
+  pathname: string,
+  rawBody: string | undefined,
+): void {
+  if (!rawBody || !isOrdinaryToolExecutionPath(pathname)) {
+    return;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    return;
+  }
+  if (containsReservedTerminalCallId(parsed, 0)) {
+    throw new GatewayError(
+      400,
+      'reserved_execution_call_id',
+      'Execution call IDs with the reserved "terminal-attach:" prefix cannot be used on ordinary tool execution paths.',
+    );
+  }
+}
+
+function containsReservedTerminalCallId(
+  value: unknown,
+  depth: number,
+): boolean {
+  if (depth > MAX_CALL_ID_SCAN_DEPTH || !value || typeof value !== 'object') {
+    return false;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (containsReservedTerminalCallId(item, depth + 1)) {
+        return true;
+      }
+    }
+    return false;
+  }
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (
+      CALL_ID_FIELD_NAMES.has(key) &&
+      typeof entry === 'string' &&
+      entry.trim().startsWith(RESERVED_TERMINAL_CALL_ID_PREFIX)
+    ) {
+      return true;
+    }
+    if (
+      entry &&
+      typeof entry === 'object' &&
+      containsReservedTerminalCallId(entry, depth + 1)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Translates the worker's real `canonicalRoot` back to Java's synthetic
  * `virtualMountRoot` on `/attest` responses before returning to Java.
@@ -382,13 +490,19 @@ export function translateAttestResponseBody(
     return rawBody;
   }
   let changed = false;
-  if (obj['mountRoot'] === canonicalRoot) {
-    obj['mountRoot'] = virtualMountRoot;
-    changed = true;
-  }
-  if (obj['workspaceCwd'] === canonicalRoot) {
-    obj['workspaceCwd'] = virtualMountRoot;
-    changed = true;
+  for (const field of ['mountRoot', 'workspaceCwd'] as const) {
+    const current = obj[field];
+    if (typeof current === 'string') {
+      const mapped = mapHostPathToVirtual(
+        current,
+        virtualMountRoot,
+        canonicalRoot,
+      );
+      if (mapped !== null && mapped !== current) {
+        obj[field] = mapped;
+        changed = true;
+      }
+    }
   }
   return changed ? JSON.stringify(obj) : rawBody;
 }
