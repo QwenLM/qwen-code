@@ -6824,7 +6824,11 @@ export function createSessionControlPlane(
     const serverNames = status.servers.flatMap((server) =>
       isRecord(server) &&
       typeof server['name'] === 'string' &&
-      server['mcpStatus'] === 'connected'
+      server['mcpStatus'] === 'connected' &&
+      // Bundled rows can be projected from the shared pool for diagnostics
+      // only; they are absent from the workspace Config, so prefetching
+      // tools/resources would just cache "not configured" errors.
+      server['configOrigin'] !== 'bundled'
         ? [server['name']]
         : [],
     );

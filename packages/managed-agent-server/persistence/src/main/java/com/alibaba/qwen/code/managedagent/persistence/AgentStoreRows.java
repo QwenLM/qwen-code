@@ -162,7 +162,8 @@ final class AgentStoreRows {
                     + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
                     + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
                     + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
-                    + " ma_session.public_child_agents_version, ma_session.model_config_digest, ma_session.memory_store_id,"
+                    + " ma_session.public_child_agents_version, ma_session.model_config_digest,"
+                    + " ma_session.is_model_config_reasoning, ma_session.memory_store_id,"
                     + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
                     + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
                     + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
@@ -224,7 +225,8 @@ final class AgentStoreRows {
                 result.getString("tool_profile"),
                 result.getString("agent_definition_digest"), result.getInt("public_child_agents_version"),
                 result.getString("model_config_digest"), result.getString("memory_store_id"), result.getBoolean("owner_only"),
-                result.getString("preview"), counters.lastActivity());
+                result.getString("preview"), counters.lastActivity(),
+                result.getBoolean("is_model_config_reasoning"));
     }
 
     private static Long optionalLong(ResultSet result, String column)
@@ -538,9 +540,10 @@ final class AgentStoreRows {
         return false;
     }
 
+    /** Leads with the creation time, as UUIDv7 does, so global indexes append new ids instead of scattering them. */
     static String publicId(String prefix) {
-        return prefix + "_" + UUID.randomUUID().toString()
-                .replace("-", "");
+        return prefix + "_" + String.format("%012x", System.currentTimeMillis())
+                + UUID.randomUUID().toString().replace("-", "").substring(12);
     }
 
     record StreamCounters(long lastSequence, long floorSequence, Long lastActivity) {}

@@ -516,7 +516,7 @@ const EN: Messages = {
   'managed.permissionRules.description':
     'Rules belong to this conversation. Edit while idle. Deny takes priority, and explicit Ask always requires your approval, including in YOLO.',
   'managed.permissionRules.syntax':
-    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 32 per list and 64 in total.',
+    'One rule per line: Read, Bash(git status*), WebFetch(domain:example.com), or mcp__server__tool. Path rules are not supported. Up to 64 in Allow, 32 each in Ask and Deny, and 64 in total.',
   'managed.permissionRules.allow': 'Allow',
   'managed.permissionRules.ask': 'Ask every time',
   'managed.permissionRules.deny': 'Deny',
@@ -4157,6 +4157,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.restartEntries': (v) =>
     `Restarted ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} entries${v?.failedReasons ? ` (failed: ${v.failedReasons})` : ''}`,
   'mcp.source': 'Source',
+  'mcp.source.bundled': 'Built-in',
   'mcp.source.extension': 'Extension',
   'mcp.source.project': 'Project MCP (.mcp.json)',
   'mcp.source.workspace': 'Workspace Settings',
@@ -4169,6 +4170,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'mcp.status.needsApproval': 'Needs approval',
   'mcp.status.rejected': 'Rejected',
   'mcp.status.connected': 'connected',
+  'mcp.status.standby': 'standby',
   'mcp.status.connecting': 'connecting',
   'mcp.status.disconnected': 'disconnected',
   'mcp.status.disconnectedTitle': 'Disconnected',
@@ -4445,6 +4447,19 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'auth.purpose.chat': 'Conversation',
   'auth.purpose.chatHint':
     'Use this provider for conversation. The current model is retained when it is included in the configuration.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'auth.purpose.video': 'Video generation',
+        'auth.purpose.videoHint':
+          'Choose the video API implemented by this HTTPS endpoint.',
+        'auth.videoProtocol': 'Video protocol',
+        'auth.videoBaseUrl.dashscope-video':
+          'Use the API base URL (e.g. https://example.com/api/v1). The video-synthesis path is added automatically.',
+        'auth.videoBaseUrl.openai-videos':
+          'Use the API base URL (e.g. https://example.com/v1), without /videos.',
+        'model.setVideo': 'Set Video Model',
+      }),
   'auth.purpose.image': 'Image generation',
   'auth.purpose.voice': 'Voice transcription',
   'auth.purpose.realtime': 'Live Voice',

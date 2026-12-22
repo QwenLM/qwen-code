@@ -26,9 +26,11 @@ vi.mock('node:child_process', async (importOriginal) => ({
 
 // A record only names a process inside the namespace it was written in, so
 // the decision table is pinned against a fixed local namespace here.
-vi.mock('../serve/daemon-discovery.js', async (importOriginal) => {
+vi.mock('@qwen-code/serve/daemon-discovery.js', async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import('../serve/daemon-discovery.js')>();
+    await importOriginal<
+      typeof import('@qwen-code/serve/daemon-discovery.js')
+    >();
   return {
     ...actual,
     currentPidNamespace: () => 'pid:[1]',
@@ -76,7 +78,7 @@ import {
   writeDaemonToken,
   type DaemonDiscoveryEntry,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 
 function entry(port: number): DaemonDiscoveryEntry {
   return {
