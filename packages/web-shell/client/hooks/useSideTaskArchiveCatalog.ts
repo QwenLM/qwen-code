@@ -13,7 +13,10 @@ import {
 } from '../constants/sessions';
 import type { SideTaskListItem } from '../components/artifacts/ArtifactPanel';
 import { useI18n } from '../i18n';
-import { loadSessionCatalogOnce } from '../session-catalog/session-catalog-store';
+import {
+  loadSessionCatalogOnce,
+  resolveSessionCatalogRouteKind,
+} from '../session-catalog/session-catalog-store';
 
 interface SideTaskArchiveCatalog {
   parentSessionId?: string;
@@ -32,6 +35,7 @@ const emptyCatalog: SideTaskArchiveCatalog = {
 
 export function useSideTaskArchiveCatalog({
   client,
+  capabilities,
   scopeKey,
   parentSessionId,
   workspaceCwd,
@@ -40,6 +44,7 @@ export function useSideTaskArchiveCatalog({
   hasSavedTabs,
 }: {
   client: DaemonClient;
+  capabilities?: { features?: readonly string[] };
   scopeKey?: string;
   parentSessionId?: string;
   workspaceCwd?: string;
@@ -48,6 +53,7 @@ export function useSideTaskArchiveCatalog({
   hasSavedTabs: () => boolean;
 }) {
   const { t } = useI18n();
+  const routeKind = resolveSessionCatalogRouteKind(client, capabilities);
   const [catalog, setCatalog] = useState(emptyCatalog);
   const request = useRef({ generation: 0, started: false, pending: false });
   const panelWasOpen = useRef(false);
@@ -102,7 +108,7 @@ export function useSideTaskArchiveCatalog({
           loadSessionCatalogOnce(
             client,
             {
-              routeKind: 'legacy',
+              routeKind,
               workspaceCwd,
               options: {
                 pageSize: SESSION_LIST_PAGE_SIZE,
@@ -153,7 +159,7 @@ export function useSideTaskArchiveCatalog({
         }));
       })();
     },
-    [client, enabled, parentSessionId, scopeKey, workspaceCwd],
+    [client, enabled, parentSessionId, routeKind, scopeKey, workspaceCwd],
   );
 
   useLayoutEffect(() => {

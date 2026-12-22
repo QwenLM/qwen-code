@@ -6176,6 +6176,7 @@ export function App({
     refreshAfterMutation: refreshSideTaskArchive,
   } = useSideTaskArchiveCatalog({
     client: workspace.client,
+    capabilities: workspace.capabilities,
     scopeKey: logicalSessionKey,
     parentSessionId: connection.sessionId,
     workspaceCwd: connection.workspaceCwd,
