@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase1-v2-f.md) | [简体中文](inbox-agent-phase1-v2-f.zh-CN.md)
 
-Status: Implemented and locally verified on `feat/inbox-phase1-v2-f` (2026-12-22).
+Status: Implemented and locally verified on `pr/inbox-p1-9-readonly-diagnosis` (2026-12-22).
 
 ## Problem Statement
 
@@ -61,7 +61,7 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 - **`case-store.ts`**:
   - Add optional `playbookId` and `head` to persisted `intents` entries (populated automatically in `reserve`, backward-compatible with legacy `cases.json`).
-  - Add optional `diagnosedHead` to persisted `entry` records and `journal()` output (kept out of the strict public `InboxCase` SDK schema, backward-compatible with legacy `cases.json`).
+  - Add optional `diagnosedHead` to persisted `entry` records and `journal()` output (kept out of the strict public `InboxCase` schema in `case-store.ts`, backward-compatible with legacy `cases.json`).
   - Add `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`: requires `state === 'verifying'`, non-empty `head`, and latest intent being an acknowledged `dispatch_playbook` with `playbookId === 'diagnose_pr_readonly'` and matching `head` (if present). Writes `diagnosedHead`, updates `case.summary` with the sanitized summary (`<= 512` code points, control characters removed, single-line normalized, title preserved), clears the plan, appends `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)`, and commits durably.
 - **`readonly-diagnosis.ts`**:
   - `sanitizeReadOnlyDiagnosisSummary(raw)` strips Unicode control characters (`\p{Cc}`), collapses whitespace to single spaces, trims, truncates safely by Unicode code points to `<= 512` characters (appending `…` when truncated), and falls back to `READONLY_DIAGNOSIS_FALLBACK_SUMMARY` if empty.
@@ -78,14 +78,14 @@ After V2-D and V2-E2, the production Inbox Agent daemon could fork and bind an i
 
 ## Design Decisions and Rationale
 
-1. **Store `diagnosedHead` on internal `Entry`, not public `InboxCase`**: The TypeScript SDK validator (`packages/sdk-typescript/src/daemon/inbox-scheduler.ts`) enforces strict key checking on `InboxCase`. Keeping `diagnosedHead` on the store's internal `Entry` preserves 100% SDK and Web Shell compatibility without touching `DaemonClient.ts`.
+1. **Store `diagnosedHead` on internal `Entry`, not public `InboxCase`**: The public case payload is validated by the strict `InboxCase` schema in `case-store.ts` and served through the existing case routes. Keeping `diagnosedHead` on the store's internal `Entry` preserves the public `InboxCase` shape and existing SDK/Web Shell compatibility without touching `DaemonClient.ts`.
 2. **Double-verify `read-only-workspace` ceiling in both `pr-evidence.ts` and `case-execution.ts`**: Prevents any misconfigured adapter or `deny-all-tools` turn from ever being accepted as a read-only workspace diagnosis.
 3. **Separate re-entrancy `locked` from published `active` in `restricted-thread.ts`**: Keeps pre-flight `assertCurrent()` invariants (`pr-evidence` snapshot signature and `canRunReadOnly` idle check) at full strength while still blocking concurrent turns and publishing `active = true` for the entire RPC duration.
 4. **Fail-safe summary readback**: Any transcript corruption, symlink attempt, or missing/ambiguous `turn_result` falls back to a concise static string instead of throwing or blocking settlement, and never feeds assistant output back into planning or execution.
 
 ## Constraints and Risks
 
-- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against both `0566c6e11e41` and `45bf62b31465`.
+- **File size ratchet**: All five oversized legacy files remain untouched; `scripts/ts-file-size-ratchet.mjs` passes with exit code `0` against the stacked base `d1a9eef593de` and the main merge base `b9536f40d57d`.
 - **Per-case attempt budget**: `store.ingest` intentionally does not reset `attempts`, so `create_session` + `diagnose_pr_readonly` consumes 2 attempts (matching the default `maxAttemptsPerCase: 2`). Re-diagnosing a subsequent commit on the same case requires `maxAttemptsPerCase >= 3`.
 - **Cold private thread on new commit**: If the private worker hits idle timeout or the daemon restarts before a new commit arrives, `supports(..., 'dispatch_playbook', ...)` returns `false` because cold session restore (`resume_session`) remains intentionally disabled in V2-F.
 

@@ -2,7 +2,7 @@
 
 [English](inbox-agent-phase1-v2-f.md) | [简体中文](inbox-agent-phase1-v2-f.zh-CN.md)
 
-状态：已在本地分支 `feat/inbox-phase1-v2-f` 实现并完成本地验证（2026-12-22）。
+状态：已在分支 `pr/inbox-p1-9-readonly-diagnosis` 实现并完成本地验证（2026-12-22）。
 
 ## 问题陈述
 
@@ -61,7 +61,7 @@
 
 - **`case-store.ts`**：
   - 在持久化 `intents` 中新增可选 `playbookId` 与 `head`（`reserve` 自动写入，向后兼容旧版 `cases.json`）。
-  - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`（不污染对外严格校验的 `InboxCase` SDK 结构，向后兼容旧版 `cases.json`）。
+  - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`（不污染 `case-store.ts` 中严格校验的公开 `InboxCase` 结构，向后兼容旧版 `cases.json`）。
   - 新增 `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`：要求 `state === 'verifying'`、非空 `head`、且最新 intent 为已获回执的 `diagnose_pr_readonly`（且若记录了 `intent.head` 则须一致）；写入 `diagnosedHead`、用去控制字符且 `<= 512` 码点截断的摘要更新 `case.summary`（保留 `title`）、清理计划、记录 `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)` 并原子落盘。
 - **`readonly-diagnosis.ts`**：
   - `sanitizeReadOnlyDiagnosisSummary(raw)` 去除 Unicode 控制字符（`\p{Cc}`）、规整连续空白为单空格、`trim`、按 Unicode 码点安全截断至 `<= 512` 字符（超限时末尾补 `…`），为空时回退 `READONLY_DIAGNOSIS_FALLBACK_SUMMARY`。
@@ -78,14 +78,14 @@
 
 ## 设计决策与理由
 
-1. **`diagnosedHead` 放在内部 `Entry` 而非公开 `InboxCase`**：TypeScript SDK 校验器（`packages/sdk-typescript/src/daemon/inbox-scheduler.ts`）对 `InboxCase` 执行严格字段白名单检查。将 `diagnosedHead` 存在 store 内部 `Entry` 中，可在不修改 `DaemonClient.ts` 的前提下保持 SDK 与 Web Shell 100% 兼容。
+1. **`diagnosedHead` 放在内部 `Entry` 而非公开 `InboxCase`**：公开 case 载荷由 `case-store.ts` 的严格 `InboxCase` 结构校验，并通过既有 case 路由提供。将 `diagnosedHead` 存在 store 内部 `Entry` 中，可在不修改 `DaemonClient.ts` 的前提下保持公开 `InboxCase` 形状及既有 SDK 与 Web Shell 兼容。
 2. **在 `pr-evidence.ts` 与 `case-execution.ts` 双层校验 `read-only-workspace` 上限**：防止任何错配适配器或 `deny-all-tools` 轮次被误认作只读工作区诊断。
 3. **在 `restricted-thread.ts` 中分离重入锁 `locked` 与外显忙碌态 `active`**：既让同步前置 `assertCurrent()` 完整保留 `pr-evidence` 签名与 `canRunReadOnly` 空闲校验零弱化，又在真实 RPC 全程准确阻断并发并上报忙碌态。
 4. **摘要回读 Fail-Safe 兜底**：转录损坏、符号链接或 `turn_result` 缺失/歧义时一律回退简洁保守文本，不抛错阻塞验收，且绝不把助手输出回喂给规划或执行器。
 
 ## 约束与风险
 
-- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对 `0566c6e11e41` 与 `45bf62b31465` 均返回 exit `0`。
+- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对栈基线 `d1a9eef593de` 与主分支 merge base `b9536f40d57d` 均返回 exit `0`。
 - **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
 - **新 commit 到来时的冷盘受限线程**：若私有 worker 在新 commit 到来前因空闲超时退出或 Daemon 重启，由于 V2-F 刻意保持 `resume_session` 关闭（恒 `false`），`supports(..., 'dispatch_playbook', ...)` 将保守返回 `false`。
 
