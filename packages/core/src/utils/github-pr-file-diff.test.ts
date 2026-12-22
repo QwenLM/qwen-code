@@ -378,6 +378,25 @@ describe('parseGitHubPullRequestFilesPageRest', () => {
     if (res.kind !== 'ok') return;
     expect(hasHeadShaConflict(HEAD_SHA, res.page)).toBe(true);
   });
+
+  it('detects an observed blob head mismatch even when page blob SHAs are consistent', () => {
+    const raw = JSON.stringify([
+      {
+        filename: 'a.ts',
+        status: 'modified',
+        additions: 1,
+        deletions: 0,
+        patch: '@@ -1 +1 @@\n+a',
+        blob_url: `https://github.com/QwenLM/qwen-code/blob/${OTHER_SHA}/a.ts`,
+      },
+    ]);
+    const res = parseGitHubPullRequestFilesPageRest(raw, 1);
+    expect(res.kind).toBe('ok');
+    if (res.kind !== 'ok') return;
+    expect(res.page.observedBlobHeadSha).toBe(OTHER_SHA);
+    expect(hasHeadShaConflict(HEAD_SHA, res.page)).toBe(true);
+    expect(hasHeadShaConflict(OTHER_SHA, res.page)).toBe(false);
+  });
 });
 
 describe('resolveWorkspacePullRequestHead & fetchGitHubPullRequestFilesPage', () => {
@@ -406,6 +425,21 @@ describe('resolveWorkspacePullRequestHead & fetchGitHubPullRequestFilesPage', ()
       host: 'github.com',
       headSha: HEAD_SHA,
     });
+  });
+
+  it('rejects a gh pr view payload for a different PR number', async () => {
+    mockExecOnce({
+      stdout: JSON.stringify({
+        number: 999,
+        url: PR_URL,
+        headRefOid: HEAD_SHA,
+      }),
+    });
+    const res = await resolveWorkspacePullRequestHead(repoDir, 42, {
+      repo: 'QwenLM/qwen-code',
+    });
+    expect(res).toMatchObject({ kind: 'error' });
+    expect(vi.mocked(execFile)).toHaveBeenCalledTimes(1);
   });
 
   it('dispatches enterprise host with port via GH_HOST on fetchGitHubPullRequestFilesPage', async () => {

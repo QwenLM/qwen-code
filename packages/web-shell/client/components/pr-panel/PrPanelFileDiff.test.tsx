@@ -496,4 +496,47 @@ describe('PrPanelView S3 per-file unified diff', () => {
     expect(byId('pr-panel-file-diff-refresh')).not.toBeNull();
     expect(byId('pr-panel-file-diff-retry')).toBeNull();
   });
+
+  it('restores pending server refresh when the initial refreshed load fails, then consumes it on retry', async () => {
+    workspaceJsonRequest.mockResolvedValue(makeSampleDecisionResponse());
+    workspaceGitHubPullRequestFiles.mockResolvedValue(makeSampleFilesPayload());
+    const fetchFileDiff = vi
+      .fn<PrFileDiffFetcher>()
+      .mockRejectedValueOnce(
+        Object.assign(new Error('gh missing'), {
+          body: { code: 'github_cli_unavailable', error: 'gh missing' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse({ path: 'packages/web-shell/new-file.ts' }),
+      )
+      .mockResolvedValueOnce(
+        makeSampleFileDiffResponse({ path: 'packages/web-shell/modified.ts' }),
+      );
+
+    mount({ fetchFileDiff });
+    await flush();
+    await click(byId('pr-panel-tab-changes')!);
+
+    // Manual refresh arms refresh=1; the initial expanded load consumes and
+    // then fails with a permanent CLI error, restoring the pending refresh.
+    await click(byId('pr-panel-refresh')!);
+    const toggles = allById<HTMLButtonElement>('pr-panel-file-toggle');
+    await click(toggles[0]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(1);
+    expect(fetchFileDiff.mock.calls[0]?.[1]?.refresh).toBe(true);
+    expect(byId('pr-panel-file-diff-error')?.textContent).toContain(
+      'GitHub CLI (gh) is not installed',
+    );
+
+    // Retrying after the restored pending flag still sends refresh=1.
+    await click(byId('pr-panel-file-diff-retry')!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(2);
+    expect(fetchFileDiff.mock.calls[1]?.[1]?.refresh).toBe(true);
+
+    // Success consumes the refresh flag; the next file reuses the cache.
+    await click(allById<HTMLButtonElement>('pr-panel-file-toggle')[1]!);
+    expect(fetchFileDiff).toHaveBeenCalledTimes(3);
+    expect(fetchFileDiff.mock.calls[2]?.[1]?.refresh).toBeUndefined();
+  });
 });
