@@ -25,7 +25,7 @@ const view: DaemonInboxAgentSettingsView = {
   modelServiceIds: ['model1', 'model2'],
   settings: {
     mode: 'off',
-    workspaceIds: [],
+    workspaceIds: ['alpha'],
     instructions: '',
     session: {
       strategy: 'prefer_existing',
@@ -84,10 +84,11 @@ describe('InboxSchedulerSettings', () => {
     expect(onSave).not.toHaveBeenCalled();
     change('Decision model', 'model1');
     change('New session model', 'model2');
-    fireEvent.click(screen.getByLabelText('alpha'));
     change('Concurrent tasks', '4');
     change('Archive delay (min)', '0');
-    expect(onEdit).toHaveBeenCalledTimes(6);
+    expect(onEdit).toHaveBeenCalledTimes(5);
+    expect(screen.getByText(/Event versions: e @ v1/)).toBeTruthy();
+    expect(screen.queryByText(/eventInbox\.schedulerSettings\./)).toBeNull();
     click('Add knowledge');
     change('Source', 'path');
     change('Project-relative path', 'docs/guide.md');
@@ -168,7 +169,6 @@ describe('InboxSchedulerSettings', () => {
     const { onPreview, onSave } = setup();
     const disabled = (name: string) =>
       (screen.getByRole('button', { name }) as HTMLButtonElement).disabled;
-    fireEvent.click(screen.getByLabelText('alpha'));
     click('Add knowledge');
     change('Source', 'path');
     for (const path of ['../secret', '/etc/passwd']) {
@@ -194,6 +194,38 @@ describe('InboxSchedulerSettings', () => {
       'failingCi',
     ]);
   });
+  it('shows translated evidence labels and empty guidance', () => {
+    setup({ refs: [] });
+    expect(
+      screen.getByText(
+        'Event versions: Open a case or run manual analysis to preview.',
+      ),
+    ).toBeTruthy();
+    expect(screen.queryByText(/eventInbox\.schedulerSettings\./)).toBeNull();
+  });
+  it('disables preview when the draft adds projects until they are saved', () => {
+    const { onSave } = setup();
+    const preview = () =>
+      screen.getByRole('button', {
+        name: 'Preview matches',
+      }) as HTMLButtonElement;
+    const save = () =>
+      screen.getByRole('button', {
+        name: 'Save settings',
+      }) as HTMLButtonElement;
+    expect(preview().disabled).toBe(false);
+    fireEvent.click(screen.getByLabelText('beta'));
+    expect(preview().disabled).toBe(true);
+    expect(save().disabled).toBe(false);
+    expect(
+      screen.getByText(
+        'Save project access before previewing newly added projects.',
+      ),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByLabelText('beta'));
+    expect(preview().disabled).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
+  });
   it('blocks invalid limits and unavailable models, and resets drafts on revision changes', () => {
     const { onSave, onPreview, update } = setup();
     change('Concurrent tasks', '0');
@@ -204,7 +236,7 @@ describe('InboxSchedulerSettings', () => {
     update({ view: { ...view, modelServiceIds: ['model2'] } });
     click('Save settings');
     expect(onSave).not.toHaveBeenCalled();
-    update({ view: { ...view, revision: 2 } });
+    update({ view: { ...view, revision: 2 }, refs: [] });
     click('Preview matches');
     expect(onPreview).not.toHaveBeenCalled();
     click('Save settings');

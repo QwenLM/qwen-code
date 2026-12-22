@@ -341,6 +341,29 @@ for (const width of [390, 1360]) {
         createdAt: 1,
         updatedAt: 2,
       };
+      const unconfirmed = {
+        id: 'u',
+        correlationKey: 'pr:10',
+        workspaceId: 'project',
+        eventRefs,
+        policyIds: ['ci'],
+        state: 'awaiting_user',
+        title: 'Unconfirmed dispatch',
+        summary: 'Receipt unknown',
+        revision: 4,
+        attempts: 1,
+        createdAt: 1,
+        updatedAt: 2,
+        decision: {
+          id: 'du',
+          caseRevision: 3,
+          settingsRevision: 1,
+          action: 'resume_session',
+          reason: 'Inspect failing job',
+          expectedOutcome: 'Green CI',
+          targetSessionId: 's',
+        },
+      };
       const reply = (json: unknown) => route.fulfill({ json });
       switch (url.pathname.split('/').pop()) {
         case 'settings':
@@ -361,7 +384,7 @@ for (const width of [390, 1360]) {
                     patches.length === 2 ? 'Other tab' : settings.instructions,
                 }
               : settings,
-            workspaceIds: ['project'],
+            workspaceIds: ['project', 'extra'],
             modelServiceIds: ['model'],
           });
         case 'status':
@@ -380,9 +403,9 @@ for (const width of [390, 1360]) {
             });
           return reply(
             state === 'awaiting_user'
-              ? { items: [item, manual], nextCursor: 'a+b' }
+              ? { items: [item, manual, unconfirmed], nextCursor: 'a+b' }
               : url.searchParams.get('state') === 'awaiting_user'
-                ? { items: [manual] }
+                ? { items: [manual, unconfirmed] }
                 : { items: [] },
           );
         case 'c':
@@ -395,6 +418,16 @@ for (const width of [390, 1360]) {
             case: manual,
             history: [
               { at: 2, state: 'awaiting_user', reason: 'human_review' },
+            ],
+          });
+        case 'u':
+          return reply({
+            case: unconfirmed,
+            history: [
+              { at: 1, state: 'ready', reason: 'accept' },
+              { at: 2, state: 'dispatching', reason: 'intent' },
+              { at: 3, state: 'awaiting_user', reason: 'receipt_unknown' },
+              { at: 4, state: 'awaiting_user', reason: 'review_required' },
             ],
           });
         case 'decision':
@@ -454,7 +487,32 @@ for (const width of [390, 1360]) {
     await expect
       .poll(() => manualWrites)
       .toEqual([{ revision: 1, choice: 'cancel' }]);
+    await agent.getByRole('button', { name: /Unconfirmed dispatch/ }).click();
+    await expect(
+      agent.getByRole('button', { name: 'Retry', exact: true }),
+    ).toBeDisabled();
+    await expect(agent.getByLabel('Target session ID')).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Redirect and replan', exact: true }),
+    ).toBeDisabled();
+    await expect(
+      agent.getByRole('button', { name: 'Cancel case', exact: true }),
+    ).toBeEnabled();
+    await expect(agent).toContainText('Delivery is unconfirmed');
     await agent.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(agent).toContainText('Event versions: e @ v1');
+    await expect(agent).not.toContainText('schedulerSettings.evidence');
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeDisabled();
+    await expect(agent).toContainText(
+      'Save project access before previewing newly added projects.',
+    );
+    await agent.getByLabel('extra').click();
+    await expect(
+      agent.getByRole('button', { name: 'Preview matches', exact: true }),
+    ).toBeEnabled();
     await agent.getByLabel('Instructions').fill('draft');
     await button('Preview matches').click();
     await expect(agent).toContainText('match-ci');

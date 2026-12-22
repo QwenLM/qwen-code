@@ -6,6 +6,7 @@
  */
 
 import type * as Sdk from '@qwen-code/sdk/daemon';
+import { useState } from 'react';
 import {
   cleanup,
   fireEvent,
@@ -316,7 +317,7 @@ describe('InboxScheduler', () => {
     ]);
     await waitFor(() => expect(button('Settings').disabled).toBe(false));
     fireEvent.click(button('Settings'));
-    expect(screen.getByText(/a @ v1/)).toBeTruthy();
+    expect(screen.getByText(/Event versions: a @ v1/)).toBeTruthy();
     expect(screen.queryByText(/b @ v2/)).toBeNull();
     fireEvent.click(button('Preview matches'));
     await waitFor(() =>
@@ -328,5 +329,130 @@ describe('InboxScheduler', () => {
         expect.any(AbortSignal),
       ),
     );
+  });
+
+  it('keeps the draft across manual reanalysis and previews the refreshed version', async () => {
+    const v1 = {
+      id: 'a',
+      version: 'v1',
+      kind: 'pr_attention' as const,
+      workspaceId: 'alpha',
+      summary: 'A',
+      occurredAt: 1,
+    };
+    const { client, previewInboxAgent } = makeClient([], {});
+    previewInboxAgent.mockRejectedValueOnce(
+      Object.assign(new Error('stale event'), { status: 409 }),
+    );
+    function Harness() {
+      const [open, setOpen] = useState(true);
+      const [events, setEvents] = useState<Sdk.DaemonInboxEvent[]>([v1]);
+      return (
+        <>
+          <I18nProvider language="en">
+            <InboxScheduler
+              client={client}
+              open={open}
+              onOpen={setOpen}
+              onEvents={vi.fn()}
+              events={events}
+            />
+          </I18nProvider>
+          <button
+            type="button"
+            onClick={() => setEvents([{ ...v1, version: 'v2' }])}
+          >
+            Update evidence
+          </button>
+        </>
+      );
+    }
+    render(<Harness />);
+    await waitFor(() => expect(button('Settings').disabled).toBe(false));
+    fireEvent.click(button('Settings'));
+    fireEvent.change(screen.getByLabelText('Instructions'), {
+      target: { value: 'unsaved draft' },
+    });
+    fireEvent.click(button('Preview matches'));
+    await screen.findByText(/Switch to Manual and run analysis again/);
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('unsaved draft');
+    fireEvent.click(button('Manual'));
+    fireEvent.click(button('Update evidence'));
+    fireEvent.click(button('Settings'));
+    expect(
+      (screen.getByLabelText('Instructions') as HTMLTextAreaElement).value,
+    ).toBe('unsaved draft');
+    fireEvent.click(button('Preview matches'));
+    await waitFor(() =>
+      expect(previewInboxAgent).toHaveBeenLastCalledWith(
+        {
+          settings: expect.objectContaining({ instructions: 'unsaved draft' }),
+          eventRefs: [{ id: 'a', version: 'v2' }],
+        },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it('disables retry and redirect until an uncertain dispatch has a result', async () => {
+    const unconfirmed = makeCase({
+      id: 'unconfirmed',
+      title: 'Unconfirmed case',
+      revision: 3,
+      decision: { ...decision, caseRevision: 3 },
+    });
+    const delivered = makeCase({
+      id: 'delivered',
+      title: 'Not delivered case',
+      revision: 4,
+      decision: { ...decision, caseRevision: 4 },
+    });
+    const { client } = makeClient([unconfirmed, delivered], {
+      [unconfirmed.id]: {
+        case: unconfirmed,
+        history: [
+          { at: 1, state: 'ready', reason: 'accept' },
+          { at: 2, state: 'dispatching', reason: 'intent' },
+          { at: 3, state: 'awaiting_user', reason: 'receipt_unknown' },
+          { at: 4, state: 'awaiting_user', reason: 'review_required' },
+        ],
+      },
+      [delivered.id]: {
+        case: delivered,
+        history: [
+          { at: 1, state: 'ready', reason: 'accept' },
+          { at: 2, state: 'dispatching', reason: 'intent' },
+          { at: 3, state: 'awaiting_user', reason: 'receipt_unknown' },
+          { at: 4, state: 'awaiting_user', reason: 'not_delivered' },
+          { at: 5, state: 'awaiting_user', reason: 'review_required' },
+        ],
+      },
+    });
+    renderScheduler(client);
+    await openCase('Unconfirmed case');
+    const retry = (await screen.findByRole('button', {
+      name: 'Retry',
+    })) as HTMLButtonElement;
+    expect(retry.disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Target session ID'), {
+      target: { value: 's2' },
+    });
+    expect(button('Redirect and replan').disabled).toBe(true);
+    expect(button('Cancel case').disabled).toBe(false);
+    expect(screen.getByText(/Delivery is unconfirmed/)).toBeTruthy();
+    await openCase('Not delivered case');
+    await waitFor(() =>
+      expect(
+        (screen.getByRole('button', { name: 'Retry' }) as HTMLButtonElement)
+          .disabled,
+      ).toBe(false),
+    );
+    fireEvent.change(screen.getByLabelText('Target session ID'), {
+      target: { value: 's2' },
+    });
+    expect(button('Redirect and replan').disabled).toBe(false);
+    expect(screen.queryByText(/Delivery is unconfirmed/)).toBeNull();
   });
 });

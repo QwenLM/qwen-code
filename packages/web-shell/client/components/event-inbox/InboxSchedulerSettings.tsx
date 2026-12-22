@@ -60,6 +60,7 @@ export function InboxSchedulerSettings(props: Props) {
 function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
   const { t } = useI18n();
   const label = (key: string) => t(`eventInbox.schedulerSettings.${key}`);
+  const schedulerLabel = (key: string) => t(`eventInbox.scheduler.${key}`);
   const [draft, setDraft] = useState(view.settings);
   const { workspaceIds, session, limits, knowledge, policies } = draft;
   const previewRefs = refs.filter(
@@ -67,6 +68,9 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
       workspaceId &&
       view.workspaceIds.includes(workspaceId) &&
       workspaceIds.includes(workspaceId),
+  );
+  const scopeExpanded = workspaceIds.some(
+    (id) => !view.settings.workspaceIds.includes(id),
   );
   function edit(patch: Partial<Settings>) {
     setDraft({ ...draft, ...patch });
@@ -227,10 +231,10 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
       className="grid min-w-0 gap-3 text-xs [overflow-wrap:anywhere]"
     >
       <p className="text-muted-foreground">
-        {label('evidence')}:{' '}
+        {schedulerLabel('evidence')}:{' '}
         {previewRefs.length
           ? previewRefs.map((r) => `${r.id} @ ${r.version}`).join(', ')
-          : label('select')}
+          : schedulerLabel('select')}
       </p>
       <div className={grid}>
         {select('mode', draft.mode, modes, (mode) => edit({ mode }))}
@@ -450,12 +454,17 @@ function Editor({ view, busy, refs, onEdit, onSave, onPreview }: Props) {
           {label('invalid')}
         </p>
       )}
+      {scopeExpanded && (
+        <p role="status" className="text-destructive">
+          {label('previewScope')}
+        </p>
+      )}
       <div className={row}>
         <Button
           type="button"
           size="sm"
           variant="outline"
-          disabled={!valid || !previewRefs.length}
+          disabled={!valid || scopeExpanded || !previewRefs.length}
           onClick={() => {
             const settings = normalized();
             if (settings)

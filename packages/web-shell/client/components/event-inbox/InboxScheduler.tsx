@@ -37,6 +37,21 @@ const states = [
 type Filter = DaemonInboxCase['state'] | '';
 const row = 'flex flex-wrap items-center gap-1';
 
+function dispatchUnconfirmed(history: DaemonInboxCaseDetail['history']) {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const reason = history[i]?.reason;
+    if (
+      reason === 'not_delivered' ||
+      reason === 'receipt' ||
+      reason === 'bound' ||
+      reason === 'late_receipt'
+    )
+      return false;
+    if (reason === 'intent' || reason === 'receipt_unknown') return true;
+  }
+  return false;
+}
+
 export function InboxScheduler({
   client,
   open,
@@ -99,6 +114,7 @@ export function InboxScheduler({
       item.state === 'ready');
   const canCancel =
     !!item && item.state !== 'completed' && item.state !== 'cancelled';
+  const unconfirmed = detail ? dispatchUnconfirmed(detail.history) : false;
   const showDecisions = item?.state === 'awaiting_user' && !!proposal;
   const canAct = showDecisions || canRedirect || canRetry || canCancel;
 
@@ -162,7 +178,12 @@ export function InboxScheduler({
     {
       reloadOnError = false,
       reloadOnConflict = true,
-    }: { reloadOnError?: boolean; reloadOnConflict?: boolean } = {},
+      conflictNotice = 'conflict',
+    }: {
+      reloadOnError?: boolean;
+      reloadOnConflict?: boolean;
+      conflictNotice?: string;
+    } = {},
   ) {
     if (busy) return;
     const request = new AbortController();
@@ -181,7 +202,7 @@ export function InboxScheduler({
         'status' in error &&
         error.status === 409;
       setNotice(
-        conflict ? (reloadOnConflict ? 'conflict' : 'staleEvents') : 'failed',
+        conflict ? (reloadOnConflict ? 'conflict' : conflictNotice) : 'failed',
       );
       if (reloadOnError || (conflict && reloadOnConflict)) {
         setView(undefined);
@@ -285,9 +306,10 @@ export function InboxScheduler({
           {label('events')}
         </Button>
       </div>
-      {open && (
+      {(open || view) && (
         <div
           ref={panel}
+          hidden={!open}
           className="min-h-0 flex-1 space-y-2 overflow-y-auto [overflow-wrap:anywhere]"
         >
           <div className={`${row} text-xs text-muted-foreground`}>
@@ -340,7 +362,10 @@ export function InboxScheduler({
                       );
                       if (!signal.aborted) setPreview(result);
                     },
-                    { reloadOnConflict: false },
+                    {
+                      reloadOnConflict: false,
+                      conflictNotice: item ? 'staleEvents' : 'staleManual',
+                    },
                   )
                 }
               />
@@ -437,7 +462,7 @@ export function InboxScheduler({
                           <Input
                             className="h-8 min-w-0 flex-1 basis-36"
                             value={session}
-                            disabled={busy}
+                            disabled={busy || unconfirmed}
                             aria-label={label('session')}
                             placeholder={label('session')}
                             onChange={(e) => setSession(e.target.value)}
@@ -445,7 +470,7 @@ export function InboxScheduler({
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={busy || !session.trim()}
+                            disabled={busy || unconfirmed || !session.trim()}
                             onClick={() => decide('redirect')}
                           >
                             {label('redirect')}
@@ -456,7 +481,7 @@ export function InboxScheduler({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={busy}
+                          disabled={busy || unconfirmed}
                           onClick={() => decide('retry')}
                         >
                           {label('retry')}
@@ -473,6 +498,11 @@ export function InboxScheduler({
                         </Button>
                       )}
                     </div>
+                  )}
+                  {unconfirmed && canAct && (
+                    <p role="status" className="text-xs text-destructive">
+                      {label('unconfirmed')}
+                    </p>
                   )}
                   <details open>
                     <summary>{label('history')}</summary>
