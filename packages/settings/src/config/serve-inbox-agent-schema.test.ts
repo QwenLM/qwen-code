@@ -70,6 +70,25 @@ it('accepts a scoped policy and both knowledge forms', () => {
   expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
 });
 
+it('accepts diagnose_pr_readonly in allowedPlaybooks and rejects unknown playbooks', () => {
+  const settings = {
+    ...valid,
+    policies: [
+      {
+        ...policy,
+        allowedPlaybooks: ['diagnose_pr_readonly', 'maintain_pr'],
+      },
+    ],
+  };
+  expect(inboxAgentSettingsSchema.parse(settings)).toEqual(settings);
+  expect(
+    inboxAgentSettingsSchema.safeParse({
+      ...valid,
+      policies: [{ ...policy, allowedPlaybooks: ['diagnose_pr_readwrite'] }],
+    }).success,
+  ).toBe(false);
+});
+
 it.each([
   { mode: 'auto' },
   { modelServiceId: undefined },

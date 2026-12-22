@@ -35,7 +35,9 @@ const choice = z.discriminatedUnion('action', [
   }),
   z.strictObject({
     action: z.literal('dispatch_playbook'),
-    playbookId: playbookIdSchema.or(z.literal('maintain_pr')),
+    playbookId: playbookIdSchema.or(
+      z.enum(['maintain_pr', 'diagnose_pr_readonly']),
+    ),
   }),
 ]);
 const reply = z.strictObject({
@@ -88,6 +90,7 @@ export function supportsInboxPlaybook(fact: InboxFact, playbook: string) {
   if (kind !== 'pr_attention' || pr?.role !== 'create') return false;
   switch (playbook) {
     case 'maintain_pr':
+    case 'diagnose_pr_readonly':
       return [
         'failingCi',
         'conflict',

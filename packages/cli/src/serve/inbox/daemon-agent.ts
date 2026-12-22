@@ -264,6 +264,9 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         stateDir,
         supportsCreate: restrictedRuntime.canCreate,
         createThread: restrictedRuntime.createThread,
+        supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly,
+        dispatchReadOnly: restrictedRuntime.runReadOnlyTurn,
+        lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn,
       }),
     };
   }
@@ -333,13 +336,16 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         const scheduling = c.state === 'pending' || c.state === 'ready';
         if (last && (!last.receipt || last.action === 'archive_session')) {
           await execution.reconcile(c.id);
-          if (
-            !scheduling ||
-            !last.receipt ||
-            closing() ||
-            service.current().revision !== revision ||
-            store.get(c.id).case.revision !== c.revision
-          )
+          if (closing() || service.current().revision !== revision) continue;
+          let after;
+          try {
+            after = store.get(c.id).case;
+          } catch {
+            continue;
+          }
+          if (after.revision !== c.revision && after.state === 'running')
+            dirty = true;
+          if (!scheduling || !last.receipt || after.revision !== c.revision)
             continue;
         }
         if (scheduling && !adapters.refresh) continue;
@@ -444,6 +450,15 @@ export function startDaemonInboxAgent(app: IRouter, deps: DaemonAgentDeps) {
         revision,
         AbortSignal.any([signal, AbortSignal.timeout(60000)]),
       ),
+    execute: async (row, revision, signal, budget) => {
+      await execution.execute(row, revision, signal, budget);
+      if (closing()) return;
+      try {
+        if (store.get(row.key).case.state === 'running') wake();
+      } catch {
+        // Case may no longer be visible after authorization or workspace changes.
+      }
+    },
   });
   wake();
   const timer = setInterval(wake, 5000).unref();

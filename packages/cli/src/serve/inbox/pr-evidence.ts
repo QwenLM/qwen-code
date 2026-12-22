@@ -14,6 +14,7 @@ import type { InboxEvent } from './events.js';
 import type { InboxFact } from './policy.js';
 import { readInboxPullRequest } from './pr-evidence-github.js';
 import { inspectPrSources } from './pr-evidence-runtime.js';
+import { RESTRICTED_READONLY_PLAYBOOK_ID } from './readonly-diagnosis.js';
 import { computePrEventId } from './runtime-adapter.js';
 
 type Dependencies = Pick<
@@ -36,6 +37,7 @@ type Dependencies = Pick<
         turnId: string;
         promptId: string;
         terminal: 'completed';
+        ceiling?: 'deny-all-tools' | 'read-only-workspace';
       }
     | undefined;
 };
@@ -278,7 +280,9 @@ export function createInboxPrEvidence(deps: Dependencies) {
         proof.sessionId === sessionId &&
         proof.turnId === receipt.turnId &&
         proof.terminal === 'completed' &&
-        proof.promptId.trim()
+        proof.promptId.trim() &&
+        (last.playbookId !== RESTRICTED_READONLY_PLAYBOOK_ID ||
+          proof.ceiling === 'read-only-workspace')
       )
         return proof.promptId;
       return undefined;

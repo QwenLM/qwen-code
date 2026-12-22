@@ -27,9 +27,20 @@ import {
 } from '../workspace-runtime-storage.js';
 import { isInternalWorkspaceRuntime } from '../workspace-runtime-visibility.js';
 import type { InboxExecutionDeps } from './case-execution.js';
+import { RESTRICTED_READONLY_PLAYBOOK_ID } from './readonly-diagnosis.js';
+import {
+  createInboxRestrictedTurns,
+  type RestrictedTurnCeiling,
+} from './restricted-turn.js';
 import { matchesInboxIsolation } from './session-lifecycle.js';
 
 type Admission = NonNullable<InboxExecutionDeps['restricted']>;
+type RestrictedTurnRunRow = Awaited<
+  ReturnType<ReturnType<typeof createInboxRestrictedTurns>['run']>
+>;
+type RestrictedTurnLookupRow = NonNullable<
+  ReturnType<ReturnType<typeof createInboxRestrictedTurns>['completedTurn']>
+>;
 interface Options {
   registry: Pick<
     WorkspaceRegistry,
@@ -46,6 +57,26 @@ interface Options {
     sourceId: string;
     assertCurrent: () => void;
   }) => Promise<{ sessionId: string; attached: false }>;
+  supportsReadOnlyDispatch?: (
+    workspaceId: string,
+    sessionId: string,
+  ) => boolean;
+  dispatchReadOnly?: (
+    input: {
+      workspaceId: string;
+      sessionId: string;
+      key: string;
+      caseId: string;
+      decisionId: string;
+      action: 'dispatch_playbook';
+    },
+    prompt: string,
+    assertCurrent: () => void,
+  ) => Promise<RestrictedTurnRunRow>;
+  lookupReadOnly?: (
+    workspaceId: string,
+    key: string,
+  ) => RestrictedTurnLookupRow | undefined;
 }
 
 const uuid = z.uuidv4().lowercase();
@@ -78,6 +109,9 @@ export function createInboxRestrictedAdmission({
   stateDir,
   supportsCreate,
   createThread,
+  supportsReadOnlyDispatch,
+  dispatchReadOnly,
+  lookupReadOnly,
 }: Options): Admission & {
   boundSource(
     runtime: WorkspaceRuntime,
@@ -87,6 +121,7 @@ export function createInboxRestrictedAdmission({
   ): string;
 } {
   const dir = join(stateDir, 'restricted-admission');
+  const fallbackTurns = createInboxRestrictedTurns(registry, stateDir);
   function current(workspaceId: string) {
     const rt = registry.getByWorkspaceId(workspaceId);
     if (
@@ -131,6 +166,50 @@ export function createInboxRestrictedAdmission({
       durable: true as const,
     };
   }
+  function toReadOnlyProof(
+    workspaceId: string,
+    key: string,
+    row: RestrictedTurnRunRow | RestrictedTurnLookupRow | undefined,
+  ):
+    | {
+        workspaceId: string;
+        sessionId: string;
+        id: string;
+        key: string;
+        turnId: string;
+        promptId: string;
+        ceiling: RestrictedTurnCeiling;
+        action: 'dispatch_playbook';
+        durable: true;
+      }
+    | undefined {
+    if (
+      !row ||
+      row.workspaceId !== workspaceId ||
+      row.key !== key ||
+      row.action !== 'dispatch_playbook' ||
+      row.ceiling !== 'read-only-workspace' ||
+      row.terminal !== 'completed' ||
+      !row.turnId?.trim() ||
+      !row.promptId?.trim() ||
+      row.promptId === row.turnId ||
+      !row.receiptId?.trim() ||
+      !row.sessionId?.trim()
+    ) {
+      return undefined;
+    }
+    return {
+      workspaceId: row.workspaceId,
+      sessionId: row.sessionId,
+      id: row.receiptId,
+      key: row.key,
+      turnId: row.turnId,
+      promptId: row.promptId,
+      ceiling: row.ceiling,
+      action: 'dispatch_playbook',
+      durable: true,
+    };
+  }
   return {
     boundSource(runtime, key, caseId, sessionId) {
       const row = load(runtime, key);
@@ -142,23 +221,92 @@ export function createInboxRestrictedAdmission({
       );
       return row.id;
     },
-    supports(workspaceId, action, sessionId) {
-      return (
-        action === 'create_session' &&
-        sessionId === undefined &&
-        !!createThread &&
-        !!current(workspaceId) &&
-        (!supportsCreate || supportsCreate(workspaceId))
-      );
+    supports(workspaceId, action, sessionId, playbookId) {
+      const rt = current(workspaceId);
+      if (!rt) return false;
+      if (action === 'create_session') {
+        return (
+          sessionId === undefined &&
+          !!createThread &&
+          (!supportsCreate || supportsCreate(workspaceId))
+        );
+      }
+      if (action === 'dispatch_playbook') {
+        if (
+          playbookId !== RESTRICTED_READONLY_PLAYBOOK_ID ||
+          !sessionId ||
+          !dispatchReadOnly ||
+          !supportsReadOnlyDispatch
+        ) {
+          return false;
+        }
+        const owner = registry.resolveLiveSessionOwner(sessionId);
+        if (owner.kind !== 'found' || owner.runtime !== rt) return false;
+        return supportsReadOnlyDispatch(workspaceId, sessionId);
+      }
+      return false;
     },
     async lookup(workspaceId, key) {
       const rt = current(workspaceId);
-      const row = rt && load(rt, key);
-      return row?.id ? proof(row) : undefined;
+      if (!rt) return undefined;
+      const row = load(rt, key);
+      if (row) return row.id ? proof(row) : undefined;
+      const turnRow = (lookupReadOnly ?? fallbackTurns.completedTurn)(
+        workspaceId,
+        key,
+      );
+      return toReadOnlyProof(workspaceId, key, turnRow);
     },
     async admit(op) {
       const { workspaceId, sessionId, key, assertCurrent } = op;
       const runtime = current(workspaceId);
+      if (op.action === 'dispatch_playbook') {
+        check(
+          dispatchReadOnly &&
+            supportsReadOnlyDispatch &&
+            runtime &&
+            op.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID &&
+            typeof op.prompt === 'string' &&
+            op.prompt.trim().length > 0 &&
+            uuid.safeParse(key).success &&
+            uuid.safeParse(sessionId).success &&
+            uuid.safeParse(op.caseId).success &&
+            uuid.safeParse(op.decisionId).success,
+        );
+        const owner = registry.resolveLiveSessionOwner(sessionId);
+        check(owner.kind === 'found' && owner.runtime === runtime);
+        check(supportsReadOnlyDispatch(workspaceId, sessionId));
+        const expectedStorage = storage(runtime);
+        const guard = () => {
+          const cur = current(workspaceId);
+          const curOwner = registry.resolveLiveSessionOwner(sessionId);
+          check(
+            cur === runtime &&
+              storage(cur) === expectedStorage &&
+              curOwner.kind === 'found' &&
+              curOwner.runtime === runtime &&
+              supportsReadOnlyDispatch(workspaceId, sessionId),
+          );
+          runtime.generationGuard?.assertOpen();
+          assertCurrent();
+        };
+        guard();
+        const completed = await dispatchReadOnly(
+          {
+            workspaceId,
+            sessionId,
+            key,
+            caseId: op.caseId,
+            decisionId: op.decisionId,
+            action: 'dispatch_playbook',
+          },
+          op.prompt,
+          guard,
+        );
+        const verified = toReadOnlyProof(workspaceId, key, completed);
+        check(verified && verified.sessionId === sessionId);
+        return verified;
+      }
       check(
         createThread &&
           runtime &&

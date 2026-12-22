@@ -1,0 +1,98 @@
+# Inbox Agent 第一阶段 V2-F：只读 PR 诊断剧本与生产调度接通
+
+[English](inbox-agent-phase1-v2-f.md) | [简体中文](inbox-agent-phase1-v2-f.zh-CN.md)
+
+状态：已在本地分支 `feat/inbox-phase1-v2-f` 实现并完成本地验证（2026-12-22）。
+
+## 问题陈述
+
+在 V2-D 与 V2-E2 之后，生产 Inbox Agent Daemon 已能安全 fork 并绑定隔离的 `--inbox-restricted-worker` 私有受限线程（`create_session`），且私有 worker 已具备受控的 `read-only-workspace` 四工具白名单上限（`read_file`、`grep_search`、`glob`、`list_directory`）。但生产链路上的 `dispatch_playbook` 仍处于全局关闭状态（`supports(..., 'dispatch_playbook', ...) === false`），原因在于尚无具备只读语义与诚实非修改验收逻辑的剧本：
+
+- 若在只读私有线程上直接放开修改型剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`），既违背最小权限原则，也会造成虚假预期。
+- 标准 `reconcile` 假定修改型轮次完成后 PR 应转为全绿；若 PR 仍有失败信号，则会触发重试（`store.replan`）或标记 `verification_failed`。只读诊断不会修改代码，直接沿用修改型验收语义必然导致死循环或误报失败。
+
+## 目标
+
+1. 在配置校验、Case 规划、受限准入、受限运行时、Case 持久存储、PR 证据核验与生产 Daemon 接线中引入专用只读 PR 调查剧本 `diagnose_pr_readonly`。
+2. 严守动作级与剧本级最小权限：生产链路仅允许对当前受 `restricted-runtime` 活跃管控、空闲、已授权、代际开启且模型指纹匹配的 Agent 自建私有受限线程派发 `diagnose_pr_readonly`。其余所有剧本、普通开发者会话、冷盘/外部会话以及 `resume_session` 恒返回 `false`。
+3. 建立诚实、不死循环的只读诊断验收语义：完成 V1-C + V2-B 独立完成证明（`completedTurn` + 独立 prompt ledger + 当前 PR 证据 + `ceiling === 'read-only-workspace'`）核验后，从原生转录安全回读该轮最终助手诊断摘要（去控制字符、单行规整且 `<= 512` 字符），转入 `awaiting_user`（`reason = 'readonly_diagnosis_ready'`），落盘 `diagnosedHead` 防止同一 commit 重复诊断并在 PR 推送新 commit 变更 `head` 时允许再诊；若 PR 巧合全绿则仍走正常 `completed` 逻辑。
+4. 既有超大文件（`DaemonClient.ts`、`acpAgent.ts`、`Session.ts`、`server.ts`、`session-control-plane.ts`）零改动，`ts-file-size-ratchet` 退出码保持 `0`。
+
+## 范围边界
+
+- **范围内**：
+  - `packages/settings/src/config/serve-inbox-agent-schema.ts` 及同步生成的 `packages/vscode-ide-companion/schemas/settings.schema.json`。
+  - `packages/cli/src/serve/inbox/readonly-diagnosis.ts`（新增辅助模块，承载常量、摘要清洗与原生转录受验回读）。
+  - `packages/cli/src/serve/inbox/{case-plan,case-store,case-execution,restricted-admission,restricted-runtime,restricted-thread,pr-evidence,pr-evidence-runtime,daemon-agent}.ts`。
+  - 单元测试与真实打包 Daemon HTTP 进程级 E2E 测试。
+- **范围外**：
+  - 旧手动 Copilot 的 `packages/cli/src/serve/inbox/plan.ts`（不改动，不暴露 `diagnose_pr_readonly`）。
+  - 修改型剧本（`maintain_pr`、`investigate_pr_ci`、`address_pr_review`、`resolve_pr_conflict`、`post_merge_worktree_cleanup`、`retry_transient_error`、`summarize_sub_session`）、`resume_session` 或任何写入/Shell 工具。
+  - 对 `DaemonClient.ts`、`acpAgent.ts`、`Session.ts`、`server.ts`、`session-control-plane.ts` 的任何修改。
+
+## 方案设计
+
+### 1. 剧本注册与信号匹配
+
+- 在 `packages/settings/src/config/serve-inbox-agent-schema.ts` 的 `serve.inboxAgent` 策略 `allowedPlaybooks` 枚举中新增 `'diagnose_pr_readonly'`，并同步更新 `packages/vscode-ide-companion/schemas/settings.schema.json`。
+- 在 `packages/cli/src/serve/inbox/case-plan.ts`（`choice` schema 与 `supportsInboxPlaybook`）中接入 `diagnose_pr_readonly`，匹配 `role === 'create'` 的 `pr_attention` 四类可行动信号（`failingCi`、`conflict`、`changesRequested`、`unresolvedThreads`），并在 `case-execution.ts` 中允许其覆盖多信号 PR。
+- 保持 `packages/cli/src/serve/inbox/plan.ts` 完全不变。
+
+### 2. 动作级与剧本级最小权限
+
+- **`restricted-runtime.ts`**：
+  - 新增 `canRunReadOnly(workspaceId, sessionId)`：仅当 `!sealed`、`!isClosing()`、`turns` 就绪、`sessionId` 位于 `restricted-runtime` 活跃表且属于该 `workspaceId`、`!handle.isClosed()`、`!handle.isBusy()`、`isEntryStillAuthorized(entry)`（工作区已授权、`mode !== 'off'`、`useWorktree === false`、`executionModelServiceId === undefined`、代际未关闭、模型指纹未漂移），且 `registry.resolveLiveSessionOwner(sessionId)` 命中 `{ kind: 'found', runtime: entry.runtime }` 时返回 `true`。
+  - 新增 `lookupReadOnlyTurn(workspaceId, key)`：委派 `turns.completedTurn(workspaceId, key)`，并仅放行 `action === 'dispatch_playbook'`、`ceiling === 'read-only-workspace'`、`terminal === 'completed'`、非空 `turnId`、非空 `promptId` 且 `promptId !== turnId` 的记录。
+  - 加固 `runTurnWithCeiling`：在占位前与发 RPC 前的守卫内复核 `!sealed && !isClosing()`、`!entry.handle.isBusy()` 以及 live owner 归属。
+- **`restricted-thread.ts`**：
+  - 将重入互斥锁（`locked`）与对外暴露的忙碌态（`active`）分离：`locked` 在 `handle.run(...)` 入口立即阻止并发重入，`active` 仅在同步前置 `assertCurrent()` 校验通过、真正发出 `extMethod` RPC 时翻为 `true`。从而在不弱化 `pr-evidence` 快照签名校验和 `canRunReadOnly` 空闲校验的前提下，确保轮次执行全程准确上报忙碌态。
+- **`restricted-admission.ts`**：
+  - 扩展 `supports(workspaceId, action, sessionId?, playbookId?)`：
+    - `create_session`：保留 V2-D 全部 8 项硬门禁不变。
+    - `dispatch_playbook`：当且仅当 `playbookId === 'diagnose_pr_readonly'`、`sessionId` 非空、`dispatchReadOnly` 与 `supportsReadOnlyDispatch` 均已接线、`resolveLiveSessionOwner(sessionId)` 命中可信 runtime 且 `supportsReadOnlyDispatch(workspaceId, sessionId)` 返回 `true` 时返回 `true`；对其他全部剧本、普通开发者会话、冷盘/外部会话以及未接线或撤权状态恒返回 `false`。
+    - `resume_session`：恒返回 `false`。
+  - 扩展 `admit(op)`：对 `dispatch_playbook` 再次硬校验 `playbookId === 'diagnose_pr_readonly'`、非空 prompt、UUID 标识、可信 runtime、live owner 归属与 `supportsReadOnlyDispatch`，随后委派给 `dispatchReadOnly`（强制 `ceiling: 'read-only-workspace'`，走 V2-B `0600` 排他占位、原生 `turn_result` 与独立 prompt ledger）。若返回记录不是完整的 `read-only-workspace` 已完成轮次则直接抛错拒绝。
+  - 扩展 `lookup(workspaceId, key)`：先查 `create_session` 回执（保留损坏文件 fail-closed 与 `in_flight -> undefined` 语义），未命中时再查 V2-B `restricted-turns`（优先 `lookupReadOnly`，否则回退只读 `createInboxRestrictedTurns`），仅对 `action === 'dispatch_playbook' && ceiling === 'read-only-workspace' && terminal === 'completed' && 非空 turnId && 非空 promptId && promptId !== turnId` 返回回执；对 `in_flight`、`error`、`cancelled` 及 `deny-all-tools` 一律返回 `undefined`（保守停滞不重发）。
+- **`daemon-agent.ts`**：
+  - 在默认生产接线中把 `supportsReadOnlyDispatch: restrictedRuntime.canRunReadOnly`、`dispatchReadOnly: restrictedRuntime.runReadOnlyTurn`、`lookupReadOnly: restrictedRuntime.lookupReadOnlyTurn` 挂入 `createInboxRestrictedAdmission`（保留测试 `deps.adapters` 显式注入）。
+  - 在 `execute` 将 Case 推进至 `running` 后立即调用 `wake()`，并在未确认回执恢复至 `running` 时置 `dirty = true`，确保及时触发 PR 证据刷新与 `reconcile`，无需干等 5 秒定时器。
+
+### 3. 诚实、不死循环的只读诊断验收
+
+- **`case-store.ts`**：
+  - 在持久化 `intents` 中新增可选 `playbookId` 与 `head`（`reserve` 自动写入，向后兼容旧版 `cases.json`）。
+  - 在持久化 `entry` 与 `journal()` 中新增可选 `diagnosedHead`（不污染对外严格校验的 `InboxCase` SDK 结构，向后兼容旧版 `cases.json`）。
+  - 新增 `recordReadOnlyDiagnosis(caseId, expectedRevision, head, summary)`：要求 `state === 'verifying'`、非空 `head`、且最新 intent 为已获回执的 `diagnose_pr_readonly`（且若记录了 `intent.head` 则须一致）；写入 `diagnosedHead`、用去控制字符且 `<= 512` 码点截断的摘要更新 `case.summary`（保留 `title`）、清理计划、记录 `history(awaiting_user, 'readonly_diagnosis_ready', decisionId)` 并原子落盘。
+- **`readonly-diagnosis.ts`**：
+  - `sanitizeReadOnlyDiagnosisSummary(raw)` 去除 Unicode 控制字符（`\p{Cc}`）、规整连续空白为单空格、`trim`、按 Unicode 码点安全截断至 `<= 512` 字符（超限时末尾补 `…`），为空时回退 `READONLY_DIAGNOSIS_FALLBACK_SUMMARY`。
+  - `readVerifiedReadOnlyDiagnosisSummary(runtime, { sessionId, promptId, turnId })` 以 `O_NOFOLLOW` 打开原生 JSONL 转录，校验常规单链接文件且大小 `<= 4 MiB`，要求恰好命中 1 条 `system/turn_result`（`state === 'completed'`、`stopReason === 'end_turn'`、`promptId === turnId`、`systemPayload.promptId === promptId`），沿已核验 `parentUuid` 链追溯至 `assistant -> user(promptId === turnId)`（过滤 `thought` 分片；若无链接的助手记录则回退 `systemPayload.resultText`；任何失配、损坏或符号链接均 fail-safe 回退 `READONLY_DIAGNOSIS_FALLBACK_SUMMARY`）。报告文本严格作为不可信展示数据，绝不当作策略或命令执行。
+- **`pr-evidence.ts` 与 `pr-evidence-runtime.ts`**：
+  - `pr-evidence.ts` 的 `completedPrompt()` 在 `last.playbookId === 'diagnose_pr_readonly'` 时额外强制要求 `proof.ceiling === 'read-only-workspace'`。
+  - `pr-evidence-runtime.ts` 在核验已完成轮次（具备有效原生转录与独立 prompt ledger）时，允许绑定会话处于 `'idle'` 或 `'cold'`（支持崩溃重启后私有 worker 已退出时的冷盘验收收口）。
+- **`case-execution.ts`**：
+  - 为 `diagnose_pr_readonly` 提供明确只读提示词，指示仅使用只读工具检查仓库代码、输出根因分析与最小修复建议，不修改文件、不宣称已改代码。
+  - 在 `decide` 中，若 `journal.diagnosedHead === result.evidence.head` 则跳过 `diagnose_pr_readonly`（同一 commit 防重，PR 推送新 commit 更换 `head` 后允许再诊），并将 `playbookId` 传入 `restricted.supports(...)`。
+  - 在 `execute` 锁内 `guard()` 中，传入 `playbookId` 复核 `restricted.supports(...)`，并复核 `journal.diagnosedHead !== result.evidence.head`。
+  - 在 `validateProof` 中，对 `diagnose_pr_readonly` 强制校验 `ceiling === 'read-only-workspace'` 及非空 `promptId !== turnId`。
+  - 在 `reconcile` 中，对已获回执的 `diagnose_pr_readonly` 先通过 `restricted.lookup(workspaceId, key)` 与 `validateProof` 复核持久证明再进入 `store.verify`。若 `result.passed === true` 走正常完成逻辑；否则安全回读原生转录最终助手文本摘要并调用 `store.recordReadOnlyDiagnosis(...)` 转入 `awaiting_user`（`readonly_diagnosis_ready`）。
+
+## 设计决策与理由
+
+1. **`diagnosedHead` 放在内部 `Entry` 而非公开 `InboxCase`**：TypeScript SDK 校验器（`packages/sdk-typescript/src/daemon/inbox-scheduler.ts`）对 `InboxCase` 执行严格字段白名单检查。将 `diagnosedHead` 存在 store 内部 `Entry` 中，可在不修改 `DaemonClient.ts` 的前提下保持 SDK 与 Web Shell 100% 兼容。
+2. **在 `pr-evidence.ts` 与 `case-execution.ts` 双层校验 `read-only-workspace` 上限**：防止任何错配适配器或 `deny-all-tools` 轮次被误认作只读工作区诊断。
+3. **在 `restricted-thread.ts` 中分离重入锁 `locked` 与外显忙碌态 `active`**：既让同步前置 `assertCurrent()` 完整保留 `pr-evidence` 签名与 `canRunReadOnly` 空闲校验零弱化，又在真实 RPC 全程准确阻断并发并上报忙碌态。
+4. **摘要回读 Fail-Safe 兜底**：转录损坏、符号链接或 `turn_result` 缺失/歧义时一律回退简洁保守文本，不抛错阻塞验收，且绝不把助手输出回喂给规划或执行器。
+
+## 约束与风险
+
+- **文件体积棘轮**：五份既有超大文件零改动，`scripts/ts-file-size-ratchet.mjs` 对 `0566c6e11e41` 与 `45bf62b31465` 均返回 exit `0`。
+- **单 Case 尝试预算**：`store.ingest` 刻意不重置 `attempts`，因此 `create_session` + `diagnose_pr_readonly` 合计消耗 2 次尝试（与默认 `maxAttemptsPerCase: 2` 对齐）。若希望同一 Case 在后续新 commit 上再次自动诊断，需要配置 `maxAttemptsPerCase >= 3`。
+- **新 commit 到来时的冷盘受限线程**：若私有 worker 在新 commit 到来前因空闲超时退出或 Daemon 重启，由于 V2-F 刻意保持 `resume_session` 关闭（恒 `false`），`supports(..., 'dispatch_playbook', ...)` 将保守返回 `false`。
+
+## 验证计划与验收标准
+
+- **Settings Schema**：接受 `diagnose_pr_readonly` 并拒绝未知剧本；`settings.schema.json` 同步一致。
+- **`supports` 权限矩阵**：`diagnose_pr_readonly` 仅在活跃空闲已授权受限线程上返回 `true`；其余 7 个剧本、普通开发者会话、冷盘/已关闭会话、忙碌线程、撤权配置、模型指纹漂移、关闭态以及 `resume_session` 全部返回 `false`。
+- **验收与防重闭环**：`running -> verifying -> awaiting_user (readonly_diagnosis_ready)` 并落盘清洗摘要；同一 `head` 不再提供 `diagnose_pr_readonly`；新 `head` 允许再诊；PR 巧合全绿走 `completed`。
+- **崩溃与故障对账**：崩溃前落盘的 `completed` 回执重启后自动恢复零重发；`in_flight`、`error`、`cancelled` 及 `deny-all-tools` 在 `lookup` 中一律返回 `undefined`，停留在 `awaiting_user` 且同键零重发。
+- **真实隔离打包 Daemon HTTP E2E**：基于最新 `dist/cli.js serve`、空白临时 `HOME`、诱饵 SessionStart Hook/MCP/`.env`/`QWEN.md`、受控回环 OpenAI 服务与假 `gh`，跑通完整自主闭环、同端口重启零重复派发、诱饵与 `/props` 零触发，以及违规请求 `run_shell_command` 立即 fail-closed 分支。

@@ -35,6 +35,7 @@ const prSignal = z.enum([
 ]);
 const playbook = z.enum([
   'maintain_pr',
+  'diagnose_pr_readonly',
   'resolve_pr_conflict',
   'investigate_pr_ci',
   'address_pr_review',

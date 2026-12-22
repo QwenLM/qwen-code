@@ -306,7 +306,9 @@ it.each(['create_session', 'resume_session', 'dispatch_playbook'])(
     expect(supports.mock.calls[0]).toEqual(
       action === 'create_session'
         ? [f.workspaceId, action]
-        : [f.workspaceId, action, f.sessionId],
+        : action === 'dispatch_playbook'
+          ? [f.workspaceId, action, f.sessionId, 'maintain_pr']
+          : [f.workspaceId, action, f.sessionId],
     );
     expect(supports.mock.results[0]?.value).toBe(false);
     expect(complete).toHaveBeenCalledTimes(1);

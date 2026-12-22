@@ -15,6 +15,10 @@ import {
 } from 'node:fs';
 import { dirname } from 'node:path';
 import { z } from 'zod';
+import {
+  RESTRICTED_READONLY_PLAYBOOK_ID,
+  sanitizeReadOnlyDiagnosisSummary,
+} from './readonly-diagnosis.js';
 
 const id = z
   .string()
@@ -79,6 +83,7 @@ const evidence = z.strictObject({
 const entry = z.strictObject({
   evidence: evidence.optional(),
   verified: z.strictObject({ head: id, at: revision }).optional(),
+  diagnosedHead: id.optional(),
   case: item,
   seen: z.array(ref).min(1),
   history: z.array(
@@ -105,6 +110,8 @@ const entry = z.strictObject({
       decisionId: id,
       action: decision.shape.action,
       target: id.optional(),
+      playbookId: id.optional(),
+      head: id.optional(),
       worktree: z.boolean().optional(),
       threads: z.array(id).optional(),
       receipt: receipt.optional(),
@@ -419,8 +426,16 @@ export function createInboxCaseStore(deps: Dependencies) {
       return structuredClone({ case: c, history });
     },
     journal(caseId: string) {
-      const { feedback, intents, review, evidence, verified } = lookup(caseId);
-      return structuredClone({ feedback, intents, review, evidence, verified });
+      const { feedback, intents, review, evidence, verified, diagnosedHead } =
+        lookup(caseId);
+      return structuredClone({
+        feedback,
+        intents,
+        review,
+        evidence,
+        verified,
+        diagnosedHead,
+      });
     },
     analyze(caseId: string, expected: number) {
       return save(edit(caseId, expected, ['pending']), 'analyzing', 'analysis');
@@ -564,6 +579,8 @@ export function createInboxCaseStore(deps: Dependencies) {
         decisionId,
         action: d.action,
         target,
+        ...(d.playbookId ? { playbookId: d.playbookId } : {}),
+        ...(row.evidence?.head ? { head: row.evidence.head } : {}),
         worktree,
         threads: row.evidence?.threads,
       });
@@ -644,6 +661,38 @@ export function createInboxCaseStore(deps: Dependencies) {
       const row = edit(caseId, expected, ['running']);
       row.review = false;
       return save(row, 'verifying', 'verify');
+    },
+    recordReadOnlyDiagnosis(
+      caseId: string,
+      expected: number,
+      head: string,
+      summary: string,
+    ) {
+      const row = edit(caseId, expected, ['verifying']);
+      check(
+        typeof head === 'string' &&
+          head.trim().length > 0 &&
+          head === head.trim(),
+        400,
+      );
+      const latest = row.intents.at(-1);
+      check(
+        latest &&
+          latest.action === 'dispatch_playbook' &&
+          latest.playbookId === RESTRICTED_READONLY_PLAYBOOK_ID &&
+          latest.receipt?.turnId &&
+          (!latest.head || latest.head === head),
+      );
+      row.diagnosedHead = head;
+      row.review = false;
+      row.case.summary = sanitizeReadOnlyDiagnosisSummary(summary);
+      clearPlan(row);
+      return save(
+        row,
+        'awaiting_user',
+        'readonly_diagnosis_ready',
+        latest.decisionId,
+      );
     },
     finish(
       caseId: string,

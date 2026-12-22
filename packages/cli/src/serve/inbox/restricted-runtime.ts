@@ -653,14 +653,18 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     text: string,
     assertCurrent: () => void,
   ) {
-    check(turns);
+    check(turns && !sealed && !isClosing());
     check(input.ceiling === undefined || input.ceiling === expectedCeiling);
     const entry = live.get(input.sessionId);
+    const owner = registry.resolveLiveSessionOwner(input.sessionId);
     check(
       entry &&
         entry.workspaceId === input.workspaceId &&
+        owner.kind === 'found' &&
+        owner.runtime === entry.runtime &&
         isEntryStillAuthorized(entry) &&
-        !entry.handle.isClosed(),
+        !entry.handle.isClosed() &&
+        !entry.handle.isBusy(),
     );
     clearIdleTimer(entry);
     try {
@@ -671,7 +675,17 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
           entry.runtime,
           client,
           () => {
-            check(isEntryStillAuthorized(entry));
+            const currentOwner = registry.resolveLiveSessionOwner(
+              input.sessionId,
+            );
+            check(
+              !sealed &&
+                !isClosing() &&
+                !entry.handle.isClosed() &&
+                currentOwner.kind === 'found' &&
+                currentOwner.runtime === entry.runtime &&
+                isEntryStillAuthorized(entry),
+            );
             assertCurrent();
           },
         ),
@@ -687,6 +701,36 @@ export function createInboxRestrictedRuntime(deps: InboxRestrictedRuntimeDeps) {
     canCreate(workspaceId: string): boolean {
       if (activeCount() >= maxConcurrentThreads) return false;
       return resolveAuthorizedContext(workspaceId) !== undefined;
+    },
+    canRunReadOnly(workspaceId: string, sessionId: string): boolean {
+      if (sealed || isClosing() || !turns || !sessionId) return false;
+      const entry = live.get(sessionId);
+      if (
+        !entry ||
+        entry.workspaceId !== workspaceId ||
+        entry.handle.isClosed() ||
+        entry.handle.isBusy() ||
+        !isEntryStillAuthorized(entry)
+      ) {
+        return false;
+      }
+      const owner = registry.resolveLiveSessionOwner(sessionId);
+      return owner.kind === 'found' && owner.runtime === entry.runtime;
+    },
+    lookupReadOnlyTurn(workspaceId: string, key: string) {
+      const row = turns?.completedTurn(workspaceId, key);
+      if (
+        !row ||
+        row.action !== 'dispatch_playbook' ||
+        row.ceiling !== 'read-only-workspace' ||
+        row.terminal !== 'completed' ||
+        !row.turnId ||
+        !row.promptId ||
+        row.promptId === row.turnId
+      ) {
+        return undefined;
+      }
+      return row;
     },
     async createThread(request: {
       runtime: WorkspaceRuntime;
