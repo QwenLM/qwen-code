@@ -70,7 +70,7 @@ export interface DaemonSessionPrActivity {
   failingChecksTotal?: number;
   pendingChecks?: string[];
   pendingChecksTotal?: number;
-  reviewDecision?: DaemonSessionPrReviewDecision;
+  reviewDecision?: DaemonSessionPrReviewDecision | null;
   approvedBy?: string[];
   approvedByTotal?: number;
   latestComment?: DaemonSessionPrCommentActivity;
@@ -193,6 +193,8 @@ export interface DaemonSessionPrMergeInfo {
   baseRefName?: string;
   mergeable?: 'mergeable' | 'conflicting' | 'unknown';
   mergeStateStatus?: DaemonSessionPrMergeStateStatus;
+  /** True when the pull request's base branch has a merge queue enabled. */
+  isMergeQueueEnabled?: boolean;
   allowedMergeMethods: DaemonSessionPrMergeMethod[];
   autoMergeAllowed: boolean;
   autoMergeRequest: DaemonSessionPrAutoMergeRequest | null;

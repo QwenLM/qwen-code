@@ -3484,8 +3484,8 @@ describe('package scripts', () => {
         );
 
         // A historical 5-package commit (frozen to the literal 5 pre-riscv64
-        // package names without linux-riscv64) must pass with all 9 Unix
-        // executables verified.
+        // package names without linux-riscv64) must pass with all 10 Unix
+        // executables verified (darwin-x64 ships session-scan since S3).
         const fivePkgManifest = {
           ...JSON.parse(originalDistPkg),
           optionalDependencies: {
@@ -3498,7 +3498,7 @@ describe('package scripts', () => {
         };
         writeFileSync(distPkgPath, JSON.stringify(fivePkgManifest));
         const fivePkgResult = checkReleaseTarballExecBits(distDir);
-        expect(fivePkgResult.entries).toHaveLength(9);
+        expect(fivePkgResult.entries).toHaveLength(10);
         expect(
           fivePkgResult.entries.some(([name]) =>
             name.startsWith('linux-riscv64:'),

@@ -170,6 +170,11 @@ vi.mock('@qwen-code/channel-base', () => ({
 }));
 
 import { startCommand } from './start.js';
+import { installCliServeHost } from '../../serve-host.js';
+
+beforeEach(() => {
+  installCliServeHost();
+});
 
 type StartCommandArgs = Parameters<NonNullable<typeof startCommand.handler>>[0];
 

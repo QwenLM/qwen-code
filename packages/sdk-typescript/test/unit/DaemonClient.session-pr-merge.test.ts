@@ -48,6 +48,7 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
         baseRefName: 'main',
         mergeable: 'mergeable',
         mergeStateStatus: 'clean',
+        isMergeQueueEnabled: true,
         allowedMergeMethods: ['squash', 'merge'],
         autoMergeAllowed: true,
         autoMergeRequest: {
@@ -79,6 +80,7 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
       body: null,
     });
     expect(info.allowedMergeMethods).toEqual(['squash', 'merge']);
+    expect(info.isMergeQueueEnabled).toBe(true);
     expect(info.autoMergeRequest?.mergeMethod).toBe('squash');
     expect(info.defaultCommitMessages).toEqual({
       squash: {
@@ -159,6 +161,25 @@ describe('WorkspaceDaemonClient session PR merge & auto-merge', () => {
       new DaemonClient({
         baseUrl: 'http://daemon',
         fetch: badDefaultTruncatedType.fetch,
+      })
+        .workspaceById('ws-1')
+        .getSessionPrMergeInfo('s-1', 42),
+    ).rejects.toThrow(/invalid PR merge-info response/i);
+
+    const badMergeQueueFlag = recordingFetch(() =>
+      jsonResponse(200, {
+        state: 'open',
+        isDraft: false,
+        allowedMergeMethods: ['squash'],
+        autoMergeAllowed: true,
+        autoMergeRequest: null,
+        isMergeQueueEnabled: 'yes',
+      }),
+    );
+    await expect(
+      new DaemonClient({
+        baseUrl: 'http://daemon',
+        fetch: badMergeQueueFlag.fetch,
       })
         .workspaceById('ws-1')
         .getSessionPrMergeInfo('s-1', 42),

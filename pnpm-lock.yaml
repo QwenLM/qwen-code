@@ -2438,6 +2438,9 @@ importers:
       tailwind-merge:
         specifier: ^3.6.0
         version: 3.6.0
+      tldts:
+        specifier: ^6.1.86
+        version: 6.1.86
       turndown:
         specifier: ^7.2.4
         version: 7.2.4
