@@ -424,4 +424,355 @@ describe('managed channel supervision races, restart budget, and log I/O diagnos
       /failed during startup[\s\S]*\(log read error: log path is not a regular file\)/u,
     );
   });
+
+  it('enforces readiness deadline on stalled replacements, stops them once, and counts each timeout once in retry budget', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-to-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+
+    const spawned: Array<EventEmitter & ChildProcess> = [];
+    const stopped: Array<EventEmitter & ChildProcess> = [];
+
+    const handle = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark'], logsDirectory, controller.signal, {
+        readyTimeoutMs: 120,
+        restartBackoffMs: [10, 10, 10],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\n`,
+            );
+          } else if (spawned.length === 2) {
+            appendFileSync(logPath, 'connecting...\n');
+          } else {
+            appendFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark', 3)}\n`,
+            );
+          }
+          return { child, logPath };
+        },
+        stopChild: vi.fn(async (child) => {
+          stopped.push(child as EventEmitter & ChildProcess);
+          if (stopped.length === 1) {
+            // Deliver the predecessor's exit after the successor has spawned
+            // (30ms > 10ms backoff) so onExit's process-identity guard must
+            // not deregister the live successor.
+            setTimeout(() => child.emit('exit', null, 'SIGTERM'), 30);
+          } else {
+            child.emit('exit', null, 'SIGTERM');
+          }
+        }),
+      }),
+    );
+
+    expect(spawned).toHaveLength(1);
+    spawned[0]!.emit('exit', 1, null);
+
+    await vi.waitFor(() => expect(spawned).toHaveLength(3), { timeout: 3_000 });
+    await delay(180);
+    // Replacement #2 stalled and was stopped once; replacement #3 became ready
+    // and stays alive with no extra retry triggered by #2's SIGTERM exit.
+    expect(spawned).toHaveLength(3);
+    expect(stopped).toEqual([spawned[1]]);
+    expect(mocks.stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'did not become ready within 120ms; restarting in 10ms (attempt 2/3)',
+      ),
+    );
+    expect(mocks.stderr).not.toHaveBeenCalledWith(
+      expect.stringContaining('attempt 3/3'),
+    );
+
+    await handle.stopAll();
+    expect(stopped).toEqual([spawned[1], spawned[2]]);
+  });
+
+  it('resets the readiness log offset when a replacement writes to a different log path', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-rot-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+
+    const spawned: Array<EventEmitter & ChildProcess> = [];
+    const stopChild = vi.fn(async (child) => {
+      (child as EventEmitter & ChildProcess).emit('exit', null, 'SIGTERM');
+    });
+
+    const handle = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark-rot'], logsDirectory, controller.signal, {
+        readyTimeoutMs: 150,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: () => {
+          const child = createFakeChild();
+          spawned.push(child);
+          const logPath = path.join(logsDirectory, `rot-${spawned.length}.log`);
+          const readyLine = formatManagedChannelReadyLine(
+            'Feishu',
+            'lark-rot',
+            spawned.length,
+          );
+          if (spawned.length === 1) {
+            writeFileSync(logPath, `${readyLine}\n${'a'.repeat(40)}\n`);
+          } else {
+            // Larger than attempt 1's size and carrying its ready line at the
+            // start: reusing attempt 1's byte offset would skip the line.
+            writeFileSync(logPath, `${readyLine}\n${'b'.repeat(200)}\n`);
+          }
+          return { child, logPath };
+        },
+        stopChild,
+      }),
+    );
+
+    spawned[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(spawned).toHaveLength(2), { timeout: 3_000 });
+    await delay(250);
+    expect(stopChild).not.toHaveBeenCalled();
+
+    await handle.stopAll();
+    expect(stopChild).toHaveBeenCalledTimes(1);
+    expect(stopChild).toHaveBeenCalledWith(spawned[1], true);
+  });
+
+  it('exhausts the 3-restart budget after three timed-out replacements without double-counting SIGTERM exits', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-cap-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+
+    const spawned: Array<EventEmitter & ChildProcess> = [];
+    const stopped: Array<EventEmitter & ChildProcess> = [];
+
+    const handle = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark'], logsDirectory, controller.signal, {
+        readyTimeoutMs: 80,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\n`,
+            );
+          } else {
+            appendFileSync(logPath, `attempt ${spawned.length} connecting\n`);
+          }
+          return { child, logPath };
+        },
+        stopChild: vi.fn(async (child) => {
+          stopped.push(child as EventEmitter & ChildProcess);
+          child.emit('exit', null, 'SIGTERM');
+        }),
+      }),
+    );
+
+    spawned[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(stopped).toHaveLength(3), { timeout: 3_000 });
+    await delay(120);
+
+    // 1 initial + 3 timed-out replacements = 4 spawns; each timed-out
+    // replacement stopped exactly once and charged once against the budget.
+    expect(spawned).toHaveLength(4);
+    expect(stopped).toEqual([spawned[1], spawned[2], spawned[3]]);
+    expect(mocks.stderr).toHaveBeenCalledWith(
+      expect.stringContaining(
+        'did not become ready within 80ms; restart limit reached (3 restarts in 60s)',
+      ),
+    );
+    await handle.stopAll();
+  });
+
+  it('retries once when a replacement exits before becoming ready', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-early-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+    const controller = new AbortController();
+
+    const spawned: Array<EventEmitter & ChildProcess> = [];
+    const stopChild = vi.fn(async () => undefined);
+
+    const handle = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark'], logsDirectory, controller.signal, {
+        readyTimeoutMs: 2_000,
+        restartBackoffMs: [10, 10, 10],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark', 1)}\n`,
+            );
+          } else if (spawned.length === 2) {
+            appendFileSync(logPath, 'transient connect failure\n');
+            setTimeout(() => child.emit('exit', 1, null), 10);
+          } else {
+            appendFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark', 3)}\n`,
+            );
+          }
+          return { child, logPath };
+        },
+        stopChild,
+      }),
+    );
+
+    spawned[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(spawned).toHaveLength(3), { timeout: 3_000 });
+    await delay(80);
+    expect(spawned).toHaveLength(3);
+    expect(stopChild).not.toHaveBeenCalled();
+
+    await handle.stopAll();
+    expect(stopChild).toHaveBeenCalledTimes(1);
+    expect(stopChild).toHaveBeenCalledWith(spawned[2], true);
+  });
+
+  it('stops a waiting replacement cleanly on stopAll and shutdownSignal without waiting for readiness timeout or scheduling retries', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'qwen-ml-rep-stop-'));
+    tempDirs.push(dir);
+    const logsDirectory = path.join(dir, 'logs');
+    mkdirSync(logsDirectory, { recursive: true });
+
+    // Case 1: handle.stopAll() while replacement is stalled waiting for readiness.
+    const c1 = new AbortController();
+    const spawned1: Array<EventEmitter & ChildProcess> = [];
+    const stopped1: Array<EventEmitter & ChildProcess> = [];
+    const handle1 = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark-stop'], logsDirectory, c1.signal, {
+        readyTimeoutMs: 30_000,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned1.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned1.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark-stop', 1)}\n`,
+            );
+          } else {
+            appendFileSync(logPath, 'connecting forever...\n');
+          }
+          return { child, logPath };
+        },
+        stopChild: vi.fn(async (child) => {
+          stopped1.push(child as EventEmitter & ChildProcess);
+          child.emit('exit', null, 'SIGTERM');
+        }),
+      }),
+    );
+    spawned1[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(spawned1).toHaveLength(2));
+    const startedStopAt = Date.now();
+    await handle1.stopAll();
+    expect(Date.now() - startedStopAt).toBeLessThan(1_000);
+    expect(stopped1).toEqual([spawned1[1]]);
+    await delay(50);
+    expect(spawned1).toHaveLength(2);
+    expect(mocks.stderr).not.toHaveBeenCalledWith(
+      expect.stringContaining('did not become ready'),
+    );
+
+    // Case 2: direct shutdownSignal abort while replacement is waiting.
+    const c2 = new AbortController();
+    const spawned2: Array<EventEmitter & ChildProcess> = [];
+    const stopped2: Array<EventEmitter & ChildProcess> = [];
+    await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark-sig'], logsDirectory, c2.signal, {
+        readyTimeoutMs: 30_000,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned2.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned2.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark-sig', 1)}\n`,
+            );
+          } else {
+            appendFileSync(logPath, 'connecting forever...\n');
+          }
+          return { child, logPath };
+        },
+        stopChild: vi.fn(async (child) => {
+          stopped2.push(child as EventEmitter & ChildProcess);
+          child.emit('exit', null, 'SIGTERM');
+        }),
+      }),
+    );
+    spawned2[0]!.emit('exit', 1, null);
+    await vi.waitFor(() => expect(spawned2).toHaveLength(2));
+    c2.abort();
+    await vi.waitFor(() => expect(stopped2).toEqual([spawned2[1]]));
+    await delay(50);
+    expect(spawned2).toHaveLength(2);
+
+    // Case 3: stopAll() races with an in-flight stopChild from a timed-out
+    // replacement — waits for stopChild without double-stopping or retrying.
+    const c3 = new AbortController();
+    const spawned3: Array<EventEmitter & ChildProcess> = [];
+    const stopped3: Array<EventEmitter & ChildProcess> = [];
+    let releaseStop!: () => void;
+    let stopEnteredResolve!: () => void;
+    const stopEntered = new Promise<void>((resolve) => {
+      stopEnteredResolve = resolve;
+    });
+    const handle3 = await startManagedLocalChannelChildren(
+      makeSupervisorInput(['lark-race'], logsDirectory, c3.signal, {
+        readyTimeoutMs: 80,
+        restartBackoffMs: [5, 5, 5],
+        spawnLoggedChild: (logName) => {
+          const child = createFakeChild();
+          spawned3.push(child);
+          const logPath = path.join(logsDirectory, `${logName}.log`);
+          if (spawned3.length === 1) {
+            writeFileSync(
+              logPath,
+              `${formatManagedChannelReadyLine('Feishu', 'lark-race', 1)}\n`,
+            );
+          } else {
+            appendFileSync(logPath, 'stalling...\n');
+          }
+          return { child, logPath };
+        },
+        stopChild: vi.fn(async (child) => {
+          stopped3.push(child as EventEmitter & ChildProcess);
+          stopEnteredResolve();
+          await new Promise<void>((resolve) => {
+            releaseStop = resolve;
+          });
+          child.emit('exit', null, 'SIGTERM');
+        }),
+      }),
+    );
+    spawned3[0]!.emit('exit', 1, null);
+    await stopEntered;
+    let stopAllSettled = false;
+    const stopAllPromise = handle3.stopAll().then(() => {
+      stopAllSettled = true;
+    });
+    await delay(40);
+    expect(stopAllSettled).toBe(false);
+    releaseStop();
+    await stopAllPromise;
+    expect(stopped3).toEqual([spawned3[1]]);
+    await delay(50);
+    expect(spawned3).toHaveLength(2);
+  });
 });
