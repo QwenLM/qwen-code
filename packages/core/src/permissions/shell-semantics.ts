@@ -2447,20 +2447,19 @@ function extractOperationsFromTokens(
           isLookupOnly = true;
         }
         if (cmdName === 'env') {
-          const splitArg =
-            t === '-S' || t === '--split-string'
-              ? rawTokens[startIdx + 1]
-              : t.startsWith('--split-string=')
-                ? t.slice('--split-string='.length)
-                : undefined;
+          const attachedSplit = /^-[i0v]*S(.+)$/.exec(t)?.[1];
+          const isSeparateSplit =
+            t === '-S' || t === '--split-string' || /^-[i0v]+S$/.test(t);
+          const splitArg = isSeparateSplit
+            ? rawTokens[startIdx + 1]
+            : t.startsWith('--split-string=')
+              ? t.slice('--split-string='.length)
+              : attachedSplit;
           if (splitArg !== undefined) {
             if (!splitArg || depth >= MAX_SHELL_UNWRAP_DEPTH) {
               return { ops: [], unwrapped: false };
             }
-            const restIdx =
-              t === '-S' || t === '--split-string'
-                ? startIdx + 2
-                : startIdx + 1;
+            const restIdx = isSeparateSplit ? startIdx + 2 : startIdx + 1;
             const splitTokens = tokenize(
               preserveWindowsExecutablePaths(splitArg),
             );
@@ -2471,16 +2470,22 @@ function extractOperationsFromTokens(
               nextCwdUnknown,
             );
           }
-          if (t.startsWith('--chdir=')) {
-            applyEnvChdir(t.slice('--chdir='.length));
+          const attachedChdir = t.startsWith('--chdir=')
+            ? t.slice('--chdir='.length)
+            : /^-[i0v]*C(.+)$/.exec(t)?.[1];
+          if (attachedChdir !== undefined) {
+            applyEnvChdir(attachedChdir);
             startIdx++;
             continue;
           }
         }
         // Skip the flag itself
         startIdx++;
+        // Only operand-free `env` short flags (`-i`, `-0`, `-v`) may precede
+        // `-u`/`-C` in a cluster; attached operands like `-uCC` already carry
+        // their value inside `t` and must not consume the following command.
         const takesEnvShortOperand =
-          cmdName === 'env' && /^-[a-zA-Z]*[uC]$/.test(t);
+          cmdName === 'env' && /^-[i0v]+[uC]$/.test(t);
         const takesValue = flagsWithVal?.has(t) || takesEnvShortOperand;
         // If this flag takes a separate value argument, skip that too
         if (
@@ -2490,7 +2495,7 @@ function extractOperationsFromTokens(
         ) {
           if (
             cmdName === 'env' &&
-            (t === '-C' || t === '--chdir' || /^-[a-zA-Z]*C$/.test(t))
+            (t === '-C' || t === '--chdir' || /^-[i0v]+C$/.test(t))
           ) {
             applyEnvChdir(rawTokens[startIdx]);
           }

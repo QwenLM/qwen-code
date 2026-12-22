@@ -1115,8 +1115,18 @@ describe('extractShellOperationsAcrossCommand', () => {
         [read('/work/private/secret.txt'), web('poc.test')],
       ],
       [
+        'env attached -u operand ending in C does not consume the wrapped interpreter',
+        "env -uCC -iu PATH bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
         'env -C/--chdir updates effective cwd for wrapped shell interpreter',
         "env -C /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -C operand updates effective cwd without consuming the interpreter',
+        "env -iC/work/private bash -c 'cat secret.txt'",
         [read('/work/private/secret.txt')],
       ],
       [
