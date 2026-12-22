@@ -19,7 +19,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 
 export const MANIFEST_RELATIVE_PATH =
-  'packages/cli/src/serve/managed-runtime-manifest.json';
+  'packages/serve/src/managed-runtime-manifest.json';
 export const RUNTIME_TREE_PATHS = [
   'packages/managed-agent-server',
   'packages/sdk-java/qwencode',
@@ -1249,7 +1249,7 @@ async function runCli(argv) {
       ),
       distManifestPath: path.resolve(
         flags['dist-manifest'] ??
-          'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+          'packages/serve/dist/managed-runtime-manifest.json',
       ),
       distDir: path.resolve(flags['dist-dir'] ?? 'dist'),
       expectedRuntimeVersion: flags['runtime-version'] ?? '',

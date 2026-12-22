@@ -734,7 +734,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     const sourceManifest = join(dir, MANIFEST_RELATIVE_PATH);
     const distManifest = join(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
     );
     const distDir = join(dir, 'dist');
     const digest = 'd'.repeat(64);
@@ -755,7 +755,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     // Compiled dist manifest mismatch fails closed.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       `${JSON.stringify(
         {
           schemaVersion: 1,
@@ -781,7 +781,7 @@ describe('managed-runtime-manifest P3 review fixes', () => {
     // Matching dist manifest but no pinned literal in bundled JS fails closed.
     writeFileDeep(
       dir,
-      'packages/cli/dist/src/serve/managed-runtime-manifest.json',
+      'packages/serve/dist/managed-runtime-manifest.json',
       readFileSync(sourceManifest, 'utf8'),
     );
     expect(() =>
