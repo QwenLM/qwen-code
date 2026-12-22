@@ -254,13 +254,17 @@ it('baselines only on enable and coalesces related versions without idle calls',
 });
 
 it.each([
-  ['seen', false],
-  ['baseline', false],
-  ['seen', true],
-  ['baseline', true],
+  ['seen', false, false],
+  ['baseline', false, false],
+  ['seen', true, false],
+  ['baseline', true, false],
+  ['seen', false, true],
+  ['baseline', false, true],
+  ['seen', true, true],
+  ['baseline', true, true],
 ] as const)(
-  'keeps a newer PR version pending across partial admission and an old snapshot restart (%s, question=%s)',
-  async (origin, question) => {
+  'keeps a newer PR version pending across partial admission and an old snapshot restart (%s, question=%s, delayed=%s)',
+  async (origin, question, delayed) => {
     const settings: ReturnType<InboxRunnerOptions['settings']> = {
       revision: 1,
       mode: 'automatic',
@@ -338,6 +342,14 @@ it.each([
     }
 
     fingerprints.set('pr', 'fp-b');
+    if (delayed) {
+      events = [b];
+      acceptImpl = () => [];
+      notify?.();
+      expect(accept.mock.calls.at(-1)?.[0].map((e) => e.version)).toEqual([
+        'B',
+      ]);
+    }
     events = [b, c];
     acceptImpl = (batch) => batch.filter((e) => e.version === c.version);
     notify?.();
