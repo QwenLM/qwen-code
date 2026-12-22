@@ -46,6 +46,11 @@ export const EVENT_INBOX_MESSAGES_EN: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReview': 'Address review comments',
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `Check the current head of ${v?.['pr']} (${v?.['name']}). Review and address all unresolved review comments, verify the changes locally, and report results. Do not merge or dismiss reviews.`,
+  'eventInbox.playbook.sent': 'Playbook sent',
+  'eventInbox.playbook.sentWithModel': (v) =>
+    `Playbook sent with model ${v?.['model'] ?? ''}`,
+  'eventInbox.playbook.sentSwitched': (v) =>
+    `Playbook sent with model ${v?.['model'] ?? ''} for this session only`,
   'eventInbox.title': 'Event Inbox',
   'eventInbox.agent.title': 'Inbox Agent',
   'eventInbox.agent.model': 'Select assistant model',
@@ -247,6 +252,11 @@ export const EVENT_INBOX_MESSAGES_ZH: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReview': '处理评审意见',
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `核对 ${v?.['pr']} 的最新提交（${v?.['name']}），逐条核实并修复未解决的评审意见，在本地验证改动后汇报结果。不要合并或撤销评审。`,
+  'eventInbox.playbook.sent': '剧本已发送',
+  'eventInbox.playbook.sentWithModel': (v) =>
+    `已使用模型 ${v?.['model'] ?? ''} 发送剧本`,
+  'eventInbox.playbook.sentSwitched': (v) =>
+    `已使用模型 ${v?.['model'] ?? ''} 发送剧本（仅本次会话生效）`,
   'eventInbox.title': '事件收件箱',
   'eventInbox.agent.title': '收件箱助手',
   'eventInbox.agent.model': '选择助手模型',
@@ -444,6 +454,11 @@ export const EVENT_INBOX_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReview': '處理審查意見',
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `核對 ${v?.['pr']} 的最新提交（${v?.['name']}），逐條核實並修復未解決的審查意見，於本機驗證變更後回報結果。不要合併或撤銷審查。`,
+  'eventInbox.playbook.sent': '劇本已傳送',
+  'eventInbox.playbook.sentWithModel': (v) =>
+    `已使用模型 ${v?.['model'] ?? ''} 傳送劇本`,
+  'eventInbox.playbook.sentSwitched': (v) =>
+    `已使用模型 ${v?.['model'] ?? ''} 傳送劇本（僅本次工作階段生效）`,
   'eventInbox.title': '事件收件匣',
   'eventInbox.agent.title': '收件匣助手',
   'eventInbox.agent.model': '選擇助手模型',
@@ -641,6 +656,11 @@ export const EVENT_INBOX_MESSAGES_RU: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReview': 'Обработать замечания ревью',
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `Проверь последний коммит ${v?.['pr']} (${v?.['name']}). Разбери и исправь все нерешённые замечания ревью, проверь изменения локально и сообщи результат. Не выполняй слияние и не отменяй отзывы.`,
+  'eventInbox.playbook.sent': 'Сценарий отправлен',
+  'eventInbox.playbook.sentWithModel': (v) =>
+    `Сценарий отправлен с моделью ${v?.['model'] ?? ''}`,
+  'eventInbox.playbook.sentSwitched': (v) =>
+    `Сценарий отправлен с моделью ${v?.['model'] ?? ''} (только для этого сеанса)`,
   'eventInbox.title': 'Входящие события',
   'eventInbox.agent.title': 'Помощник по событиям',
   'eventInbox.agent.model': 'Выберите модель помощника',
@@ -860,6 +880,11 @@ export const EVENT_INBOX_MESSAGES_AR: Record<string, MessageEntry> = {
   'eventInbox.playbook.addressReview': 'معالجة ملاحظات المراجعة',
   'eventInbox.playbook.addressReviewPrompt': (v) =>
     `تحقق من أحدث تغيير في ${v?.['pr']} (${v?.['name']}). راجع وعالج جميع ملاحظات المراجعة غير المحلولة، وتحقق من التغييرات محلياً ثم أبلغ بالنتيجة. لا تدمج ولا ترفض المراجعات.`,
+  'eventInbox.playbook.sent': 'تم إرسال الخطة',
+  'eventInbox.playbook.sentWithModel': (v) =>
+    `تم إرسال الخطة باستخدام النموذج ${v?.['model'] ?? ''}`,
+  'eventInbox.playbook.sentSwitched': (v) =>
+    `تم إرسال الخطة باستخدام النموذج ${v?.['model'] ?? ''} (لهذه الجلسة فقط)`,
   'eventInbox.title': 'صندوق الأحداث',
   'eventInbox.agent.title': 'مساعد الأحداث',
   'eventInbox.agent.model': 'اختر نموذج المساعد',

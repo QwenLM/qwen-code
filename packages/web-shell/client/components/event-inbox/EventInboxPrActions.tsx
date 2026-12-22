@@ -48,7 +48,7 @@ import {
   dispatchInboxPrPlaybook,
   INBOX_PR_PLAYBOOKS,
   normalizeInboxPrModelOptions,
-  type InboxPrModelOption,
+  recommendInboxPrPlaybook,
   type InboxPrPlaybookId,
   type SetSessionModelTransient,
 } from './event-inbox-pr-playbooks';
@@ -59,9 +59,6 @@ const noop = () => {};
 export interface InboxPrProps {
   prOwner?: DaemonSessionSummary;
   onPrChange: (cwd: string) => void;
-  availableModels?: readonly InboxPrModelOption[];
-  defaultRepairModelId?: string;
-  onSetSessionModel?: SetSessionModelTransient;
 }
 
 export function inboxPrTarget(card: SessionCard, owner?: DaemonSessionSummary) {
@@ -119,9 +116,6 @@ export function EventInboxPrActions({
   narrow,
   prOwner,
   onPrChange,
-  availableModels,
-  defaultRepairModelId,
-  onSetSessionModel,
 }: InboxPrProps & {
   card: SessionCard;
   item: EventInboxItem;
@@ -131,15 +125,17 @@ export function EventInboxPrActions({
   const { connection, actions, promptStatus } = useSession();
   const workspace = useWorkspace();
   const watch = useAutofixPrOptional();
+  const summary = card.prSummary;
+  const recommendedPlaybook = recommendInboxPrPlaybook(summary?.kind);
   const target = inboxPrTarget(card, prOwner);
   const pr = target?.pr;
   const [pending, setPending] = useState(false);
   const sending = useRef(false);
   const [error, setError] = useState<string>();
-  const [playbookId, setPlaybookId] = useState<InboxPrPlaybookId>('triple_fix');
-  const [selectedModel, setSelectedModel] = useState<string>(
-    () => defaultRepairModelId?.trim() ?? '',
-  );
+  const [notice, setNotice] = useState<string>();
+  const [playbookId, setPlaybookId] =
+    useState<InboxPrPlaybookId>(recommendedPlaybook);
+  const [selectedModel, setSelectedModel] = useState('');
   const [, setNow] = useState(0);
   const observedAt = pr?.activity?.observedAt;
   const prUrl = pr?.url;
@@ -148,13 +144,14 @@ export function EventInboxPrActions({
   const activeTargetRef = useRef(targetKey);
   activeTargetRef.current = targetKey;
   useEffect(() => {
-    setPlaybookId('triple_fix');
+    setPlaybookId(recommendedPlaybook);
     setPending(false);
     setError(undefined);
-  }, [card.sessionId, prUrl, headSha]);
+    setNotice(undefined);
+  }, [card.sessionId, prUrl, headSha, recommendedPlaybook]);
   useEffect(() => {
-    setSelectedModel(defaultRepairModelId?.trim() ?? '');
-  }, [card.sessionId, defaultRepairModelId, prUrl, headSha]);
+    setSelectedModel('');
+  }, [card.sessionId, prUrl, headSha]);
   useEffect(() => {
     const delay = Date.parse(observedAt ?? '') + statusLifetime - Date.now();
     if (!(delay > 0 && delay <= statusLifetime)) return;
@@ -211,7 +208,6 @@ export function EventInboxPrActions({
         : undefined,
     [prOwner, card.sessionId, card.workspaceCwd, pr],
   );
-  const summary = card.prSummary;
   const available = Boolean(
     target?.owned &&
       bindings &&
@@ -239,14 +235,17 @@ export function EventInboxPrActions({
         : undefined,
     [available, refresh, pr, t],
   );
-  const modelOptions = useMemo(() => {
-    const source: readonly InboxPrModelOption[] | undefined =
-      availableModels ??
-      connection.models?.map((m) => ({ id: m.id, label: m.label || m.id }));
-    return normalizeInboxPrModelOptions(source, defaultRepairModelId);
-  }, [availableModels, connection.models, defaultRepairModelId]);
+  const modelOptions = useMemo(
+    () =>
+      normalizeInboxPrModelOptions(
+        connection.models?.map((m) => ({
+          id: m.id,
+          label: m.label || m.id,
+        })),
+      ),
+    [connection.models],
+  );
   const setSessionModel = useMemo<SetSessionModelTransient | undefined>(() => {
-    if (onSetSessionModel) return onSetSessionModel;
     if (!available || typeof workspace.client?.setSessionModel !== 'function') {
       return undefined;
     }
@@ -257,13 +256,7 @@ export function EventInboxPrActions({
         connection.clientId,
         options,
       );
-  }, [
-    onSetSessionModel,
-    available,
-    workspace.client,
-    card.sessionId,
-    connection.clientId,
-  ]);
+  }, [available, workspace.client, card.sessionId, connection.clientId]);
   if (!target || !pr || !session) return null;
   const fresh = () =>
     inboxPrFresh(pr, Date.now(), summary?.kind === 'unresolvedThreads');
@@ -327,6 +320,7 @@ export function EventInboxPrActions({
     sending.current = true;
     setPending(true);
     setError(undefined);
+    setNotice(undefined);
     try {
       const result = await dispatchInboxPrPlaybook({
         prompt: playbookPrompt,
@@ -335,7 +329,17 @@ export function EventInboxPrActions({
         setSessionModel,
         sendPrompt: (text) => actions.sendPrompt(text),
       });
-      if (!result.ok && activeTargetRef.current === expectedKey) {
+      if (activeTargetRef.current !== expectedKey) return;
+      if (result.ok) {
+        const appliedModel = result.appliedModelId;
+        setNotice(
+          result.modelSwitched && appliedModel
+            ? t('eventInbox.playbook.sentSwitched', { model: appliedModel })
+            : appliedModel
+              ? t('eventInbox.playbook.sentWithModel', { model: appliedModel })
+              : t('eventInbox.playbook.sent'),
+        );
+      } else {
         setError(t('eventInbox.side.actionFailed', { error: result.error }));
       }
     } finally {
@@ -467,6 +471,7 @@ export function EventInboxPrActions({
           </AlertDialogContent>
         </AlertDialog>
       )}
+      {notice && <span role="status">{notice}</span>}
       {error && <span role="alert">{error}</span>}
     </>
   );

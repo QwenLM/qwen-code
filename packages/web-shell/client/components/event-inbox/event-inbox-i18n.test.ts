@@ -59,6 +59,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
       total: 9,
       error: '409',
       code: 'channel_restore_failed',
+      model: 'qwen3-coder-flash',
     };
     const varsB = {
       count: 8,
@@ -72,6 +73,7 @@ describe('event-inbox-messages catalog & transcript stub parity', () => {
       total: 14,
       error: '503',
       code: 'disk_low',
+      model: 'qwen3.8-max',
     };
     const paramNames = Object.keys(varsA) as Array<keyof typeof varsA>;
 

@@ -185,6 +185,54 @@ describe('inbox PR owner and freshness', () => {
     }
   });
 
+  it('preselects and resets the playbook recommended by the PR signal', () => {
+    const conflict = {
+      ...pr,
+      activity: { ...pr.activity!, mergeable: 'conflicting' as const },
+    };
+    const changesRequested = {
+      ...pr,
+      activity: {
+        observedAt: pr.activity!.observedAt,
+        headSha: pr.activity!.headSha,
+        reviewDecision: 'changes_requested' as const,
+      },
+    };
+    const unresolvedThreads = {
+      ...pr,
+      activity: {
+        observedAt: pr.activity!.observedAt,
+        headSha: pr.activity!.headSha,
+        commentsObservedAt: pr.activity!.observedAt,
+        unresolvedReviewThreads: 2,
+      },
+    };
+    const view = (props: ReturnType<typeof scenario>) => (
+      <I18nProvider language="en">
+        <EventInboxPrActions {...props} />
+      </I18nProvider>
+    );
+    const select = () =>
+      screen.getByTestId('event-inbox-pr-playbook-select') as HTMLSelectElement;
+    const { rerender, unmount } = render(view(scenario([conflict])));
+    try {
+      fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      expect(select().value).toBe('fix_conflicts');
+
+      fireEvent.change(select(), { target: { value: 'triple_fix' } });
+      rerender(view(scenario([pr])));
+      expect(select().value).toBe('fix_ci_and_verify');
+
+      rerender(view(scenario([changesRequested])));
+      expect(select().value).toBe('address_review');
+
+      rerender(view(scenario([unresolvedThreads])));
+      expect(select().value).toBe('address_review');
+    } finally {
+      unmount();
+    }
+  });
+
   it('submits a confirmed conflict prompt once and suppresses another action until settlement', async () => {
     const conflict = {
       ...pr,
@@ -234,6 +282,9 @@ describe('inbox PR owner and freshness', () => {
     );
     try {
       fireEvent.click(screen.getByTestId('event-inbox-pr-triple-fix'));
+      fireEvent.change(screen.getByTestId('event-inbox-pr-playbook-select'), {
+        target: { value: 'triple_fix' },
+      });
       const modelSelect = screen.getByTestId(
         'event-inbox-pr-model-select',
       ) as HTMLSelectElement;
@@ -253,6 +304,10 @@ describe('inbox PR owner and freshness', () => {
         expect.stringMatching(/acme\/tools\/pull\/42.*adversarial audit/i),
       );
       expect(order).toEqual(['switch', 'send']);
+      expect(screen.getByRole('status').textContent).toContain(
+        'qwen3-coder-flash',
+      );
+      expect(screen.getByRole('status').textContent).toContain('session only');
 
       // Fail-closed: model switch rejection must abort before sendPrompt.
       sendPrompt.mockClear();
@@ -297,6 +352,7 @@ describe('inbox PR owner and freshness', () => {
       expect(sendPrompt).toHaveBeenCalledWith(
         expect.stringMatching(/failing CI checks/i),
       );
+      expect(screen.getByRole('status').textContent).toContain('qwen3.8-max');
 
       // Selecting an override model on an older daemon fails closed without sending.
       sendPrompt.mockClear();
@@ -314,19 +370,10 @@ describe('inbox PR owner and freshness', () => {
     }
   });
 
-  it('honors caller-provided availableModels, defaultRepairModelId, and onSetSessionModel callback', async () => {
-    sendPrompt.mockReset();
-    sendPrompt.mockResolvedValue(undefined);
-    const onSetSessionModel = vi.fn().mockResolvedValue(undefined);
-
+  it('builds model options from the session connection', () => {
     const { unmount } = render(
       <I18nProvider language="en">
-        <EventInboxPrActions
-          {...scenario([pr])}
-          availableModels={[{ id: 'cheap-model', label: 'Cheap Repair Model' }]}
-          defaultRepairModelId="cheap-model"
-          onSetSessionModel={onSetSessionModel}
-        />
+        <EventInboxPrActions {...scenario([pr])} />
       </I18nProvider>,
     );
     try {
@@ -334,14 +381,11 @@ describe('inbox PR owner and freshness', () => {
       const modelSelect = screen.getByTestId(
         'event-inbox-pr-model-select',
       ) as HTMLSelectElement;
-      expect(modelSelect.value).toBe('cheap-model');
-      await act(async () => {
-        fireEvent.click(screen.getByTestId('event-inbox-pr-playbook-send'));
-      });
-      expect(onSetSessionModel).toHaveBeenCalledWith('cheap-model', {
-        persistDefault: false,
-      });
-      expect(sendPrompt).toHaveBeenCalledTimes(1);
+      expect([...modelSelect.options].map((option) => option.value)).toEqual([
+        '',
+        'qwen3.8-max',
+        'qwen3-coder-flash',
+      ]);
     } finally {
       unmount();
     }

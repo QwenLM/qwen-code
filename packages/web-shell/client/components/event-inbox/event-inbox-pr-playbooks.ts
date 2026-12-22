@@ -119,7 +119,6 @@ export function buildInboxPrPlaybookPrompt(
 
 export function normalizeInboxPrModelOptions(
   models: readonly InboxPrModelOption[] | undefined,
-  defaultRepairModelId?: string,
 ): InboxPrModelOption[] {
   const seen = new Set<string>();
   const result: InboxPrModelOption[] = [];
@@ -128,10 +127,6 @@ export function normalizeInboxPrModelOptions(
     if (!id || seen.has(id)) continue;
     seen.add(id);
     result.push({ id, label: model.label.trim() || id });
-  }
-  const extra = defaultRepairModelId?.trim();
-  if (extra && !seen.has(extra)) {
-    result.unshift({ id: extra, label: extra });
   }
   return result;
 }

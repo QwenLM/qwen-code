@@ -377,41 +377,41 @@ export function useMergedCleanupBatchArchive(
   };
 }
 
-export interface EventInboxMergedListProps
-  extends UseMergedCleanupBatchArchiveOptions {
+export interface EventInboxMergedListProps {
   items: readonly EventInboxItem[];
   isResolvedTab: boolean;
+  busy?: boolean;
+  canArchiveItem?: (item: EventInboxItem) => boolean;
   onAckAll: (items: readonly EventInboxItem[]) => void;
+  onBatchArchive?: (items: readonly EventInboxItem[]) => void;
   renderItem: (item: EventInboxItem) => ReactNode;
 }
 
 export function EventInboxMergedList({
   items,
   isResolvedTab,
+  busy = false,
+  canArchiveItem,
   onAckAll,
+  onBatchArchive,
   renderItem,
-  ...archiveOptions
 }: EventInboxMergedListProps) {
   const partition = useMemo(
     () => partitionMergedCleanupItems(items, { isResolvedTab }),
     [isResolvedTab, items],
   );
-  const mergedArchive = useMergedCleanupBatchArchive(archiveOptions);
 
   return (
     <>
       {partition.primaryItems.map(renderItem)}
       <InboxMergedCleanupGroup
         partition={partition}
-        busy={archiveOptions.busy || mergedArchive.busy}
-        canArchiveItem={(item) =>
-          Boolean(item.card && archiveOptions.canArchiveCard(item.card))
-        }
+        busy={busy}
+        canArchiveItem={canArchiveItem}
         onAckAll={onAckAll}
-        onBatchArchive={mergedArchive.requestBatch}
+        onBatchArchive={onBatchArchive}
         renderItem={renderItem}
       />
-      {mergedArchive.dialog}
     </>
   );
 }

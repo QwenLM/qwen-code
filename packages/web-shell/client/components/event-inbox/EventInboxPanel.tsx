@@ -107,7 +107,10 @@ import type {
   EventInboxTab,
 } from './event-inbox-types';
 import { InboxAgent, useInboxAgent } from './InboxAgent';
-import { EventInboxMergedList } from './InboxMergedCleanupGroup';
+import {
+  EventInboxMergedList,
+  useMergedCleanupBatchArchive,
+} from './InboxMergedCleanupGroup';
 import { InboxRecovery } from './InboxRecovery';
 import {
   InboxParent,
@@ -805,6 +808,17 @@ export function EventInboxPanel({
     closeTarget,
   });
   const { busy: actionBusy, request: handleSessionMutation } = batch;
+  const mergedCleanupArchive = useMergedCleanupBatchArchive({
+    busy: actionBusy,
+    cards,
+    primaryCwd,
+    canArchiveCard: (card) => Boolean(batch.caps(card)?.archive),
+    onSingleArchive: (item) => handleSessionMutation(item, 'archive'),
+    onCurrentSessionRemoved,
+    setError: setActionError,
+    refresh: refreshScope,
+    closeTarget,
+  });
 
   const handleTerminalArchived = useCallback(
     (archivedSessionId: string) => {
@@ -1226,16 +1240,12 @@ export function EventInboxPanel({
             <EventInboxMergedList
               items={visibleItems}
               isResolvedTab={activeTab === 'resolved'}
-              busy={actionBusy}
-              cards={cards}
-              primaryCwd={primaryCwd}
-              canArchiveCard={(card) => Boolean(batch.caps(card)?.archive)}
+              busy={actionBusy || mergedCleanupArchive.busy}
+              canArchiveItem={(item) =>
+                Boolean(item.card && batch.caps(item.card)?.archive)
+              }
               onAckAll={(items) => acknowledgeItems(items, true, true)}
-              onSingleArchive={(item) => handleSessionMutation(item, 'archive')}
-              onCurrentSessionRemoved={onCurrentSessionRemoved}
-              setError={setActionError}
-              refresh={refreshScope}
-              closeTarget={closeTarget}
+              onBatchArchive={mergedCleanupArchive.requestBatch}
               renderItem={(item) => {
                 const card = item.card;
                 const isSelected = selectedEventId === item.id;
@@ -1469,6 +1479,7 @@ export function EventInboxPanel({
       </div>
 
       {batch.dialog}
+      {mergedCleanupArchive.dialog}
       {!isNarrow ? (
         <>
           <div

@@ -55,20 +55,14 @@ describe('event-inbox-pr-playbooks', () => {
     expect(promptZh).toContain('对抗审计');
   });
 
-  it('normalizes model options without duplicates and prepends unknown default repair models', () => {
+  it('normalizes model options without duplicates and drops blank ids', () => {
     expect(
-      normalizeInboxPrModelOptions(
-        [
-          { id: 'qwen-flash', label: 'Qwen Flash' },
-          { id: 'qwen-flash', label: 'Duplicate' },
-          { id: '  ', label: 'Blank' },
-        ],
-        'cheap-repair-model',
-      ),
-    ).toEqual([
-      { id: 'cheap-repair-model', label: 'cheap-repair-model' },
-      { id: 'qwen-flash', label: 'Qwen Flash' },
-    ]);
+      normalizeInboxPrModelOptions([
+        { id: 'qwen-flash', label: 'Qwen Flash' },
+        { id: 'qwen-flash', label: 'Duplicate' },
+        { id: '  ', label: 'Blank' },
+      ]),
+    ).toEqual([{ id: 'qwen-flash', label: 'Qwen Flash' }]);
   });
 
   it('switches model transiently with persistDefault: false before sending prompt', async () => {
