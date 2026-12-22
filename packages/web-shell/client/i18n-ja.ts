@@ -509,7 +509,7 @@ ${v.url}`
   'managed.permissionRules.description':
     'ルールはこの会話に属します。アイドル時に編集できます。Deny が優先され、明示的な Ask は YOLO 中も常にあなたの承認が必要です。',
   'managed.permissionRules.syntax':
-    '1 行に 1 つのルールを記述します: Read、Bash(git status*)、WebFetch(domain:example.com)、mcp__server__tool など。パスルールはサポートされていません。1 リストあたり最大 32 件、合計最大 64 件です。',
+    '1 行に 1 つのルールを記述します: Read、Bash(git status*)、WebFetch(domain:example.com)、mcp__server__tool など。パスルールはサポートされていません。許可は最大 64 件、確認と拒否は各最大 32 件、合計最大 64 件です。',
   'managed.permissionRules.allow': '許可',
   'managed.permissionRules.ask': '毎回確認する',
   'managed.permissionRules.deny': '拒否',
@@ -4170,6 +4170,7 @@ ${v.url}`
   'mcp.restartEntries': (v) =>
     `再起動しました ${v?.restarted ?? 0}/${v?.total ?? 0} ${v?.['name'] ?? ''} 件のエントリ${v?.failedReasons ? ` (失敗: ${v.failedReasons})` : ''}`,
   'mcp.source': 'ソース',
+  'mcp.source.bundled': '組み込み',
   'mcp.source.extension': '拡張機能',
   'mcp.source.project': 'プロジェクトMCP (.mcp.json)',
   'mcp.source.workspace': 'ワークスペース設定',
@@ -4182,6 +4183,7 @@ ${v.url}`
   'mcp.status.needsApproval': '承認が必要',
   'mcp.status.rejected': '拒否済み',
   'mcp.status.connected': '接続済み',
+  'mcp.status.standby': '待機中',
   'mcp.status.connecting': '接続中',
   'mcp.status.disconnected': '切断済み',
   'mcp.status.disconnectedTitle': '切断されました',
