@@ -56,24 +56,38 @@ function isPatternCommand(name: string, words: string[]): boolean {
   return PATTERN_COMMANDS.has(name) || (name === 'git' && words[0] === 'grep');
 }
 
-/** Map argument positions to the file names supplied to the pattern reader. */
-export function patternFileOperands(
-  name: string,
-  words: string[],
-): Map<number, string> {
+/** Classify patterns and files once so option values aren't parsed twice. */
+export function patternOperands(name: string, words: string[]) {
   const files = new Map<number, string>();
-  if (!isPatternCommand(name, words)) return files;
+  const expressions = new Set<number>();
+  if (!isPatternCommand(name, words)) return { files, expressions };
+  let knownGrepOptions = name === 'grep';
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
     if (word === '--') break;
-    if (word === '-f' && i + 1 < words.length) {
+    if (knownGrepOptions && word === '-e' && i + 1 < words.length) {
+      expressions.add(i);
+      i++;
+    } else if (word === '-f' && i + 1 < words.length) {
       files.set(i, words[i + 1]!);
       i++;
     } else if (word.startsWith('-f') && word.length > 2) {
       files.set(i, word.slice(2));
+    } else if (
+      knownGrepOptions &&
+      expressions.size > 0 &&
+      files.size > 0 &&
+      !word.startsWith('-')
+    ) {
+      // With both kinds of pattern, keep positional inputs even if the
+      // general extractor consumed one as part of a file option.
+      files.set(i, word);
+    } else if (word.startsWith('-') && !/^-[EFGinvwx]+$/.test(word)) {
+      // An unrecognised option may consume the next word. Keep checking paths.
+      knownGrepOptions = false;
     }
   }
-  return files;
+  return { files, expressions };
 }
 
 type SyntaxNode = Awaited<ReturnType<typeof parseShellCommand>>['rootNode'];
@@ -236,7 +250,7 @@ async function readsOnlyAllowedPaths(
         continue;
       }
 
-      const patternFiles = patternFileOperands(name, words);
+      const { files, expressions } = patternOperands(name, words);
       let pattern =
         isPatternCommand(name, words) &&
         !words.some((word) => PATTERN_OPTION.test(word));
@@ -255,7 +269,11 @@ async function readsOnlyAllowedPaths(
           optionsEnded = true;
         } else if (!optionsEnded && word.startsWith('-') && word !== '-') {
           if (FILE_LIST_OPTION.test(word) && name !== 'rg') return false;
-          const file = patternFiles.get(i);
+          if (expressions.has(i)) {
+            i++;
+            continue;
+          }
+          const file = files.get(i);
           if (file !== undefined) {
             if (!allowed(file)) return false;
             if (word === '-f') i++;

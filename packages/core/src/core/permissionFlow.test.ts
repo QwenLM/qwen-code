@@ -688,16 +688,8 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
     const decide = async (...args: Parameters<typeof evaluate>) =>
       (await evaluate(...args)).finalPermission;
 
-    it.each([
-      ['grep', 'patterns'],
-      ['rg', 'rules/patterns'],
-      ['sed', 'patterns'],
-      ['awk', 'rules/patterns'],
-    ])('checks parsed pattern file operands for %s', async (name, operand) => {
-      const option = '-f' + operand;
+    function mockPatternInput(name: string, args: string[]) {
       const input = 'parsed-input';
-      const file = path.resolve(cwd, operand);
-      const restriction = `Read(./${operand})`;
       vi.spyOn(
         shellAst,
         'isShellCommandReadOnlyASTInDirectory',
@@ -705,16 +697,64 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       vi.spyOn(shellAst, 'parseShellCommand').mockResolvedValue({
         rootNode: {
           type: 'command',
-          childCount: 1,
+          childCount: args.length,
           childForFieldName: () => ({ text: name }),
           fieldNameForChild: () => 'argument',
-          child: () => ({ type: 'word', text: option, childCount: 0 }),
+          child: (i: number) => ({
+            type: 'word',
+            text: args[i],
+            childCount: 0,
+          }),
         },
         delete: vi.fn(),
       } as unknown as Awaited<ReturnType<typeof shellAst.parseShellCommand>>);
       vi.spyOn(semantics, 'shellWords').mockImplementation((text) =>
-        text === input ? [name, option] : [text],
+        text === input ? [name, ...args] : [text],
       );
+      return input;
+    }
+
+    it('keeps parsed grep search text distinct from file operands', async () => {
+      const label = 'label';
+      const args = ['-e', '-f' + label, '-fpatterns', 'source'];
+      const input = mockPatternInput('grep', args);
+      vi.spyOn(
+        semantics,
+        'extractShellOperationsAcrossCommand',
+      ).mockImplementation(() =>
+        semantics.extractShellArgumentOperations('grep', args, cwd),
+      );
+      const readable = new Set([
+        cwd,
+        path.join(cwd, 'source'),
+        path.join(cwd, 'patterns'),
+      ]);
+      expect(
+        await isUnpromptedShellRead(input, cwd, (p) => readable.has(p)),
+      ).toBe(true);
+      const allow = [`Shell(${input})`];
+      expect(await decide(input, allow, { deny: [`Read(./${label})`] })).toBe(
+        'allow',
+      );
+      for (const file of ['source', 'patterns']) {
+        const rule = `Read(./${file})`;
+        expect(await decide(input, allow, { deny: [rule] })).toBe('deny');
+        expect(await evaluate(input, allow, { ask: [rule] })).toMatchObject({
+          finalPermission: 'ask',
+          pmForcedAsk: true,
+        });
+      }
+    });
+
+    it.each([
+      ['grep', 'patterns'],
+      ['rg', 'rules/patterns'],
+      ['sed', 'patterns'],
+      ['awk', 'rules/patterns'],
+    ])('checks parsed pattern file operands for %s', async (name, operand) => {
+      const input = mockPatternInput(name, ['-f' + operand]);
+      const file = path.resolve(cwd, operand);
+      const restriction = `Read(./${operand})`;
       const canRead = vi.fn((p: string) => p === cwd);
       expect(await isUnpromptedShellRead(input, cwd, canRead)).toBe(false);
       expect(canRead.mock.calls.map(([p]) => p)).toContain(file);

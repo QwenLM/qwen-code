@@ -31,10 +31,7 @@ import {
   shellWords,
 } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
-import {
-  isUnpromptedShellRead,
-  patternFileOperands,
-} from './shell-read-scope.js';
+import { isUnpromptedShellRead, patternOperands } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
@@ -232,7 +229,7 @@ function segmentContexts(
 function readOperands(command: string): string[] {
   const [name, ...words] = shellWords(command);
   if (name !== 'git' || words[0] !== 'diff') {
-    return [...patternFileOperands(name ?? '', words).values()];
+    return [...patternOperands(name ?? '', words).files.values()];
   }
   const args = words.slice(1);
   const end = args.indexOf('--');
