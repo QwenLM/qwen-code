@@ -120,7 +120,7 @@ final class MessageHandoffReader {
             return new MessageHandoffPage(List.of(), false, null, covered, position.through(),
                     lastSequence, activeTurnId, tail);
         }
-        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, messageProjection.itemMapper,
+        List<ItemRecord> rows = MessagePageCandidates.rows(jdbc, storeRows, messageProjection,
                 tenantId, sessionId, selected, covered);
         if (!firstPage) {
             rows = rewind.rewindIfNeeded(tenantId, sessionId, rows, position.through(), covered, replayFloor);
