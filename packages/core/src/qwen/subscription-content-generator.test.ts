@@ -140,12 +140,13 @@ it.each([
   'qwen3.7-plus',
   'future-served-model',
 ])(
-  'uses dynamic credentials without forcing a thinking budget for %s',
+  'uses dynamic credentials without forcing a thinking budget for %s when the catalog has no tiers',
   async (model) => {
     fetchMock.mockResolvedValue(completion());
     const result = await generator({
       model,
       apiKey: 'stale-provider-key',
+      reasoningSnapshot: [],
     }).generateContent({ ...request, model }, 'prompt');
     expect(result.candidates?.[0]?.content?.parts).toContainEqual({
       text: 'OK',
