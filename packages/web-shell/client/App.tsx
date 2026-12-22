@@ -10386,6 +10386,8 @@ export function App({
     followupState: modelFollowup,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions: modelSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
@@ -26894,12 +26896,13 @@ export function App({
       ),
       leadingTailKey: 'session-agent-runs',
       suggestions: followup.suggestions,
-      groupSource: visibleModelSuggestions,
+      groupSource: followupGroupKey,
       primaryHidden: followup.primaryHidden,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
       onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const transcriptTail = useAsyncUserQuestionTail({
     blocks: getLatestBlocks(),
