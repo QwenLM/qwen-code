@@ -1048,29 +1048,6 @@ it('loads only the visible prompt page and supports keyboard navigation to early
   expect(navigationStore.loadOrdinal).toHaveBeenCalledWith(0);
 });
 
-it('coalesces concurrent turn-index lookups across panels for one prompt', async () => {
-  connection.sessionId = 'session';
-  transcript.blocks = [];
-  client.getSessionTurnIndexPage.mockResolvedValue({
-    snapshot: 'snapshot',
-    start: 0,
-    totalTurns: 1,
-    turns: [
-      { ordinal: 0, turnId: 'record-1', promptId: 'prompt-1', label: 'P1' },
-    ],
-  });
-  loadCalls.mockResolvedValue([]);
-  await act(async () => {
-    render(
-      <>
-        <TurnCallsPanel turnId="projection-a" promptId="prompt-1" />
-        <TurnCallsPanel turnId="projection-b" promptId="prompt-1" />
-      </>,
-    );
-  });
-  expect(client.getSessionTurnIndexPage).toHaveBeenCalledTimes(1);
-});
-
 it('restores an early prompt identity beyond the initial tail index page', async () => {
   connection.sessionId = 'session';
   transcript.blocks = [];

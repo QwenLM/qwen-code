@@ -28,6 +28,7 @@ const MAX_CACHED_PATHS_PER_REPO = 1_024;
 const MAX_ANCESTOR_GITIGNORE_STATS = 512;
 const MAX_GITDIR_POINTER_BYTES = 8_192;
 const MAX_GIT_CONFIG_BYTES = 1024 * 1024;
+const MAX_GIT_CONFIG_CONTINUATION_LINES = 1024;
 const MAX_INCLUDE_DEPTH = 2;
 const MAX_INCLUDED_CONFIG_FILES = 16;
 const STAT_BATCH_SIZE = 32;
@@ -334,22 +335,70 @@ function unquoteGitConfigValue(raw: string): string {
   return out.trim();
 }
 
+function scanGitConfigLineContinuation(
+  line: string,
+  startInQuotes: boolean,
+): { continues: boolean; endInQuotes: boolean } {
+  let inQuotes = startInQuotes;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]!;
+    if (ch === '\\') {
+      if (i === line.length - 1) {
+        return { continues: true, endInQuotes: inQuotes };
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && (ch === '#' || ch === ';')) {
+      return { continues: false, endInQuotes: inQuotes };
+    }
+  }
+  return { continues: false, endInQuotes: inQuotes };
+}
+
+function joinGitConfigLogicalLines(
+  rawLines: readonly string[],
+): string[] | null {
+  const logicalLines: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const parts: string[] = [];
+    let line = rawLines[i]!;
+    let inQuotes = false;
+    let continuationCount = 0;
+    for (;;) {
+      const { continues, endInQuotes } = scanGitConfigLineContinuation(
+        line,
+        inQuotes,
+      );
+      if (!continues || i + 1 >= rawLines.length) {
+        parts.push(line);
+        break;
+      }
+      if (continuationCount >= MAX_GIT_CONFIG_CONTINUATION_LINES) return null;
+      parts.push(line.slice(0, -1));
+      continuationCount += 1;
+      inQuotes = endInQuotes;
+      i += 1;
+      line = rawLines[i]!;
+    }
+    logicalLines.push(parts.join(''));
+  }
+  return logicalLines;
+}
+
 function parseGitConfigIgnoreDirectives(content: string): {
   excludesFiles: string[];
   includePaths: string[];
-} {
+} | null {
   const excludesFiles: string[] = [];
   const includePaths: string[] = [];
 
-  const rawLines = content.split(/\r?\n/);
-  const logicalLines: string[] = [];
-  for (let i = 0; i < rawLines.length; i += 1) {
-    let line = rawLines[i]!;
-    while (line.endsWith('\\') && i + 1 < rawLines.length) {
-      line = line.slice(0, -1) + rawLines[++i]!;
-    }
-    logicalLines.push(line);
-  }
+  const logicalLines = joinGitConfigLogicalLines(content.split(/\r?\n/));
+  if (!logicalLines) return null;
 
   let section = '';
   let hasSubsection = false;
@@ -558,9 +607,9 @@ async function computeRepoFingerprint(
     if (read.kind === 'missing') continue;
     if (read.kind !== 'ok') return null;
 
-    const { excludesFiles, includePaths } = parseGitConfigIgnoreDirectives(
-      read.content,
-    );
+    const parsedConfig = parseGitConfigIgnoreDirectives(read.content);
+    if (!parsedConfig) return null;
+    const { excludesFiles, includePaths } = parsedConfig;
 
     for (const rawExcludes of excludesFiles) {
       const expanded = expandGitPath(rawExcludes, effectiveHome);

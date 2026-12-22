@@ -302,10 +302,11 @@ export function TurnCallsPanel({
       let resolvedRecordId = selectedRecordId;
       if (!resolvedRecordId) {
         let index = await fetchTurnIndexPageDeduped(
-          client,
+          daemonClient,
           sessionId,
           { limit: WEB_SHELL_TURN_INDEX_PAGE_SIZE },
           (opts) => client.getSessionTurnIndexPage(sessionId, opts),
+          cwd,
         );
         for (let page = 0; current && !resolvedRecordId; page += 1) {
           resolvedRecordId = index.turns.find(
@@ -320,10 +321,11 @@ export function TurnCallsPanel({
             limit: Math.min(WEB_SHELL_TURN_INDEX_PAGE_SIZE, index.start),
           };
           index = await fetchTurnIndexPageDeduped(
-            client,
+            daemonClient,
             sessionId,
             olderOpts,
             (opts) => client.getSessionTurnIndexPage(sessionId, opts),
+            cwd,
           );
         }
       }
@@ -361,6 +363,8 @@ export function TurnCallsPanel({
       current = false;
     };
   }, [
+    daemonClient,
+    cwd,
     client,
     sessionId,
     turnId,
