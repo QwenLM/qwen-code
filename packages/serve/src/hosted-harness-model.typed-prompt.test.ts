@@ -106,6 +106,7 @@ function config(
       refreshSystemInstruction,
       getChat: () => ({ setHistory, setTools: vi.fn() }),
       getHistory,
+      getHistoryTail: (count: number) => getHistory().slice(-count),
       sendMessageStream,
     }),
     getModel: () => 'test-model',
