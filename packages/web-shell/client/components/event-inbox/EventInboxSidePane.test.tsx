@@ -19,7 +19,6 @@ import type {
   EventInboxSideSessionHost,
 } from './event-inbox-types';
 import { indexInboxRelations } from './InboxRelations';
-
 const mocks = vi.hoisted(() => ({
   innerConnection: {
     status: 'connected' as 'connected' | 'disconnected' | 'connecting',
@@ -29,7 +28,6 @@ const mocks = vi.hoisted(() => ({
   },
   providerProps: undefined as Record<string, unknown> | undefined,
 }));
-
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => ({
     status: 'connected',
@@ -60,7 +58,6 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
     return <div data-testid="mock-session-provider">{children}</div>;
   },
 }));
-
 vi.mock('../ChatPane', () => ({
   ChatPane: ({
     sessionId,

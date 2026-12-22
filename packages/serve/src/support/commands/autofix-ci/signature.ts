@@ -1457,13 +1457,16 @@ const JS_TEST_CALL_AT_POS_RE =
   /^(?:it|test|describe)\s*(?:\??\.\s*(?:concurrent|sequential))*\s*(?:(\??\.\s*(?:each|for)(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*(?:\(|`[^`]*`\s*(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\(|`))|(?:\s*<[^<>\n]*(?:<[^<>\n]*>[^<>\n]*)*>)?\s*(?:\?\.)?\s*\()/;
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
+  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:(?:skip|todo)['"`]?\s*\]?\s*:\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?)*\s*(?:[,;}\])]|$))\S|(?:skipIf|runIf)['"`]?\s*\]?\s*:\s*\S)/;
 
 const JS_SKIP_OPTION_SHORTHAND_RE =
-  /(?:^|[,\s{])(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
+  /(?:^|,)\s*(?:\[\s*)?['"`]?(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?=\s*(?:[,}]|$))/;
+
+const JS_SKIP_SHORTHAND_LINE_RE =
+  /(?:=\s*\{|[(,]\s*\{)\s*(?:[^{},]*,\s*)*(?:skip|todo|skipIf|runIf)\s*(?=\s*[,}])/;
 
 const JS_SKIP_ASSIGN_RE =
-  /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))\s*(?:[,;}\])]|$))\S/;
+  /(?:^|[;\s{])(?:[A-Za-z_$][\w$]*|this)(?:\s*(?:(?:\?\.|\.)\s*[A-Za-z_$][\w$]*|\[\s*['"`][^'"`]*['"`]\s*\]))*\s*(?:(?:\?\.|\.)\s*['"`]?|\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*(?:\|\||&&|\?\?)?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w]))(?:\s*!|\s+(?:as|satisfies)\s+[A-Za-z_$][\w$]*(?:\s*\[\])?)*\s*(?:[,;}\])]|$))\S/;
 
 const PENDING_TEST_ROOT_RE =
   /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
@@ -1474,8 +1477,11 @@ const PENDING_CONTEXT_SKIP_RE =
   /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*\(/;
 const PENDING_CONTEXT_DOT_RE =
   /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:\?\.|\.)\s*$/;
+const PENDING_LONE_DOT_RE = /^\s*(?:\?\.|\.)\s*$/;
 const PENDING_BARE_CONTEXT_SKIP_RE =
-  /^\s*(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<)/;
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*(?:\(|`|<)/;
+const PENDING_CONTEXT_SKIP_KEY_RE =
+  /^\s*(?:(?:\?\.|\.)\s*)?(?:skip|todo|skipIf|runIf)\b(?:\s*\?\.\s*)?\s*$/;
 const PENDING_TEST_SKIP_ACCESS_RE =
   /(?:^|[;\s{(=!:,])(?:(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*|(?:t|ctx|context|this))\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])\s*$/;
 const PENDING_CALL_OPEN_RE = /^\s*(?:\?\.\s*)?\s*(?:\(|`|<)/;
@@ -1503,6 +1509,11 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   {
     label: 'js_ts_test_skip',
     re: JS_SKIP_OPTION_RE,
+    matchesFile: isJsTsTestFile,
+  },
+  {
+    label: 'js_ts_test_skip',
+    re: JS_SKIP_SHORTHAND_LINE_RE,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -1782,19 +1793,28 @@ function detectJsTestSkipsInSource(
     templateBraceDepths = sanitizedState.templateBraceDepths;
     inBlockComment = sanitizedState.inBlockComment;
     if (!sanitized.trim()) continue;
+    const prevTestRoot: boolean = pendingTestRoot;
+    const prevTestContext: boolean = pendingTestContext;
+    const prevContextDot: boolean = pendingContextDot;
+    const loneDot = PENDING_LONE_DOT_RE.test(sanitized);
+    const keyAfterDot =
+      prevContextDot && PENDING_CONTEXT_SKIP_KEY_RE.test(sanitized);
     if (
       isAdded &&
-      ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
-        (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
-        (pendingContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
+      ((prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
+        (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
+        (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
         (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
     ) {
       hits.add('js_ts_test_skip');
     }
     pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
     pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
-    pendingContextDot = PENDING_CONTEXT_DOT_RE.test(sanitized);
-    pendingSkipCall = PENDING_TEST_SKIP_ACCESS_RE.test(sanitized);
+    pendingContextDot =
+      (loneDot && (prevContextDot || prevTestRoot || prevTestContext)) ||
+      PENDING_CONTEXT_DOT_RE.test(sanitized);
+    pendingSkipCall =
+      PENDING_TEST_SKIP_ACCESS_RE.test(sanitized) || keyAfterDot;
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -1963,19 +1983,28 @@ export function detectAddedTestSkips(
     inPyTripleQuote = isPython ? sanitizedState.inPyTripleQuote : null;
     if (!sanitized.trim()) continue;
     if (isJsTs) {
+      const prevTestRoot: boolean = pendingTestRoot;
+      const prevTestContext: boolean = pendingTestContext;
+      const prevContextDot: boolean = pendingContextDot;
+      const loneDot = PENDING_LONE_DOT_RE.test(sanitized);
+      const keyAfterDot =
+        prevContextDot && PENDING_CONTEXT_SKIP_KEY_RE.test(sanitized);
       if (
         isAdded &&
-        ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
-          (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
-          (pendingContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
+        ((prevTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
+          (prevTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)) ||
+          (prevContextDot && PENDING_BARE_CONTEXT_SKIP_RE.test(sanitized)) ||
           (pendingSkipCall && PENDING_CALL_OPEN_RE.test(sanitized)))
       ) {
         hits.add('js_ts_test_skip');
       }
       pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
       pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
-      pendingContextDot = PENDING_CONTEXT_DOT_RE.test(sanitized);
-      pendingSkipCall = PENDING_TEST_SKIP_ACCESS_RE.test(sanitized);
+      pendingContextDot =
+        (loneDot && (prevContextDot || prevTestRoot || prevTestContext)) ||
+        PENDING_CONTEXT_DOT_RE.test(sanitized);
+      pendingSkipCall =
+        PENDING_TEST_SKIP_ACCESS_RE.test(sanitized) || keyAfterDot;
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
