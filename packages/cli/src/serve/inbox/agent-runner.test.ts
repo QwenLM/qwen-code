@@ -18,7 +18,10 @@ import type {
   SessionPrInfo,
 } from '@qwen-code/acp-bridge/bridgeTypes';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type {
+  WorkspaceRegistry,
+  WorkspaceRuntime,
+} from '../workspace-registry.js';
 import {
   startInboxAgentRunner,
   type InboxAgentWork,
@@ -127,6 +130,86 @@ function fixture() {
   }
   return { settings, rows, options, emit, start };
 }
+
+function collectorHarness(pr: SessionPrInfo) {
+  const summary: BridgeSessionSummary = {
+    sessionId: 's',
+    workspaceCwd: '/project',
+    createdAt: '2026-12-01T01:00:00Z',
+    clientCount: 0,
+    hasActivePrompt: false,
+    hasTurnError: false,
+    isWaitingForPermission: false,
+    isWaitingForUserQuestion: false,
+    prs: [pr],
+  };
+  const runtime = {
+    workspaceId: 'a',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [summary] },
+  };
+  const registry = {
+    primary: runtime,
+    list: () => [runtime],
+    getByWorkspaceId: () => runtime,
+  } as unknown as WorkspaceRegistry;
+  const rows = new Map<string, InboxAgentWork>();
+  const accept = vi.fn<InboxRunnerOptions['accept']>((batch) => {
+    for (const event of batch) {
+      if (!event.workspaceId) continue;
+      rows.set(event.workspaceId, {
+        key: event.workspaceId,
+        workspaceId: event.workspaceId,
+        phase: 'decide',
+        revision: rows.size + 1,
+        attempts: 0,
+        requiredRefs: [event],
+        changedAt: Date.now(),
+      });
+    }
+    return true;
+  });
+  const decide = vi.fn<InboxRunnerOptions['decide']>(async (work) => {
+    rows.delete(work.workspaceId);
+  });
+  const open = () => startInbox(registry, root, 12345, async () => [], vi.fn());
+  const start = (inbox: ReturnType<typeof startInbox>) =>
+    startInboxAgentRunner({
+      file: join(root, 'runner.json'),
+      inbox,
+      settings: () => ({
+        revision: 1,
+        mode: 'automatic',
+        workspaceIds: ['a'],
+        limits: {
+          maxConcurrentDecisions: 2,
+          maxConcurrentTasks: 2,
+          maxTasksPerWorkspace: 1,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+      }),
+      trusted: () => true,
+      accept,
+      work: () => [...rows.values()],
+      decide,
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    });
+  const observe = (
+    inbox: ReturnType<typeof startInbox>,
+    prs: SessionPrInfo[],
+  ) => inbox.observePrs(runtime as unknown as WorkspaceRuntime, 's', prs);
+  return { accept, decide, observe, open, start };
+}
+
+const failingPr: SessionPrInfo = {
+  url: 'https://example.org/org/repo/pull/1',
+  number: 1,
+  state: 'open',
+  activity: { observedAt: '2026-12-01T01:00:00Z', checks: 'failing' },
+};
 
 it('baselines only on enable and coalesces related versions without idle calls', async () => {
   const { settings, options, emit, start } = fixture();
@@ -409,60 +492,7 @@ it('fails closed on corrupt budget data', () => {
 });
 
 it('keeps the initial baseline after restart when the collector snapshot was not saved', async () => {
-  const pr: SessionPrInfo = {
-    url: 'https://example.org/org/repo/pull/1',
-    number: 1,
-    state: 'open',
-    activity: { observedAt: '2026-12-01T01:00:00Z', checks: 'failing' },
-  };
-  const summary: BridgeSessionSummary = {
-    sessionId: 's',
-    workspaceCwd: '/project',
-    createdAt: '2026-12-01T01:00:00Z',
-    clientCount: 0,
-    hasActivePrompt: false,
-    hasTurnError: false,
-    isWaitingForPermission: false,
-    isWaitingForUserQuestion: false,
-    prs: [pr],
-  };
-  const runtime = {
-    workspaceId: 'a',
-    workspaceCwd: '/project',
-    trusted: true,
-    bridge: { listWorkspaceSessions: () => [summary] },
-  };
-  const registry = {
-    primary: runtime,
-    list: () => [runtime],
-    getByWorkspaceId: () => runtime,
-  } as unknown as WorkspaceRegistry;
-  const open = () => startInbox(registry, root, 12345, async () => [], vi.fn());
-  const accept = vi.fn<InboxRunnerOptions['accept']>(() => true);
-  const decide = vi.fn<InboxRunnerOptions['decide']>(async () => {});
-  const start = (inbox: ReturnType<typeof startInbox>) =>
-    startInboxAgentRunner({
-      file: join(root, 'runner.json'),
-      inbox,
-      settings: () => ({
-        revision: 1,
-        mode: 'automatic',
-        workspaceIds: ['a'],
-        limits: {
-          maxConcurrentDecisions: 2,
-          maxConcurrentTasks: 2,
-          maxTasksPerWorkspace: 1,
-          maxModelCallsPerHour: 60,
-          maxNewSessionsPerDay: 10,
-          maxAttemptsPerCase: 2,
-        },
-      }),
-      trusted: () => true,
-      accept,
-      work: () => [],
-      decide,
-      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
-    });
+  const { accept, decide, observe, open, start } = collectorHarness(failingPr);
   let inbox = open();
   runner = start(inbox);
   expect(inbox.current()).toHaveLength(1);
@@ -474,10 +504,40 @@ it('keeps the initial baseline after restart when the collector snapshot was not
     rmSync(join(inboxDir, name), { recursive: true, force: true });
 
   inbox = open();
+  expect(inbox.restored).toBe(false);
   runner = start(inbox);
   await vi.advanceTimersByTimeAsync(6000);
   expect(inbox.current()).toHaveLength(1);
   expect(accept).not.toHaveBeenCalled();
   expect(decide).not.toHaveBeenCalled();
+
+  observe(inbox, [{ ...failingPr, state: 'closed' }]);
+  observe(inbox, [failingPr]);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(decide).toHaveBeenCalledTimes(1);
+  await inbox.stop();
+});
+
+it('accepts a recurring baseline event after a restored snapshot', async () => {
+  const { accept, decide, observe, open, start } = collectorHarness(failingPr);
+  let inbox = open();
+  runner = start(inbox);
+  expect(accept).not.toHaveBeenCalled();
+  await inbox.stop();
+  runner.stop();
+
+  inbox = open();
+  expect(inbox.restored).toBe(true);
+  runner = start(inbox);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(accept).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+
+  observe(inbox, [{ ...failingPr, state: 'closed' }]);
+  observe(inbox, [failingPr]);
+  expect(accept).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(decide).toHaveBeenCalledTimes(1);
   await inbox.stop();
 });

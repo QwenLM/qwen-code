@@ -56,6 +56,7 @@ export interface InboxRunnerOptions {
   file: string;
   inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
     fingerprint?: (id: string) => string | undefined;
+    restored?: boolean;
   };
   settings(): {
     revision: number;
@@ -132,6 +133,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     { row: InboxAgentWork; controller: AbortController; revision: number }
   >();
   const attempted = new Map<string, number>();
+  const baselineRecovered = new Set<string>();
 
   function save(next: Journal) {
     const tmp = `${file}.${randomUUID()}`;
@@ -182,6 +184,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       if (!event) continue;
       const fingerprint = inbox.fingerprint?.(event.id);
       if (event.version === stored.version) {
+        baselineRecovered.add(stored.id);
         if (
           fingerprint !== undefined &&
           baselineFingerprints[stored.id] === undefined
@@ -193,11 +196,14 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       }
       const storedFingerprint = baselineFingerprints[stored.id];
       if (
+        inbox.restored !== true &&
+        !baselineRecovered.has(stored.id) &&
         fingerprint !== undefined &&
         storedFingerprint !== undefined &&
         storedFingerprint === fingerprint
       ) {
         baseline[i] = ref(event);
+        baselineRecovered.add(stored.id);
         baselineChanged = true;
       } else if (
         fingerprint !== undefined &&
@@ -207,6 +213,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
         baseline.splice(i, 1);
         i--;
         delete baselineFingerprints[stored.id];
+        baselineRecovered.delete(stored.id);
         baselineChanged = true;
       }
     }

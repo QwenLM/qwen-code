@@ -65,7 +65,7 @@ async function inspectActiveTranscriptPresence(
   }
 }
 
-function restore(file: string): InboxEvents {
+function restore(file: string): { events: InboxEvents; restored: boolean } {
   try {
     const stat = lstatSync(file);
     if (
@@ -73,12 +73,14 @@ function restore(file: string): InboxEvents {
       stat.size <= 1024 * 1024 &&
       (!process.getuid ||
         (stat.uid === process.getuid() && !(stat.mode & 0o077)))
-    )
-      return new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+    ) {
+      const events = new InboxEvents(JSON.parse(readFileSync(file, 'utf8')));
+      return { events, restored: events.restored };
+    }
   } catch {
     // Missing or damaged snapshots do not prevent daemon startup.
   }
-  return new InboxEvents();
+  return { events: new InboxEvents(), restored: false };
 }
 
 export function startInbox(
@@ -92,7 +94,7 @@ export function startInbox(
     .update(JSON.stringify([registry.primary.workspaceCwd, port]))
     .digest('hex');
   const file = join(base, 'serve', 'inbox', `${scope}.json`);
-  const events = restore(file);
+  const { events, restored } = restore(file);
   const observedSidecars = new WeakMap<WorkspaceRuntime, Set<string>>();
   const listeners = new Set<() => void>();
   const visibility = () =>
@@ -263,6 +265,7 @@ export function startInbox(
   void sampleHealth();
   void reconcileDiskSessions();
   return {
+    restored,
     subscribe(listener: () => void) {
       if (!listeners.size) {
         visible = visibility();

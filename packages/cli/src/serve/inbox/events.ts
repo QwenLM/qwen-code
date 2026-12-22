@@ -69,13 +69,17 @@ function hash(value: unknown): string {
 export class InboxEvents {
   private readonly rows = new Map<string, Row>();
   private readonly running = new Map<string, string>();
+  readonly restored: boolean;
   revision = 0;
 
   constructor(saved?: unknown) {
+    this.restored = false;
     if (!Array.isArray(saved) || saved.length > limit) return;
     const parsed = snapshot.safeParse(saved);
-    if (parsed.success)
+    if (parsed.success) {
       for (const row of parsed.data) this.rows.set(row.id, row);
+      this.restored = true;
+    }
   }
 
   serialize(): string {
