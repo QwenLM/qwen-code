@@ -10,30 +10,28 @@ import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
 } from '../workspace-registry.js';
-import type { SessionArchiveCoordinator } from '../server/session-archive.js';
+import { operationKey, receiveImport, withStaging } from './input.js';
+import {
+  portabilityError,
+  importOptions,
+  operationsDir,
+  importSession,
+  operationPath,
+  readImport,
+  type ImportDeps,
+} from './import-session.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import {
   check,
   sessionIdSchema,
-  PortabilityError,
   exportHistory,
   type PortableContext,
   type SessionPortabilityPolicy,
 } from './bundle.js';
 
-export interface PortabilityDeps {
+export interface PortabilityDeps extends ImportDeps {
   workspaceRegistry: WorkspaceRegistry;
-  archiveCoordinator: SessionArchiveCoordinator;
   policy?: SessionPortabilityPolicy;
-}
-
-function portabilityError(error: unknown) {
-  if (error instanceof PortabilityError) return error;
-  return new PortabilityError(
-    422,
-    'invalid_session_bundle',
-    'Expected a valid native session history.',
-  );
 }
 
 function portableRoute(
@@ -138,6 +136,53 @@ export function registerPortableSessionRoutes(
         )
         .set('X-Content-Type-Options', 'nosniff');
       await pipeline(stream, res);
+    }),
+  );
+  app.post(
+    '/workspaces/:workspace/session-imports',
+    strict,
+    portableRoute(async (req, res) => {
+      const operationId = operationKey.parse(req.get('Idempotency-Key'));
+      const workspaceId = req.params['workspace']!;
+      const { runtime } = portableContext(deps, workspaceId);
+      await withStaging(operationsDir(runtime), async (stage) => {
+        const incoming = await receiveImport(req, stage);
+        const options = importOptions.parse(incoming.options);
+        const ctx = portableContext(
+          deps,
+          workspaceId,
+          options.workspaceGeneration,
+        );
+        check(
+          ctx.runtime === runtime,
+          'workspace_changed',
+          'Workspace has changed.',
+          409,
+        );
+        const result = await runWithWorkspaceRuntimeStorage(runtime, () =>
+          importSession(deps, ctx, {
+            ...incoming,
+            operationId,
+            stage,
+            options,
+          }),
+        );
+        res.status(200).json(result.state);
+      });
+    }),
+  );
+  app.get(
+    '/workspaces/:workspace/session-imports/:operationId',
+    strict,
+    portableRoute(async (req, res) => {
+      const ctx = portableContext(deps, req.params['workspace']!);
+      const key = operationPath(ctx.runtime, req.params['operationId']!);
+      const receipt = await runWithWorkspaceRuntimeStorage(ctx.runtime, () =>
+        readImport(ctx, key),
+      );
+      check(receipt, 'operation_not_found', 'Unknown import operation.', 404);
+      ctx.assertCurrent();
+      res.json(receipt.state);
     }),
   );
 }
