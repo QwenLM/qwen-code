@@ -14,8 +14,10 @@ import {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type {
   DaemonWorkspaceCapability,
+  DaemonSessionPrActivity,
   DaemonSessionPrInfo,
 } from '@qwen-code/sdk/daemon';
+import { mergePrActivitySnapshots } from '../../utils/prAttention';
 import { WatchCompactRow } from '../autofixPr/WatchCompactRow';
 import { WatchRefresh } from '../autofixPr/WatchRefresh';
 import { WatchDiagnosticsSummary } from '../autofixPr/WatchDiagnosticsSummary';
@@ -65,6 +67,11 @@ import {
   AutofixPrFleetBar,
   WatchFleetPrBadges,
 } from '../autofixPr/AutofixPrFleetBar';
+import { useWatchFleetBatchMerge } from '../autofixPr/watch-fleet-batch-merge';
+import {
+  WatchFleetBatchMergeDialog,
+  WatchFleetRowMergeButton,
+} from '../autofixPr/WatchFleetBatchMergeDialog';
 import { useAutofixPrFleet } from '../autofixPr/use-autofix-pr-fleet';
 import { useLocallyStartedPrs } from '../autofixPr/use-locally-started-prs';
 import {
@@ -128,13 +135,7 @@ interface AutofixPrWatchesDialogProps {
 
 type PrGroup = ReturnType<typeof usePrGroups>['groups'][number];
 function latestActivity(links: PrGroup['links']) {
-  const time = (value: string) => {
-    const ms = Date.parse(value);
-    return Number.isFinite(ms) ? ms : -Infinity;
-  };
-  return links
-    .flatMap((link) => link.activity ?? [])
-    .sort((a, b) => time(b.observedAt) - time(a.observedAt))[0];
+  return mergePrActivitySnapshots(links.map((link) => link.activity));
 }
 
 type VisibleCard = {
@@ -562,6 +563,7 @@ export function AutofixPrWatchesDialog({
     targetKey,
     partial,
     loading,
+    confirmedCwds,
   } = usePrGroups(
     rows,
     prLinkWorkspaces,
@@ -730,7 +732,11 @@ export function AutofixPrWatchesDialog({
     [localWatches.workspaceErrors, operable, sharedWatches, workspaceIds],
   );
 
-  const { classifiedFleet, catalogStateByCanonicalKey } = useMemo(() => {
+  const {
+    classifiedFleet,
+    catalogStateByCanonicalKey,
+    resolvedActivityByCanonicalKey,
+  } = useMemo(() => {
     const inputs: OpenPrFleetInput[] = [];
     const seenCanonicalKeys = new Set<string>();
     const catalogSessions: Array<{
@@ -738,6 +744,14 @@ export function AutofixPrWatchesDialog({
       cwd: string;
     }> = [];
     const catalogStateByCanonicalKey = new Map<string, string>();
+    const catalogActivityByCanonicalKey = new Map<
+      string,
+      DaemonSessionPrActivity
+    >();
+    const resolvedActivityByCanonicalKey = new Map<
+      string,
+      DaemonSessionPrActivity
+    >();
     const catalogHeadByCanonicalKey = new Map<string, string>();
     const catalogCwds = new Set<string>();
     for (const ws of operable) {
@@ -753,8 +767,19 @@ export function AutofixPrWatchesDialog({
           catalogSessions.push({ session, cwd });
           for (const pr of session.prs ?? []) {
             const prKey = normalizePrUrlKey(pr.url);
-            if (!prKey || !pr.state) continue;
-            catalogStateByCanonicalKey.set(canonicalKey(prKey), pr.state);
+            if (!prKey) continue;
+            const canonicalPrKey = canonicalKey(prKey);
+            if (pr.activity) {
+              catalogActivityByCanonicalKey.set(
+                canonicalPrKey,
+                mergePrActivitySnapshots([
+                  catalogActivityByCanonicalKey.get(canonicalPrKey),
+                  pr.activity,
+                ]) ?? pr.activity,
+              );
+            }
+            if (!pr.state) continue;
+            catalogStateByCanonicalKey.set(canonicalPrKey, pr.state);
           }
         }
       }
@@ -809,7 +834,14 @@ export function AutofixPrWatchesDialog({
         continue;
       }
 
-      const activity = primaryRow?.activity ?? latestActivity(fleetLinks);
+      const activity = mergePrActivitySnapshots([
+        ...fleetLinks.map((link) => link.activity),
+        primaryRow?.activity,
+        catalogActivityByCanonicalKey.get(canonicalPrKey),
+      ]);
+      if (activity) {
+        resolvedActivityByCanonicalKey.set(canonicalPrKey, activity);
+      }
       const watchEntry = findPrKeyedEntry(watchIndex, prKey);
       const headSha =
         activity?.headSha ??
@@ -860,11 +892,22 @@ export function AutofixPrWatchesDialog({
           const prKey = normalizePrUrlKey(parsed.url);
           if (!prKey) continue;
           const canonicalPrKey = canonicalKey(prKey);
-          if (pr.activity?.headSha) {
-            catalogHeadByCanonicalKey.set(canonicalPrKey, pr.activity.headSha);
+          const catalogActivity =
+            mergePrActivitySnapshots([
+              catalogActivityByCanonicalKey.get(canonicalPrKey),
+              pr.activity,
+            ]) ?? pr.activity;
+          if (catalogActivity?.headSha) {
+            catalogHeadByCanonicalKey.set(
+              canonicalPrKey,
+              catalogActivity.headSha,
+            );
           }
           if (seenCanonicalKeys.has(canonicalPrKey)) continue;
           seenCanonicalKeys.add(canonicalPrKey);
+          if (catalogActivity) {
+            resolvedActivityByCanonicalKey.set(canonicalPrKey, catalogActivity);
+          }
           const watchEntry = findPrKeyedEntry(watchIndex, prKey);
           const auditEntry = findPrKeyedEntry(auditByKey, prKey);
           const collisionGroup = findPrKeyedEntry(collisionByKey, prKey);
@@ -876,12 +919,13 @@ export function AutofixPrWatchesDialog({
             sessionId: session.sessionId,
             workspaceCwd: session.workspaceCwd ?? cwd,
             canStart: canStartInCwd(session.workspaceCwd ?? cwd, true),
-            ...(watchEntry?.watch.headSha || pr.activity?.headSha
+            ...(watchEntry?.watch.headSha || catalogActivity?.headSha
               ? {
-                  headSha: pr.activity?.headSha ?? watchEntry?.watch.headSha,
+                  headSha:
+                    catalogActivity?.headSha ?? watchEntry?.watch.headSha,
                 }
               : {}),
-            ...(pr.activity ? { activity: pr.activity } : {}),
+            ...(catalogActivity ? { activity: catalogActivity } : {}),
             ...(watchEntry ? { watchEntry } : {}),
             ...(findPrKeyedEntry(fleetItemByKey, prKey)
               ? { fleetItem: findPrKeyedEntry(fleetItemByKey, prKey) }
@@ -972,14 +1016,27 @@ export function AutofixPrWatchesDialog({
       classifiedFleet: classifyOpenPrFleet(
         inputs,
         fleet.preferences.mode === 'auto',
-      ),
+      ).map((item) => {
+        if (item.bucket !== 'ready_to_merge') return item;
+        const cwds = [item.workspaceCwd, item.watchListCwd].filter(
+          (cwd): cwd is string => Boolean(cwd),
+        );
+        return cwds.length === 0 ||
+          cwds.some(
+            (cwd) => !confirmedCwds.has(cwd) || !watchStateReadyFor(cwd),
+          )
+          ? { ...item, prLinksUnconfirmed: true }
+          : item;
+      }),
       catalogStateByCanonicalKey,
+      resolvedActivityByCanonicalKey,
     };
   }, [
     auditByKey,
     canStartInCwd,
     client,
     collisionByKey,
+    confirmedCwds,
     defaultWorkspaceCwd,
     fleet.admittedPrKeys,
     fleet.pendingPrKeys,
@@ -990,6 +1047,7 @@ export function AutofixPrWatchesDialog({
     operable,
     prGroups,
     watchIndex,
+    watchStateReadyFor,
   ]);
 
   const classifiedByKey = useMemo(
@@ -1228,7 +1286,9 @@ export function AutofixPrWatchesDialog({
         classified,
         priority: classified ?? {
           prState: catalogStateByCanonicalKey.get(key),
-          activity: latestActivity(group.links),
+          activity:
+            resolvedActivityByCanonicalKey.get(key) ??
+            latestActivity(group.links),
         },
       });
     }
@@ -1238,16 +1298,22 @@ export function AutofixPrWatchesDialog({
         (effectiveFilter !== 'all' && row.group !== effectiveFilter)
       )
         continue;
+      const resolvedActivity =
+        resolvedActivityByCanonicalKey.get(key) ?? row.activity;
+      const displayRow =
+        resolvedActivity && resolvedActivity !== row.activity
+          ? { ...row, activity: resolvedActivity }
+          : row;
       cards.push({
         kind: 'watch',
         key,
         group,
-        row,
+        row: displayRow,
         classified,
         priority: {
           ...classified,
           prState: catalogStateByCanonicalKey.get(key),
-          activity: row.activity ?? classified?.activity,
+          activity: resolvedActivity ?? classified?.activity,
           watchEntry: {
             phase: watchPhase(row.watch),
             needsHumanCount: row.watch.needsHuman.length,
@@ -1356,6 +1422,24 @@ export function AutofixPrWatchesDialog({
       .retryFailed()
       .then((summary) => recordStarted(summary, targets));
   };
+  const batchMerge = useWatchFleetBatchMerge({
+    visibleClassified: [...firstCard.values()].flatMap(
+      (c) => c.classified ?? [],
+    ),
+    allClassified: classifiedFleet,
+    watchSelectedTargets: selection.selectedTargets,
+    decisionFilter,
+    disabled:
+      !client ||
+      fleet.busyAction !== null ||
+      busyRow !== null ||
+      selection.submitting,
+    onRefreshAfterMerge: () => {
+      void (watches.refresh ?? watches.reload)();
+      void fleet.reloadFleet();
+      setTasksReloadTick((n) => n + 1);
+    },
+  });
   const renderCard = (card: VisibleCard) => {
     const { classified, key } = card;
     const first = firstCard.get(key) === card;
@@ -1364,21 +1448,23 @@ export function AutofixPrWatchesDialog({
     const common = {
       defaultExpanded: targeted,
       auditBadge: first && renderAuditBadge(classified),
-      selection:
-        first && classified && selection.isSelectable(classified)
-          ? {
-              checked: selection.isSelected(classified),
-              label: t('watchFleet.selection.selectPr', {
-                pr: classified.prNumber,
-                repo: classified.repo ?? classified.prKey.split('#')[0],
-              }),
-              disabled:
-                fleet.busyAction !== null ||
-                busyRow !== null ||
-                selection.submitting,
-              onCheckedChange: () => selection.toggle(classified),
-            }
-          : undefined,
+      quickAction: first && (
+        <WatchFleetRowMergeButton
+          item={classified}
+          disabled={batchMerge.disabled}
+          onMerge={batchMerge.openSingleMerge}
+        />
+      ),
+      selection: first
+        ? batchMerge.resolveRowSelection(
+            classified,
+            selection,
+            (pr, repo) => t('watchFleet.selection.selectPr', { pr, repo }),
+            fleet.busyAction !== null ||
+              busyRow !== null ||
+              selection.submitting,
+          )
+        : undefined,
     };
     const renderKey = targeted ? `${rowKey}:${targetNonce ?? 0}` : rowKey;
     const badges = first && classified && (
@@ -1404,11 +1490,18 @@ export function AutofixPrWatchesDialog({
             onStarted={() => markLocallyStarted(classified.prKey)}
           />
         );
+      const resolvedCardActivity =
+        resolvedActivityByCanonicalKey.get(key) ?? card.classified?.activity;
       return card.kind === 'link-only' ? (
         <WatchCompactRow
           key={renderKey}
           kind="link-only"
           group={card.group}
+          activity={
+            resolvedCardActivity?.observedAt
+              ? (resolvedCardActivity as DaemonSessionPrActivity)
+              : undefined
+          }
           onOpenSession={onOpenSession}
           badges={badges}
           action={action}
@@ -1692,6 +1785,7 @@ export function AutofixPrWatchesDialog({
             onStartSelected: startSelected,
             onRetryFailed: retryFailed,
           }}
+          batchMerge={batchMerge.barAction}
           preferences={fleet.preferences}
           onModeChange={fleet.setMode}
           onAuditOnStartChange={fleet.setAuditOnStart}
@@ -1826,6 +1920,12 @@ export function AutofixPrWatchesDialog({
           onClose={() => setShowStartDialog(false)}
         />
       )}
+      <WatchFleetBatchMergeDialog
+        targets={batchMerge.dialogTargets}
+        client={client}
+        liveClassifiedByKey={batchMerge.liveClassifiedByKey}
+        onClose={batchMerge.closeDialog}
+      />
     </div>
   );
 }

@@ -1372,6 +1372,7 @@ export function createDaemonWorkspaceActions({
       return {
         links,
         partial: partial || !journal,
+        bindingsPartial: partial === true,
         journal,
       };
     },

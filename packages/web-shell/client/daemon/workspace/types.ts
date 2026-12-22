@@ -918,9 +918,13 @@ export interface DaemonWorkspaceActions
       sessionId: string;
       kind: 'binding' | 'verify';
       role?: 'review' | 'verify' | 'fix';
-      activity?: DaemonSessionPrActivity;
+      activity?: Omit<
+        DaemonSessionPrActivity,
+        'unresolvedReviewThreadsTruncated'
+      > & { unresolvedReviewThreadsTruncated?: boolean };
     }>;
     partial: boolean;
+    bindingsPartial?: boolean;
     journal?: DaemonChannelEventsSnapshot;
   }>;
 
