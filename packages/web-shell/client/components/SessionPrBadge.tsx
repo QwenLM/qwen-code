@@ -498,7 +498,7 @@ export function describePrAttention(
     const threadAuthorsSummary =
       formattedThreadAuthors.length > 0
         ? omittedThreadAuthors > 0
-          ? `${formattedThreadAuthors} (${t('sidebar.sessionPrApprovedMore', { count: omittedThreadAuthors })})`
+          ? `${formattedThreadAuthors} (${t('sidebar.sessionPrMore', { count: omittedThreadAuthors })})`
           : formattedThreadAuthors
         : '';
     const threadsLine = threadAuthorsSummary
@@ -528,7 +528,7 @@ export function describePrAttention(
     const requestersSummary =
       formattedRequesters.length > 0
         ? omittedRequesters > 0
-          ? `${formattedRequesters} (${t('sidebar.sessionPrApprovedMore', { count: omittedRequesters })})`
+          ? `${formattedRequesters} (${t('sidebar.sessionPrMore', { count: omittedRequesters })})`
           : formattedRequesters
         : '';
     const changesRequestedLine = requestersSummary
@@ -580,7 +580,7 @@ export function describePrAttention(
     const approversSummary =
       formattedApprovers.length > 0
         ? omittedApprovers > 0
-          ? `${formattedApprovers} (${t('sidebar.sessionPrApprovedMore', { count: omittedApprovers })})`
+          ? `${formattedApprovers} (${t('sidebar.sessionPrMore', { count: omittedApprovers })})`
           : formattedApprovers
         : '';
     const approvedLine = approversSummary
