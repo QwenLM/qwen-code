@@ -16,6 +16,8 @@ import {
   type SetStateAction,
 } from 'react';
 import { type DOMElement, useBoxMetrics } from 'ink';
+import { submitQueuedSubmission } from './queued-drain.js';
+import { runOutsideAgentContext } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { App } from './App.js';
 import { AppContext } from './contexts/AppContext.js';
@@ -449,196 +451,95 @@ export function useQueuedSubmissionDrain({
   } | null>(null);
   const [queueDrainNonce, setQueueDrainNonce] = useState(0);
   useEffect(() => {
-    if (queueDrainingRef.current || submissionInFlightRef.current) return;
-    const admissionFailure = admissionFailureRef.current;
-    if (admissionFailure) {
-      if (pendingSubmissionCount === 0) {
-        admissionFailureRef.current = null;
-      } else if (
-        pendingSubmissionCount <= admissionFailure.pendingSubmissionCount &&
-        goalQueueRevision === admissionFailure.goalQueueRevision &&
-        streamingState === admissionFailure.streamingState &&
-        isProcessing === admissionFailure.isProcessing &&
-        // A settle ends the turn the failed submission could not join;
-        // without this an idle session parks the restored entry forever
-        // while its sender holds a live 'delivered' receipt.
-        submissionSettledRevision === admissionFailure.submissionSettledRevision
+    runOutsideAgentContext(() => {
+      if (queueDrainingRef.current || submissionInFlightRef.current) return;
+      const admissionFailure = admissionFailureRef.current;
+      if (admissionFailure) {
+        if (pendingSubmissionCount === 0) {
+          admissionFailureRef.current = null;
+        } else if (
+          pendingSubmissionCount <= admissionFailure.pendingSubmissionCount &&
+          goalQueueRevision === admissionFailure.goalQueueRevision &&
+          streamingState === admissionFailure.streamingState &&
+          isProcessing === admissionFailure.isProcessing &&
+          // A settle ends the turn the failed submission could not join;
+          // without this an idle session parks the restored entry forever
+          // while its sender holds a live 'delivered' receipt.
+          submissionSettledRevision ===
+            admissionFailure.submissionSettledRevision
+        ) {
+          return;
+        } else {
+          admissionFailureRef.current = null;
+        }
+      }
+      if (
+        !shouldDrainMessageQueue({
+          isConfigInitialized,
+          streamingState,
+          isProcessing,
+          dialogsVisible,
+          messageQueueLength: pendingSubmissionCount,
+        })
       ) {
         return;
-      } else {
-        admissionFailureRef.current = null;
       }
-    }
-    if (
-      !shouldDrainMessageQueue({
-        isConfigInitialized,
-        streamingState,
-        isProcessing,
-        dialogsVisible,
-        messageQueueLength: pendingSubmissionCount,
-      })
-    ) {
-      return;
-    }
 
-    let goalControlMode: Parameters<typeof popNextSubmission>[0] = 'normal';
-    try {
-      const status = config.getGoalRuntime().getSnapshot().goal?.status;
-      // Only an actively-running Goal holds ordinary input: while a Goal turn
-      // is in flight the message can't be delivered, so it queues (criterion
-      // #2). In paused/blocked/usage_limited nothing is running, so the queue
-      // drains normally — holding input there stranded it until /goal clear.
-      if (status === 'active') {
-        goalControlMode = 'priority';
-      }
-    } catch {
-      // Goal persistence can be disabled for this session.
-    }
-    const submission = popNextSubmission(goalControlMode);
-    if (submission === null) return;
-    if (
-      submission.kind === 'peer' &&
-      peerMessaging?.drainQueuedFrame(submission.delivery) === false
-    ) {
-      setQueueDrainNonce((nonce) => nonce + 1);
-      return;
-    }
-
-    queueDrainingRef.current = true;
-    let admissionFailed = false;
-    const markAdmissionFailed = () => {
-      admissionFailed = true;
-      admissionFailureRef.current = {
-        pendingSubmissionCount: getPendingSubmissionCount(),
-        goalQueueRevision,
-        streamingState,
-        isProcessing,
-        submissionSettledRevision,
-      };
-    };
-    let request: Promise<void>;
-    if (submission.kind === 'goal') {
-      request = submitQuery(
-        submission.continuationContext,
-        SendMessageType.Goal,
-        undefined,
-        {
-          goal: submission,
-          onAdmissionFailed: () => {
-            enqueueGoalTurn(submission);
-            markAdmissionFailed();
-          },
-        },
-      );
-    } else if (submission.kind === 'peer') {
-      // Peer envelopes skip user-input preprocessing (slash/shell/@):
-      // the text is peer-authored, so submit them on the Teammate send
-      // type, whose early return exists for exactly this hazard. That
-      // path suppresses the user bubble, so render the one-line
-      // projection in its place — once: a failed admission restores the
-      // entry and retries, and re-rendering would stack an identical
-      // notification per retry while the model receives one message.
-      if (!submission.displayed) {
-        addHistoryItem(
-          { type: MessageType.NOTIFICATION, text: submission.displayText },
-          Date.now(),
-        );
-      }
-      request = submitQuery(
-        submission.modelText,
-        SendMessageType.Teammate,
-        undefined,
-        {
-          // Every other Teammate submitter passes the projection: the
-          // record stores it, and /resume falls back to the raw parts
-          // (the full envelope) without it.
-          notificationDisplayText: submission.displayText,
-          onAdmissionFailed: () => {
-            restorePeerMessage(
-              submission.modelText,
-              submission.displayText,
-              true,
-              submission.delivery,
-            );
-            markAdmissionFailed();
-          },
-          onDeliveryFailed: () => {
-            restorePeerMessage(
-              submission.modelText,
-              submission.displayText,
-              true,
-              submission.delivery,
-            );
-            markAdmissionFailed();
-          },
-        },
-      );
-    } else {
-      request = submitQuery(
-        submission.modelText,
-        SendMessageType.UserQuery,
-        undefined,
-        {
-          userAdmission: { turnKey: submission.turnKey },
-          displayText: submission.displayText,
-          humanInput: submission.humanInput,
-          ...(submission.promptHook
-            ? { promptHook: submission.promptHook }
-            : {}),
-          ...(submission.hasUnknownInput ? { hasUnknownInput: true } : {}),
-          ...(submission.pasteExpansions?.size
-            ? { pasteExpansions: submission.pasteExpansions }
-            : {}),
-          ...(submission.submittedPrompt === undefined
-            ? {}
-            : { submittedPrompt: submission.submittedPrompt }),
-          // Route on the intent recorded at submit time, not the live
-          // shell-mode flag (#11626).
-          ...(submission.shellMode === undefined
-            ? {}
-            : { shellMode: submission.shellMode }),
-          onAdmissionFailed: () => {
-            // Deferred until idle, the same recovery the direct /btw
-            // path uses: admission failed because a turn is active.
-            restoreMessages(
-              [submission.modelText],
-              submission.submittedPrompt,
-              true,
-              submission.shellMode,
-              ...(submission.displayText !== undefined ||
-              submission.humanInput !== undefined ||
-              submission.promptHook !== undefined ||
-              submission.pasteExpansions?.size
-                ? ([
-                    {
-                      displayText: submission.displayText,
-                      humanInput: submission.humanInput,
-                      promptHook: submission.promptHook,
-                      ...(submission.hasUnknownInput
-                        ? { hasUnknownInput: true }
-                        : {}),
-                      ...(submission.pasteExpansions?.size
-                        ? { pasteExpansions: submission.pasteExpansions }
-                        : {}),
-                    },
-                  ] as const)
-                : ([] as const)),
-            );
-            markAdmissionFailed();
-          },
-        },
-      );
-    }
-    void Promise.resolve(request)
-      .catch((error) => {
-        debugLogger.warn('Queued submission failed during admission', error);
-      })
-      .finally(() => {
-        queueDrainingRef.current = false;
-        if (!admissionFailed) {
-          setQueueDrainNonce((nonce) => nonce + 1);
+      let goalControlMode: Parameters<typeof popNextSubmission>[0] = 'normal';
+      try {
+        const status = config.getGoalRuntime().getSnapshot().goal?.status;
+        // Only an actively-running Goal holds ordinary input: while a Goal turn
+        // is in flight the message can't be delivered, so it queues (criterion
+        // #2). In paused/blocked/usage_limited nothing is running, so the queue
+        // drains normally — holding input there stranded it until /goal clear.
+        if (status === 'active') {
+          goalControlMode = 'priority';
         }
+      } catch {
+        // Goal persistence can be disabled for this session.
+      }
+      const submission = popNextSubmission(goalControlMode);
+      if (submission === null) return;
+      if (
+        submission.kind === 'peer' &&
+        peerMessaging?.drainQueuedFrame(submission.delivery) === false
+      ) {
+        setQueueDrainNonce((nonce) => nonce + 1);
+        return;
+      }
+
+      queueDrainingRef.current = true;
+      let admissionFailed = false;
+      const markAdmissionFailed = () => {
+        admissionFailed = true;
+        admissionFailureRef.current = {
+          pendingSubmissionCount: getPendingSubmissionCount(),
+          goalQueueRevision,
+          streamingState,
+          isProcessing,
+          submissionSettledRevision,
+        };
+      };
+      const request = submitQueuedSubmission({
+        submission,
+        submitQuery,
+        enqueueGoalTurn,
+        restoreMessages,
+        restorePeerMessage,
+        addHistoryItem,
+        onAdmissionFailed: markAdmissionFailed,
       });
+      void Promise.resolve(request)
+        .catch((error) => {
+          debugLogger.warn('Queued submission failed during admission', error);
+        })
+        .finally(() => {
+          queueDrainingRef.current = false;
+          if (!admissionFailed) {
+            setQueueDrainNonce((nonce) => nonce + 1);
+          }
+        });
+    });
   }, [
     config,
     dialogsVisible,
