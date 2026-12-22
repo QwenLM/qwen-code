@@ -604,8 +604,9 @@ describe('tools that run only when allowed outright', () => {
   });
 });
 
-describe('unattended shell file permissions', () => {
+describe('unattended shell permissions', () => {
   const restricted = [
+    ToolNames.SHELL,
     ToolNames.EDIT,
     ToolNames.NOTEBOOK_EDIT,
     ToolNames.WRITE_FILE,
@@ -624,6 +625,24 @@ describe('unattended shell file permissions', () => {
     vi.mocked(config.getPermissionManager).mockReturnValue(pm);
     return { config, pm };
   };
+
+  it('checks the command before refusing calls that need approval', async () => {
+    const { config, pm } = session(['Shell(npm test)']);
+    const decide = (command: string) =>
+      evaluatePermissionFlow(
+        config,
+        new ShellToolInvocation(config, { command, is_background: false }),
+        ToolNames.SHELL,
+        { command },
+      );
+    expect(await pm.isToolEnabled(ToolNames.SHELL)).toBe(true);
+    expect((await decide('pwd')).finalPermission).toBe('allow');
+    expect((await decide('npm test')).finalPermission).toBe('allow');
+    expect((await decide('npm run build')).finalPermission).toBe('deny');
+    expect((await decide('echo test > notes.txt')).finalPermission).toBe(
+      'deny',
+    );
+  });
 
   it.each([ToolNames.SHELL, ToolNames.MONITOR])(
     'keeps reads allowed and writes denied inside an allowed %s',
@@ -648,7 +667,7 @@ describe('unattended shell file permissions', () => {
   it('allows writes when the command and both file tools are allowed', async () => {
     const { pm } = session(
       [ToolNames.SHELL, ToolNames.EDIT, ToolNames.WRITE_FILE],
-      [],
+      [ToolNames.SHELL],
     );
     expect(await pm.isCommandAllowed('touch notes.txt')).toBe('allow');
   });

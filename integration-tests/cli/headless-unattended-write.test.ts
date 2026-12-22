@@ -22,7 +22,7 @@ import {
 const DELEGATED = 'DELEGATED-WRITE-TASK';
 const REFUSAL = 'was not run: it needs the user';
 
-describe('Unattended writes in a one-shot run', () => {
+describe('Unattended tool calls in a one-shot run', () => {
   let rig: TestRig;
   let server: FakeOpenAIServer | undefined;
   let refusals: number;
@@ -57,7 +57,7 @@ describe('Unattended writes in a one-shot run', () => {
 
   const run = async (
     mode: string,
-    target: string[],
+    target: string[] | { command: string },
     via?: string,
     settings: Record<string, unknown> = {},
   ): Promise<void> => {
@@ -67,6 +67,7 @@ describe('Unattended writes in a one-shot run', () => {
         ...settings,
       },
     });
+    if (!Array.isArray(target)) rig.createFile('sample.txt', 'READ_OK');
     if (via === 'yolo-agent') {
       rig.mkdir('.qwen/agents');
       rig.createFile(
@@ -99,11 +100,14 @@ describe('Unattended writes in a one-shot run', () => {
         };
       }
       subagentAsked ||= inSubagent;
-      return { toolCalls: [write(file(...target))] };
+      const call = Array.isArray(target)
+        ? write(file(...target))
+        : fakeToolCall('run_shell_command', target);
+      return { toolCalls: [call] };
     }, fakeServerHostOptions());
     await rig.runCommand([
       '-p',
-      'Create the file.',
+      Array.isArray(target) ? 'Create the file.' : 'Run the command.',
       '--output-format',
       'json',
       '--approval-mode',
@@ -118,6 +122,35 @@ describe('Unattended writes in a one-shot run', () => {
       'fake-key',
     ]);
   };
+
+  it.each(['default', 'auto'])(
+    'offers Shell and returns read-only output in %s',
+    async (mode) => {
+      await run(mode, { command: 'cat sample.txt' });
+      expect(server!.requests[0].body['tools']).toContainEqual(
+        expect.objectContaining({
+          function: expect.objectContaining({ name: 'run_shell_command' }),
+        }),
+      );
+      expect(server!.requests[1].body['messages']).toContainEqual(
+        expect.objectContaining({
+          role: 'tool',
+          content: [{ type: 'text', text: expect.stringContaining('READ_OK') }],
+        }),
+      );
+    },
+  );
+
+  it.each(['default', 'auto'])(
+    'refuses an unapproved command from a yolo subagent in %s',
+    async (mode) => {
+      await run(mode, { command: 'node -p 42' }, 'yolo-agent', {
+        permissions: { allow: ['agent', 'Shell(npm test)'] },
+      });
+      expect(subagentAsked).toBe(true);
+      expect(refusals).toBeGreaterThan(0);
+    },
+  );
 
   it.each(['default', 'plan', 'auto'])(
     'refuses a project write from the main conversation in %s',

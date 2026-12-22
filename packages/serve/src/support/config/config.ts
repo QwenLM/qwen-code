@@ -1788,11 +1788,8 @@ export async function loadCliConfig(
     !isAcpMode &&
     inputFormat !== InputFormat.STREAM_JSON
   ) {
-    const denyUnlessAllowed = (toolName: ToolName): void => {
-      if (!isExplicitlyAllowed(toolName)) {
-        const name = toolName as string;
-        if (!mergedDeny.includes(name)) mergedDeny.push(name);
-      }
+    const denyTool = (name: ToolName): void => {
+      if (!mergedDeny.includes(name)) mergedDeny.push(name);
     };
 
     // Not a deny rule: that would also override the allowance the file tools
@@ -1814,26 +1811,31 @@ export async function loadCliConfig(
     switch (approvalMode) {
       case ApprovalMode.PLAN:
       case ApprovalMode.DEFAULT:
-        // Deny execute tools, and refuse writes, unless explicitly allowed.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        requireAllowForWrites();
-        break;
       case ApprovalMode.AUTO:
-        // AUTO uses an LLM classifier to gate Shell/Monitor/Edit/WriteFile at
-        // call time; but non-interactive mode has no UI for the classifier's
-        // fallback path, so apply the same limits as DEFAULT to keep parity
-        // with the interactive AUTO safety guarantees (no zero-denial drift
-        // toward YOLO behavior).
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        requireAllowForWrites();
+      case ApprovalMode.AUTO_EDIT: {
+        const checkShellPerCommand =
+          trustedFolder &&
+          !safeMode &&
+          (approvalMode === ApprovalMode.DEFAULT ||
+            approvalMode === ApprovalMode.AUTO);
+        const shellAllowed = isExplicitlyAllowed(ToolNames.SHELL);
+        if (checkShellPerCommand) {
+          allowOnlyTools.push(ToolNames.SHELL);
+        } else if (!shellAllowed) {
+          denyTool(ToolNames.SHELL);
+        }
+
+        // A whole-tool Shell denial also covers Monitor. Keep that restriction
+        // when replacing the Shell denial with per-command checks.
+        if (
+          !isExplicitlyAllowed(ToolNames.MONITOR) ||
+          (checkShellPerCommand && !shellAllowed)
+        ) {
+          denyTool(ToolNames.MONITOR);
+        }
+        if (approvalMode !== ApprovalMode.AUTO_EDIT) requireAllowForWrites();
         break;
-      case ApprovalMode.AUTO_EDIT:
-        // Shell-like execute tools still require a prompt in auto-edit mode.
-        denyUnlessAllowed(ToolNames.SHELL as ToolName);
-        denyUnlessAllowed(ToolNames.MONITOR as ToolName);
-        break;
+      }
       case ApprovalMode.YOLO:
         // One-shot runs do not wait for monitors or send late events to the
         // model. YOLO skips approval, but does not change that lifecycle.

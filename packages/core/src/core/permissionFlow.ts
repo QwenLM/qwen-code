@@ -29,7 +29,11 @@ import {
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
-import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
+import {
+  parseRule,
+  SHELL_TOOL_NAMES,
+  toolMatchesRuleToolName,
+} from '../permissions/rule-parser.js';
 import type {
   PermissionCheckContext,
   PermissionDecision,
@@ -41,15 +45,18 @@ export type PermissionFlowPermission = PermissionDecision;
 export function createSessionPermissionManager(
   config: Config,
 ): PermissionManager {
-  if (!config.permissionsAllowOnly.length) return new PermissionManager(config);
-
   // File operations inside a command never reach evaluatePermissionFlow as
-  // separate calls. Keep the old deny rules for those operations alone, using
-  // the same command matching as user rules (including Monitor and heredocs).
+  // separate calls. Only file tools belong here, since a Shell deny rule
+  // would also block read-only commands.
+  const writeTools = config.permissionsAllowOnly.filter((name) =>
+    toolMatchesRuleToolName(ToolNames.EDIT, name),
+  );
+  if (!writeTools.length) return new PermissionManager(config);
+
   const writes = new PermissionManager({
     getPermissionsAllow: () => [],
     getPermissionsAsk: () => [],
-    getPermissionsDeny: () => [...config.permissionsAllowOnly],
+    getPermissionsDeny: () => writeTools,
     getProjectRoot: () => config.getProjectRoot(),
     getCwd: () => config.getCwd(),
   });
@@ -193,9 +200,8 @@ export async function evaluatePermissionFlow(
     requiresUserInteraction,
   };
 
-  // A one-shot run has nobody to approve a write. Decide here, where every
-  // agent's calls pass, because subagents can run in a more permissive mode
-  // than the session. Memory agents still get `allow` for their own folders.
+  // Refuse calls that still need approval before Auto or a more permissive
+  // subagent can approve them on behalf of an unattended session.
   if (
     (effectivePermission === 'ask' || effectivePermission === 'default') &&
     config.permissionsAllowOnly?.includes(toolName)

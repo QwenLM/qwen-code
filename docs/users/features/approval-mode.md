@@ -138,9 +138,11 @@ To [set Ask Permissions Mode as the default](#configure-ask-permissions-mode-as-
 
 **Run "headless" queries in Ask Permissions Mode**
 
-Headless runs use the same startup defaults. In standard headless runs with text input, Auto and Ask Permissions exclude the shell and monitor tools by default. File edits are refused when the model attempts them, because nobody can approve them; Qwen Code can still save to its own managed memory.
+Headless runs use the same startup defaults. In a trusted folder, standard text-input runs in Auto and Ask Permissions check each shell command individually. Commands recognized as read-only, such as `pwd` and `git status`, can run unless a permission rule blocks them. Monitor stays unavailable by default.
 
-An explicit allow rule in `permissions.allow` or `--allowed-tools` can keep a tool available. The selected approval mode and permission rules then determine which calls can run. For example, a path-scoped allow rule can keep `edit` available, and Auto Mode can still approve ordinary workspace edits outside that rule.
+Use a scoped rule such as `--allowed-tools 'Shell(npm test)'` or add the same rule to `permissions.allow`. Auto Mode can still review a command that matches an allow rule. In both modes, if a command needs user confirmation, Qwen Code declines that call and the model can continue with other commands.
+
+File edits still need permission, including writes detected inside shell commands. Qwen Code can still save to its own managed memory.
 
 With both `--input-format stream-json` and `--output-format stream-json`, the host can respond to approval requests through the protocol.
 
@@ -228,9 +230,9 @@ configuration, troubleshooting, FAQ).
 - **Trusted projects**: Internal codebases where the agent should keep
   moving but you still want a guardrail on destructive shell commands and
   outbound network calls.
-- **Headless / scheduled runs**: For text-input runs that need shell commands,
-  explicitly keep the shell tool available, for example with a command-scoped
-  allow rule. Auto Mode then applies its normal approval rules to each call.
+- **Headless / scheduled runs**: In a trusted folder, standard text-input runs
+  can use read-only shell commands. Add a scoped allow rule for other commands
+  that need approval.
 
 ### How to use Auto Mode
 
