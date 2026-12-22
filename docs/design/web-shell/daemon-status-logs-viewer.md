@@ -80,7 +80,7 @@ Non-sensitive fields such as `tokens=1500`, `max_tokens=4096`, `maxTokens=4096`,
 
 ## Validation Plan & Acceptance Criteria
 
-- Backend unit tests (`packages/cli/src/serve/routes/daemon-logs.test.ts`): primary/credential `403`, parameter validation `400`, `stderr-only` / missing file `200`, symlink/directory `403`, bounded `512 KiB` UTF-8 tail read, multiline stack parsing, level/literal search, positive/negative redaction + anti-probe search + linear-time ReDoS budget.
+- Backend unit tests (`packages/serve/src/routes/daemon-logs.test.ts`): primary/credential `403`, parameter validation `400`, `stderr-only` / missing file `200`, symlink/directory `403`, bounded `512 KiB` UTF-8 tail read, multiline stack parsing, level/literal search, positive/negative redaction + anti-probe search + linear-time ReDoS budget.
 - SDK unit tests (`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`): REST transport, query encoding, `AbortSignal`, HTTP error code preservation.
 - Web Shell unit tests (`DaemonLogsViewerCard.test.tsx`, `daemon-logs-contracts.test.ts`, `raw-px-font-size-ratchet.test.ts`): collapsed zero-request baseline, expand/filter/abort race, clipboard copy, 404/403/`stderr-only` degradation, non-English locale rendering, 5-locale + transcript stub parity, zero raw-px font-size regressions.
 - Full workspace build, typecheck, Prettier, Oxlint/ESLint, and real isolated `qwen serve` + Chromium desktop/mobile (`390px`) end-to-end check.

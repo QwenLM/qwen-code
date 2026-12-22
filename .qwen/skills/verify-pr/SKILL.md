@@ -3137,7 +3137,7 @@ or contract version too.
   If `QWEN_VERIFY_WEBKIT` is unset on a PR whose diff touches
   `packages/web-shell/`, do not install WebKit in the lane container
   yourself and record WebKit under _Not covered_ (diffs touching only
-  `packages/cli/src/serve/` are intentionally outside the
+  `packages/serve/src/` are intentionally outside the
   `packages/web-shell/` WebKit path gate). Neither the CI container nor the
   standard local Docker recipe carries an iOS Simulator or Safari. Never
   credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit

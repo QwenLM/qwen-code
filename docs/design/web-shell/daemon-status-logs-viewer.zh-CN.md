@@ -80,7 +80,7 @@
 
 ## 验证计划与验收标准
 
-- 后端单测（`packages/cli/src/serve/routes/daemon-logs.test.ts`）：主连接与凭据 `403`、参数校验 `400`、`stderr-only`/缺失文件 `200`、软链与目录 `403`、`512 KiB` UTF-8 尾读截断、多行堆栈解析、级别与字面搜索、凭据脱敏正负断言/防侧信道/线性耗时断言。
+- 后端单测（`packages/serve/src/routes/daemon-logs.test.ts`）：主连接与凭据 `403`、参数校验 `400`、`stderr-only`/缺失文件 `200`、软链与目录 `403`、`512 KiB` UTF-8 尾读截断、多行堆栈解析、级别与字面搜索、凭据脱敏正负断言/防侧信道/线性耗时断言。
 - SDK 单测（`packages/sdk-typescript/test/unit/DaemonClient.logs.test.ts`）：REST 通道、参数编码、`AbortSignal` 与 HTTP 错误码透传。
 - Web Shell 单测（`DaemonLogsViewerCard.test.tsx`、`daemon-logs-contracts.test.ts`、`raw-px-font-size-ratchet.test.ts`）：默认折叠零请求、展开/过滤/中止竞态、复制日志、404/403/`stderr-only` 降级、非英语 locale 渲染、5 语言与 transcript stub 一致性、零裸 `px` 字号违规。
 - 全仓构建、typecheck、Prettier、Oxlint/ESLint，以及隔离真实 `qwen serve` + Chromium 桌面/移动（`390px`）端到端验证。
