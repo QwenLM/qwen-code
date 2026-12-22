@@ -17295,6 +17295,17 @@ export function App({
   const onLanguageResolvedRef = useRef(onLanguageResolved);
   onLanguageResolvedRef.current = onLanguageResolved;
 
+  const importLegacyMode = browserAppearance?.importLegacyMode;
+  useLayoutEffect(() => {
+    if (!importLegacyMode || !themeSetting) return;
+    const { workspace, user, effective } = themeSetting.values;
+    importLegacyMode(
+      workspace !== undefined || user !== undefined
+        ? themeSettingToWebShellTheme(effective)
+        : undefined,
+    );
+  }, [importLegacyMode, themeSetting]);
+
   useLayoutEffect(() => {
     if (providedTheme) {
       setSelectedTheme(providedTheme);
@@ -17302,7 +17313,6 @@ export function App({
     }
     const settingTheme = themeSettingToWebShellTheme(
       themeSetting?.values.effective,
-      hasBrowserAppearance ? WebShellThemeId.Dark : undefined,
     );
     if (settingTheme) {
       setSelectedTheme(settingTheme);
@@ -17310,7 +17320,7 @@ export function App({
       // without handing it a new opinion — the value stays settings-owned.
       onThemeResolvedRef.current?.(settingTheme);
     }
-  }, [providedTheme, themeSetting?.values.effective, hasBrowserAppearance]);
+  }, [providedTheme, themeSetting?.values.effective]);
 
   useEffect(() => {
     if (providedLanguage !== undefined) {
@@ -29125,7 +29135,7 @@ export function App({
                   theme={selectedTheme}
                   onThemeChange={(theme) => {
                     handleThemeChange(theme);
-                    if (workspaceContextActive) {
+                    if (!hasBrowserAppearance && workspaceContextActive) {
                       void setWorkspaceSetting(
                         'workspace',
                         THEME_SETTING_KEY,

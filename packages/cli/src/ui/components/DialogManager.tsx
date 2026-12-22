@@ -5,7 +5,6 @@
  */
 
 import { Box, Text, useIsScreenReaderEnabled } from 'ink';
-import { getDialogSurfaceColor } from '../utils/theme-background.js';
 import { IdeIntegrationNudge } from '../IdeIntegrationNudge.js';
 import { CommandFormatMigrationNudge } from '../CommandFormatMigrationNudge.js';
 import { FolderTrustDialog } from './FolderTrustDialog.js';
@@ -511,7 +510,7 @@ export const DialogManager = ({
     return (
       <Box
         flexDirection="column"
-        backgroundColor={screenReader ? undefined : getDialogSurfaceColor()}
+        backgroundColor={screenReader ? undefined : theme.background.surface}
       >
         <PermissionsDialog
           onExit={uiActions.closePermissionsDialog}
