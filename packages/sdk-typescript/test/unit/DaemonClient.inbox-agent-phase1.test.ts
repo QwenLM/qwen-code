@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { expect, it, vi } from 'vitest';
+import { expect, expectTypeOf, it, vi } from 'vitest';
 import { DaemonClient } from '../../src/daemon/DaemonClient.js';
+import type * as Sdk from '../../src/daemon/index.js';
 
 const policy = {
   id: 'p',
@@ -147,7 +148,10 @@ const routes: Array<{
     path: casePath,
     call: (c, s) => c.getInboxCase(item.id, s),
     response: { case: item, history: [history] },
-    invalid: [{ case: item, history: [{ ...history, at: 'now' }] }],
+    invalid: [
+      { case: item, history: [{ ...history, at: 'now' }] },
+      { case: { ...item, id: 'other-case' }, history: [history] },
+    ],
   },
   {
     method: 'POST',
@@ -155,7 +159,10 @@ const routes: Array<{
     body: accept,
     call: (c, s) => c.decideInboxCase(item.id, accept, s),
     response: { ...item, revision: 4, state: 'ready' },
-    invalid: [{ ...item, decision: { ...decision, action: 'unknown' } }],
+    invalid: [
+      { ...item, decision: { ...decision, action: 'unknown' } },
+      { ...item, id: 'other-case' },
+    ],
   },
   {
     method: 'POST',
@@ -218,3 +225,132 @@ it.each(routes.filter(({ body }) => body === update || body === accept))(
     }
   },
 );
+
+it('handles optional listInboxCases filters and omits empty query strings', async () => {
+  const emptyPage = { items: [] };
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(Response.json(emptyPage))
+    .mockResolvedValueOnce(Response.json(emptyPage));
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    await expect(client.listInboxCases()).resolves.toEqual(emptyPage);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      `${baseUrl}/daemon/inbox/agent/cases`,
+    );
+
+    await expect(
+      client.listInboxCases({ cursor: '', limit: 0 }),
+    ).resolves.toEqual(emptyPage);
+    const secondUrl = new URL(String(fetch.mock.calls[1]?.[0]));
+    expect(secondUrl.origin + secondUrl.pathname).toBe(
+      `${baseUrl}/daemon/inbox/agent/cases`,
+    );
+    expect(Object.fromEntries(secondUrl.searchParams)).toEqual({
+      cursor: '',
+      limit: '0',
+    });
+
+    fetch.mockResolvedValueOnce(
+      Response.json({ error: 'boom' }, { status: 500 }),
+    );
+    await expect(
+      client.listInboxCases({ cursor: 'secret-token' }),
+    ).rejects.toThrow(/GET \/daemon\/inbox\/agent\/cases\b(?!\?)/);
+  } finally {
+    client.dispose();
+  }
+});
+
+it('rejects invalid inbox case IDs asynchronously without calling fetch', async () => {
+  const fetch = vi.fn<typeof globalThis.fetch>();
+  const client = new DaemonClient({ baseUrl, fetch });
+  try {
+    for (const badId of ['', '.', '..']) {
+      await expect(client.getInboxCase(badId)).rejects.toThrow(
+        'Invalid inbox case ID',
+      );
+      await expect(client.decideInboxCase(badId, accept)).rejects.toThrow(
+        'Invalid inbox case ID',
+      );
+    }
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    client.dispose();
+  }
+});
+
+it('preserves public TypeScript signatures for all inbox methods on DaemonClient', () => {
+  expectTypeOf<DaemonClient['getInboxAgentSettings']>().toEqualTypeOf<
+    (signal?: AbortSignal) => Promise<Sdk.DaemonInboxAgentSettingsView>
+  >();
+  expectTypeOf<DaemonClient['updateInboxAgentSettings']>().toEqualTypeOf<
+    (
+      request: Pick<Sdk.DaemonInboxAgentSettingsView, 'revision' | 'settings'>,
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxAgentSettingsView>
+  >();
+  expectTypeOf<DaemonClient['getInboxAgentStatus']>().toEqualTypeOf<
+    (signal?: AbortSignal) => Promise<Sdk.DaemonInboxAgentStatus>
+  >();
+  expectTypeOf<DaemonClient['listInboxCases']>().toEqualTypeOf<
+    (
+      options?: {
+        state?: Sdk.DaemonInboxCase['state'];
+        cursor?: string;
+        limit?: number;
+      },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxCasePage>
+  >();
+  expectTypeOf<DaemonClient['getInboxCase']>().toEqualTypeOf<
+    (id: string, signal?: AbortSignal) => Promise<Sdk.DaemonInboxCaseDetail>
+  >();
+  expectTypeOf<DaemonClient['decideInboxCase']>().toEqualTypeOf<
+    (
+      id: string,
+      request: Sdk.DaemonInboxCaseChoice,
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxCase>
+  >();
+  expectTypeOf<DaemonClient['previewInboxAgent']>().toEqualTypeOf<
+    (
+      request: {
+        settings: Sdk.DaemonInboxAgentSettings;
+        eventRefs: Sdk.DaemonInboxCase['eventRefs'];
+      },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxAgentPreview>
+  >();
+  expectTypeOf<DaemonClient['getInboxAgent']>().toEqualTypeOf<
+    (signal?: AbortSignal) => Promise<Sdk.DaemonInboxAgentState>
+  >();
+  expectTypeOf<DaemonClient['analyzeInbox']>().toEqualTypeOf<
+    (
+      request: { modelServiceId: string; question?: string },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxAnalysis>
+  >();
+  expectTypeOf<DaemonClient['executeInboxActions']>().toEqualTypeOf<
+    (
+      request: {
+        actionIds: string[];
+        confirmed: true;
+        modelServiceId?: string;
+      },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxExecuteResult>
+  >();
+  expectTypeOf<DaemonClient['undoInboxAction']>().toEqualTypeOf<
+    (
+      request: { executionId: string },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxUndoResult>
+  >();
+  expectTypeOf<DaemonClient['setInboxAutopilot']>().toEqualTypeOf<
+    (
+      request: { enabled: boolean },
+      signal?: AbortSignal,
+    ) => Promise<Sdk.DaemonInboxAutopilotResult>
+  >();
+});

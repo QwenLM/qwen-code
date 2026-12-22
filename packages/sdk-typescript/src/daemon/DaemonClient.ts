@@ -36,8 +36,8 @@ import { WorkspaceSessionHistory } from './session-portability/workspace-session
 import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import * as modelConfigRequests from './model-configuration-requests.js';
 import type * as Cleanup from './cleanup-types.js';
-import * as InboxAgent from './inbox-agent.js';
-import * as Scheduler from './inbox-scheduler.js';
+import * as Inbox from './inbox-agent.js';
+import * as Scheduler from './inbox-scheduler-requests.js';
 import * as Supervisor from './session-supervisor.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
@@ -1789,150 +1789,70 @@ export class DaemonClient {
     return Supervisor.followUpSession(send, is409, workspaceId, req, signal);
   }
 
-  private inboxRequest<T>(
-    path: string,
-    validate: (value: unknown) => T,
-    signal?: AbortSignal,
-    method = 'GET',
-    body?: unknown,
-  ): Promise<T> {
-    return this.jsonRequest(
-      `/daemon/inbox/agent/${path}`,
-      `${method} /daemon/inbox/agent/${path.split('?')[0]}`,
-      { mode: 'rest', method, body, signal, validate },
-    );
-  }
-
-  getInboxAgentSettings(
-    signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxAgentSettingsView> {
-    return this.inboxRequest('settings', Scheduler.validators().view, signal);
+  getInboxAgentSettings(signal?: AbortSignal) {
+    return Scheduler.getSettings(this.jsonRequest.bind(this), signal);
   }
 
   updateInboxAgentSettings(
-    request: Pick<
-      Scheduler.DaemonInboxAgentSettingsView,
-      'revision' | 'settings'
-    >,
+    request: Scheduler.DaemonInboxSettingsUpdate,
     signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxAgentSettingsView> {
-    return this.inboxRequest(
-      'settings',
-      Scheduler.validators().view,
-      signal,
-      'PATCH',
-      request,
-    );
+  ) {
+    return Scheduler.saveSettings(this.jsonRequest.bind(this), request, signal);
   }
 
-  getInboxAgentStatus(
-    signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxAgentStatus> {
-    return this.inboxRequest('status', Scheduler.validators().status, signal);
+  getInboxAgentStatus(signal?: AbortSignal) {
+    return Scheduler.getStatus(this.jsonRequest.bind(this), signal);
   }
 
-  listInboxCases(
-    {
-      state,
-      cursor,
-      limit,
-    }: {
-      state?: Scheduler.DaemonInboxCase['state'];
-      cursor?: string;
-      limit?: number;
-    } = {},
-    signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxCasePage> {
-    const query = new URLSearchParams();
-    if (state) query.set('state', state);
-    if (cursor !== undefined) query.set('cursor', cursor);
-    if (limit !== undefined) query.set('limit', String(limit));
-    return this.inboxRequest(
-      query.size ? `cases?${query}` : 'cases',
-      Scheduler.validators().page,
-      signal,
-    );
+  listInboxCases(query?: Scheduler.DaemonInboxCaseQuery, signal?: AbortSignal) {
+    return Scheduler.listCases(this.jsonRequest.bind(this), query, signal);
   }
 
-  async getInboxCase(
-    id: string,
-    signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxCaseDetail> {
-    return this.inboxRequest(
-      Scheduler.casePath(id),
-      Scheduler.validators().caseDetail(id),
-      signal,
-    );
+  getInboxCase(id: string, signal?: AbortSignal) {
+    return Scheduler.getCase(this.jsonRequest.bind(this), id, signal);
   }
 
-  async decideInboxCase(
+  decideInboxCase(
     id: string,
     request: Scheduler.DaemonInboxCaseChoice,
     signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxCase> {
-    return this.inboxRequest(
-      `${Scheduler.casePath(id)}/decision`,
-      Scheduler.validators().updatedCase(id),
-      signal,
-      'POST',
-      request,
-    );
+  ) {
+    return Scheduler.decide(this.jsonRequest.bind(this), id, request, signal);
   }
 
   previewInboxAgent(
-    request: {
-      settings: Scheduler.DaemonInboxAgentSettings;
-      eventRefs: Scheduler.DaemonInboxCase['eventRefs'];
-    },
+    request: Scheduler.DaemonInboxPreviewRequest,
     signal?: AbortSignal,
-  ): Promise<Scheduler.DaemonInboxAgentPreview> {
-    return this.inboxRequest(
-      'preview',
-      Scheduler.validators().preview,
-      signal,
-      'POST',
-      request,
-    );
+  ) {
+    return Scheduler.previewAgent(this.jsonRequest.bind(this), request, signal);
   }
 
-  getInboxAgent(
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAgentState> {
-    return this.jsonRequest(...InboxAgent.getInboxAgentRequest(signal));
+  getInboxAgent(signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.getInboxAgentRequest(signal));
   }
 
   analyzeInbox(
     request: { modelServiceId: string; question?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAnalysis> {
-    return this.jsonRequest(...InboxAgent.analyzeInboxRequest(request, signal));
+  ) {
+    return this.jsonRequest(...Inbox.analyzeInboxRequest(request, signal));
   }
 
   executeInboxActions(
     request: { actionIds: string[]; confirmed: true; modelServiceId?: string },
     signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxExecuteResult> {
+  ) {
     return this.jsonRequest(
-      ...InboxAgent.executeInboxActionsRequest(request, signal),
+      ...Inbox.executeInboxActionsRequest(request, signal),
     );
   }
 
-  undoInboxAction(
-    request: { executionId: string },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxUndoResult> {
-    return this.jsonRequest(
-      ...InboxAgent.undoInboxActionRequest(request, signal),
-    );
+  undoInboxAction(request: { executionId: string }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.undoInboxActionRequest(request, signal));
   }
 
-  setInboxAutopilot(
-    request: { enabled: boolean },
-    signal?: AbortSignal,
-  ): Promise<InboxAgent.DaemonInboxAutopilotResult> {
-    return this.jsonRequest(
-      ...InboxAgent.setInboxAutopilotRequest(request, signal),
-    );
+  setInboxAutopilot(request: { enabled: boolean }, signal?: AbortSignal) {
+    return this.jsonRequest(...Inbox.setInboxAutopilotRequest(request, signal));
   }
 
   /** Read the daemon cleanup controller status and supported categories. */
