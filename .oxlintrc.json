@@ -134,7 +134,10 @@
       }
     },
     {
-      "files": ["packages/cli/src/**/*.{ts,tsx}"],
+      "files": [
+        "packages/cli/src/**/*.{ts,tsx}",
+        "packages/serve/src/**/*.{ts,tsx}"
+      ],
       "rules": {
         "import/default": "error",
         "import/export": "error",

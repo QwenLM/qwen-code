@@ -1573,7 +1573,7 @@ describe('bootstrap import boundaries', () => {
     const install = source.indexOf(
       'installBundledChunkResolver(import.meta.url)',
     );
-    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+    const fastPathImport = source.indexOf("'@qwen-code/serve/fast-path.js'");
 
     expect(install).toBeGreaterThan(-1);
     expect(fastPathImport).toBeGreaterThan(install);
@@ -1585,7 +1585,7 @@ describe('bootstrap import boundaries', () => {
     expect(cliSource).not.toContain("import './llm.js'");
     expect(cliSource).not.toContain("import { main } from './llm.js'");
     expect(cliSource).not.toContain("process.argv[2] === 'serve'");
-    expect(cliSource).toContain("import('./serve/fast-path.js')");
+    expect(cliSource).toContain("'@qwen-code/serve/fast-path.js'");
   });
 
   it('keeps fast-path-only dependencies out of static imports', () => {

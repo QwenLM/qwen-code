@@ -72,6 +72,7 @@
   },
   "devDependencies": {
     "@types/command-exists": "^1.2.3",
+    "@types/node": "^22.0.0",
     "@types/yargs": "^17.0.32",
     "ajv": "^8.17.1",
     "archiver": "^7.0.1",

@@ -16,7 +16,6 @@ const repoRoot = path.resolve(
 );
 
 const scannedRoots = [
-  path.join(repoRoot, 'packages', 'cli', 'src', 'serve'),
   path.join(repoRoot, 'packages', 'serve', 'src'),
   path.join(repoRoot, 'packages', 'acp-bridge', 'src'),
 ];
@@ -894,6 +893,45 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     },
   ],
   [
+    'packages/serve/src/support/commands/channel/daemon-worker.ts',
+    {
+      reason:
+        'The channel daemon worker is a child process of the daemon: it reads the daemon URL, workspace, token and prompt authorization the daemon passes in its environment, then deletes them and the other inherited daemon secrets from its own environment; its environment also feeds diagnostic redaction and the loader-variable scrub.',
+      accesses: {
+        'computed:CHANNEL_DAEMON_WORKER_SENTINEL': 2,
+        'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
+        'computed:MANAGED_RUNTIME_BROKER_TOKEN_ENV': 1,
+        'computed:QWEN_DAEMON_TOKEN_ENV': 2,
+        'computed:QWEN_DAEMON_URL_ENV': 1,
+        'computed:QWEN_DAEMON_WORKSPACE_ENV': 1,
+        'computed:QWEN_SERVER_TOKEN_ENV': 1,
+        'computed:name': 1,
+        whole: 3,
+      },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/loop-runtime.ts',
+    {
+      reason:
+        'QWEN_CODE_DISABLE_CRON is the process-wide switch that turns scheduled prompts off, read the same way by the CLI.',
+      accesses: { 'key:QWEN_CODE_DISABLE_CRON': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/commands/channel/proxy.ts',
+    {
+      reason:
+        'The standard proxy variables are the last fallback after the flag and the settings, as for every outbound connection of the process.',
+      accesses: {
+        'key:HTTPS_PROXY': 1,
+        'key:HTTP_PROXY': 1,
+        'key:http_proxy': 1,
+        'key:https_proxy': 1,
+      },
+    },
+  ],
+  [
     'packages/serve/src/support/commands/review/lib/paths.ts',
     {
       reason:
@@ -1038,6 +1076,14 @@ const allowedProcessEnvAccesses = normalizeAllowances([
       reason:
         'Test helper: recognises the shared CI runner pool by RUNNER_NAME.',
       accesses: { 'key:RUNNER_NAME': 1 },
+    },
+  ],
+  [
+    'packages/serve/src/support/test-utils/worktree-session-retention-fixtures.ts',
+    {
+      reason:
+        'Test helper: child git processes and the expected environment fixture inherit PATH so git can be found.',
+      accesses: { 'key:PATH': 2 },
     },
   ],
   [

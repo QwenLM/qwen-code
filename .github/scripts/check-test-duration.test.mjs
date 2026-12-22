@@ -94,16 +94,16 @@ test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', ()
 test('parseJunitXml parses suites, slow cases, skipped cases, and truncated tails safely', () => {
   const xml = `<?xml version="1.0" encoding="UTF-8" ?>
 <testsuites name="vitest tests" tests="4" failures="0" errors="0" time="18.5">
-  <testsuite name="src/serve/slow.test.ts" tests="3" failures="0" errors="0" skipped="1" time="16.25">
-    <testcase classname="src/serve/slow.test.ts" name="fast case" time="0.12" />
-    <testcase classname="src/serve/slow.test.ts" name="slow &amp; heavy &gt; case" time="4.50"></testcase>
-    <testcase classname="src/serve/slow.test.ts" name="skipped slow" time="9.99"><skipped/></testcase>
+  <testsuite name="src/slow.test.ts" tests="3" failures="0" errors="0" skipped="1" time="16.25">
+    <testcase classname="src/slow.test.ts" name="fast case" time="0.12" />
+    <testcase classname="src/slow.test.ts" name="slow &amp; heavy &gt; case" time="4.50"></testcase>
+    <testcase classname="src/slow.test.ts" name="skipped slow" time="9.99"><skipped/></testcase>
   </testsuite>
-  <testsuite name="src/serve/truncated.test.ts" tests="1" time="2.25">
-    <testcase classname="src/serve/truncated.test.ts" name="still intact" time="3.40"></testcase>
-    <testcase classname="src/serve/truncated.test.ts" name="cut off mid-ta`;
+  <testsuite name="src/truncated.test.ts" tests="1" time="2.25">
+    <testcase classname="src/truncated.test.ts" name="still intact" time="3.40"></testcase>
+    <testcase classname="src/truncated.test.ts" name="cut off mid-ta`;
 
-  const suites = parseJunitXml(xml, 'packages/cli/junit.xml');
+  const suites = parseJunitXml(xml, 'packages/serve/junit.xml');
   assert.equal(suites.length, 2);
   assert.deepEqual(suites[0], {
     path: 'packages/serve/src/slow.test.ts',

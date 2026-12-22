@@ -105,10 +105,8 @@ export function resolveCliEntry({
   const workspaceManagedServe = path.join(
     root,
     'packages',
-    'cli',
-    'dist',
-    'src',
     'serve',
+    'dist',
     'managed-local-serve.js',
   );
   const workspaceWebShell = path.join(
