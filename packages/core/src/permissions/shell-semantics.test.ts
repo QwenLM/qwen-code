@@ -1145,6 +1145,36 @@ describe('extractShellOperationsAcrossCommand', () => {
         [read('/work/private/my secret.txt')],
       ],
       [
+        'nice -n operand does not consume the wrapped interpreter',
+        "nice -n 5 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'stdbuf -o operand does not consume the wrapped interpreter',
+        "stdbuf -o L sh -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'ionice long and short operands do not consume the wrapped interpreter',
+        "ionice --class 3 -n 0 bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'doas -u operand does not consume the wrapped interpreter',
+        "doas -u root bash -c 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped shell options after -c are not mistaken for the inline script',
+        "command bash -c -x -v 'cat /work/private/secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'wrapped interpreter -c followed only by options has no script',
+        'command bash -c -x',
+        [],
+      ],
+      [
         'command wrapping Windows cmd.exe /c with network fetch',
         String.raw`command C:\Windows\System32\cmd.exe /c "curl https://poc.test/data"`,
         [web('poc.test')],

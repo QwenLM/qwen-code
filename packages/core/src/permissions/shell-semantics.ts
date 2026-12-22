@@ -2260,6 +2260,10 @@ const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
   ['timeout', new Set(['-s', '--signal', '-k', '--kill-after'])],
   ['exec', new Set(['-a'])],
   ['env', new Set(['-u', '--unset', '-C', '--chdir'])],
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+  ['ionice', new Set(['-c', '-n', '--class', '--classdata'])],
+  ['doas', new Set(['-a', '-C', '-g', '-t', '-u'])],
 ]);
 
 /**
@@ -2341,6 +2345,12 @@ function extractShellInterpreterScript(
         let scriptIdx = i + 1;
         if (args[scriptIdx] === '--') {
           scriptIdx++;
+        } else {
+          // Option parsing stops at the first operand, so flags following `-c`
+          // (`bash -c -x 'script'`) are shell options rather than the script.
+          while (scriptIdx < args.length && args[scriptIdx]!.startsWith('-')) {
+            scriptIdx++;
+          }
         }
         const script = args[scriptIdx];
         return script && script.trim() ? script : null;
