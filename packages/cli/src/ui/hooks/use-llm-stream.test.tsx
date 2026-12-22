@@ -22,10 +22,8 @@ import { promises as fsPromises } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import {
-  INTERIM_MONITOR_MIN_TURN_INTERVAL_MS,
-  useLlmStream,
-} from './use-llm-stream.js';
+import { INTERIM_MONITOR_MIN_TURN_INTERVAL_MS } from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+import { useLlmStream } from './use-llm-stream.js';
 import * as atCommandProcessor from './atCommandProcessor.js';
 import type {
   TrackedToolCall,

@@ -264,8 +264,8 @@ export interface DaemonStatusNativeScanner {
   disabled: boolean;
   /**
    * Whether this release ships a prebuilt session-scan for the daemon's
-   * OS/arch. False on ripgrep-only targets (darwin-x64, win32-x64) that are
-   * fully supported installs, not only on unsupported platforms.
+   * OS/arch. False means the OS/arch is outside the native platform matrix
+   * (e.g. freebsd), not a degraded install of a supported target.
    */
   sessionScanShipped: boolean;
   expectedPackage?: string;

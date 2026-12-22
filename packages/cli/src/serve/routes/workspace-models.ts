@@ -504,13 +504,15 @@ export function registerWorkspaceModelsRoutes(
           err instanceof WorkspaceSettingsPartialPersistError &&
           err.committedWrites.length > 0
         ) {
+          if (sendGenerationClosedError(res, err.cause)) return;
+          target.assertGenerationOpen();
           for (const write of err.committedWrites) {
             try {
               emitSettingsChanged(
                 target,
                 write.key,
                 write.key === 'modelProviders' ? undefined : write.value,
-                write.scope === SettingScope.Workspace ? 'workspace' : 'user',
+                scopeToWire(write.scope),
                 clientId,
               );
             } catch {
@@ -519,6 +521,34 @@ export function registerWorkspaceModelsRoutes(
               );
             }
           }
+          const providerWrite = err.committedWrites.find(
+            (write) => write.key === 'modelProviders',
+          );
+          if (providerWrite) {
+            const syncScope = err.committedWrites.some(
+              (write) => write.scope === SettingScope.User,
+            )
+              ? SettingScope.User
+              : providerWrite.scope;
+            if (shouldSyncRuntime(target, syncScope)) {
+              try {
+                await syncRuntime(target, syncScope, 'PATCH');
+              } catch (syncError) {
+                if (sendGenerationClosedError(res, syncError)) return;
+                writeStderrLine(
+                  `qwen serve: ${target.routeLabel} runtime sync failed after partial persistence`,
+                );
+              }
+              target.assertGenerationOpen();
+            }
+          }
+          writeStderrLine(`qwen serve: ${target.routeLabel} failed`);
+          res.status(500).json({
+            error: 'Model configuration update only partially persisted',
+            code: 'partial_persist_error',
+            committedKeys: err.committedWrites.map((write) => write.key),
+          });
+          return;
         }
         throw err;
       }

@@ -4418,6 +4418,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
@@ -5130,6 +5138,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.paused': 'Paused',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
+  'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
   'workflow.graph.notRecorded': 'No execution graph was saved for this run.',

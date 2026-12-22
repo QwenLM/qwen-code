@@ -90,6 +90,7 @@ export type {
   BridgeSessionSummary,
   BridgeTurnStatus,
   BridgeSessionCatalogVersion,
+  BridgeLiveSessionSummaryVersion,
   SessionMetadataUpdate,
   BridgeClientRequestContext,
   BridgeHeartbeatResult,

@@ -4186,6 +4186,14 @@ export const ZH: Messages = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': '本地别名',
+        'model.samples': '样本不足',
+        'model.success': '成功率',
+        'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
+      }),
   'model.search': '搜索模型',
   'reasoning.options': '选项',
   'reasoning.thinking': '深度思考',
@@ -4839,6 +4847,7 @@ export const ZH: Messages = {
   'tasks.paused': '已暂停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '监控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一个 Agent 调度…',
   'workflow.graph.notRecorded': '这次运行没有保存执行图。',

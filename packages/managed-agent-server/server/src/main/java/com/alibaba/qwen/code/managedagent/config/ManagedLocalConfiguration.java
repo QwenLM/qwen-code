@@ -305,9 +305,13 @@ public class ManagedLocalConfiguration {
                     + " because Connector/J decodes it as a space; use %2B for a literal plus");
         }
         String decoded = decodePercentStrict(rawCatalog, "database name");
-        if (decoded.isEmpty() || decoded.indexOf('/') >= 0 || containsControlOrWhitespace(decoded)) {
+        if (decoded.isEmpty()
+                || decoded.indexOf('/') >= 0
+                || decoded.indexOf('?') >= 0
+                || decoded.indexOf('#') >= 0
+                || containsControlOrWhitespace(decoded)) {
             throw new IllegalStateException(
-                    "Managed local MySQL URL database name cannot be empty or contain '/', whitespace, or control characters");
+                    "Managed local MySQL URL database name cannot be empty or contain '/', '?', '#', whitespace, or control characters");
         }
         if (SYSTEM_CATALOGS.contains(decoded.toLowerCase(Locale.ROOT))) {
             throw new IllegalStateException("Managed local MySQL URL cannot target a MySQL system catalog");
@@ -317,7 +321,7 @@ public class ManagedLocalConfiguration {
     private static boolean containsControlOrWhitespace(String value) {
         for (int i = 0; i < value.length(); i++) {
             char ch = value.charAt(i);
-            if (ch <= 0x20 || ch == 0x7F) {
+            if (ch <= 0x20 || (ch >= 0x7F && ch <= 0x9F)) {
                 return true;
             }
         }

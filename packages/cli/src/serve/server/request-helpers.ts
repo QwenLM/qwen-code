@@ -13,6 +13,18 @@ import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import type { WorkspaceRequestContext } from '../workspace-service/index.js';
+import { requestWasAuthenticated } from '../auth.js';
+import { listenerIdentityOf } from '../local-control/listener-identity.js';
+import { getRequestOAuthSession } from '../remote-oauth/csrf.js';
+
+export function isLocalDesktopRequest(req: Request): true | undefined {
+  return detectFromLoopback(req) &&
+    listenerIdentityOf(req).kind === 'primary' &&
+    requestWasAuthenticated(req) &&
+    !getRequestOAuthSession(req)
+    ? true
+    : undefined;
+}
 
 export function sendJsonBodyParserError(res: Response, err: unknown): boolean {
   if (

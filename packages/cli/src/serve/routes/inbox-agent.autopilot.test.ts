@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import express, {
   type Request,
   type RequestHandler,
@@ -21,10 +24,14 @@ const { gh, mkRt, mkSum } = fx;
 
 describe('Inbox Agent Autopilot HTTP routes', () => {
   const closers: Array<() => Promise<void>> = [];
+  const tempDirs: string[] = [];
 
   afterEach(async () => {
     while (closers.length > 0) {
       await closers.pop()!();
+    }
+    while (tempDirs.length > 0) {
+      fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
     }
   });
 
@@ -36,6 +43,15 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     rt?: WorkspaceRuntime;
     effectiveEnabled?: (userEnabled: boolean) => boolean;
     strictGate?: RequestHandler;
+    readSidecarPrs?: () => Promise<undefined>;
+    getConfig?: () =>
+      | {
+          enabled?: boolean;
+          intervalMs?: number;
+          settleMs?: number;
+          maxActionsPerTick?: number;
+        }
+      | undefined;
   }) {
     const u = gh(901);
     const evId = computePrEventId('ws-1', 's-merged', u);
@@ -122,18 +138,20 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
       },
       inspectorOptions: {
         collectPrWatches: async () => new Map(),
-        readSidecarPrs: async () => undefined,
+        readSidecarPrs: opts?.readSidecarPrs ?? (async () => undefined),
       },
       ...(opts?.withAutopilot === false
         ? {}
         : {
             autopilot: {
-              getConfig: () => ({
-                enabled: effectiveEnabled(configEnabled),
-                intervalMs: 60_000,
-                settleMs: 120_000,
-                maxActionsPerTick: 10,
-              }),
+              getConfig:
+                opts?.getConfig ??
+                (() => ({
+                  enabled: effectiveEnabled(configEnabled),
+                  intervalMs: 60_000,
+                  settleMs: 120_000,
+                  maxActionsPerTick: 10,
+                })),
               ...(opts?.persistEnabled
                 ? {
                     persistEnabled: async (next) => {
@@ -279,5 +297,85 @@ describe('Inbox Agent Autopilot HTTP routes', () => {
     expect((await (await req('GET', '')).json()).autopilot.enabled).toBe(false);
     expect(await handle.autopilot!.runTick()).toEqual([]);
     expect(persist).toHaveBeenCalledWith(true);
+  });
+
+  it('skips archiving fail-closed through route wiring when external settings disable autopilot during lock-inner revalidation', async () => {
+    const dir = fs.mkdtempSync(join(tmpdir(), 'inbox-route-ext-disable-'));
+    tempDirs.push(dir);
+    const settingsPath = join(dir, 'settings.json');
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        serve: { inboxAutopilot: { enabled: true, settleMs: 120_000 } },
+      }),
+    );
+
+    const readConfig = vi.fn(() => {
+      const parsed = JSON.parse(fs.readFileSync(settingsPath, 'utf8')) as {
+        serve?: {
+          inboxAutopilot?: { enabled?: boolean; settleMs?: number };
+        };
+      };
+      return parsed.serve?.inboxAutopilot;
+    });
+
+    let sidecarCalls = 0;
+    let resolvePaused!: () => void;
+    const paused = new Promise<void>((r) => {
+      resolvePaused = r;
+    });
+    let releaseGate!: () => void;
+    const gate = new Promise<void>((r) => {
+      releaseGate = r;
+    });
+
+    const { handle, archiveSession } = await start({
+      getConfig: readConfig,
+      readSidecarPrs: async () => {
+        sidecarCalls += 1;
+        // Call #1 is tick initial inspection; call #2 is lock-inner revalidation.
+        if (sidecarCalls === 2) {
+          resolvePaused();
+          await gate;
+        }
+        return undefined;
+      },
+    });
+
+    const tick = handle.autopilot!.runTick();
+    await paused;
+    // External settings edit with no PATCH / no AbortSignal.
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        serve: { inboxAutopilot: { enabled: false, settleMs: 120_000 } },
+      }),
+    );
+    releaseGate();
+
+    const results = await tick;
+    expect(archiveSession).not.toHaveBeenCalled();
+    expect(results).toHaveLength(1);
+    expect(results[0]?.status).toBe('skipped_stale');
+
+    // Control: with settings remaining enabled, the same route wiring archives 1
+    // and lock-inner revalidation reads live config at most twice (entry + post-inspect).
+    fs.writeFileSync(
+      settingsPath,
+      JSON.stringify({
+        serve: { inboxAutopilot: { enabled: true, settleMs: 120_000 } },
+      }),
+    );
+    readConfig.mockClear();
+    const control = await start({ getConfig: readConfig });
+    // Ignore start() boot config read, measure runTick() + validator reads only.
+    readConfig.mockClear();
+    const controlResults = await control.handle.autopilot!.runTick();
+    expect(controlResults).toHaveLength(1);
+    expect(controlResults[0]?.status).toBe('succeeded');
+    expect(control.archiveSession).toHaveBeenCalledTimes(1);
+    // 1 tick config read + 2 validator reads (entry enabled+settleMs, post-inspect enabled);
+    // start() already armed the timer, so runTick's finally does not reschedule/read again.
+    expect(readConfig).toHaveBeenCalledTimes(3);
   });
 });

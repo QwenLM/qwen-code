@@ -22,6 +22,15 @@ import type { Config } from '../config/config.js';
 import { retryContext } from '../utils/retryContext.js';
 import { ResponsesHttpError } from '../utils/responses-http-error.js';
 import { collect, modelChunk, streamOf } from '../test-utils/model-fixtures.js';
+import {
+  collectWithTimerAdvance,
+  createHarness,
+  hasChunkText,
+  retryInfosOf,
+  send,
+  streamThenThrow,
+  textStream,
+} from './llm-chat.retry-backoff.test-helper.js';
 
 const { mockRetryWithBackoff, mockDebugLoggerWarn } = vi.hoisted(() => ({
   mockRetryWithBackoff: vi.fn(),
@@ -62,114 +71,6 @@ vi.mock('../telemetry/loggers.js', async (importOriginal) => {
     logApiRetry: vi.fn(),
   };
 });
-
-function createHarness(generatorConfig: Record<string, unknown> = {}): {
-  chat: LlmChat;
-  generateContentStream: ReturnType<typeof vi.fn>;
-} {
-  const generateContentStream = vi.fn();
-  const config = {
-    getSessionId: () => 'retry-backoff-test',
-    getTelemetryLogPromptsEnabled: () => false,
-    getUsageStatisticsEnabled: () => false,
-    getDebugMode: () => false,
-    getContentGeneratorConfig: () => ({
-      authType: AuthType.USE_OPENAI,
-      model: 'test-model',
-      ...generatorConfig,
-    }),
-    getModel: () => 'test-model',
-    getModelRouteIdentity: () => 'test-model@test',
-    setModel: () => {},
-    getProjectRoot: () => '/tmp/retry-backoff',
-    getTargetDir: () => '/tmp/retry-backoff',
-    getCliVersion: () => '1.0.0',
-    storage: { getProjectTempDir: () => '/tmp/retry-backoff' },
-    getToolRegistry: () => ({ getTool: () => undefined }),
-    getContentGenerator: () => ({ generateContentStream }),
-    getEffectiveInputModalities: () => ({ image: true }),
-    getBaseLlmClient: () => undefined,
-    getModelFallbacks: () => [],
-    isModelAvailabilityTrackingEnabled: () => false,
-    getModelAvailabilityService: () => undefined,
-    getChatCompression: () => undefined,
-    getClearContextOnIdle: () => ({
-      toolResultsThresholdMinutes: 30,
-      toolResultsNumToKeep: 1,
-    }),
-    getAutoCompactThreshold: () => undefined,
-    getHookSystem: () => undefined,
-    getDebugLogger: () => ({
-      debug: () => {},
-      warn: () => {},
-      info: () => {},
-    }),
-    getApprovalMode: () => 'default',
-    takePendingManualPlanExitNotice: () => undefined,
-    restorePendingManualPlanExitNotice: () => {},
-    getFileReadCache: () => ({
-      clear: () => {},
-      markAllReadsEvictedFromHistory: () => {},
-    }),
-    getRestoreAskUserQuestion: () => false,
-    getChatRecordingService: () => undefined,
-  } as unknown as Config;
-  return { chat: new LlmChat(config, {}, []), generateContentStream };
-}
-
-const streamThenThrow = (error: unknown) =>
-  (async function* () {
-    yield* [] as GenerateContentResponse[];
-    throw error;
-  })() as AsyncGenerator<GenerateContentResponse>;
-
-const textStream = (text: string) => streamOf(modelChunk([{ text }], 'STOP'));
-
-const send = (chat: LlmChat, promptId: string) =>
-  chat.sendMessageStream('test-model', { message: 'test' }, promptId);
-
-const retryInfosOf = (events: StreamEvent[]) =>
-  events
-    .filter(
-      (event): event is Extract<StreamEvent, { type: StreamEventType.RETRY }> =>
-        event.type === StreamEventType.RETRY,
-    )
-    .flatMap((event) => (event.retryInfo ? [event.retryInfo] : []));
-
-const hasChunkText = (events: StreamEvent[], text: string) =>
-  events.some(
-    (event) =>
-      event.type === StreamEventType.CHUNK &&
-      event.value.candidates?.[0]?.content?.parts?.[0]?.text === text,
-  );
-
-async function collectWithTimerAdvance(
-  stream: AsyncGenerator<StreamEvent>,
-  steps: number[],
-): Promise<{ events: StreamEvent[]; caughtError: unknown; elapsedMs: number }> {
-  const startedAt = Date.now();
-  let settledAt = startedAt;
-  let settled = false;
-  const events: StreamEvent[] = [];
-  let caughtError: unknown;
-  const collecting = (async () => {
-    try {
-      for await (const event of stream) events.push(event);
-    } catch (error) {
-      caughtError = error;
-    } finally {
-      settled = true;
-      settledAt = Date.now();
-    }
-  })();
-  await vi.advanceTimersByTimeAsync(0);
-  for (const step of steps) {
-    if (settled) break;
-    await vi.advanceTimersByTimeAsync(step);
-  }
-  await collecting;
-  return { events, caughtError, elapsedMs: settledAt - startedAt };
-}
 
 describe('LlmChat retry backoff governance', () => {
   beforeEach(() => {
