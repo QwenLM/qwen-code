@@ -100,6 +100,10 @@ overrides:
   # pinned here rather than exempted there.
   '@tybys/wasm-util': '0.10.3'
   react-markdown: '^9.0.0'
+  '@datafe-open/markdown-chart-echarts>papaparse': '^5.7.1'
+  # Use the in-range HTML adapter release that supports patched parse5 8.x.
+  'hast-util-from-html-isomorphic>hast-util-from-html': '^2.1.0'
+  'hast-util-from-html>parse5': '^8.1.1'
   '@agentclientprotocol/sdk>zod': '4.6.6'
   # The MCP SDK accepts zod ^4.2.0. Resolved fresh, it takes a newer patch than
   # the workspace's zod, which the hoisted install then places under each SDK

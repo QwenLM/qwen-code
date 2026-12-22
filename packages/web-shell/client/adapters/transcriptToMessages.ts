@@ -1806,6 +1806,7 @@ function mergeToolCall(
   );
   target.content = source.content ?? target.content;
   target.endTime = source.endTime ?? target.endTime;
+  target.answerTimestamp = source.answerTimestamp ?? target.answerTimestamp;
   target.wasCancelled = source.wasCancelled ?? target.wasCancelled;
   if (options.replaceRawOutput !== false) {
     target.rawOutput = source.rawOutput ?? target.rawOutput;
@@ -1896,6 +1897,13 @@ export function daemonToolBlockToToolCall(
     isBackgroundAgent && (!safeToolProjection || !isComplete);
   const toolName =
     resolveToolCallName(block.toolName, block.rawInput) || 'unknown';
+  const answerTimestamp =
+    block.status === 'completed' && isAskUserQuestionToolName(toolName)
+      ? (block.completedAt ??
+        (block.startedAt !== undefined && block.durationMs !== undefined
+          ? block.startedAt + block.durationMs
+          : block.serverTimestamp))
+      : undefined;
 
   return {
     callId: block.toolCallId,
@@ -1922,6 +1930,7 @@ export function daemonToolBlockToToolCall(
     startTime: block.createdAt,
     endTime:
       isComplete && !forceBackgroundPending ? block.updatedAt : undefined,
+    ...(answerTimestamp !== undefined ? { answerTimestamp } : {}),
     ...(isCancelledStatus(block.status) ? { wasCancelled: true } : {}),
     ...(content ? { content } : {}),
     sourceBlockIds: [block.id],

@@ -41,6 +41,7 @@ import {
 } from './pr-watch-config.js';
 import {
   PR_WATCH_MAX_CHECK_LIST,
+  PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
   type PrWatchEvalState,
 } from './pr-watch-evaluator.js';
 
@@ -141,6 +142,7 @@ export interface PrWatchState {
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True whenever earlier review threads exist outside the sampled window. */
   unresolvedReviewThreadsTruncated?: true;
   evalState?: PrWatchEvalState;
   endedWatch?: PrWatchEvalState;
@@ -644,6 +646,46 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
   ) {
     return null;
   }
+  if (
+    raw.verificationFailureReportedHeadSha !== undefined &&
+    !isSafeText(raw.verificationFailureReportedHeadSha, 64)
+  ) {
+    return null;
+  }
+  if (
+    raw.verificationFailureReportedHeads !== undefined &&
+    (!isStringArray(
+      raw.verificationFailureReportedHeads,
+      PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
+    ) ||
+      !raw.verificationFailureReportedHeads.every((head) =>
+        isSafeText(head, 64),
+      ))
+  ) {
+    return null;
+  }
+  let verification: PrWatchEvalState['verification'];
+  if (raw.verification === null) {
+    verification = null;
+  } else if (raw.verification !== undefined) {
+    if (typeof raw.verification !== 'object' || Array.isArray(raw.verification))
+      return null;
+    const v = raw.verification;
+    if (
+      (v.status !== undefined && !isSafeText(v.status, 64)) ||
+      (v.headSha !== undefined && !isSafeText(v.headSha, 64)) ||
+      (v.verdict !== undefined && !isSafeText(v.verdict, 64)) ||
+      (v.summary !== undefined && !isSafeText(v.summary, 256))
+    ) {
+      return null;
+    }
+    verification = {
+      ...(v.status !== undefined ? { status: v.status } : {}),
+      ...(v.headSha !== undefined ? { headSha: v.headSha } : {}),
+      ...(v.verdict !== undefined ? { verdict: v.verdict } : {}),
+      ...(v.summary !== undefined ? { summary: v.summary } : {}),
+    };
+  }
   return {
     startedAt: raw.startedAt,
     ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
@@ -667,6 +709,20 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     conflicting: raw.conflicting,
     ...(raw.mergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
+      : {}),
+    ...(verification !== undefined ? { verification } : {}),
+    ...(raw.verificationFailureReportedHeadSha !== undefined
+      ? {
+          verificationFailureReportedHeadSha:
+            raw.verificationFailureReportedHeadSha,
+        }
+      : {}),
+    ...(raw.verificationFailureReportedHeads !== undefined
+      ? {
+          verificationFailureReportedHeads: [
+            ...raw.verificationFailureReportedHeads,
+          ],
+        }
       : {}),
   };
 }
@@ -943,8 +999,7 @@ export function parsePrWatchState(
   }
   if (
     state.unresolvedReviewThreadsTruncated !== undefined &&
-    (state.unresolvedReviewThreadsTruncated !== true ||
-      state.unresolvedReviewThreads === undefined)
+    state.unresolvedReviewThreadsTruncated !== true
   ) {
     return null;
   }

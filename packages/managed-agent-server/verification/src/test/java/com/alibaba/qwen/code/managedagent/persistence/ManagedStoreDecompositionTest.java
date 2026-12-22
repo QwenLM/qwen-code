@@ -126,7 +126,8 @@ class ManagedStoreDecompositionTest {
                 beginChildClose/8::REQUIRED:DEFAULT:false beginContextCompression/8::REQUIRED:DEFAULT:false contextCompressionState/2:-
                 contextCompressionStates/2:- contextCompressionRequest/3:- findContextCompressions/1:-
                 claimContextCompression/5::REQUIRED:DEFAULT:false requireContextCompressionCommit/3:- markContextCompressionSubmitted/2::REQUIRED:DEFAULT:false
-                settleContextCompression/5::REQUIRED:DEFAULT:false retryContextCompressionPreparation/3::REQUIRED:DEFAULT:false awaitContextCompression/5::REQUIRED:DEFAULT:false
+                settleContextCompression/5::REQUIRED:DEFAULT:false settleContextCompression/6::REQUIRED:DEFAULT:false
+                recordContextCompacted/4::REQUIRED:DEFAULT:false retryContextCompressionPreparation/3::REQUIRED:DEFAULT:false awaitContextCompression/5::REQUIRED:DEFAULT:false
                 completeCwdChangeOperation/5::REQUIRED:DEFAULT:false failCwdChangeOperation/6::REQUIRED:DEFAULT:false beginTaskCancelOperation/6::REQUIRED:DEFAULT:false
                 findDeliverableTaskCancels/1:- findParkedOperations/1:- settleParkedOperation/3::REQUIRED:DEFAULT:false
                 turnInputAcceptance/3:-
@@ -147,19 +148,19 @@ class ManagedStoreDecompositionTest {
                 findTranscriptEvents/4:- findMessagePage/5:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true findMessagePage/6:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageHandoffPage/4:managedAgentTransactionManager:REQUIRED:REPEATABLE_READ:true
                 findMessageCoveredSequences/2:- findReplayWindow/2:- findReplayFloorTargets/1:-
-                advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3::REQUIRED:READ_COMMITTED:false
+                advanceReplayFloor/3::REQUIRED:DEFAULT:false findMaterializationTargets/1:- materializeNextBatch/3:-
                 deferMaterializationTarget/2::REQUIRED:READ_COMMITTED:false findDispatchable/1:- findRuntimeRecoveryParked/1:- databaseNow/0:- findLeasedTurn/3:- isHarnessSettledPrompt/3:-
                 claimTurn/5::REQUIRED:READ_COMMITTED:false renewTurn/5:- releaseTurnLease/4:-
                 markTurnRecoveryBlocked/6::REQUIRED:DEFAULT:false markTurnFailureRecovery/5::REQUIRED:DEFAULT:false requestRecoveryRecheck/3::REQUIRED:DEFAULT:false
                 parkTurnForRuntimeRecovery/6::REQUIRED:DEFAULT:false parkTurnForAction/4::REQUIRED:DEFAULT:false deferTurnRetry/5::REQUIRED:DEFAULT:false scheduleTurnRetry/6::REQUIRED:DEFAULT:false
                 bindHarness/5::REQUIRED:DEFAULT:false bindSessionHarness/3::REQUIRED:DEFAULT:false bindRecoveredHarness/6::REQUIRED:DEFAULT:false markSubmissionAttempted/4:-
                 withdrawSubmissionAttempted/4::REQUIRED:DEFAULT:false recordAdmission/6::REQUIRED:DEFAULT:false recordAdmissionHandOff/8::REQUIRED:DEFAULT:false adoptIngestAdmission/8::REQUIRED:DEFAULT:false recordStreamHandOff/7::REQUIRED:DEFAULT:false findPullHeldCancels/1:- paceHeldCancel/4::REQUIRED:DEFAULT:false recordRecoveryAdmission/8::REQUIRED:DEFAULT:false
-                retractContinuationOutput/6::REQUIRED:DEFAULT:false retractHarnessTurnOutput/7::REQUIRED:DEFAULT:false retractHarnessTurnOutput/10::REQUIRED:DEFAULT:false retractHarnessTurnOutput/11::REQUIRED:DEFAULT:false
-                recordHarnessEvents/6::REQUIRED:DEFAULT:false cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
+                retractContinuationOutput/6:- retractHarnessTurnOutput/7:- retractHarnessTurnOutput/10:- retractHarnessTurnOutput/11:-
+                recordHarnessEvents/6:- cancelUnadmittedTurn/4::REQUIRED:DEFAULT:false cancelBeforeAdmission/4::REQUIRED:DEFAULT:false
                 failTurn/6::REQUIRED:DEFAULT:false failWorktreeInitialTurns/3::REQUIRED:DEFAULT:false failRecoveryBlockedTurn/5::REQUIRED:DEFAULT:false
                 appendPublicEventIfAbsent/7::REQUIRED:DEFAULT:false appendPublicEventsIfAbsent/3::REQUIRED:DEFAULT:false appendLiveSessionEventIfAbsent/5::REQUIRED:DEFAULT:false findLastVisibleStatusBeforeDelete/2:-
                 mergeTurnPhaseTimings/4:-
-                turnPhaseTimings/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
+                turnPhaseTimings/0:- storeRows/0:- findTurnPhaseDiagnostics/3:- listTurnPhaseDiagnostics/2:-
                 findTurnPhaseDiagnosticsByPromptIds/3:-
                 requireSession/2:- readBinding/1:- insertSessionCommand/9::REQUIRED:DEFAULT:false
                 actionParkingMetrics/0:-
@@ -243,7 +244,7 @@ class ManagedStoreDecompositionTest {
                 "requireContextCompressionCommit/3:-", "findDeliverableTaskCancels/1:-",
                 "findParkedOperations/1:-", "turnInputAcceptance/3:-",
                 "findOperation/3:-", "findTurnCommandOperation/3:-", "findDeliverableOperations/1:-",
-                "turnPhaseTimings/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
+                "turnPhaseTimings/0:-", "storeRows/0:-", "renewTurn/5:-", "releaseTurnLease/4:-",
                 "markSubmissionAttempted/4:-", "findTurnPhaseDiagnostics/3:-",
                 "listTurnPhaseDiagnostics/2:-", "findTurnPhaseDiagnosticsByPromptIds/3:-"));
     }

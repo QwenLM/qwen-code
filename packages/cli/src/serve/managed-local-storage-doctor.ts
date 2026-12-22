@@ -21,17 +21,20 @@ import {
 } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import path from 'node:path';
+import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
 const OWNER_FILE = 0o600;
-const STORAGE_META_FILE = 'storage-meta.json';
+export const STORAGE_META_FILE = 'storage-meta.json';
 const RESET_IN_PROGRESS_FILE = '.reset-in-progress.json';
 const BACKUPS_DIR = 'backups';
 const BACKUP_MANIFEST_FILE = 'backup-manifest.json';
 const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
 const MAX_DIAGNOSTIC_LOG_BYTES = 64 * 1024;
 const MAX_CONTROL_FILE_BYTES = 16 * 1024;
+const MAX_STORAGE_META_BYTES = 64 * 1024;
 
 const DISPLACED_DB_DIR_NAME_PATTERN = /^\.tmp-displaced-db-[a-zA-Z0-9-]+$/u;
 
@@ -336,17 +339,42 @@ async function ensurePrivateDirectory(directoryPath: string): Promise<void> {
   await chmod(directoryPath, OWNER_DIRECTORY);
 }
 
-async function resolveSafeDataDirectory(
+/**
+ * Read-only inspection for a recorded managed-local data directory. Returns
+ * undefined only when the path does not exist; symlinks, non-directories, and
+ * inspection errors are rejected.
+ */
+export async function inspectManagedLocalDataDirectory(
   dataDirectory: string,
-): Promise<string> {
+): Promise<string | undefined> {
   const resolved = path.resolve(dataDirectory);
-  const info = await lstat(resolved);
+  let info;
+  try {
+    info = await lstat(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(
       `Managed local data directory must be a non-symlink directory: ${resolved}`,
     );
   }
   return realpath(resolved);
+}
+
+async function resolveSafeDataDirectory(
+  dataDirectory: string,
+): Promise<string> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) {
+    throw new Error(
+      `Managed local data directory does not exist: ${path.resolve(dataDirectory)}`,
+    );
+  }
+  return canonical;
 }
 
 async function measureAndHashFile(
@@ -423,7 +451,9 @@ async function writeJsonAtomically(
   }
 }
 
-function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
+export function parseManagedLocalStorageMeta(
+  raw: unknown,
+): ManagedLocalStorageMeta | undefined {
   if (!isObjectRecord(raw) || raw['schemaVersion'] !== 1) {
     return undefined;
   }
@@ -480,23 +510,64 @@ function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
   return meta;
 }
 
+export interface ManagedLocalStorageState {
+  canonicalDataDirectory: string;
+  meta?: ManagedLocalStorageMeta;
+  corrupt: boolean;
+  dbFiles: readonly string[];
+  binding?: { engine: 'h2' | 'mysql'; target?: string };
+}
+
+function corruptMetadataWithoutH2Error(canonicalDir: string): Error {
+  return new Error(
+    `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
+  );
+}
+
 export async function readManagedLocalStorageMeta(
   dataDirectory: string,
 ): Promise<{ meta?: ManagedLocalStorageMeta; corrupt: boolean }> {
   const metaPath = path.join(dataDirectory, STORAGE_META_FILE);
-  const exists = await assertNotSymlinkIfExists(metaPath);
-  if (!exists) {
-    return { meta: undefined, corrupt: false };
+  const missing = { meta: undefined, corrupt: false };
+  const corrupt = { meta: undefined, corrupt: true };
+  const symlinkErr = () =>
+    new Error(`Managed local storage refuses symbolic links: ${metaPath}`);
+  const regularErr = () =>
+    new Error(
+      `Managed local storage metadata must be a regular file: ${metaPath}`,
+    );
+
+  let opened;
+  try {
+    opened = await openNoFollowRegularFileForRead(metaPath);
+  } catch {
+    return corrupt;
+  }
+  if (!opened.ok) {
+    if (opened.kind === 'missing') return missing;
+    if (opened.kind === 'symlink') throw symlinkErr();
+    if (opened.kind === 'unverifiable') {
+      throw new Error(
+        `Managed local storage metadata file identity cannot be verified: ${metaPath}`,
+      );
+    }
+    throw regularErr();
   }
   try {
-    const parsed = JSON.parse(await readFile(metaPath, 'utf8'));
-    const meta = parseStorageMeta(parsed);
-    if (!meta) {
-      return { meta: undefined, corrupt: true };
+    if (opened.stat.size > MAX_STORAGE_META_BYTES) return corrupt;
+    const buf = Buffer.alloc(MAX_STORAGE_META_BYTES + 1);
+    try {
+      const offset = await readRangeAsync(opened.handle, buf, buf.length, 0);
+      if (offset > MAX_STORAGE_META_BYTES) return corrupt;
+      const meta = parseManagedLocalStorageMeta(
+        JSON.parse(buf.subarray(0, offset).toString('utf8')),
+      );
+      return meta ? { meta, corrupt: false } : corrupt;
+    } catch {
+      return corrupt;
     }
-    return { meta, corrupt: false };
-  } catch {
-    return { meta: undefined, corrupt: true };
+  } finally {
+    await opened.handle.close().catch(() => {});
   }
 }
 
@@ -999,9 +1070,7 @@ async function checkInterruptedDatabaseSwap(
     );
   }
   if (dbFiles.length === 0 && corruptMetadata) {
-    throw new Error(
-      `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
-    );
+    throw corruptMetadataWithoutH2Error(canonicalDir);
   }
   if (dbFiles.length > 0) {
     for (const stale of displaced) {
@@ -1179,6 +1248,87 @@ async function persistManagedLocalMySqlBinding(
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
 }
 
+function isManagedLocalH2Storage(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): boolean {
+  return dbFiles.length > 0 || meta?.databaseEngine === 'h2';
+}
+
+function inferManagedLocalStorageBinding(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): ManagedLocalStorageState['binding'] {
+  if (meta?.databaseEngine === 'mysql') {
+    const target = meta.databaseTarget?.trim() || undefined;
+    return { engine: 'mysql', ...(target ? { target } : {}) };
+  }
+  return isManagedLocalH2Storage(meta, dbFiles) ? { engine: 'h2' } : undefined;
+}
+
+function assertManagedLocalMySqlStorageCompatible(
+  canonical: string,
+  dbFiles: readonly string[],
+  meta: ManagedLocalStorageMeta | undefined,
+  corrupt: boolean,
+  databaseTarget: string,
+): void {
+  if (isManagedLocalH2Storage(meta, dbFiles)) {
+    throw new Error(
+      `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
+    );
+  }
+  if (corrupt) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
+    );
+  }
+  if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
+    );
+  }
+  if (
+    meta?.databaseEngine === 'mysql' &&
+    meta.databaseTarget !== databaseTarget
+  ) {
+    throw new Error(
+      `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
+    );
+  }
+}
+
+export async function inspectManagedLocalStorageState(
+  dataDirectory: string,
+): Promise<ManagedLocalStorageState | undefined> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) return undefined;
+  const dbFiles = await listDatabaseRegularFiles(canonical);
+  const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
+  const binding = inferManagedLocalStorageBinding(meta, dbFiles);
+  if (!binding && corrupt) throw corruptMetadataWithoutH2Error(canonical);
+  return {
+    canonicalDataDirectory: canonical,
+    ...(meta ? { meta } : {}),
+    corrupt,
+    dbFiles,
+    ...(binding ? { binding } : {}),
+  };
+}
+
+export function checkManagedLocalMySqlRestartCompatibility(
+  state: ManagedLocalStorageState,
+  databaseTarget: string,
+): void {
+  assertManagedLocalMySqlStorageCompatible(
+    state.canonicalDataDirectory,
+    state.dbFiles,
+    state.meta,
+    state.corrupt,
+    databaseTarget,
+  );
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1200,29 +1350,13 @@ export async function prepareManagedLocalStorageForStartup(
         'Managed local MySQL startup preparation requires a database target binding.',
       );
     }
-    if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
-      throw new Error(
-        `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
-      );
-    }
-    if (corrupt) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
-      );
-    }
-    if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
-      );
-    }
-    if (
-      meta?.databaseEngine === 'mysql' &&
-      meta.databaseTarget !== options.databaseTarget
-    ) {
-      throw new Error(
-        `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${options.databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
-      );
-    }
+    assertManagedLocalMySqlStorageCompatible(
+      canonical,
+      dbFiles,
+      meta,
+      corrupt,
+      options.databaseTarget,
+    );
     await persistManagedLocalMySqlBinding(
       canonical,
       meta,

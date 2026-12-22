@@ -24,9 +24,10 @@ import {
 import type { ManagedExtensionPin } from './managed-extension-package.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
+import { v7 as uuidv7 } from 'uuid';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
@@ -1069,7 +1070,8 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     const maxBytes = managedSessionInlineResourceBytes(safeKind);
     const bytes = Buffer.from(source);
     const ref: ManagedSessionDurableRef = {
-      resourceId: resourceId ?? randomUUID(),
+      // Time-ordered, so the global resource-id index appends instead of scattering.
+      resourceId: resourceId ?? uuidv7(),
       kind: safeKind,
       schemaVersion: 1,
       byteLength: bytes.byteLength,
@@ -2364,17 +2366,23 @@ class ManagedSessionStoreHttpClient {
         reacquiring = false;
       }
       await this.ensureWriter();
-      const grant = this.requireGrant();
       const leaseMillis = this.leaseMs();
-      const renewed = parseWriterGrant(
-        await this.json('/writers:renew', 'POST', {
+      const [grant, renewed] = await this.batches.alone(async () => {
+        // The authority settles its own lost commits before a renewal, but
+        // not a batch flushed outside it.
+        const pending = this.pendingAppend;
+        if (pending?.batch !== undefined && !pending.batchCarriesAppend)
+          await this.settleAppend();
+        const grant = this.requireGrant();
+        const reply = await this.json('/writers:renew', 'POST', {
           workspaceId: this.sessionKey.workspaceId,
           writerId: this.writerId,
           writerGeneration: grant.writerGeneration,
           leaseMillis,
           activation,
-        }),
-      );
+        });
+        return [grant, parseWriterGrant(reply)] as const;
+      });
       if (
         renewed.writerGeneration !== grant.writerGeneration ||
         renewed.journalRevision !== grant.journalRevision ||
@@ -2389,6 +2397,7 @@ class ManagedSessionStoreHttpClient {
       this.scheduleRenewal();
       return renewed.activationLease;
     } catch (error) {
+      if (error instanceof ManagedSessionAppendUnsettledError) throw error;
       if (
         error instanceof ManagedSessionStoreHttpError &&
         ((error.status === 409 &&
@@ -2643,8 +2652,13 @@ class ManagedSessionStoreHttpClient {
       }
       throw error;
     }
-    while (this.batches.pendingFlush !== undefined)
-      await this.batches.pendingFlush;
+    // A batch that was on its way may have left its outcome unknown.
+    for (;;) {
+      if (this.pendingAppend !== undefined) await this.settleAppend();
+      const flush = this.batches.pendingFlush;
+      if (flush === undefined) break;
+      await flush;
+    }
     const grant = this.batches.projectedGrant();
     const body = await this.commitBody(records, grant, parsed);
     const {
@@ -2920,13 +2934,17 @@ class ManagedSessionStoreHttpClient {
           this.batches.restore(pending);
           return 'absent';
         }
-        if (pending.batch !== undefined)
-          return this.batches.settleLanded(
+        if (pending.batch !== undefined) {
+          await this.batches.settleLanded(
             pending.batch,
             pending.baseRevision,
             head,
             parseStoredTransaction,
           );
+          // Held commits sent ahead of the caller's commit: that commit was
+          // never sent, so its caller must submit it again.
+          return pending.batchCarriesAppend ? 'landed' : 'absent';
+        }
         if (
           pending.descriptor === undefined ||
           head.journalRevision !== pending.baseRevision + 1
@@ -3528,7 +3546,7 @@ class ManagedSessionStoreHttpClient {
   async publishToolResult(
     kind: string,
     source: Buffer,
-    resourceId: string = randomUUID(),
+    resourceId: string = uuidv7(),
   ): Promise<ManagedSessionDurableRef> {
     const limit = HOSTED_TOOL_RESULT_RESOURCE_LIMITS[kind];
     if (

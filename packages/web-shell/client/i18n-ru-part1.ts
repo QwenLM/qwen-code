@@ -443,7 +443,7 @@ export const RU_PART1: Record<
   'managed.permissionRules.description':
     'Правила принадлежат этому разговору. Редактируйте в простое. Запрет имеет приоритет, а явное «Спрашивать» всегда требует вашего одобрения, в том числе в YOLO.',
   'managed.permissionRules.syntax':
-    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 32 в каждом списке и 64 всего.',
+    'Одно правило в строке: Read, Bash(git status*), WebFetch(domain:example.com) или mcp__server__tool. Правила путей не поддерживаются. До 64 в «Разрешить», по 32 в «Спрашивать» и «Запретить» и 64 всего.',
   'managed.permissionRules.allow': 'Разрешить',
   'managed.permissionRules.ask': 'Спрашивать каждый раз',
   'managed.permissionRules.deny': 'Запретить',

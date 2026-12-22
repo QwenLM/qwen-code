@@ -425,19 +425,21 @@ export function allowOriginCors(
       const exposeAcpHeaders =
         listener.kind === 'remote-access' ||
         options?.includeAcpHeaders === true;
-      res.setHeader(
-        'Access-Control-Allow-Headers',
-        exposeAcpHeaders
-          ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
-          : allowedHeaders,
-      );
+      let allow = exposeAcpHeaders
+        ? `${allowedHeaders}, Acp-Connection-Id, Acp-Session-Id`
+        : allowedHeaders;
+      if (/^\/workspaces\/[^/]+\/session-imports\/?$/.test(req.path)) {
+        allow += ', Idempotency-Key';
+      }
+      res.setHeader('Access-Control-Allow-Headers', allow);
       res.setHeader('Access-Control-Max-Age', maxAgeSeconds);
-      res.setHeader(
-        'Access-Control-Expose-Headers',
-        exposeAcpHeaders
-          ? `${exposedHeaders}, Acp-Connection-Id`
-          : exposedHeaders,
-      );
+      let expose = exposeAcpHeaders
+        ? `${exposedHeaders}, Acp-Connection-Id`
+        : exposedHeaders;
+      if (/^\/workspaces\/[^/]+\/session\/[^/]+\/bundle\/?$/.test(req.path)) {
+        expose += ', Content-Disposition';
+      }
+      res.setHeader('Access-Control-Expose-Headers', expose);
       if (
         req.method === 'OPTIONS' &&
         (req.headers['access-control-request-method'] ||

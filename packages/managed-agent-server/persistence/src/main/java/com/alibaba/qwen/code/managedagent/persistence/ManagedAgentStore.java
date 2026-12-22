@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublisher;
 import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
@@ -118,7 +119,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             JdbcJournalPacks journalPacks, ManagedTracer tracer, ActionParkingMetrics actionParkingMetrics) {
         this(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules, worktreeFiles,
                 creationSkills, extensionPackages, lifecycle, definitions, sessionWorktrees, configRecords,
-                modelConfigs, journalPacks, tracer, actionParkingMetrics, null);
+                modelConfigs, journalPacks, tracer, actionParkingMetrics, null, null);
     }
 
     @Autowired
@@ -130,10 +131,12 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
             @Nullable JdbcSessionWorktreeStore sessionWorktrees,
             @Lazy @Nullable ManagedExtensionRecordReader configRecords, ManagedSessionModelConfigs modelConfigs,
             @Nullable JdbcJournalPacks journalPacks, @Nullable ManagedTracer tracer, @Nullable ActionParkingMetrics actionParkingMetrics,
-            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager) {
+            @Qualifier("managedAgentTransactionManager") @Nullable PlatformTransactionManager transactionManager,
+            @Nullable ToolPublicationObjectStore objects) {
         this(new ManagedStoreAssembly(jdbc, objectMapper, clock, eventPublisher, workspaces, properties, harnessRules,
                 worktreeFiles, creationSkills, extensionPackages, lifecycle, definitions,
-                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics, transactionManager));
+                sessionWorktrees, configRecords, modelConfigs, journalPacks, tracer, actionParkingMetrics,
+                transactionManager, objects));
     }
 
     private ManagedAgentStore(ManagedStoreAssembly assembly) {
@@ -438,6 +441,31 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
 
     @Override
     @Transactional
+    public boolean settleContextCompression(OperationRecord operation, String owner, String outcome,
+            Long revision, String failureCode, Map<String, Object> contextCompression) {
+        boolean recordsCompaction = contextCompression != null && "compressed".equals(outcome) && revision != null;
+        if (recordsCompaction) {
+            // Keep the Session -> operation lock order shared by lifecycle admission.
+            storeRows().requireSessionForUpdate(operation.tenantId(), operation.sessionId());
+        }
+        boolean settled = executionOperations.settleContextCompression(operation, owner, outcome, revision, failureCode);
+        if (settled && recordsCompaction) {
+            recordContextCompacted(operation.tenantId(), operation.sessionId(), revision, contextCompression);
+        }
+        return settled;
+    }
+
+    @Override
+    @Transactional
+    public void recordContextCompacted(String tenantId, String sessionId,
+            long compactionRevision, Map<String, Object> contextCompression) {
+        appendPublicEventIfAbsent(tenantId, sessionId, null, "context.compacted",
+                ContextCompactionProjection.eventData(compactionRevision, contextCompression),
+                false, "context.compacted:" + compactionRevision);
+    }
+
+    @Override
+    @Transactional
     public void retryContextCompressionPreparation(OperationRecord operation, String owner, long retryAt) {
         executionOperations.retryContextCompressionPreparation(operation, owner, retryAt);
     }
@@ -626,7 +654,7 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         return messageProjection.advanceReplayFloor(tenantId, sessionId, floorSequence);
     }
 
-    @Transactional(isolation = Isolation.READ_COMMITTED)
+    // Programmatically transactional (READ_COMMITTED) so OSS GET/PUT runs outside the lock.
     public MaterializationResult materializeNextBatch(String tenantId, String sessionId, int limit) {
         return messageProjection.materializeNextBatch(tenantId, sessionId, limit);
     }
@@ -760,30 +788,26 @@ public class ManagedAgentStore extends ManagedAgentReadEntries implements AgentS
         turnExecution.recordRecoveryAdmission(tenantId, sessionId, turnId, owner, expectedTurnEventEpoch, expectedSessionEventEpoch, eventEpoch, lastEventId);
     }
 
-    @Transactional
+    // Programmatically transactional so turn-text rebuild OSS GET/PUT runs outside row locks.
     public void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
             String eventEpoch) {
         turnExecution.retractContinuationOutput(tenantId, sessionId, turnId, owner, harnessBootId, eventEpoch);
     }
 
-    @Transactional
     public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId) {
         turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, null, null, null, null);
     }
 
-    @Transactional
     public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId, String sourceBootId, String sourceEventEpoch, Long throughSourceId) {
         turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId, null);
     }
 
     @Override
-    @Transactional
     public void retractHarnessTurnOutput(String tenantId, String sessionId, String turnId, String owner, String eventEpoch, long fromSourceId, long retractionSourceId, String sourceBootId, String sourceEventEpoch, Long throughSourceId, @Nullable String messageId) {
         turnExecution.retractHarnessTurnOutput(tenantId, sessionId, turnId, owner, eventEpoch, fromSourceId, retractionSourceId, sourceBootId, sourceEventEpoch, throughSourceId, messageId);
     }
 
-    @Transactional
     public void recordHarnessEvents(String tenantId, String sessionId,
             String turnId, String owner, String eventEpoch,
             List<HarnessEvent> events) {

@@ -598,8 +598,16 @@ describe('InboxAgent Copilot UI', () => {
     click(btn('Analyze'));
     await screen.findByTestId('inbox-agent-action-plan');
 
-    // Executable list paginates at 20 with step-bounded Show more while Approve counts all 45
+    // Executable list paginates at 20 with step-bounded Show more while Approve and Select all cover all 45
     expect(screen.getAllByTestId(/^inbox-action-item-/)).toHaveLength(20);
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (45)',
+    );
+    click(cb('ex-0'));
+    expect(byId('inbox-agent-approve-run').textContent).toBe(
+      'Approve & run (44)',
+    );
+    click(selAll());
     expect(byId('inbox-agent-approve-run').textContent).toBe(
       'Approve & run (45)',
     );
@@ -799,9 +807,9 @@ describe('InboxAgent Copilot UI', () => {
     expect(qId('inbox-group-more-human-0')).toBeNull();
   });
 
-  it('chunks Approve & run requests into <=100 actionIds and preserves remaining selection on chunk failure', async () => {
+  it('chunks Approve & run requests into <=100 actionIds, stops on mid-sequence chunk failure, and preserves remaining selection', async () => {
     const client = mkClient();
-    const exec125 = Array.from({ length: 125 }, (_, i) =>
+    const exec225 = Array.from({ length: 225 }, (_, i) =>
       mkAct({
         actionId: `bulk-${i}`,
         eventId: `ev-bulk-${i}`,
@@ -810,11 +818,11 @@ describe('InboxAgent Copilot UI', () => {
       }),
     );
     client.analyzeInbox.mockResolvedValueOnce(
-      mkAnalysis({ events: [], actions: exec125, groups: [] }),
+      mkAnalysis({ events: [], actions: exec225, groups: [] }),
     );
     client.executeInboxActions
       .mockResolvedValueOnce({
-        results: exec125.slice(0, 100).map((a, i) =>
+        results: exec225.slice(0, 100).map((a, i) =>
           mkAudit({
             executionId: `ex-bulk-${i}`,
             actionId: a.actionId,
@@ -828,13 +836,14 @@ describe('InboxAgent Copilot UI', () => {
     render(wrap(client, mkInit({ defaultModelId: 'model-a' })));
     click(btn('Analyze'));
     const approve = await screen.findByTestId('inbox-agent-approve-run');
-    expect(approve.textContent).toBe('Approve & run (125)');
+    expect(approve.textContent).toBe('Approve & run (225)');
     click(approve);
     await waitFor(() =>
       expect(screen.getByRole('alert').textContent).toContain(
         'Execution failed',
       ),
     );
+    // Chunk 1 (100) succeeded, chunk 2 (100) rejected, chunk 3 (25) was never dispatched
     expect(client.executeInboxActions).toHaveBeenCalledTimes(2);
     expect(
       (client.executeInboxActions.mock.calls[0]?.[0] as { actionIds: string[] })
@@ -843,8 +852,8 @@ describe('InboxAgent Copilot UI', () => {
     expect(
       (client.executeInboxActions.mock.calls[1]?.[0] as { actionIds: string[] })
         .actionIds,
-    ).toHaveLength(25);
-    // First 100 succeeded & deselected; remaining 25 stay selected for retry
-    expect(approve.textContent).toBe('Approve & run (25)');
+    ).toHaveLength(100);
+    // First 100 succeeded & deselected; remaining 125 (failed chunk 2 + undispatched chunk 3) stay selected
+    expect(approve.textContent).toBe('Approve & run (125)');
   });
 });
