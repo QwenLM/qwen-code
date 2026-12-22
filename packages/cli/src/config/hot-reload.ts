@@ -254,7 +254,6 @@ export function registerMcpHotReload(
     // #4615.
     // Not filtered by the exclusion list: the event is a name-less nudge, so
     // suppressing it would also stop the dialog from dropping a stale entry.
-    // `useMcpApproval`'s `computePending` skips disabled servers itself.
     const promptable = getPromptableMcpServers(next, cwd);
 
     // Push the admission lists BEFORE reconcile — the discovery pass inside

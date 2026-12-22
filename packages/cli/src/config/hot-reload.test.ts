@@ -505,9 +505,15 @@ describe('registerMcpHotReload', () => {
   // `recomputeMcpGating` unions the launch-flag names back in, like
   // `cliAllowedMcpServerNames` on the allow side above, so an unrelated
   // settings edit neither drops the exclusion nor reconciles.
-  it('a settings edit keeps a boot --disable-mcp-server exclusion without reconciling', async () => {
+  it.each([
+    ['a settings edit keeps a boot --disable-mcp-server exclusion', {}],
+    [
+      'a name in both mcp.excluded and --disable-mcp-server is de-duplicated',
+      { excluded: ['a'] },
+    ],
+  ])('%s and does not reconcile', async (_label, mergedMcp) => {
     // Gating mimics `qwen --disable-mcp-server a`: boot populated the exclude
-    // set while settings carry no `mcp.excluded` at all.
+    // set.
     const fc = makeFakeConfig(cwd, {
       settingsMcp: { a: { command: 'a' } },
       gating: { excluded: ['a'] },
@@ -516,22 +522,7 @@ describe('registerMcpHotReload', () => {
     registerMcpHotReload(watcher, settings, fc.config, undefined);
 
     merged.mcpServers = { a: { command: 'a' } };
-    await listener([]);
-
-    expect(fc.setExcludedMcpServers).not.toHaveBeenCalled();
-    expect(fc.reinitializeMcpServers).not.toHaveBeenCalled();
-  });
-
-  it('a name in both mcp.excluded and --disable-mcp-server is de-duplicated and does not reconcile', async () => {
-    const fc = makeFakeConfig(cwd, {
-      settingsMcp: { a: { command: 'a' } },
-      gating: { excluded: ['a'] },
-      bootExcluded: ['a'],
-    });
-    registerMcpHotReload(watcher, settings, fc.config, undefined);
-
-    merged.mcpServers = { a: { command: 'a' } };
-    merged.mcp = { excluded: ['a'] };
+    merged.mcp = mergedMcp;
     await listener([]);
 
     expect(fc.setExcludedMcpServers).not.toHaveBeenCalled();
