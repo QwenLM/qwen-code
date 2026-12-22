@@ -421,7 +421,91 @@ describe('local Managed model catalog', () => {
 
     subscriptionSessionState.signedIn = true;
     const result = loadManagedLocalModels();
-    expect(result.models).toEqual([{ modelId: 'sub-chat', label: 'Sub Chat' }]);
+    expect(result.models).toEqual([
+      {
+        modelId: 'sub-chat',
+        label: 'Sub Chat',
+        reasoningEfforts: ['low', 'medium', 'xhigh'],
+      },
+    ]);
     expect(result.defaultModelId).toBe('sub-chat');
+  });
+
+  it('derives reasoningEfforts only for tiered reasoning models and omits them for toggle-only, non-reasoning, or disabled routes', () => {
+    const merged = {
+      security: { auth: { selectedType: 'openai' } },
+      modelProviders: {
+        openai: [
+          { id: 'gpt-5.4', name: 'GPT 5.4' },
+          {
+            id: 'gpt-5.4-disabled',
+            name: 'GPT 5.4 Disabled',
+            generationConfig: { reasoning: false },
+          },
+          { id: 'qwen4-max', name: 'Qwen4 Max' },
+          { id: 'qwen3.5-plus', name: 'Qwen 3.5 Plus' },
+          { id: 'qwen3-coder-plus', name: 'Qwen 3 Coder Plus' },
+          {
+            id: 'custom-tiered',
+            name: 'Custom Tiered',
+            capabilities: {
+              reasoning: {
+                profile: 'openai-effort',
+                efforts: ['low', 'high'],
+                defaultEffort: 'high',
+              },
+            },
+          },
+        ],
+        anthropic: [
+          { id: 'claude-opus-4-7', name: 'Claude Opus 4.7' },
+          { id: 'claude-opus-4-5', name: 'Claude Opus 4.5' },
+        ],
+        gemini: [{ id: 'gemini-4-neon', name: 'Gemini 4 Neon' }],
+      },
+    };
+    vi.mocked(loadSettings).mockReturnValue({ merged } as unknown as ReturnType<
+      typeof loadSettings
+    >);
+
+    const byId = new Map(
+      loadManagedLocalModels().models.map((entry) => [entry.modelId, entry]),
+    );
+    expect(byId.get('gpt-5.4')?.reasoningEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ]);
+    expect(byId.get('gpt-5.4-disabled')).not.toHaveProperty('reasoningEfforts');
+    expect(byId.get('qwen4-max')?.reasoningEfforts).toEqual([
+      'low',
+      'high',
+      'xhigh',
+    ]);
+    expect(byId.get('qwen3.5-plus')).not.toHaveProperty('reasoningEfforts');
+    expect(byId.get('qwen3-coder-plus')).not.toHaveProperty('reasoningEfforts');
+    expect(byId.get('custom-tiered')?.reasoningEfforts).toEqual([
+      'low',
+      'high',
+    ]);
+    expect(byId.get('claude-opus-4-7')?.reasoningEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+      'max',
+    ]);
+    expect(byId.get('claude-opus-4-5')?.reasoningEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+    ]);
+    expect(byId.get('gemini-4-neon')?.reasoningEfforts).toEqual([
+      'low',
+      'medium',
+      'high',
+      'xhigh',
+    ]);
   });
 });

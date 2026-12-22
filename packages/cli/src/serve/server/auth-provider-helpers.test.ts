@@ -42,7 +42,16 @@ describe('custom service model purpose', () => {
       }),
     ).toMatchObject({ ok: true });
   });
-  it.each(['voice', 'image'])(
+  it.each(['dashscope-video', 'openai-videos'])(
+    'preserves the selected %s protocol',
+    (videoProtocol) => {
+      const advancedConfig = { purpose: 'video', videoProtocol };
+      expect(
+        parseAuthProviderInstallRequest({ ...request, advancedConfig }),
+      ).toMatchObject({ ok: true, value: { advancedConfig } });
+    },
+  );
+  it.each(['voice', 'image', 'auxiliary'])(
     'accepts %s and preserves it in the setup inputs',
     (purpose) => {
       expect(
@@ -54,9 +63,14 @@ describe('custom service model purpose', () => {
     },
   );
   it.each([
+    { advancedConfig: { purpose: 'video' } },
+    { advancedConfig: { purpose: 'video', videoProtocol: 'unknown' } },
     { modelIds: [], advancedConfig: { purpose: 'image' } },
     { modelIds: undefined, advancedConfig: { purpose: 'image' } },
     { advancedConfig: { purpose: 'unknown' } },
+    { modelIds: [], advancedConfig: { purpose: 'auxiliary' } },
+    { baseUrl: undefined, advancedConfig: { purpose: 'auxiliary' } },
+    { providerId: 'minimax', advancedConfig: { purpose: 'auxiliary' } },
     { providerId: 'minimax', advancedConfig: { purpose: 'image' } },
     { protocol: 'anthropic', advancedConfig: { purpose: 'voice' } },
     { modelIds: ['chat-model'], advancedConfig: { purpose: 'voice' } },

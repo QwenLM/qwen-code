@@ -237,6 +237,15 @@ export const RU_PART5: Record<
   'auth.purpose.chat': 'Диалог',
   'auth.purpose.chatHint':
     'Использовать этого провайдера для диалога. Текущая модель сохраняется, если она есть в конфигурации.',
+  'auth.purpose.video': 'Генерация видео',
+  'auth.purpose.videoHint':
+    'Выберите протокол видео, поддерживаемый этим HTTPS-адресом.',
+  'auth.videoProtocol': 'Протокол видео',
+  'auth.videoBaseUrl.dashscope-video':
+    'Укажите базовый URL API, например https://example.com/api/v1. Путь video-synthesis добавится автоматически.',
+  'auth.videoBaseUrl.openai-videos':
+    'Укажите базовый URL API, например https://example.com/v1, без /videos.',
+  'model.setVideo': 'Выбрать видеомодель',
   'auth.purpose.image': 'Генерация изображений',
   'auth.purpose.voice': 'Голосовая транскрипция',
   'auth.purpose.realtime': 'Живой голос',

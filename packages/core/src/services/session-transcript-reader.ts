@@ -218,6 +218,7 @@ import {
   type BranchPointRecord,
 } from './branch-points.js';
 import {
+  beginTurnProjectionWarm,
   getPersistedTranscriptIndexCacheMinBytes,
   isPersistedTranscriptIndexCacheDisabled,
   lookupPersistedTranscriptIndex,
@@ -292,6 +293,8 @@ import {
 } from './session-transcript-build-semaphore.js';
 import {
   hasColdNativeSelectAccess,
+  isColdNativeSelectAccessSuppressed,
+  noteColdNativeAdmissionRefusal,
   noteColdNativeIndexRefusal,
   noteColdNativeRestoreAndWarm,
   noteColdNativeSelectAccess,
@@ -3306,6 +3309,9 @@ async function canUseColdNativeSelect(
   ) {
     return false;
   }
+  // A prefix would keep rebuilding the same rejected index after an append.
+  if (isColdNativeSelectAccessSuppressed(filePath, fileIdentity, now))
+    return true;
   if (findExtendableBaseIndex(filePath, fileIdentity, snapshotSize, now))
     return false;
   if (
@@ -3409,6 +3415,7 @@ async function getCachedIndexOnce(params: {
     }
   };
   const task = createSharedAbortableTask(async (taskSignal) => {
+    let finishWarm: (() => Promise<void>) | undefined;
     try {
       const diskEligible =
         params.allowPersistedIndexCache === true &&
@@ -3491,6 +3498,21 @@ async function getCachedIndexOnce(params: {
               `index disk cache prefix base ${key} baseSize=${diskLookup.base.index.snapshotSize}`,
             );
           }
+          // Advertise the actual cold build, including one started by a
+          // foreground reader before the warm timer fires. Debounced writes
+          // can outlive this task, so they cannot signal publication here.
+          if (
+            diskEligible &&
+            !effectiveBase &&
+            getPersistedTranscriptWriteDebounceMs() === 0 &&
+            hasColdNativeSelectAccess(params.filePath, params.fileIdentity)
+          ) {
+            finishWarm = await beginTurnProjectionWarm({
+              ...params,
+              runtimeBaseDir: params.runtimeBaseDir!,
+            });
+            taskSignal.throwIfAborted();
+          }
           params.onCacheState?.('miss');
           // Carry the same permit through prefix decode + buildIndex so queued
           // incremental requests do not accumulate decoded prefixes in memory.
@@ -3566,6 +3588,7 @@ async function getCachedIndexOnce(params: {
       // and the reclaim uses the length the signature was verified against
       // instead of a second stat that could fail or observe a newer file.
       let admittedOrHandledInMemory = false;
+      let admissionRefusedByBudget = false;
       if (indexCache.get(key)?.task !== owner.task) {
         noteAdmission('stale', value.byUuid.size);
         debugLogger.debug(`index cache skipped stale completion ${key}`);
@@ -3578,6 +3601,10 @@ async function getCachedIndexOnce(params: {
         if (byteSize > classBudget) {
           clearIfOwned();
           noteAdmission('budget_rejected_index', value.byUuid.size);
+          noteColdNativeAdmissionRefusal(params.filePath, params.fileIdentity, {
+            permanent: true,
+          });
+          admissionRefusedByBudget = true;
           debugLogger.debug(
             `index cache skipped oversized entry ${key} byteSize=${byteSize}`,
           );
@@ -3611,6 +3638,12 @@ async function getCachedIndexOnce(params: {
             ) {
               indexCache.delete(key);
               noteAdmission('budget_rejected_index', value.byUuid.size);
+              noteColdNativeAdmissionRefusal(
+                params.filePath,
+                params.fileIdentity,
+                { permanent: false, ttlMs: INDEX_CACHE_TTL_MS },
+              );
+              admissionRefusedByBudget = true;
               debugLogger.debug(
                 `index cache skipped byte-budget admission ${key} byteSize=${byteSize}`,
               );
@@ -3652,6 +3685,7 @@ async function getCachedIndexOnce(params: {
       if (
         !hydratedFromDisk &&
         diskEligible &&
+        !admissionRefusedByBudget &&
         value.projectedRecords === undefined
       ) {
         await persistTranscriptIndex({
@@ -3682,6 +3716,8 @@ async function getCachedIndexOnce(params: {
         }`,
       );
       throw error;
+    } finally {
+      if (finishWarm) await finishWarm();
     }
   }, clearIfOwned);
   owner.task = task;

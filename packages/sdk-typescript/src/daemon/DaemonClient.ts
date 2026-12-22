@@ -6806,8 +6806,14 @@ export class DaemonClient {
     return modelConfigRequests.updatePrimaryModelPrefs(this, patch);
   }
 
-  async modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.jsonRequest('/workspace/models', 'GET /workspace/models');
+  async modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.jsonRequest(
+      scene === 'video' ? '/workspace/models?scene=video' : '/workspace/models',
+      'GET /workspace/models',
+    );
   }
 
   /** @internal */
@@ -9618,8 +9624,14 @@ export class WorkspaceDaemonClient extends WorkspaceSessionHistory {
     return this.get('/image-models', 'GET /workspaces/:workspace/image-models');
   }
 
-  modelConfigurations(): Promise<{ models: DaemonModelConfiguration[] }> {
-    return this.get('/models', 'GET /workspaces/:workspace/models');
+  modelConfigurations(scene?: 'video'): Promise<{
+    models: DaemonModelConfiguration[];
+    modelCatalogWarning?: string;
+  }> {
+    return this.get(
+      scene === 'video' ? '/models?scene=video' : '/models',
+      'GET /workspaces/:workspace/models',
+    );
   }
 
   updateModelConfiguration(
