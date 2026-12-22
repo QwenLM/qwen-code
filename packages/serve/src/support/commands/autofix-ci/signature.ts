@@ -844,11 +844,29 @@ const LOCUS_EXTRACTORS: ReadonlyArray<(line: string) => string | null> = [
   },
   // TypeScript compiler: "src/file.ts(12,5): error TS2345: ..."
   (line) => {
-    if (!line.includes(': error TS')) return null;
-    const m = /^\s*([^\s()]+\.[cm]?tsx?)\(\d+,\d+\):\s*error\s+(TS\d+)/.exec(
-      line,
-    );
-    return m ? `tsc:${m[1]}:${m[2]}` : null;
+    const marker = ': error TS';
+    for (
+      let markerIdx = line.indexOf(marker);
+      markerIdx >= 0;
+      markerIdx = line.indexOf(marker, markerIdx + 1)
+    ) {
+      if (line[markerIdx - 1] !== ')') continue;
+      const digits = /^(\d+)/.exec(line.slice(markerIdx + marker.length));
+      if (!digits) continue;
+      const close = markerIdx - 1;
+      const open = line.lastIndexOf('(', close);
+      if (open < 0 || close - open > 64) continue;
+      if (!/^\d+,\d+$/.test(line.slice(open + 1, close))) continue;
+      let fileStart = open;
+      while (fileStart > 0 && !/[\s()]/.test(line[fileStart - 1]!)) {
+        fileStart--;
+      }
+      const file = line.slice(fileStart, open);
+      if (file && file.length <= 512 && /\.[cm]?tsx?$/.test(file)) {
+        return `tsc:${file}:TS${digits[1]}`;
+      }
+    }
+    return null;
   },
 ];
 

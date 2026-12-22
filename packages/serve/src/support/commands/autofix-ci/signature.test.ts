@@ -69,7 +69,7 @@ describe('autofix-ci signature & guardrails', () => {
       `job\t##[error]Process completed with exit code 1.|Run tests|step:run tests`,
       `job\t##[error]ENOSPC|Run tests|gh_error:enospc`,
       `job\t ❯ src/foo.test.ts:12:5\njob\t FAIL  src/foo.test.ts > suite > case|Run tests|test:src/foo.test.ts > suite > case`,
-      `job\t/home/runner/work/repo/src/index.ts(18,7): error TS2345: bad|tsc|tsc:index.ts:ts2345`,
+      `job\tnpm ERR! /home/runner/work/repo/src/index.ts(18,7): error TS2345: bad|tsc|tsc:index.ts:ts2345`,
       `job\tFAIL src/tmp/foo.test.ts > suite > case|Run tests|test:src/tmp/foo.test.ts > suite > case`,
     ].map((line) => line.split('|') as [string, string, string]);
     for (const [log, step, expected] of cases) {

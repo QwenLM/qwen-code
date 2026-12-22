@@ -69,7 +69,7 @@ CLI Helpers      `qwen autofix-ci probe | ci-log | rerun | prepare | publish | r
    - **过时抑制（Superseded）**：若旧提交上的红灯已被更新提交上的同 workflow 绿灯或更新 run 覆盖，直接忽略。
    - **并发取消过滤**：跳过非超时/非失败的 `cancelled` run。
    - **基建故障分类**：使用内置通用基建正则（runner 断连、磁盘耗尽、checkout RPC/TLS 传输错误、容器初始化失败、GitHub Actions runner 内部错误）叠加 `ciGuard.infraFailurePatterns` 检查失败 job 日志/步骤/annotations。当该 run 全部失败 job 均命中基建模式且 `runAttempt === 1` 且开启 `autoRerunInfra` 时，返回 `action: "rerun_infra"`；传入 `--apply-rerun`（或工具参数 `apply_rerun: true`）时直接执行单次 rerun 且不唤醒 LLM、不开 PR，而仅 `--gate` 会把它标记为可操作并唤醒任务。
-   - **规范化失败签名**：基于 `(workflow, job, 规范化故障定位)` 计算稳定 SHA-256 前缀（`sig12`），内建识别常见编译器/测试器诊断（Vitest/Jest、Pytest、Go test、Maven/JUnit、Cargo、TypeScript `TSxxxx`、ESLint），无法解析时确定性退化为 `workflow::job::failedStep`。提取故障定位前会先对每行日志做头尾截断，且 TypeScript 提取器使用行首锚定并预过滤 `: error TS`，保证面对超长单行日志仍为线性时间。
+   - **规范化失败签名**：基于 `(workflow, job, 规范化故障定位)` 计算稳定 SHA-256 前缀（`sig12`），内建识别常见编译器/测试器诊断（Vitest/Jest、Pytest、Go test、Maven/JUnit、Cargo、TypeScript `TSxxxx`、ESLint），无法解析时确定性退化为 `workflow::job::failedStep`。提取故障定位前会先对每行日志做头尾截断，且 TypeScript 提取器围绕 `: error TS` 做有界线性手工解析，保证面对超长单行日志仍为线性时间。
    - **本地 + 远端双去重**：
      - 检查本地状态文件（`autofix-ci-<branchSlug>-state.json`）中的在途锁、同签名退避冷却、单签名最大尝试次数与 `maxOpenFixPrs` 上限。
      - 扫描远端 open PR 列表，匹配分支前缀 `autofix-ci/` 或正文隐藏 HTML 标记 `<!-- qwen-autofix-ci:v1 sig=<sig12> ... -->`，防止团队多位开发者同时开启本地守护时重复开 PR。
