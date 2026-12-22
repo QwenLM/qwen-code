@@ -462,6 +462,10 @@ cat "${join(dir, 'commit-msg.txt')}"
 
       // Compare hitting GitHub's 300-file truncation limit must fail closed when local git fallback cannot fetch the commits.
       const truncated = runGateCheck({
+        gitScript: `#!/usr/bin/env bash
+if [[ "$1" == "fetch" ]]; then echo "simulated fetch failure" >&2; fi
+exit 1
+`,
         releaseSha: shaC,
         shaRuns: [
           mkRun(702, shaC, 'completed', 'success', '2026-12-21T01:02:00Z'),
@@ -482,7 +486,8 @@ cat "${join(dir, 'commit-msg.txt')}"
         },
       });
       expect(truncated.status).toBe(1);
-      expect(truncated.stdout).toContain('300-file truncation cap');
+      expect(truncated.stderr).toContain('simulated fetch failure');
+      expect(truncated.stdout).toContain('could not fetch required commits');
 
       // Java file renamed out of a checked directory must be caught via previous_filename.
       const renamedJava = runGateCheck({
