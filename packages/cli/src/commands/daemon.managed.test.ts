@@ -543,6 +543,36 @@ describe('qwen daemon managed-local CLI orchestration (OPS-1)', () => {
       }
     });
 
+    it.skipIf(process.platform === 'win32')(
+      'restores the realpath npm launcher when QWEN_CODE_CLI is a symlink',
+      async () => {
+        const fixture = await fsp.mkdtemp(
+          path.join(os.tmpdir(), 'qwen-start-managed-npm-symlink-'),
+        );
+        try {
+          const realDir = path.join(fixture, 'real');
+          await fsp.mkdir(realDir);
+          const realBootstrap = path.join(realDir, 'cli-entry.js');
+          const symlinkBootstrap = path.join(fixture, 'cli-entry.js');
+          await fsp.writeFile(realBootstrap, '');
+          await fsp.symlink(realBootstrap, symlinkBootstrap);
+          const resolvedBootstrap = await fsp.realpath(realBootstrap);
+          const env = buildDaemonStartEnv(
+            {
+              QWEN_CODE_CLI: symlinkBootstrap,
+              QWEN_CODE_MANAGED_NPM_PIN: JSON.stringify({
+                bootstrap: resolvedBootstrap,
+              }),
+            },
+            undefined,
+          );
+          expect(env['QWEN_CODE_CLI']).toBe(resolvedBootstrap);
+        } finally {
+          await fsp.rm(fixture, { recursive: true, force: true });
+        }
+      },
+    );
+
     it('does not restore a QWEN_CODE_CLI that is not the pinned npm cli-entry launcher', async () => {
       const fixture = await fsp.mkdtemp(
         path.join(os.tmpdir(), 'qwen-start-managed-npm-invalid-'),
