@@ -1,25 +1,39 @@
-import { createContext, useContext, useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type Context } from 'react';
+import {
+  ServiceAvailabilityContext,
+  useServiceAvailability,
+  useServiceAvailabilityController,
+  type DaemonUnavailableReason,
+} from '../utils/service-availability.js';
 import type {
   DaemonAvailability,
   DaemonAvailabilityState,
 } from './availability.js';
 
-export const DaemonAvailabilityContext = createContext<
-  DaemonAvailability | undefined
->(undefined);
+const noopUnsubscribe = () => {};
 
-const subscribe = () => () => {};
-const available = (): DaemonAvailabilityState => 'available';
+export const DaemonAvailabilityContext =
+  ServiceAvailabilityContext as unknown as Context<
+    DaemonAvailability | undefined
+  >;
 
-export function useDaemonAvailabilityController() {
-  return useContext(DaemonAvailabilityContext);
+export function useDaemonAvailabilityController():
+  | DaemonAvailability
+  | undefined {
+  return useServiceAvailabilityController() as DaemonAvailability | undefined;
 }
 
 export function useDaemonAvailability(): DaemonAvailabilityState {
-  const controller = useDaemonAvailabilityController();
+  return useServiceAvailability();
+}
+
+export function useDaemonAvailabilityReason():
+  | DaemonUnavailableReason
+  | undefined {
+  const controller = useServiceAvailabilityController();
   return useSyncExternalStore(
-    controller?.subscribe ?? subscribe,
-    controller?.getSnapshot ?? available,
-    available,
+    (listener) => controller?.subscribe(listener) ?? noopUnsubscribe,
+    () => controller?.getReason?.(),
+    () => undefined,
   );
 }

@@ -42,7 +42,6 @@ import { isSafeModeEnv } from '@qwen-code/qwen-code-core/utils/safe-mode.js';
 import { closeFileWatcher } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { getExtensionDisplayName } from '@qwen-code/qwen-code-core/extension/i18n.js';
 import {
-  AUTO_MEMORY_SKILL_NAME,
   authoredSkillName,
   qualifySkillName,
 } from '@qwen-code/qwen-code-core/skills/types.js';
@@ -51,11 +50,14 @@ import type { ServeWorkspaceSkillsStatus } from '@qwen-code/acp-bridge/status';
 import { STATUS_SCHEMA_VERSION } from '@qwen-code/acp-bridge/status';
 import * as fs from 'node:fs/promises';
 import { watch, type FSWatcher } from 'chokidar';
-import { loadSettings } from '../config/settings.js';
-import { resolveLanguage, resolveLanguageSetting } from '../i18n/index.js';
-import { writeStderrLine } from '../utils/stdioHelpers.js';
-import { mapSkillConfigToStatus } from '../runtime/workspace-skills-mapping.js';
-import { resolveSkillSettings } from '../config/skill-settings.js';
+import { loadSettings } from '@qwen-code/settings/config/settings.js';
+import {
+  resolveLanguage,
+  resolveLanguageSetting,
+} from '@qwen-code/serve/support/i18n/index.js';
+import { writeStderrLine } from '@qwen-code/serve/support/utils/stdioHelpers.js';
+import { mapSkillConfigToStatus } from '@qwen-code/serve/support/runtime/workspace-skills-mapping.js';
+import { resolveSkillSettings } from '@qwen-code/serve/support/config/skill-settings.js';
 import {
   WORKSPACE_SKILLS_REVALIDATE_INTERVAL_MS,
   WORKSPACE_SKILLS_REVALIDATE_TIMEOUT_MS,
@@ -109,7 +111,6 @@ type SkillManagerConfigShim = Pick<
   | 'getProjectRoot'
   | 'getActiveExtensions'
   | 'getDisabledSkillLevels'
-  | 'isSkillEnabled'
 >;
 
 interface WorkspaceSkillManagers {
@@ -448,6 +449,7 @@ async function buildWorkspaceSkillsStatus(
       skipLoadEnvironment: true,
       skipWorkspaceSettings: !workspaceTrusted,
       workspaceTrusted,
+      preserveInvalidWorkspaceSettings: true,
     });
     const rawLanguage = settings.merged.general?.language;
     const locale = resolveLanguage(
@@ -473,11 +475,6 @@ async function buildWorkspaceSkillsStatus(
       );
       const safeMode =
         (!workspaceTrusted && !includeUntrustedSkills) || isSafeModeEnv();
-      // Mirror loadCliConfig: safe mode turns managed auto-memory off, and the
-      // daemon never runs bare.
-      const managedAutoMemoryEnabled =
-        !isSafeModeEnv() &&
-        settings.merged.memory?.enableManagedAutoMemory !== false;
       let extensionManager: ExtensionManager | undefined;
       const extensionSkillStates = new Map<Extension, Map<string, boolean>>();
       if (workspaceTrusted && !safeMode) {
@@ -534,17 +531,6 @@ async function buildWorkspaceSkillsStatus(
           extensionManager?.getLoadedExtensions().filter((e) => e.isActive) ??
           [],
         getDisabledSkillLevels: () => disabledLevels,
-        // SkillManager asks only about the bundled skills that serve an
-        // optional feature; the catalog applies `skills.disabled` itself.
-        // `auto-memory` follows the child's managed auto-memory switch. The
-        // structured recall protocol, which also hides it, needs a corpus scan
-        // the daemon does not run, so the catalog lists it as legacy does.
-        isSkillEnabled: (skill) =>
-          !(
-            skill.level === 'bundled' &&
-            skill.name === AUTO_MEMORY_SKILL_NAME &&
-            !managedAutoMemoryEnabled
-          ),
       };
       const skillManager = new SkillManager(shim as Config);
       const watchDirectories: string[] = [];

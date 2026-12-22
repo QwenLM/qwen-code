@@ -6,7 +6,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import { resolveBundleDir } from './bundlePaths.js';
+import { aotBundleDir, resolveBundleDir } from './bundlePaths.js';
 
 /**
  * Runtime boundary helpers for child processes.
@@ -58,6 +58,15 @@ export interface JsInterpreterCommand {
  */
 export function isBunRuntime(): boolean {
   return typeof process.versions['bun'] === 'string';
+}
+
+/** Compiled Bun modules live in a virtual filesystem. Native helpers ship beside the executable. */
+export function resolveNativeHelperDir(importMetaUrl: string): string {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true
+    ? path.dirname(process.execPath)
+    : resolveBundleDir(importMetaUrl);
 }
 
 const STANDALONE_ENTRY_MARKER = 'lib/cli-entry.js';
@@ -131,6 +140,21 @@ function interpreterPathForRuntime(
   return path.join(packageRoot, ...segments[runtime]);
 }
 
+export function isCompiledBun(): boolean {
+  const bun = (globalThis as { Bun?: { isStandaloneExecutable?: boolean } })
+    .Bun;
+  return isBunRuntime() && bun?.isStandaloneExecutable === true;
+}
+
+/** A compiled CLI is already the application, not a JS interpreter. */
+export function cliInvocationArgs(
+  nodeArgs: readonly string[],
+  entry: string,
+  args: readonly string[],
+): string[] {
+  return isCompiledBun() ? [...args] : [...nodeArgs, entry, ...args];
+}
+
 let cachedInterpreter: JsInterpreterCommand | undefined;
 
 /**
@@ -150,8 +174,8 @@ let cachedInterpreter: JsInterpreterCommand | undefined;
  * `interpreter` field resolved against the package root (absolute paths are
  * used as-is, without containment), else the standard
  * `bun/bin/bun` / `node/bin/node` location — must be an existing executable
- * regular file. Any invalid or missing declaration falls back to
- * `process.execPath` rather than guessing at another binary.
+ * regular file. Interpreted builds can fall back to process.execPath.
+ * The AOT launcher cannot run a JS file and requires the bundled Bun.
  *
  * The result is memoized per process: only the first call's `import.meta.url`
  * is used; later caller URLs are ignored. Current production callers share
@@ -163,10 +187,13 @@ export function getJsInterpreterCommand(
 ): JsInterpreterCommand {
   if (cachedInterpreter) return cachedInterpreter;
   const packageRoot = path.dirname(resolveBundleDir(importMetaUrl));
+  const compiled = isBunRuntime() && aotBundleDir() !== undefined;
   const manifestPath = path.join(packageRoot, 'manifest.json');
   const manifest = parseStandaloneManifest(manifestPath);
   if (
     manifest &&
+    (!compiled ||
+      (manifest.runtime === 'bun' && manifest.interpreter === undefined)) &&
     fs.existsSync(path.join(packageRoot, ...STANDALONE_ENTRY_MARKER.split('/')))
   ) {
     const candidate = manifest.interpreter
@@ -176,6 +203,11 @@ export function getJsInterpreterCommand(
       cachedInterpreter = { command: candidate, runtime: manifest.runtime };
       return cachedInterpreter;
     }
+  }
+  if (compiled) {
+    throw new Error(
+      'The AOT installation needs its bundled bun/bin/bun interpreter to run JavaScript. Reinstall the preview archive.',
+    );
   }
   cachedInterpreter = {
     command: process.execPath,

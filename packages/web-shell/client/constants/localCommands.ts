@@ -1,5 +1,5 @@
 import type { CommandInfo } from '../adapters/types';
-import type { useI18n } from '../i18n';
+import { WEB_SHELL_LANGUAGES, type useI18n } from '../i18n';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -14,6 +14,9 @@ export function getLocalCommands(
   options: {
     sideTaskAvailable?: boolean;
     subscriptionAvailable?: boolean;
+    /** The daemon accepts `/send` (`session_sub_session_send`). */
+    sendAvailable?: boolean;
+    sendDaemonAvailable?: boolean;
   } = {},
 ): CommandInfo[] {
   const commands: CommandInfo[] = [
@@ -27,7 +30,7 @@ export function getLocalCommands(
     {
       name: 'language',
       description: t('local.language'),
-      argumentHint: 'ui [en|zh-CN|ru] | output <language>',
+      argumentHint: `ui [${WEB_SHELL_LANGUAGES.join('|')}] | output <language>`,
       subcommands: ['ui', 'output'],
     },
     {
@@ -68,7 +71,7 @@ export function getLocalCommands(
     {
       name: 'model',
       description: t('local.model'),
-      argumentHint: '[--fast|--voice|--vision] [<model>]',
+      argumentHint: '[--fast|--compaction|--voice|--vision] [<model>]',
     },
     {
       name: 'mcp',
@@ -103,6 +106,17 @@ export function getLocalCommands(
       description: t('local.goal'),
       argumentHint: '[<condition> | clear]',
     },
+    ...(options.sendAvailable
+      ? [
+          {
+            name: 'send',
+            description: t('local.send'),
+            argumentHint: options.sendDaemonAvailable
+              ? '[[--daemon <link>] --workspace <path|id>] [--session-id <id>] <message>'
+              : '[--workspace <name>] [--session-id <id>] <message>',
+          },
+        ]
+      : []),
     { name: 'tasks', description: t('local.tasks') },
     { name: 'recap', description: t('local.recap') },
     { name: 'rewind', description: t('local.rewind') },
@@ -177,20 +191,24 @@ const BUILTIN_COMMAND_DESCRIPTION_KEYS: Record<string, string> = {
   init: 'local.init',
   insight: 'local.insight',
   lsp: 'local.lsp',
+  pr: 'local.pr',
   remember: 'local.remember',
   summary: 'local.summary',
   workflows: 'local.workflows',
+};
+
+const BUILTIN_COMMAND_ARGUMENT_HINT_KEYS: Record<string, string> = {
+  compress: 'local.compressArgumentHint',
 };
 
 /**
  * Skills whose author-written descriptions ship in English — the Qwen Code
  * bundled skills plus this repo's `.qwen/skills` project skills. We re-localize
  * their menu descriptions by name so a zh-CN slash menu isn't a mix of languages.
- * Keyed by skill name because a skill only carries a reliable `source` once a
- * session exists; the skill-tagging step keys off `connection.skills` instead, so
- * this works on the welcome screen too. Display-only — the model still receives
- * the daemon's canonical (English) description. Skills not listed here (a user's
- * own skills, newly added ones) fall back to their authored description.
+ * The caller checks the command's Skill category first, including workspace
+ * Skills shown before a session starts. Display-only — the model still receives
+ * the daemon's canonical (English) description. Skills absent from this map
+ * keep their authored description.
  */
 const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   // Bundled with Qwen Code (packages/core/src/skills/bundled).
@@ -200,7 +218,6 @@ const SKILL_DESCRIPTION_KEYS: Record<string, string> = {
   'extension-creator': 'skilldesc.extensionCreator',
   'goal-draft': 'skilldesc.goalDraft',
   loop: 'skilldesc.loop',
-  'new-app': 'skilldesc.newApp',
   'qc-helper': 'skilldesc.qcHelper',
   review: 'skilldesc.review',
   simplify: 'skilldesc.simplify',
@@ -244,11 +261,20 @@ export function skillDescriptionKey(name: string): string | undefined {
 export function localizeBuiltinDescriptions(
   commands: CommandInfo[],
   t: Translate,
+  options: { allowCompressInstructions?: boolean } = {},
 ): CommandInfo[] {
+  const allowCompressInstructions = options.allowCompressInstructions ?? true;
   return commands.map((command) => {
     const key = BUILTIN_COMMAND_DESCRIPTION_KEYS[command.name];
     if (!key) return command;
     if (command.source && command.source !== 'builtin-command') return command;
-    return { ...command, description: t(key) };
+    const hintKey = allowCompressInstructions
+      ? BUILTIN_COMMAND_ARGUMENT_HINT_KEYS[command.name]
+      : undefined;
+    return {
+      ...command,
+      description: t(key),
+      ...(hintKey ? { argumentHint: t(hintKey), autoSubmit: false } : {}),
+    };
   });
 }

@@ -7,22 +7,29 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  buildDaemonDiscoveryManagedLocal,
+  createDaemonDiscoveryTracker,
   daemonDiscoveryFilePath,
   daemonDiscoveryUrl,
   daemonTokenFilePath,
   isProcessAlive,
+  isValidManagedLocalDatabaseTarget,
   readDaemonDiscoveries,
   readDaemonToken,
   removeDaemonDiscovery,
   removeDaemonToken,
   removeStaleDaemonTokens,
   resolveDaemonDiscoveryDir,
+  updateDaemonDiscoveryWorkspaces,
   writeDaemonDiscovery,
   writeDaemonToken,
   type DaemonDiscoveryRecord,
 } from './daemon-discovery.js';
+import { validateAndFormatMySqlJdbcUrl } from './managed-local-database.js';
+
+vi.mock('node:fs', { spy: true });
 
 let dir: string;
 
@@ -32,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
 });
 
 function record(overrides: Partial<DaemonDiscoveryRecord> = {}) {
@@ -174,6 +182,111 @@ describe('daemon discovery records', () => {
     );
   });
 
+  it('self-heals startupWorkspaces after a failed removal write, even when the path is re-added dynamically', () => {
+    const initial = record({
+      workspaces: ['/tmp/primary', '/tmp/startup-b'],
+      startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      primaryWorkspace: '/tmp/primary',
+    });
+    const errors: unknown[] = [];
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+      onSyncError: (error) => errors.push(error),
+    });
+    tracker.publish(initial);
+
+    // The removal's own write fails for real: occupying the record path with a
+    // directory makes renameSync fail, so the record keeps the old lists.
+    const recordPath = daemonDiscoveryFilePath(4170, dir);
+    fs.rmSync(recordPath, { force: true });
+    fs.mkdirSync(recordPath);
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/startup-b')).toBe(
+      false,
+    );
+    expect(errors).toHaveLength(1);
+
+    // A later, successful sync passes no removedWorkspace, and the removed
+    // path is back in membership as a dynamic runtime. It must still stay out
+    // of startupWorkspaces, or every restart replays it.
+    fs.rmSync(recordPath, { recursive: true, force: true });
+    expect(
+      tracker.syncWorkspaces(['/tmp/primary', '/tmp/startup-b'], undefined),
+    ).toBe(true);
+    const healed = readDaemonDiscoveries(dir).entries[0]?.record;
+    expect(healed?.workspaces).toEqual(['/tmp/primary', '/tmp/startup-b']);
+    expect(healed?.startupWorkspaces).toEqual(['/tmp/primary']);
+  });
+
+  it('self-heals startupWorkspaces after a failed removal write when the path stays absent', () => {
+    const initial = record({
+      workspaces: ['/tmp/primary', '/tmp/startup-b'],
+      startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      primaryWorkspace: '/tmp/primary',
+    });
+    writeDaemonDiscovery(initial, dir);
+
+    // The removal's own write fails for real: occupying the record path with a
+    // directory makes renameSync fail, so the record keeps the old lists.
+    const blockedDir = path.join(dir, 'blocked');
+    fs.mkdirSync(blockedDir, { recursive: true });
+    fs.mkdirSync(path.join(blockedDir, `daemon-${initial.port}.json`));
+    const errors: unknown[] = [];
+    const failed = updateDaemonDiscoveryWorkspaces(initial, ['/tmp/primary'], {
+      removedWorkspace: '/tmp/startup-b',
+      dir: blockedDir,
+      onError: (error) => errors.push(error),
+    });
+    expect(errors).toHaveLength(1);
+    expect(failed).toBe(initial);
+
+    // A later, successful sync passes no removedWorkspace. The departed path
+    // must still drop out of startupWorkspaces, or restart replays it.
+    const healed = updateDaemonDiscoveryWorkspaces(
+      failed,
+      ['/tmp/primary', '/tmp/dynamic-c'],
+      { dir },
+    );
+    expect(healed.workspaces).toEqual(['/tmp/primary', '/tmp/dynamic-c']);
+    expect(healed.startupWorkspaces).toEqual(['/tmp/primary']);
+  });
+
+  it('updates workspaces on addition without pinning dynamic paths into startupWorkspaces, and drops removed startup paths from both', () => {
+    const initial = record({
+      workspaces: ['/tmp/primary', '/tmp/startup-b'],
+      startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      primaryWorkspace: '/tmp/primary',
+    });
+    writeDaemonDiscovery(initial, dir);
+
+    const afterAdd = updateDaemonDiscoveryWorkspaces(
+      initial,
+      ['/tmp/primary', '/tmp/startup-b', '/tmp/dynamic-c'],
+      { dir },
+    );
+    expect(afterAdd.workspaces).toEqual([
+      '/tmp/primary',
+      '/tmp/startup-b',
+      '/tmp/dynamic-c',
+    ]);
+    expect(afterAdd.startupWorkspaces).toEqual([
+      '/tmp/primary',
+      '/tmp/startup-b',
+    ]);
+
+    const afterRemove = updateDaemonDiscoveryWorkspaces(
+      afterAdd,
+      ['/tmp/primary', '/tmp/dynamic-c'],
+      { removedWorkspace: '/tmp/startup-b', dir },
+    );
+    expect(afterRemove.workspaces).toEqual(['/tmp/primary', '/tmp/dynamic-c']);
+    expect(afterRemove.startupWorkspaces).toEqual(['/tmp/primary']);
+    expect(readDaemonDiscoveries(dir).entries[0]?.record).toMatchObject({
+      workspaces: ['/tmp/primary', '/tmp/dynamic-c'],
+      startupWorkspaces: ['/tmp/primary'],
+    });
+  });
+
   it('rewrites wildcard binds to loopback for probing', () => {
     expect(daemonDiscoveryUrl('http://0.0.0.0:4170')).toBe(
       'http://127.0.0.1:4170',
@@ -188,5 +301,323 @@ describe('daemon discovery records', () => {
 
   it('reports liveness for the current process', () => {
     expect(isProcessAlive(process.pid)).toBe(true);
+  });
+
+  it('retries a transient rename failure once and still syncs the removal', () => {
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+    tracker.publish(
+      record({
+        workspaces: ['/tmp/primary', '/tmp/startup-b'],
+        startupWorkspaces: ['/tmp/primary', '/tmp/startup-b'],
+      }),
+    );
+    const realRename = fs.renameSync;
+    const rename = vi
+      .spyOn(fs, 'renameSync')
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('EIO: transient rename failure'), {
+          code: 'EIO',
+        });
+      })
+      .mockImplementation(realRename);
+
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/startup-b')).toBe(
+      true,
+    );
+    expect(rename).toHaveBeenCalledTimes(2);
+    expect(readDaemonDiscoveries(dir).entries[0]?.record).toMatchObject({
+      workspaces: ['/tmp/primary'],
+      startupWorkspaces: ['/tmp/primary'],
+    });
+    rename.mockRestore();
+  });
+
+  it('syncs nothing and reports success when no record was published', () => {
+    // Hosted-harness mode, or a tracker already shut down: there is no record
+    // to rewrite, and that is not a stale-record warning.
+    const tracker = createDaemonDiscoveryTracker({
+      getPort: () => 4170,
+      dir,
+    });
+
+    expect(tracker.syncWorkspaces(['/tmp/primary'], '/tmp/removed')).toBe(true);
+    expect(fs.existsSync(daemonDiscoveryFilePath(4170, dir))).toBe(false);
+    expect(readDaemonDiscoveries(dir).entries).toEqual([]);
+  });
+
+  it('round-trips managedLocal metadata and rejects secret or malformed managedLocal fields', () => {
+    const withDataDir = record({
+      managedLocal: {
+        enabled: true,
+        dataDirectory: path.join(dir, 'managed-local'),
+        approvalMode: 'auto-edit',
+        managedOnly: true,
+      },
+    });
+    const withoutDataDir = record({
+      port: 4171,
+      managedLocal: {
+        enabled: true,
+        approvalMode: 'default',
+        managedOnly: false,
+      },
+    });
+    const legacyMinimal = record({
+      port: 4172,
+      managedLocal: { enabled: true },
+    });
+    const withH2 = record({
+      port: 4190,
+      managedLocal: {
+        enabled: true,
+        dataDirectory: path.join(dir, 'managed-local-h2'),
+        databaseEngine: 'h2',
+      },
+    });
+    const withMySql = record({
+      port: 4191,
+      managedLocal: {
+        enabled: true,
+        dataDirectory: path.join(dir, 'managed-local-mysql'),
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      },
+    });
+    const withMySqlSrv = record({
+      port: 4192,
+      managedLocal: {
+        enabled: true,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql+srv://db.example.internal/qwen_managed_agent',
+      },
+    });
+    const withMySqlProtected = record({
+      port: 4197,
+      managedLocal: {
+        enabled: true,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        databasePasswordProtected: true,
+      },
+    });
+    writeDaemonDiscovery(withDataDir, dir);
+    writeDaemonDiscovery(withoutDataDir, dir);
+    writeDaemonDiscovery(legacyMinimal, dir);
+    writeDaemonDiscovery(withH2, dir);
+    writeDaemonDiscovery(withMySql, dir);
+    writeDaemonDiscovery(withMySqlSrv, dir);
+    writeDaemonDiscovery(withMySqlProtected, dir);
+
+    // Invalid managedLocal variants: disabled, relative path, NUL byte,
+    // invalid approvalMode, non-boolean managedOnly, malformed database fields,
+    // or secret key.
+    const invalidPayloads: Array<[number, unknown]> = [
+      [4173, { enabled: false }],
+      [4174, { enabled: true, dataDirectory: 'relative/path' }],
+      [4175, { enabled: true, dataDirectory: '/tmp/bad\0dir' }],
+      [4176, { enabled: true, dataDirectory: '~/managed-local' }],
+      [4177, { enabled: true, approvalMode: 'yolo' }],
+      [4178, { enabled: true, approvalMode: '' }],
+      [4179, { enabled: true, approvalMode: 123 }],
+      [4180, { enabled: true, managedOnly: 'true' }],
+      [4181, { enabled: true, managedOnly: 1 }],
+      [4182, { enabled: true, signingKey: 'must-never-be-stored' }],
+      [4183, { enabled: true, publicToken: 'must-never-be-stored' }],
+      [4184, { enabled: true, dbPassword: 'must-never-be-stored' }],
+      [4185, { enabled: true, databaseEngine: 'sqlite' }],
+      [4186, { enabled: true, databaseEngine: 'mysql' }],
+      [
+        4187,
+        {
+          enabled: true,
+          databaseEngine: 'h2',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        },
+      ],
+      [
+        4188,
+        {
+          enabled: true,
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+        },
+      ],
+      [
+        4189,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://user:pass@127.0.0.1:3306/qwen_managed_agent',
+        },
+      ],
+      [
+        4193,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget:
+            'mysql://127.0.0.1:3306/qwen_managed_agent?password=secret',
+        },
+      ],
+      [
+        4194,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        },
+      ],
+      [
+        4195,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent\ninjected',
+        },
+      ],
+      [
+        4196,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/a/b',
+        },
+      ],
+      [
+        4198,
+        {
+          enabled: true,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+          databasePasswordProtected: 'true',
+        },
+      ],
+      [
+        4199,
+        {
+          enabled: true,
+          databaseEngine: 'h2',
+          databasePasswordProtected: true,
+        },
+      ],
+      [
+        4200,
+        {
+          enabled: true,
+          databasePasswordProtected: true,
+        },
+      ],
+    ];
+    for (const [port, managedLocal] of invalidPayloads) {
+      fs.writeFileSync(
+        path.join(dir, `daemon-${port}.json`),
+        JSON.stringify({ ...record({ port }), managedLocal }),
+      );
+    }
+
+    const { entries, invalid } = readDaemonDiscoveries(dir);
+    expect(entries.map((entry) => entry.record)).toEqual([
+      withDataDir,
+      withoutDataDir,
+      legacyMinimal,
+      withH2,
+      withMySql,
+      withMySqlSrv,
+      withMySqlProtected,
+    ]);
+    expect(invalid.map((item) => path.basename(item.path)).sort()).toEqual(
+      invalidPayloads.map(([port]) => `daemon-${port}.json`).sort(),
+    );
+
+    expect(
+      isValidManagedLocalDatabaseTarget('mysql://127.0.0.1:3306/app_db'),
+    ).toBe(true);
+    expect(
+      isValidManagedLocalDatabaseTarget('mysql://127.0.0.1:3306/app_db#frag'),
+    ).toBe(false);
+    expect(
+      isValidManagedLocalDatabaseTarget(
+        'mysql://127.0.0.1:3306/app_db\u009b31m',
+      ),
+    ).toBe(false);
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        dataDirectory: '/tmp/data',
+        approvalMode: 'auto-edit',
+        managedOnly: true,
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+      }),
+    ).toEqual({
+      enabled: true,
+      dataDirectory: '/tmp/data',
+      approvalMode: 'auto-edit',
+      managedOnly: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+    });
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+        databasePasswordProtected: true,
+      }),
+    ).toEqual({
+      enabled: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+      databasePasswordProtected: true,
+    });
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+        databasePasswordProtected: false,
+      }),
+    ).toEqual({
+      enabled: true,
+      databaseEngine: 'mysql',
+      databaseTarget: 'mysql://127.0.0.1:3306/app_db',
+    });
+    // Missing/invalid target on mysql omits databaseEngine rather than emitting an invalid record.
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'mysql',
+        databaseTarget: 'mysql://user:pw@127.0.0.1:3306/app_db',
+      }),
+    ).toEqual({ enabled: true });
+    expect(
+      buildDaemonDiscoveryManagedLocal({
+        databaseEngine: 'h2',
+        databaseTarget: 'mysql://127.0.0.1:3306/ignored',
+      }),
+    ).toEqual({ enabled: true, databaseEngine: 'h2' });
+    // Every accepted JDBC URL display target must round-trip through the
+    // discovery metadata contract instead of being silently dropped.
+    for (const rawUrl of [
+      'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+      'jdbc:mysql://127.0.0.1:3306/alpha%2Bbeta',
+      'jdbc:mysql://127.0.0.1:3306/app%40db',
+      'jdbc:mysql+srv://mysql.example.internal/qwen_local?useSSL=false',
+      'jdbc:mysql://[::1]:3306/qwen_local',
+    ]) {
+      const { displayTarget } = validateAndFormatMySqlJdbcUrl(rawUrl);
+      expect({
+        rawUrl,
+        valid: isValidManagedLocalDatabaseTarget(displayTarget),
+      }).toEqual({ rawUrl, valid: true });
+      expect(
+        buildDaemonDiscoveryManagedLocal({
+          databaseEngine: 'mysql',
+          databaseTarget: displayTarget,
+        }),
+      ).toEqual({
+        enabled: true,
+        databaseEngine: 'mysql',
+        databaseTarget: displayTarget,
+      });
+    }
   });
 });

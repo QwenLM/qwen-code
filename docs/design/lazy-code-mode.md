@@ -2,6 +2,8 @@
 
 [English](lazy-code-mode.md) | [简体中文](lazy-code-mode.zh-CN.md)
 
+The [in-runtime tool catalog](code-mode-tool-catalog.md) supersedes the top-level discovery flow described below.
+
 ## Problem and scope
 
 CodeModeOnly currently puts every callable tool's signature and description in

@@ -6,7 +6,7 @@
 
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { expect, test, type Locator, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from './utils/test';
 
 let script: string;
 let styles: string;

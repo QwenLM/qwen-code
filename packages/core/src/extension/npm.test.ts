@@ -283,7 +283,7 @@ const download = (
 function mockTarEntries(...entries: Array<{ type: string; path: string }>) {
   mockNpmDownload(TGZ);
   vi.mocked(tar.t).mockImplementationOnce(async (options) => {
-    for (const entry of entries) options.onReadEntry?.(entry as never);
+    for (const entry of entries) options.onEntry?.(entry as never);
   });
 }
 
@@ -326,6 +326,26 @@ describe('downloadFromNpmRegistry', () => {
       'https://registry.example.com/some-package',
     );
   });
+
+  it.each(['some-package', 'some-package@latest', 'some-package@beta'])(
+    'pins the declared releaseTag for %s',
+    async (source) => {
+      mockGet((n) =>
+        n === 1
+          ? jsonResponse({
+              'dist-tags': { latest: '2.0.0', beta: '2.0.0' },
+              versions: {
+                '1.0.0': { dist: { tarball: `${TGZ}-1.0.0` } },
+                '2.0.0': { dist: { tarball: `${TGZ}-2.0.0` } },
+              },
+            })
+          : tarball(),
+      );
+
+      const result = await download({ source, releaseTag: '1.0.0' });
+      expect(result.version).toBe('1.0.0');
+    },
+  );
 
   it('does not send the ambient npm token to an override registry', async () => {
     vi.stubEnv('NPM_TOKEN', 'ambient-secret');

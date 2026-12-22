@@ -35,19 +35,23 @@
   gap: 8px;
   flex: 1 1 auto;
   min-width: 0;
-  padding: 8px 4px 8px 10px;
+  padding-block: 8px;
+  padding-inline: 10px 4px;
   background: transparent;
   border: 0;
   cursor: pointer;
   font: inherit;
-  text-align: left;
+  text-align: start;
   color: inherit;
 }
 
 .commitSha {
   flex-shrink: 0;
   font-family: var(--font-mono, monospace);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
 }
 
@@ -56,7 +60,8 @@
   display: inline-flex;
   align-items: center;
   align-self: stretch;
-  padding: 0 10px 0 6px;
+  padding-block: 0;
+  padding-inline: 6px 10px;
   border: 0;
   border-radius: 3px;
   background: transparent;
@@ -85,7 +90,10 @@
 
 .commitMeta {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   white-space: nowrap;
 }
@@ -97,12 +105,15 @@
 }
 
 .refTag {
-  padding: 0 5px;
+  padding: 1px 6px;
   border-radius: 4px;
   background: var(--muted);
   color: var(--muted-foreground);
-  font-size: 10px;
-  line-height: 16px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
+  line-height: 1.4;
   white-space: nowrap;
 }
 
@@ -114,7 +125,10 @@
 .mergeIcon {
   flex-shrink: 0;
   color: var(--muted-foreground);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detailRow {
@@ -132,7 +146,10 @@
 
 .commitBody {
   margin: 0 0 8px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: pre-wrap;
   word-break: break-word;
   color: var(--muted-foreground);
@@ -145,7 +162,10 @@
 }
 
 .fileStatHeader {
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   margin-bottom: 4px;
 }
@@ -154,7 +174,10 @@
   display: flex;
   align-items: baseline;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   padding: 1px 0;
 }
 
@@ -162,7 +185,10 @@
   display: inline-flex;
   gap: 6px;
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   font-variant-numeric: tabular-nums;
 }
 
@@ -189,13 +215,19 @@
 .hiddenNote {
   padding: 4px 0;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .detailError {
   padding: 8px 0;
   color: var(--error-color);
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
 }
 
 .loadMore {
@@ -208,7 +240,10 @@
   border-radius: 6px;
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   color: var(--muted-foreground);
   text-align: center;
 }
@@ -220,6 +255,7 @@
 .toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
   padding: 0 0 8px;
 }
@@ -248,7 +284,10 @@
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   outline: none;
 }
 
@@ -261,7 +300,10 @@
   color: var(--muted-foreground);
   cursor: pointer;
   font: inherit;
-  font-size: 12px;
+  font-size: var(
+    --web-shell-text-xs,
+    calc(12px * var(--web-shell-font-scale, 1))
+  );
   white-space: nowrap;
 }
 
@@ -279,7 +321,7 @@
   position: relative;
   flex-shrink: 0;
   align-self: stretch;
-  margin-left: 6px;
+  margin-inline-start: 6px;
 }
 
 /* Absolute so the stretched row, not the viewBox ratio, sets the height. */

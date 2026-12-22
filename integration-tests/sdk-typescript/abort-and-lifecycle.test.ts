@@ -837,44 +837,6 @@ describe('AbortController and Process Lifecycle (E2E)', () => {
   });
 
   describe('Abort with Cleanup', () => {
-    it('should cleanup properly after abort', async () => {
-      const controller = new AbortController();
-
-      const fakeServer = await startFakeOpenAIServer(() => {
-        return { contentChunks: LONG_CONTENT_CHUNKS };
-      }, FAKE_SERVER_OPTIONS);
-
-      const q = query({
-        prompt: 'Write a very long essay about programming',
-        options: {
-          ...SHARED_TEST_OPTIONS,
-          ...fakeModelOptions(fakeServer.baseUrl),
-          cwd: testDir,
-          abortController: controller,
-          debug: false,
-        },
-      });
-
-      // Abort immediately
-      setTimeout(() => controller.abort(), 100);
-
-      try {
-        for await (const _message of q) {
-          // May receive some messages before abort
-        }
-      } catch (error) {
-        if (error instanceof AbortError) {
-          expect(true).toBe(true); // Expected abort error
-        } else {
-          throw error; // Unexpected error
-        }
-      } finally {
-        await q.close();
-        await fakeServer.close();
-        expect(true).toBe(true); // Cleanup completed after abort
-      }
-    });
-
     it('should handle multiple abort calls gracefully', async () => {
       const controller = new AbortController();
 

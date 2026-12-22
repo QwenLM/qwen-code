@@ -13,7 +13,7 @@ import {
   type ReactNode,
   type ComponentProps,
 } from 'react';
-import { useTheme } from '../../themeContext';
+import { useTheme, usePresetId } from '../../themeContext';
 import { useTranscriptRenderMode } from '../../transcriptRenderMode';
 import {
   warnClipboardWriteFailure,
@@ -44,6 +44,17 @@ import { ErrorBoundary } from '../ErrorBoundary';
 import { EnhancedMarkdownTable } from './EnhancedMarkdownTable';
 import { FootnoteSection, FootnoteSup } from './FootnoteCard';
 import { rehypeFootnoteCards } from './rehype-footnote-cards';
+import { remarkCjkAutolinkBoundary } from './remark-cjk-autolink-boundary';
+import { isSessionHref, useSessionLinkOpener } from './session-link';
+import {
+  resolveImageProxyTarget,
+  useImageProxyConfig,
+} from './image-proxy-auth';
+import {
+  parseGitHubPrUrl,
+  shouldInterceptPrLinkClick,
+  usePrLinkOpener,
+} from '../pr-panel/pr-link';
 import {
   DEFAULT_WEB_SHELL_MARKDOWN_CHART,
   WebShellMarkdownChartProvider,
@@ -603,23 +614,59 @@ function CodeBlock({
   const documentMode = useTranscriptRenderMode() === 'document';
   const [html, setHtml] = useState<string | null>(null);
   const [copied, flashCopied] = useCopiedFlash();
+  const [highlightTarget, setHighlightTarget] = useState<HTMLDivElement | null>(
+    null,
+  );
+  const [readyTarget, setReadyTarget] = useState<HTMLDivElement | null>(null);
 
   const { label, lang, resolvedLang } = resolveFenceLanguage(
     extractRawFenceLanguage(className),
   );
   const code = String(children).replace(/\n$/, '');
+  const presetId = usePresetId();
   const shikiTheme =
     appTheme === 'light' ? 'github-light-default' : 'github-dark-default';
 
+  const canHighlight =
+    !documentMode &&
+    !isStreaming &&
+    lang !== 'mermaid' &&
+    resolvedLang !== 'text';
+
   useEffect(() => {
-    // Stream code as plain text. Highlighting a growing fence on every chunk
-    // repeatedly tokenizes its entire contents and can dominate rendering for
-    // long responses; the settled render below highlights the final text once.
+    if (!canHighlight || !highlightTarget || readyTarget === highlightTarget) {
+      return;
+    }
+    const root = highlightTarget.closest('[data-web-shell-message-list]');
+    // Outside the scrollable transcript (e.g. a standalone Markdown surface),
+    // keep eager highlighting. An explicit root expands the chat viewport,
+    // rather than expanding the page viewport around a clipped chat.
+    if (!root || typeof IntersectionObserver !== 'function') {
+      setReadyTarget(highlightTarget);
+      return;
+    }
+    let active = true;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (active && entries.some((entry) => entry.isIntersecting)) {
+          observer.disconnect();
+          setReadyTarget(highlightTarget);
+        }
+      },
+      { root, rootMargin: '200px 0px' },
+    );
+    observer.observe(highlightTarget);
+    return () => {
+      active = false;
+      observer.disconnect();
+    };
+  }, [canHighlight, highlightTarget, readyTarget]);
+
+  useEffect(() => {
     if (
-      documentMode ||
-      isStreaming ||
-      lang === 'mermaid' ||
-      resolvedLang === 'text' ||
+      !canHighlight ||
+      !highlightTarget ||
+      readyTarget !== highlightTarget ||
       isTooLargeToHighlight(code)
     ) {
       setHtml(null);
@@ -628,13 +675,19 @@ function CodeBlock({
 
     // Already-highlighted exact code/lang/theme (settled re-render, or a block
     // that re-mounted): return it synchronously without needing the highlighter.
-    const cached = getCachedHtml(code, resolvedLang, shikiTheme);
+    const cached = getCachedHtml(code, resolvedLang, shikiTheme, presetId);
     if (cached !== null) {
       setHtml(cached);
       return;
     }
 
-    const warmHtml = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+    const warmHtml = highlightToHtmlSync(
+      code,
+      resolvedLang,
+      shikiTheme,
+      true,
+      presetId,
+    );
     if (warmHtml !== null) {
       setHtml(warmHtml);
       return;
@@ -651,7 +704,13 @@ function CodeBlock({
     getCodeHighlighter(resolvedLang)
       .then(() => {
         if (cancelled) return;
-        const cold = highlightToHtmlSync(code, resolvedLang, shikiTheme, true);
+        const cold = highlightToHtmlSync(
+          code,
+          resolvedLang,
+          shikiTheme,
+          true,
+          presetId,
+        );
         if (cold !== null) setHtml(cold);
       })
       .catch((err) => {
@@ -667,7 +726,15 @@ function CodeBlock({
     return () => {
       cancelled = true;
     };
-  }, [code, documentMode, lang, resolvedLang, shikiTheme, isStreaming]);
+  }, [
+    canHighlight,
+    code,
+    highlightTarget,
+    readyTarget,
+    resolvedLang,
+    presetId,
+    shikiTheme,
+  ]);
 
   const handleCopy = () => {
     void writeClipboardText(code)
@@ -686,7 +753,11 @@ function CodeBlock({
   }
 
   return (
-    <div className={styles.codeBlock} data-selection-code-language={lang}>
+    <div
+      className={styles.codeBlock}
+      data-selection-code-language={lang}
+      ref={canHighlight ? setHighlightTarget : undefined}
+    >
       <div className={styles.codeBlockHeader} data-selection-copy-ignore>
         <span className={styles.codeBlockLang}>{label}</span>
         <button className={styles.codeBlockCopy} onClick={handleCopy}>
@@ -728,20 +799,59 @@ function InlineCode({ children }: { children: ReactNode }) {
   );
 }
 
-function PlainMarkdownTable({ children }: { children?: ReactNode }) {
-  return (
-    <div className={styles.tableWrapper}>
-      <table className={styles.table}>{children}</table>
-    </div>
-  );
-}
-
 // Carries the streaming flag to CodeBlock via context instead of a closure, so
 // the `code` renderer below can be a single stable reference. Toggling
 // isStreaming then no longer changes the `code` element type, so React reuses
 // the same CodeBlock instance across the streaming→settled transition
 // (preserving its highlighted `html` state) instead of remounting it.
 const IsStreamingContext = createContext(false);
+
+function PlainMarkdownTable({ children }: { children?: ReactNode }) {
+  const isStreaming = useContext(IsStreamingContext);
+  const interactive = useTranscriptRenderMode() === 'interactive';
+  const wrapper = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = wrapper.current;
+    if (
+      !el ||
+      isStreaming ||
+      !interactive ||
+      typeof ResizeObserver === 'undefined' ||
+      !window.CSS?.supports('content-visibility', 'auto')
+    ) {
+      return;
+    }
+    // A guessed placeholder would move the transcript when history loads.
+    // Wait for the first real size before skipping offscreen table cells.
+    const observer = new ResizeObserver(([entry]) => {
+      const height = entry.contentRect.height;
+      if (!height) return;
+      observer.disconnect();
+      el.style.containIntrinsicBlockSize = `auto ${height}px`;
+      el.style.contentVisibility = 'auto';
+    });
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      el.style.removeProperty('contain-intrinsic-block-size');
+      el.style.removeProperty('content-visibility');
+    };
+  }, [interactive, isStreaming]);
+  return (
+    <div ref={wrapper} className={styles.tableWrapper}>
+      <table
+        className={
+          isStreaming
+            ? `${styles.table} ${styles.tableStreaming}`
+            : styles.table
+        }
+        data-streaming-table={isStreaming ? 'true' : undefined}
+      >
+        {children}
+      </table>
+    </div>
+  );
+}
 const MarkdownSourceContext = createContext<MarkdownContentSource | undefined>(
   undefined,
 );
@@ -869,21 +979,17 @@ function MarkdownPre({ children }: { children?: ReactNode }) {
   return <>{children}</>;
 }
 
-/** `qwen-session://<id>` links are intercepted and dispatched as a DOM event
- * (`qwen:open-session`) so the app shell can navigate to the session without
- * the markdown renderer needing to know about session management. */
-const QWEN_SESSION_SCHEME = /^qwen-session:\/\//i;
-
 /**
  * react-markdown sanitizes every href through `defaultUrlTransform`, which
  * allows only `http(s)`, `irc(s)`, `mailto` and `xmpp` and rewrites everything
- * else to `''`. Without this, `qwen-session://<id>` never reaches
- * {@link MarkdownLink} with its scheme intact, the interception below is dead
- * code, and the link renders as an inert anchor.
+ * else to `''`. Without this, `qwen-session://<id>` and
+ * `qwen-remote-session://` links never reach {@link MarkdownLink} with their
+ * scheme intact, the interception below is dead code, and the link renders as
+ * an inert anchor.
  *
- * Letting the scheme through is safe: `MarkdownLink` never puts it in the DOM.
- * It renders `href="#"` and dispatches the id as an event, so nothing navigates
- * to a `qwen-session:` URL — and an unknown scheme is inert in a browser anyway.
+ * Letting the schemes through is safe: `MarkdownLink` never puts them in the
+ * DOM. It renders `href="#"` and opens the session through the app shell, so
+ * nothing navigates to such a URL — and an unknown scheme is inert anyway.
  * Every other href keeps the default sanitizer.
  */
 export function markdownUrlTransform(
@@ -893,7 +999,7 @@ export function markdownUrlTransform(
   if (documentMode && SAFE_DOCUMENT_IMAGE_DATA_URI.test(url.trim())) {
     return url;
   }
-  return QWEN_SESSION_SCHEME.test(url.trim()) ? url : defaultUrlTransform(url);
+  return isSessionHref(url) ? url : defaultUrlTransform(url);
 }
 
 function MarkdownLink({
@@ -906,6 +1012,8 @@ function MarkdownLink({
 }: ComponentProps<'a'> & ExtraProps) {
   const renderMode = useTranscriptRenderMode();
   const openExternalLink = useExternalLinkOpener();
+  const openSessionHref = useSessionLinkOpener();
+  const openPrLink = usePrLinkOpener();
   const footnote =
     node?.properties.dataFootnoteRef !== undefined ||
     node?.properties.dataFootnoteBackref !== undefined;
@@ -940,11 +1048,11 @@ function MarkdownLink({
       </a>
     );
   }
-  if (href && QWEN_SESSION_SCHEME.test(href.trim())) {
+  // Session links open through the app shell, never as a URL.
+  if (href && isSessionHref(href)) {
     if (renderMode !== 'interactive') {
       return <span className={styles.link}>{children}</span>;
     }
-    const sessionId = href.trim().replace(QWEN_SESSION_SCHEME, '');
     return (
       <a
         href="#"
@@ -953,9 +1061,7 @@ function MarkdownLink({
         onClick={(e) => {
           e.preventDefault();
           e.stopPropagation();
-          window.dispatchEvent(
-            new CustomEvent('qwen:open-session', { detail: sessionId }),
-          );
+          openSessionHref(href);
         }}
       >
         {children}
@@ -963,24 +1069,262 @@ function MarkdownLink({
     );
   }
   const safeHref = isSafeHref(href) ? href : undefined;
+  const parsedPr =
+    renderMode === 'interactive' && safeHref && openPrLink
+      ? parseGitHubPrUrl(safeHref)
+      : null;
   return (
     <a
       href={safeHref}
       target="_blank"
       rel="noopener noreferrer"
       className={styles.link}
-      onClick={(event) => openExternalLink(event, safeHref)}
+      onClick={(event) => {
+        if (
+          parsedPr &&
+          openPrLink &&
+          shouldInterceptPrLinkClick(event) &&
+          openPrLink({
+            prNumber: parsedPr.number,
+            prUrl: parsedPr.url,
+            repo: parsedPr.repoSlug,
+            section: parsedPr.section,
+            ...(parsedPr.fragment ? { fragment: parsedPr.fragment } : {}),
+          })
+        ) {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        openExternalLink(event, safeHref);
+      }}
     >
       {children}
     </a>
   );
 }
 
+// Display-layer heuristic only: isSafeImageSrc is a shared security gate
+// whose same-origin consumers (e.g. /images/logo.png) must keep passing, so
+// local-path detection lives here and onError covers whatever it misses.
+const LOCAL_FILE_PATH =
+  /^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?:Users|home|tmp|var|opt|private|Volumes|mnt|media|srv)\/)/;
+
+export function isLocalFilePath(src: string | undefined): boolean {
+  return !!src && LOCAL_FILE_PATH.test(src.trim());
+}
+
+// micromark percent-encodes markdown destinations, so spaces and non-ASCII
+// arrive encoded; the chip must show a path the reader can actually use.
+function safeDecodePath(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+type ProxiedBlobState =
+  | { key: string; kind: 'loaded'; objectUrl: string }
+  | { key: string; kind: 'failed' };
+
 function MarkdownImage({ src, alt }: { src?: string; alt?: string }) {
   const renderMode = useTranscriptRenderMode();
-  const safeSrc = isSafeImageSrc(src, renderMode === 'document')
-    ? src
+  const proxyConfig = useImageProxyConfig();
+  const { t } = useI18n();
+  const [failedSrc, setFailedSrc] = useState<string>();
+  const [blobState, setBlobState] = useState<ProxiedBlobState>();
+  const documentMode = renderMode === 'document';
+  const localPath = isLocalFilePath(src);
+  // Live interactive chat served by the daemon cannot load remote images
+  // directly because its CSP is `img-src 'self' data: blob:`. Relay them
+  // through the daemon's /image-proxy. Embedded readonly hosts do not serve
+  // /image-proxy and do not carry that CSP, so leave readonly URLs untouched.
+  const proxied =
+    renderMode === 'interactive' &&
+    !localPath &&
+    !!src &&
+    /^https?:\/\//i.test(src);
+  const proxyTarget = proxied
+    ? resolveImageProxyTarget(src, proxyConfig)
     : undefined;
+  const proxyToken = proxyTarget?.token;
+  const proxyRequestUrl = proxyTarget?.requestUrl;
+  const customFetch = proxyTarget?.fetch;
+  const fetchAsBlob = Boolean(proxyTarget?.fetchAsBlob);
+  const fetchKey =
+    fetchAsBlob && proxyRequestUrl
+      ? `${proxyRequestUrl}\0${proxyToken ?? ''}`
+      : undefined;
+
+  useEffect(() => {
+    if (!fetchAsBlob || !proxyRequestUrl || !fetchKey) return;
+    if (
+      (!customFetch && typeof globalThis.fetch !== 'function') ||
+      typeof URL.createObjectURL !== 'function'
+    ) {
+      setBlobState({ key: fetchKey, kind: 'failed' });
+      return;
+    }
+    const controller = new AbortController();
+    let cancelled = false;
+    let createdObjectUrl: string | undefined;
+    const headers = new Headers();
+    if (proxyToken) {
+      headers.set('Authorization', `Bearer ${proxyToken}`);
+    }
+    const fetchInit: RequestInit = {
+      headers,
+      credentials: 'same-origin',
+      signal: controller.signal,
+    };
+    void (async () => {
+      try {
+        const response = customFetch
+          ? await customFetch(proxyRequestUrl, fetchInit)
+          : await globalThis.fetch(proxyRequestUrl, fetchInit);
+        if (!response.ok) {
+          throw new Error(`image-proxy status ${response.status}`);
+        }
+        const contentType = (response.headers?.get?.('content-type') ?? '')
+          .split(';')[0]
+          .trim()
+          .toLowerCase();
+        if (contentType && !contentType.startsWith('image/')) {
+          throw new Error(`unexpected image-proxy content-type ${contentType}`);
+        }
+        const blob = await response.blob();
+        if (cancelled || controller.signal.aborted) return;
+        const objectUrl = URL.createObjectURL(blob);
+        if (cancelled || controller.signal.aborted) {
+          if (typeof URL.revokeObjectURL === 'function') {
+            URL.revokeObjectURL(objectUrl);
+          }
+          return;
+        }
+        createdObjectUrl = objectUrl;
+        setFailedSrc(undefined);
+        setBlobState({ key: fetchKey, kind: 'loaded', objectUrl });
+      } catch {
+        if (cancelled || controller.signal.aborted) return;
+        setBlobState({ key: fetchKey, kind: 'failed' });
+      }
+    })();
+    return () => {
+      cancelled = true;
+      controller.abort();
+      if (createdObjectUrl) {
+        const revoked = createdObjectUrl;
+        setBlobState((prev) =>
+          prev?.kind === 'loaded' && prev.objectUrl === revoked
+            ? undefined
+            : prev,
+        );
+        if (typeof URL.revokeObjectURL === 'function') {
+          URL.revokeObjectURL(revoked);
+        }
+      }
+    };
+  }, [customFetch, fetchAsBlob, fetchKey, proxyRequestUrl, proxyToken]);
+
+  const activeBlobState =
+    fetchAsBlob && blobState?.key === fetchKey ? blobState : undefined;
+  const safeSrc = proxied
+    ? fetchAsBlob
+      ? activeBlobState?.kind === 'loaded'
+        ? activeBlobState.objectUrl
+        : undefined
+      : proxyRequestUrl
+    : !localPath && isSafeImageSrc(src, documentMode)
+      ? src
+      : undefined;
+
+  if (fetchAsBlob && !activeBlobState) {
+    const loadingText = alt || t('common.loading');
+    return (
+      <span
+        className={styles.imageLoading}
+        role="img"
+        aria-label={loadingText}
+        aria-busy="true"
+        data-markdown-image-alt={alt || ''}
+        data-markdown-image-src={src}
+      >
+        {loadingText}
+      </span>
+    );
+  }
+
+  if (
+    localPath ||
+    !safeSrc ||
+    activeBlobState?.kind === 'failed' ||
+    failedSrc === safeSrc
+  ) {
+    // The export builder rewrites remote images upstream, but urlTransform
+    // passes https through and hidden copy sources render raw markdown in
+    // document mode, so the chip itself must never echo src there. data:
+    // URIs would dump a base64 blob into the chat in any mode. Only local
+    // paths are decoded: percent-escapes in a URL are part of the resource
+    // identity, so decoding them would display a different resource.
+    const displaySrc =
+      !documentMode && src && !/^data:/i.test(src)
+        ? localPath
+          ? safeDecodePath(src)
+          : src
+        : '';
+    const text =
+      (localPath ? displaySrc || alt : alt || displaySrc) ||
+      t('common.failedToLoad');
+    // plainText reads the alt attribute the way it reads img.alt, so reply
+    // copy extraction keeps its pre-fallback semantics (empty alt stays empty
+    // and the raw-markdown fallback still fires); the turndown rule reads the
+    // src attribute to rebuild the image reference for selection markdown
+    // copy. The src attribute is document-mode-gated like displaySrc. The
+    // accessible name keeps the alt description the replaced img exposed.
+    return (
+      <span
+        className={styles.imageFallback}
+        role="img"
+        aria-label={alt || text}
+        data-markdown-image-alt={alt || ''}
+        data-markdown-image-src={documentMode ? undefined : src}
+      >
+        {text}
+      </span>
+    );
+  }
+  // Document mode keeps the img even when the payload is undecodable: the
+  // transcript-document browser gate pins src preservation for approved
+  // data URIs, so the onError degradation only applies to live chat.
+  return (
+    <img
+      src={safeSrc}
+      alt={alt || ''}
+      className={styles.image}
+      data-markdown-image-src={documentMode ? undefined : src}
+      onError={documentMode ? undefined : () => setFailedSrc(safeSrc)}
+    />
+  );
+}
+
+function DocumentMarkdownImage({ src, alt }: { src?: string; alt?: string }) {
+  const { t } = useI18n();
+  const localPath = isLocalFilePath(src);
+  const safeSrc = !localPath && isSafeImageSrc(src, true) ? src : undefined;
+  if (localPath || !safeSrc) {
+    const text = alt || t('common.failedToLoad');
+    return (
+      <span
+        className={styles.imageFallback}
+        role="img"
+        aria-label={alt || text}
+        data-markdown-image-alt={alt || ''}
+      >
+        {text}
+      </span>
+    );
+  }
   return <img src={safeSrc} alt={alt || ''} className={styles.image} />;
 }
 
@@ -1052,6 +1396,10 @@ function useThrottledValue(
   return throttled;
 }
 
+// The HTML export always renders basic tables. Its final bundle can drop
+// enhanced tables even though the public transcript entry also supports them.
+declare const __QWEN_HTML_EXPORT__: true | undefined;
+
 // `code`/`pre`/`a`/`img` are stable references; only `table` is created per
 // call (it closes over tableMode/tableResetKey). Recreating the components
 // object for a table reset therefore never changes the `code` element type, so
@@ -1064,11 +1412,17 @@ function createComponents(
     code: MarkdownCode,
     pre: MarkdownPre,
     a: MarkdownLink,
-    img: MarkdownImage,
+    img:
+      typeof __QWEN_HTML_EXPORT__ === 'undefined'
+        ? MarkdownImage
+        : DocumentMarkdownImage,
     sup: FootnoteSup,
     section: FootnoteSection,
     table({ children }: { children?: ReactNode }) {
-      if (tableMode === 'advanced') {
+      if (
+        typeof __QWEN_HTML_EXPORT__ === 'undefined' &&
+        tableMode === 'advanced'
+      ) {
         const fallback = <PlainMarkdownTable>{children}</PlainMarkdownTable>;
         return (
           <ErrorBoundary
@@ -1241,11 +1595,12 @@ export const Markdown = memo(function Markdown({
     return sourceMarkdown?.remarkPlugins
       ? [
           remarkGfm,
+          remarkCjkAutolinkBoundary,
           remarkMath,
           remarkCjkFriendly,
           ...sourceMarkdown.remarkPlugins,
         ]
-      : [remarkGfm, remarkMath, remarkCjkFriendly];
+      : [remarkGfm, remarkCjkAutolinkBoundary, remarkMath, remarkCjkFriendly];
   }, [sourceMarkdown?.remarkPlugins]);
 
   const rehypePlugins = useMemo(() => {

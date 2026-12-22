@@ -17,6 +17,7 @@ import {
 import { EventEmitter } from 'node:events';
 import {
   RELAUNCH_EXIT_CODE,
+  UPDATE_COMPLETE_EXIT_CODE,
   UPDATE_ON_EXIT_MESSAGE,
   UPDATE_RELAUNCH_EXIT_CODE,
 } from './processUtils.js';
@@ -214,7 +215,9 @@ describe('relaunchAppInChildProcess', () => {
     process.execve = execveSpy;
     const child = createMockChildProcess(0, false);
     mockedSpawn.mockReturnValue(child);
-    const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+    const onUpdateRelaunch = vi
+      .fn()
+      .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
     const promise = relaunchAppInChildProcess(
       ['--max-old-space-size=4096'],
       [],
@@ -247,7 +250,7 @@ describe('relaunchAppInChildProcess', () => {
     child.emit('close', 0);
     await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
     expect(onUpdateRelaunch).toHaveBeenCalledExactlyOnceWith(false);
-    expect(processExitSpy).toHaveBeenCalledWith(44);
+    expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
   });
 
   it.each([
@@ -734,7 +737,9 @@ describe('relaunchAppInChildProcess', () => {
     it('installs a requested automatic update only after a clean child exit', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];
 
-      const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+      const onUpdateRelaunch = vi
+        .fn()
+        .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
       const mockChild = createMockChildProcess(0, false);
       mockedSpawn.mockReturnValue(mockChild);
 
@@ -749,13 +754,15 @@ describe('relaunchAppInChildProcess', () => {
       await expect(promise).rejects.toThrow('PROCESS_EXIT_CALLED');
 
       expect(onUpdateRelaunch).toHaveBeenCalledWith(false);
-      expect(processExitSpy).toHaveBeenCalledWith(44);
+      expect(processExitSpy).toHaveBeenCalledWith(UPDATE_COMPLETE_EXIT_CODE);
     });
 
     it('does not carry an update request across relaunches', async () => {
       process.argv = ['/usr/bin/node', '/app/cli.js'];
 
-      const onUpdateRelaunch = vi.fn().mockResolvedValue(44);
+      const onUpdateRelaunch = vi
+        .fn()
+        .mockResolvedValue(UPDATE_COMPLETE_EXIT_CODE);
       const firstChild = createMockChildProcess(0, false);
       const secondChild = createMockChildProcess(0, false);
       mockedSpawn

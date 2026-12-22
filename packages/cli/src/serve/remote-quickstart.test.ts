@@ -17,7 +17,7 @@ const mocks = vi.hoisted(() => ({
   generate: vi.fn(),
   level: vi.fn(),
 }));
-vi.mock('../utils/stdioHelpers.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
   writeStdoutLineSafe: mocks.line,
 }));
 vi.mock('qrcode-terminal', () => ({

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const packageDir = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -27,6 +27,22 @@ if (refreshChecksums !== -1) {
   console.log(`Refreshed desktop runtime checksums at ${root}`);
   process.exit(0);
 }
+// sourceRoot is this repository unless QWEN_CODE_ROOT points at another
+// checkout, which may predate the x64 session-scan helpers (0.30.8 declares
+// ripgrep only there). Let the selected checkout's own matrix decide which
+// tools it must ship; isolated fixtures without that module fall back to the
+// table above.
+const releaseMatrixPath = path.join(
+  sourceRoot,
+  'scripts',
+  'release-packages.mjs',
+);
+// Presence is tracked separately from a successful import: a matrix that exists
+// but cannot be loaded is broken data, not an absent one.
+const releaseMatrixPresent = fs.existsSync(releaseMatrixPath);
+const sourceReleaseModule = releaseMatrixPresent
+  ? await import(pathToFileURL(releaseMatrixPath).href).catch(() => null)
+  : null;
 fs.mkdirSync(runtimeDir, { recursive: true });
 recoverInterruptedRuntime();
 const stagingRoot = fs.mkdtempSync(path.join(runtimeDir, '.prepare-'));
@@ -57,6 +73,72 @@ const NODE_PTY_PREBUILD_PACKAGE = new Map([
   ['linux-x64', '@lydell/node-pty-linux-x64'],
   ['win32-x64', '@lydell/node-pty-win32-x64'],
 ]);
+
+// Self-contained target table matching scripts/release-packages.mjs so this
+// script remains runnable when copied into isolated test fixtures.
+const VENDOR_TARGET_SPECS = new Map([
+  [
+    'darwin-arm64',
+    {
+      os: 'darwin',
+      vendorDir: 'arm64-darwin',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
+  ],
+  [
+    'darwin-x64',
+    {
+      os: 'darwin',
+      vendorDir: 'x64-darwin',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
+  ],
+  [
+    'linux-arm64',
+    {
+      os: 'linux',
+      vendorDir: 'arm64-linux',
+      requiredTools: ['ripgrep', 'session-scan', 'landlock-run'],
+    },
+  ],
+  [
+    'linux-x64',
+    {
+      os: 'linux',
+      vendorDir: 'x64-linux',
+      requiredTools: ['ripgrep', 'session-scan', 'landlock-run'],
+    },
+  ],
+  [
+    'win32-x64',
+    {
+      os: 'win32',
+      vendorDir: 'x64-win32',
+      requiredTools: ['ripgrep', 'session-scan'],
+    },
+  ],
+]);
+
+const LATE_SESSION_SCAN_TARGETS = new Set(['darwin-x64', 'win32-x64']);
+
+const VENDOR_TOOLS = [
+  {
+    tool: 'ripgrep',
+    binaryName: (osName) => (osName === 'win32' ? 'rg.exe' : 'rg'),
+    extraFiles: ['COPYING'],
+  },
+  {
+    tool: 'session-scan',
+    binaryName: (osName) =>
+      osName === 'win32' ? 'qwen-session-scan.exe' : 'qwen-session-scan',
+    extraFiles: [],
+  },
+  {
+    tool: 'landlock-run',
+    binaryName: () => 'qwen-landlock-run',
+    extraFiles: [],
+  },
+];
 
 const npm = process.env.npm_execpath;
 if (!npm) throw new Error('npm_execpath is unavailable. Run through npm.');
@@ -117,6 +199,7 @@ try {
     }
   }
   stageNodePty(target);
+  stageTargetVendorBinaries(sourceRoot, libDir, target);
   await installNodeRuntime(nodeDir, target);
   writeLaunchers(target);
   copyRequiredFile(
@@ -472,6 +555,136 @@ function runtimeFiles(directory) {
       return entry.isDirectory() ? runtimeFiles(absolute) : [absolute];
     })
     .sort();
+}
+
+function isSplitNativeLayout(root, runtimeTarget) {
+  if (fs.existsSync(path.join(root, 'dist-native', runtimeTarget))) {
+    return true;
+  }
+  const distManifestPath = path.join(root, 'dist', 'package.json');
+  if (!fs.existsSync(distManifestPath)) {
+    return false;
+  }
+  try {
+    const manifest = JSON.parse(fs.readFileSync(distManifestPath, 'utf8'));
+    return Object.keys(manifest?.optionalDependencies ?? {}).some((name) =>
+      name.startsWith('@qwen-code/native-'),
+    );
+  } catch {
+    return false;
+  }
+}
+
+function stageTargetVendorBinaries(root, runtimeLibDir, runtimeTarget) {
+  const spec = VENDOR_TARGET_SPECS.get(runtimeTarget);
+  if (!spec) {
+    throw new Error(`Unsupported desktop vendor target: ${runtimeTarget}`);
+  }
+
+  // --skip-build can reuse an npm-prepared dist/ where split native tools were
+  // moved into dist-native/<target>/vendor/. Restore the selected target's
+  // binaries from dist-native (or packages/core/vendor) and prune foreign
+  // platform directories so Desktop carries only this target's tools.
+  // When QWEN_CODE_ROOT points at an older CLI checkout (e.g. v0.29.3 before
+  // session-scan existed), only require helper tools that checkout provides.
+  const declaresPlatforms = Array.isArray(
+    sourceReleaseModule?.NATIVE_PLATFORM_SPECS,
+  );
+  const declaredTools = declaresPlatforms
+    ? sourceReleaseModule.NATIVE_PLATFORM_SPECS.find(
+        (entry) => entry?.id === runtimeTarget,
+      )?.requiredTools
+    : undefined;
+  // Every desktop target ships at least one tool this script stages, so an
+  // empty list — or one naming only tools it does not know — is contradictory
+  // data rather than a usable declaration.
+  const hasExplicitDeclaration =
+    Array.isArray(declaredTools) &&
+    VENDOR_TOOLS.some(({ tool }) => declaredTools.includes(tool));
+  // Early releases (e.g. v0.29.4) load release-packages.mjs without exporting
+  // NATIVE_PLATFORM_SPECS at all; their tool set is the pre-S3 table pinned
+  // here. Every such release still exports other symbols, so a module with no
+  // exports at all is truncated data, and a malformed export is a broken
+  // matrix — neither is an early release.
+  const earlyRelease =
+    sourceReleaseModule !== null &&
+    Object.keys(sourceReleaseModule).length > 0 &&
+    !Object.hasOwn(sourceReleaseModule, 'NATIVE_PLATFORM_SPECS');
+  // A matrix that is present but yields no usable declaration for this target —
+  // an unloadable module, a non-array export, or an entry without a usable
+  // requiredTools — is broken data and must fail closed even when no directory
+  // trace of the tool exists to trip the heuristic below.
+  const brokenMatrix =
+    releaseMatrixPresent && !earlyRelease && !hasExplicitDeclaration;
+  const requiredTools = hasExplicitDeclaration
+    ? declaredTools
+    : earlyRelease && LATE_SESSION_SCAN_TARGETS.has(runtimeTarget)
+      ? spec.requiredTools.filter((tool) => tool !== 'session-scan')
+      : spec.requiredTools;
+  const splitLayout = isSplitNativeLayout(root, runtimeTarget);
+  const vendorRoots = [
+    path.join(root, 'dist-native', runtimeTarget, 'vendor'),
+    path.join(root, 'packages', 'core', 'vendor'),
+  ];
+  const libVendorDir = path.join(runtimeLibDir, 'vendor');
+
+  for (const { tool, binaryName, extraFiles } of VENDOR_TOOLS) {
+    const leaf = binaryName(spec.os);
+    const destToolDir = path.join(libVendorDir, tool);
+    const destBinary = path.join(destToolDir, spec.vendorDir, leaf);
+    const toolExpectedInRoot =
+      tool === 'ripgrep' ||
+      splitLayout ||
+      fs.existsSync(path.join(root, 'packages', 'core', 'vendor', tool)) ||
+      fs.existsSync(destToolDir);
+
+    if (!fs.existsSync(destBinary)) {
+      const sourceRootDir = vendorRoots.find((candidate) =>
+        fs.existsSync(path.join(candidate, tool, spec.vendorDir, leaf)),
+      );
+      if (sourceRootDir) {
+        const srcBinary = path.join(sourceRootDir, tool, spec.vendorDir, leaf);
+        fs.mkdirSync(path.dirname(destBinary), { recursive: true });
+        fs.copyFileSync(srcBinary, destBinary);
+        for (const extra of extraFiles) {
+          const srcExtra = path.join(sourceRootDir, tool, extra);
+          if (fs.existsSync(srcExtra)) {
+            fs.copyFileSync(srcExtra, path.join(destToolDir, extra));
+          }
+        }
+      } else if (
+        requiredTools.includes(tool) &&
+        (hasExplicitDeclaration || brokenMatrix || toolExpectedInRoot)
+      ) {
+        throw new Error(
+          `Required vendored binary missing for desktop target ${runtimeTarget}: vendor/${tool}/${spec.vendorDir}/${leaf}`,
+        );
+      }
+    }
+
+    if (
+      fs.existsSync(destBinary) &&
+      spec.os !== 'win32' &&
+      process.platform !== 'win32'
+    ) {
+      fs.chmodSync(destBinary, 0o755);
+    }
+
+    if (fs.existsSync(destToolDir)) {
+      const keep = new Set([spec.vendorDir, ...extraFiles]);
+      for (const entry of fs.readdirSync(destToolDir)) {
+        if (!keep.has(entry)) {
+          fs.rmSync(path.join(destToolDir, entry), {
+            recursive: true,
+            force: true,
+          });
+        }
+      }
+      if (fs.readdirSync(destToolDir).length === 0) {
+        fs.rmSync(destToolDir, { recursive: true, force: true });
+      }
+    }
+  }
 }
 
 function copyDirectory(source, destination) {

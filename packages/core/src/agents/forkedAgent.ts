@@ -64,10 +64,15 @@ import {
   resolveModelId,
   type ResolvedModelId,
 } from '../utils/modelId.js';
+import { AuthType } from '../utils/auth-type.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { getFunctionResponseParts } from '../services/compactionInputSlimming.js';
+import { estimateContentTokens } from '../services/tokenEstimation.js';
+import { supportsOpenAIPrefixCaching } from '../core/openaiContentGenerator/prefix-caching.js';
+import { isDashScopeProvider } from '../core/openaiContentGenerator/provider/dashscope-detection.js';
 import { runWithChatRecordingSuppressed } from '../utils/chat-recording-suppression-context.js';
 import { createChildAbortController } from '../utils/abortController.js';
+import type { RetryInfo } from '../utils/rateLimit.js';
 
 const debugLogger = createDebugLogger('FORKED_AGENT');
 
@@ -84,9 +89,9 @@ export interface CacheSafeParams {
   /** Full generation config including systemInstruction and tools */
   generationConfig: GenerateContentConfig;
   /**
-   * Curated conversation history with copied Content, parts arrays, and Part
-   * objects. Nested functionResponse parts are copied too; leaf payloads remain
-   * shared and must not be mutated.
+   * The whole curated conversation history with copied Content, parts arrays,
+   * and Part objects. Nested functionResponse parts are copied too; leaf
+   * payloads remain shared and must not be mutated.
    */
   history: Content[];
   /** Model identifier */
@@ -159,12 +164,14 @@ export function saveCacheSafeParams(
 }
 
 /**
- * Get the current cache-safe params, or null if not yet captured or owned by
- * another session. Production readers must pass their session id; omitting it
- * is retained for tests and callers that inspect the raw process-global slot.
+ * Get the current cache-safe params, or null if not yet captured, owned by
+ * another session, or saved for a different model. Production readers must pass
+ * their session id; omitting it is retained for tests and callers that inspect
+ * the raw process-global slot.
  */
 export function getCacheSafeParams(
   expectedSessionId?: string,
+  expectedModel?: string,
 ): CacheSafeParams | null {
   if (!currentCacheSafeParams) return null;
   if (
@@ -174,6 +181,12 @@ export function getCacheSafeParams(
     debugLogger.debug(
       `CacheSafeParams session_mismatch: requested=${expectedSessionId}, cached=${currentCacheSafeParams.sessionId ?? '(none)'}`,
     );
+    return null;
+  }
+  if (
+    expectedModel !== undefined &&
+    currentCacheSafeParams.model !== expectedModel
+  ) {
     return null;
   }
   return {
@@ -210,6 +223,36 @@ const NO_TOOLS = Object.freeze({ tools: [] as const }) as Pick<
   'tools'
 >;
 
+const MAX_FORK_HISTORY_ENTRIES = 40;
+
+/**
+ * A capped fork starts mid-conversation, so it shares only the system prompt
+ * and tools with the parent request and writes its whole tail to the cache,
+ * where no later request reads it. A full-history fork reads the parent
+ * request's cached prefix instead. DashScope bills reads at 0.1x and writes at
+ * 1.25x the input price, so the full history is cheaper while it stays within
+ * 12.5 times the tail.
+ */
+const FULL_HISTORY_MAX_TAIL_MULTIPLE = 12.5;
+
+// Only DashScope's OpenAI-compatible route is measured. On the Anthropic route
+// the fork's thinking settings differ from the parent's, and a thinking change
+// invalidates the cached messages there.
+function fullHistoryReadsParentCacheCheaper(
+  config: Config,
+  history: Content[],
+): boolean {
+  const generatorConfig = config.getContentGeneratorConfig();
+  return (
+    supportsOpenAIPrefixCaching(generatorConfig) &&
+    generatorConfig.enableCacheControl !== false &&
+    isDashScopeProvider(generatorConfig) &&
+    estimateContentTokens(history) <=
+      FULL_HISTORY_MAX_TAIL_MULTIPLE *
+        estimateContentTokens(history.slice(-MAX_FORK_HISTORY_ENTRIES))
+  );
+}
+
 /**
  * Create an isolated LlmChat that shares the main conversation's
  * generationConfig (including systemInstruction, tools, and history).
@@ -220,12 +263,15 @@ const NO_TOOLS = Object.freeze({ tools: [] as const }) as Pick<
 export function createForkedChat(
   config: Config,
   params: CacheSafeParams,
+  options: { fullHistory?: boolean; modelSelector?: string } = {},
 ): LlmChat {
-  const maxHistoryEntries = 40;
   const history =
-    params.history.length > maxHistoryEntries
-      ? params.history.slice(-maxHistoryEntries)
-      : params.history;
+    options.fullHistory ||
+    params.history.length <= MAX_FORK_HISTORY_ENTRIES ||
+    (options.modelSelector === params.model &&
+      fullHistoryReadsParentCacheCheaper(config, params.history))
+      ? params.history
+      : params.history.slice(-MAX_FORK_HISTORY_ENTRIES);
 
   const forkedChat = new LlmChat(
     config,
@@ -242,11 +288,13 @@ export function createForkedChat(
   // The fork shares the parent's ToolRegistry; its history rewrites must
   // not touch the parent's loaded-skill tracking.
   forkedChat.isForkedChat = true;
+  forkedChat.scopeInheritedSystemInstructionToModel();
   return forkedChat;
 }
 
 interface ForkedModelRuntime {
   model: string;
+  authType?: AuthType;
   runtimeView?: RuntimeContentGeneratorView;
 }
 
@@ -277,7 +325,12 @@ async function buildForkedModelRuntime(
     registryBaseUrl,
   );
 
-  return { model, runtimeView };
+  return {
+    model,
+    authType:
+      resolvedModel?.authType ?? base.getContentGeneratorConfig?.()?.authType,
+    runtimeView,
+  };
 }
 
 async function buildForkedRuntimeContentGeneratorView(
@@ -358,6 +411,8 @@ export interface ForkedQueryResult {
   };
   /** Resolved model id used for the query (after selector/alias resolution). */
   model: string;
+  /** Name of the first non-schema function call the model emitted, if any. */
+  toolCallName?: string;
 }
 
 function extractQueryUsage(
@@ -407,6 +462,24 @@ export interface CachePathParams {
   disableModelFallbacks?: boolean;
   /** Receives answer text as it arrives, excluding thoughts and tool calls. */
   onText?: (text: string) => void | Promise<void>;
+  /**
+   * Called when the stream retries. `restart` is true when the retry re-sends
+   * the request from scratch, so text already passed to `onText` is void.
+   */
+  onRetry?: (event: {
+    restart: boolean;
+    retryInfo?: RetryInfo;
+  }) => void | Promise<void>;
+  /**
+   * Keep the whole parent history even where a fork would keep only its last
+   * 40 entries.
+   */
+  fullHistory?: boolean;
+  /**
+   * With preserveTools, keep the tool declarations but ask the provider not
+   * to call them. Ignored when jsonSchema is set.
+   */
+  disableFunctionCalls?: boolean;
   /**
    * When true, keep the parent's tools in the per-request config so the
    * Anthropic prompt-cache key (system + tools) matches the main agent's.
@@ -556,6 +629,8 @@ export async function runForkedAgent(
       abortSignal,
       preserveTools,
       disableModelFallbacks,
+      fullHistory,
+      disableFunctionCalls,
     } = params;
     const modelSelector = params.model ?? cacheSafeParams.model;
     const modelRuntime = await buildForkedModelRuntime(
@@ -565,9 +640,21 @@ export async function runForkedAgent(
     );
 
     return runWithForkedModelRuntime(modelRuntime, async (model) => {
-      const chat = createForkedChat(config, cacheSafeParams);
+      const chat = createForkedChat(config, cacheSafeParams, {
+        fullHistory,
+        modelSelector,
+      });
 
-      const requestConfig: GenerateContentConfig = preserveTools
+      // Anthropic has no `tool_choice: none`, so preserving its tools cannot
+      // disable calls; strip them instead of leaving tool choice on `auto`.
+      const preserveParentTools =
+        preserveTools &&
+        !(
+          disableFunctionCalls &&
+          !jsonSchema &&
+          modelRuntime.authType === AuthType.USE_ANTHROPIC
+        );
+      const requestConfig: GenerateContentConfig = preserveParentTools
         ? {}
         : { ...NO_TOOLS };
       if (abortSignal) requestConfig.abortSignal = abortSignal;
@@ -592,6 +679,10 @@ export async function runForkedAgent(
             allowedFunctionNames: ['respond_in_schema'],
           },
         };
+      } else if (preserveParentTools && disableFunctionCalls) {
+        requestConfig.toolConfig = {
+          functionCallingConfig: { mode: FunctionCallingConfigMode.NONE },
+        };
       }
 
       const sendParams = {
@@ -615,8 +706,17 @@ export async function runForkedAgent(
         cacheHitTokens: 0,
       };
       let jsonResult: Record<string, unknown> | undefined;
+      let toolCallName: string | undefined;
 
       for await (const event of stream) {
+        if (event.type === StreamEventType.RETRY) {
+          const restart = !event.isContinuation;
+          if (restart) fullText = '';
+          if (params.onRetry) {
+            await params.onRetry({ restart, retryInfo: event.retryInfo });
+          }
+          continue;
+        }
         if (event.type !== StreamEventType.CHUNK) continue;
         const response = event.value;
         const parts = response.candidates?.[0]?.content?.parts ?? [];
@@ -630,14 +730,12 @@ export async function runForkedAgent(
 
         // Defensive: when preserveTools is true the model could produce an
         // unexpected parent function call instead of text. Log and discard it.
-        if (
-          preserveTools &&
-          parts.some(
-            (part) =>
-              part.functionCall &&
-              part.functionCall.name !== 'respond_in_schema',
-          )
-        ) {
+        const strayCall = parts.find(
+          (part) =>
+            part.functionCall && part.functionCall.name !== 'respond_in_schema',
+        )?.functionCall;
+        if (preserveTools && strayCall) {
+          toolCallName ??= strayCall.name;
           debugLogger.warn(
             'Cache-path forked query received functionCall with preserveTools; discarding.',
           );
@@ -665,7 +763,13 @@ export async function runForkedAgent(
         }
       }
 
-      return { text: trimmed, jsonResult, usage, model };
+      return {
+        text: trimmed,
+        jsonResult,
+        usage,
+        model,
+        ...(toolCallName ? { toolCallName } : {}),
+      };
     });
   }
 

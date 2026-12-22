@@ -168,10 +168,20 @@ implementation of the write path for both CI and local use. It:
 1. Parses and validates the whole draft set before writing anything
    (fail-closed preflight): unknown actions or fields reject the set;
    `marker` must be in the allowlist (`stage=1`, `stage=2`, `stage=3`,
-   `stage=1-pre`, `stage=1b`); every comment body must start with the exact
-   `<!-- qwen-triage <marker> -->` line (the publisher enforces the prefix,
-   the agent is not trusted for it); bodies over GitHub's 65,536-character
-   limit are rejected, not truncated (truncation could cut the CI-region or
+   `stage=1-pre`, `stage=1b`); every published comment body is guaranteed to
+   start with the exact `<!-- qwen-triage <marker> -->` line (the publisher
+   owns the prefix — it prepends the marker when omitted, normalizes harmless
+   leading blank lines or whitespace on a matching marker, emits a
+   `::warning::` annotation on Actions or a plain `note:` locally when it
+   repairs a draft, and rejects empty bodies or any mismatched/malformed
+   leading `<!-- qwen-triage ... -->` comment; stamping an omitted marker is
+   a rendering robustness measure rather than a security barrier against the
+   same agent that writes `actions.jsonl`, while the security boundary for
+   `qwen-triage-finalize.yml` remains bot authorship plus isolating triage
+   comments from other bot lanes such as `serve-ab` / `visuals`); bodies over
+   GitHub's 65,536-character
+   limit (including after marker prefixing) are rejected, not truncated
+   (truncation could cut the CI-region or
    approve-on-green markers); review events are limited to `APPROVE` and
    `REQUEST_CHANGES`; `APPROVE` requires `commit_id`; body paths must resolve
    to regular files inside the draft directory; `actions.jsonl` and `bodies/`
@@ -266,6 +276,47 @@ openai --approval-mode yolo --prompt '/triage …' --output-format stream-json`.
   toolchain step installs `util-linux` for `runuser`, as the sibling lanes
   do.
 
+### D. Agent settings and denylist scope
+
+The agent runs under `--approval-mode yolo`, so every permission resolves to
+auto-approve except a `permissions.deny` match, which the scheduler errors out
+before approval mode is consulted. `tools.core` additionally filters which
+tools register at all (fail-safe: an unlisted tool such as `web_fetch`,
+`web_search`, or `save_memory` never loads). No `sandbox` key is set because
+the job itself runs inside the container.
+
+A command denylist is **not** a security boundary under `yolo` and is not
+treated as one here. It is defense-in-depth against the normal failure (the
+agent running `npm test`, `npx`, or a build because a prompt implied it) and
+low-effort injection; it does not stop a determined prompt-injection (`$(...)`
+substitution is not reliably deny-matchable, and execution can hide in
+`sed s///e`, env-var interpreters, and similar). Backtick and `<(` remain
+hard-blocked in the denylist.
+
+The real controls, in order of strength:
+
+1. No PR code is ever executed (skill Rules; the agent reads the PR only
+   through the API and the base checkout).
+2. Token isolation: the agent's `GH_TOKEN` is the job's read-only
+   `GITHUB_TOKEN`; every write is a draft executed by `publish-triage` with
+   the PAT, and the model key sits behind the loopback proxy started in the
+   run step.
+3. The job container plus per-run workspace sanitization bound persistence on
+   the reusable pool (`Clean stale agent state` and the ownership restores).
+
+A steered agent can still draft malicious content within triage's intended
+capability (a wrong review or misleading comment); that surface is inherent
+to the product and reviewed by humans. The publisher validates shape, not
+semantics.
+
+The deny list backs the skill's no-PR-code rule as a speed bump:
+interpreters/build tools, shells, exec wrappers (including the container's
+`qwen-apt-retry` and `/usr/local/bin/qwen-apt-retry` wrapper alongside `apt` /
+`apt-get`), network binaries, path execution, and the `git`/`gh` subcommands
+that execute configured commands or materialize PR code. Prefix match is
+word-boundary (`"npm"` blocks `npm test`, not `npmx`). Blocking `node`
+structurally prevents the agent from running the publisher itself in CI mode.
+
 ## Key design decisions
 
 | Decision                                                                 | Rationale                                                                                                                                                                 |
@@ -283,8 +334,9 @@ openai --approval-mode yolo --prompt '/triage …' --output-format stream-json`.
 ## Contract preservation
 
 - Markers (`stage=N`, `qwen-triage-ci sha=…` region, `approve-on-green sha=…`,
-  lifecycle) stay byte-identical; the publisher posts bodies as-is after
-  prefix validation.
+  lifecycle) stay byte-identical; the publisher preserves body text verbatim
+  after enforcing the leading stage marker (prepending if omitted, normalizing
+  harmless whitespace on a matching marker, and rejecting mismatches).
 - All writes still land under the PAT's bot identity, so
   `qwen-triage-finalize.yml`'s author filters, CI-region replacement, and
   deferred approvals work unchanged.

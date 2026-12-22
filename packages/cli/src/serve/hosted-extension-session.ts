@@ -5,6 +5,8 @@
  */
 
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
+import type { PublicChildExtensionAgent } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import type { ManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
 import {
   publishManagedExtensionContributions,
@@ -25,6 +27,7 @@ import {
   type ManagedExtensionMcpSelection,
   type ManagedExtensionPrepareResult,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-extension-package.js';
+import { managedSessionInlineResourceBytes } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import type { ManagedPackageContributions } from '@qwen-code/qwen-code-core/extension/managed-package.js';
 import type { ManagedHookCatalogPin } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
@@ -87,6 +90,8 @@ export class HostedExtensionSession {
     private readonly session: ManagedSession,
     private readonly brokerOptions: HostedWorkspaceBrokerOptions,
     private readonly baseline: {
+      readonly externalPackageChildren?: true;
+      readonly externalChild?: PublicChildExtensionAgent;
       readonly mcpRevision: number;
       readonly mcpServers: readonly ManagedExtensionMcpSelection[];
       readonly hookCatalog: ManagedHookCatalogPin | null;
@@ -116,6 +121,15 @@ export class HostedExtensionSession {
   get enabled(): boolean {
     return this.history.length > 0;
   }
+  /**
+   * Every configRevision the durable chain names. A resident whose bootstrap
+   * never completed builds no Hooks/MCP object, yet a hold row may still sit
+   * under one of these revisions' owner ids (R5-1).
+   */
+  get configRevisions(): readonly number[] {
+    return [...new Set(this.history.map((entry) => entry.configRevision))];
+  }
+
   get activeBundleRef(): ManagedSessionDurableRef | undefined {
     return (
       this.history.findLast((entry) => entry.phase === 'active')?.bundleRef ??
@@ -136,7 +150,10 @@ export class HostedExtensionSession {
     const active = this.history.findLast((entry) => entry.phase === 'active');
     const previous = this.history[0]?.previousBundleRef;
     const ref = active?.bundleRef ?? previous;
-    return ref ? this.bundle(ref) : undefined;
+    if (!ref) return undefined;
+    const bundle = await this.bundle(ref);
+    if (bundle.configRevision > 0) this.checkExternalChildSelection(bundle);
+    return bundle;
   }
 
   async packages(
@@ -240,10 +257,6 @@ export class HostedExtensionSession {
       });
     if (baseline.executionMode !== executionMode)
       throw new HostedExtensionRecoveryRequired();
-    const previousBundleRef = await this.publish(
-      'managed-extension-config-bundle',
-      baseline,
-    );
     const owner: RuntimeOwner = {
       rootSnapshotRef: this.session.authority.sessionHeader.rootSnapshotRef,
       runtimeSessionId: broker.runtimeSessionId,
@@ -254,7 +267,10 @@ export class HostedExtensionSession {
         workspaceGeneration: broker.runtime!.workspaceGeneration,
       },
     };
-    const rootSnapshotRef = await this.publish('managed-extension-root', owner);
+    const [previousBundleRef, rootSnapshotRef] = await Promise.all([
+      this.publish('managed-extension-config-bundle', baseline),
+      this.publish('managed-extension-root', owner),
+    ]);
     await this.commit({
       kind: 'hosted-extension-config',
       formatVersion: 1,
@@ -272,7 +288,7 @@ export class HostedExtensionSession {
       enableAckRefs: [],
       error: null,
     });
-    await this.continue(command.operationId);
+    await this.continue(command.operationId, broker);
   }
 
   async bootstrap(value: unknown): Promise<void> {
@@ -290,7 +306,10 @@ export class HostedExtensionSession {
       throw new HostedExtensionRecoveryRequired();
   }
 
-  async continue(operationId: string): Promise<void> {
+  async continue(
+    operationId: string,
+    existingBroker?: HostedWorkspaceBroker,
+  ): Promise<void> {
     let latest = this.history.at(-1);
     if (!latest || latest.command.operationId !== operationId)
       throw new HostedExtensionRecoveryRequired();
@@ -300,10 +319,19 @@ export class HostedExtensionSession {
     )
       return;
     if (latest.phase === 'failed') throw new HostedExtensionRecoveryRequired();
-    const broker = await this.runtime(operationId, latest.rootSnapshotRef);
+    const broker =
+      existingBroker ??
+      (await this.runtime(operationId, latest.rootSnapshotRef));
+    let preparedInPass = false;
+    let preparedBundle: ManagedExtensionEffectiveBundle | undefined;
+    let preparedPackages: readonly HostedExtensionPackage[] | undefined;
     if (latest.phase === 'preparing') {
       try {
-        latest = await this.prepare(latest, broker);
+        const prepared = await this.prepare(latest, broker);
+        latest = prepared.record;
+        preparedBundle = prepared.bundle;
+        preparedPackages = prepared.packages;
+        preparedInPass = true;
       } catch (cause) {
         if (latest.mode === 'apply')
           await this.commit({
@@ -329,9 +357,20 @@ export class HostedExtensionSession {
         operationId: phaseOperationId,
       });
       if (status['state'] === 'prepared') {
-        await this.prepareRuntime(current, broker);
+        if (preparedInPass) {
+          if (
+            status['revision'] !== current.configRevision ||
+            status['executionMode'] !== this.executionMode(broker)
+          ) {
+            throw new HostedExtensionRecoveryRequired();
+          }
+        } else {
+          // Recovery continuations may meet a Worker whose on-disk receipt
+          // survived without in-memory settings/staged state or valid assets.
+          await this.prepareRuntime(current, broker);
+        }
         await this.callbacks.drain(
-          await this.bundle(current.bundleRef!),
+          preparedBundle ?? (await this.bundle(current.bundleRef!)),
           current.mode === 'apply' &&
             ['reload', 'restart'].includes(
               current.command.mcpChange?.action ?? '',
@@ -339,46 +378,55 @@ export class HostedExtensionSession {
             ? current.command.mcpChange?.serverId
             : undefined,
         );
-        await broker.extensionControl({
+        const activated = await broker.extensionControl({
           kind: 'extension-activate',
           operationId: phaseOperationId,
           expectedRevision: current.previousConfigRevision,
           revision: current.configRevision,
         });
+        const expectedMode = this.executionMode(broker);
+        const enabled =
+          activated['state'] === 'active' &&
+          activated['revision'] === current.configRevision &&
+          activated['executionMode'] === expectedMode
+            ? activated
+            : await broker.extensionControl({
+                kind: 'extension-status',
+                operationId: phaseOperationId,
+              });
+        if (
+          enabled['state'] !== 'active' ||
+          enabled['revision'] !== current.configRevision ||
+          enabled['executionMode'] !== expectedMode
+        )
+          throw new HostedExtensionRecoveryRequired();
       } else if (
         status['state'] !== 'active' ||
-        status['revision'] !== current.configRevision
+        status['revision'] !== current.configRevision ||
+        status['executionMode'] !== this.executionMode(broker)
       ) {
         throw new HostedExtensionRecoveryRequired();
       }
-      const enabled = await broker.extensionControl({
-        kind: 'extension-status',
-        operationId: phaseOperationId,
-      });
-      if (
-        enabled['state'] !== 'active' ||
-        enabled['revision'] !== current.configRevision ||
-        enabled['executionMode'] !== this.executionMode(broker)
-      )
-        throw new HostedExtensionRecoveryRequired();
-      const bundle = await this.bundle(current.bundleRef!);
+      const bundle = preparedBundle ?? (await this.bundle(current.bundleRef!));
       await this.callbacks.enable(
         bundle,
-        await this.packages(bundle),
+        preparedPackages ?? (await this.packages(bundle)),
         current.phaseOperationId,
       );
-      const runtimeAck = await this.publish('managed-extension-enable-ack', {
-        operationId,
-        revision: current.configRevision,
-        executionMode: bundle.executionMode,
-        side: 'runtime',
-      });
-      const harnessAck = await this.publish('managed-extension-enable-ack', {
-        operationId,
-        revision: current.configRevision,
-        bundleRef: current.bundleRef,
-        side: 'harness',
-      });
+      const [runtimeAck, harnessAck] = await Promise.all([
+        this.publish('managed-extension-enable-ack', {
+          operationId,
+          revision: current.configRevision,
+          executionMode: bundle.executionMode,
+          side: 'runtime',
+        }),
+        this.publish('managed-extension-enable-ack', {
+          operationId,
+          revision: current.configRevision,
+          bundleRef: current.bundleRef,
+          side: 'harness',
+        }),
+      ]);
       await this.commit({
         ...this.content(current),
         phase: 'active',
@@ -562,6 +610,34 @@ export class HostedExtensionSession {
     };
   }
 
+  private checkExternalChildSelection(
+    selection:
+      | Pick<
+          ManagedExtensionEffectiveBundle,
+          'packages' | 'mcpServers' | 'hookCatalog'
+        >
+      | ManagedExtensionPrepareResult,
+  ): void {
+    const child = this.baseline.externalChild;
+    if (!child) return;
+    const servers = new Map<string, string>(
+      (child.mcpGrants ?? []).map((grant) => [
+        `${child.pin.extensionId}:${grant.serverName}`,
+        grant.definitionDigest,
+      ]),
+    );
+    if (
+      selection.packages.length !== 1 ||
+      !isDeepStrictEqual(selection.packages[0]!.pin, child.pin) ||
+      selection.hookCatalog !== null ||
+      selection.mcpServers.length !== servers.size ||
+      selection.mcpServers.some(
+        (server) => servers.get(server.serverId) !== server.definitionDigest,
+      )
+    )
+      throw new HostedExtensionRecoveryRequired();
+  }
+
   private async prepareRuntime(
     record: ManagedConfigInstallRecord,
     broker: HostedWorkspaceBroker,
@@ -598,6 +674,9 @@ export class HostedExtensionSession {
       baseHookCatalog: baseline.baseHookCatalog,
     });
     if (
+      (this.baseline.externalPackageChildren &&
+        (result['externalPackageChildren'] !== true ||
+          !broker.externalPackageProcessRuntime)) ||
       result['state'] !== 'prepared' ||
       result['revision'] !== record.configRevision ||
       result['executionMode'] !== baseline.executionMode ||
@@ -605,6 +684,23 @@ export class HostedExtensionSession {
     )
       throw new HostedExtensionRecoveryRequired();
     const prepared = result as unknown as ManagedExtensionPrepareResult;
+    if (this.baseline.externalChild) {
+      const serverNames = [
+        ...new Set(
+          (this.baseline.externalChild.mcpGrants ?? []).map(
+            (grant) => grant.serverName,
+          ),
+        ),
+      ].sort();
+      if (
+        !isDeepStrictEqual(
+          result['externalPackageChildMcpServers'],
+          serverNames,
+        )
+      )
+        throw new HostedExtensionRecoveryRequired();
+      this.checkExternalChildSelection(prepared);
+    }
     if (
       JSON.stringify(prepared.packages.map((entry) => entry.pin)) !==
       JSON.stringify(command.extensions)
@@ -627,14 +723,18 @@ export class HostedExtensionSession {
           this.session.resources,
           entry.contributions,
         ),
+        ...(entry.degradedComponents?.length
+          ? { degradedComponents: entry.degradedComponents }
+          : {}),
       })),
     );
-    this.callbacks.validate(
-      prepared.packages.map((entry) => ({
+    const validatedPackages: HostedExtensionPackage[] = prepared.packages.map(
+      (entry) => ({
         extensionId: entry.pin.extensionId,
         contributions: entry.contributions,
-      })),
+      }),
     );
+    this.callbacks.validate(validatedPackages);
     const previous =
       record.mode === 'recoverPrevious'
         ? await this.bundle(record.previousBundleRef!)
@@ -648,38 +748,45 @@ export class HostedExtensionSession {
         ? previous.mcpRevision + 1
         : baseline.mcpRevision + (record.command.mcpChange ? 1 : 0),
       independentMcpSelections: selected,
-      ...(record.mode === 'apply' && record.command.mcpChange
-        ? { mcpChange: record.command.mcpChange }
-        : {}),
       baseMcpServers,
       baseHookCatalog: baseline.baseHookCatalog,
       packages,
       mcpServers: prepared.mcpServers,
       hookCatalog: prepared.hookCatalog,
     });
+    if (
+      Buffer.byteLength(JSON.stringify(bundle)) >
+      managedSessionInlineResourceBytes('managed-extension-config-bundle')
+    )
+      throw new HostedMcpConflictError(
+        'Extension configuration exceeds its inline resource capacity.',
+      );
     const bundleRef = await this.publish(
       'managed-extension-config-bundle',
       bundle,
     );
-    const runtimeAck = await this.publish('managed-extension-stage-ack', {
-      operationId: record.command.operationId,
-      revision: record.configRevision,
-      bundleRef,
-      side: 'runtime',
-      executionMode: prepared.executionMode,
-    });
-    const harnessAck = await this.publish('managed-extension-stage-ack', {
-      operationId: record.command.operationId,
-      revision: record.configRevision,
-      bundleRef,
-      side: 'harness',
-    });
-    return this.commit({
+    const [runtimeAck, harnessAck] = await Promise.all([
+      this.publish('managed-extension-stage-ack', {
+        operationId: record.command.operationId,
+        revision: record.configRevision,
+        bundleRef,
+        side: 'runtime',
+        executionMode: prepared.executionMode,
+      }),
+      this.publish('managed-extension-stage-ack', {
+        operationId: record.command.operationId,
+        revision: record.configRevision,
+        bundleRef,
+        side: 'harness',
+      }),
+    ]);
+    const committed = await this.commit({
       ...this.content(record),
       phase: 'prepared',
       bundleRef,
       stageAckRefs: [runtimeAck, harnessAck],
     });
+    return { record: committed, bundle, packages: validatedPackages };
   }
 
   private async runtime(

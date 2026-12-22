@@ -17,6 +17,35 @@
 
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 
+function getUserShellStatusCopyLine(
+  block: Extract<DaemonTranscriptBlock, { kind: 'user_shell' }>,
+): string | undefined {
+  const status =
+    block.status ??
+    (block.timedOut
+      ? 'timed_out'
+      : block.aborted
+        ? 'aborted'
+        : block.exitCode === 0
+          ? 'completed'
+          : typeof block.exitCode === 'number' || block.exitCode === null
+            ? 'failed'
+            : undefined);
+  if (status === 'running' || status === undefined) return undefined;
+  if (status === 'timed_out') return 'Shell command timed out';
+  if (status === 'aborted') return 'Shell command was aborted';
+  if (status === 'completed') return 'Shell command exited with code 0';
+  if (block.signal !== undefined && block.signal !== null) {
+    return `Shell command killed by signal ${block.signal}`;
+  }
+  if (typeof block.exitCode === 'number') {
+    return `Shell command exited with code ${block.exitCode}`;
+  }
+  return block.error
+    ? `Shell command failed: ${block.error}`
+    : 'Shell command failed';
+}
+
 function getTextBlockCopyText(
   block: Extract<
     DaemonTranscriptBlock,
@@ -53,8 +82,10 @@ export function getBlockCopyText(block: DaemonTranscriptBlock): string | null {
       return text ? text : null;
     }
     case 'user_shell': {
-      const parts = [block.command, block.text].filter(
-        (part) => typeof part === 'string' && part.trim().length > 0,
+      const statusLine = getUserShellStatusCopyLine(block);
+      const parts = [block.command, block.text, statusLine].filter(
+        (part): part is string =>
+          typeof part === 'string' && part.trim().length > 0,
       );
       const text = parts.join('\n').trim();
       return text ? text : null;

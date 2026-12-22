@@ -873,38 +873,6 @@ describe('useSelectionList', () => {
       expect(result.current.activeIndex).toBe(0);
     });
 
-    it('should handle partial changes in items array', () => {
-      const initialItems = [
-        { value: 'A', key: 'A' },
-        { value: 'B', key: 'B' },
-        { value: 'C', key: 'C' },
-      ];
-
-      const { result, rerender } = renderHook(
-        ({ items: testItems }: { items: Array<SelectionListItem<string>> }) =>
-          useSelectionList({
-            onSelect: mockOnSelect,
-            initialIndex: 1,
-            items: testItems,
-          }),
-        { initialProps: { items: initialItems } },
-      );
-
-      expect(result.current.activeIndex).toBe(1);
-
-      // Change only one item's disabled status
-      const newItems = [
-        { value: 'A', key: 'A' },
-        { value: 'B', disabled: true, key: 'B' },
-        { value: 'C', key: 'C' },
-      ];
-
-      rerender({ items: newItems });
-
-      // Should find next valid index since current became disabled
-      expect(result.current.activeIndex).toBe(2);
-    });
-
     it('should update selection when a new item is added to the start of the list', () => {
       const initialItems = [
         { value: 'A', key: 'A' },

@@ -9,7 +9,7 @@ import { getTrustedWorkflowAncestors } from '@qwen-code/qwen-code-core/agents/ru
 import {
   evaluateDaemonWorkflowAncestorTrust,
   type DaemonTrustPolicySnapshot,
-} from '../config/daemon-trust-policy.js';
+} from '@qwen-code/serve/support/config/daemon-trust-policy.js';
 import type { WorkspaceGenerationGuard } from './workspace-registry.js';
 
 export interface WorkflowTrustPolicyPublication {

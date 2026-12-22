@@ -1,0 +1,106 @@
+{
+  "name": "@qwen-code/sdk-protocol",
+  "version": "0.31.0",
+  "private": true,
+  "description": "Neutral transcript and lifecycle protocol reducers shared by the daemon SDK and the web-shell managed host",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/sdk-protocol/src/index.d.ts",
+      "import": "./dist/sdk-protocol/src/index.js"
+    },
+    "./events": {
+      "types": "./dist/sdk-protocol/src/events.d.ts",
+      "import": "./dist/sdk-protocol/src/events.js"
+    },
+    "./session-agents": {
+      "types": "./dist/sdk-protocol/src/session-agents.d.ts",
+      "import": "./dist/sdk-protocol/src/session-agents.js"
+    },
+    "./session-pr": {
+      "types": "./dist/sdk-protocol/src/session-pr.d.ts",
+      "import": "./dist/sdk-protocol/src/session-pr.js"
+    },
+    "./shellResult": {
+      "types": "./dist/sdk-protocol/src/shellResult.d.ts",
+      "import": "./dist/sdk-protocol/src/shellResult.js"
+    },
+    "./turns": {
+      "types": "./dist/sdk-protocol/src/turns.d.ts",
+      "import": "./dist/sdk-protocol/src/turns.js"
+    },
+    "./ui/utils": {
+      "types": "./dist/sdk-protocol/src/ui/utils.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/utils.js"
+    },
+    "./ui/execution-lifecycle": {
+      "types": "./dist/sdk-protocol/src/ui/execution-lifecycle.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/execution-lifecycle.js"
+    },
+    "./ui/tool-lifecycle": {
+      "types": "./dist/sdk-protocol/src/ui/tool-lifecycle.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/tool-lifecycle.js"
+    },
+    "./ui/hook-lifecycle": {
+      "types": "./dist/sdk-protocol/src/ui/hook-lifecycle.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/hook-lifecycle.js"
+    },
+    "./ui/types": {
+      "types": "./dist/sdk-protocol/src/ui/types.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/types.js"
+    },
+    "./ui/toolPreview": {
+      "types": "./dist/sdk-protocol/src/ui/toolPreview.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/toolPreview.js"
+    },
+    "./ui/normalizer": {
+      "types": "./dist/sdk-protocol/src/ui/normalizer.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/normalizer.js"
+    },
+    "./ui/transcript": {
+      "types": "./dist/sdk-protocol/src/ui/transcript.d.ts",
+      "import": "./dist/sdk-protocol/src/ui/transcript.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.tsbuildinfo",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.js",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint src && eslint src",
+    "clean": "rm -rf dist"
+  },
+  "keywords": [
+    "qwen",
+    "qwen-code",
+    "protocol",
+    "transcript"
+  ],
+  "author": "Qwen Team",
+  "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "dependencies": {
+    "@qwen-code/acp-bridge": "file:../acp-bridge",
+    "@qwen-code/qwen-code-core": "file:../core"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "eslint": "^8.57.0",
+    "typescript": "^5.4.5"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/QwenLM/qwen-code.git",
+    "directory": "packages/sdk-protocol"
+  },
+  "bugs": {
+    "url": "https://github.com/QwenLM/qwen-code/issues"
+  },
+  "homepage": "https://qwenlm.github.io/qwen-code-docs/"
+}

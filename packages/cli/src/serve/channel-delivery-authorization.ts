@@ -17,22 +17,37 @@ interface PromptAuthorization {
 }
 
 interface ScheduledTaskAuthorization {
-  sessionId: string;
-  taskId: string;
-  target: ChannelDeliveryAuthorizationTarget;
+  targetKeys: ReadonlySet<string>;
   recurring: boolean;
   lastConsumedAt: number;
 }
 
-interface DeliveryAuthorizationRequest {
+type ScheduledTaskRegistration = {
+  sessionId: string;
+  taskId: string;
+  recurring: boolean;
+  lastFiredAt?: number;
+} & (
+  | { target: ChannelDeliveryAuthorizationTarget }
+  | { targets: readonly ChannelDeliveryAuthorizationTarget[] }
+);
+
+type DeliveryAuthorizationRequest = {
   sessionId: string;
   deliveryId: string;
-  source: 'prompt' | 'scheduled';
-  target: ChannelDeliveryAuthorizationTarget;
   promptId?: string;
   taskId?: string;
   firedAt?: number;
-}
+} & (
+  | {
+      source: 'prompt' | 'scheduled';
+      target: ChannelDeliveryAuthorizationTarget;
+    }
+  | {
+      source: 'scheduled';
+      targets: readonly ChannelDeliveryAuthorizationTarget[];
+    }
+);
 
 function authorizationKey(
   workspaceCwd: string,
@@ -51,6 +66,10 @@ function targetsEqual(
     left.type === right.type &&
     left.id === right.id
   );
+}
+
+function targetKey(target: ChannelDeliveryAuthorizationTarget): string {
+  return JSON.stringify([target.channelName, target.type, target.id]);
 }
 
 export class ChannelDeliveryAuthorizationStore {
@@ -81,9 +100,7 @@ export class ChannelDeliveryAuthorizationStore {
 
   registerScheduledTask(
     workspaceCwd: string,
-    authorization: Omit<ScheduledTaskAuthorization, 'lastConsumedAt'> & {
-      lastFiredAt?: number;
-    },
+    authorization: ScheduledTaskRegistration,
   ): void {
     const key = authorizationKey(
       workspaceCwd,
@@ -91,10 +108,12 @@ export class ChannelDeliveryAuthorizationStore {
       authorization.taskId,
     );
     const current = this.#scheduledTasks.get(key);
+    const targets =
+      'targets' in authorization
+        ? authorization.targets
+        : [authorization.target];
     this.#scheduledTasks.set(key, {
-      sessionId: authorization.sessionId,
-      taskId: authorization.taskId,
-      target: authorization.target,
+      targetKeys: new Set(targets.map(targetKey)),
       recurring: authorization.recurring,
       lastConsumedAt: current?.lastConsumedAt ?? authorization.lastFiredAt ?? 0,
     });
@@ -130,6 +149,7 @@ export class ChannelDeliveryAuthorizationStore {
     if (
       typeof request.taskId !== 'string' ||
       typeof request.firedAt !== 'number' ||
+      !Number.isFinite(request.firedAt) ||
       request.deliveryId !== `${request.taskId}:${request.firedAt}`
     ) {
       return false;
@@ -140,10 +160,16 @@ export class ChannelDeliveryAuthorizationStore {
       request.taskId,
     );
     const authorization = this.#scheduledTasks.get(key);
+    if (!authorization || request.firedAt <= authorization.lastConsumedAt) {
+      return false;
+    }
+    const targets = 'targets' in request ? request.targets : [request.target];
+    const targetKeys = targets.map(targetKey);
     if (
-      !authorization ||
-      request.firedAt <= authorization.lastConsumedAt ||
-      !targetsEqual(authorization.target, request.target)
+      targetKeys.length === 0 ||
+      targetKeys.length !== authorization.targetKeys.size ||
+      new Set(targetKeys).size !== targetKeys.length ||
+      targetKeys.some((key) => !authorization.targetKeys.has(key))
     ) {
       return false;
     }

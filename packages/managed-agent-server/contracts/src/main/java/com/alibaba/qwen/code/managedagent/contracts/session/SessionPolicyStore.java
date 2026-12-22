@@ -6,9 +6,11 @@ import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelChangeRes
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelContext;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelOption;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.WebShellModelSelection;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,6 +20,10 @@ import java.util.Set;
  * MCP and extension configuration.
  */
 public interface SessionPolicyStore {
+    default String requireIdleForUserShell(String tenantId, String sessionId, String executionId) {
+        throw new UnsupportedOperationException("User Shell is unavailable");
+    }
+
     public default Map<String, WebShellModelContext> findModelContexts(
             String tenantId, List<String> sessionIds) {
         return Map.of();
@@ -39,7 +45,35 @@ public interface SessionPolicyStore {
 
     public default boolean supportsPlanMode(SessionRecord session) { return false; }
 
+    /**
+     * Sessions belonging to {@code tenantId} that support Plan mode.
+     * {@code childLineages} is the caller's child-lineage map for the same
+     * sessions, keyed by session id; callers must not mix tenants in one call.
+     */
+    public default Set<String> planModeSupportedSessions(String tenantId,
+            List<SessionRecord> sessions,
+            Map<String, SessionLineage> childLineages) {
+        Set<String> supported = new HashSet<>();
+        for (SessionRecord session : sessions) {
+            if (tenantId.equals(session.tenantId()) && supportsPlanMode(session)) {
+                supported.add(session.sessionId());
+            }
+        }
+        return Set.copyOf(supported);
+    }
+
     public default boolean hasMcpServers(SessionRecord session) { return false; }
+
+    /**
+     * Resolved tool profile of a prospective workspace creation, or null when
+     * the Workspace can never admit extension pins (external storage).
+     * Read-only: takes no Workspace locks, so an omitted default selection
+     * keeps its tenant-scan lock order until admission.
+     */
+    public default String creationToolProfile(String tenantId, String actorId,
+            String agentId, String requestedRevision, String workspaceId) {
+        return null;
+    }
 
     public default SessionRecord requireMcpManagement(String tenantId, String actorId, String sessionId, String operationId) {
         throw new UnsupportedOperationException("MCP management is unavailable");
@@ -52,6 +86,8 @@ public interface SessionPolicyStore {
     public default SessionRecord requireExtensionManagement(String tenantId, String actorId, String sessionId, String operationId, boolean mutation) {
         throw new UnsupportedOperationException("Extension management is unavailable");
     }
+
+    public default boolean canApplyExtensions(SessionRecord session) { return false; }
 
     public default void requireConfigurationCommit(String tenantId, String workspaceId, String sessionId, JsonNode body) {
         throw new UnsupportedOperationException("Extension management is unavailable");
