@@ -647,12 +647,13 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       vi.restoreAllMocks();
     });
 
-    const decide = async (
+    const evaluate = (
       command: string,
       allow: string[],
       {
         directory = cwd,
         deny = [] as string[],
+        ask = [] as string[],
         sandbox = false,
         byDefault = 'ask',
       } = {},
@@ -661,7 +662,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         {
           getPermissionsAllow: () => allow,
           getPermissionsDeny: () => deny,
-          getPermissionsAsk: () => [],
+          getPermissionsAsk: () => ask,
           getCwd: () => cwd,
           getProjectRoot: () => cwd,
           getShellExecutionSandbox: () => sandbox,
@@ -669,7 +670,7 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         (file) => paths.isSubpath(cwd, file),
       );
       pm.initialize();
-      const flow = await evaluatePermissionFlow(
+      return evaluatePermissionFlow(
         mockConfig({ getPermissionManager: () => pm }),
         mockInvocation({
           getDefaultPermission: vi.fn().mockResolvedValue(byDefault),
@@ -677,8 +678,9 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
         toolName,
         { command, directory },
       );
-      return flow.finalPermission;
     };
+    const decide = async (...args: Parameters<typeof evaluate>) =>
+      (await evaluate(...args)).finalPermission;
 
     it.each([
       diff,
@@ -693,20 +695,53 @@ describe.each([ToolNames.SHELL, ToolNames.MONITOR])(
       expect(await decide(command, [read], { deny: [read] })).toBe('deny');
     });
 
+    it('keeps explicit Read restrictions ahead of a Git grant', async () => {
+      const allow = [`Shell(${diff})`];
+      expect(await decide(diff, allow)).toBe('allow');
+      expect(
+        await decide(diff, allow, { deny: [`Read(${prefix}/other.txt)`] }),
+      ).toBe('allow');
+      expect(await evaluate(diff, allow, { deny: [read] })).toMatchObject({
+        finalPermission: 'deny',
+        denyMessage: expect.stringContaining(read),
+      });
+      for (const grants of [[], allow, [read]]) {
+        expect(await evaluate(diff, grants, { ask: [read] })).toMatchObject({
+          finalPermission: 'ask',
+          pmForcedAsk: true,
+        });
+      }
+      expect(await evaluate(diff, [])).toMatchObject({
+        finalPermission: 'ask',
+        pmForcedAsk: false,
+      });
+    });
+
     it('checks both files after the Git option terminator', async () => {
       const command = `git diff --no-index -- ${shared}/notes.txt ${shared}/other.txt`;
       const notes = `Read(${prefix}/notes.txt)`;
       const other = `Read(${prefix}/other.txt)`;
       expect(await decide(command, [notes])).toBe('ask');
       expect(await decide(command, [read], { deny: [other] })).toBe('deny');
+      expect(await decide(command, [], { deny: [notes] })).toBe('deny');
+      expect(await decide(command, [], { deny: [other] })).toBe('deny');
+      expect(await decide(command, [], { ask: [notes], deny: [other] })).toBe(
+        'deny',
+      );
     });
 
-    it('checks the directory a command without paths runs in', async () => {
-      const directory = path.resolve('/mock/elsewhere');
-      expect(await decide('ls', [read], { directory })).toBe('ask');
-      expect(await decide('ls', [read], { directory: shared })).toBe('allow');
-      expect(await decide('ls', [read])).toBe('allow');
-    });
+    it.each(['ls', 'pwd'])(
+      'checks the working directory of %s without file operands',
+      async (command) => {
+        const directory = path.resolve('/mock/elsewhere');
+        expect(await decide(command, [], { directory })).toBe('ask');
+        expect(await decide(command, [read], { directory })).toBe('ask');
+        expect(await decide(command, [read], { directory: shared })).toBe(
+          'allow',
+        );
+        expect(await decide(command, [read])).toBe('allow');
+      },
+    );
 
     it('covers a redirected and piped command, and lets a Read deny win', async () => {
       const allow = ['Shell(cat *)'];

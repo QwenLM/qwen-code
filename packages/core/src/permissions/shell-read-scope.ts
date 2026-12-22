@@ -155,6 +155,8 @@ async function readsOnlyAllowedPaths(
       const name = getCommandName(node) ?? '';
       // A `cd` still decides where the commands after it read.
       if (hasPermission && name !== 'cd') continue;
+      // The working directory needs approval even without file operands.
+      if (name !== 'cd' && !allowed('.')) return false;
       const argNodes = getArgumentNodes(node);
       // The shell itself lists a directory to expand `echo /etc/*`.
       const expandsGlob = argNodes.some(
@@ -187,9 +189,6 @@ async function readsOnlyAllowedPaths(
         if (directories.length > MAX_DIRECTORIES) return false;
         continue;
       }
-
-      // Commands such as `ls` read the directory they run in.
-      if (!allowed('.')) return false;
 
       let pattern =
         (PATTERN_COMMANDS.has(name) ||

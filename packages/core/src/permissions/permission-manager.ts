@@ -25,7 +25,10 @@ import {
 } from './rule-parser.js';
 import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
-import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
+import {
+  extractShellOperationsAcrossCommand,
+  shellWords,
+} from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
@@ -655,7 +658,7 @@ export class PermissionManager {
       // the top of `evaluate()` handles `cd && wrapper` patterns —
       // per-segment unwrapping handles wrappers in isolation.
       const virtualDecision = this.evaluateShellVirtualOps(
-        extractShellOperationsAcrossCommand(command, cwd),
+        this.shellOperationsForRules(command, cwd),
         pathCtx,
       );
       if (
@@ -706,6 +709,39 @@ export class PermissionManager {
           restrictive,
         ),
       );
+  }
+
+  private shellOperationsForRules(
+    command: string,
+    cwd: string,
+  ): ShellOperation[] {
+    const ops = extractShellOperationsAcrossCommand(command, cwd);
+    // A Shell grant or an earlier prompt can skip the default path check.
+    // Apply restrictive Read rules to both Git inputs independently of it.
+    if (
+      !this.canReadPath ||
+      !/^\s*git\s+diff\s/.test(command) ||
+      !this.hasDenyOrAskRuleForTool(ToolNames.READ_FILE)
+    ) {
+      return ops;
+    }
+    const args = shellWords(command).slice(2);
+    const end = args.indexOf('--');
+    const options = end < 0 ? args : args.slice(0, end);
+    if (!options.includes('--no-index')) return ops;
+    const files =
+      end < 0
+        ? args.filter((arg) => !arg.startsWith('-'))
+        : args.slice(end + 1);
+    if (files.length !== 2) return ops;
+    for (const file of files) {
+      if (!file || file === '-' || /^[~$]/.test(file)) continue;
+      ops.push({
+        virtualTool: ToolNames.READ_FILE,
+        filePath: path.resolve(cwd, file),
+      });
+    }
+    return ops;
   }
 
   /**
@@ -1588,7 +1624,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+          : this.shellOperationsForRules(command, cwdForOps);
       for (const op of ops) {
         const opMatchArgs = [
           op.virtualTool,
@@ -1931,7 +1967,7 @@ export class PermissionManager {
       const ops =
         partition && heredocEntry
           ? this.getOuterVirtualOps(heredocEntry, cwdForOps)
-          : extractShellOperationsAcrossCommand(command, cwdForOps);
+          : this.shellOperationsForRules(command, cwdForOps);
       if (
         ops.some((op) => {
           if (
