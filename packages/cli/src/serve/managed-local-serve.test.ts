@@ -25,6 +25,7 @@ import path from 'node:path';
 const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
+  resetStorage: vi.fn(),
   signedManagedHeaders: vi.fn(
     (_input: {
       method: string;
@@ -39,9 +40,21 @@ const mocks = vi.hoisted(() => ({
   stdout: vi.fn(),
   stderr: vi.fn(),
   loadModels: vi.fn(),
+  resolveDatabase: vi.fn(),
 }));
 
 vi.mock('node:child_process', () => ({ spawn: mocks.spawn }));
+vi.mock('./managed-local-database.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./managed-local-database.js')>();
+  mocks.resolveDatabase.mockImplementation(
+    actual.resolveManagedLocalDatabaseConfig,
+  );
+  return {
+    ...actual,
+    resolveManagedLocalDatabaseConfig: mocks.resolveDatabase,
+  };
+});
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: async () => ({
     java: '/package/jre/bin/java',
@@ -53,6 +66,7 @@ vi.mock('./managed-local-runtime.js', () => ({
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
+  resetManagedLocalStorageBeforeStartup: mocks.resetStorage,
 }));
 vi.mock('./managed-local-web.js', () => ({
   signedManagedHeaders: mocks.signedManagedHeaders,
@@ -67,6 +81,7 @@ vi.mock('./run-qwen-serve.js', async () => {
   const { existsSync } = await import('node:fs');
   const path = await import('node:path');
   return {
+    prewarmServeRuntimeModules: vi.fn(),
     runQwenServe: mocks.startWeb,
     validateAndCanonicalizeWorkspaceInput: (raw: string) => {
       mocks.validateWorkspace(raw);
@@ -732,6 +747,88 @@ describe('Managed local startup supervision', () => {
     }
   });
 
+  it('fails MySQL startup when persisting readiness metadata fails after Java becomes ready', async () => {
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-mysql-meta-fail-'),
+    );
+    const release = vi.fn(async () => {});
+    const markStartupReady = vi.fn(async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), {
+        code: 'EACCES',
+      });
+    });
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: 'install-mysql-fail',
+      publicToken: 'p'.repeat(64),
+      signingKey: 's'.repeat(64),
+      harnessToken: 'h'.repeat(64),
+      brokerToken: 'b'.repeat(64),
+      writerBindingKey: 'w'.repeat(64),
+      runtimeCredentialKey: Buffer.alloc(32, 5).toString('base64'),
+      capabilityDigest: `sha256:${'d'.repeat(64)}`,
+      javaPort: 45233,
+      harnessPort: 45234,
+    };
+    const children: ChildProcess[] = [];
+    try {
+      await mkdir(path.join(directory, 'logs'), { recursive: true });
+      mocks.stderr.mockClear();
+      mocks.startWeb.mockClear();
+      mocks.loadModels.mockReturnValue({ models: [] });
+      mocks.resolveDatabase.mockResolvedValueOnce({
+        engine: 'mysql',
+        url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        username: 'qwen_user',
+        password: 'secret',
+        displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      });
+      mocks.openState.mockResolvedValueOnce({
+        state,
+        directory,
+        storageBackup: { backupCreated: false, prunedBackups: [] },
+        markStartupReady,
+        release,
+      });
+      mocks.spawn.mockImplementation(() => {
+        const pid = 323_456 + children.length;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            Object.assign(child, { signalCode: 'SIGTERM' });
+            child.emit('exit', null, 'SIGTERM');
+            return true;
+          }),
+        }) as unknown as ChildProcess;
+        children.push(child);
+        return child;
+      });
+      vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValueOnce(new Response('ready')),
+      );
+
+      await expect(
+        runManagedLocalServe({
+          port: 4171,
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'secret',
+        }),
+      ).rejects.toThrow(
+        /Failed to persist Managed local MySQL startup metadata/u,
+      );
+      expect(markStartupReady).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(mocks.startWeb).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
   it.skipIf(process.platform === 'win32')(
     'derives a <=36-char Java/H2-safe tenantId from persisted UUID v4 state and keeps it stable across restarts',
     async () => {
@@ -844,6 +941,289 @@ describe('Managed local startup supervision', () => {
       }
     },
   );
+
+  it('injects MySQL SPRING_DATASOURCE_* into Java env, scrubs DB env from Harness, and redacts MySQL password', async () => {
+    vi.stubEnv('SPRING_DATASOURCE_URL', 'jdbc:mysql://ambient:3306/wrong');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'ambient-db-secret');
+    vi.stubEnv('MY_DB_SECRET_VAR', 'mysql-super-secret');
+    const state: ManagedLocalState = {
+      schemaVersion: 1,
+      installationId: '44444444-4444-4444-8444-444444444444',
+      publicToken: 'pub',
+      signingKey: 'sig',
+      harnessToken: 'hrn',
+      brokerToken: 'brk',
+      writerBindingKey: 'wrb',
+      runtimeCredentialKey: 'rtc',
+      capabilityDigest: 'sha256:cap',
+      javaPort: 45123,
+      harnessPort: 45124,
+    };
+
+    const h2Env = managedLocalJavaEnvironment(state, '/private/managed', {
+      java: '/jre/bin/java',
+      serverJar: '/runtime/server.jar',
+      cliEntry: '/cli/index.js',
+    });
+    expect(h2Env['SPRING_DATASOURCE_URL']).toBeUndefined();
+    expect(h2Env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(h2Env['MY_DB_SECRET_VAR']).toBe('mysql-super-secret');
+
+    const mysqlDatabase = {
+      engine: 'mysql' as const,
+      url: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
+      username: 'qwen_user',
+      password: 'mysql-super-secret',
+      displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+      passwordEnvName: 'MY_DB_SECRET_VAR',
+      passwordSourceConfigured: true,
+    };
+    const mysqlEnv = managedLocalJavaEnvironment(
+      state,
+      '/private/managed',
+      {
+        java: '/jre/bin/java',
+        serverJar: '/runtime/server.jar',
+        cliEntry: '/cli/index.js',
+      },
+      [],
+      'default',
+      undefined,
+      mysqlDatabase,
+    );
+    expect(mysqlEnv['SPRING_DATASOURCE_URL']).toBe(
+      'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
+    );
+    expect(mysqlEnv['SPRING_DATASOURCE_DRIVER_CLASS_NAME']).toBe(
+      'com.mysql.cj.jdbc.Driver',
+    );
+    expect(mysqlEnv['SPRING_DATASOURCE_USERNAME']).toBe('qwen_user');
+    expect(mysqlEnv['SPRING_DATASOURCE_PASSWORD']).toBe('mysql-super-secret');
+    expect(mysqlEnv['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+    expect(mysqlEnv['MY_DB_SECRET_VAR']).toBeUndefined();
+
+    const directory = await mkdtemp(
+      path.join(os.tmpdir(), 'managed-local-mysql-serve-'),
+    );
+    await mkdir(path.join(directory, 'logs'), { recursive: true });
+    await mkdir(path.join(directory, 'harness'), { recursive: true });
+    const release = vi.fn(async () => {});
+    mocks.openState.mockReset();
+    mocks.spawn.mockReset();
+    mocks.startWeb.mockReset();
+    mocks.loadModels.mockReturnValue({ models: [], defaultModelId: undefined });
+    mocks.openState.mockResolvedValueOnce({
+      directory,
+      state,
+      storageBackup: { backupCreated: false, prunedBackups: [] },
+      markStartupReady: vi.fn(async () => {}),
+      release,
+    });
+    let nextPid = 7000;
+    mocks.spawn.mockImplementation(
+      (_command: string, args: string[], opts: { env: NodeJS.ProcessEnv }) => {
+        const pid = nextPid++;
+        const child = Object.assign(new EventEmitter(), {
+          pid,
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          kill: vi.fn(() => {
+            child.exitCode = 0;
+            child.emit('exit', 0, null);
+            return true;
+          }),
+        });
+        const typedChild = child as unknown as ChildProcess;
+        if (args.includes('hosted-harness')) {
+          const runtimeDir = opts.env['QWEN_RUNTIME_DIR'];
+          if (runtimeDir) {
+            mkdirSync(runtimeDir, { recursive: true });
+            writeFileSync(
+              path.join(runtimeDir, HOSTED_HARNESS_HEALTH_FILENAME),
+              JSON.stringify({
+                format: HOSTED_HARNESS_HEALTH_FORMAT,
+                pid,
+                instanceId: 'managed-local',
+                bootId: '11111111-1111-4111-8111-111111111111',
+                state: 'ACCEPTING',
+                pollStatus: 'ok',
+                startedAt: Date.now(),
+                lastPollAt: Date.now(),
+                updatedAt: Date.now(),
+              }),
+            );
+          }
+        }
+        return typedChild;
+      },
+    );
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn()
+        .mockResolvedValueOnce(new Response('ready'))
+        .mockResolvedValueOnce(new Response('{}')),
+    );
+    mocks.startWeb.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:9001',
+      server: new EventEmitter(),
+      close: vi.fn(async () => {}),
+    });
+
+    try {
+      mocks.resolveDatabase.mockResolvedValueOnce(mysqlDatabase);
+      const handle = await runManagedLocalServe({
+        port: 0,
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+        databaseUsername: 'qwen_user',
+        databasePassword: 'mysql-super-secret',
+      });
+      try {
+        expect(mocks.resolveDatabase).toHaveBeenLastCalledWith({
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'mysql-super-secret',
+          databasePasswordFile: undefined,
+        });
+        expect(mocks.openState).toHaveBeenCalledWith(
+          undefined,
+          expect.objectContaining({
+            database: expect.objectContaining({
+              engine: 'mysql',
+              displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
+            }),
+            redactedSecrets: ['mysql-super-secret'],
+          }),
+        );
+        const harnessSpawnEnv = mocks.spawn.mock.calls[0]?.[2]?.env as
+          | NodeJS.ProcessEnv
+          | undefined;
+        const javaSpawnEnv = mocks.spawn.mock.calls[1]?.[2]?.env as
+          | NodeJS.ProcessEnv
+          | undefined;
+        expect(
+          harnessSpawnEnv?.['QWEN_MANAGED_LOCAL_DB_PASSWORD'],
+        ).toBeUndefined();
+        expect(harnessSpawnEnv?.['SPRING_DATASOURCE_URL']).toBeUndefined();
+        expect(harnessSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(harnessSpawnEnv?.['QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS']).toBe(
+          JSON.stringify({
+            prefixes: ['QWEN_MANAGED_LOCAL_DB_', 'SPRING_DATASOURCE_'],
+            names: ['MY_DB_SECRET_VAR'],
+          }),
+        );
+        expect(javaSpawnEnv?.['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(
+          javaSpawnEnv?.['QWEN_MANAGED_LOCAL_EXCLUDED_ENV_KEYS'],
+        ).toBeUndefined();
+        expect(javaSpawnEnv?.['SPRING_DATASOURCE_URL']).toBe(
+          'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent?useSSL=false',
+        );
+        expect(javaSpawnEnv?.['SPRING_DATASOURCE_PASSWORD']).toBe(
+          'mysql-super-secret',
+        );
+        const webOptions = mocks.startWeb.mock.calls[0]?.[1] as {
+          managedLocalWeb: {
+            localOps: {
+              databaseEngine?: string;
+              databaseTarget?: string;
+              databasePasswordProtected?: boolean;
+              redactedSecrets?: string[];
+            };
+          };
+        };
+        expect(webOptions.managedLocalWeb.localOps.databaseEngine).toBe(
+          'mysql',
+        );
+        expect(webOptions.managedLocalWeb.localOps.databaseTarget).toBe(
+          'mysql://127.0.0.1:3306/qwen_managed_agent',
+        );
+        expect(
+          webOptions.managedLocalWeb.localOps.databasePasswordProtected,
+        ).toBe(true);
+        expect(webOptions.managedLocalWeb.localOps.redactedSecrets).toContain(
+          'mysql-super-secret',
+        );
+        expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+        expect(process.env['MY_DB_SECRET_VAR']).toBeUndefined();
+        expect(process.env['SPRING_DATASOURCE_URL']).toBeUndefined();
+      } finally {
+        await handle.close();
+      }
+      expect(process.env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBe(
+        'ambient-db-secret',
+      );
+      expect(process.env['MY_DB_SECRET_VAR']).toBe('mysql-super-secret');
+      expect(process.env['SPRING_DATASOURCE_URL']).toBe(
+        'jdbc:mysql://ambient:3306/wrong',
+      );
+    } finally {
+      vi.unstubAllEnvs();
+      vi.unstubAllGlobals();
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('scrubs a lower-priority settings passwordEnv credential when a CLI password wins', async () => {
+    vi.stubEnv('OLD_MYSQL_PASSWORD', 'old-settings-secret');
+    vi.stubEnv('QWEN_MANAGED_LOCAL_DB_PASSWORD', 'ambient-db-secret');
+    try {
+      const actualDatabase = await vi.importActual<
+        typeof import('./managed-local-database.js')
+      >('./managed-local-database.js');
+      const database = await actualDatabase.resolveManagedLocalDatabaseConfig(
+        {
+          databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent',
+          databaseUsername: 'qwen_user',
+          databasePassword: 'cli-wins-secret',
+        },
+        {
+          env: process.env,
+          readSettings: () => ({
+            url: 'jdbc:mysql://127.0.0.1:3306/settings_db',
+            username: 'settings_user',
+            passwordEnv: 'OLD_MYSQL_PASSWORD',
+          }),
+        },
+      );
+      expect(database).toMatchObject({
+        engine: 'mysql',
+        password: 'cli-wins-secret',
+        passwordEnvName: 'OLD_MYSQL_PASSWORD',
+      });
+      const state: ManagedLocalState = {
+        schemaVersion: 1,
+        installationId: '55555555-5555-4555-8555-555555555555',
+        publicToken: 'pub',
+        signingKey: 'sig',
+        harnessToken: 'hrn',
+        brokerToken: 'brk',
+        writerBindingKey: 'wrb',
+        runtimeCredentialKey: 'rtc',
+        capabilityDigest: 'sha256:cap',
+        javaPort: 45125,
+        harnessPort: 45126,
+      };
+      const env = managedLocalJavaEnvironment(
+        state,
+        '/private/managed',
+        {
+          java: '/jre/bin/java',
+          serverJar: '/runtime/server.jar',
+          cliEntry: '/cli/index.js',
+        },
+        [],
+        'default',
+        undefined,
+        database,
+      );
+      expect(env['OLD_MYSQL_PASSWORD']).toBeUndefined();
+      expect(env['QWEN_MANAGED_LOCAL_DB_PASSWORD']).toBeUndefined();
+      expect(env['SPRING_DATASOURCE_PASSWORD']).toBe('cli-wins-secret');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 
   it('starts the lightweight pure Managed gateway without calling runQwenServe or legacy workspace validation when managedOnly is true', async () => {
     const directory = await mkdtemp(
@@ -971,5 +1351,54 @@ describe('Managed local startup supervision', () => {
       vi.unstubAllGlobals();
       await rm(directory, { recursive: true, force: true });
     }
+  });
+
+  it('rejects --reset-local-storage under external MySQL before touching local storage', async () => {
+    mocks.resetStorage.mockClear();
+    mocks.openState.mockClear();
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        resetLocalStorage: true,
+        databaseUrl: 'jdbc:mysql://127.0.0.1:3306/qwen_managed',
+        databaseUsername: 'qwen',
+        databasePassword: 'secret',
+      }),
+    ).rejects.toThrow(
+      /--reset-local-storage only applies to the embedded local H2 database/u,
+    );
+    expect(mocks.resetStorage).not.toHaveBeenCalled();
+    expect(mocks.openState).not.toHaveBeenCalled();
+  });
+
+  it('runs resetManagedLocalStorageBeforeStartup before openManagedLocalState when resetLocalStorage is set', async () => {
+    const callOrder: string[] = [];
+    mocks.stdout.mockClear();
+    mocks.resetStorage.mockReset().mockImplementation(async (dir?: string) => {
+      callOrder.push(`reset:${dir ?? 'default'}`);
+      return {
+        directory: dir ?? '/tmp/managed-local',
+        archivePath: '/tmp/managed-local/backups/archived-reset-20261221',
+        archivedFiles: ['database/managed.mv.db', 'workspaces/'],
+        databaseReset: true,
+        workspacesReset: true,
+      };
+    });
+    mocks.openState.mockReset().mockImplementation(async () => {
+      callOrder.push('openState');
+      throw new Error('stop after openState');
+    });
+
+    await expect(
+      runManagedLocalServe({
+        port: 0,
+        dataDirectory: '/tmp/custom-managed-data',
+        resetLocalStorage: true,
+      }),
+    ).rejects.toThrow('stop after openState');
+    expect(callOrder).toEqual(['reset:/tmp/custom-managed-data', 'openState']);
+    expect(mocks.stdout.mock.calls.flat().join('\n')).toContain(
+      'Archived local database and workspaces to /tmp/managed-local/backups/archived-reset-20261221 (preserved state.json)',
+    );
   });
 });

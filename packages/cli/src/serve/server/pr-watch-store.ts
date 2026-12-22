@@ -41,6 +41,7 @@ import {
 } from './pr-watch-config.js';
 import {
   PR_WATCH_MAX_CHECK_LIST,
+  PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
   type PrWatchEvalState,
 } from './pr-watch-evaluator.js';
 
@@ -141,6 +142,7 @@ export interface PrWatchState {
   latestComment?: SessionPrCommentActivity;
   verification?: SessionPrVerification;
   unresolvedReviewThreads?: number;
+  /** True whenever earlier review threads exist outside the sampled window. */
   unresolvedReviewThreadsTruncated?: true;
   evalState?: PrWatchEvalState;
   endedWatch?: PrWatchEvalState;
@@ -644,6 +646,46 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
   ) {
     return null;
   }
+  if (
+    raw.verificationFailureReportedHeadSha !== undefined &&
+    !isSafeText(raw.verificationFailureReportedHeadSha, 64)
+  ) {
+    return null;
+  }
+  if (
+    raw.verificationFailureReportedHeads !== undefined &&
+    (!isStringArray(
+      raw.verificationFailureReportedHeads,
+      PR_WATCH_VERIFICATION_REPORTED_HEADS_CAP,
+    ) ||
+      !raw.verificationFailureReportedHeads.every((head) =>
+        isSafeText(head, 64),
+      ))
+  ) {
+    return null;
+  }
+  let verification: PrWatchEvalState['verification'];
+  if (raw.verification === null) {
+    verification = null;
+  } else if (raw.verification !== undefined) {
+    if (typeof raw.verification !== 'object' || Array.isArray(raw.verification))
+      return null;
+    const v = raw.verification;
+    if (
+      (v.status !== undefined && !isSafeText(v.status, 64)) ||
+      (v.headSha !== undefined && !isSafeText(v.headSha, 64)) ||
+      (v.verdict !== undefined && !isSafeText(v.verdict, 64)) ||
+      (v.summary !== undefined && !isSafeText(v.summary, 256))
+    ) {
+      return null;
+    }
+    verification = {
+      ...(v.status !== undefined ? { status: v.status } : {}),
+      ...(v.headSha !== undefined ? { headSha: v.headSha } : {}),
+      ...(v.verdict !== undefined ? { verdict: v.verdict } : {}),
+      ...(v.summary !== undefined ? { summary: v.summary } : {}),
+    };
+  }
   return {
     startedAt: raw.startedAt,
     ...(raw.headSha !== undefined ? { headSha: raw.headSha } : {}),
@@ -667,6 +709,20 @@ function parseEvalState(value: unknown): PrWatchEvalState | null {
     conflicting: raw.conflicting,
     ...(raw.mergeQueueRemovalId !== undefined
       ? { mergeQueueRemovalId: raw.mergeQueueRemovalId }
+      : {}),
+    ...(verification !== undefined ? { verification } : {}),
+    ...(raw.verificationFailureReportedHeadSha !== undefined
+      ? {
+          verificationFailureReportedHeadSha:
+            raw.verificationFailureReportedHeadSha,
+        }
+      : {}),
+    ...(raw.verificationFailureReportedHeads !== undefined
+      ? {
+          verificationFailureReportedHeads: [
+            ...raw.verificationFailureReportedHeads,
+          ],
+        }
       : {}),
   };
 }
@@ -943,8 +999,7 @@ export function parsePrWatchState(
   }
   if (
     state.unresolvedReviewThreadsTruncated !== undefined &&
-    (state.unresolvedReviewThreadsTruncated !== true ||
-      state.unresolvedReviewThreads === undefined)
+    state.unresolvedReviewThreadsTruncated !== true
   ) {
     return null;
   }
@@ -1141,18 +1196,15 @@ export type PrWatchReadResult =
   | { kind: 'error'; filePath: string; error: unknown };
 
 export interface PrWatchDiagnosticEval {
-  awaitingBaseline?: 'all' | 'checks';
+  awaitingBaseline?: 'checks';
   checksPending?: boolean;
   checksAwaitedSince?: string | null;
-  conflicting: boolean;
 }
 
 export interface PrWatchDiagnosticEntry {
   key: string;
   observedAt?: string;
   detailObservedAt?: string;
-  state?: PrWatchState['state'];
-  checks?: PrWatchState['checks'];
   eval?: PrWatchDiagnosticEval;
   ended: boolean;
   pendingCount: number;
@@ -1170,6 +1222,7 @@ export interface PrWatchDiagnosticsSnapshot {
 }
 
 export const PR_WATCH_DIAGNOSTICS_MAX_WATCHES = 500;
+const PR_WATCH_DIAGNOSTICS_READ_BATCH = 16;
 
 export function projectPrWatchDiagnostic(
   state: PrWatchState,
@@ -1186,13 +1239,11 @@ export function projectPrWatchDiagnostic(
     ...(state.detailObservedAt !== undefined
       ? { detailObservedAt: state.detailObservedAt }
       : {}),
-    ...(state.state !== undefined ? { state: state.state } : {}),
-    ...(state.checks !== undefined ? { checks: state.checks } : {}),
     ...(evalState !== undefined
       ? {
           eval: {
-            ...(evalState.awaitingBaseline !== undefined
-              ? { awaitingBaseline: evalState.awaitingBaseline }
+            ...(evalState.awaitingBaseline === 'checks'
+              ? { awaitingBaseline: 'checks' as const }
               : {}),
             ...(evalState.checksPending !== undefined
               ? { checksPending: evalState.checksPending }
@@ -1200,7 +1251,6 @@ export function projectPrWatchDiagnostic(
             ...(evalState.checksAwaitedSince !== undefined
               ? { checksAwaitedSince: evalState.checksAwaitedSince }
               : {}),
-            conflicting: evalState.conflicting,
           },
         }
       : {}),
@@ -1238,26 +1288,42 @@ export async function listPrWatchDiagnostics(
   }
   files.sort();
   if (files.length > maxWatches) snapshot.truncated = true;
-  for (const fileName of files.slice(0, maxWatches)) {
-    if (!STATE_FILE_PATTERN.test(fileName)) {
-      snapshot.invalidCount += 1;
-      continue;
+  const selected = files.slice(0, maxWatches);
+  for (
+    let start = 0;
+    start < selected.length;
+    start += PR_WATCH_DIAGNOSTICS_READ_BATCH
+  ) {
+    const batch = selected.slice(
+      start,
+      start + PR_WATCH_DIAGNOSTICS_READ_BATCH,
+    );
+    const reads = await Promise.all(
+      batch.map(async (fileName) => ({
+        fileName,
+        read: await readPrWatchFile(path.join(watchDir, fileName), undefined, {
+          digest: false,
+        }),
+      })),
+    );
+    for (const { fileName, read } of reads) {
+      if (read.kind === 'absent') continue;
+      if (read.kind === 'invalid') {
+        snapshot.invalidCount += 1;
+        continue;
+      }
+      if (read.kind === 'error') {
+        snapshot.unreadableCount += 1;
+        continue;
+      }
+      if (
+        path.basename(prWatchFilePath(watchDir, read.state.pr)) !== fileName
+      ) {
+        snapshot.invalidCount += 1;
+        continue;
+      }
+      snapshot.watches.push(projectPrWatchDiagnostic(read.state));
     }
-    const read = await readPrWatchFile(path.join(watchDir, fileName));
-    if (read.kind === 'absent') continue;
-    if (read.kind === 'invalid') {
-      snapshot.invalidCount += 1;
-      continue;
-    }
-    if (read.kind === 'error') {
-      snapshot.unreadableCount += 1;
-      continue;
-    }
-    if (path.basename(prWatchFilePath(watchDir, read.state.pr)) !== fileName) {
-      snapshot.invalidCount += 1;
-      continue;
-    }
-    snapshot.watches.push(projectPrWatchDiagnostic(read.state));
   }
   snapshot.watches.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   return snapshot;
@@ -1301,6 +1367,7 @@ export async function readPrWatchState(
 export async function readPrWatchFile(
   filePath: string,
   identity?: PrWatchIdentity,
+  options?: { digest?: boolean },
 ): Promise<PrWatchReadResult> {
   let stats;
   try {
@@ -1393,7 +1460,12 @@ export async function readPrWatchFile(
   }
   const state = parsePrWatchState(parsed, identity);
   if (!state) return { kind: 'invalid', filePath };
-  return { kind: 'state', filePath, state, rawDigest: prWatchRawDigest(raw) };
+  return {
+    kind: 'state',
+    filePath,
+    state,
+    rawDigest: options?.digest === false ? '' : prWatchRawDigest(raw),
+  };
 }
 
 async function ensureWatchDir(watchDir: string): Promise<void> {

@@ -235,6 +235,8 @@ export class HostedWorkspaceBrokerExecutionUnresolved extends Error {
 }
 
 export class HostedWorkspaceBroker {
+  /** Runs before every request: the Session first sends the commits it holds. */
+  beforeRequest?: () => Promise<void>;
   private extensionBinding?: { runtimeBindingId: string; generation: string };
   private readonly baseUrl: URL;
   private leaseAcquired = false;
@@ -1561,6 +1563,7 @@ export class HostedWorkspaceBroker {
     retrySignal?: AbortSignal,
     requestSignal?: AbortSignal,
   ): Promise<Record<string, unknown>> {
+    await this.beforeRequest?.();
     const deadline = Date.now() + BROKER_REQUEST_TIMEOUT_MS;
     for (;;) {
       requestSignal?.throwIfAborted();

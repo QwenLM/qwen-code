@@ -6,6 +6,7 @@
 
 import path from 'node:path';
 import { defineConfig } from 'vitest/config';
+import { linuxUnitSequence } from '../../scripts/ci/linux-unit-sequencer.js';
 
 export default defineConfig({
   resolve: {
@@ -142,35 +143,35 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/logRedaction',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/logRedaction.ts',
+          '../acp-bridge/src/utils/logRedaction.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/sessionSource',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/session-source.ts',
+          '../acp-bridge/src/session/session-source.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/ndJsonStream',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/ndJsonStream.ts',
+          '../acp-bridge/src/channel/ndJsonStream.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/processRegistry',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/process-registry.ts',
+          '../acp-bridge/src/channel/process-registry.ts',
         ),
       },
       {
         find: '@qwen-code/acp-bridge/spawnChannel',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/spawnChannel.ts',
+          '../acp-bridge/src/channel/spawnChannel.ts',
         ),
       },
       {
@@ -191,17 +192,42 @@ export default defineConfig({
         find: '@qwen-code/acp-bridge/transcriptReplay',
         replacement: path.resolve(
           __dirname,
-          '../acp-bridge/src/transcript-replay.ts',
+          '../acp-bridge/src/replay/transcript-replay.ts',
         ),
       },
     ],
   },
   test: {
+    // The test options of packages/cli/vitest.config.ts (see the reasons
+    // there): the daemon's tests run under them today and move here with
+    // block M of #19476.
+    sequence: linuxUnitSequence,
+    testTimeout:
+      process.env['RUNNER_NAME']?.startsWith('ecs-qwen-') ||
+      process.env['RUNNER_OS'] === 'macOS'
+        ? 60_000
+        : 15_000,
+    hookTimeout:
+      process.env['RUNNER_NAME']?.startsWith('ecs-qwen-') ||
+      process.env['RUNNER_OS'] === 'macOS'
+        ? 60_000
+        : undefined,
+    maxWorkers: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
+      ? '25%'
+      : undefined,
     include: ['src/**/*.test.ts'],
+    environment: 'node',
+    globals: true,
     reporters: ['default', 'junit'],
+    silent: true,
     outputFile: {
       junit: 'junit.xml',
     },
+    setupFiles: ['./test-setup.ts'],
+    globalSetup: [
+      path.resolve(__dirname, '../../scripts/vitest-global-setup.js'),
+      path.resolve(__dirname, '../../scripts/vitest-qwen-home-pin.ts'),
+    ],
     coverage: {
       enabled: !process.env['CI'] || process.env['QWEN_CI_COVERAGE'] === '1',
       provider: 'v8',
@@ -222,6 +248,11 @@ export default defineConfig({
         'src/support/commands/autofix-pr/status.ts',
         'src/support/commands/autofix-pr/watch-profile.ts',
         'src/support/commands/autofix-pr/worktree.ts',
+        'src/support/commands/channel/channel-cwd.ts',
+        'src/support/commands/channel/channel-registry.ts',
+        'src/support/commands/channel/config-utils.ts',
+        'src/support/commands/channel/observed-contact-store.ts',
+        'src/support/commands/channel/runtime.ts',
         'src/support/commands/review/lib/gh-auth-error.ts',
         'src/support/commands/review/lib/gh-hostname.ts',
         'src/support/commands/review/lib/gh-owner-repo.ts',
@@ -233,6 +264,8 @@ export default defineConfig({
         'src/support/config/advisor-model.ts',
         'src/support/config/agent-execution.ts',
         'src/support/config/approval-project-root.ts',
+        'src/support/config/config.ts',
+        'src/support/config/generated-ui-settings.ts',
         'src/support/config/hook-approvals.ts',
         'src/support/config/mcpApprovals.ts',
         'src/support/config/mcpServers.ts',
@@ -251,6 +284,7 @@ export default defineConfig({
         'src/support/services/voice-model.ts',
         'src/support/services/voice-service.ts',
         'src/support/services/voice-transcriber.ts',
+        'src/support/services/web-shell-brand.ts',
         'src/support/ui/utils/export/collect.ts',
         'src/support/ui/utils/export/export-transcript-document.ts',
         'src/support/ui/utils/export/formatters/html.ts',
@@ -267,6 +301,8 @@ export default defineConfig({
         'src/support/utils/chat-record-tool-call-id.ts',
         'src/support/utils/container-installation.ts',
         'src/support/utils/container-policy.ts',
+        'src/support/utils/events.ts',
+        'src/support/utils/interactive-mode.ts',
         'src/support/utils/json-string-byte-projection.ts',
         'src/support/utils/paths.ts',
         'src/support/utils/resolvePath.ts',
@@ -285,8 +321,10 @@ export default defineConfig({
     },
     // RPC-timeout exemption; see scripts/tests/unit-vitest-configs.test.ts.
     dangerouslyIgnoreUnhandledErrors: process.platform !== 'linux',
-    testTimeout: process.env['RUNNER_NAME']?.startsWith('ecs-qwen-')
-      ? 60_000
-      : undefined,
+    server: {
+      deps: {
+        inline: [/@qwen-code\/qwen-code-core/],
+      },
+    },
   },
 });

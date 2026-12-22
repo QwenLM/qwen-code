@@ -652,7 +652,20 @@ describe('Composer shell alignment and compact icon contrast', () => {
       {
         at: '@container (min-width: 270px)',
         selectors: ['& ~ .inputRow .editorArea'],
-        decls: ['margin-inline-end: 88px', '<nested rule>'],
+        decls: ['margin-inline-end: 88px'],
+      },
+    ]);
+
+    const idlePlaceholder = entries((selector) =>
+      selector.endsWith('.editorArea .mobileTextarea::placeholder'),
+    );
+    expect(idlePlaceholder).toEqual([
+      {
+        at: '@container (min-width: 270px)',
+        selectors: [
+          ".editorShell .mobileEditingActions[data-idle='true']:not(:has(:focus-visible)) ~ .inputRow .editorArea .mobileTextarea::placeholder",
+        ],
+        decls: ['white-space: nowrap', 'text-overflow: ellipsis'],
       },
     ]);
 
@@ -684,6 +697,41 @@ describe('Composer shell alignment and compact icon contrast', () => {
   });
 });
 
+describe('Shell mode visual state', () => {
+  it('styles the warning frame and monospace input with exactly these rules', () => {
+    const shellEntries = entries((selector) =>
+      selector.includes('[data-web-shell-shell-mode]'),
+    ).map((entry) => ({
+      ...entry,
+      decls: entry.decls.map(tidy),
+    }));
+    expect(sorted(shellEntries)).toEqual(
+      sorted([
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .container:not([data-image-drag-active]) .content',
+            '.editorShell[data-web-shell-shell-mode] .container:focus-within:not([data-image-drag-active]) .content',
+          ],
+          decls: [
+            'border-color: color-mix(in srgb, var(--warning-color) 72%, transparent)',
+            'background: color-mix( in srgb, var(--warning-color) 7%, var(--chat-editor-bg-primary) )',
+          ],
+        },
+        {
+          at: '',
+          selectors: [
+            '.editorShell[data-web-shell-shell-mode] .editorArea :global(.cm-content)',
+            '.editorShell[data-web-shell-shell-mode] .mobileTextarea',
+            '.editorShell[data-web-shell-shell-mode] .mobileExpandedTextarea',
+            '.mobileExpandedEditor[data-web-shell-shell-mode] .mobileExpandedTextarea',
+          ],
+          decls: ['font-family: var(--font-mono, ui-monospace, monospace)'],
+        },
+      ]),
+    );
+  });
+});
 describe('Composer font-scale contract', () => {
   const single = (selector: string) =>
     entries((candidate) => candidate === selector)[0]?.decls ?? [];

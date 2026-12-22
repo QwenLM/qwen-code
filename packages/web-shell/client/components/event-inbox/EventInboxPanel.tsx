@@ -1056,7 +1056,10 @@ export function EventInboxPanel({
                 size="icon-sm"
                 aria-label={t('eventInbox.agent.title')}
                 title={t('eventInbox.agent.title')}
-                onClick={() => setAgentOpen(true)}
+                onClick={() => {
+                  void agent.refresh();
+                  setAgentOpen(true);
+                }}
               >
                 <BotIcon size={16} aria-hidden="true" />
               </Button>
@@ -1357,10 +1360,6 @@ export function EventInboxPanel({
                             card.sourceType === 'standalone'
                               ? undefined
                               : card.workspaceCwd
-                          }
-                          gitCwd={card.worktree?.path}
-                          gitSessionId={
-                            card.worktree ? card.sessionId : undefined
                           }
                           compact
                         />

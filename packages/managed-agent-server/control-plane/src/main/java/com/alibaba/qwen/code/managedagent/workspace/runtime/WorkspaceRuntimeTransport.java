@@ -343,6 +343,9 @@ public final class WorkspaceRuntimeTransport implements RuntimeTransport {
     @Override
     public CompletionStage<Void> acknowledgeV2(RuntimeLease lease, RuntimeSession session,
             Map<String, Object> reference) {
+        if (!managed(session)) {
+            return delegate.acknowledgeV2(lease, session, reference);
+        }
         Context context = requireOriginalRuntime(lease, session);
         if (external(context)) {
             ownership.assertOriginalExternal(context.binding(), context.session(), context.runtime(), bindings);

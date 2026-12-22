@@ -1115,9 +1115,16 @@ it('refuses ambiguous worktree sidecar entries', async () => {
   try {
     const storedId = fixture.sessionId.toUpperCase();
     const sidecarsDir = path.join(fixture.root, 'sidecars');
-    await mkdir(sidecarsDir, { recursive: true });
     const sidecarPath = (id: string) =>
-      path.join(sidecarsDir, `${id}.worktree.json`);
+      path.join(
+        sidecarsDir,
+        id === storedId ? 'stored' : 'requested',
+        `${id}.worktree.json`,
+      );
+    await mkdir(path.dirname(sidecarPath(fixture.sessionId)), {
+      recursive: true,
+    });
+    await mkdir(path.dirname(sidecarPath(storedId)), { recursive: true });
     const secondWorktreePath = path.join(
       fixture.workspaceCwd,
       '.qwen',
