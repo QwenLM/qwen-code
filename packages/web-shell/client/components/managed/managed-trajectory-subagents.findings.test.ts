@@ -333,7 +333,7 @@ describe('PR review findings: concrete Managed tool invocations', () => {
                 },
               }),
               invocation('call_shared', {
-                invocationId: 'inv-read',
+                invocationId: 'inv-agent',
                 toolName: 'read_file',
                 taskId: null,
                 requestedAt: T + 300,
@@ -547,7 +547,7 @@ describe('PR review findings: concrete Managed tool invocations', () => {
               },
             }),
             invocation('call_shared', {
-              invocationId: 'inv-workflow',
+              invocationId: 'inv-agent',
               toolName: 'workflow',
               taskId: 'task-older',
               requestedAt: T + 300,
