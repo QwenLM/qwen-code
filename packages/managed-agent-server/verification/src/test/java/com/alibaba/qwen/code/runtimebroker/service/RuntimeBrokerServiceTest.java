@@ -250,6 +250,35 @@ class RuntimeBrokerServiceTest {
     }
 
     @Test
+    void pinnedReplayRejectsAReadyReplacementWhenTheOriginalMemberIsCached() {
+        try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
+            var bindings = new DelegatingBindingRepository(fixture.bindingRepository) {
+                RuntimeBindingRecord replacement;
+
+                @Override
+                public RuntimeBindingRecord findById(String id) {
+                    return "replacement".equals(id) ? replacement : super.findById(id);
+                }
+            };
+            try (var broker = new RuntimeBrokerService(fixture.resolver, fixture.provisioner, fixture.transport,
+                    bindings, fixture.sessionRepository, fixture.executionRepository, "broker",
+                    Duration.ofMinutes(1), Duration.ofMinutes(1))) {
+                var original = join(broker.warm("harness"));
+                var member = join(broker.acquirePinned("harness", "prompt", "bootstrap", null, "first",
+                        original.getBindingId(), original.getGeneration()));
+                bindings.replacement = new RuntimeBindingRecord("replacement", original.getRequest(), 2,
+                        RuntimeBindingRecord.State.READY, original.getLease(), false, null, null, 0, 1, START, START);
+                assertSame(bindings.replacement, join(broker.selectedBinding("harness", "replacement", 2, null)));
+                assertEquals("runtime_binding_changed", failure(broker.acquirePinned("harness", "prompt",
+                        "bootstrap", null, "retry", "replacement", 2)).getCode());
+                assertUnchanged(member, join(broker.acquirePinned("harness", "prompt", "bootstrap", null,
+                        "retry", original.getBindingId(), original.getGeneration())));
+                assertEquals(1, fixture.transport.acquireCalls.get());
+            }
+        }
+    }
+
+    @Test
     void pinnedChildAcquisitionReplaysOnlyOnTheSelectedGeneration() {
         try (Fixture fixture = new Fixture(SESSION_SCOPE)) {
             var binding = join(fixture.service.warm("harness-a"));

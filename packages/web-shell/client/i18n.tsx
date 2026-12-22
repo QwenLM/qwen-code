@@ -14,6 +14,7 @@ import { TRAJECTORY_FILTER_MESSAGES_EN } from './trajectory/filter-messages.js';
 import { TRAJECTORY_WINDOW_MESSAGES_EN } from './trajectory/window-messages.js';
 import { VOICE_MESSAGES_EN } from './voice/messages.js';
 import { LIVE_MESSAGES_EN } from './live/messages.js';
+import { SHELL_MODE_MESSAGES_EN } from './components/composer/shell-mode-messages.js';
 import { MCP_APP_MESSAGES_EN } from './mcp-app/messages.js';
 import { COLLAB_MESSAGES_EN } from './components/workspace-agents/messages.js';
 import { SETTINGS_MESSAGES_EN } from './settings/messages.js';
@@ -23,10 +24,13 @@ import { READ_ALOUD_MESSAGES_EN } from './read-aloud/messages.js';
 import { WORKSPACE_REGISTRATION_MESSAGES_EN } from './components/managed/managed-workspace-messages.js';
 import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artifact-library-messages.js';
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
+import { CONTEXT_COMPRESSION_UX_MESSAGES_EN } from './components/context-compression-ux-messages.js';
 import { MANAGED_DELIVERABLES_MESSAGES_EN } from './components/managed/managed-deliverables-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { SESSION_STACK_MESSAGES_EN } from './components/sidebar/session-stack-lifecycle-messages.js';
+import { BACKGROUND_STATUS_MESSAGES_EN } from './components/background-status-messages.js';
+import { REMOTE_ACCESS_APPROVAL_MESSAGES_EN } from './components/remote-access-approval-messages.js';
 import { WORKSPACE_PAGINATION_MESSAGES_EN } from './components/sidebar/workspace-pagination-messages.js';
 import { DAEMON_STATUS_CONTROLS_MESSAGES_EN } from './components/dialogs/daemon-status-controls-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
@@ -44,6 +48,7 @@ import { WORKSPACE_PRS_S1_MESSAGES_EN } from './components/dialogs/workspace-prs
 import { WORKSPACE_PRS_S2_MESSAGES_EN } from './components/dialogs/workspace-prs-s2-messages.js';
 import { WORKSPACE_PRS_S3_MESSAGES_EN } from './components/dialogs/workspace-prs-s3-messages.js';
 import { WORKSPACE_PRS_S4_MESSAGES_EN } from './components/dialogs/workspace-prs-s4-messages.js';
+import { PR_PANEL_MESSAGES_EN } from './components/pr-panel/pr-panel-messages.js';
 import { WATCH_FLEET_MESSAGES_EN } from './components/autofixPr/watch-fleet-messages.js';
 import { WATCH_FIX_CHECK_MESSAGES_EN } from './components/watch-fix-check-messages.js';
 import { MANAGED_LOCAL_OPS_MESSAGES_EN } from './components/managed/managed-local-ops-messages.js';
@@ -211,6 +216,12 @@ const EN: Messages = {
     'HTTP is unencrypted. Use this address on a trusted network; HTTPS pages require an HTTPS endpoint.',
   'remoteAccess.encrypted':
     'This endpoint uses HTTPS. The client must trust its certificate.',
+  'remoteAccess.certificateSubject': 'Subject',
+  'remoteAccess.certificateIssuer': 'Issuer',
+  'remoteAccess.certificateFingerprint': 'SHA-256 fingerprint',
+  'remoteAccess.certificateValidTo': 'Valid until',
+  'remoteAccess.certificateTrust':
+    'For a private CA certificate, trust its issuing root CA on the browser machine (for example mkcert’s rootCA.pem), accept the certificate once when opening this address, or front the daemon with a trusted HTTPS proxy.',
   'remoteAccess.advanced': 'Advanced connection settings',
   'remoteAccess.port': 'Port (blank uses the current server port)',
   'remoteAccess.origins': 'Additional page origins (one per line)',
@@ -220,6 +231,12 @@ const EN: Messages = {
   'remoteAccess.copied': 'Copied.',
   'remoteAccess.copyFailed':
     'Could not copy. Reveal and select the value to copy it manually.',
+  'remoteAccess.rejectedOrigins': 'Blocked page origins',
+  'remoteAccess.rejectedOriginsHint':
+    'Allowing an origin applies the new origin allowlist and disconnects existing remote connections.',
+  'remoteAccess.rejectedOriginCount': (v) =>
+    `Blocked attempts: ${v?.count ?? 0}`,
+  'remoteAccess.allowOrigin': 'Allow',
 
   'capacityChoice.persistenceUnconfirmed':
     'Saving the last interrupted turn could not be confirmed.',
@@ -292,6 +309,8 @@ const EN: Messages = {
     `${v?.count ?? 0} ${v?.count === 1 ? 'citation' : 'citations'}`,
   'daemon.connection.paused':
     'Cannot reach the service. Automatic refresh is paused while reconnecting.',
+  'daemon.connection.offline':
+    'You are currently offline. Connection will resume automatically once you are back online.',
   'daemon.connection.authRequired':
     'Service authentication failed. Check your credentials; automatic refresh is paused.',
   'daemon.connection.unavailable': 'Cannot reach the service.',
@@ -334,6 +353,8 @@ const EN: Messages = {
   'managed.more': 'Load more',
   'managed.titleSearch': 'Search session titles',
   'managed.titleSearchPlaceholder': 'Filter by title…',
+  'managed.searchTruncated':
+    'Showing top matches. Refine your search to see more.',
   'managed.prompt': 'Message the managed agent',
   'managed.queue.title': 'Queued messages',
   'managed.queue.paused': 'Paused',
@@ -743,6 +764,15 @@ const EN: Messages = {
   'gitMode.worktreeDesc':
     'Creates an isolated copy when you send your first message',
   'gitMode.confirmBranch': 'Create branch',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'gitMode.worktreeBaseRefLabel': 'Base ref',
+        'gitMode.worktreeBaseRefPlaceholder': 'origin/main',
+        'gitMode.worktreeHint':
+          'Optional — empty base uses current HEAD; empty branch stays detached',
+        'gitMode.confirmWorktree': 'Create worktree',
+      }),
   'gitMode.resetToCurrent': 'Reset to current branch',
   'gitLog.title': 'History',
   'gitLog.subtitle': (v) => `${v?.count ?? 0} commits`,
@@ -849,6 +879,14 @@ const EN: Messages = {
   'sessionsOverview.bindPrFailed': 'Bind PR failed',
   'sessionsOverview.bindPrUnavailable':
     'This workspace is not a git repository, so PR numbers cannot be looked up. Paste the full PR URL instead.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'sessionsOverview.boundPrsLabel': 'Bound PRs',
+        'sessionsOverview.unbindPrAction': (v) =>
+          `Remove PR #${v?.number ?? ''}`,
+        'sessionsOverview.unbindPrFailed': 'Unbind PR failed',
+      } satisfies Messages)),
   'workspace.paneLabel': (v) => `Workspace: ${v?.['name'] ?? ''}`,
   'about.auth': 'Auth',
   'about.baseUrl': 'Base URL',
@@ -1843,6 +1881,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'The server or proxy refused the request (HTTP 403). Check its access rules, Host policy, and allowed page origins.',
   'daemon.connection.mixedContent':
     'This HTTPS page cannot connect to a remote HTTP daemon. Use an HTTPS address for the remote service.',
+  'daemon.connection.copyOrigin': 'Copy page origin',
+  'daemon.connection.copyOriginCopied': 'Copied',
+  'daemon.connection.copyOriginFailed': 'Copy failed. Copy it manually.',
   'daemon.connection.setup': 'Remote connection setup',
   'daemon.connection.pageOrigin': "This page's origin",
   'daemon.connection.setupCommand':
@@ -2698,6 +2739,29 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Live page. Opening a link from an earlier message shows its current content, not a saved version.',
   'webPreview.invalidUrl':
     'Use a separate HTTP/HTTPS development address with a hostname or IPv4 address, without login credentials. Web Shell and daemon addresses cannot be previewed.',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'webPreview.inspect': 'Inspect',
+        'webPreview.inspectHint':
+          'Click any element in the preview to send its selector and HTML to chat',
+        'webPreview.inspectLoopbackOnly':
+          'Inspect is available for local loopback development servers (localhost / 127.0.0.1)',
+        'webPreview.inspectActive':
+          'Inspect mode active — click an element to send it to chat (Shift+click to pick multiple, Esc to cancel).',
+        'webPreview.diagnostics': 'Console',
+        'webPreview.diagnosticsHint':
+          'Capture console errors and runtime exceptions from this preview',
+        'webPreview.diagnosticsEmpty':
+          'No console warnings or runtime errors captured yet.',
+        'webPreview.sendDiagnostics': 'Send to chat',
+        'webPreview.clearDiagnostics': 'Clear captured diagnostics',
+        'webPreview.bridgeFailed':
+          'Could not start the local preview inspector bridge.',
+        'webPreview.stopCapture': 'Stop capture',
+        'webPreview.stopCaptureHint':
+          'Revoke the inspector bridge session and return to the direct preview',
+      } satisfies Messages)),
   'terminal.title': 'Terminal',
   'terminal.open': 'Open a terminal',
   'terminal.notice.exited': (v) =>
@@ -3077,6 +3141,10 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.untitledSession': 'Untitled session',
   'user.sentFrom': (v) => `From ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
   'user.sentTo': (v) => `To ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromParent': (v) => `Parent session · ${v?.session ?? ''}`,
+  'user.sentFromParentWorkspace': (v) =>
+    `Parent session · ${v?.workspace ?? ''} · ${v?.session ?? ''}`,
+  'user.sentFromByPerson': 'Sent by person',
   'sidebar.projectFallback': 'Workspace',
   'sidebar.sessionsOverview': 'Session Overview',
   'sidebar.splitView': 'Split View',
@@ -3190,6 +3258,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Open another chat first to delete the current no-workspace session',
   'sidebar.deleteConfirmDescription': (v) =>
     `Delete "${v?.['name'] ?? ''}"? This cannot be undone.`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'sidebar.deleteConfirmWorktreeHint':
+          'Managed worktrees are removed automatically when clean; worktrees with uncommitted changes stay on disk.',
+      }),
   'sidebar.clients': (v) => `${v?.count ?? 0} client(s)`,
   'sidebar.running': 'Running',
   'retryStatus.compact': (v) => {
@@ -3203,6 +3277,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.sessionPr': (v) => `Pull Request #${v?.number ?? ''}`,
   'sidebar.sessionPrMultiple': (v) =>
     `Pull Request #${v?.number ?? ''} (${v?.count ?? 0} total)`,
+  'sidebar.sessionPrOpenExternal': (v) =>
+    `Open pull request #${v?.number ?? ''} on GitHub`,
   'sidebar.sessionGoal': (v) =>
     `Goal: ${v?.status ?? ''} — ${v?.objective ?? ''}`,
   'sidebar.sessionPrStateMerged': 'Merged',
@@ -3283,6 +3359,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'queue.cleared': 'Queue cleared.',
   'queue.deleteTip': 'Remove from queue',
   'queue.editTip': 'Remove from queue and edit again',
+  'queue.shellEdit': 'Edit shell command',
+  'queue.shellEditTip': 'Remove from queue and fill into the input',
+  'queue.shellDelete': 'Remove shell command',
+  'queue.shellDeleteTip': 'Remove this queued shell command',
+  'shellHistory.quickLabel': 'Recent shell commands',
+  'shellHistory.quickHint': 'Click to fill into the input for editing',
   'queue.submitting': 'Submitting...',
   'queue.midTurnQueued': 'Queued...',
   'queue.serverQueued': 'Queued on server...',
@@ -3555,10 +3637,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'No workspace is available yet to show pull requests for.',
   'localCommand.prsUnsupported':
     'This daemon does not support listing pull requests.',
-  'prCommand.usage': 'Usage: /pr <number | url>',
+  'prCommand.usage':
+    'Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.noneBound': 'No PRs bound to this session.',
   'prCommand.boundList': (v) => `Bound PRs: ${v?.list ?? ''}`,
-  'prCommand.invalidRef': 'Invalid PR reference. Usage: /pr <number | url>',
+  'prCommand.invalidRef':
+    'Invalid PR reference. Usage: /pr [number | url | ~number | unbind <number | url>]',
   'prCommand.resolveFailed': (v) =>
     `Could not resolve PR #${v?.number ?? ''} via gh. Pass the full PR URL instead.`,
   'prCommand.ghUnavailable':
@@ -3570,6 +3654,22 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'prCommand.bindFailed': (v) => `Failed to bind PR #${v?.number ?? ''}.`,
   'prCommand.bindFailedWithMessage': (v) =>
     `Failed to bind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : ({
+        'prCommand.unbound': (v) =>
+          `Unbound PR #${v?.number ?? ''} from this session: ${v?.url ?? ''}`,
+        'prCommand.notBound': (v) =>
+          `PR #${v?.number ?? ''} is not bound to this session.`,
+        'prCommand.urlMismatch': (v) =>
+          `PR #${v?.number ?? ''} is bound to a different URL on this session: ${v?.url ?? ''}`,
+        'prCommand.unbindFailed': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}.`,
+        'prCommand.unbindFailedWithMessage': (v) =>
+          `Failed to unbind PR #${v?.number ?? ''}: ${v?.message ?? ''}`,
+        'prCommand.unbindUnsupported':
+          'This daemon does not support unbinding pull requests.',
+      } satisfies Messages)),
   'prCommand.readFailed': 'Could not read the PR bindings for this session.',
   'prCommand.attachmentsUnsupported': 'Remove attachments before /pr.',
   'local.agents': 'Manage subagents',
@@ -4318,6 +4418,14 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'model.pin': 'Add to favorites',
   'model.unpin': 'Remove from favorites',
   'model.section': 'Model',
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : {
+        'model.alias': 'Local alias',
+        'model.samples': 'Not enough samples',
+        'model.success': 'Success',
+        'model.ttft': (v) => `Avg TTFT ${v?.['ms']} ms`,
+      }),
   'model.search': 'Search models',
   'reasoning.options': 'Options',
   'reasoning.thinking': 'Thinking',
@@ -5030,6 +5138,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'tasks.paused': 'Paused',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': 'Monitor',
+  'tasks.kind.mcpEvents': 'MCP events',
   'tasks.kind.workflow': 'Workflow',
   'workflow.graph.waiting': 'Waiting for the first agent dispatch…',
   'workflow.graph.notRecorded': 'No execution graph was saved for this run.',
@@ -6019,6 +6128,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...READ_ALOUD_MESSAGES_EN,
   ...MCP_APP_MESSAGES_EN,
   ...VOICE_MESSAGES_EN,
+  ...SHELL_MODE_MESSAGES_EN,
   ...LIVE_MESSAGES_EN,
   ...COLLAB_MESSAGES_EN,
   ...SETTINGS_MESSAGES_EN,
@@ -6027,6 +6137,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_REGISTRATION_MESSAGES_EN,
   ...ARTIFACT_LIBRARY_MESSAGES_EN,
   ...WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN,
+  ...CONTEXT_COMPRESSION_UX_MESSAGES_EN,
   ...MANAGED_DELIVERABLES_MESSAGES_EN,
   ...MANAGED_MCP_MESSAGES_EN,
   ...MANAGED_EXTENSION_MESSAGES_EN,
@@ -6036,6 +6147,12 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...SESSION_STACK_MESSAGES_EN,
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : BACKGROUND_STATUS_MESSAGES_EN),
+  ...(import.meta.env.MODE === 'transcript'
+    ? {}
+    : REMOTE_ACCESS_APPROVAL_MESSAGES_EN),
   ...WORKSPACE_PAGINATION_MESSAGES_EN,
   ...DAEMON_STATUS_CONTROLS_MESSAGES_EN,
   ...OAUTH_SESSION_MESSAGES_EN,
@@ -6054,6 +6171,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...WORKSPACE_PRS_S2_MESSAGES_EN,
   ...WORKSPACE_PRS_S3_MESSAGES_EN,
   ...WORKSPACE_PRS_S4_MESSAGES_EN,
+  ...PR_PANEL_MESSAGES_EN,
   ...WATCH_FLEET_MESSAGES_EN,
   ...WATCH_FIX_CHECK_MESSAGES_EN,
   ...MANAGED_LOCAL_OPS_MESSAGES_EN,

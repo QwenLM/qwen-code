@@ -296,6 +296,7 @@ export interface SessionPromptAdmissionInput {
   idempotencyKey?: string;
   requestDeadlineMs?: number;
   clientId?: string;
+  localDesktopRequest?: true;
   delivery?: ReturnType<typeof parseChannelDelivery>;
   signal?: AbortSignal;
   /**
@@ -439,6 +440,11 @@ export function admitSessionPrompt(
         ...(clientId !== undefined ? { clientId } : {}),
         promptId,
         userPrompt: true,
+        ...(input.localDesktopRequest &&
+        !classification.requestedChannelPrompt &&
+        !delivery
+          ? { localDesktopRequest: true as const }
+          : {}),
         ...(input.turnSkillLease
           ? { turnSkillLease: input.turnSkillLease }
           : {}),
@@ -511,10 +517,10 @@ export function admitSessionPrompt(
     });
   }
 
-  // A `/review` or `/verify-pr` prompt binds the PR to this session as
-  // soon as the turn is admitted, instead of waiting for an on-demand
-  // backfill sweep. Off the prompt path: a failed bind never affects
-  // the turn.
+  // A `/review`, `/verify-pr`, or `/autofix-pr` prompt binds the PR to this
+  // session as soon as the turn is admitted, instead of waiting for an
+  // on-demand backfill sweep. Off the prompt path: a failed bind never
+  // affects the turn.
   if (
     runtime.trusted &&
     !classification.channelPrompt &&

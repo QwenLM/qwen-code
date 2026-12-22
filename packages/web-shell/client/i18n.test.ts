@@ -1685,6 +1685,10 @@ const MODEL_SHORTCUT_KEYS = [
   'model.recent',
   'model.pin',
   'model.unpin',
+  'model.alias',
+  'model.samples',
+  'model.success',
+  'model.ttft',
 ] as const;
 
 describe('model shortcut catalog parity', () => {
@@ -2060,8 +2064,17 @@ const PR_COMMAND_MESSAGE_KEYS = [
   'prCommand.alreadyBound',
   'prCommand.bindFailed',
   'prCommand.bindFailedWithMessage',
+  'prCommand.unbound',
+  'prCommand.notBound',
+  'prCommand.urlMismatch',
+  'prCommand.unbindFailed',
+  'prCommand.unbindFailedWithMessage',
+  'prCommand.unbindUnsupported',
   'prCommand.readFailed',
   'prCommand.attachmentsUnsupported',
+  'sessionsOverview.boundPrsLabel',
+  'sessionsOverview.unbindPrAction',
+  'sessionsOverview.unbindPrFailed',
 ] as const;
 
 describe('direct /pr command catalog parity', () => {

@@ -35,7 +35,6 @@ import { basicSetup, EditorView } from 'codemirror';
 import { DownloadIcon } from 'lucide-react';
 import {
   ArchiveIcon,
-  ArchiveRestoreIcon,
   ChevronRightIcon,
   CircleHelpIcon,
   CirclePlusIcon,
@@ -79,6 +78,8 @@ import { formatRelativeTime } from '../../utils/formatRelativeTime';
 import { normalizeTextMediaType } from '../../utils/imageIngestion';
 import { DialogShell } from '../dialogs/DialogShell';
 import { FileTypeIcon } from '../FileTypeIcon';
+import { PrPanelTabHost, PrPanelTabIcon } from '../pr-panel/PrPanelTabHost';
+import type { PrPanelTabData } from '../pr-panel/pr-tab-persistence';
 import { isSafeHref, Markdown } from '../messages/Markdown';
 import { BtwMessage } from '../messages/BtwMessage';
 import { explainDisplayLabel } from '../../utils/composerTasks';
@@ -140,6 +141,7 @@ import {
 } from './TurnOutputs';
 import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
+import { SideTaskArchiveMenuItems } from './SideTaskArchiveMenuItems';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
   getDeliverableDetailFields,
@@ -439,6 +441,7 @@ export type ArtifactPanelTab =
       title: string;
       sessionId?: string;
     }
+  | PrPanelTabData
   | {
       id: string;
       kind: 'workflow';
@@ -460,7 +463,7 @@ export type ArtifactPanelTab =
 type WorkspaceScopedArtifactPanelTab = Extract<
   ArtifactPanelTab,
   {
-    kind: 'review' | 'file' | 'artifact' | 'scheduled_task';
+    kind: 'review' | 'file' | 'artifact' | 'scheduled_task' | 'pr';
   }
 >;
 
@@ -471,7 +474,8 @@ function isWorkspaceScopedTab(
     tab.kind === 'review' ||
     tab.kind === 'file' ||
     tab.kind === 'artifact' ||
-    tab.kind === 'scheduled_task'
+    tab.kind === 'scheduled_task' ||
+    tab.kind === 'pr'
   );
 }
 
@@ -560,11 +564,15 @@ interface ArtifactPanelProps {
   onReferenceFile?: (path: string) => void;
   onOpenWebPreview?: () => void;
   onWebPreviewChange?: (tabId: string, state: WebPreviewState) => void;
+  onInsertPreviewContext?: (text: string) => void;
   items?: readonly WebShellRightPanelItem[];
   sideTaskAvailable?: boolean;
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskArchiveLoadFailed?: boolean;
+  sideTaskArchiveRetrying?: boolean;
+  onRetrySideTaskArchive?: () => void;
   /** Disables New side task controls while daemon load admission is paused. */
   overloadPaused?: boolean;
   onCreateSideTask?: () => void;
@@ -812,11 +820,15 @@ export function ArtifactPanel({
   onReferenceFile,
   onOpenWebPreview,
   onWebPreviewChange,
+  onInsertPreviewContext,
   items = DEFAULT_RIGHT_PANEL_ITEMS,
   sideTaskAvailable = false,
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskArchiveLoadFailed = false,
+  sideTaskArchiveRetrying = false,
+  onRetrySideTaskArchive,
   overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
@@ -1039,6 +1051,8 @@ export function ArtifactPanel({
       <WrenchIcon className={styles.tabIconSvg} strokeWidth={1.6} />
     ) : tab.kind === 'trajectory' ? (
       <ListTreeIcon className={styles.tabIconSvg} strokeWidth={1.6} />
+    ) : tab.kind === 'pr' ? (
+      <PrPanelTabIcon state={tab.prState} className={styles.tabIconSvg} />
     ) : (
       <TabScheduledTaskIcon />
     );
@@ -1172,7 +1186,10 @@ export function ArtifactPanel({
       : []),
     ...(items.includes('sideTask') && sideTaskAvailable && onCreateSideTask
       ? [
-          sideTasks.length === 0 && archivedSideTasks.length === 0
+          sideTasks.length === 0 &&
+          archivedSideTasks.length === 0 &&
+          !sideTaskArchiveLoadFailed &&
+          !sideTaskArchiveRetrying
             ? {
                 key: 'sideTask',
                 icon: <MessageCirclePlusIcon strokeWidth={1.6} />,
@@ -1295,42 +1312,16 @@ export function ArtifactPanel({
                           </span>
                         </DropdownMenuItem>
                       )}
-                      {onUnarchiveSideTasks && archivedSideTasks.length > 0 && (
-                        <>
-                          {sideTasks.length > 0 && <DropdownMenuSeparator />}
-                          <DropdownMenuSub>
-                            <DropdownMenuSubTrigger>
-                              <ArchiveRestoreIcon />
-                              <span className={styles.sideTaskListTitle}>
-                                {t('sidebar.archivedTitle')} (
-                                {archivedSideTasks.length})
-                              </span>
-                            </DropdownMenuSubTrigger>
-                            <DropdownMenuSubContent
-                              className="max-h-(--radix-dropdown-menu-content-available-height) overflow-x-hidden overflow-y-auto"
-                              onMouseEnter={openSideTaskMenu}
-                              onMouseLeave={scheduleSideTaskMenuClose}
-                            >
-                              {archivedSideTasks.map((sideTask) => (
-                                <DropdownMenuItem
-                                  key={sideTask.sessionId}
-                                  onSelect={() => {
-                                    void onUnarchiveSideTasks([sideTask]);
-                                  }}
-                                >
-                                  <ArchiveRestoreIcon />
-                                  <span className={styles.sideTaskListTitle}>
-                                    {sideTask.title}
-                                  </span>
-                                  <span className={styles.sideTaskListTime}>
-                                    {t('sidebar.unarchive')}
-                                  </span>
-                                </DropdownMenuItem>
-                              ))}
-                            </DropdownMenuSubContent>
-                          </DropdownMenuSub>
-                        </>
-                      )}
+                      <SideTaskArchiveMenuItems
+                        archivedSideTasks={archivedSideTasks}
+                        hasActiveSideTasks={sideTasks.length > 0}
+                        loadFailed={sideTaskArchiveLoadFailed}
+                        retrying={sideTaskArchiveRetrying}
+                        onRetry={onRetrySideTaskArchive}
+                        onUnarchiveSideTasks={onUnarchiveSideTasks}
+                        onMouseEnter={openSideTaskMenu}
+                        onMouseLeave={scheduleSideTaskMenuClose}
+                      />
                       {sideTasks.length > 0 && <DropdownMenuSeparator />}
                       <DropdownMenuItem
                         disabled={sideTasksLoading || overloadPaused}
@@ -1452,6 +1443,7 @@ export function ArtifactPanel({
             <WebPreviewPanel
               state={tab}
               onChange={(state) => onWebPreviewChange?.(tab.id, state)}
+              onInsertContext={onInsertPreviewContext}
             />
           </div>
         ))}
@@ -1817,6 +1809,8 @@ export function ArtifactPanel({
             loading={loading}
             onOpenArtifact={onOpenArtifact}
           />
+        ) : activeTab.kind === 'pr' ? (
+          <PrPanelTabHost key={activeTab.id} tab={activeTab} />
         ) : activeTab.kind === 'turn_calls' ? (
           <TurnCallsPanel
             key={`${activeTab.sessionId}:${workspaceCwd}`}
@@ -4481,7 +4475,7 @@ function SourceBlobPreview({
 function WorkspaceFilePreview({
   workspacePath,
   artifactVersion,
-  workspaceActions,
+  workspaceActions: actions,
   previewContent,
   previewSizeBytes,
   previewData,
@@ -4510,6 +4504,29 @@ function WorkspaceFilePreview({
   onLoadError?: (error: string) => void;
 }) {
   const { t } = useI18n();
+  const tRef = useRef(t);
+  tRef.current = t;
+  const workspaceActions = useMemo<ArtifactWorkspaceActions>(
+    () => ({
+      ...actions,
+      async stat(path) {
+        try {
+          return await actions.stat(path);
+        } catch (error) {
+          if (error instanceof Error && /\bENOENT\b/.test(error.message)) {
+            throw new Error(
+              tRef.current('rightPanel.savedContentUnavailable'),
+              {
+                cause: error,
+              },
+            );
+          }
+          throw error;
+        }
+      },
+    }),
+    [actions],
+  );
   if (isDocxFile(workspacePath, previewMimeType || previewData?.type)) {
     return (
       <DocxPreview

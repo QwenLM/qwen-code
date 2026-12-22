@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import { getModelPreferenceKey } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import {
   loadSettings,
@@ -197,6 +198,14 @@ describe('createWorkspaceProvidersStatusProvider', () => {
       const models = status.providers
         .filter(({ authType }) => authType === 'openai')
         .flatMap((provider) => provider.models);
+      const defaultBaseUrl = 'https://api.openai.com/v1';
+      expect(new Set(models.map((model) => model.channelKey))).toEqual(
+        new Set([
+          modelChannelKey('openai', 'shared', defaultBaseUrl),
+          ...endpoints.map((url) => modelChannelKey('openai', 'shared', url)),
+          modelChannelKey('openai', 'another', defaultBaseUrl),
+        ]),
+      );
       expect(new Set(models.map((model) => model.preferenceKey))).toEqual(
         new Set(rows.map(({ key }) => key)),
       );
@@ -1798,6 +1807,108 @@ describe('createWorkspaceProvidersStatusProvider', () => {
     ).toThrow(
       'Unable to resolve model catalog: Failed loading provider https://broken.example/v1',
     );
+  });
+
+  it('reports the registry-resolved purpose when a SystemDefaults provider shadows a writable route', async () => {
+    const baseUrl = 'https://api.example/v1';
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-x' },
+      modelProviders: {
+        openai: [{ id: 'gpt-x', baseUrl, name: 'User Chat' }],
+      },
+    });
+    await fs.writeFile(
+      process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH']!,
+      JSON.stringify({
+        $version: 4,
+        providerProtocol: { 'sys-defaults': 'openai' },
+        modelProviders: {
+          'sys-defaults': [
+            {
+              id: 'gpt-x',
+              baseUrl,
+              name: 'Defaults Vision',
+              visionOnly: true,
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    const status = await createWorkspaceProvidersStatusProvider({ env: {} })(
+      workspace,
+      false,
+    );
+    const models = status.providers
+      .filter((entry) => entry.authType === 'openai')
+      .flatMap((entry) => entry.models)
+      .filter((entry) => entry.baseModelId === 'gpt-x');
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({
+      name: 'Defaults Vision',
+      purpose: 'vision',
+    });
+    expect(models[0]).not.toHaveProperty('configurationKey');
+    // The writable configuration list the UI also receives only sees the
+    // shadowed user chat entry, so the provider row must carry the effective
+    // purpose or the purpose guard fails open.
+    expect(
+      listModelConfigurations(
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+      ).filter((config) => config.modelId === 'gpt-x'),
+    ).toEqual([expect.objectContaining({ purpose: 'chat', scope: 'user' })]);
+  });
+
+  it('reports the registry-resolved purpose when a System provider overrides the writable provider', async () => {
+    const baseUrl = 'https://api.example/v1';
+    await writeUserSettings({
+      $version: 4,
+      security: { auth: { selectedType: 'openai' } },
+      model: { name: 'gpt-x' },
+      modelProviders: {
+        openai: [{ id: 'gpt-x', baseUrl, name: 'User Chat' }],
+      },
+    });
+    await fs.writeFile(
+      process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH']!,
+      JSON.stringify({
+        $version: 4,
+        modelProviders: {
+          openai: [
+            {
+              id: 'gpt-x',
+              baseUrl,
+              name: 'System Vision',
+              visionOnly: true,
+            },
+          ],
+        },
+      }),
+      'utf8',
+    );
+
+    const status = await createWorkspaceProvidersStatusProvider({ env: {} })(
+      workspace,
+      false,
+    );
+    const models = status.providers
+      .filter((entry) => entry.authType === 'openai')
+      .flatMap((entry) => entry.models)
+      .filter((entry) => entry.baseModelId === 'gpt-x');
+    expect(models).toHaveLength(1);
+    expect(models[0]).toMatchObject({
+      name: 'System Vision',
+      purpose: 'vision',
+    });
+    expect(models[0]).not.toHaveProperty('configurationKey');
+    expect(
+      listModelConfigurations(
+        loadSettings(workspace, { skipLoadEnvironment: true }),
+      ).filter((config) => config.modelId === 'gpt-x'),
+    ).toEqual([]);
   });
 
   async function writeUserSettings(settings: Record<string, unknown>) {

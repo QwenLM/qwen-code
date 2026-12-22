@@ -13,11 +13,29 @@ import type { Application, ErrorRequestHandler } from 'express';
 import { isLoopbackAddress } from './loopback-binds.js';
 import { mountManagedLocalAssetsBridgeRoutes } from './managed-local-assets-bridge.js';
 
+export interface ManagedLocalOpsRuntimeInfo {
+  cliVersion?: string;
+  javaVersion?: string;
+  javaSource?: 'bundled' | 'system';
+  serverSha256Prefix?: string;
+  approvalMode?: string;
+  modelCount?: number;
+  defaultModelId?: string;
+  mcpManifestActive?: boolean;
+  hookManifestActive?: boolean;
+}
+
 export interface ManagedLocalOpsRuntimeContext {
   startedAt: string;
   javaPid?: number;
   harnessPid?: number;
+  internalUrl?: string;
+  databaseEngine?: 'h2' | 'mysql';
+  databaseTarget?: string;
+  databasePasswordProtected?: boolean;
+  harnessToken?: string;
   redactedSecrets?: readonly string[];
+  runtimeInfo?: ManagedLocalOpsRuntimeInfo;
 }
 
 export interface ManagedLocalWebOptions {
@@ -28,6 +46,7 @@ export interface ManagedLocalWebOptions {
   productScope: string;
   agentId: string;
   managedOnly?: boolean;
+  approvalMode?: 'default' | 'auto-edit';
   dataDirectory?: string;
   resolveTrustedWorkspaceCwd?: (cwd: string) => string | null;
   modelPresets?: ReadonlyArray<{
@@ -296,6 +315,7 @@ export function mountManagedLocalWeb(
   options: ManagedLocalWebOptions,
 ): void {
   const java = parseManagedLocalJavaUrl(options.javaUrl);
+  const localOpsAvailable = Boolean(options.localOps && options.dataDirectory);
   app.get('/managed/boot', (_req, res) => {
     res.set('Cache-Control', 'no-store').json({
       mode: 'managed',
@@ -304,6 +324,7 @@ export function mountManagedLocalWeb(
       enableWorkspaceBinding: true,
       modelPresets: options.modelPresets,
       ...(options.managedOnly ? { managedOnly: true } : {}),
+      ...(localOpsAvailable ? { localOpsAvailable: true } : {}),
     });
   });
   if (options.dataDirectory) {
@@ -425,6 +446,7 @@ export function mountManagedLocalWeb(
       '/v1/agents',
       '/internal/managed-session-store',
       '/internal/runtime-broker',
+      '/internal/managed-channels',
     ],
     (_req, res) => {
       res.status(404).json({ error: 'not_found' });

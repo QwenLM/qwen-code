@@ -6,14 +6,14 @@
 
 import type { BridgeOptions } from './bridgeOptions.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
-import { createChannelHarness } from './channel-harness.js';
-import { createSessionControlPlane } from './session-control-plane.js';
+import { createChannelHarness } from './channel/channel-harness.js';
+import { createSessionControlPlane } from './session/session-control-plane.js';
 
 export {
   extractErrorMessage,
   extractErrorCode,
   classifyTurnErrorKind,
-} from './session-control-plane.js';
+} from './session/session-control-plane.js';
 
 export function createAcpSessionBridge(opts: BridgeOptions): AcpSessionBridge {
   return createSessionControlPlane(opts, createChannelHarness);

@@ -386,7 +386,7 @@ vi.mock('./lib/gh.js', async (importOriginal) => {
   };
 });
 
-vi.mock('./lib/git.js', () => ({
+vi.mock('@qwen-code/serve/support/commands/review/lib/git.js', () => ({
   git: producerMocks.git,
   gitOpt: producerMocks.gitOpt,
   gitProbe: (...args: string[]) => producerMocks.gitExit(...args),

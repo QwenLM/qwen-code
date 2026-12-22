@@ -15,15 +15,18 @@ import {
   type WebShellSettingsOptions,
 } from '../settings';
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+import { hasManagedAppMarker } from '../utils/managed-app-marker';
 
 export function resolveSettingsCrossLinkGates({
   settingsAvailable,
   managedMode,
+  managedLocalOpsEnabled = hasManagedAppMarker(),
   hostFooter,
   settingsPresentation,
 }: {
   settingsAvailable: boolean;
   managedMode: boolean;
+  managedLocalOpsEnabled?: boolean;
   hostFooter: false | { items?: readonly string[] } | undefined;
   settingsPresentation: WebShellSettingsOptions | undefined;
 }): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
@@ -34,8 +37,44 @@ export function resolveSettingsCrossLinkGates({
       settingsAvailable &&
       footerAllowed('settings') &&
       isItemVisible('builtin:local-control', settingsPresentation),
-    canOpenDaemonStatus: !managedMode && footerAllowed('daemonStatus'),
+    canOpenDaemonStatus:
+      (!managedMode || managedLocalOpsEnabled) && footerAllowed('daemonStatus'),
   };
+}
+
+export function reloadModelCatalogs(args: {
+  includeSettings: boolean;
+  includeSecondary: boolean;
+  reloadModelConfigurations: () => Promise<unknown>;
+  reloadProviders: () => Promise<unknown>;
+  reloadWorkspaceSettings: () => Promise<unknown>;
+  reloadSecondaryModelConfigurations: () => Promise<unknown>;
+  reloadSecondaryProviders: () => Promise<unknown>;
+  reloadSecondarySettings?: () => Promise<unknown>;
+  bumpCatalogVersion: () => void;
+}) {
+  const tasks: Array<Promise<unknown>> = [
+    args.reloadModelConfigurations(),
+    args.reloadProviders(),
+    ...(args.includeSettings ? [args.reloadWorkspaceSettings()] : []),
+    ...(args.includeSecondary
+      ? [
+          args.reloadSecondaryModelConfigurations(),
+          args.reloadSecondaryProviders(),
+          ...(args.reloadSecondarySettings
+            ? [args.reloadSecondarySettings()]
+            : []),
+        ]
+      : []),
+  ];
+  args.bumpCatalogVersion();
+  return Promise.allSettled(
+    tasks.map((task) =>
+      task.catch((err: unknown) => {
+        console.warn('[web-shell] failed to reload model catalogs', err);
+      }),
+    ),
+  );
 }
 
 export interface SettingsNavigationSyncController {

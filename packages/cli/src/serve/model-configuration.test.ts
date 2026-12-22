@@ -7,6 +7,7 @@ import {
   getQwenOAuthConfig,
   QWEN_SUBSCRIPTION_BASE_URL,
 } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   loadSettings,
   SettingScope,
@@ -19,8 +20,22 @@ import {
   findModelConfiguration,
   findModelConfigurationForDeletion,
   listModelConfigurations,
-  updateModelContextWindow,
 } from './model-configuration.js';
+import { planModelConfigurationPatch } from './model-configuration-edit.js';
+
+function applyContextWindowPatch(
+  loaded: ReturnType<typeof loadSettings>,
+  key: string,
+  contextWindowSize: number | null,
+  assertGenerationOpen?: () => void,
+): 'user' | 'workspace' | undefined {
+  const plan = planModelConfigurationPatch(loaded, key, {
+    contextWindowSize,
+  });
+  if (!plan.ok) return undefined;
+  loaded.setValues(plan.writes, undefined, assertGenerationOpen);
+  return plan.settingScope === SettingScope.Workspace ? 'workspace' : 'user';
+}
 
 let temp: string;
 let previousHome: string | undefined;
@@ -178,7 +193,7 @@ describe('persisted model configuration', () => {
       expect(
         configs.map(({ authType, modelId }) => ({ authType, modelId })),
       ).toEqual([{ authType: 'gemini', modelId: 'g' }]);
-      expect(updateModelContextWindow(load(), configs[0]!.key, 32768)).toBe(
+      expect(applyContextWindowPatch(load(), configs[0]!.key, 32768)).toBe(
         'user',
       );
       expect(read().modelProviders).toEqual({
@@ -187,6 +202,25 @@ describe('persisted model configuration', () => {
       });
     },
   );
+
+  it('computes channelKey from the resolved default endpoint', () => {
+    fs.writeFileSync(
+      path.join(temp, 'settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [{ id: 'm', envKey: 'K' }],
+          gemini: [{ id: 'g' }],
+        },
+      }),
+    );
+    const configs = listModelConfigurations(load());
+    expect(configs.find((config) => config.modelId === 'm')?.channelKey).toBe(
+      modelChannelKey('openai', 'm', 'https://api.openai.com/v1', 'K'),
+    );
+    expect(configs.find((config) => config.modelId === 'g')?.channelKey).toBe(
+      modelChannelKey('gemini', 'g', '', undefined),
+    );
+  });
 
   it('projects service models and explicit windows without credentials', () => {
     const configs = listModelConfigurations(load());
@@ -199,6 +233,12 @@ describe('persisted model configuration', () => {
     expect(configs[2]).toMatchObject({
       purpose: 'image',
       imageModel: 'openai:image-01\0https://images.example/v1',
+      channelKey: modelChannelKey(
+        'openai',
+        'image-01',
+        'https://images.example/v1',
+        'IMAGE',
+      ),
     });
     expect(JSON.stringify(configs)).not.toMatch(
       /secret-one|env-secret|X-Secret|private/,
@@ -322,7 +362,7 @@ describe('persisted model configuration', () => {
           'utf8',
         );
         expect(
-          updateModelContextWindow(loaded, configs[0]!.key, 65536),
+          applyContextWindowPatch(loaded, configs[0]!.key, 65536),
         ).toBeUndefined();
         expect(fs.readFileSync(path.join(temp, 'settings.json'), 'utf8')).toBe(
           before,
@@ -365,7 +405,7 @@ describe('persisted model configuration', () => {
         configs.find((model) => model.baseUrl === models[0]!.baseUrl)?.key,
       );
       expect(key).toBeDefined();
-      expect(updateModelContextWindow(load(), key!, 65536)).toBe('user');
+      expect(applyContextWindowPatch(load(), key!, 65536)).toBe('user');
       expect(
         read().modelProviders.openai[0].generationConfig.contextWindowSize,
       ).toBe(65536);
@@ -397,7 +437,7 @@ describe('persisted model configuration', () => {
       );
       try {
         const key = listModelConfigurations(load())[0]!.key;
-        expect(updateModelContextWindow(load(), key, 65536)).toBe(scope);
+        expect(applyContextWindowPatch(load(), key, 65536)).toBe(scope);
         const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
         expect(saved.modelProviders.openai).toEqual([
           {
@@ -453,7 +493,7 @@ describe('persisted model configuration', () => {
 
   it('edits the exact endpoint and resets only the window field', () => {
     const key = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), key, 65536)).toBe('user');
+    expect(applyContextWindowPatch(load(), key, 65536)).toBe('user');
     expect(read().modelProviders.openai[0]).toEqual({
       ...models[0],
       generationConfig: {
@@ -463,7 +503,7 @@ describe('persisted model configuration', () => {
     });
     expect(read().modelProviders.openai.slice(1)).toEqual(models.slice(1));
     expect(read().env).toEqual({ ONE: 'env-secret' });
-    updateModelContextWindow(load(), key, null);
+    applyContextWindowPatch(load(), key, null);
     expect(read().modelProviders.openai[0].generationConfig).toEqual({
       samplingParams: { max_tokens: 4000 },
       customHeaders: { 'X-Secret': 'private' },
@@ -479,9 +519,9 @@ describe('persisted model configuration', () => {
     );
     load();
     const before = fs.readFileSync(filename, 'utf8');
-    expect(updateModelContextWindow(load(), key, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), key, 1)).toBeUndefined();
     const duplicatedKey = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), duplicatedKey, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), duplicatedKey, 1)).toBeUndefined();
     expect(fs.readFileSync(filename, 'utf8')).toBe(before);
   });
   it('does not load untrusted workspace providers or write after generation closes', () => {
@@ -494,7 +534,7 @@ describe('persisted model configuration', () => {
     expect(configs.map((model) => model.modelId)).not.toContain('untrusted');
     const before = read();
     expect(() =>
-      updateModelContextWindow(load(false), configs[0]!.key, 10, () => {
+      applyContextWindowPatch(load(false), configs[0]!.key, 10, () => {
         throw new Error('closed');
       }),
     ).toThrow('closed');

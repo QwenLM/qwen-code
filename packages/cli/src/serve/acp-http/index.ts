@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
 import type { IncomingMessage } from 'node:http';
 import { TLSSocket } from 'node:tls';
 import type { Duplex } from 'node:stream';
@@ -460,7 +461,11 @@ export interface MountAcpHttpOptions {
    * so a browser extension (`chrome-extension://<id>`) can open the reverse
    * tool channel. Mirrors the REST CORS allowlist (`allowOriginCors`).
    */
-  allowedOrigins?: ParsedAllowOriginPatterns;
+  allowedOrigins?:
+    | ParsedAllowOriginPatterns
+    | {
+        allowsExplicit(origin: string, opts?: { webSocket?: boolean }): boolean;
+      };
   /** Hostname the daemon is listening on; used by local MCP child processes. */
   hostname?: string;
   /** Effective direct session shell policy for ACP initialize/dispatch. */
@@ -548,6 +553,7 @@ export interface MountAcpHttpOptions {
   ) => void;
   liveSessionIsolation?: LiveSessionIsolation;
   standaloneSessionService?: LegacyStandaloneSessionRestorer;
+  executionSandbox?: ExecutionSandboxSettings;
 }
 
 /**
@@ -946,6 +952,7 @@ export function mountAcpHttp(
     undefined,
     (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) !== undefined,
     opts.workspaceRegistry,
+    opts.executionSandbox,
   );
   dispatcherRef.current = dispatcher;
 
@@ -1474,6 +1481,7 @@ export function mountAcpHttp(
         : undefined,
       (cwd) => opts.workspaceRegistry?.getByWorkspaceCwd(cwd) === rt,
       opts.workspaceRegistry,
+      opts.executionSandbox,
     );
     secondaryDispatcherRef.current = secondaryDispatcher;
     return {
@@ -1793,7 +1801,9 @@ export function mountAcpHttp(
           // wall. The `*` literal stays REST-only by design.
           const isAllowlistedOrigin =
             opts.allowedOrigins !== undefined &&
-            originIsExplicitlyAllowed(opts.allowedOrigins, origin);
+            ('allowsExplicit' in opts.allowedOrigins
+              ? opts.allowedOrigins.allowsExplicit(origin, { webSocket: true })
+              : originIsExplicitlyAllowed(opts.allowedOrigins, origin));
           const isListenerOrigin =
             upgradeListenerIdentity.kind === 'local-control' &&
             upgradeListenerIdentity.origin === origin.toLowerCase();

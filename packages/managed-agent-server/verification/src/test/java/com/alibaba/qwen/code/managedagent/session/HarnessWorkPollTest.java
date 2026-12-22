@@ -23,6 +23,8 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.boot.web.context.WebServerGracefulShutdownLifecycle;
+import org.springframework.context.SmartLifecycle;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -304,10 +306,13 @@ class HarnessWorkPollTest {
         when(objects.presign(anyString(), anyString(), any())).thenReturn(URI.create("https://bucket.example/object"));
         work.usePackagePreparationLinks(objects);
         var request = preparation("prep-2");
+        var arrived = new AtomicBoolean();
+        when(requests.hasPendingUnaddressed()).thenAnswer(call -> arrived.get());
         when(requests.deliverUnaddressed("boot-b", 1)).thenReturn(List.of(), List.of(request));
+
         var pending = work.poll("test-token", preparationPoll(1, 20_000));
         verify(requests, timeout(5_000)).deliverUnaddressed("boot-b", 1);
-        when(requests.hasPendingUnaddressed()).thenReturn(true);
+        arrived.set(true);
         // Well before the waiter's own 5-second recheck.
         assertThat(pending.get(3, TimeUnit.SECONDS).requests()).extracting(HarnessWorkPoll.RequestItem::requestId)
                 .containsExactly("prep-2");
@@ -333,9 +338,9 @@ class HarnessWorkPollTest {
     void replyingToARequestRefreshesAParkedZeroPreparationSlotPoller() throws Exception {
         var objects = mock(ToolPublicationObjectStore.class);
         work.usePackagePreparationLinks(objects);
-        var parked = work.poll("test-token", preparationPoll(0, 20_000));
         when(requests.reply(eq("t"), eq("prep-1"), eq("boot-b"), any())).thenReturn(true);
 
+        var parked = work.poll("test-token", preparationPoll(0, 20_000));
         work.reply("test-token", "prep-1", new HarnessWorkPoll.RequestReply("t", "pod-b", "boot-b", 201, null, null));
 
         assertThat(parked.get(3, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
@@ -1102,6 +1107,30 @@ class HarnessWorkPollTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void stopReleasesOpenLongPollsBeforeWebServerGracefulShutdown() throws Exception {
+        assertThat(work.getPhase()).isEqualTo(SmartLifecycle.DEFAULT_PHASE);
+        assertThat(work.getPhase()).isGreaterThan(WebServerGracefulShutdownLifecycle.SMART_LIFECYCLE_PHASE);
+        assertThat(work.isRunning()).isTrue();
+        when(placements.findReservedClaims(anyString(), anyString(), anyInt())).thenReturn(List.of());
+        when(placements.findClaimCandidates(anyInt())).thenReturn(List.of());
+
+        var held = work.poll("test-token", poll(1, 20_000));
+        assertThat(held).isNotDone();
+
+        work.stop();
+
+        assertThat(work.isRunning()).isFalse();
+        assertThat(held.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+
+        var afterStop = work.poll("test-token", poll(1, 20_000));
+        assertThat(afterStop).isDone();
+        assertThat(afterStop.get(1, TimeUnit.SECONDS)).isEqualTo(HarnessWorkPoll.Reply.EMPTY);
+        assertThatThrownBy(() -> work.poll("wrong-token", poll(1, 0)))
+                .isInstanceOf(ManagedAgentException.class)
+                .extracting("code").isEqualTo("harness_work_poller_refused");
     }
 
     @Test

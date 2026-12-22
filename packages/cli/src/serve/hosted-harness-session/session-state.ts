@@ -70,6 +70,7 @@ import type {
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
 import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
+import type { HostedSessionTokenCountsAnchor } from '../hosted-turn-token-counts.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -119,6 +120,8 @@ export interface HostedSession {
   eventIngests?: Map<string, HostedEventIngest>;
   /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
   ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
+  /** Authoritative token count snapshot anchored to the last committed tail record. */
+  lastTurnTokenCounts?: HostedSessionTokenCountsAnchor;
   /**
    * `settling` is set once the Turn's result exists, and resolves when the
    * run releases the Session.

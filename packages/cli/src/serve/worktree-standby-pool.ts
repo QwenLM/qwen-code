@@ -69,8 +69,6 @@ export interface ClaimStandbyWorktreeOptions {
   symlinkDirectories?: readonly string[];
   carryDirtyState?: boolean;
   dirtyStateSource?: string;
-  maxCarriedPathsBytes?: number;
-  prBacked?: boolean;
   signal?: AbortSignal;
 }
 
@@ -78,6 +76,38 @@ export interface ClaimStandbyWorktreeResult {
   worktree: WorktreeInfo;
   carriedPaths?: string[];
   carriedEntries?: CarriedEntry[];
+}
+
+function normalizeStandbyPoolSize(rawSize: number | undefined): number {
+  const value = rawSize ?? DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
+  return Number.isInteger(value) && value > 0
+    ? value
+    : value <= 0
+      ? 0
+      : DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
+}
+
+async function readWorktreeGitDir(
+  worktreePath: string,
+): Promise<string | null> {
+  try {
+    const content = await fs.readFile(path.join(worktreePath, '.git'), 'utf8');
+    const match = /^gitdir:\s*(.+)$/m.exec(content);
+    if (!match) return null;
+    const raw = match[1].trim();
+    if (!raw) return null;
+    return path.isAbsolute(raw) ? raw : path.resolve(worktreePath, raw);
+  } catch {
+    return null;
+  }
+}
+
+async function sameCanonicalPath(a: string, b: string): Promise<boolean> {
+  const [realA, realB] = await Promise.all([
+    fs.realpath(a).catch(() => path.resolve(a)),
+    fs.realpath(b).catch(() => path.resolve(b)),
+  ]);
+  return realA === realB;
 }
 
 function isAbortError(error: unknown): boolean {
@@ -145,13 +175,7 @@ export class WorktreeStandbyPool {
 
   constructor(workspaceCwd: string, options: WorktreeStandbyPoolOptions = {}) {
     this.workspaceCwd = workspaceCwd;
-    const rawSize = options.size ?? DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
-    this.size =
-      Number.isInteger(rawSize) && rawSize > 0
-        ? rawSize
-        : rawSize <= 0
-          ? 0
-          : DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
+    this.size = normalizeStandbyPoolSize(options.size);
     this.worktreeRoot = options.worktreeRoot;
     this.parsedWorktreeRoot = parseWorktreeRoot(options.worktreeRoot);
     this.isOverloaded = options.isOverloaded;
@@ -163,10 +187,6 @@ export class WorktreeStandbyPool {
 
   get readyCount(): number {
     return this.entries.length;
-  }
-
-  get isWarming(): boolean {
-    return this.refillPromise !== null;
   }
 
   get isDisposed(): boolean {
@@ -234,10 +254,7 @@ export class WorktreeStandbyPool {
     options.signal?.throwIfAborted();
 
     const { slug } = options;
-    const validationError = GitWorktreeService.validateUserWorktreeSlug(
-      slug,
-      options.prBacked === true ? { allowPrBackedShape: true } : undefined,
-    );
+    const validationError = GitWorktreeService.validateUserWorktreeSlug(slug);
     if (validationError) {
       return null;
     }
@@ -529,6 +546,8 @@ export class WorktreeStandbyPool {
 
     this.inFlightStandbyPaths.add(entry.path);
     let moved = false;
+    let moveAttempted = false;
+    let standbyGitDir: string | null = null;
     let branchCreated = false;
     let targetExcludeRuleAdded = false;
 
@@ -629,8 +648,12 @@ export class WorktreeStandbyPool {
 
       targetExcludeRuleAdded = await service.ensureWorktreesGitignored(slug);
 
-      // Atomically relocate the standby worktree and update git's bidirectional
-      // worktree pointers.
+      // Record the standby's admin gitdir pointer before moving so both a
+      // partial `git worktree move` (directory renamed, pointer write failed)
+      // and git's `mv`-style nesting into a concurrently created `finalPath`
+      // directory can be detected without ever deleting a user directory.
+      standbyGitDir = await readWorktreeGitDir(entry.path);
+      moveAttempted = true;
       await execGit(
         this.workspaceCwd,
         ['worktree', 'move', entry.path, finalPath],
@@ -639,6 +662,16 @@ export class WorktreeStandbyPool {
           signal: options.signal,
         },
       );
+      const movedGitDir = await readWorktreeGitDir(finalPath);
+      if (
+        standbyGitDir === null ||
+        movedGitDir === null ||
+        !(await sameCanonicalPath(movedGitDir, standbyGitDir))
+      ) {
+        throw new Error(
+          `Standby move did not land directly at ${finalPath} (concurrent destination collision)`,
+        );
+      }
       moved = true;
 
       if (entry.customExcludeRuleAdded) {
@@ -676,7 +709,6 @@ export class WorktreeStandbyPool {
           {
             slug,
             dirtyStateSource: options.dirtyStateSource,
-            maxCarriedPathsBytes: options.maxCarriedPathsBytes,
           },
         );
         if (!carryOutcome.success) {
@@ -719,16 +751,60 @@ export class WorktreeStandbyPool {
             .catch(() => undefined);
         }
       } else {
-        await this.removeStandbyPath(
-          service,
-          entry.path,
-          entry.name,
-          entry.customExcludeRuleAdded,
-        );
-        if (targetExcludeRuleAdded) {
-          await service
-            .removeCustomWorktreeExcludeRule(slug)
-            .catch(() => undefined);
+        const entryGone = moveAttempted && !(await fileExists(entry.path));
+        const nestedPath = path.join(finalPath, entry.name);
+        const directGitDir =
+          entryGone && standbyGitDir !== null
+            ? await readWorktreeGitDir(finalPath)
+            : null;
+        const partiallyMovedDirect =
+          directGitDir !== null &&
+          standbyGitDir !== null &&
+          (await sameCanonicalPath(directGitDir, standbyGitDir));
+        const nestedGitDir =
+          entryGone && !partiallyMovedDirect && standbyGitDir !== null
+            ? await readWorktreeGitDir(nestedPath)
+            : null;
+        const movedNested =
+          nestedGitDir !== null &&
+          standbyGitDir !== null &&
+          (await sameCanonicalPath(nestedGitDir, standbyGitDir));
+        if (partiallyMovedDirect) {
+          await this.removeStandbyPath(
+            service,
+            finalPath,
+            slug,
+            targetExcludeRuleAdded,
+          );
+          if (entry.customExcludeRuleAdded) {
+            await service
+              .removeCustomWorktreeExcludeRule(entry.name)
+              .catch(() => undefined);
+          }
+        } else if (movedNested) {
+          await this.removeStandbyPath(
+            service,
+            nestedPath,
+            entry.name,
+            entry.customExcludeRuleAdded,
+          );
+          if (targetExcludeRuleAdded) {
+            await service
+              .removeCustomWorktreeExcludeRule(slug)
+              .catch(() => undefined);
+          }
+        } else {
+          await this.removeStandbyPath(
+            service,
+            entry.path,
+            entry.name,
+            entry.customExcludeRuleAdded,
+          );
+          if (targetExcludeRuleAdded) {
+            await service
+              .removeCustomWorktreeExcludeRule(slug)
+              .catch(() => undefined);
+          }
         }
       }
       if (branchCreated && branchName) {
@@ -824,16 +900,11 @@ export class WorktreeStandbyPoolManager {
   private readonly isDiskConstrained?: () => boolean;
   private readonly pools = new Map<string, WorktreeStandbyPool>();
   private readonly pendingDisposals = new Map<string, Promise<void>>();
+  private readonly queuedWarms = new Map<string, Set<{ cancelled: boolean }>>();
   private disposed = false;
 
   constructor(options: WorktreeStandbyPoolManagerOptions = {}) {
-    const rawSize = options.size ?? DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
-    this.size =
-      Number.isInteger(rawSize) && rawSize > 0
-        ? rawSize
-        : rawSize <= 0
-          ? 0
-          : DEFAULT_WORKTREE_STANDBY_POOL_SIZE;
+    this.size = normalizeStandbyPoolSize(options.size);
     this.isOverloaded = options.isOverloaded;
     this.isDiskConstrained = options.isDiskConstrained;
   }
@@ -848,6 +919,7 @@ export class WorktreeStandbyPoolManager {
     return `${workspaceCwd}\0${normalizedRoot}`;
   }
 
+  /** @internal Exposed for lifecycle inspection in tests. */
   getPool(
     workspaceCwd: string,
     worktreeRoot?: string,
@@ -906,9 +978,26 @@ export class WorktreeStandbyPoolManager {
     const key = this.poolKey(workspaceCwd, options?.worktreeRoot);
     const pending = this.pendingDisposals.get(key);
     if (pending) {
+      const token = { cancelled: false };
+      let parked = this.queuedWarms.get(workspaceCwd);
+      if (!parked) {
+        parked = new Set();
+        this.queuedWarms.set(workspaceCwd, parked);
+      }
+      parked.add(token);
       return pending.then(() => {
+        parked.delete(token);
+        if (
+          parked.size === 0 &&
+          this.queuedWarms.get(workspaceCwd) === parked
+        ) {
+          this.queuedWarms.delete(workspaceCwd);
+        }
         if (this.pendingDisposals.get(key) === pending) {
           this.pendingDisposals.delete(key);
+        }
+        if (this.disposed || token.cancelled) {
+          return;
         }
         return this.warmForWorkspace(workspaceCwd, options);
       });
@@ -925,6 +1014,12 @@ export class WorktreeStandbyPoolManager {
   }
 
   async disposeWorkspace(workspaceCwd: string): Promise<void> {
+    const parked = this.queuedWarms.get(workspaceCwd);
+    if (parked) {
+      for (const token of parked) {
+        token.cancelled = true;
+      }
+    }
     const prefix = `${workspaceCwd}\0`;
     const toDispose: Array<{ key: string; pool: WorktreeStandbyPool }> = [];
     for (const [key, pool] of this.pools.entries()) {

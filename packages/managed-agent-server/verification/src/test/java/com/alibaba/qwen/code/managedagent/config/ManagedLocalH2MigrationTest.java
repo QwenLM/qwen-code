@@ -61,7 +61,9 @@ class ManagedLocalH2MigrationTest {
     @Test
     void frozenV1BaselineDigestIsLockedAgainstInPlaceEdits() {
         assertThat(ManagedSchema.baselineDigest())
-                .as("Re-pin ManagedSchema.FROZEN_V1_SHA256 together with any V1__managed_schema.sql change.")
+                .as(
+                        "Do not edit V1__managed_schema.sql in place; add an incremental V<next>__*.sql migration"
+                                + " (or re-pin ManagedSchema.FROZEN_V1_SHA256 during a labeled breaking reset).")
                 .isEqualTo(ManagedSchema.FROZEN_V1_SHA256);
         List<ManagedSchema.MigrationScript> chain = ManagedSchema.migrations();
         assertThat(chain).isNotEmpty();
@@ -69,6 +71,63 @@ class ManagedLocalH2MigrationTest {
         assertThat(chain.getFirst().normalizedVersion()).isEqualTo("1");
         assertThat(ManagedSchema.compareVersionStrings("2", "10")).isNegative();
         assertThat(ManagedSchema.compareVersionStrings("1.0", "01")).isZero();
+    }
+
+    @Test
+    void upgradesRealFileBackedH2CatalogFromFrozenV1ToProductionPhaseTimings(@TempDir Path tempDir)
+            throws Exception {
+        Path dataDir = prepareLocalDataDir(tempDir);
+        DataSource v1Source = fileH2DataSource(dataDir);
+        migrateV1(v1Source, tempDir);
+        seedHistoricalLocalData(v1Source);
+        assertThat(ManagedSchema.schemaVersion(v1Source, v1Chain(), ManagedSchema.canonicalTargetTables(v1Chain())))
+                .isEqualTo(1);
+
+        DataSource upgradedSource = fileH2DataSource(dataDir);
+        Flyway upgradedFlyway =
+                Flyway.configure()
+                        .dataSource(upgradedSource)
+                        .locations(ManagedSchema.FLYWAY_LOCATION)
+                        .load();
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+
+        assertThat(ManagedSchema.schemaVersion(upgradedSource)).isEqualTo(8);
+        JdbcTemplate jdbc = new JdbcTemplate(upgradedSource);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT version FROM flyway_schema_history"
+                                        + " WHERE success = TRUE AND version IS NOT NULL"
+                                        + " ORDER BY installed_rank",
+                                String.class))
+                .containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isNull();
+        jdbc.update(
+                "UPDATE ma_turn SET phase_timings_json = '{\"claimWaitMs\":12,\"dispatchAttempts\":1}'"
+                        + " WHERE turn_id = 'turn-v1'");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT phase_timings_json FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isEqualTo("{\"claimWaitMs\":12,\"dispatchAttempts\":1}");
+        assertThat(
+                        jdbc.queryForObject(
+                                "SELECT status FROM ma_turn WHERE turn_id = 'turn-v1'",
+                                String.class))
+                .isEqualTo("COMPLETED");
+        var historyBeforeRestart =
+                jdbc.queryForList(
+                        "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                                + " ORDER BY installed_rank");
+        new ManagedSchemaConfiguration().freshManagedSchema(upgradedSource).migrate(upgradedFlyway);
+        assertThat(
+                        jdbc.queryForList(
+                                "SELECT installed_rank, version, type, success FROM flyway_schema_history"
+                                        + " ORDER BY installed_rank"))
+                .isEqualTo(historyBeforeRestart);
     }
 
     @Test
@@ -453,10 +512,10 @@ class ManagedLocalH2MigrationTest {
         Flyway flyway = Flyway.configure().dataSource(reopened)
                 .locations(ManagedSchema.FLYWAY_LOCATION).load();
         new ManagedSchemaConfiguration().freshManagedSchema(reopened).migrate(flyway);
-        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(6);
+        assertThat(ManagedSchema.schemaVersion(reopened)).isEqualTo(8);
         assertThat(new JdbcTemplate(reopened).queryForList(
                 "SELECT version FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank",
-                String.class)).containsExactly("1", "2", "3", "4", "5", "6");
+                String.class)).containsExactly("1", "2", "3", "4", "5", "6", "7", "8");
         assertThat(new JdbcTemplate(reopened).queryForObject(
                 "SELECT agent_id FROM ma_session WHERE session_id = 'sess-v1'", String.class))
                 .isEqualTo("qwen-code");

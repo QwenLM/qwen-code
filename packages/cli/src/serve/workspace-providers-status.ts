@@ -37,6 +37,7 @@ import {
   getModelPreferenceKey,
   type ModelPreference,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   isReasoningEffortPlaceholder,
   normalizeReasoningEffort,
@@ -51,6 +52,7 @@ import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
   getCurrentAcpModelId,
+  getModelConfigurationPurpose,
   parseAcpBaseModelId,
   sanitizeProviderBaseUrl,
 } from '@qwen-code/serve/support/utils/acpModelUtils.js';
@@ -453,7 +455,14 @@ function buildWorkspaceProvidersStatus(
         model.registryBaseUrl,
       );
       const providerModel: ServeWorkspaceProviderModel = {
+        channelKey: modelChannelKey(
+          model.authType,
+          model.id,
+          model.baseUrl,
+          model.envKey,
+        ),
         ...(configurationKey ? { configurationKey } : {}),
+        purpose: getModelConfigurationPurpose(model),
         ...(preferenceKey ? { preferenceKey } : {}),
         ...(registryRouteKey ? { registryRouteKey } : {}),
         ...(endpointHost ? { endpointHost } : {}),

@@ -270,12 +270,6 @@ export class ManagedDingtalkAdapter {
       isRunning: () => this.running,
       persist: () => this.persist(),
       recentLimit: RECENT_LIMIT,
-      formatPersistErrorWithCause: true,
-      rollbackOnSettlePersistFailure: true,
-      containRefusalPersistFailure: true,
-      logFreshStallReset: false,
-      latchRegistrationErrors: false,
-      containTransientOrphanRefusal: false,
     });
   }
 

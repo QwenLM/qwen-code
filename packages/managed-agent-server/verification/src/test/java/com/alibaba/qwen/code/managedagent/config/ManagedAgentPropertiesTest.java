@@ -675,6 +675,25 @@ public class ManagedAgentPropertiesTest {
     }
 
     @Test
+    public void harnessHeartbeatIntervalAcceptsZeroAndRejectsNegative() {
+        ManagedAgentProperties zero = new ManagedAgentProperties();
+        zero.getHarness().setHeartbeatInterval(java.time.Duration.ZERO);
+        assertThatCode(zero::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        ManagedAgentProperties positive = new ManagedAgentProperties();
+        positive.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(30));
+        assertThatCode(positive::validateWorkspaceFiles).doesNotThrowAnyException();
+
+        // Pull channels hard-disable the heartbeat, so nothing else reads this
+        // value; startup validation is the only place left that can refuse it.
+        ManagedAgentProperties negative = new ManagedAgentProperties();
+        negative.getHarness().setHeartbeatInterval(java.time.Duration.ofSeconds(-30));
+        assertThatThrownBy(negative::validateWorkspaceFiles)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("heartbeat-interval");
+    }
+
+    @Test
     public void theProjectionIntervalTicksOnTheArtifactScheduler() {
         // The configuration reference publishes the :1000 fallback as the
         // projection-interval default and reads it as milliseconds, a 1s
@@ -1541,5 +1560,20 @@ public class ManagedAgentPropertiesTest {
         assertThat(ManagedAgentProperties.childWorkspacesSupportedOn("Windows Server 2022")).isFalse();
         assertThat(ManagedAgentProperties.utf8FileNames("UTF-8")).isTrue();
         assertThat(ManagedAgentProperties.utf8FileNames("ANSI_X3.4-1968")).isFalse();
+    }
+
+    @Test
+    void validatesLocalWarmPoolSizeDefaultAndRange() {
+        ManagedAgentProperties defaults = new ManagedAgentProperties();
+        assertThat(defaults.getRuntimeBroker().getLocalWarmPoolSize()).isZero();
+
+        for (int invalid : List.of(-1,
+                com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings.RuntimeBroker.MAX_LOCAL_WARM_POOL_SIZE + 1)) {
+            ManagedAgentProperties properties = new ManagedAgentProperties();
+            properties.getRuntimeBroker().setLocalWarmPoolSize(invalid);
+            assertThatThrownBy(properties::validateWorkspaceFiles)
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("local-warm-pool-size");
+        }
     }
 }

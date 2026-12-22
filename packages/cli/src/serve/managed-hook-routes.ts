@@ -5,10 +5,7 @@
  */
 
 import type { Application, Request, Response } from 'express';
-import {
-  MANAGED_HOOK_ROUTE,
-  MANAGED_HOOK_MAX_REQUEST_BYTES,
-} from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
+import { MANAGED_HOOK_ROUTE } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-protocol.js';
 import {
   authorizeManagedRuntime,
   handleManagedRuntimeJsonError,
@@ -16,20 +13,10 @@ import {
   managedRuntimeNoStore,
   type ManagedRuntimeRequestIdentity,
 } from './managed-runtime-attestation-contract.js';
-import {
-  ManagedHookError,
-  type ManagedHookRuntime,
-} from './managed-hook-runtime.js';
-
-export const MANAGED_HOOK_WORKER_ROUTE = Object.freeze({
-  key: 'hook',
-  method: 'POST',
-  path: MANAGED_HOOK_ROUTE,
-  protocolVersion: 1,
-  requestBodyLimitBytes: MANAGED_HOOK_MAX_REQUEST_BYTES,
-  responseBodyLimitBytes: 1024 * 1024,
-  cacheControl: 'no-store',
-} as const);
+import { ManagedHookError } from './managed-hook-control.js';
+import type { ManagedHookRuntime } from './managed-hook-runtime.js';
+import { MANAGED_HOOK_WORKER_ROUTE } from './managed-runtime-route-definitions.js';
+export { MANAGED_HOOK_WORKER_ROUTE };
 
 export function registerManagedHookRoutes(
   app: Application,

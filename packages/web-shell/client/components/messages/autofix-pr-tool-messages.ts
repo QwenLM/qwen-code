@@ -883,6 +883,12 @@ function formatResult(
       if (result.pushed) {
         return copy.push.pushed(shortSha(result.sha));
       }
+      if (result.adopted) {
+        const sha = shortSha(result.sha);
+        return sha
+          ? copy.withDetail(copy.roundFinish.adopted, sha)
+          : copy.roundFinish.adopted;
+      }
       const label =
         result.action === 'resync'
           ? copy.roundAction.resync
