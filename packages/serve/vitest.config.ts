@@ -252,6 +252,7 @@ export default defineConfig({
         'src/support/commands/channel/channel-registry.ts',
         'src/support/commands/channel/config-utils.ts',
         'src/support/commands/channel/observed-contact-store.ts',
+        'src/support/commands/channel/runtime.ts',
         'src/support/commands/review/lib/gh-auth-error.ts',
         'src/support/commands/review/lib/gh-hostname.ts',
         'src/support/commands/review/lib/gh-owner-repo.ts',

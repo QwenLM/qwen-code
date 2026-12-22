@@ -483,7 +483,10 @@ test('previews qwen3.8-max reasoning before lazy session creation @smoke', async
   await page.locator('[data-web-shell-effort="medium"]').click();
   await expect(modelButton).toHaveAttribute('title', 'qwen3.8-max · Medium');
   await modelButton.click();
-  await page.getByRole('button', { name: 'qwen-plus', exact: true }).click();
+  await page
+    .locator('[data-web-shell-toolbar-popover]:visible')
+    .locator('[data-model-id="qwen-plus"]')
+    .click();
   await expect(modelButton).toHaveAttribute('title', 'qwen-plus');
   await modelButton.click();
   await page

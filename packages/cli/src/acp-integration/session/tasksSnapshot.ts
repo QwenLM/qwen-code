@@ -207,6 +207,7 @@ function serializeMonitorTask(
     ...optionalField('cwd', entry.cwd),
     ...optionalField('maxEvents', entry.maxEvents),
     ...optionalField('idleTimeoutMs', entry.idleTimeoutMs),
+    ...optionalField('source', entry.source),
     ...(shouldIncludeEvents &&
     entry.recentEvents &&
     entry.recentEvents.length > 0

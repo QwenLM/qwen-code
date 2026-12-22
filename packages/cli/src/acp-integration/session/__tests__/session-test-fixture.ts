@@ -583,7 +583,16 @@ function mockConfirmingTool(
         title: name,
         questions:
           type === 'ask_user_question'
-            ? [{ header: 'Continue?', question: 'Continue?' }]
+            ? [
+                {
+                  header: 'Continue?',
+                  question: 'Continue?',
+                  options: [
+                    { label: 'Yes', description: 'Continue' },
+                    { label: 'No', description: 'Stop' },
+                  ],
+                },
+              ]
             : undefined,
         onConfirm,
       }),
@@ -1518,6 +1527,14 @@ export function setupSessionTests() {
       mockConfig,
       mockClient,
       mockSettings,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      { _meta: { 'qwen.structuredQuestions': true } },
     );
   });
 

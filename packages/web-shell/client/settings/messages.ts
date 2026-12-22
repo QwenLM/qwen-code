@@ -728,6 +728,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.off': '关闭',
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
+  'settings.option.general.displayLanguage.ru': '俄语',
+  'settings.option.general.displayLanguage.ja': '日语',
+  'settings.option.general.displayLanguage.ko': '韩语',
   'settings.label.general.preventSystemSleep': '运行时防止系统睡眠',
   'settings.description.general.preventSystemSleep':
     '当 Qwen Code 正在流式生成模型回复或执行工具时防止系统睡眠。空闲输入状态和权限确认状态不会阻止睡眠。',
@@ -824,6 +827,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': '显示模型健康度',
   'settings.description.ui.showModelHealth':
     '在 Web Shell 模型选择器中显示近期模型健康度指标。',
+  'settings.label.ui.showModelChannels': '显示模型渠道',
+  'settings.description.ui.showModelChannels':
+    '在 Web Shell 模型选择器中显示渠道短标识、本地别名和近期观测。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -1069,6 +1075,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.off': 'Выключено',
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
+  'settings.option.general.displayLanguage.ru': 'Русский',
+  'settings.option.general.displayLanguage.ja': '日本語',
+  'settings.option.general.displayLanguage.ko': '한국어',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',
@@ -1503,6 +1512,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': 'Показывать состояние моделей',
   'settings.description.ui.showModelHealth':
     'Показывать недавние показатели работы моделей в списке выбора модели Web Shell.',
+  'settings.label.ui.showModelChannels': 'Показывать каналы моделей',
+  'settings.description.ui.showModelChannels':
+    'Показывать отпечатки каналов, локальные псевдонимы и недавние наблюдения в списке выбора модели Web Shell.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -2153,6 +2165,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': 'إظهار حالة النماذج',
   'settings.description.ui.showModelHealth':
     'عرض مؤشرات صحة النماذج الأخيرة في قائمة اختيار النموذج في Web Shell.',
+  'settings.label.ui.showModelChannels': 'إظهار قنوات النماذج',
+  'settings.description.ui.showModelChannels':
+    'عرض بصمات القنوات والأسماء المستعارة المحلية والملاحظات الأخيرة في قائمة اختيار النموذج في Web Shell.',
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',

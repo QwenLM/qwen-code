@@ -25,6 +25,7 @@ import { OVERVIEW_MESSAGES_ZH_TW } from './components/overview/overview-messages
 import { TRANSCRIPT_TOO_LARGE_MESSAGES_ZH_TW } from './components/transcript-too-large-messages.js';
 import { TURN_BOOKMARKS_MESSAGES_ZH_TW } from './components/turn-bookmarks-messages.js';
 import { READ_ALOUD_MESSAGES_ZH_TW } from './read-aloud/messages.js';
+import { SHELL_MODE_MESSAGES_ZH_TW } from './components/composer/shell-mode-messages.js';
 import { EVENT_INBOX_MESSAGES_ZH_TW } from './components/event-inbox/event-inbox-messages.js';
 import { CHANNELS_HUB_MESSAGES_ZH_TW } from './components/channels/channels-hub-messages.js';
 import { SESSION_STACK_MESSAGES_ZH_TW } from './components/sidebar/session-stack-lifecycle-messages.js';
@@ -232,6 +233,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'footnotes.citations': (v) => `${v?.count ?? 0} 個引用`,
   'daemon.connection.paused':
     '無法連線服務，自動重新整理已暫停，正在嘗試恢復。',
+  'daemon.connection.offline': '目前網路已離線，恢復連線後將自動重連。',
   'daemon.connection.authRequired':
     '服務認證失敗，請檢查憑證；自動重新整理已暫停。',
   'daemon.connection.unavailable': '無法連線服務。',
@@ -3162,6 +3164,10 @@ export const ZH_TW: Record<string, MessageValue> = {
     '此 PR 存在合併衝突，請先解決衝突後再合併。',
   'sidebar.sessionPrMergeBlockedHint':
     '合併規則或檢查尚未全部滿足，直接合併可能遭 GitHub 拒絕，可改用自動合併。',
+  'sidebar.sessionPrMergeUnstableHint':
+    '必需的合併規則已滿足，但仍有非必需檢查正在執行或失敗。此狀態下無法使用自動合併，你可以立即合併，或等待這些檢查完成。',
+  'sidebar.sessionPrMergeUnstableQueueHint':
+    '必需的合併規則已滿足，但仍有非必需檢查正在執行或失敗。可開啟自動合併將此 PR 加入目標分支的合併佇列。',
   'sidebar.sessionPrMergeHeadLabel': (v) => `提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrMergeCommitTitleLabel': '提交標題（選填）',
   'sidebar.sessionPrMergeCommitTitlePlaceholder': '留空則使用 GitHub 預設標題',
@@ -4253,6 +4259,10 @@ export const ZH_TW: Record<string, MessageValue> = {
   'model.pin': '收藏模型',
   'model.unpin': '取消收藏',
   'model.section': '模型',
+  'model.alias': '本機別名',
+  'model.samples': '樣本不足',
+  'model.success': '成功率',
+  'model.ttft': (v) => `平均首 token ${v?.['ms']} 毫秒`,
   'model.search': '搜尋模型',
   'reasoning.options': '選項',
   'reasoning.thinking': '思考',
@@ -5152,6 +5162,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'tasks.paused': '已暫停',
   'tasks.kind.shell': 'Shell',
   'tasks.kind.monitor': '監控',
+  'tasks.kind.mcpEvents': 'MCP 事件',
   'tasks.kind.workflow': '工作流',
   'workflow.graph.waiting': '等待第一個 Agent 排程…',
   'workflow.graph.notRecorded': '這次執行沒有儲存執行圖。',
@@ -6997,6 +7008,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.general.displayLanguage.off': '關閉',
   'settings.option.general.displayLanguage.zh-CN': '簡體中文',
   'settings.option.general.displayLanguage.en': 'English',
+  'settings.option.general.displayLanguage.ru': '俄語',
+  'settings.option.general.displayLanguage.ja': '日語',
+  'settings.option.general.displayLanguage.ko': '韓語',
   'settings.label.general.preventSystemSleep': '執行時防止系統睡眠',
   'settings.description.general.preventSystemSleep':
     '當 Qwen Code 正在流式生成模型回覆或執行工具時防止系統睡眠。空閒輸入狀態和權限確認狀態不會阻止睡眠。',
@@ -7093,6 +7107,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.label.ui.showModelHealth': '顯示模型健康度',
   'settings.description.ui.showModelHealth':
     '在 Web Shell 模型選擇器中顯示近期模型健康度指標。',
+  'settings.label.ui.showModelChannels': '顯示模型渠道',
+  'settings.description.ui.showModelChannels':
+    '在 Web Shell 模型選擇器中顯示渠道短標識、本地別名與近期觀測。',
   'settings.label.ui.showToolCallDetails': '顯示工具呼叫詳情',
   'settings.description.ui.showToolCallDetails':
     '內聯顯示工具的參數和結果。關閉後普通工具呼叫渲染為單行摘要；在虛擬化歷史中點選摘要或按 Ctrl+O 可展開詳情。審批提示、使用者主動發起的 shell 命令和獲得焦點的互動式 shell 保持展開。',
@@ -7706,6 +7723,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   ...SPREADSHEET_MESSAGES_ZH_TW,
   ...MARKDOWN_TABLE_CONTROLS_MESSAGES_ZH_TW,
   ...OVERVIEW_MESSAGES_ZH_TW,
+  ...SHELL_MODE_MESSAGES_ZH_TW,
   ...READ_ALOUD_MESSAGES_ZH_TW,
   ...EVENT_INBOX_MESSAGES_ZH_TW,
   ...CHANNELS_HUB_MESSAGES_ZH_TW,

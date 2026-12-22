@@ -255,6 +255,42 @@ describe('buildDrainPrompt', () => {
     const roleAware = buildDrainPrompt(state, entry, recipient, actions);
     expect(roleAware).toContain('Please fix owner/repo #42');
   });
+
+  it('includes Verification line only when failing verification matches current headSha', () => {
+    const recipient: PrWatchRecipient = {
+      sessionId: 's1',
+      workspaceCwd: '/ws',
+      url: prUrl(),
+      role: 'fix',
+    };
+    const headSha = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2';
+    const promptFor = (verification: PrWatchState['verification']) => {
+      const state = pendingState({ headSha, verification });
+      return buildDrainPrompt(state, state.pending![0], recipient, undefined);
+    };
+    expect(
+      promptFor({
+        status: 'failed',
+        reason: 'findings',
+        headSha: 'A1B2C3D',
+        assertionsPassed: 3,
+        assertionsFailed: 2,
+        assertionsTotal: 5,
+        updatedAt: T0,
+      }),
+    ).toContain('Verification: failed, reason=findings, assertions=2/5 failed');
+    expect(
+      promptFor({
+        status: 'failed',
+        reason: 'findings',
+        headSha: 'bbbbbbb',
+        updatedAt: T0,
+      }),
+    ).not.toContain('Verification:');
+    expect(
+      promptFor({ status: 'passed', headSha, updatedAt: T0 }),
+    ).not.toContain('Verification:');
+  });
 });
 
 describe('buildDrainPrompt language', () => {

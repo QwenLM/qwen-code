@@ -158,6 +158,7 @@ describe('managed-local runtime environment database exclusions', () => {
       password: 'p',
       displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
       passwordEnvName: 'OLD_MYSQL_PASSWORD',
+      passwordSourceConfigured: true,
     };
     const marker = serializeManagedLocalEnvExclusions(
       managedLocalDatabaseEnvExclusionSpec(database),
@@ -406,6 +407,7 @@ setInterval(writeReport, 20).unref();
       password: 'cli-wins-secret',
       displayTarget: 'mysql://127.0.0.1:3306/qwen_managed_agent',
       passwordEnvName: 'OLD_MYSQL_PASSWORD',
+      passwordSourceConfigured: true,
     };
     const exclude = (name: string) =>
       isManagedLocalDatabaseEnvKey(name, database);
