@@ -375,7 +375,9 @@ describe('ShellTool', () => {
         getUserSkillsDirs: vi.fn().mockReturnValue(['/test/dir/.qwen/skills']),
         getProjectTempDir: vi.fn().mockReturnValue(outputDirectory),
         getProjectDir: vi.fn().mockReturnValue('/test/proj'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/proj/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
       getTruncateToolOutputThreshold: vi.fn().mockReturnValue(0),
       getTruncateToolOutputLines: vi.fn().mockReturnValue(0),
       isTruncateToolOutputThresholdExplicit: vi.fn().mockReturnValue(false),
@@ -6541,6 +6543,13 @@ describe('ShellTool', () => {
       expect(details.warnings ?? []).toContain(
         'Runs outside the workspace in /test/dir-other',
       );
+    });
+
+    it('asks for a read-only command on a path outside the workspace', async () => {
+      const invocation = build('cat notes.txt && cat /test/other/notes.txt');
+      expect(await invocation.getDefaultPermission()).toBe('ask');
+      expect((await detailsOf(invocation)).permissionRules).toHaveLength(1);
+      expect(await build('cat notes.txt').getDefaultPermission()).toBe('allow');
     });
 
     it('should request confirmation for a non-read-only command and return details', async () => {

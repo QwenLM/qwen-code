@@ -112,6 +112,8 @@ How should we handle database migration?
 
 Ask Permissions Mode is the standard way to work with Qwen Code. In this mode, you maintain full control over all potentially risky operations - Qwen Code will ask for your approval before making any file changes or executing shell commands.
 
+Read-only shell commands such as `ls` or `git status` run without a prompt as long as every path they name is one the file-reading tools could read without a prompt, such as a file in the workspace. A command that reads elsewhere, such as `cat ~/.ssh/config`, or whose path cannot be determined in advance, such as `cat "$FILE"`, asks first. To skip the prompt for a location you trust, add a rule such as `Read(//var/log/**)` to `permissions.allow`.
+
 ### When to use Ask Permissions Mode
 
 - **New to a codebase**: When you're exploring an unfamiliar project and want to be extra cautious
@@ -263,9 +265,9 @@ works. The notice does not appear again.
 
 The classifier is biased toward blocking when uncertain. Defaults:
 
-- **Auto-approved**: read-only commands (ls, cat, git status, grep, find),
-  package install in cwd, build/test commands, file edits inside the
-  workspace, local-only operations.
+- **Auto-approved**: read-only commands inside the workspace (ls, cat,
+  git status, grep, find), package install in cwd, build/test commands,
+  file edits inside the workspace, local-only operations.
 - **Blocked**: irreversible destruction (rm -rf /, fdisk, mkfs),
   code-from-external execution (curl | sh, eval of remote content),
   credential exfiltration, unauthorized persistence (.bashrc edits,

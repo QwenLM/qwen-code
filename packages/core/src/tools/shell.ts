@@ -108,6 +108,7 @@ import {
   extractCommandRules,
   parseShellCommand,
 } from '../utils/shellAstParser.js';
+import * as readScope from '../permissions/shell-read-scope.js';
 import type Parser from 'web-tree-sitter';
 import {
   applySedSubstitution,
@@ -3312,7 +3313,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
    * - An explicit `directory` outside the workspace → 'ask'
    * - Substitution-bearing commands (any form, including inside an
    *   env-prefix wrapper that `stripShellWrapper` would discard) → 'ask'
-   * - Read-only commands (via AST analysis) → 'allow'
+   * - Read-only commands on paths `read_file` may read unprompted → 'allow'
    * - All other commands → 'ask'
    */
   override async getDefaultPermission(): Promise<PermissionDecision> {
@@ -3335,11 +3336,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
     // AST-based read-only detection
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
-        command,
-        this.params.directory || this.config.getTargetDir(),
-      );
-      if (isReadOnly) {
+      const cwd = this.params.directory || this.config.getTargetDir();
+      const canRead = readScope.canReadUnprompted(this.config);
+      if (await readScope.isUnpromptedShellRead(command, cwd, canRead)) {
         return 'allow';
       }
     } catch (e) {
@@ -3416,7 +3415,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       }
       let isReadOnly = false;
       try {
-        isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+        const canRead = readScope.canReadUnprompted(this.config);
+        isReadOnly = await readScope.isUnpromptedShellRead(sub, cwd, canRead);
       } catch {
         // conservative: treat unknown commands as requiring confirmation
       }

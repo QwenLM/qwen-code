@@ -5,6 +5,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.js';
 import type { Config } from '../index.js';
 import type { AnyToolInvocation } from '../index.js';
 import { ApprovalMode, ToolNames } from '../index.js';
@@ -633,6 +634,27 @@ describe('unattended shell file permissions', () => {
         evaluatePermissionFlow(config, mockInvocation(), toolName, { command });
       expect((await decide('cat notes.txt')).finalPermission).toBe('allow');
       expect((await decide('touch notes.txt')).finalPermission).toBe('deny');
+    },
+  );
+
+  it.each([{ allowOnly: [] }, { allowOnly: restricted }])(
+    'asks when an allowed command carries a read outside the workspace (%#)',
+    async ({ allowOnly }) => {
+      const { config, pm } = session(['Shell(npm test)'], allowOnly);
+      Object.assign(config, {
+        getWorkspaceContext: () => createMockWorkspaceContext('/test'),
+        getPlansDir: () => '/state/plans',
+        storage: {
+          getUserSkillsDirs: () => [],
+          getProjectTempDir: () => '/state/tmp',
+          getProjectDir: () => '/state/project',
+          getWorkflowRunsDir: () => '/state/workflows',
+        },
+      });
+      expect(await pm.isCommandAllowed('npm test && cat a.txt')).toBe('allow');
+      expect(await pm.isCommandAllowed('npm test && cat /other/a.txt')).toBe(
+        'ask',
+      );
     },
   );
 

@@ -126,7 +126,8 @@ vi.mock('../utils/shell-utils.js', async (importOriginal) => {
 
 const mockIsShellCommandReadOnlyAST = vi.hoisted(() => vi.fn());
 const mockExtractCommandRules = vi.hoisted(() => vi.fn());
-vi.mock('../utils/shellAstParser.js', () => ({
+vi.mock('../utils/shellAstParser.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../utils/shellAstParser.js')>()),
   isShellCommandReadOnlyASTInDirectory: mockIsShellCommandReadOnlyAST,
   extractCommandRules: mockExtractCommandRules,
 }));
@@ -219,7 +220,10 @@ describe('MonitorTool', () => {
           .fn()
           .mockReturnValue(['/home/user/.claude/skills']),
         getProjectDir: vi.fn().mockReturnValue('/test/project/.qwen'),
+        getProjectTempDir: vi.fn().mockReturnValue('/test/project/tmp'),
+        getWorkflowRunsDir: vi.fn().mockReturnValue('/test/project/workflows'),
       },
+      getPlansDir: vi.fn().mockReturnValue('/test/plans'),
     } as unknown as Config;
 
     monitorTool = new MonitorTool(mockConfig);
@@ -553,11 +557,16 @@ describe('MonitorTool', () => {
         );
         mockIsShellCommandReadOnlyAST.mockResolvedValue(true);
         const invocation = monitorTool.build({
-          command: 'tail -f /tmp/app.log',
+          command: 'tail -f app.log',
           directory,
         });
 
         await expect(invocation.getDefaultPermission()).resolves.toBe('allow');
+        await expect(
+          monitorTool
+            .build({ command: 'tail -f /test/other/app.log', directory })
+            .getDefaultPermission(),
+        ).resolves.toBe('ask');
         const details = await invocation.getConfirmationDetails(
           new AbortController().signal,
         );

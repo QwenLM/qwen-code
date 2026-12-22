@@ -676,7 +676,7 @@ const SHELL_EXPANSION_TYPES = new Set(
 const CHILD_STATEMENT =
   /^(?:pipeline|list|subshell|compound_statement|negated_command)$/;
 /** Collect all descendant nodes of given types. */
-function collectDescendants(
+export function collectDescendants(
   node: SyntaxNode,
   types: Set<string>,
   outermostOnly = false,
@@ -700,7 +700,7 @@ function collectDescendants(
  * Extract the command_name text from a `command` node.
  * Handles leading variable_assignment(s) gracefully.
  */
-function getCommandName(commandNode: SyntaxNode): string | null {
+export function getCommandName(commandNode: SyntaxNode): string | null {
   const nameNode = commandNode.childForFieldName('name');
   if (!nameNode) return null;
   return nameNode.text.toLowerCase();
@@ -709,7 +709,7 @@ function getCommandName(commandNode: SyntaxNode): string | null {
 /**
  * Argument node extraction using field name iteration.
  */
-function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
+export function getArgumentNodes(commandNode: SyntaxNode): SyntaxNode[] {
   const args: SyntaxNode[] = [];
   for (let i = 0; i < commandNode.childCount; i++) {
     const fieldName = commandNode.fieldNameForChild(i);

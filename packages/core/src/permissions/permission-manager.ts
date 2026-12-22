@@ -27,6 +27,7 @@ import type { McpToolIdentity, PathMatchContext } from './rule-parser.js';
 import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
+import { isUnpromptedShellRead } from './shell-read-scope.js';
 import {
   classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
@@ -325,7 +326,11 @@ export class PermissionManager {
    */
   private eagerToolAllowList: string[] | null = null;
 
-  constructor(private readonly config: PermissionManagerConfig) {}
+  constructor(
+    private readonly config: PermissionManagerConfig,
+    /** Whether a read-only shell command may read a path without approval. */
+    private readonly canReadPath?: (filePath: string) => boolean,
+  ) {}
 
   /**
    * Initialise from the config's permission parameters.
@@ -1182,7 +1187,7 @@ export class PermissionManager {
    * "relevant" rules for the surrounding compound command.
    *
    * @param command - The shell command to analyze.
-   * @returns 'allow' for read-only, 'ask' otherwise.
+   * @returns 'allow' for reads that need no approval, 'ask' otherwise.
    */
   private async resolveDefaultPermission(
     command: string,
@@ -1190,9 +1195,22 @@ export class PermissionManager {
   ): Promise<'allow' | 'ask'> {
     if (this.config.getShellExecutionSandbox?.()) return 'ask';
     try {
-      const isReadOnly = cwd
-        ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
-        : await isShellCommandReadOnlyAST(command);
+      const { canReadPath } = this;
+      const isReadOnly =
+        cwd && canReadPath
+          ? await isUnpromptedShellRead(
+              command,
+              cwd,
+              (filePath) =>
+                canReadPath(filePath) ||
+                this.evaluateSingle({
+                  toolName: ToolNames.READ_FILE,
+                  filePath,
+                }) === 'allow',
+            )
+          : cwd
+            ? await isShellCommandReadOnlyASTInDirectory(command, cwd)
+            : await isShellCommandReadOnlyAST(command);
       if (isReadOnly) {
         return 'allow';
       }

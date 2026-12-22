@@ -56,9 +56,10 @@ import {
 } from '../services/monitorRegistry.js';
 import { MAX_CONCURRENT_MONITORS } from '../services/monitorRegistry.js';
 import {
-  extractCommandRules,
-  isShellCommandReadOnlyASTInDirectory,
-} from '../utils/shellAstParser.js';
+  canReadUnprompted,
+  isUnpromptedShellRead,
+} from '../permissions/shell-read-scope.js';
+import { extractCommandRules } from '../utils/shellAstParser.js';
 import { getCurrentAgentId } from '../agents/runtime/agent-context.js';
 import { getShellContextEnvVars } from '../services/shellContextEnv.js';
 import { getShellPagerEnv } from '../utils/shell-pager-env.js';
@@ -156,9 +157,10 @@ class MonitorToolInvocation extends BaseToolInvocation<
     // Bash(...) — see comment in getConfirmationDetails); only the
     // substitution-deny half is removed.
     try {
-      const isReadOnly = await isShellCommandReadOnlyASTInDirectory(
+      const isReadOnly = await isUnpromptedShellRead(
         command,
         cwd,
+        canReadUnprompted(this.config),
       );
       if (isReadOnly) {
         return 'allow';
@@ -190,7 +192,11 @@ class MonitorToolInvocation extends BaseToolInvocation<
       let isReadOnly = false;
       try {
         if (!this.config.getShellExecutionSandbox?.())
-          isReadOnly = await isShellCommandReadOnlyASTInDirectory(sub, cwd);
+          isReadOnly = await isUnpromptedShellRead(
+            sub,
+            cwd,
+            canReadUnprompted(this.config),
+          );
       } catch (e) {
         // Conservative fallback: if AST analysis fails, keep the sub-command
         // in the confirmation scope instead of accidentally dropping it.

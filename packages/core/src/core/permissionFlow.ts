@@ -29,6 +29,7 @@ import {
   evaluatePermissionRules,
 } from './permission-helpers.js';
 import { PermissionManager } from '../permissions/permission-manager.js';
+import { canReadUnprompted } from '../permissions/shell-read-scope.js';
 import { parseRule, SHELL_TOOL_NAMES } from '../permissions/rule-parser.js';
 import type {
   PermissionCheckContext,
@@ -41,7 +42,9 @@ export type PermissionFlowPermission = PermissionDecision;
 export function createSessionPermissionManager(
   config: Config,
 ): PermissionManager {
-  if (!config.permissionsAllowOnly.length) return new PermissionManager(config);
+  if (!config.permissionsAllowOnly.length) {
+    return new PermissionManager(config, canReadUnprompted(config));
+  }
 
   // File operations inside a command never reach evaluatePermissionFlow as
   // separate calls. Keep the old deny rules for those operations alone, using
@@ -77,7 +80,7 @@ export function createSessionPermissionManager(
     }
   }
 
-  return new UnattendedPermissionManager(config);
+  return new UnattendedPermissionManager(config, canReadUnprompted(config));
 }
 
 export function canUsePortableApproval(
