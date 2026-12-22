@@ -207,6 +207,33 @@ interface AdmittedHostedPrompt {
   readonly eventDelivery?: 'ingest';
 }
 
+const APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
+  'hosted-workspace-files/1',
+  'hosted-workspace-shell/1',
+  'hosted-workspace-shell/3',
+  'hosted-workspace-shell/4',
+  'hosted-workspace-files/3',
+  'hosted-workspace-files/4',
+  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
+  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
+];
+
+const BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES: readonly string[] = [
+  ...APPROVAL_SELECTION_TOOL_PROFILES,
+  'hosted-workspace-files/2',
+];
+
+function isExternalShellNonAskingMode(
+  toolProfile: string | undefined,
+  mode: string,
+): boolean {
+  return (
+    toolProfile === HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE &&
+    mode !== 'default' &&
+    mode !== 'auto-edit'
+  );
+}
+
 export async function hostedApprovalForTurn(
   session: HostedSession,
   promptId: string,
@@ -216,22 +243,24 @@ export async function hostedApprovalForTurn(
   const live =
     session.stores &&
     !session.definition?.['lineage'] &&
-    [
-      'hosted-workspace-files/1',
-      'hosted-workspace-shell/1',
-      'hosted-workspace-shell/3',
-      'hosted-workspace-shell/4',
-      'hosted-workspace-files/3',
-      HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
-      HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
-      'hosted-workspace-files/4',
-    ].includes(session.toolProfile ?? '');
+    APPROVAL_SELECTION_TOOL_PROFILES.includes(session.toolProfile ?? '');
+  const readLiveApproval = async () => {
+    const current = await session.stores!.approvalSelection();
+    if (
+      current &&
+      isExternalShellNonAskingMode(session.toolProfile, current.mode)
+    )
+      throw new Error(
+        'Hosted approval selection is unavailable for this tool profile.',
+      );
+    return current;
+  };
   const admission = admitted
     ? admitted.approvalSelection
     : await readHostedTurnApprovalSelection(
         session.managed,
         promptId,
-        live ? () => session.stores!.approvalSelection() : undefined,
+        live ? readLiveApproval : undefined,
       );
   const settings = admission
     ? (await hostedTurnApproval(
@@ -250,7 +279,7 @@ export async function hostedApprovalForTurn(
           readSettings: createHostedLiveApprovalReader(
             settings,
             admission,
-            () => session.stores!.approvalSelection(),
+            readLiveApproval,
           ),
         }
       : {}),
@@ -1454,26 +1483,13 @@ export function registerHostedPromptRoute({
         (!session.approval ||
           !(
             session.agentDefinition
-              ? [
-                  'hosted-workspace-files/1',
-                  'hosted-workspace-shell/1',
-                  'hosted-workspace-shell/3',
-                  'hosted-workspace-shell/4',
-                  'hosted-workspace-files/3',
-                  'hosted-workspace-files/4',
-                ]
-              : [
-                  'hosted-workspace-files/1',
-                  'hosted-workspace-shell/1',
-                  'hosted-workspace-shell/3',
-                  'hosted-workspace-shell/4',
-                  'hosted-workspace-files/2',
-                  'hosted-workspace-files/3',
-                  HOSTED_WORKSPACE_EXTERNAL_FILES_PROFILE,
-                  HOSTED_WORKSPACE_EXTERNAL_SHELL_PROFILE,
-                  'hosted-workspace-files/4',
-                ]
+              ? APPROVAL_SELECTION_TOOL_PROFILES
+              : BUILTIN_APPROVAL_SELECTION_TOOL_PROFILES
           ).includes(session.toolProfile ?? '') ||
+          isExternalShellNonAskingMode(
+            session.toolProfile,
+            approvalSelection.mode,
+          ) ||
           (approvalSelection.revision === 0 &&
             (approvalSelection.mode !== session.approval.mode ||
               !isDeepStrictEqual(
