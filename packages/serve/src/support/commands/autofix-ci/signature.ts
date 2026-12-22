@@ -1496,7 +1496,7 @@ function scanJsTestCallsOnLine(
     awaitingEachTemplateClose: boolean;
   },
   sanitized: string,
-  lineIsAdded?: boolean,
+  lineIsAdded: boolean,
 ): boolean {
   let foundSkip = false;
   let i = 0;
@@ -1647,21 +1647,17 @@ function scanJsTestCallsOnLine(
     if (top.parenDepth === 1 && top.braceDepth === 1 && top.inOptionsObject) {
       const wasMatching = JS_SKIP_OPTION_RE.test(top.optionText);
       top.optionText += ch;
-      top.optionAddedByChar.push(lineIsAdded === true);
+      top.optionAddedByChar.push(lineIsAdded);
       if (!wasMatching) {
         const match = JS_SKIP_OPTION_RE.exec(top.optionText);
         if (match) {
-          if (lineIsAdded === undefined) {
+          const end = match.index + match[0].length;
+          let start = match.index;
+          while (start < end && /[,\s]/.test(top.optionText[start]!)) {
+            start++;
+          }
+          if (top.optionAddedByChar.slice(start, end).some(Boolean)) {
             foundSkip = true;
-          } else {
-            const end = match.index + match[0].length;
-            let start = match.index;
-            while (start < end && /[,\s]/.test(top.optionText[start]!)) {
-              start++;
-            }
-            if (top.optionAddedByChar.slice(start, end).some(Boolean)) {
-              foundSkip = true;
-            }
           }
         }
       }
@@ -1697,9 +1693,7 @@ function detectJsTestSkipsInSource(
   for (
     let idx = 0;
     idx < lines.length &&
-    (idx + 1 <= maxAdded ||
-      jsCallState.callStack.length > 0 ||
-      pendingTestRoot);
+    (idx + 1 <= maxAdded || jsCallState.callStack.length > 0);
     idx++
   ) {
     const lineNo = idx + 1;
