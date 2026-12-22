@@ -13,7 +13,7 @@ const startup =
   process.argv.length === 3 && process.argv[2] === 'managed-runtime-bootstrap'
     ? Promise.all([
         import('./src/serve-host.js'),
-        import('./src/serve/managed-runtime-bootstrap.js'),
+        import('@qwen-code/serve/managed-runtime-bootstrap.js'),
       ]).then(([{ installCliServeHost }, { runManagedRuntimeBootstrap }]) => {
         installCliServeHost();
         return runManagedRuntimeBootstrap();
@@ -22,7 +22,7 @@ const startup =
         process.argv[2] === 'managed-runtime-bootstrap-worker'
       ? Promise.all([
           import('./src/serve-host.js'),
-          import('./src/serve/managed-runtime-ssh-worker.js'),
+          import('@qwen-code/serve/managed-runtime-ssh-worker.js'),
         ]).then(
           ([{ installCliServeHost }, { runManagedRuntimeBootstrapWorker }]) => {
             installCliServeHost();
@@ -31,7 +31,7 @@ const startup =
         )
       : process.argv.length === 3 &&
           process.argv[2] === '--workspace-recovery-worker'
-        ? import('./src/serve/workspace-recovery-worker.js').then(
+        ? import('@qwen-code/serve/workspace-recovery-worker.js').then(
             ({ runWorkspaceRecoveryWorker }) => runWorkspaceRecoveryWorker(),
           )
         : import('./src/cli.js').then(({ runCliEntryPoint }) =>

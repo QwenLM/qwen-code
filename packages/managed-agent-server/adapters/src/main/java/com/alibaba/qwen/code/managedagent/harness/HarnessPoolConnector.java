@@ -800,6 +800,11 @@ public class HarnessPoolConnector implements HarnessConnector {
     }
 
     @Override
+    public boolean supportsReasoningEffort() {
+        return feature(HarnessFeature.REASONING_EFFORT);
+    }
+
+    @Override
     public boolean supportsModelConfiguration() {
         return feature(HarnessFeature.MODEL_CONFIGURATION);
     }
