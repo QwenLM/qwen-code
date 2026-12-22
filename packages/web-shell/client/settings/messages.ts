@@ -19,14 +19,14 @@ type SettingsMessage =
 
 export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.title': 'Appearance',
-  'appearance.shared': 'Default color mode',
+  'appearance.shared': 'CLI color mode',
   'appearance.sharedHint':
-    'Used by the CLI and by browsers without a local mode.',
+    'Applies to the terminal. This browser uses its own color mode.',
   'appearance.mode': 'Color mode',
   'appearance.system': 'Follow system',
   'appearance.light': 'Light',
   'appearance.dark': 'Dark',
-  'appearance.inherited': 'Using the shared default',
+  'appearance.inherited': 'Following system',
   'appearance.current': 'Current mode',
   'appearance.theme': 'Theme',
   'appearance.themeHint': 'Choose a preset, then adjust colors and fonts.',
@@ -57,7 +57,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'appearance.mono': 'Monospace',
   'appearance.advanced': 'Advanced',
   'appearance.reset': 'Restore current theme',
-  'appearance.inherit': 'Use default color mode',
+  'appearance.inherit': 'Reset to system mode',
   'appearance.care': 'Care mode overrides custom colors for better contrast.',
   'settings.invalidBrandName': 'Use at most 80 characters.',
   'settings.invalidBrandLogoPath':
@@ -120,6 +120,8 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
+  'settings.models.externalChangeNotice':
+    'This configuration was updated elsewhere. Your edits were kept — review before saving.',
   'settings.models.saved': 'Saved',
   'model.setCompaction': 'Set Compaction Model',
   'settings.label.advisorModel': 'Advisor Model',
@@ -139,6 +141,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.description.serve.subSessionModel':
     'Choose a fixed channel or inherit the confirmed parent model. Explicit selections take priority.',
   'settings.label.compactionModel': 'Compaction Model',
+  'settings.label.videoModel': 'Video Model',
+  'settings.description.videoModel':
+    'Choose a video generation model configured with its own protocol and API key.',
   'settings.label.imageModel': 'Image Model',
   'settings.label.voiceModel': 'Voice Model',
   'settings.description.advisorModel':
@@ -257,6 +262,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.title': 'Models',
   'settings.models.sessionDefaults': 'Session defaults',
   'settings.models.auxiliary': 'Auxiliary models',
+  'settings.models.media': 'Multimedia',
   'settings.models.advanced': 'Advanced settings',
   'settings.models.refresh': 'Refresh',
   'settings.models.refreshModels': 'Refresh models',
@@ -296,6 +302,10 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     `Leave empty to inherit. Limit ${v?.tokens ?? ''} tokens.`,
   'settings.models.credentialEnv': 'Key environment variable',
   'settings.models.add': '+ Add Model',
+  'settings.models.addRole': (v) => `Add ${v?.role ?? ''}`,
+  'settings.models.saveAndUse': 'Save and use',
+  'settings.models.chooseSaved':
+    'Saved. Select a model from the list to use it.',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
   'settings.models.providerConfiguration': 'Provider configuration',
   'settings.models.providerWarningsTitle': 'Provider configuration warnings',
@@ -319,6 +329,11 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.scope': 'Scope',
   'settings.models.invalidBaseUrl':
     'Enter an http(s) URL without credentials, query parameters, or fragments.',
+  'settings.models.envKeyTooLong':
+    'Environment variable names cannot exceed 128 characters.',
+  'settings.models.savedReference': 'Keep saved key reference',
+  'settings.models.workspaceEndpoint':
+    'This workspace endpoint needs a workspace ID before the region.',
   'settings.models.invalidEnvKey':
     'Use an environment variable name starting with a letter or underscore (A-Z, 0-9, _).',
   'settings.models.invalidVoiceWireApi':
@@ -390,13 +405,13 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.title': '外观',
-  'appearance.shared': '默认明暗模式',
-  'appearance.sharedHint': 'CLI 与未单独选择颜色模式的浏览器共用。',
+  'appearance.shared': 'CLI 明暗模式',
+  'appearance.sharedHint': '用于终端。当前浏览器的明暗模式单独保存。',
   'appearance.mode': '颜色模式',
   'appearance.system': '跟随系统',
   'appearance.light': '浅色',
   'appearance.dark': '深色',
-  'appearance.inherited': '沿用默认明暗模式',
+  'appearance.inherited': '跟随系统',
   'appearance.current': '当前模式',
   'appearance.theme': '主题',
   'appearance.themeHint': '选择预设，再调整颜色和字体。',
@@ -426,7 +441,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'appearance.mono': '等宽',
   'appearance.advanced': '高级',
   'appearance.reset': '恢复当前主题',
-  'appearance.inherit': '沿用默认明暗模式',
+  'appearance.inherit': '恢复跟随系统',
   'appearance.care': '关怀模式已增强对比度，关闭后恢复所选颜色。',
   'settings.label.experimental.generatedUi': 'Generated UI 生成式界面',
   'settings.description.experimental.generatedUi':
@@ -459,6 +474,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
+  'settings.models.externalChangeNotice':
+    '该配置已在其他位置更新。你的修改已保留，保存前请核对。',
   'settings.models.saved': '已保存',
   'model.setCompaction': '设置压缩模型',
   'settings.label.advisorModel': '顾问模型',
@@ -474,6 +491,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.serve.newSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.option.serve.subSessionModel.unavailable': '渠道不可用，请重新选择',
   'settings.label.compactionModel': '压缩模型',
+  'settings.label.videoModel': '视频生成模型',
+  'settings.description.videoModel':
+    '选择已配置视频协议和 API 密钥的视频生成模型。',
   'settings.label.imageModel': '生图模型',
   'settings.label.voiceModel': '语音转写模型',
   'settings.description.advisorModel': '用于复查近期对话进展，默认使用主模型。',
@@ -563,6 +583,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.title': '模型',
   'settings.models.sessionDefaults': '会话默认模型',
   'settings.models.auxiliary': '辅助模型',
+  'settings.models.media': '多媒体',
   'settings.models.advanced': '高级设置',
   'settings.models.refresh': '刷新',
   'settings.models.refreshModels': '刷新模型列表',
@@ -598,6 +619,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     `上下文窗口上限为 ${v?.tokens ?? ''} tokens，留空继承。`,
   'settings.models.credentialEnv': '密钥环境变量',
   'settings.models.add': '+ 增加模型',
+  'settings.models.addRole': (v) => `添加${v?.role ?? ''}`,
+  'settings.models.saveAndUse': '保存并使用',
+  'settings.models.chooseSaved': '已保存，请从列表中选择要使用的模型。',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
   'settings.models.providerConfiguration': '供应商配置',
   'settings.models.providerWarningsTitle': '供应商配置警告',
@@ -621,6 +645,10 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.scope': '作用域',
   'settings.models.invalidBaseUrl':
     '请输入不带凭据、查询参数或片段的 http(s) 地址。',
+  'settings.models.envKeyTooLong': '环境变量名不能超过 128 个字符。',
+  'settings.models.savedReference': '沿用已保存的密钥引用',
+  'settings.models.workspaceEndpoint':
+    '此地址缺少工作空间 ID，请在地域前加上工作空间 ID。',
   'settings.models.invalidEnvKey':
     '请使用以字母或下划线开头的环境变量名（仅含 A-Z、0-9、_）。',
   'settings.models.invalidVoiceWireApi':
@@ -729,6 +757,8 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': '俄语',
+  'settings.option.general.displayLanguage.ja': '日语',
+  'settings.option.general.displayLanguage.ko': '韩语',
   'settings.label.general.preventSystemSleep': '运行时防止系统睡眠',
   'settings.description.general.preventSystemSleep':
     '当 Qwen Code 正在流式生成模型回复或执行工具时防止系统睡眠。空闲输入状态和权限确认状态不会阻止睡眠。',
@@ -825,6 +855,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': '显示模型健康度',
   'settings.description.ui.showModelHealth':
     '在 Web Shell 模型选择器中显示近期模型健康度指标。',
+  'settings.label.ui.showModelChannels': '显示模型渠道',
+  'settings.description.ui.showModelChannels':
+    '在 Web Shell 模型选择器中显示渠道短标识、本地别名和近期观测。',
   'settings.label.ui.showToolCallDetails': '显示工具调用详情',
   'settings.description.ui.showToolCallDetails':
     '内联显示工具的参数和结果。关闭后普通工具调用渲染为单行摘要；在虚拟化历史中点击摘要或按 Ctrl+O 可展开详情。审批提示、用户主动发起的 shell 命令和获得焦点的交互式 shell 保持展开。',
@@ -1019,13 +1052,14 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.title': 'Внешний вид',
-  'appearance.shared': 'Цветовой режим по умолчанию',
-  'appearance.sharedHint': 'Для CLI и браузеров без локальных настроек.',
+  'appearance.shared': 'Цветовой режим CLI',
+  'appearance.sharedHint':
+    'Применяется к терминалу. Браузер сохраняет режим отдельно.',
   'appearance.mode': 'Цветовой режим',
   'appearance.system': 'Системный',
   'appearance.light': 'Светлый',
   'appearance.dark': 'Тёмный',
-  'appearance.inherited': 'Используется общий режим',
+  'appearance.inherited': 'Системный режим',
   'appearance.current': 'Текущий режим',
   'appearance.theme': 'Тема',
   'appearance.themeHint': 'Выберите тему и настройте цвета и шрифт.',
@@ -1056,7 +1090,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'appearance.mono': 'Моноширинный',
   'appearance.advanced': 'Дополнительно',
   'appearance.reset': 'Сбросить текущую тему',
-  'appearance.inherit': 'Использовать общий режим',
+  'appearance.inherit': 'Вернуть системный режим',
   'appearance.care': 'Режим заботы временно повышает контрастность.',
   'settings.label.general.outputLanguage': 'Язык: вывод модели',
   'settings.description.general.outputLanguage':
@@ -1071,6 +1105,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.general.displayLanguage.zh-CN': '简体中文',
   'settings.option.general.displayLanguage.en': 'English',
   'settings.option.general.displayLanguage.ru': 'Русский',
+  'settings.option.general.displayLanguage.ja': '日本語',
+  'settings.option.general.displayLanguage.ko': '한국어',
   'settings.label.experimental.generatedUi': 'Generated UI',
   'settings.description.experimental.generatedUi':
     'Показывать интерактивные виды из встроенного Generated UI в поддерживаемых локальных сессиях, например Web Shell. Включено по умолчанию. Выключение сразу применяется к работающим сессиям; сессию, запущенную с выключенной функцией, нужно пересоздать, чтобы включить её.',
@@ -1108,6 +1144,8 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
     'Сохранено. Перезапустите существующие сессии, чтобы применить.',
+  'settings.models.externalChangeNotice':
+    'Эта конфигурация была обновлена в другом месте. Ваши правки сохранены — проверьте перед сохранением.',
   'settings.models.saved': 'Сохранено',
   'model.setCompaction': 'Задать модель сжатия',
   'settings.label.advisorModel': 'Модель Advisor',
@@ -1125,6 +1163,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.option.serve.subSessionModel.unavailable':
     'Канал недоступен, выберите другой',
   'settings.label.compactionModel': 'Модель сжатия',
+  'settings.label.videoModel': 'Видеомодель',
+  'settings.description.videoModel':
+    'Выберите модель генерации видео с настроенными протоколом и ключом API.',
   'settings.label.imageModel': 'Модель изображений',
   'settings.label.voiceModel': 'Голосовая модель',
   'settings.description.advisorModel':
@@ -1241,6 +1282,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.title': 'Модели',
   'settings.models.sessionDefaults': 'Модели сессий по умолчанию',
   'settings.models.auxiliary': 'Вспомогательные модели',
+  'settings.models.media': 'Мультимедиа',
   'settings.models.advanced': 'Дополнительные настройки',
   'settings.models.refresh': 'Обновить',
   'settings.models.refreshModels': 'Обновить список моделей',
@@ -1280,6 +1322,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     `Оставьте поле пустым для наследования. Лимит — ${v?.tokens ?? ''} токенов.`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
   'settings.models.add': '+ Добавить модель',
+  'settings.models.addRole': (v) => `Добавить модель · ${v?.role ?? ''}`,
+  'settings.models.saveAndUse': 'Сохранить и использовать',
+  'settings.models.chooseSaved': 'Сохранено. Выберите модель из списка.',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
   'settings.models.providerConfiguration': 'Настройки провайдера',
   'settings.models.providerWarningsTitle': 'Предупреждения настроек провайдера',
@@ -1303,6 +1348,11 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.scope': 'Область',
   'settings.models.invalidBaseUrl':
     'Введите URL http(s) без учётных данных, параметров запроса и фрагментов.',
+  'settings.models.envKeyTooLong':
+    'Имя переменной окружения не должно превышать 128 символов.',
+  'settings.models.savedReference': 'Использовать сохранённую ссылку на ключ',
+  'settings.models.workspaceEndpoint':
+    'Укажите ID рабочего пространства перед регионом.',
   'settings.models.invalidEnvKey':
     'Используйте имя переменной окружения, начинающееся с буквы или подчёркивания (A-Z, 0-9, _).',
   'settings.models.invalidVoiceWireApi':
@@ -1505,6 +1555,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': 'Показывать состояние моделей',
   'settings.description.ui.showModelHealth':
     'Показывать недавние показатели работы моделей в списке выбора модели Web Shell.',
+  'settings.label.ui.showModelChannels': 'Показывать каналы моделей',
+  'settings.description.ui.showModelChannels':
+    'Показывать отпечатки каналов, локальные псевдонимы и недавние наблюдения в списке выбора модели Web Shell.',
   'settings.label.ui.showToolCallDetails':
     'Показывать детали вызовов инструментов',
   'settings.description.ui.showToolCallDetails':
@@ -1714,14 +1767,14 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
 
 export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.title': 'المظهر',
-  'appearance.shared': 'نمط الألوان الافتراضي',
+  'appearance.shared': 'نمط ألوان سطر الأوامر',
   'appearance.sharedHint':
-    'يستخدمه سطر الأوامر والمتصفحات التي لم تختر نمطًا محليًا.',
+    'ينطبق على الطرفية. يحفظ هذا المتصفح نمط الألوان بشكل مستقل.',
   'appearance.mode': 'نمط الألوان',
   'appearance.system': 'حسب النظام',
   'appearance.light': 'فاتح',
   'appearance.dark': 'داكن',
-  'appearance.inherited': 'يُستخدم النمط الافتراضي',
+  'appearance.inherited': 'حسب النظام',
   'appearance.current': 'النمط الحالي',
   'appearance.theme': 'السمة',
   'appearance.themeHint': 'اختر سمة ثم عدّل الألوان والخط.',
@@ -1750,7 +1803,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'appearance.mono': 'ثابت العرض',
   'appearance.advanced': 'متقدم',
   'appearance.reset': 'استعادة السمة الحالية',
-  'appearance.inherit': 'استخدام نمط الألوان الافتراضي',
+  'appearance.inherit': 'استعادة وضع النظام',
   'appearance.care': 'يعزّز وضع العناية التباين مؤقتًا.',
   'settings.label.experimental.generatedUi': 'الواجهة المولّدة (Generated UI)',
   'settings.description.experimental.generatedUi':
@@ -1784,6 +1837,8 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     'اتركه فارغاً للاستنتاج من معرّف النموذج. تحتاج الجلسات الحالية إلى إعادة تشغيل لاستخدام الحد الجديد.',
   'settings.models.windowSaved':
     'تم الحفظ. أعد تشغيل الجلسات الحالية لتطبيق التغيير.',
+  'settings.models.externalChangeNotice':
+    'تم تحديث هذا الإعداد في مكان آخر. تم الاحتفاظ بتعديلاتك — راجعها قبل الحفظ.',
   'settings.models.saved': 'تم الحفظ',
   'model.setCompaction': 'تعيين نموذج الضغط',
   'settings.label.advisorModel': 'نموذج المستشار',
@@ -1801,6 +1856,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.option.serve.subSessionModel.unavailable':
     'القناة غير متاحة، اختر أخرى',
   'settings.label.compactionModel': 'نموذج الضغط',
+  'settings.label.videoModel': 'نموذج الفيديو',
+  'settings.description.videoModel':
+    'اختر نموذج توليد فيديو له بروتوكول ومفتاح API.',
   'settings.label.imageModel': 'نموذج الصور',
   'settings.label.voiceModel': 'نموذج الصوت',
   'settings.description.advisorModel':
@@ -1896,6 +1954,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.title': 'النماذج',
   'settings.models.sessionDefaults': 'النماذج الافتراضية للجلسات',
   'settings.models.auxiliary': 'النماذج المساعدة',
+  'settings.models.media': 'الوسائط المتعددة',
   'settings.models.advanced': 'إعدادات متقدمة',
   'settings.models.refresh': 'تحديث',
   'settings.models.refreshModels': 'تحديث قائمة النماذج',
@@ -1935,6 +1994,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
     `اترك الحقل فارغًا للوراثة. الحد الأقصى ${v?.tokens ?? ''} رمزًا.`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
   'settings.models.add': '+ إضافة نموذج',
+  'settings.models.addRole': (v) => `إضافة نموذج · ${v?.role ?? ''}`,
+  'settings.models.saveAndUse': 'حفظ واستخدام',
+  'settings.models.chooseSaved': 'تم الحفظ. اختر نموذجًا من القائمة.',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
   'settings.models.providerConfiguration': 'إعدادات المزوّد',
   'settings.models.providerWarningsTitle': 'تحذيرات إعدادات المزوّد',
@@ -1958,6 +2020,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.scope': 'النطاق',
   'settings.models.invalidBaseUrl':
     'أدخل عنوان http(s) بدون بيانات اعتماد أو معلمات استعلام أو أجزاء.',
+  'settings.models.envKeyTooLong': 'يجب ألا يتجاوز اسم متغير البيئة 128 حرفًا.',
+  'settings.models.savedReference': 'استخدام مرجع المفتاح المحفوظ',
+  'settings.models.workspaceEndpoint': 'أضف معرّف مساحة العمل قبل المنطقة.',
   'settings.models.invalidEnvKey':
     'استخدم اسم متغير بيئة يبدأ بحرف أو شرطة سفلية (A-Z، 0-9، _).',
   'settings.models.invalidVoiceWireApi':
@@ -2155,6 +2220,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.label.ui.showModelHealth': 'إظهار حالة النماذج',
   'settings.description.ui.showModelHealth':
     'عرض مؤشرات صحة النماذج الأخيرة في قائمة اختيار النموذج في Web Shell.',
+  'settings.label.ui.showModelChannels': 'إظهار قنوات النماذج',
+  'settings.description.ui.showModelChannels':
+    'عرض بصمات القنوات والأسماء المستعارة المحلية والملاحظات الأخيرة في قائمة اختيار النموذج في Web Shell.',
   'settings.label.ui.showToolCallDetails': 'إظهار تفاصيل استدعاءات الأدوات',
   'settings.description.ui.showToolCallDetails':
     'عرض وسائط ونتائج الأدوات مضمّنة. عند إيقافه تظهر الاستدعاءات العادية كملخص من سطر واحد.',

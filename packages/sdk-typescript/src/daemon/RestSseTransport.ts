@@ -69,11 +69,23 @@ export class RestSseTransport implements DaemonTransport {
   private getMultiplexer(readIdleTimeoutMs: number): RestSseMultiplexer {
     let mux = this.multiplexers.get(readIdleTimeoutMs);
     if (!mux) {
-      mux = createRestSseMultiplexer(this.baseUrl, this.token, this._fetch, {
-        ...this.multiplexerOptions,
-        sseReadIdleTimeoutMs: readIdleTimeoutMs,
-      });
-      this.multiplexers.set(readIdleTimeoutMs, mux);
+      const created = createRestSseMultiplexer(
+        this.baseUrl,
+        this.token,
+        this._fetch,
+        {
+          ...this.multiplexerOptions,
+          sseReadIdleTimeoutMs: readIdleTimeoutMs,
+          onIdleClose: () => {
+            if (this.multiplexers.get(readIdleTimeoutMs) === created) {
+              this.multiplexers.delete(readIdleTimeoutMs);
+            }
+            this.multiplexerOptions?.onIdleClose?.();
+          },
+        },
+      );
+      this.multiplexers.set(readIdleTimeoutMs, created);
+      mux = created;
     }
     return mux;
   }

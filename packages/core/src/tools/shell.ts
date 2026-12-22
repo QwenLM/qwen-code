@@ -11,7 +11,9 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import * as childProcess from 'node:child_process';
-import { ApprovalMode, type Config } from '../config/config.js';
+import type { Config } from '../config/config.js';
+import { goalTurnContext } from '../goals/goal-turn-context.js';
+import { ApprovalMode } from '../config/approval-mode.js';
 import { executeRuntimeShell } from '../sandbox/runtime-shell.js';
 import { assertShellSandboxCwd } from '../sandbox/runtime-shell-policy.js';
 import { ToolNames, ToolDisplayNames } from './tool-names.js';
@@ -5478,7 +5480,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
       `id: ${shellId}\n` +
       pidLine +
       `output file: ${outputPath}\n` +
-      `${statusFileGuidance(statusPath)}\n` +
+      (goalTurnContext.getStore() && this.config.isInteractive()
+        ? `status file: ${statusPath}\nIf nothing else can progress until this command exits, end this turn by calling update_goal with status="waiting", task_id="${shellId}" and a reason. This is how to wait for the completion notification. A plain reply triggers another Goal turn. Do not poll. After notification, read the terminal status file once to verify the exit. Do not wait for persistent servers or watchers.\n`
+        : `${statusFileGuidance(statusPath)}\n`) +
       `To inspect: /tasks (text) or the interactive Background tasks dialog (focus the footer Background tasks pill, then Enter — detail view + live updates). Read the output file directly to view the captured output.`;
     return {
       llmContent,

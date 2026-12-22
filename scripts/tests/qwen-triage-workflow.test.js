@@ -9061,7 +9061,7 @@ describe('qwen-triage verify hardening round 2', () => {
     expect(webShellItem).toContain('Safari / iOS 16.4+');
     expect(webShellItem).toContain('QWEN_VERIFY_WEBKIT=1');
     expect(webShellItem).toContain(
-      'diffs touching only `packages/cli/src/serve/` are intentionally outside the `packages/web-shell/` WebKit path gate',
+      'diffs touching only `packages/serve/src/` are intentionally outside the `packages/web-shell/` WebKit path gate',
     );
     expect(webShellItem).toContain(
       "Never credit jsdom unit tests, Desktop Chromium, or Linux Playwright WebKit (`devices['iPhone 13']`) as real iOS Safari verification.",

@@ -40,6 +40,7 @@ const SETTING_KEYS = {
   'setting:sidebar-artifacts': 'ui.sidebar.showArtifacts',
   'setting:sidebar-resource-strip': 'ui.sidebar.showResourceStrip',
   'setting:model-health': 'ui.showModelHealth',
+  'setting:model-channels': 'ui.showModelChannels',
   'setting:usage-statistics': 'privacy.usageStatisticsEnabled',
   'setting:new-session-model': 'serve.newSessionModel',
   'setting:sub-session-model': 'serve.subSessionModel',
@@ -91,6 +92,7 @@ const SETTING_KEYS = {
     'experimental.modelAvailabilityTracking',
   'setting:voice-model': 'voiceModel',
   'setting:image-model': 'imageModel',
+  'setting:video-model': 'videoModel',
 } as const;
 
 export const SESSION_RECAP_SETTING_KEY = SETTING_KEYS['setting:session-recap'];
