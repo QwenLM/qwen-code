@@ -804,6 +804,20 @@ describe('package asset scripts', () => {
     },
   );
 
+  it("copies the sandbox profiles beside serve's compiled modules", () => {
+    const rootDir = createFixtureRoot();
+    const serveDir = path.join(rootDir, 'packages', 'serve');
+    const profile = 'sandbox-macos-permissive-open.sb';
+    writeFile(rootDir, `packages/serve/src/${profile}`, profile);
+    writeFile(rootDir, 'packages/serve/src/support/i18n/locales/en.js', 'en');
+    stubConsole();
+    copyFiles({ root: serveDir });
+    expect(readFileSync(path.join(serveDir, 'dist', profile), 'utf8')).toBe(
+      profile,
+    );
+    expect(existsSync(path.join(serveDir, 'dist', 'src'))).toBe(false);
+  });
+
   it('copies bundled skill references to both CLI and core distributions', () => {
     const rootDir = createFixtureRoot();
     const coreDir = path.join(rootDir, 'packages', 'core');

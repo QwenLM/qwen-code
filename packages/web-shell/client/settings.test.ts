@@ -326,6 +326,7 @@ describe('settings presentation aliases', () => {
         'experimental.modelAvailabilityTracking',
       'setting:voice-model': 'voiceModel',
       'setting:image-model': 'imageModel',
+      'setting:video-model': 'videoModel',
       'setting:worktree-root': 'worktree.root',
       'setting:worktree-retention': 'worktree.maxRetained',
       'setting:worktree-clean-archived': 'worktree.cleanArchived',
