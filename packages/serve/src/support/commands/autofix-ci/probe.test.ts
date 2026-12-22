@@ -506,6 +506,16 @@ describe('autofix-ci probe funnel', () => {
       action: 'fix',
       lastGreenSha: null,
     });
+    await probe(
+      makeProvider({
+        tipSha: failingTip,
+        runs: [ciRun({ id: 700, headSha: failingTip })],
+      }),
+    );
+    expect(await probe(truncatedProvider)).toMatchObject({
+      action: 'fix',
+      lastGreenSha: null,
+    });
   });
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
     await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({

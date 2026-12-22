@@ -54,6 +54,7 @@ describe('GitHubActionsCiProvider', () => {
       jobName: 'tests',
       maxLines: Number.NaN,
     });
+    expect(execGh.mock.calls[0]?.[0]).toContain('--allow-escape-sequences');
     expect(log).not.toContain('\u001b');
     expect(log).toContain('FAIL src/a.test.ts');
     const fallback = await provider.fetchJobLog({
@@ -99,6 +100,7 @@ describe('GitHubActionsCiProvider', () => {
       )
       .mockResolvedValueOnce('');
     const provider = new GitHubActionsCiProvider(execGh);
+    const tipQuery = { ...BASE, branch: 'main', headSha: 'abcd1234' };
     const prs = await provider.listOpenPrs({ ...BASE, baseBranch: 'main' });
     expect(prs[0]).toMatchObject({
       number: 12,
@@ -112,11 +114,7 @@ describe('GitHubActionsCiProvider', () => {
     expect(await provider.getAuthenticatedUser({ host: 'github.com' })).toBe(
       'alice_corp',
     );
-    const tip = await provider.listTipRuns({
-      ...BASE,
-      branch: 'main',
-      headSha: 'abcd1234',
-    });
+    const tip = await provider.listTipRuns(tipQuery);
     expect([tip.complete, tip.runs.map((r) => [r.id, r.workflowId])]).toEqual([
       true,
       [
@@ -146,11 +144,7 @@ describe('GitHubActionsCiProvider', () => {
         ],
       }),
     );
-    const incomplete = await provider.listTipRuns({
-      ...BASE,
-      branch: 'main',
-      headSha: 'abcd1234',
-    });
+    const incomplete = await provider.listTipRuns(tipQuery);
     expect(incomplete.complete).toBe(false);
     const paged = (ids: number[], total: number) =>
       JSON.stringify({
@@ -170,14 +164,13 @@ describe('GitHubActionsCiProvider', () => {
           141,
         ),
       );
-    const overlap = await provider.listTipRuns({
-      ...BASE,
-      branch: 'main',
-      headSha: 'abcd1234',
-    });
+    const overlap = await provider.listTipRuns(tipQuery);
     expect([
       overlap.complete,
       new Set(overlap.runs.map((r) => r.id)).size,
     ]).toEqual([false, 140]);
+    execGh.mockResolvedValueOnce(paged([1, 2], 3));
+    execGh.mockResolvedValueOnce(paged([], 3));
+    expect((await provider.listTipRuns(tipQuery)).complete).toBe(false);
   });
 });

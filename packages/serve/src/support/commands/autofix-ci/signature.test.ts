@@ -259,24 +259,12 @@ describe('autofix-ci signature & guardrails', () => {
   });
   it('detects added test skips while ignoring deletions, comments, strings, and non-test files', () => {
     const cases: Array<[string, string[]]> = [
-      [
-        '--- a/foo.test.ts\n+++ b/foo.test.ts\n-it.skip("old", () => {})\n+it("fixed", () => {})',
-        [],
-      ],
+      ['-it.skip("old", () => {})\n+it("fixed", () => {})', []],
       ['+// avoid it.skip( in new tests', []],
-      [
-        '--- a/src/app.ts\n+++ b/src/app.ts\n+const note = "it.skip( is forbidden";',
-        [],
-      ],
+      ['--- a/a.ts\n+++ b/a.ts\n+const note = "it.skip(";', []],
       ['--- a/src/App.java\n+++ b/src/App.java\n+@Disabled("flaky")', []],
-      [
-        '--- a/src/AppTest.java\n+++ b/src/AppTest.java\n+@Disabled("flaky")',
-        ['junit_disabled'],
-      ],
-      [
-        '--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n+it.skip("works", () => {})',
-        ['js_ts_test_skip'],
-      ],
+      ['--- a/Test.java\n+++ b/Test.java\n+@Disabled("x")', ['junit_disabled']],
+      ['+it.skip("works", () => {})', ['js_ts_test_skip']],
       [
         'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1 +1,3 @@\n+++ spoof\n+* flaky */ it.skip.each([1])("x", () => {})\n+it("y", { skip: true }, () => {})',
         ['js_ts_test_skip'],
@@ -287,14 +275,15 @@ describe('autofix-ci signature & guardrails', () => {
       ['+opts.skip = 1;', ['js_ts_test_skip']],
       ['+test("x", { skip: false }, () => {})', []],
       ['+test("x", { skipIf: cond }, () => {})', ['js_ts_test_skip']],
+      ['+t["skip"]("x");', ['js_ts_test_skip']],
+      ['+t\n+.skip("x");', ['js_ts_test_skip']],
+      ['+t?.skip?.("x");', ['js_ts_test_skip']],
+      ['+const vals = rows.skip(1);', []],
       [
         'diff --git a/src/foo.test.ts b/src/foo.test.ts\n--- a/src/foo.test.ts\n+++ b/src/foo.test.ts\n@@ -1,4 +1,5 @@\n it("works", {\n   skip: true,\n+  retry: 1,\n }, () => {})',
         [],
       ],
-      [
-        '--- a/src/lib_test.go\n+++ b/src/lib_test.go\n+t.Skip("x")',
-        ['go_t_skip'],
-      ],
+      ['--- a/a_test.go\n+++ b/a_test.go\n+t.Skip("x")', ['go_t_skip']],
     ];
     for (const [diff, expected] of cases) {
       expect(detectAddedTestSkips(diff)).toEqual(expected);
@@ -318,6 +307,10 @@ describe('autofix-ci signature & guardrails', () => {
       `    skip:,|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
       `    ['skip']:|test(\n  'adds',\n  {\n    ['skip']:\n      true,\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
       `    skip:|test(\n  'adds',\n  {\n    skip:\n      'flaky',\n  },\n  () => {},\n);\n|4|js_ts_test_skip`,
+      `  .skip("x");|test("a", (t) => {\n  t\n  .skip("x");\n});\n|3|js_ts_test_skip`,
+      `  t["skip"]("x");|test("a", (t) => {\n  t["skip"]("x");\n});\n|2|js_ts_test_skip`,
+      `  t?.skip?.("x");|test("a", (t) => {\n  t?.skip?.("x");\n});\n|2|js_ts_test_skip`,
+      `  const vals = rows.skip(1);|test("a", () => {\n  const vals = rows.skip(1);\n});\n|2|`,
     ];
     for (const row of sourceCases) {
       const [line, source, lineNo, expected] = row.split('|');

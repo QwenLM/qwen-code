@@ -1462,6 +1462,14 @@ const JS_SKIP_OPTION_RE =
 const JS_SKIP_ASSIGN_RE =
   /(?:^|[;\s{])(?:(?:[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*)+['"`]?|(?:[A-Za-z_$][\w$]*\s*)?\[\s*['"`]?)(?:skip|todo|skipIf|runIf)['"`]?\s*\]?\s*=(?!=)\s*(?!(?:(?:false|null|undefined)\b|0(?![.\w])))\S/;
 
+const PENDING_TEST_ROOT_RE =
+  /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/;
+const PENDING_TEST_CONTEXT_RE = /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*$/;
+const PENDING_ROOT_SKIP_RE =
+  /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/;
+const PENDING_CONTEXT_SKIP_RE =
+  /^\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*\(/;
+
 const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   label: string;
   re: RegExp;
@@ -1479,7 +1487,7 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
   },
   {
     label: 'js_ts_test_skip',
-    re: /(?:^|[;\s{(=!:,])[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\s*\(/,
+    re: /(?:^|[;\s{(=!:,])(?:t|ctx|context|this)\s*(?:(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])(?:\s*\?\.\s*)?\s*(?:\(|`|<)/,
     matchesFile: isJsTsTestFile,
   },
   {
@@ -1732,6 +1740,7 @@ function detectJsTestSkipsInSource(
     awaitingEachTemplateClose: false,
   };
   let pendingTestRoot = false;
+  let pendingTestContext = false;
   let inTemplate = false;
   let templateBraceDepths: number[] = [];
   let inBlockComment = false;
@@ -1762,17 +1771,13 @@ function detectJsTestSkipsInSource(
     if (!sanitized.trim()) continue;
     if (
       isAdded &&
-      pendingTestRoot &&
-      /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/.test(
-        sanitized,
-      )
+      ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
+        (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)))
     ) {
       hits.add('js_ts_test_skip');
     }
-    pendingTestRoot =
-      /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
-        sanitized,
-      );
+    pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
+    pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
     if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
       hits.add('js_ts_test_skip');
     }
@@ -1824,6 +1829,7 @@ export function detectAddedTestSkips(
     awaitingEachTemplateClose: false,
   };
   let pendingTestRoot = false;
+  let pendingTestContext = false;
   let inJsTemplate = false;
   let jsTemplateBraceDepths: number[] = [];
   let inGoRawString = false;
@@ -1834,6 +1840,7 @@ export function detectAddedTestSkips(
     jsCallState.awaitingEachCall = false;
     jsCallState.awaitingEachTemplateClose = false;
     pendingTestRoot = false;
+    pendingTestContext = false;
     inJsTemplate = false;
     jsTemplateBraceDepths = [];
     inGoRawString = false;
@@ -1937,17 +1944,13 @@ export function detectAddedTestSkips(
     if (isJsTs) {
       if (
         isAdded &&
-        pendingTestRoot &&
-        /^\s*(?:\??\.?\s*(?:skip|todo|skipIf|runIf)\b|(?:\?\.)?\s*\[\s*['"`](?:skip|todo|skipIf|runIf)['"`]\s*\])/.test(
-          sanitized,
-        )
+        ((pendingTestRoot && PENDING_ROOT_SKIP_RE.test(sanitized)) ||
+          (pendingTestContext && PENDING_CONTEXT_SKIP_RE.test(sanitized)))
       ) {
         hits.add('js_ts_test_skip');
       }
-      pendingTestRoot =
-        /(?:^|[;\s{(=!:,])(?:it|test|describe)(?:\s*\??\.\s*(?:concurrent|sequential))*\s*\??\.?\s*$/.test(
-          sanitized,
-        );
+      pendingTestRoot = PENDING_TEST_ROOT_RE.test(sanitized);
+      pendingTestContext = PENDING_TEST_CONTEXT_RE.test(sanitized);
       if (scanJsTestCallsOnLine(jsCallState, sanitized, isAdded)) {
         hits.add('js_ts_test_skip');
       }
