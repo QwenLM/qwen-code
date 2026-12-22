@@ -27,7 +27,7 @@ describe.each([
   {
     label: 'worker',
     args: ['--workspace-recovery-worker'],
-    module: 'src/serve/workspace-recovery-worker.js',
+    module: 'node_modules/@qwen-code/serve/workspace-recovery-worker.js',
     entry: 'runWorkspaceRecoveryWorker',
   },
 ])('$label wrapper startup', ({ label, args, module, entry }) => {
@@ -35,7 +35,7 @@ describe.each([
 
   beforeEach(() => {
     directory = mkdtempSync(path.join(tmpdir(), 'qwen-wrapper-startup-'));
-    mkdirSync(path.join(directory, 'src', 'serve'), { recursive: true });
+    mkdirSync(path.dirname(path.join(directory, module)), { recursive: true });
     writeFileSync(path.join(directory, 'package.json'), '{"type":"module"}');
     writeFileSync(path.join(directory, 'index.js'), wrapper);
   });
