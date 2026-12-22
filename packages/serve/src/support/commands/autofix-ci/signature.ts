@@ -1443,6 +1443,11 @@ const ADDED_SKIP_PATTERNS: ReadonlyArray<{
     matchesFile: isJsTsTestFile,
   },
   {
+    label: 'js_ts_test_skip',
+    re: /(?:^|[;\s{(=!:,])[A-Za-z_$][\w$]*\s*(?:\?\.|\.)\s*(?:skip|todo|skipIf|runIf)\s*\(/,
+    matchesFile: isJsTsTestFile,
+  },
+  {
     label: 'pytest_skip',
     re: /(?:^|[;\s:])(?:@pytest\.mark\.skip(?:if)?\b|pytest\.skip\s*\()/,
     matchesFile: (file) =>
@@ -1479,7 +1484,7 @@ interface TestCallOptionTracker {
 }
 
 const JS_SKIP_OPTION_RE =
-  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*(?:true\b|''|""|``)/;
+  /(?:^|[,\s])(?:\[\s*)?['"`]?(?:skip|todo)['"`]?\s*\]?\s*:\s*(?:true\b|''|""|`[^`]*`)/;
 
 /**
  * Stack-based scanner for `it/test/describe(...)` argument lists across nested

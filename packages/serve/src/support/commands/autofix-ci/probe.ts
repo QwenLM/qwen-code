@@ -597,8 +597,8 @@ async function confirmGreenBaselineSha(input: {
   sha: string;
   workflows: readonly string[];
   ignoreWorkflows: readonly string[];
-}): Promise<boolean> {
-  if (!input.provider.listTipRuns) return true;
+}): Promise<'confirmed' | 'incomplete' | 'disproved'> {
+  if (!input.provider.listTipRuns) return 'confirmed';
   try {
     const res = await input.provider.listTipRuns({
       host: input.host,
@@ -607,7 +607,7 @@ async function confirmGreenBaselineSha(input: {
       branch: input.branch,
       headSha: input.sha,
     });
-    if (!res.complete) return false;
+    if (!res.complete) return 'incomplete';
     const latestPerWorkflow = new Map<string, CiWorkflowRun>();
     for (const run of sortRunsNewestFirst(res.runs)) {
       if (run.headSha !== input.sha) continue;
@@ -620,9 +620,11 @@ async function confirmGreenBaselineSha(input: {
       if (!latestPerWorkflow.has(key)) latestPerWorkflow.set(key, run);
     }
     const entries = [...latestPerWorkflow.values()];
-    return entries.length > 0 && entries.every(isSettledGreenRun);
+    return entries.length > 0 && entries.every(isSettledGreenRun)
+      ? 'confirmed'
+      : 'disproved';
   } catch {
-    return false;
+    return 'incomplete';
   }
 }
 
@@ -755,7 +757,7 @@ export async function runProbe(
     } else if (proposedGreenSha === tipSha) {
       lastGreenSha = tipComplete ? proposedGreenSha : previousBaseline;
     } else {
-      const confirmed = await confirmGreenBaselineSha({
+      const confirmation = await confirmGreenBaselineSha({
         provider,
         host: repoInfo.host,
         owner: repoInfo.owner,
@@ -765,7 +767,21 @@ export async function runProbe(
         workflows: config.workflows,
         ignoreWorkflows: config.ignoreWorkflows,
       });
-      lastGreenSha = confirmed ? proposedGreenSha : previousBaseline;
+      const earlierBaseline =
+        previousBaseline !== null &&
+        !(tipComplete && previousBaseline === tipSha)
+          ? previousBaseline
+          : null;
+      if (confirmation === 'confirmed') {
+        lastGreenSha = proposedGreenSha;
+      } else if (confirmation === 'incomplete') {
+        lastGreenSha = earlierBaseline;
+      } else {
+        lastGreenSha =
+          earlierBaseline !== null && earlierBaseline !== proposedGreenSha
+            ? earlierBaseline
+            : null;
+      }
     }
 
     const openPrs = await provider.listOpenPrs({

@@ -699,45 +699,26 @@ describe('autofix-ci R1 lifecycle regressions', () => {
     expect(existsSync(join(first.worktreePath, 'draft-fix.ts'))).toBe(true);
     expect(existsSync(second.worktreePath)).toBe(true);
   });
-  it.each([
-    {
-      name: 'a multiline skipped test in a zero-context diff',
-      n: 106,
-      file: 'calc.test.js',
-      base: "test(\n  'adds',\n  () => {}\n);\n",
-      candidate: "test(\n  'adds',\n  { skip: true },\n  () => {}\n);\n",
-    },
-    {
-      name: 'enabling a skip value across lines',
-      n: 108,
-      file: 'value.test.js',
-      base: "test(\n  'adds',\n  {\n    skip:\n      false,\n  },\n  () => {},\n);\n",
-      candidate:
-        "test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n",
-    },
-    {
-      name: 'a literal skip reason',
-      n: 110,
-      file: 'reason.test.js',
-      base: "test(\n  'docs',\n  { skip: false },\n  () => {},\n);\n",
-      candidate:
-        "test(\n  'docs',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n",
-    },
-    {
-      name: 'a skip in the default root test.js',
-      n: 109,
-      file: 'test.js',
-      base: "test('root', () => {});\n",
-      candidate: "test.skip('root', () => {});\n",
-    },
-    {
-      name: 'a skip key added over an unchanged truthy value',
-      n: 111,
-      file: 'keyline.test.js',
-      base: "test(\n 'a',\n {\n  foo:\n   true,\n },\n () => {},\n);\n",
-      candidate: "test(\n 'a',\n {\n  skip:\n   true,\n },\n () => {},\n);\n",
-    },
-  ])('rejects $name through publish', async ({ n, file, base, candidate }) => {
+  it.each(
+    [
+      `a multiline skipped test in a zero-context diff|106|calc.test.js|test(\n  'adds',\n  () => {}\n);\n|test(\n  'adds',\n  { skip: true },\n  () => {}\n);\n`,
+      `enabling a skip value across lines|108|value.test.js|test(\n  'adds',\n  {\n    skip:\n      false,\n  },\n  () => {},\n);\n|test(\n  'adds',\n  {\n    skip:\n      true,\n  },\n  () => {},\n);\n`,
+      `a literal skip reason|110|reason.test.js|test(\n  'docs',\n  { skip: false },\n  () => {},\n);\n|test(\n  'docs',\n  { skip: 'flaky on macOS' },\n  () => {},\n);\n`,
+      `a skip in the default root test.js|109|test.js|test('root', () => {});\n|test.skip('root', () => {});\n`,
+      `a skip key added over an unchanged truthy value|111|keyline.test.js|test(\n 'a',\n {\n  foo:\n   true,\n },\n () => {},\n);\n|test(\n 'a',\n {\n  skip:\n   true,\n },\n () => {},\n);\n`,
+      `an interpolated template skip reason|112|tmpl.test.js|test(\n 'a',\n {\n  skip:\n   false,\n },\n () => {},\n);\n|test(\n 'a',\n {\n  skip:\n   \`flaky on \${process.platform}\`,\n },\n () => {},\n);\n`,
+      `a test-context t.skip call|113|ctx.test.js|test(\n 'a',\n (t) => {\n  assert(true);\n },\n);\n|test(\n 'a',\n (t) => {\n  return t.skip('flaky');\n  assert(true);\n },\n);\n`,
+    ].map((row) => {
+      const [name, n, file, base, candidate] = row.split('|');
+      return {
+        name: name!,
+        n: Number(n),
+        file: file!,
+        base: base!,
+        candidate: candidate!,
+      };
+    }),
+  )('rejects $name through publish', async ({ n, file, base, candidate }) => {
     writeFileSync(join(repo.cloneDir, file), base);
     gitIn(repo.cloneDir, 'add', file);
     gitIn(repo.cloneDir, 'commit', '-m', 'add test');

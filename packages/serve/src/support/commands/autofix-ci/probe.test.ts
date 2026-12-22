@@ -472,17 +472,13 @@ describe('autofix-ci probe funnel', () => {
     const tipFailing = Array.from({ length: 39 }, (_, i) =>
       ciRun({ id: 500 + i, headSha: failingTip, conclusion: 'failure' }),
     );
-    const docsGreen = ciRun({
-      id: 600,
-      name: 'Docs',
-      headSha: previous,
-      conclusion: 'success',
-    });
+    const docsGreen = ciRun({ id: 600, name: 'Docs', headSha: previous });
+    const previousRun = ciRun({ id: 602, headSha: previous });
     const previousRuns = [
       docsGreen,
       ciRun({ id: 601, name: 'CI', headSha: previous, conclusion: 'failure' }),
     ];
-    const truncated = await probe({
+    const truncatedProvider: CiGuardProvider = {
       ...makeProvider({
         tipSha: failingTip,
         runs: [...tipFailing, docsGreen],
@@ -493,8 +489,23 @@ describe('autofix-ci probe funnel', () => {
         headSha === failingTip
           ? { runs: tipFailing, complete: true }
           : { runs: previousRuns, complete: true },
+    };
+    expect(await probe(truncatedProvider)).toMatchObject({
+      action: 'fix',
+      lastGreenSha: baseline,
     });
-    expect(truncated).toMatchObject({ action: 'fix', lastGreenSha: baseline });
+    expect(
+      await probe(
+        makeProvider({
+          tipSha: previous,
+          runs: [previousRun, docsGreen],
+        }),
+      ),
+    ).toMatchObject({ action: 'healthy', lastGreenSha: previous });
+    expect(await probe(truncatedProvider)).toMatchObject({
+      action: 'fix',
+      lastGreenSha: null,
+    });
   });
   it('refuses runCiLog when the run id is absent and records runRerunCi idempotently', async () => {
     await expect(ciLog(999, makeProvider({ runs: [] }))).rejects.toMatchObject({
