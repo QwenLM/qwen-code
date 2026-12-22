@@ -192,12 +192,16 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
       const result = options.accept(batch);
       if (result === false) throw new Error('Admission unavailable');
       const accepted = new Set((result === true ? batch : result).map(ref));
-      const retired = new Set(state.missing ?? []);
+      const stale = new Set([
+        ...state.baseline,
+        ...state.seen,
+        ...(state.missing ?? []),
+      ]);
       const ids = new Set(
-        events.filter((e) => !retired.has(ref(e))).map((e) => e.id),
+        events.filter((e) => !stale.has(ref(e))).map((e) => e.id),
       );
-      const retiredIds = new Set(
-        events.filter((e) => retired.has(ref(e))).map((e) => e.id),
+      const staleIds = new Set(
+        events.filter((e) => stale.has(ref(e))).map((e) => e.id),
       );
       const superseded = new Set(
         batch
@@ -214,7 +218,7 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
             !current.has(ref(e)) &&
             !superseded.has(ref(e)) &&
             !accepted.has(ref(e)) &&
-            !retiredIds.has(e.id),
+            !staleIds.has(e.id),
         )
       )
         lastError = 'Inbox evidence no longer visible';

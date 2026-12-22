@@ -436,6 +436,69 @@ it('keeps a newer PR version pending when only a retired snapshot returns after 
   expect(accepted.missing).toContain(JSON.stringify(['pr', 'A']));
 });
 
+it.each(['missing', 'seen', 'baseline'] as const)(
+  'keeps a newer pending PR version when only a %s snapshot returns after restart',
+  async (origin) => {
+    const journal = join(home, 'audit.runner');
+    const pr = (version: string): InboxEvent => ({
+      id: 'pr',
+      version,
+      workspaceId: 'a',
+      sessionId: 's',
+      summary: 'PR',
+      kind: 'pr_attention',
+      occurredAt: 1,
+    });
+    const a = pr('A');
+    const b = pr('B');
+    const source = { repository: 'github.com/o/r', pr: 7 };
+    const setup = start();
+    await setup.enable();
+    await stop();
+    const refA = JSON.stringify(['pr', 'A']);
+    writeFileSync(
+      journal,
+      JSON.stringify({
+        baseline: origin === 'baseline' ? [refA] : [],
+        initialized: ['a'],
+        seen: origin === 'seen' ? [refA] : [],
+        pending: [b],
+        ...(origin === 'missing' ? { missing: [refA] } : {}),
+        calls: [],
+        created: [],
+      }),
+      { mode: 0o600 },
+    );
+    let bound = false;
+    const agent = start(
+      {
+        resolvePr: (e: InboxEvent) =>
+          e.version === 'A' || (bound && e.version === 'B')
+            ? source
+            : undefined,
+        snapshot: () => ({ repository: 'github.com/o/r' }) as InboxPrSnapshot,
+        refresh: async () => true,
+      },
+      [a],
+    );
+    await vi.advanceTimersByTimeAsync(10000);
+    const waiting = JSON.parse(readFileSync(journal, 'utf8'));
+    expect(waiting.pending.map((e: InboxEvent) => e.version)).toEqual(['B']);
+    expect(waiting.missing ?? []).not.toContain(JSON.stringify(['pr', 'B']));
+    expect((await agent.get('/cases')).body.items).toEqual([]);
+    const status = (await agent.get('/status')).body;
+    expect(status.queued).toBe(1);
+    expect(status.lastError).toBeUndefined();
+    bound = true;
+    agent.emit(b);
+    await vi.waitFor(async () =>
+      expect((await agent.get('/cases')).body.items).toHaveLength(1),
+    );
+    const items = (await agent.get('/cases')).body.items;
+    expect(items[0].eventRefs).toEqual([{ id: 'pr', version: 'B' }]);
+  },
+);
+
 it('isolates a damaged journal from settings and does not overwrite it', async () => {
   const file = join(home, 'audit.cases');
   writeFileSync(file, '{', { mode: 0o600 });
