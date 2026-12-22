@@ -2687,6 +2687,7 @@ export const AppContainer = (props: AppContainerProps) => {
     thought,
     cancelOngoingRequest,
     preemptGoalTurn,
+    shouldHoldShellWait,
     retryLastPrompt,
     handleApprovalModeChange,
     activePtyId,
@@ -2857,7 +2858,7 @@ export const AppContainer = (props: AppContainerProps) => {
     drainQueue,
     addPeerMessage,
     restorePeerMessage,
-  } = useMessageQueue(getActiveGoalTarget);
+  } = useMessageQueue(getActiveGoalTarget, shouldHoldShellWait);
 
   // While a Mod hooks prompt.submit, prompts typed during a turn are not
   // steered into it at a tool boundary: they wait for the turn to end and are

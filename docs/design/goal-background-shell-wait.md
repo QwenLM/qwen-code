@@ -12,6 +12,8 @@ When only a finite background command remains, the worker can end its turn with 
 
 Keep the shell ID while a user message takes the reserved turn. Set aside one place for its result so a full notification queue cannot discard it. Success, failure and cancellation use the existing notification delivery path. A result that arrived during the tool call must still be delivered. Goal controls invalidate the reservation. After pause or clear, show the result without initiating an ordinary conversation turn. The wait is local to the live session. It creates no new persistent Goal status or timer.
 
+The reservation starts when the runtime accepts the wait and stays visible through the journal write. If the shell has stopped and there is no reserved result, the continuation can run. Enter can take the permit after preprocessing. Deferred input such as Ctrl+Q cannot block the result. A new wait supersedes a deferred completion check. When the Goal releases the session, queued notifications and teammate messages can run even if the previous shell is still running.
+
 ## Verification
 
 Compare a 60-second shell with and without a Goal. Check for zero synthetic continuations during the wait and one terminal notification. Exercise user input, unrelated tasks, early completion and invalid task IDs.

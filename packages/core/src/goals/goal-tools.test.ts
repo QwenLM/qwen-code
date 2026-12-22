@@ -533,8 +533,9 @@ describe('UpdateGoalTool', () => {
     });
 
   it('reserves only the next turn for a live shell without proposing completion or counting idle work', async () => {
+    const journal = fakeGoalJournal();
     const runtime = createGoalRuntime({
-      journal: fakeGoalJournal(),
+      journal,
       ledger: { takeGoalTurnTokens: () => 0, takeGoalTurnToolResults: () => 0 },
     });
     const starts: Array<Parameters<GoalTurnHost['startGoalTurn']>[0]> = [];
@@ -561,8 +562,20 @@ describe('UpdateGoalTool', () => {
     runtime.markTurnDelivered(`goal-runtime:${turn.turnId}`);
     await expect(wait('unknown')).rejects.toThrow(/cannot wait/i);
     expect(await wait('bg_1')).toMatchObject({ terminateTurn: true });
+    expect(runtime.getPendingShellWait?.()).toBe('bg_1');
+    const writing = deferred<void>();
+    const written = deferred<void>();
+    vi.spyOn(journal, 'recordGoalState').mockImplementationOnce(async () => {
+      writing.resolve();
+      await written.promise;
+    });
+    const finishing = runtime.finishTurn(turn);
+    await writing.promise;
     running = false; // Notification can arrive before the turn settles.
-    await runtime.finishTurn(turn);
+    expect(runtime.getPendingShellWait?.()).toBe('bg_1');
+    written.resolve();
+    await finishing;
+    expect(runtime.getPendingShellWait?.()).toBeUndefined();
     expect(runtime.getSnapshot().goal?.status).toBe('active');
     expect(runtime.getSnapshot().goal?.noProgressTurns ?? 0).toBe(0);
     expect(runtime.takePendingTerminalProposal()).toBeUndefined();

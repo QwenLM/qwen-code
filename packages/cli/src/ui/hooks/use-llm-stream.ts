@@ -1687,10 +1687,18 @@ export const useLlmStream = (
   }, [streamingState, config, history]);
 
   const preemptedShellWaits = useRef(new Set<string>());
+  const getWaitingShellId = useCallback(() => {
+    const queued = goalQueueRef?.current?.getWaitingShellId?.();
+    try {
+      return config.getGoalRuntime().getPendingShellWait?.() ?? queued;
+    } catch {
+      return queued;
+    }
+  }, [config, goalQueueRef]);
   const rememberPreemptedShellWait = useCallback(() => {
-    const waiting = goalQueueRef?.current?.getWaitingShellId?.();
+    const waiting = getWaitingShellId();
     if (waiting) preemptedShellWaits.current.add(waiting);
-  }, [goalQueueRef]);
+  }, [getWaitingShellId]);
 
   const cancelOngoingRequest = useCallback((): boolean => {
     // Set for one call by `$.turn.abort`: the same cancel, without its
@@ -7755,6 +7763,12 @@ export const useLlmStream = (
   // The one result that unblocks this Goal must survive even when every
   // ordinary queue slot is occupied by a protected notification.
   const awaitedShellResult = useRef<QueuedNotification | undefined>(undefined);
+  const shouldHoldShellWait = useCallback(
+    (id: string) =>
+      awaitedShellResult.current?.taskId === id ||
+      config.getBackgroundShellRegistry().get(id)?.status === 'running',
+    [config],
+  );
   const [notificationTrigger, setNotificationTrigger] = useState(0);
   /**
    * Notifications lost to queue overflow since the last drain, reported as one
@@ -7783,7 +7797,7 @@ export const useLlmStream = (
       if (
         item.kind === 'shell' &&
         item.taskId &&
-        item.taskId === goalQueueRef?.current?.getWaitingShellId?.()
+        item.taskId === getWaitingShellId()
       ) {
         awaitedShellResult.current = item;
         setNotificationTrigger((n) => n + 1);
@@ -7818,7 +7832,7 @@ export const useLlmStream = (
       queue.push(item);
       setNotificationTrigger((n) => n + 1);
     },
-    [config, goalQueueRef],
+    [config, getWaitingShellId],
   );
   // Last time an interim-monitor-led notification batch started a model turn
   // (#10818 cooldown).
@@ -7832,13 +7846,6 @@ export const useLlmStream = (
     if (goalQueueRef?.current?.hasQueuedUserMessages?.()) {
       return { ready: false };
     }
-    const waiting = goalQueueRef?.current?.getWaitingShellId?.();
-    if (
-      waiting &&
-      config.getBackgroundShellRegistry().get(waiting)?.status === 'running'
-    ) {
-      return { ready: false };
-    }
     let goalOwnsTurn = false;
     try {
       goalOwnsTurn = goalRequiresExactPermit(
@@ -7848,6 +7855,13 @@ export const useLlmStream = (
       goalOwnsTurn = false;
     }
     if (!goalOwnsTurn) return { ready: true };
+    const waiting = getWaitingShellId();
+    if (
+      waiting &&
+      config.getBackgroundShellRegistry().get(waiting)?.status === 'running'
+    ) {
+      return { ready: false };
+    }
     if ((goalQueueRef?.current?.getPendingSubmissionCount?.() ?? 0) === 0) {
       return { ready: false };
     }
@@ -7858,7 +7872,7 @@ export const useLlmStream = (
         return goalQueueRef?.current?.claimGoalTurn?.();
       },
     };
-  }, [config, goalQueueRef]);
+  }, [config, getWaitingShellId, goalQueueRef]);
 
   const getAutonomousLoopTickResolver = useCallback(() => {
     autonomousLoopTickResolverRef.current ??= new AutonomousLoopTickResolver();
@@ -8329,7 +8343,12 @@ export const useLlmStream = (
   // released), so the drain hears the Goal too.
   useEffect(() => {
     try {
-      return config.getGoalRuntime().subscribe(() => {
+      return config.getGoalRuntime().subscribe((snapshot) => {
+        if (!goalRequiresExactPermit(snapshot)) {
+          if (notificationQueueRef.current.length || awaitedShellResult.current)
+            setNotificationTrigger((n) => n + 1);
+          if (teammateQueueRef.current.length) setTeammateTrigger((n) => n + 1);
+        }
         if (getInteractiveModSession(config)?.hasSubmittedPrompts)
           setModPromptTrigger((n) => n + 1);
       });
@@ -8506,6 +8525,7 @@ export const useLlmStream = (
     thought,
     cancelOngoingRequest,
     preemptGoalTurn,
+    shouldHoldShellWait,
     retryLastPrompt,
     pendingToolCalls: toolCalls,
     handleApprovalModeChange,

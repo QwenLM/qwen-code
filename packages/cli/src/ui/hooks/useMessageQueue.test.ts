@@ -1091,6 +1091,24 @@ describe('useMessageQueue', () => {
     expect(result.current.getWaitingShellId()).toBeUndefined();
   });
 
+  it('releases a terminal shell with no result and keeps Ctrl+Q deferred', () => {
+    let hold = true;
+    const { result } = renderHook(() => useMessageQueue(undefined, () => hold));
+    act(() => {
+      result.current.addMessage('later', true);
+      result.current.enqueueGoalTurn({
+        permit: { goalId: 'g', revision: 1, turnId: 'next' },
+        continuationContext: 'continue',
+        waitForShellId: 'bg_1',
+      });
+      expect(result.current.hasQueuedUserMessages()).toBe(false);
+      expect(result.current.popNextSubmission('priority')).toBeNull();
+      hold = false;
+      expect(result.current.popNextSubmission('priority')?.kind).toBe('goal');
+    });
+    expect(result.current.messageQueue).toEqual(['later']);
+  });
+
   it('admits user input during a wait and discards the wait on preemption', () => {
     const { result } = renderHook(() =>
       useMessageQueue(() => ({ goalId: 'goal', revision: 1 })),

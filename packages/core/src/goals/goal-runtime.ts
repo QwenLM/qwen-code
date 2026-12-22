@@ -221,6 +221,7 @@ export interface GoalRuntime {
   ): Promise<void>;
   getGoalForWorker(permit: GoalTurnPermit): Promise<GoalWorkerView>;
   requestShellWait?(permit: GoalTurnPermit, taskId: string): boolean;
+  getPendingShellWait?(): string | undefined;
   recordTerminalProposal(
     permit: GoalTurnPermit,
     proposal: GoalTerminalProposal,
@@ -1069,6 +1070,11 @@ export function createGoalRuntime(
   return {
     getSnapshot,
     getSnapshotForPermit,
+    getPendingShellWait() {
+      return shellWait && shellWait.turnId === currentPermit?.turnId
+        ? shellWait.taskId
+        : undefined;
+    },
     requestShellWait(permit, taskId) {
       getSnapshotForPermit(permit);
       if (
@@ -1331,7 +1337,6 @@ export function createGoalRuntime(
             shellWait?.turnId === permit.turnId && !currentProposal
               ? shellWait.taskId
               : undefined;
-          shellWait = undefined;
           const finishedWindDown = heldWindDown && delivered;
           // What this turn produced, and so whether it moved the Goal along.
           // A turn is idle only when it was the runtime's own continuation
@@ -1427,7 +1432,7 @@ export function createGoalRuntime(
           // A fresh proposal wins. Never recheck on an automatic continuation,
           // a notification, a blocked prompt or an interrupted turn.
           const recheck =
-            !proposal && settlement?.completedUserTurn
+            !proposal && !waitForShellId && settlement?.completedUserTurn
               ? deferredCompletion
               : undefined;
           let activeProposal = proposal;
@@ -1471,6 +1476,8 @@ export function createGoalRuntime(
             ...structuredClone(noProgressSnapshot ?? persistedSnapshot),
             activity: verifying ? 'verifying' : 'idle',
           };
+          // Keep the reservation visible while the turn journal is flushing.
+          shellWait = undefined;
           currentPermit = undefined;
           currentPermitHost = undefined;
           currentTurnKey = undefined;

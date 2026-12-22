@@ -246,6 +246,7 @@ function aggregateUserMessages(
 
 export function useMessageQueue(
   getActiveGoalTarget?: () => GoalTarget | undefined,
+  shouldHoldShellWait?: (id: string) => boolean,
 ): UseMessageQueueReturn {
   const [queuedMessages, setQueuedMessages] = useState<QueuedMessage[]>([]);
   const [queuedGoalTurns, setQueuedGoalTurns] = useState<QueuedGoalTurn[]>([]);
@@ -346,10 +347,15 @@ export function useMessageQueue(
     const target = getActiveGoalTarget?.();
     return queueRef.current.some((message) => isGoalSteer(message, target));
   }, [getActiveGoalTarget]);
-  const hasQueuedUserMessages = useCallback(
-    () => queueRef.current.length > 0,
-    [],
-  );
+  const hasQueuedUserMessages = useCallback(() => {
+    const next = goalQueueRef.current[0];
+    if (!next?.waitForShellId) return queueRef.current.length > 0;
+    // Ctrl+Q and other deferred input cannot take the reserved turn.
+    return queueRef.current.some(
+      (message) =>
+        GOAL_COMMAND_RE.test(message.text) || isGoalSteer(message, next.permit),
+    );
+  }, []);
   const getPendingSubmissionCount = useCallback(
     () => queueRef.current.length + goalQueueRef.current.length,
     [],
@@ -391,6 +397,12 @@ export function useMessageQueue(
     return keys;
   }, []);
 
+  const claimAutomaticTurn = useCallback(() => {
+    const waiting = goalQueueRef.current[0]?.waitForShellId;
+    if (waiting && (shouldHoldShellWait?.(waiting) ?? true)) return null;
+    return claimGoalTurn() ?? null;
+  }, [claimGoalTurn, shouldHoldShellWait]);
+
   const popNextSubmission = useCallback(
     (
       goalControlMode: GoalQueueControlMode = 'normal',
@@ -418,9 +430,7 @@ export function useMessageQueue(
           const steer = queueRef.current.find((message) =>
             isGoalSteer(message, next.permit),
           );
-          if (!steer) {
-            return next.waitForShellId ? null : (claimGoalTurn() ?? null);
-          }
+          if (!steer) return claimAutomaticTurn();
           queueRef.current = queueRef.current.filter(
             (entry) => entry !== steer,
           );
@@ -477,11 +487,9 @@ export function useMessageQueue(
         return aggregateUserMessages([userHead]);
       }
 
-      return goalQueueRef.current[0]?.waitForShellId
-        ? null
-        : (claimGoalTurn() ?? null);
+      return claimAutomaticTurn();
     },
-    [claimGoalTurn],
+    [claimAutomaticTurn, claimGoalTurn],
   );
 
   const clearQueue = useCallback(() => {
