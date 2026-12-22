@@ -65,7 +65,10 @@ import {
   type InboxModelRoute,
 } from './conversation-model.js';
 import type { InboxEvent } from './events.js';
-import type { InboxExecutorDeps } from './executor.js';
+import type {
+  InboxArchiveAdmissionAssertion,
+  InboxExecutorDeps,
+} from './executor.js';
 import type { PlanInboxOptions } from './plan.js';
 
 const MAX_PR_EVIDENCE = 24;
@@ -1147,18 +1150,18 @@ export function createInboxRuntimeExecutorDeps(
     async archiveSession(
       runtime: WorkspaceRuntime,
       sessionId: string,
-      assertAdmission?: () => void,
+      assertAdmission?: InboxArchiveAdmissionAssertion,
     ): Promise<{ ok: true } | { ok: false; reason: string }> {
       try {
         const assertGeneration = captureRuntimeGenerationAssertion(
           workspaceRegistry,
           runtime,
         );
-        const assertCanMutate = () => {
+        const assertCanMutate = (phase: 'before_close' | 'after_close') => {
           assertGeneration?.();
-          assertAdmission?.();
+          assertAdmission?.(phase);
         };
-        assertCanMutate();
+        assertCanMutate('before_close');
         const service = createWorkspaceRuntimeSessionService(runtime, {
           onWarning: logSessionArchiveWarning,
         });
@@ -1173,7 +1176,8 @@ export function createInboxRuntimeExecutorDeps(
                 bridge: runtime.bridge,
                 coordinator: archiveCoordinator,
                 requireIdle: true,
-                assertCanMutate,
+                assertCanMutate: () => assertCanMutate('before_close'),
+                assertCanMutateAfterClose: () => assertCanMutate('after_close'),
               }),
             ),
         );

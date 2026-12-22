@@ -1231,6 +1231,7 @@ export async function archiveDaemonSessions(params: {
   resolveConflicts?: boolean;
   requireIdle?: boolean;
   assertCanMutate?: () => void;
+  assertCanMutateAfterClose?: () => void;
   workspaceRegistry?: WorkspaceRegistry;
 }): Promise<DaemonArchiveSessionsResult> {
   const {
@@ -1242,6 +1243,7 @@ export async function archiveDaemonSessions(params: {
     resolveConflicts = false,
     requireIdle = false,
     assertCanMutate,
+    assertCanMutateAfterClose,
     workspaceRegistry,
   } = params;
   const uniqueSessionIds = [
@@ -1274,6 +1276,7 @@ export async function archiveDaemonSessions(params: {
               };
             }
           }
+          const assertPostClose = assertCanMutateAfterClose ?? assertCanMutate;
 
           const initialLocation = await classifySessionLocation(
             service,
@@ -1311,7 +1314,7 @@ export async function archiveDaemonSessions(params: {
               const result = await service.archiveSessions([sessionId], {
                 resolveConflicts,
                 assertStorageUnchanged: assertOwnedAndUnchanged,
-                assertCanMutate,
+                assertCanMutate: assertPostClose,
                 assertCleanupOwned,
               });
               if (result.errors[0]) throw result.errors[0].error;
@@ -1339,7 +1342,7 @@ export async function archiveDaemonSessions(params: {
                 service,
                 sessionId,
                 action: 'archive',
-                assertCanMutate,
+                assertCanMutate: assertPostClose,
                 isSessionLive:
                   bridge.getSessionSummary !== undefined
                     ? (id) => sessionLiveOnBridge(bridge, id)

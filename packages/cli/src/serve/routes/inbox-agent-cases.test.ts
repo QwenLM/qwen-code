@@ -71,9 +71,10 @@ function setup() {
     decisionId: c.decision!.id,
     choice: 'accept',
   };
-  const post = (input: object) =>
-    http.post(`${base}/${id}/decision`).set(headers).send(input);
-  return { access, http, body, id, post, store };
+  const postTo = (caseId: string, input: object) =>
+    http.post(`${base}/${caseId}/decision`).set(headers).send(input);
+  const post = (input: object) => postTo(id, input);
+  return { access, http, body, id, post, postTo, store, signal };
 }
 it('gates requests and rechecks visibility on every endpoint', async () => {
   const { access, http, id, post, body } = setup();
@@ -132,6 +133,78 @@ it('accepts one tab only and never reuses the proposal revision', async () => {
     'ready',
     'dispatching',
   ]);
+});
+it('rejects stale approvals but allows cancel or retry, including held cases without a decision', async () => {
+  const { post, postTo, body, access, store, id, signal } = setup();
+  const other = store.list().items.find((c) => c.id !== id)!;
+  const otherAnalysis = store.analyze(other.id, other.revision);
+  const stale = store.propose(
+    other.id,
+    otherAnalysis.revision,
+    {
+      settingsRevision: 1,
+      action: 'resume_session',
+      targetSessionId: 's',
+      reason: 'reason',
+      expectedOutcome: 'done',
+    },
+    [],
+    'assist',
+  );
+  access.revision++;
+  await post(body).expect(409);
+  await postTo(other.id, {
+    revision: stale.revision,
+    decisionId: stale.decision!.id,
+    choice: 'accept',
+  }).expect(409);
+  const staleCancelled = await postTo(other.id, {
+    revision: stale.revision,
+    decisionId: stale.decision!.id,
+    choice: 'cancel',
+  }).expect(200);
+  expect(staleCancelled.body.state).toBe('cancelled');
+  const retried = await post({
+    revision: body.revision,
+    choice: 'retry',
+  }).expect(200);
+  expect(retried.body).toMatchObject({ state: 'pending' });
+  expect(retried.body.decision).toBeUndefined();
+
+  const heldCase = store.ingest({
+    ...signal,
+    event: { id: 'held', version: 'a' },
+    source: { ...signal.source, pr: 3 },
+  }).case;
+  const analysis = store.analyze(heldCase.id, heldCase.revision);
+  const held = store.hold(
+    heldCase.id,
+    analysis.revision,
+    'planning_unavailable',
+  );
+  expect(held.decision).toBeUndefined();
+  const retryHeld = await postTo(heldCase.id, {
+    revision: held.revision,
+    choice: 'retry',
+  }).expect(200);
+  expect(retryHeld.body.state).toBe('pending');
+
+  const extra = store.ingest({
+    ...signal,
+    event: { id: 'c', version: 'a' },
+    source: { ...signal.source, pr: 4 },
+  }).case;
+  const extraAnalysis = store.analyze(extra.id, extra.revision);
+  const extraHeld = store.hold(
+    extra.id,
+    extraAnalysis.revision,
+    'planning_unavailable',
+  );
+  const cancelled = await postTo(extra.id, {
+    revision: extraHeld.revision,
+    choice: 'cancel',
+  }).expect(200);
+  expect(cancelled.body.state).toBe('cancelled');
 });
 it('only accepts scoped redirects and forces a new decision', async () => {
   const { post, body } = setup();

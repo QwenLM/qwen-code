@@ -174,9 +174,10 @@ async function fixture(singleEvent = false) {
     async (
       _runtime: typeof rt,
       _sessionId: string,
-      guard?: () => void,
+      guard?: (phase: 'before_close' | 'after_close') => void,
     ): Promise<{ ok: true } | { ok: false; reason: string }> => {
-      guard!();
+      guard?.('before_close');
+      guard?.('after_close');
       return { ok: true };
     },
   );
@@ -507,6 +508,124 @@ it.each(['success', 'failure'])(
     await h.reconcile(f.id);
     expect(f.open().journal(f.id).feedback.at(-1)?.feedback).toBe('undo');
     expect(f.executor.isAutopilotSuppressed(audit)).toBe(true);
+  },
+);
+
+it('archives after the target goes offline on close while still rechecking admission', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+    archive: 'on_completion',
+    archiveDelayMinutes: 1,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  await f.execute();
+  await f.decide();
+  await f.execute();
+  f.pass();
+  const h = f.hooks();
+  await h.reconcile(f.id);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+  await h.reconcile(f.id);
+  await f.decide({ action: 'archive_session' });
+  let closed = false;
+  const phases: string[] = [];
+  f.deps.targetCurrent = () => !closed;
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      closed = true;
+      assertAdmission!('after_close');
+      phases.push('archived');
+      return { ok: true };
+    },
+  );
+  expect((await f.execute()).state).toBe('running');
+  expect(phases).toEqual(['archived']);
+  await h.reconcile(f.id);
+  expect(f.current().state).toBe('completed');
+});
+
+it('rejects post-close admission changes after the archive starts', async () => {
+  const f = await fixture();
+  f.sessions.length = 0;
+  Object.assign(f.settings.session, {
+    allowCreate: true,
+    useWorktree: false,
+    archive: 'on_completion',
+    archiveDelayMinutes: 1,
+  });
+  f.settings.limits.maxAttemptsPerCase = 3;
+  await f.decide({ action: 'create_session' });
+  await f.execute();
+  await f.decide();
+  await f.execute();
+  f.pass();
+  const h = f.hooks();
+  await h.reconcile(f.id);
+  vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+  await h.reconcile(f.id);
+  await f.decide({ action: 'archive_session' });
+  f.archiveSession.mockImplementationOnce(
+    async (_rt, _sid, assertAdmission) => {
+      assertAdmission!('before_close');
+      f.view.revision++;
+      expect(() => assertAdmission!('after_close')).toThrow();
+      return { ok: false, reason: 'aborted' };
+    },
+  );
+  expect((await f.execute()).state).toBe('awaiting_user');
+  expect(f.executor.listAudit()[0]?.status).toBe('failed');
+});
+
+it.each(['succeeded', 'failed'] as const)(
+  'reconciles a rotated archive audit without stranding the case (%s)',
+  async (outcome) => {
+    const f = await fixture();
+    f.sessions.length = 0;
+    Object.assign(f.settings.session, {
+      allowCreate: true,
+      useWorktree: false,
+      archive: 'on_completion',
+      archiveDelayMinutes: 1,
+    });
+    f.settings.limits.maxAttemptsPerCase = 3;
+    await f.decide({ action: 'create_session' });
+    await f.execute();
+    await f.decide();
+    await f.execute();
+    f.pass();
+    const h = f.hooks();
+    await h.reconcile(f.id);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61000);
+    await h.reconcile(f.id);
+    await f.decide({ action: 'archive_session' });
+    const decisionId = f.current().decision!.id;
+    if (outcome === 'failed')
+      f.archiveSession.mockResolvedValueOnce({
+        ok: false,
+        reason: 'not found',
+      });
+    await f.execute();
+    await f.executor.execute({ actionIds: ['unrelated'], confirmed: true });
+    expect(f.executor.archiveProof(decisionId)).toBeUndefined();
+    f.deps.store = f.open();
+    const reopened = f.hooks();
+    await reopened.reconcile(f.id);
+    await reopened.reconcile(f.id);
+    if (outcome === 'failed') {
+      expect(f.current().state).toBe('awaiting_user');
+      expect(f.open().journal(f.id).feedback.at(-1)?.outcome).toBe(
+        'not_delivered',
+      );
+      expect(reopened.work()).toEqual([]);
+      return;
+    }
+    expect(f.current().state).toBe('completed');
+    expect(reopened.work()).toEqual([]);
   },
 );
 

@@ -13,6 +13,10 @@ import { z } from 'zod';
 
 export type InboxExecutableActionKind = 'archive_session' | 'dispatch_playbook';
 export type InboxExecutionSource = 'manual' | 'autopilot';
+export type InboxArchiveAdmissionPhase = 'before_close' | 'after_close';
+export type InboxArchiveAdmissionAssertion = (
+  phase: InboxArchiveAdmissionPhase,
+) => void;
 
 export interface InboxActionCandidate {
   actionId: string;
@@ -84,7 +88,7 @@ export interface InboxExecutorDeps<TRuntime = unknown> {
   archiveSession: (
     runtime: TRuntime,
     sessionId: string,
-    assertAdmission?: () => void,
+    assertAdmission?: InboxArchiveAdmissionAssertion,
   ) => Promise<{ ok: true } | { ok: false; reason: string }>;
   /** Unarchive session for undo; returns ok or error reason. */
   unarchiveSession: (
@@ -551,7 +555,7 @@ export interface InboxAgentExecutor extends InboxActionExecutor {
       archive: (
         candidate: InboxActionCandidate,
         reserve: () => boolean,
-        assertCurrent: () => void,
+        assertCurrent: InboxArchiveAdmissionAssertion,
       ) => Promise<InboxAuditEntry | undefined>,
     ) => Promise<void>,
   ): Promise<boolean>;
