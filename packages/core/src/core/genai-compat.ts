@@ -115,6 +115,14 @@ export class GenerateContentResponse implements GenAiGenerateContentResponse {
   promptFeedback?: GenerateContentResponsePromptFeedback;
   responseId?: string;
   usageMetadata?: GenerateContentResponseUsageMetadata;
+  /**
+   * Provider-level completion facts before compatibility normalization, for
+   * callers that must reject coerced normal completions or legacy tool calls.
+   */
+  providerCompletion?: {
+    explicitFinishReason: boolean;
+    toolCallOutput: boolean;
+  };
 
   get text(): string | undefined {
     const parts = this.candidates?.[0]?.content?.parts;

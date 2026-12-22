@@ -1654,6 +1654,21 @@ export function convertOpenAIResponseToLlm(
   const response = new GenerateContentResponse();
 
   if (choice) {
+    const rawFinishReason = choice.finish_reason;
+    const legacyFunctionCall = message?.function_call;
+    response.providerCompletion = {
+      explicitFinishReason:
+        typeof rawFinishReason === 'string' &&
+        rawFinishReason.trim().length > 0,
+      toolCallOutput:
+        (legacyFunctionCall !== undefined && legacyFunctionCall !== null) ||
+        (Array.isArray(choice.message.tool_calls) &&
+          choice.message.tool_calls.length > 0) ||
+        (typeof rawFinishReason === 'string' &&
+          ['function_call', 'tool_calls'].includes(
+            rawFinishReason.toLowerCase(),
+          )),
+    };
     const parts: Part[] = [];
     const textParts = choice.message.content
       ? convertOpenAITextToParts(
