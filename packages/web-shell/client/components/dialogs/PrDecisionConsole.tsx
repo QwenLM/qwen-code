@@ -90,8 +90,6 @@ export type PrDecisionPrecompressOptions = Omit<
 export interface PrDecisionConsoleProps {
   pr: DaemonGitHubPullRequest;
   workspaceCwd: string;
-  gitCwd?: string;
-  gitSessionId?: string;
   repo?: string;
   now: number;
   onDecisionMutated?: () => void;
@@ -326,8 +324,6 @@ function sessionFixFeedback(
 export function PrDecisionConsole({
   pr,
   workspaceCwd,
-  gitCwd,
-  gitSessionId,
   repo,
   now,
   onDecisionMutated,
@@ -378,14 +374,7 @@ export function PrDecisionConsole({
   const onDecisionLoadedRef = useRef(onDecisionLoaded);
   onDecisionLoadedRef.current = onDecisionLoaded;
 
-  const selector = useMemo(
-    () => ({
-      ...(gitCwd ? { cwd: gitCwd } : {}),
-      ...(gitSessionId ? { sessionId: gitSessionId } : {}),
-      ...(repo ? { repo } : {}),
-    }),
-    [gitCwd, gitSessionId, repo],
-  );
+  const selector = useMemo(() => (repo ? { repo } : {}), [repo]);
 
   const loadDecision = useCallback(
     async (refresh: boolean) => {

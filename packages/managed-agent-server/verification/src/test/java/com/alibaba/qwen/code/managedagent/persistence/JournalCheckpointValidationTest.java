@@ -36,7 +36,6 @@ class JournalCheckpointValidationTest {
                     + " workspace_id VARBINARY, session_id VARBINARY, journal_revision BIGINT, resource_id VARBINARY(512) NOT NULL,"
                     + " UNIQUE (tenant_id, session_id, owner_kind, owner_ref, owner_revision, resource_id))");
             jdbc.execute("CREATE INDEX idx_ma_ref_resource ON ma_resource_ref (tenant_id, session_id, resource_id)");
-            jdbc.execute("CREATE INDEX idx_ma_ref_journal ON ma_resource_ref (tenant_id, session_id, journal_revision, resource_id)");
             String owner = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, "tenant", "session");
             jdbc.execute("INSERT INTO ma_session_journal_tx SELECT 'tenant', 'workspace', 'session', x"
                     + " FROM SYSTEM_RANGE(1, 1000) AS revisions(x)");
