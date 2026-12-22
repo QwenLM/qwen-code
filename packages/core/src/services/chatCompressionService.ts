@@ -2145,7 +2145,7 @@ export class ChatCompressionService {
       // real cost in newHistory is slightly lower than this count
       // suggests. We accept that inaccuracy in favor of avoiding local
       // token estimation.
-      if (
+      const providerUsage =
         !usedCacheSharing &&
         !opts.requestPayloadTooLarge &&
         !opts.repetitiveToolCalls &&
@@ -2155,36 +2155,45 @@ export class ChatCompressionService {
         compressionInputTokenCount > 0 &&
         typeof compressionOutputTokenCount === 'number' &&
         compressionOutputTokenCount > 0
-      ) {
-        canCalculateNewTokenCount = true;
+          ? {
+              input: compressionInputTokenCount,
+              output: compressionOutputTokenCount,
+            }
+          : undefined;
+      // What the summarized prefix leaves of the original count.
+      let remainderTokenCount = 0;
+      if (providerUsage) {
         const compressedHistoryTokenCount = Math.max(
           0,
-          compressionInputTokenCount -
+          providerUsage.input -
             1000 -
             (retainedTail.length > 0 ? 0 : pendingToolResultTokenCount),
         );
-        newTokenCount = Math.max(
-          0,
+        // Provider usage excludes runtime instructions stripped from the side
+        // query. They still lived in the original prompt token count.
+        const strippedInstructionTokenCount = summaryHistoryChanged
+          ? estimateContentTokens(
+              historyToSummarize.slice(0, 2),
+              slimmingConfig.imageTokenEstimate,
+            ) -
+            estimateContentTokens(
+              sideQueryHistory.slice(0, 2),
+              slimmingConfig.imageTokenEstimate,
+            )
+          : 0;
+        remainderTokenCount =
           originalHistoryTokenCount -
-            compressedHistoryTokenCount +
-            compressionOutputTokenCount,
-        );
-        if (summaryHistoryChanged) {
-          // Provider usage excludes runtime instructions stripped from the side
-          // query. They still lived in the original prompt token count.
-          newTokenCount = Math.max(
-            0,
-            newTokenCount -
-              (estimateContentTokens(
-                historyToSummarize.slice(0, 2),
-                slimmingConfig.imageTokenEstimate,
-              ) -
-                estimateContentTokens(
-                  sideQueryHistory.slice(0, 2),
-                  slimmingConfig.imageTokenEstimate,
-                )),
-          );
-        }
+          compressedHistoryTokenCount -
+          strippedInstructionTokenCount;
+      }
+      // A negative remainder means the two counts are not on one scale —
+      // typically an estimated original count against the provider's count of
+      // a token-dense history. Subtracting anyway would floor the total at
+      // zero and drop the summary's own cost, so the local estimate below is
+      // used instead.
+      if (providerUsage && remainderTokenCount >= 0) {
+        canCalculateNewTokenCount = true;
+        newTokenCount = remainderTokenCount + providerUsage.output;
         // The composer injects file-restoration blocks (up to
         // maxRecentFiles × 5K tokens) and an image-restoration block (up to
         // maxRecentImages images) that are NOT in
@@ -2231,7 +2240,9 @@ export class ChatCompressionService {
                   ? 'cache-sharing token accounting'
                   : coldInputReduced
                     ? 'reduced compression request'
-                    : 'usage metadata missing'
+                    : remainderTokenCount < 0
+                      ? 'provider count above the original count'
+                      : 'usage metadata missing'
               }; estimated ` +
                 `post-compression token count by preserving the ` +
                 `API-reported non-visible remainder ` +
