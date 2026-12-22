@@ -805,6 +805,14 @@ export interface BridgeOptions {
    * reports itself unavailable (daemon-only).
    */
   onCreateSubSession?: CreateSubSessionHandler;
+  previewDesktopProject?: (input: unknown) => {
+    readonly request: Readonly<
+      import('./bridgeTypes.js').DesktopProjectRequest
+    >;
+    commit(
+      assertActive: () => void,
+    ): Promise<import('./bridgeTypes.js').DesktopProjectResult>;
+  };
   onQuerySubSessions?: (
     info: { callerSessionId: string } & SubSessionQuery,
     signal: AbortSignal,
