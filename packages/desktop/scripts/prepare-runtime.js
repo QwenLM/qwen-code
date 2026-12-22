@@ -271,6 +271,17 @@ async function installNodeRuntime(destination, desktopTarget) {
   // list that does not name this archive aborts before the download instead
   // of failing afterwards and deleting the cached archive.
   const offlineMode = process.env.QWEN_DESKTOP_OFFLINE === '1';
+  // Offline, the cached checksum list is the only authority left, so a
+  // predictable shared default such as the tmp directory must not be
+  // trusted silently: whoever can write there could hand in a list and an
+  // archive of their own.
+  if (offlineMode && !process.env.QWEN_DESKTOP_NODE_CACHE_DIR) {
+    throw new Error(
+      'QWEN_DESKTOP_OFFLINE=1 trusts the cache as downloaded, so the cache ' +
+        'must be named explicitly: set QWEN_DESKTOP_NODE_CACHE_DIR to a ' +
+        `prepared cache instead of falling back to ${cacheRoot}.`,
+    );
+  }
   const temporaryRoot = fs.mkdtempSync(
     path.join(os.tmpdir(), 'qwen-desktop-node-'),
   );
@@ -320,34 +331,30 @@ async function installNodeRuntime(destination, desktopTarget) {
           `belongs to another archive. ${hint}`,
       );
     }
-    if (
-      copyValidCachedArchive(
-        cachedArchivePath,
-        archivePath,
-        archiveName,
-        checksums,
-      )
-    ) {
+    const cacheState = copyValidCachedArchive(
+      cachedArchivePath,
+      archivePath,
+      archiveName,
+      checksums,
+    );
+    if (cacheState === 'ok') {
       console.log(`Using cached Node.js runtime ${archiveName}`);
       // A cache-hit path skips the persist block below, so a networked run
       // whose only job is "populate the cache" would leave the checksum list
       // missing or stale when the archive was already cached — write the
-      // freshly fetched list here too, by the same replace-by-rename rule.
+      // freshly fetched list here too.
       if (!offlineMode) {
-        fs.mkdirSync(cacheDir, { recursive: true });
-        const temporaryChecksumsPath = `${cachedChecksumsPath}.${process.pid}.tmp`;
-        try {
-          fs.copyFileSync(checksumsPath, temporaryChecksumsPath);
-          fs.renameSync(temporaryChecksumsPath, cachedChecksumsPath);
-        } finally {
-          fs.rmSync(temporaryChecksumsPath, { force: true });
-        }
+        persistIntoCache(cacheDir, checksumsPath, cachedChecksumsPath);
       }
     } else if (offlineMode) {
       if (archiveWasCached) {
         throw new Error(
           `QWEN_DESKTOP_OFFLINE=1 and the cached ${archiveName} in ` +
-            `${cacheDir} failed checksum validation (it was removed). ` +
+            `${cacheDir} failed checksum validation` +
+            (cacheState === 'invalid-removed'
+              ? ' (it was removed). '
+              : ' (it could not be removed because the cache is not ' +
+                'writable; delete it manually). ') +
             'Re-populate the cache with a networked run (or point ' +
             'QWEN_DESKTOP_NODE_CACHE_DIR at a valid cache) before ' +
             'building offline.',
@@ -362,18 +369,8 @@ async function installNodeRuntime(destination, desktopTarget) {
     } else {
       await download(`${downloadRoot}/${archiveName}`, archivePath);
       verifyChecksum(archivePath, archiveName, checksums);
-      fs.mkdirSync(cacheDir, { recursive: true });
-      const temporaryCachePath = `${cachedArchivePath}.${process.pid}.tmp`;
-      const tempChecksumsPath = `${cachedChecksumsPath}.${process.pid}.tmp`;
-      try {
-        fs.copyFileSync(archivePath, temporaryCachePath);
-        fs.renameSync(temporaryCachePath, cachedArchivePath);
-        fs.copyFileSync(checksumsPath, tempChecksumsPath);
-        fs.renameSync(tempChecksumsPath, cachedChecksumsPath);
-      } finally {
-        fs.rmSync(temporaryCachePath, { force: true });
-        fs.rmSync(tempChecksumsPath, { force: true });
-      }
+      persistIntoCache(cacheDir, archivePath, cachedArchivePath);
+      persistIntoCache(cacheDir, checksumsPath, cachedChecksumsPath);
     }
     extractNodeArchive(archivePath, temporaryRoot);
     const extractedRoot = path.join(
@@ -389,21 +386,65 @@ async function installNodeRuntime(destination, desktopTarget) {
   }
 }
 
+// Refreshing the cache is never allowed to break a build that already holds
+// what it needs: a read-only prepared cache (EROFS/EACCES) stays usable, it
+// just cannot be updated. Files go in by copy-and-rename, so a reader never
+// sees a half-written archive or checksum list.
+function persistIntoCache(cacheDir, source, destination) {
+  const temporaryPath = `${destination}.${process.pid}.tmp`;
+  try {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    fs.copyFileSync(source, temporaryPath);
+    fs.renameSync(temporaryPath, destination);
+  } catch (error) {
+    console.warn(
+      `Could not refresh the runtime cache at ${destination} ` +
+        `(${error.code ?? error.message}); continuing with the cache as it is.`,
+    );
+  } finally {
+    try {
+      fs.rmSync(temporaryPath, { force: true });
+    } catch {
+      // Nothing could be written here in the first place.
+    }
+  }
+}
+
+// Copies the cached archive into the staging directory and validates it
+// there. Only an archive that failed validation is removed. A copy failure
+// (full disk, I/O error) leaves the cached archive alone and surfaces its
+// own cause; a read-only cache keeps the bad file and says so instead of
+// masking the real problem behind a raw EPERM.
 function copyValidCachedArchive(
   cachedArchivePath,
   archivePath,
   archiveName,
   checksums,
 ) {
-  if (!fs.existsSync(cachedArchivePath)) return false;
+  if (!fs.existsSync(cachedArchivePath)) return 'missing';
   try {
     fs.copyFileSync(cachedArchivePath, archivePath);
+  } catch (error) {
+    throw new Error(
+      `Could not copy the cached ${archiveName} into the staging directory: ` +
+        error.message,
+    );
+  }
+  try {
     verifyChecksum(archivePath, archiveName, checksums);
-    return true;
+    return 'ok';
   } catch {
-    fs.rmSync(cachedArchivePath, { force: true });
     fs.rmSync(archivePath, { force: true });
-    return false;
+    try {
+      fs.rmSync(cachedArchivePath, { force: true });
+      return 'invalid-removed';
+    } catch (error) {
+      console.warn(
+        `The cached ${archiveName} failed checksum validation and could not ` +
+          `be removed (${error.code ?? error.message}); delete it manually.`,
+      );
+      return 'invalid-kept';
+    }
   }
 }
 
@@ -465,10 +506,13 @@ function stageNodePty(desktopTarget) {
   }
   if (offlineTarballs) {
     // Same count, wrong version would still install and only crash later
-    // with a raw ENOENT when the addon scan finds nothing — compare each
-    // tarball against the flatpak-node-generator dest-filename the pinned
-    // spec implies (registry tarballs carry no scope in their basename;
-    // the generator encodes it as @scope__name-version.tgz).
+    // with a raw ENOENT when the addon scan finds nothing — compare the
+    // tarballs against the flatpak-node-generator dest-filenames the pinned
+    // specs imply (registry tarballs carry no scope in their basename; the
+    // generator encodes it as @scope__name-version.tgz). The list is a set:
+    // its order does not matter. Every entry must be the absolute path of an
+    // existing file, so npm gets operands it cannot mistake for options and
+    // a missing file is named here instead of failing inside npm.
     const expected = specs.map((spec) => {
       const at = spec.lastIndexOf('@');
       const name = spec.slice(0, at);
@@ -480,11 +524,33 @@ function stageNodePty(desktopTarget) {
         ? `@${scope.slice(1)}__${base}-${version}.tgz`
         : `${base}-${version}.tgz`;
     });
+    const actual = offlineTarballs.map((tarball) => path.basename(tarball));
+    const sortedExpected = [...expected].sort();
+    const sortedActual = [...actual].sort();
+    if (
+      sortedActual.length !== sortedExpected.length ||
+      sortedActual.some((name, index) => name !== sortedExpected[index])
+    ) {
+      const mismatch = actual.findIndex(
+        (name, index) => name !== expected[index],
+      );
+      throw new Error(
+        `QWEN_DESKTOP_PTY_TARBALLS${mismatch === -1 ? '' : `[${mismatch}]`} ` +
+          `holds ${actual.join(', ') || 'nothing'}, but it expects ` +
+          `${sortedExpected.join(', ')} (in any order).`,
+      );
+    }
     for (const [i, tarball] of offlineTarballs.entries()) {
-      if (path.basename(tarball) !== expected[i]) {
+      if (!path.isAbsolute(tarball) || tarball.startsWith('-')) {
         throw new Error(
-          `QWEN_DESKTOP_PTY_TARBALLS[${i}] is ${path.basename(tarball)}, ` +
-            `but the pinned spec ${specs[i]} expects ${expected[i]}`,
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] must be the absolute path of a ` +
+            `staged tarball, got ${tarball}.`,
+        );
+      }
+      if (!fs.existsSync(tarball)) {
+        throw new Error(
+          `QWEN_DESKTOP_PTY_TARBALLS[${i}] points at a missing file: ` +
+            `${tarball}.`,
         );
       }
     }

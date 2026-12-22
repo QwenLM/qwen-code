@@ -2291,6 +2291,42 @@ globalThis.fetch = async (url) => {
     fs.copyFileSync(checksumsPath, path.join(cacheDir, 'SHASUMS256.txt'));
   };
 
+  // Offline without an explicitly named cache is refused before anything is
+  // read: the predictable tmp default must not be trusted silently. (The
+  // tarball list is valid here so that the run gets as far as the cache.)
+  fs.rmSync(fetchLog, { force: true });
+  const offlineNoCacheDir = {
+    ...offlineBase,
+    QWEN_DESKTOP_PTY_TARBALLS: stagedTarballs.join(path.delimiter),
+  };
+  delete offlineNoCacheDir.QWEN_DESKTOP_NODE_CACHE_DIR;
+  const offlineUnnamedCache = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineNoCacheDir,
+  });
+  assert.equal(offlineUnnamedCache.status, 1, offlineUnnamedCache.stderr);
+  assert.match(
+    offlineUnnamedCache.stderr,
+    /set QWEN_DESKTOP_NODE_CACHE_DIR to a prepared cache instead of falling back/,
+  );
+
+  // Offline without the tarball list: the actionable count message, not a
+  // TypeError from a missing value.
+  const offlineNoTarballs = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: offlineBase,
+  });
+  assert.equal(offlineNoTarballs.status, 1, offlineNoTarballs.stderr);
+  assert.match(
+    offlineNoTarballs.stderr,
+    /requires 2 PTY tarballs in QWEN_DESKTOP_PTY_TARBALLS, got 0/,
+  );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'refused offline runs must not fetch anything',
+  );
+
   // Fully populated stores: the whole runtime staging resolves offline, the
   // npm call runs with --offline, and the fetch log stays empty.
   fs.rmSync(fetchLog, { force: true });
@@ -2330,6 +2366,11 @@ globalThis.fetch = async (url) => {
   assert.equal(offlineNoList.status, 1, offlineNoList.stderr);
   assert.match(offlineNoList.stderr, /SHASUMS256\.txt is missing/);
   assert.match(offlineNoList.stderr, /QWEN_DESKTOP_NODE_CACHE_DIR/);
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the missing-list arm must not fetch anything',
+  );
 
   // Missing archive: names the cache and how to fill it.
   fs.copyFileSync(checksumsPath, path.join(cacheDir, 'SHASUMS256.txt'));
@@ -2341,6 +2382,11 @@ globalThis.fetch = async (url) => {
   );
   assert.equal(offlineNoArchive.status, 1, offlineNoArchive.stderr);
   assert.match(offlineNoArchive.stderr, /is missing from/);
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the missing-archive arm must not fetch anything',
+  );
 
   // Corrupt archive: reported as removed, not as missing.
   fs.writeFileSync(cachedArchivePath, 'corrupt bytes');
@@ -2352,6 +2398,11 @@ globalThis.fetch = async (url) => {
   assert.equal(offlineCorrupt.status, 1, offlineCorrupt.stderr);
   assert.match(offlineCorrupt.stderr, /failed checksum validation/);
   assert.equal(fs.existsSync(cachedArchivePath), false);
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the corrupt-archive arm must not fetch anything',
+  );
 
   // Foreign checksum list: the good archive must survive the failure.
   fs.copyFileSync(archivePath, cachedArchivePath);
@@ -2371,6 +2422,11 @@ globalThis.fetch = async (url) => {
     true,
     'a foreign checksum list must not delete a good archive',
   );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the foreign-list arm must not fetch anything',
+  );
 
   // PTY tarball validation: count and name/version against the pins.
   restoreCache();
@@ -2383,6 +2439,11 @@ globalThis.fetch = async (url) => {
   });
   assert.equal(offlineWrongCount.status, 1, offlineWrongCount.stderr);
   assert.match(offlineWrongCount.stderr, /requires 2 PTY tarballs/);
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the wrong-count arm must not fetch anything',
+  );
   const renamed = path.join(ptyTarballDir, '@lydell__node-pty-9.9.9.tgz');
   fs.renameSync(stagedTarballs[0], renamed);
   const offlineWrongVersion = spawnSync(process.execPath, [testScript], {
@@ -2397,8 +2458,122 @@ globalThis.fetch = async (url) => {
     offlineWrongVersion.stderr,
     /expects @lydell__node-pty-0\.0\.0-test\.tgz/,
   );
+  assert.equal(
+    fs.existsSync(fetchLog),
+    false,
+    'the wrong-version arm must not fetch anything',
+  );
   fs.renameSync(renamed, stagedTarballs[0]);
   restoreCache();
+
+  // Tarball paths are validated before npm sees them: a relative path, a
+  // missing file and an operand npm would parse as an option are each
+  // refused by name, and no npm call happens.
+  const npmLogBefore = fs.existsSync(npmLog)
+    ? fs.readFileSync(npmLog, 'utf8')
+    : '';
+  const tarballRelative = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: [
+        path.relative(process.cwd(), stagedTarballs[0]),
+        stagedTarballs[1],
+      ].join(path.delimiter),
+    },
+  });
+  assert.equal(tarballRelative.status, 1, tarballRelative.stderr);
+  assert.match(
+    tarballRelative.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[0\] must be the absolute path/,
+  );
+  const tarballElsewhere = path.join(
+    directory,
+    'elsewhere',
+    path.basename(stagedTarballs[0]),
+  );
+  const tarballMissing = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: [tarballElsewhere, stagedTarballs[1]].join(
+        path.delimiter,
+      ),
+    },
+  });
+  assert.equal(tarballMissing.status, 1, tarballMissing.stderr);
+  assert.match(
+    tarballMissing.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[0\] points at a missing file/,
+  );
+  // path.basename() hides a leading option; npm would not.
+  const tarballOption = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: [
+        `--prefix=${stagedTarballs[0]}`,
+        stagedTarballs[1],
+      ].join(path.delimiter),
+    },
+  });
+  assert.equal(tarballOption.status, 1, tarballOption.stderr);
+  assert.match(
+    tarballOption.stderr,
+    /QWEN_DESKTOP_PTY_TARBALLS\[0\] must be the absolute path/,
+  );
+  assert.equal(
+    fs.existsSync(npmLog) ? fs.readFileSync(npmLog, 'utf8') : '',
+    npmLogBefore,
+    'a rejected tarball list must not reach npm',
+  );
+
+  // The order of the tarball list does not matter.
+  fs.rmSync(fetchLog, { force: true });
+  const offlineReversed = spawnSync(process.execPath, [testScript], {
+    encoding: 'utf8',
+    env: {
+      ...offlineBase,
+      QWEN_DESKTOP_PTY_TARBALLS: [...stagedTarballs]
+        .reverse()
+        .join(path.delimiter),
+    },
+  });
+  assert.equal(offlineReversed.status, 0, offlineReversed.stderr);
+  assert.match(offlineReversed.stdout, /Using cached Node\.js runtime/);
+  assert.equal(fs.existsSync(fetchLog), false);
+
+  // A read-only prepared cache stays usable: a networked run warns instead
+  // of failing when it cannot refresh the cache, and a corrupt cached
+  // archive is reported rather than masked by a raw permission error.
+  // (chmod means nothing to root and little on Windows.)
+  if (process.platform !== 'win32' && process.getuid?.() !== 0) {
+    fs.chmodSync(cacheDir, 0o555);
+    try {
+      const readOnlyHit = spawnSync(process.execPath, [testScript], {
+        encoding: 'utf8',
+        env,
+      });
+      assert.equal(readOnlyHit.status, 0, readOnlyHit.stderr);
+      assert.match(readOnlyHit.stdout, /Using cached Node\.js runtime/);
+      assert.match(readOnlyHit.stderr, /Could not refresh the runtime cache/);
+      fs.chmodSync(cacheDir, 0o755);
+      fs.writeFileSync(cachedArchivePath, 'corrupt bytes');
+      fs.chmodSync(cacheDir, 0o555);
+      const readOnlyCorrupt = spawnSync(
+        process.execPath,
+        [testScript],
+        offlineArgs(),
+      );
+      assert.equal(readOnlyCorrupt.status, 1, readOnlyCorrupt.stderr);
+      assert.match(readOnlyCorrupt.stderr, /failed checksum validation/);
+      assert.match(readOnlyCorrupt.stderr, /could not be removed/);
+      assert.equal(fs.existsSync(cachedArchivePath), true);
+    } finally {
+      fs.chmodSync(cacheDir, 0o755);
+      restoreCache();
+    }
+  }
 
   // A target the repo pins nothing for must still produce a runtime: the
   // degrade arm fires on a dropped pin, not on an unknown target, and failing
