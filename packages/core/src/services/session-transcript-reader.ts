@@ -5947,18 +5947,8 @@ export class SessionTranscriptReader {
       runtimeBaseDir: this.storage.getRuntimeBaseDir(),
       allowPersistedIndexCache: this.allowPersistedIndexCache,
     };
-    if (
-      await canUseColdNativeSelect(
-        filePath,
-        fileIdentity,
-        stats.size,
-        lastUpdated,
-        this.allowPersistedIndexCache
-          ? this.storage.getRuntimeBaseDir()
-          : undefined,
-      )
-    ) {
-      const nativeResult = await tryReadRestoreProjectionWithRustSelect({
+    const tryNativeRestore = () =>
+      tryReadRestoreProjectionWithRustSelect({
         runtimeBaseDir:
           this.allowPersistedIndexCache &&
           process.env['QWEN_CODE_SERVE'] === '1'
@@ -5983,6 +5973,20 @@ export class SessionTranscriptReader {
         onSelectedLineRead: selectedLineReadHookForTest,
         ...makeNativeSelectErrorFactories(),
       });
+    let triedNativeRestore = false;
+    if (
+      await canUseColdNativeSelect(
+        filePath,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+        this.allowPersistedIndexCache
+          ? this.storage.getRuntimeBaseDir()
+          : undefined,
+      )
+    ) {
+      triedNativeRestore = true;
+      const nativeResult = await tryNativeRestore();
       if (nativeResult.kind === 'ok') {
         if (nativeResult.projection !== undefined) {
           noteColdNativeRestoreAndWarm(indexBase, INDEX_CACHE_TTL_MS, (p) =>
@@ -5992,6 +5996,20 @@ export class SessionTranscriptReader {
         return nativeResult.projection;
       }
     }
+    const nowBeforeIndex = Date.now();
+    const cachedBeforeIndex = indexCache.get(
+      makeCacheKey(filePath, fileIdentity, stats.size, lastUpdated),
+    );
+    const divertedFromNative =
+      !triedNativeRestore &&
+      (hasColdNativeSelectAccess(filePath, fileIdentity, nowBeforeIndex) ||
+        Boolean(
+          cachedBeforeIndex &&
+            cachedBeforeIndex.expiresAt > nowBeforeIndex &&
+            cachedBeforeIndex.value === undefined &&
+            cachedBeforeIndex.pending !== undefined &&
+            !cachedBeforeIndex.task?.aborted(),
+        ));
     let index: TranscriptIndex;
     const indexStartedAt = performance.now();
     try {
@@ -6017,6 +6035,20 @@ export class SessionTranscriptReader {
           )
         ) {
           return undefined;
+        }
+      }
+      // If a cold access marker or in-flight warm diverted this restore away
+      // from native selection and the index build exceeded its budget, recover
+      // once via bounded native selection without re-warming.
+      if (
+        divertedFromNative &&
+        isIndexBudgetRefusal(error) &&
+        stats.size <= SESSION_TRANSCRIPT_MAX_INDEX_BYTES &&
+        isNativeTranscriptSelectEligible(stats.size)
+      ) {
+        const nativeFallback = await tryNativeRestore();
+        if (nativeFallback.kind === 'ok') {
+          return nativeFallback.projection;
         }
       }
       throw error;

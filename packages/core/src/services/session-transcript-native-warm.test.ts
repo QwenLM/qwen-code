@@ -564,6 +564,73 @@ describe.skipIf(!resolveSessionScanner() || isRustTranscriptSelectDisabled())(
       });
     });
 
+    it('recovers a diverted restore natively after a cold page read when the index exceeds its hard budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000009';
+      const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 30));
+      const stats = await fs.stat(filePath);
+      const identity = { dev: stats.dev, ino: stats.ino };
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+
+      const page = await reader.readPage(sid, {
+        direction: 'backward',
+        limit: 6,
+      });
+      expect(page.records).toHaveLength(6);
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(true);
+
+      // Diverted by the cold page access marker: index build exceeds hard
+      // budget, clears the marker, and falls back once to native restore.
+      const restore = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(restore?.replay?.records).toHaveLength(6);
+      expect(hasColdNativeSelectAccess(filePath, identity)).toBe(false);
+
+      // A second restore also succeeds cleanly without pinning or caching.
+      const restore2 = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(restore2?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      expect(events.map((e) => e.op)).toEqual(['page', 'restore', 'restore']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+    });
+
+    it('recovers a restore that joins an in-flight warm refused by the index hard budget', async () => {
+      const sid = '21840000-0000-4000-8000-000000000010';
+      await writeTranscript(sid, makeTranscriptLines(sid, 30));
+
+      const events: NativeTranscriptSelectModeEvent[] = [];
+      setNativeTranscriptSelectModeHookForTest((e) => events.push(e));
+      setSessionTranscriptMaxIndexEstimateBytesForTest(1024);
+
+      const first = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(first?.replay?.records).toHaveLength(6);
+
+      // Immediately start a second restore before flushing the background warm
+      // so it joins the pending warm entry that exceeds the hard budget.
+      const second = await reader.readRestoreProjection(sid, {
+        replay: { kind: 'recent', limit: 6, hideInheritedHistory: false },
+      });
+      expect(second?.replay?.records).toHaveLength(6);
+      await flushColdNativeIndexWarmsForTest();
+
+      expect(events.map((e) => e.op)).toEqual(['restore', 'restore']);
+      expect(getSessionTranscriptIndexCacheStatsForTest()).toEqual({
+        entries: 0,
+        byteSize: 0,
+      });
+    });
+
     it('unpins a diverted read from the index path once the build was refused', async () => {
       const sid = '21840000-0000-4000-8000-000000000008';
       const filePath = await writeTranscript(sid, makeTranscriptLines(sid, 30));
