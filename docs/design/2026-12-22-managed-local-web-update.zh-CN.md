@@ -21,7 +21,7 @@
 1. 同时为 **双轨 `qwen serve --managed`** 和 **纯 `--managed-only`（`qwen serve --managed --managed-only`）**（含 `qwen daemon start --managed [--managed-only]`）补齐 Web Shell 一键更新与手动检查/准备能力。
 2. 原地 `execve` 替换进程前，按序优雅关闭整棵 Managed Local 进程树（前门网关、托管通道、Hosted Harness、Java 控制面、H2 文件锁与发现记录），保持 PID、监听端口、Bearer Token 与 MySQL 凭据不变。
 3. 在重放的 `argv` 中剥离一次性启动参数（`--reset-local-storage`、`--no-reset-local-storage`、`--open`、`--open-with-auth`、`--token`、`--managed-db-password`），确保更新重启绝不会触发本地存储归档复位、不会意外弹出浏览器标签页、也不会把凭据留在命令行上。
-4. 保护同置完整包（`qwen-code-managed-local-<target>`，macOS/Linux 为 `.tar.gz`、Windows 为 `.zip`，`runtime.source === 'colocated'`）与显式指定的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`（`runtime.source === 'explicit'`），避免普通 standalone 更新覆盖内置 JRE/Runtime：仍上报新版本可用，但返回 `canInstall: false` 及明确的手动更新指令。
+4. 保护同置完整包（`qwen-code-managed-local-<target>.tar.gz`，仅原生 macOS/Linux，`runtime.source === 'colocated'`）、显式指定的 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`（`runtime.source === 'explicit'`）以及依赖预装 JRE 的已安装运行时（`runtime.source === 'installed'` 且 `javaSource !== 'system'`），避免自动更新后无法启动：仍上报新版本可用，但返回 `canInstall: false` 及明确的手动更新指令。
 5. 保持外部独立部署 `--managed-web-config` 与嵌入式 `managed-host` 宿主完全不受影响：对 `/daemon/update*` 零请求、`managed-host.tsx` 保持零 daemon 运行时依赖、与外部 systemd 升级开关（`enableDeploymentUpgrade`）完全隔离。
 
 ### 非目标
@@ -34,36 +34,37 @@
 
 ### 1. 多进程优雅停机与 `execve` 原地重启
 
-- `packages/cli/src/serve/daemon-update-restart.ts`：
+- `packages/serve/src/daemon-update-restart.ts`：
   - 在重放参数过滤中剥离 `--reset-local-storage` 与 `--no-reset-local-storage`，避免更新重启时误重放一次性存储复位参数。
   - 从重放 `argv` 中剥离 `--managed-db-password`，并新增 `managedLocalDbPassword?: string` 选项；传入时改由 `execve` 环境变量 `QWEN_MANAGED_LOCAL_DB_PASSWORD` 传递并移除 `QWEN_MANAGED_LOCAL_DB_PASSWORD_FILE`（维持 CLI 优先级且不在重启后的 `argv` 暴露明文密码）。
-- `packages/cli/src/serve/managed-local-serve.ts`：
+- `packages/serve/src/managed-local-serve.ts`：
   - 新增可选参数 `deps?: ManagedLocalServeDeps`（`updateRestartArgv`、`restartForUpdate`）；`packages/cli/src/commands/serve.ts` 传入 `{ updateRestartArgv: process.argv.slice(2) }`。
   - 为 `shutdown()` 增加 `{ finishProcess?: boolean }`（默认 `true`）。当 `finishProcess: false` 时，完成前门排空、通道停止、后台任务取消、Hosted Harness 与 Java 顺序关闭、信号监听移除、`<dataDir>/.lock` 释放以及脱敏数据库环境变量还原，**但不 resolve `handle.finished`**（防止 `commands/serve.ts` 抢在 `process.execve` 之前执行 `process.exit(0)`）。
   - 仅在传入 `execve` 的重启环境变量中合回 `scrubbedDatabaseEnv`（绝不泄漏给子进程）。
   - 若关闭前门遇到 worktree retention flush 错误（或监听仍未关闭），在停止子进程与释放数据目录锁之前中止本次更新重启，保持服务存活并回传错误。
   - 包裹重启器：若完成停机后 `execve` 本身抛错，兜底调用 `finish(1)`，避免进程永久挂起。
-- `packages/cli/src/serve/run-qwen-serve.ts`、`server.ts`、`daemon-maintenance.ts`：
+- `packages/serve/src/run-qwen-serve.ts`、`server.ts`、`daemon-maintenance.ts`：
   - 支持调用方（`runManagedLocalServe`）注入自定义 `restartForUpdate` 回调与可选 `daemonUpdateManualOnlyInstructions` 钩子并透传至 `registerDaemonUpdateRoutes`。
 
 ### 2. 同置完整包与显式 Runtime 保护
 
-- `packages/cli/src/serve/managed-local-runtime.ts`：
+- `packages/serve/src/managed-local-runtime.ts`：
   - 在 `ManagedLocalRuntime` 上暴露 `source?: 'explicit' | 'colocated' | 'installed' | 'fallback'`。
-- `packages/cli/src/serve/routes/daemon-update.ts`：
+- `packages/serve/src/routes/daemon-update.ts`：
   - 在 `UpdateRouteDeps` 新增可选 `manualOnlyInstructions?: (latestVersion: string) => readonly string[]` 与 `isolated?: boolean`。
   - 提供 `manualOnlyInstructions` 时，`GET /daemon/update` 仍执行版本检查并遵守 `general.enableAutoUpdate`，但返回 `canInstall: false` 及指定的手动说明，不触发 standalone/npm 覆盖下载。
-  - `managed-local-serve.ts` 对 `runtime.source === 'colocated'`（防止用不含 JRE 的标准 standalone 包覆盖同置完整包）与 `runtime.source === 'explicit'`（用户显式锁定了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`）注入 `manualOnlyInstructions`。
+  - `managed-local-serve.ts` 对 `runtime.source === 'colocated'`（防止用不含 JRE 的标准 standalone 包覆盖同置完整包）、`runtime.source === 'explicit'`（用户显式锁定了 `QWEN_MANAGED_LOCAL_RUNTIME_DIR`）以及 `runtimeMetadata.javaSource !== 'system'` 的已安装运行时（避免新版 CLI 在安装运行时前强依赖系统 Java 21 而导致更新后停服）注入 `manualOnlyInstructions`。
+  - 后台 `qwen daemon` 启动（`buildDaemonStartEnv`）会在 `cli-entry.js` 的 realpath 与 `QWEN_CODE_MANAGED_NPM_PIN.bootstrap` 一致时把已验证的启动器恢复进子进程环境，使双轨与 `--managed-only` 的托管 npm 后台实例都能继续解析启动器以支持一键更新。
 
 ### 3. 纯 `--managed-only` 网关接线
 
-- `packages/cli/src/serve/managed-local-gateway.ts`：
+- `packages/serve/src/managed-local-gateway.ts`：
   - 创建 HTTP/HTTPS 监听后调用 `tagListener(server, { kind: 'primary' })`，使 `createPrimaryRuntimeCredentialGate` 显式校验主监听身份。
   - 仅对 `/daemon/update` 路由作用域挂载 `express.json({ limit: '16kb' })`（带 400 JSON 语法错误处理），保持 `mountManagedLocalWeb` 的原始字节体 HMAC 代理路径不受影响。
   - 注册 `registerDaemonUpdateRoutes(app, { ..., isolated: true, mutate: createMutationGate({ tokenConfigured: true, requireAuth: true }) })`——进程全局路由，受主监听 + 主运行时凭据 + 变更门控保护。
   - 运行期间持有 `ensureManagedNpmVersionLease()`，普通停机时执行 `app.locals.cleanupDaemonUpdate` 清理未激活暂存文件。
   - 当配置了 `restartForUpdate` 时，在 `/capabilities` 中公布 `features: ['daemon_update']`，并向 `mountManagedLocalWeb` 传入 `localUpdateAvailable: true`。
-- `packages/cli/src/serve/managed-local-web.ts`：
+- `packages/serve/src/managed-local-web.ts`：
   - 仅在 `options.managedOnly && options.localUpdateAvailable` 同时为真时，在 `/managed/boot` 下发 `localUpdateAvailable: true`。外部 `--managed-web-config`（`managed-web-serve.ts`）绝不下发该字段。
 
 ### 4. 双模式 Web Shell 界面

@@ -832,8 +832,39 @@ export function buildDaemonStartEnv(
       child[key] = resolved;
     }
   }
+  restoreVerifiedManagedNpmLauncher(env, child);
   if (token) child['QWEN_SERVER_TOKEN'] = token;
   return child;
+}
+
+function restoreVerifiedManagedNpmLauncher(
+  parent: NodeJS.ProcessEnv,
+  child: NodeJS.ProcessEnv,
+): void {
+  const cliEntry = parent['QWEN_CODE_CLI'];
+  const rawPin = parent['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (!cliEntry || !rawPin) return;
+  try {
+    const pin: unknown = JSON.parse(rawPin);
+    if (
+      typeof pin !== 'object' ||
+      pin === null ||
+      !('bootstrap' in pin) ||
+      typeof pin.bootstrap !== 'string'
+    ) {
+      return;
+    }
+    const resolvedEntry = fs.realpathSync(cliEntry);
+    if (
+      path.basename(resolvedEntry) !== 'cli-entry.js' ||
+      resolvedEntry !== fs.realpathSync(pin.bootstrap)
+    ) {
+      return;
+    }
+    child['QWEN_CODE_CLI'] = resolvedEntry;
+  } catch {
+    // Leave QWEN_CODE_CLI dropped when it cannot be verified as the npm launcher.
+  }
 }
 
 /**

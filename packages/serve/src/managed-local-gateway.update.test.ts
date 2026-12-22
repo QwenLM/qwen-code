@@ -10,11 +10,11 @@ import {
   type Server as HttpServer,
   type ServerResponse,
 } from 'node:http';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setServeHost } from '@qwen-code/serve/host.js';
+import { setServeHost } from './host.js';
 import express from 'express';
 import request from 'supertest';
 import {
@@ -56,7 +56,9 @@ describe('managed-local pure gateway self-update routes', () => {
     vi.clearAllMocks();
     lastJavaBody = '';
     lastJavaSignature = '';
-    rootDir = await mkdtemp(path.join(tmpdir(), 'managed-local-gw-update-'));
+    rootDir = await realpath(
+      await mkdtemp(path.join(tmpdir(), 'managed-local-gw-update-')),
+    );
     webShellDir = path.join(rootDir, 'web-shell');
     dataDir = path.join(rootDir, 'data');
     discoveryDir = path.join(rootDir, 'discovery');
@@ -230,6 +232,9 @@ describe('managed-local pure gateway self-update routes', () => {
       body: '{not-json',
     });
     expect(badJson.status).toBe(400);
+    expect(await badJson.json()).toEqual({
+      error: 'Invalid JSON request body',
+    });
 
     const extraParams = await fetch(`${gateway.url}/daemon/update/prepare`, {
       method: 'POST',
@@ -237,6 +242,16 @@ describe('managed-local pure gateway self-update routes', () => {
       body: JSON.stringify({ force: true }),
     });
     expect(extraParams.status).toBe(400);
+
+    const oversized = await fetch(`${gateway.url}/daemon/update/prepare`, {
+      method: 'POST',
+      headers: { ...auth, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ padding: 'x'.repeat(17 * 1024) }),
+    });
+    expect(oversized.status).toBe(413);
+    expect(await oversized.json()).toEqual({
+      error: 'Request body too large',
+    });
 
     // Scoped JSON parser does not break raw-body HMAC signing for Managed APIs.
     const rawPayload = '{"hello": "raw-whitespace-preserved"}';

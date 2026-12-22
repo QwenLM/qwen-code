@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   spawn: vi.fn(),
   openState: vi.fn(),
   resolveRuntime: vi.fn(),
+  readRuntimeMetadata: vi.fn(),
   startWeb: vi.fn(),
   startGateway: vi.fn(),
   loadModels: vi.fn(),
@@ -39,7 +40,7 @@ vi.mock('node:child_process', async (importOriginal) => ({
 }));
 vi.mock('./managed-local-runtime.js', () => ({
   resolveManagedLocalRuntime: mocks.resolveRuntime,
-  readManagedLocalRuntimeMetadata: async () => ({}),
+  readManagedLocalRuntimeMetadata: mocks.readRuntimeMetadata,
 }));
 vi.mock('./managed-local-state.js', () => ({
   openManagedLocalState: mocks.openState,
@@ -74,7 +75,7 @@ vi.mock('./run-qwen-serve.js', async () => {
 vi.mock('./web-shell-resolver.js', () => ({
   resolveWebShellDir: () => '/package/web-shell',
 }));
-vi.mock('@qwen-code/serve/support/utils/stdioHelpers.js', () => ({
+vi.mock('./support/utils/stdioHelpers.js', () => ({
   writeStdoutLine: vi.fn(),
   writeStderrLine: vi.fn(),
 }));
@@ -118,6 +119,7 @@ describe('runManagedLocalServe update restart wiring', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    vi.spyOn(os, 'platform').mockReturnValue('darwin');
     tempDir = await mkdtemp(path.join(os.tmpdir(), 'managed-local-upd-'));
     dataDir = path.join(tempDir, 'data');
     launcherFile = path.join(tempDir, 'cli.js');
@@ -140,6 +142,7 @@ describe('runManagedLocalServe update restart wiring', () => {
       cliEntry: launcherFile,
       source: 'installed' satisfies ManagedLocalRuntimeSource,
     });
+    mocks.readRuntimeMetadata.mockResolvedValue({ javaSource: 'system' });
 
     let nextPid = 41000;
     mocks.spawn.mockImplementation((_command, _args, spawnOptions) => {
@@ -291,6 +294,81 @@ describe('runManagedLocalServe update restart wiring', () => {
     // Crucial: finished must NOT resolve before execve replaces the process.
     await new Promise((resolve) => setImmediate(resolve));
     expect(finishedSettled).toBe(false);
+  });
+
+  it.each([false, true] as const)(
+    'requires manual update when an installed runtime relies on a bundled Java runtime (managedOnly=%s)',
+    async (managedOnly) => {
+      mocks.readRuntimeMetadata.mockResolvedValue({ javaSource: 'bundled' });
+      const handle = await runManagedLocalServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          dataDirectory: dataDir,
+          ...(managedOnly ? { managedOnly: true } : {}),
+        },
+        {
+          updateRestartArgv: [
+            'serve',
+            '--managed',
+            ...(managedOnly ? ['--managed-only'] : []),
+            '--port',
+            '0',
+          ],
+        },
+      );
+
+      const updateDeps = (
+        managedOnly
+          ? mocks.startGateway.mock.calls[0]![0]
+          : mocks.startWeb.mock.calls[0]![1]
+      ) as {
+        daemonUpdateManualOnlyInstructions?: (
+          version: string,
+        ) => readonly string[];
+      };
+      expect(updateDeps.daemonUpdateManualOnlyInstructions).toBeTypeOf(
+        'function',
+      );
+      const lines = updateDeps.daemonUpdateManualOnlyInstructions!('0.32.0');
+      expect(lines[0]).toContain('Java 21');
+      expect(lines[0]).toContain('0.32.0');
+      expect(lines[0]).toContain(
+        managedOnly
+          ? 'qwen serve --managed --managed-only'
+          : 'qwen serve --managed',
+      );
+      await handle.close();
+      expect(await handle.finished).toBe(0);
+    },
+  );
+
+  it('keeps automatic updates available for a fallback cached runtime with system Java', async () => {
+    mocks.resolveRuntime.mockResolvedValue({
+      java: '/usr/bin/java',
+      serverJar: '/opt/server.jar',
+      cliEntry: launcherFile,
+      source: 'fallback' satisfies ManagedLocalRuntimeSource,
+    });
+    const handle = await runManagedLocalServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        dataDirectory: dataDir,
+        managedOnly: true,
+      },
+      {
+        updateRestartArgv: ['serve', '--managed', '--managed-only'],
+      },
+    );
+    const gatewayOptions = mocks.startGateway.mock.calls[0]![0] as {
+      daemonUpdateManualOnlyInstructions?: unknown;
+      restartForUpdate?: unknown;
+    };
+    expect(gatewayOptions.restartForUpdate).toBeTypeOf('function');
+    expect(gatewayOptions.daemonUpdateManualOnlyInstructions).toBeUndefined();
+    await handle.close();
+    expect(await handle.finished).toBe(0);
   });
 
   it('passes --managed-db-password to the restarter via exec env instead of replayed argv', async () => {
@@ -503,7 +581,6 @@ describe('runManagedLocalServe update restart wiring', () => {
   it.each([
     ['linux', 'x64', 'qwen-code-managed-local-linux-x64.tar.gz'],
     ['darwin', 'arm64', 'qwen-code-managed-local-darwin-arm64.tar.gz'],
-    ['win32', 'x64', 'qwen-code-managed-local-win-x64.zip'],
   ])(
     'names the standalone artifact for %s/%s as %s',
     (platform, arch, expected) => {

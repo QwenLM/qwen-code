@@ -54,6 +54,7 @@ import {
   readManagedLocalRuntimeMetadata,
   resolveManagedLocalRuntime,
   type ManagedLocalRuntime,
+  type ManagedLocalRuntimeMetadata,
   type ManagedLocalRuntimeSource,
 } from './managed-local-runtime.js';
 import {
@@ -370,14 +371,13 @@ export function managedLocalStandaloneArtifactName(
   platform: NodeJS.Platform = process.platform,
   arch: string = process.arch,
 ): string {
-  const targetPlatform = platform === 'win32' ? 'win' : platform;
-  const extension = platform === 'win32' ? 'zip' : 'tar.gz';
-  return `qwen-code-managed-local-${targetPlatform}-${arch}.${extension}`;
+  return `qwen-code-managed-local-${platform}-${arch}.tar.gz`;
 }
 
 function buildManagedLocalManualUpdateInstructions(
   source: ManagedLocalRuntimeSource | undefined,
   managedOnly: boolean | undefined,
+  javaSource: 'bundled' | 'system' | undefined,
 ): ((latestVersion: string) => readonly string[]) | undefined {
   const restartCmd = managedOnly
     ? 'qwen serve --managed --managed-only'
@@ -390,6 +390,14 @@ function buildManagedLocalManualUpdateInstructions(
   if (source === 'explicit') {
     return (latestVersion: string) => [
       `Update Qwen Code to v${latestVersion}, point QWEN_MANAGED_LOCAL_RUNTIME_DIR at a matching runtime build, then restart ${restartCmd}.`,
+    ];
+  }
+  // An installed runtime that runs on a bundled JRE may have no system Java 21.
+  // The next CLI would have to resolve system Java before installing its runtime
+  // and could fail to start after an automatic update.
+  if (source === 'installed' && javaSource !== 'system') {
+    return (latestVersion: string) => [
+      `This instance relies on a bundled Java runtime. Install Java 21 or preinstall the matching Managed runtime for v${latestVersion}, then update Qwen Code and restart ${restartCmd}.`,
     ];
   }
   return undefined;
@@ -969,7 +977,7 @@ export async function runManagedLocalServe(
     }
     const runtimeMetadataPromise = readManagedLocalRuntimeMetadata(
       runtime,
-    ).catch(() => ({}));
+    ).catch((): Partial<ManagedLocalRuntimeMetadata> => ({}));
     try {
       await waitForJavaReadiness();
     } catch (error) {
@@ -1257,6 +1265,7 @@ export async function runManagedLocalServe(
       buildManagedLocalManualUpdateInstructions(
         runtime.source,
         options.managedOnly,
+        runtimeMetadata.javaSource,
       );
     let restartForUpdate: ((launcher: string) => Promise<void>) | undefined =
       deps.restartForUpdate;
