@@ -491,6 +491,31 @@ describe('bindManagedLocalChannelWorkspaces', () => {
       }),
     ).rejects.toThrow(/workspace admission for "\/real\/repo" failed \(400\)/u);
 
+    // Valid JSON whose prose merely mentions the code must not be treated as a
+    // structured invalid_local_directory error (strict-JSON branch, S1).
+    await expect(
+      bindManagedLocalChannelWorkspaces({
+        ...base,
+        fetchImpl: vi.fn<typeof fetch>(
+          async () =>
+            new Response(
+              JSON.stringify({
+                message: 'saw invalid_local_directory elsewhere',
+              }),
+              { status: 400, headers: { 'content-type': 'application/json' } },
+            ),
+        ),
+        channels: [
+          {
+            name: 'c-prose',
+            type: 'feishu',
+            cwd: '/real/repo',
+            explicitCwd: false,
+          },
+        ],
+      }),
+    ).rejects.toThrow(/workspace admission for "\/real\/repo" failed \(400\)/u);
+
     await expect(
       bindManagedLocalChannelWorkspaces({
         ...base,
@@ -575,6 +600,7 @@ describe('channel child args, env scrubbing, and supervision', () => {
         password: 'secret-custom',
         displayTarget: '127.0.0.1:3306/qwen',
         passwordEnvName: 'CUSTOM_DB_SECRET',
+        passwordSourceConfigured: true,
       },
     );
     expect(env['QWEN_HOME']).toBe('/Users/alice/.qwen');

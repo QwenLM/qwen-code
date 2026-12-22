@@ -302,8 +302,11 @@ qwen daemon restart --port 4170
   binding is only on disk would restart with an omitted password rather than an
   explicit empty password source, the recorded data directory is a symlink or
   non-directory, the resolved password contains NUL bytes, or its recorded
-  storage metadata is corrupt or belongs to H2), refuses HTTPS instances, refuses self-terminating restarts invoked from inside a shell hosted by that daemon, and does not replay `--allow-origin` or `--channel` (`daemon start` does not support `--channel`). `daemon logs --source server|harness` rejects symlinked directories
-  or log files.
+  storage metadata is corrupt or belongs to H2), refuses HTTPS instances,
+  refuses self-terminating restarts invoked from inside a shell hosted by that
+  daemon, and does not replay `--allow-origin` or `--channel` (`daemon start`
+  does not support `--channel`). `daemon logs --source server|harness` rejects
+  symlinked directories or log files.
 
 ## Workspaces and persistent data
 
