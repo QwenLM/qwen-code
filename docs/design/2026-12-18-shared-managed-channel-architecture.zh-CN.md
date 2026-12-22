@@ -92,5 +92,5 @@ Legacy Daemon 路径（`ChannelBase`）与生产 Managed Agent H5 路径的编�
 
 ## 后续工作
 
-1. 全部双向平台包均已抽出零 `ChannelBase` 依赖的共享 `<platform>-protocol.ts` 并接入 `ManagedChannelDriver` 与 `qwen channel managed <name>`；`generic-webhook` 为纯出站通道，应留在双向 Managed 运行时之外。
+1. 已无待接入的平台包：`gitlab` 与 `telegram` 是最后两个，全部已启用适配器现均运行在 `ManagedChannelDriver` 之上并由 `qwen channel managed <name>` 分发；`generic-webhook` 为纯出站通道，应留在双向 Managed 运行时之外。
 2. 针对单机本地模式 `qwen serve --managed`，评估接入 best-effort `ManagedChannelBridge` 或与 `channel-worker` 监督器融合的方案。

@@ -421,7 +421,14 @@ describe('unified `qwen channel managed <name>` dispatcher', () => {
 
   it('rejects channel types that are not enabled on the managed path', async () => {
     mocks.parseConfiguredChannels.mockResolvedValueOnce([
-      { name: 'hooks', config: { type: 'generic-webhook', cwd: '/workspace' } },
+      {
+        name: 'hooks',
+        config: {
+          type: 'generic-webhook',
+          webhookUrl: 'https://example.com/hook',
+          cwd: '/workspace',
+        },
+      },
     ]);
     await expect(handler(argv('hooks'))).rejects.toThrow(
       /not enabled on the managed path.*email, dingtalk, github, wecom, feishu, weixin, qq, gitlab, dws, telegram/,

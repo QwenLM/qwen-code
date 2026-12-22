@@ -92,5 +92,5 @@ Each channel package places protocol constants, URL/config validation, markdown 
 
 ## Follow-up Work
 
-1. Every bidirectional platform package now has a shared protocol/client module wired to `ManagedChannelDriver` and `qwen channel managed <name>`; `generic-webhook` is outbound-only and should stay outside the bidirectional managed runtime.
+1. No platform package remains to onboard: `gitlab` and `telegram` were the last two, and every enabled adapter now runs on `ManagedChannelDriver` behind `qwen channel managed <name>`; `generic-webhook` is outbound-only and should stay outside the bidirectional managed runtime.
 2. Evaluate a best-effort `ManagedChannelBridge` or worker supervisor integration for local single-host `qwen serve --managed`.
