@@ -160,7 +160,7 @@ function SessionModelHistory({
           className="pointer-coarse:min-h-11 pointer-coarse:min-w-11 shrink-0 px-2 aria-disabled:opacity-50"
           disabled={backBlocked && !keepFocusable}
           aria-disabled={backBlocked || undefined}
-          title={t('model.backHint')}
+          title={available ? t('model.backHint') : undefined}
           onClick={() => {
             if (backBlocked || !target) return;
             if (onBack(target) !== false) picker.dismiss?.();
@@ -183,7 +183,7 @@ function SessionModelHistory({
               <li className="flex items-baseline justify-between gap-2" key={i}>
                 <bdi className="break-all">
                   {labels[i]}
-                  {!models.some((model) => model.id === id) &&
+                  {models.filter((model) => model.id === id).length !== 1 &&
                     ` · ${t('model.historyUnavailable')}`}
                 </bdi>
                 {at !== undefined && Number.isFinite(at) && (
@@ -205,6 +205,38 @@ type DaemonModelHistoryConnection = Pick<
   'status' | 'sessionId' | 'currentModel' | 'context'
 >;
 
+function parseDaemonModelHistoryRows(
+  connection: DaemonModelHistoryConnection,
+  keepStaleTail: boolean,
+): { rows: Entry[]; tailMatches: boolean } | undefined {
+  const { context, sessionId, currentModel } = connection;
+  if (
+    !sessionId ||
+    !context ||
+    context.sessionId !== sessionId ||
+    !currentModel
+  )
+    return undefined;
+  const state = context.state.models as
+    | { _meta?: { modelHistory?: unknown } }
+    | undefined;
+  const history = state?._meta?.modelHistory;
+  if (!Array.isArray(history) || history.length < 2) return undefined;
+  const rows: Entry[] = [];
+  for (const item of history.slice(-20)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      return undefined;
+    const { id, at } = item as Record<string, unknown>;
+    rows.push({
+      id: typeof id === 'string' ? id : undefined,
+      at: typeof at === 'string' ? Date.parse(at) : undefined,
+    });
+  }
+  const tailMatches = rows[rows.length - 1]?.id === currentModel;
+  if (!tailMatches && !keepStaleTail) return undefined;
+  return { rows, tailMatches };
+}
+
 export function DaemonModelHistory({
   connection,
   models,
@@ -215,41 +247,19 @@ export function DaemonModelHistory({
   models: readonly { id: string; label?: string }[];
   keepStaleTail?: boolean;
 }) {
-  const { context, sessionId, currentModel } = connection;
-  if (
-    !sessionId ||
-    !context ||
-    context.sessionId !== sessionId ||
-    !currentModel
-  )
-    return null;
-  const state = context.state.models as
-    | { _meta?: { modelHistory?: unknown } }
-    | undefined;
-  const history = state?._meta?.modelHistory;
-  if (!Array.isArray(history)) return null;
-  const rows: Entry[] = [];
-  for (const item of history.slice(-20)) {
-    if (!item || typeof item !== 'object') return null;
-    const { id, at } = item as Record<string, unknown>;
-    rows.push({
-      id: typeof id === 'string' ? id : undefined,
-      at: typeof at === 'string' ? Date.parse(at) : undefined,
-    });
-  }
-  const tailMatches = rows[rows.length - 1]?.id === currentModel;
-  if (!tailMatches && !keepStaleTail) return null;
+  const parsed = parseDaemonModelHistoryRows(connection, keepStaleTail);
+  if (!parsed) return null;
   return (
     <SessionModelHistory
       {...controls}
       disabled={
         Boolean(controls.disabled) ||
         connection.status !== 'connected' ||
-        !tailMatches
+        !parsed.tailMatches
       }
       softDisabled={keepStaleTail}
       models={models}
-      rows={rows}
+      rows={parsed.rows}
     />
   );
 }
@@ -274,35 +284,24 @@ export function useDaemonModelHistoryElement({
   const { status, sessionId, currentModel, context } = connection;
   const contextSessionId = context?.sessionId;
   const contextModels = context?.state.models;
-  const rawHistory = (
-    contextModels as { _meta?: { modelHistory?: unknown } } | undefined
-  )?._meta?.modelHistory;
-  const hasHistory = Array.isArray(rawHistory) && rawHistory.length >= 2;
   return useMemo(() => {
-    if (
-      !sessionKey ||
-      !sessionId ||
-      !currentModel ||
-      !contextSessionId ||
-      contextSessionId !== sessionId ||
-      !hasHistory
-    ) {
-      return undefined;
-    }
+    if (!sessionKey || !sessionId || !contextSessionId) return undefined;
+    const slice: DaemonModelHistoryConnection = {
+      status,
+      sessionId,
+      currentModel,
+      context: {
+        v: 1,
+        sessionId: contextSessionId,
+        workspaceCwd: '',
+        state: { models: contextModels },
+      },
+    };
+    if (!parseDaemonModelHistoryRows(slice, keepStaleTail)) return undefined;
     return (
       <DaemonModelHistory
         key={sessionKey}
-        connection={{
-          status,
-          sessionId,
-          currentModel,
-          context: {
-            v: 1,
-            sessionId: contextSessionId,
-            workspaceCwd: '',
-            state: { models: contextModels },
-          },
-        }}
+        connection={slice}
         models={models}
         keepStaleTail={keepStaleTail}
         disabled={disabled}
@@ -328,13 +327,50 @@ export function useDaemonModelHistoryElement({
     currentModel,
     contextSessionId,
     contextModels,
-    hasHistory,
     models,
     keepStaleTail,
     disabled,
     connectionRef,
     onSelectModel,
   ]);
+}
+
+function buildManagedModelHistoryRows(
+  sessionId: string,
+  observed: readonly ManagedModelSelection[],
+  events: readonly ManagedAgentSessionEvent[],
+  selection?: ManagedModelSelection,
+): Entry[] {
+  if (!selection?.modelId) return [];
+  const revisions = new Map<number, Entry>();
+  for (const { modelId, revision } of observed)
+    revisions.set(revision, { id: modelId });
+  for (const event of events) {
+    if (event.sessionId !== sessionId || event.type !== 'context_changed')
+      continue;
+    const data = event.data as Record<string, unknown> | undefined;
+    const revision = data?.['revision'];
+    const id = data?.['modelId'];
+    if (
+      data?.['modelChanged'] === true &&
+      typeof revision === 'number' &&
+      revision <= selection.revision &&
+      revision > selection.revision - 20 &&
+      typeof id === 'string'
+    )
+      revisions.set(revision, { id, at: event.at });
+  }
+  if (!revisions.has(selection.revision)) {
+    revisions.set(selection.revision, { id: selection.modelId });
+  }
+  if (revisions.get(selection.revision)?.id !== selection.modelId) return [];
+  const rows: Entry[] = [];
+  for (let i = selection.revision; i >= 0 && i > selection.revision - 20; i--) {
+    const row = revisions.get(i);
+    if (!row) break;
+    if (rows[0]?.id !== row.id) rows.unshift(row);
+  }
+  return rows;
 }
 
 export function ManagedModelHistory({
@@ -358,49 +394,64 @@ export function ManagedModelHistory({
     observedProp ? undefined : selection,
   );
   const observed = observedProp ?? localObserved;
-  const revisions = useMemo(() => {
-    const result = new Map<number, Entry>();
-    for (const { modelId, revision } of observed)
-      result.set(revision, { id: modelId });
-    for (const event of events) {
-      if (event.sessionId !== sessionId || event.type !== 'context_changed')
-        continue;
-      const data = event.data as Record<string, unknown> | undefined;
-      const revision = data?.['revision'];
-      const id = data?.['modelId'];
-      if (
-        data?.['modelChanged'] === true &&
-        typeof revision === 'number' &&
-        selection &&
-        revision <= selection.revision &&
-        revision > selection.revision - 20 &&
-        typeof id === 'string'
-      )
-        result.set(revision, { id, at: event.at });
-    }
-    if (selection?.modelId && !result.has(selection.revision)) {
-      result.set(selection.revision, { id: selection.modelId });
-    }
-    return result;
-  }, [sessionId, observed, events, selection]);
-  if (
-    !selection?.modelId ||
-    !models ||
-    revisions.get(selection.revision)?.id !== selection.modelId
-  )
-    return null;
-  const rows: Entry[] = [];
-  for (let i = selection.revision; i >= 0 && i > selection.revision - 20; i--) {
-    const row = revisions.get(i);
-    if (!row) break;
-    if (rows[0]?.id !== row.id) rows.unshift(row);
-  }
+  const rows = useMemo(
+    () => buildManagedModelHistoryRows(sessionId, observed, events, selection),
+    [sessionId, observed, events, selection],
+  );
+  if (!models || rows.length < 2) return null;
   return (
     <SessionModelHistory
       {...controls}
       softDisabled={softDisabled}
       rows={rows}
       models={models.map(({ modelId, label }) => ({ id: modelId, label }))}
+    />
+  );
+}
+
+export function useManagedModelHistoryElement({
+  scopeKey,
+  sessionId,
+  supported,
+  events,
+  selection,
+  models,
+  softDisabled,
+  disabled,
+  onBack,
+}: {
+  scopeKey: string | undefined;
+  sessionId: string | undefined;
+  supported: boolean;
+  events: readonly ManagedAgentSessionEvent[];
+  selection?: ManagedModelSelection;
+  models?: readonly { modelId: string; label: string }[];
+  softDisabled: boolean;
+  disabled: boolean;
+  onBack: (id: string) => unknown;
+}): ReactNode {
+  const observed = useObservedManagedModelSelections(scopeKey, selection);
+  const rows = useMemo(
+    () =>
+      sessionId && supported
+        ? buildManagedModelHistoryRows(sessionId, observed, events, selection)
+        : [],
+    [sessionId, supported, observed, events, selection],
+  );
+  if (!scopeKey || !sessionId || !supported || !models || rows.length < 2) {
+    return undefined;
+  }
+  return (
+    <ManagedModelHistory
+      key={scopeKey}
+      sessionId={sessionId}
+      events={events}
+      selection={selection}
+      observed={observed}
+      models={models}
+      softDisabled={softDisabled}
+      disabled={disabled}
+      onBack={onBack}
     />
   );
 }

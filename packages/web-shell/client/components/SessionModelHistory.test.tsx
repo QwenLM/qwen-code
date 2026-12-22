@@ -74,8 +74,11 @@ it('returns only to the exact previous selector and never displays a URL', () =>
   daemon([b]);
   expect(back().disabled).toBe(true);
   expect(back().textContent).toBe('不可用');
+  expect(back().getAttribute('title')).toBeNull();
   daemon([a, a, b]);
   expect(back().disabled).toBe(true);
+  expect(back().getAttribute('title')).toBeNull();
+  expect(container.querySelectorAll('li')[1]?.textContent).toContain('不可用');
   daemon([a, b], 's', b.id, true);
   expect(back().disabled).toBe(true);
   daemon([a, b], 'other');

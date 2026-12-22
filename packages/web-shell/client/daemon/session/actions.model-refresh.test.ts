@@ -8,7 +8,11 @@ import {
   createModelRefreshHarness,
   reasoningConfigOptions,
 } from '../../test/daemon-session-actions';
-import { mapReasoningControls, recordModelStateOrder } from './mappers.js';
+import {
+  beginModelStateRead,
+  mapReasoningControls,
+  recordModelStateOrder,
+} from './mappers.js';
 import { applyModelRefreshToConnection } from './session-model-sync.js';
 
 describe('model catalog refresh races', () => {
@@ -160,6 +164,7 @@ describe('model catalog refresh races', () => {
     expect(h.getConnection().currentModel).toBe('old-model');
     expect(h.getConnection().context?.state.models).toEqual(freshModels);
     const refreshed = h.getConnection();
+    recordModelStateOrder(freshModels, beginModelStateRead());
     h.replaceConnection({
       ...refreshed,
       currentMode: 'code',
@@ -401,31 +406,31 @@ describe('model catalog refresh races', () => {
 
   it('keeps workflow mode ready when a stale setModel context is ignored', async () => {
     const h = createModelRefreshHarness();
-    h.replaceConnection({
-      ...h.getConnection(),
-      workflowModeStatus: 'ready',
-      workflowMode: { requested: false, available: true, effective: false },
-    });
     const pendingSetContext = createDeferred<DaemonSessionContextStatus>();
     h.session.context.mockReturnValueOnce(pendingSetContext.promise);
     const setPromise = h.actions.setModel('new-model');
     await vi.waitFor(() => expect(h.session.context).toHaveBeenCalledOnce());
-    const refreshModels = {
+    const newerModels = {
       currentModelId: 'new-model',
       availableModels: [{ modelId: 'new-model' }],
     };
-    h.session.context.mockResolvedValueOnce({
-      ...h.context,
-      state: { ...h.context.state, models: refreshModels },
+    recordModelStateOrder(newerModels, beginModelStateRead());
+    h.replaceConnection({
+      ...h.getConnection(),
+      workflowModeStatus: 'ready',
+      workflowMode: { requested: false, available: true, effective: false },
+      context: {
+        ...h.context,
+        state: { ...h.context.state, models: newerModels },
+      },
     });
-    await h.actions.refreshModels();
-    expect(h.getConnection().workflowModeStatus).toBe('ready');
     pendingSetContext.resolve({
       ...h.context,
-      state: { ...h.context.state, models: refreshModels },
+      state: { ...h.context.state, models: { currentModelId: 'new-model' } },
     });
     await setPromise;
     expect(h.getConnection().workflowModeStatus).toBe('ready');
+    expect(h.getConnection().context?.state.models).toBe(newerModels);
   });
 
   it('reconciles model history after a rewind', async () => {
@@ -497,5 +502,126 @@ describe('model catalog refresh races', () => {
     await setPromise;
     expect(h.getConnection().currentModel).toBe('new-model');
     expect(h.getConnection().context?.state.models).toEqual(setModels);
+  });
+
+  it('still applies reasoning and config when catalog-only refreshModels finishes on the same model', async () => {
+    const h = createModelRefreshHarness();
+    const setContext = createDeferred<DaemonSessionContextStatus>();
+    const refreshedModels = {
+      currentModelId: 'new-model',
+      availableModels: [
+        { modelId: 'old-model' },
+        { modelId: 'new-model', contextLimit: 8192 },
+      ],
+      _meta: { modelHistory: [{ id: 'old-model' }, { id: 'new-model' }] },
+    };
+    h.session.context
+      .mockReturnValueOnce(setContext.promise)
+      .mockResolvedValueOnce({
+        ...h.context,
+        state: { ...h.context.state, models: refreshedModels },
+      });
+    const setPromise = h.actions.setModel('new-model');
+    await vi.waitFor(() =>
+      expect(h.getConnection().currentModel).toBe('new-model'),
+    );
+    expect(h.getConnection().reasoning).toBeUndefined();
+    await h.actions.refreshModels();
+    expect(h.getConnection().context?.state.models).toEqual(refreshedModels);
+    setContext.resolve({
+      ...h.context,
+      state: {
+        configOptions: reasoningConfigOptions('xhigh'),
+        models: {
+          currentModelId: 'new-model',
+          availableModels: [{ modelId: 'new-model' }],
+        },
+      },
+    });
+    await setPromise;
+    expect(h.getConnection().reasoning?.effort).toBe('xhigh');
+    expect(h.getConnection().context?.state.models).toEqual(refreshedModels);
+
+    // Same-model config read after catalog-only refresh still updates steady
+    // state (including ready -> unsupported / mode / reasoning) and raises the
+    // full-context watermark so an even older read cannot overwrite it later.
+    const olderRead = createDeferred<DaemonSessionContextStatus>();
+    const configRead = createDeferred<DaemonSessionContextStatus>();
+    const newerCatalog = {
+      currentModelId: 'new-model',
+      availableModels: [{ modelId: 'new-model', contextLimit: 16384 }],
+      _meta: { modelHistory: [{ id: 'old-model' }, { id: 'new-model' }] },
+    };
+    h.replaceConnection({
+      ...h.getConnection(),
+      workflowModeStatus: 'ready',
+      currentMode: 'default',
+    });
+    h.session.context
+      .mockReturnValueOnce(olderRead.promise)
+      .mockReturnValueOnce(configRead.promise)
+      .mockResolvedValueOnce({
+        ...h.context,
+        state: { ...h.context.state, models: newerCatalog },
+      });
+    const olderPromise = h.actions.getContext({ silent: true });
+    const ctxPromise = h.actions.getContext();
+    await h.actions.refreshModels();
+    configRead.resolve({
+      ...h.context,
+      state: {
+        modes: { currentModeId: 'plan' },
+        configOptions: [],
+        models: {
+          currentModelId: 'new-model',
+          availableModels: [{ modelId: 'new-model', contextLimit: 4096 }],
+        },
+      },
+    });
+    await ctxPromise;
+    expect(h.getConnection().workflowModeStatus).toBe('unsupported');
+    expect(h.getConnection().currentMode).toBe('plan');
+    expect(h.getConnection().reasoning).toBeUndefined();
+    expect(h.getConnection().context?.state.models).toEqual(newerCatalog);
+    // An even older full-context read arriving after refreshModels cannot
+    // resurrect stale reasoning/mode once fullContextOrder has advanced.
+    olderRead.resolve({
+      ...h.context,
+      state: {
+        modes: { currentModeId: 'default' },
+        configOptions: reasoningConfigOptions('low'),
+        models: { currentModelId: 'new-model' },
+      },
+    });
+    await olderPromise;
+    expect(h.getConnection().currentMode).toBe('plan');
+    expect(h.getConnection().reasoning).toBeUndefined();
+    // Coalesced silent getContext joining an older in-flight read retains the
+    // original read order and cannot overwrite a newer setModel/refreshModels.
+    const coalesced = createDeferred<DaemonSessionContextStatus>();
+    h.session.context.mockReturnValueOnce(coalesced.promise);
+    const firstSilent = h.actions.getContext({ silent: true });
+    const freshAfterSilent = {
+      currentModelId: 'brand-new',
+      availableModels: [{ modelId: 'brand-new' }],
+      _meta: { modelHistory: [{ id: 'new-model' }, { id: 'brand-new' }] },
+    };
+    h.session.context.mockResolvedValueOnce({
+      ...h.context,
+      state: { ...h.context.state, models: freshAfterSilent },
+    });
+    await h.actions.setModel('brand-new');
+    const secondSilent = h.actions.getContext({ silent: true });
+    coalesced.resolve({
+      ...h.context,
+      state: {
+        modes: { currentModeId: 'default' },
+        configOptions: reasoningConfigOptions('low'),
+        models: { currentModelId: 'old-model' },
+      },
+    });
+    await Promise.all([firstSilent, secondSilent]);
+    expect(h.getConnection().currentModel).toBe('brand-new');
+    expect(h.getConnection().context?.state.models).toEqual(freshAfterSilent);
   });
 });

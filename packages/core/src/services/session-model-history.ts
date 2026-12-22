@@ -126,6 +126,58 @@ export function appendModelHistory(
   add(record.systemPayload, record.timestamp);
 }
 
+export function prepareSessionModelWrite(
+  payload: SessionModelRecordPayload,
+  current: SessionModelRecordPayload | undefined,
+  before: SessionModelRecordPayload | undefined,
+  history: readonly ModelHistoryEntry[],
+  base: ChatRecord,
+  turnCount: number,
+):
+  | {
+      normalized: SessionModelRecordPayload;
+      record: ChatRecord;
+      nextHistory: ModelHistoryEntry[];
+    }
+  | undefined {
+  const normalized = normalizeSessionModelPayload(payload);
+  const previousSessionModel = resolvePreviousSessionModel(
+    normalized,
+    current,
+    before,
+  );
+  if (
+    current !== undefined &&
+    sessionModelPayloadsEqual(current, normalized) &&
+    !previousSessionModel
+  ) {
+    return undefined;
+  }
+  const record: ChatRecord = {
+    ...base,
+    type: 'system',
+    subtype: 'session_model',
+    ...(previousSessionModel ? { previousSessionModel } : {}),
+    modelHistoryTurnCount: turnCount,
+    systemPayload: normalized,
+  };
+  const nextHistory = history.slice();
+  appendModelHistory(nextHistory, record);
+  return { normalized, record, nextHistory };
+}
+
+export function rebuildModelHistoryFromRecords(
+  records: readonly ChatRecord[],
+): ModelHistoryEntry[] {
+  const history: ModelHistoryEntry[] = [];
+  for (const record of records) {
+    if (record.subtype === 'session_model') {
+      appendModelHistory(history, record);
+    }
+  }
+  return history;
+}
+
 export function filterModelHistoryForRewind(
   history: readonly ModelHistoryEntry[],
   targetTurnIndex: number,
@@ -137,16 +189,33 @@ export function filterModelHistoryForRewind(
   const targetParentIndex = activeBranchRecords.findIndex(
     (entry) => entry.uuid === targetParentUuid,
   );
+  const branchKnown = targetParentIndex >= 0;
+  const keptRecordUuids = new Set<string>();
+  for (let i = 0; i <= targetTurnIndex && i < turnParentUuids.length; i++) {
+    const parentUuid = turnParentUuids[i];
+    if (typeof parentUuid === 'string' && parentUuid) {
+      keptRecordUuids.add(parentUuid);
+    }
+  }
+  if (branchKnown) {
+    for (let i = 0; i <= targetParentIndex; i++) {
+      keptRecordUuids.add(activeBranchRecords[i].uuid);
+    }
+  }
   const droppedRecordUuids = new Set(
-    (targetParentIndex < 0
-      ? activeBranchRecords
-      : activeBranchRecords.slice(targetParentIndex + 1)
+    (branchKnown
+      ? activeBranchRecords.slice(targetParentIndex + 1)
+      : activeBranchRecords
     ).map((entry) => entry.uuid),
   );
-  const branchKnown = targetParentIndex >= 0;
   return history.filter((entry) => {
-    if (entry.recordUuid && droppedRecordUuids.has(entry.recordUuid)) {
-      return false;
+    if (entry.recordUuid) {
+      if (keptRecordUuids.has(entry.recordUuid)) {
+        return true;
+      }
+      if (droppedRecordUuids.has(entry.recordUuid)) {
+        return false;
+      }
     }
     if (entry.turnCount !== undefined) {
       return entry.turnCount <= targetTurnIndex;

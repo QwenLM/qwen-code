@@ -79,16 +79,12 @@ import {
   hasActiveShellPrompt,
 } from './shell-command-cancel.js';
 import {
-  applyConfigOptions,
   applySessionConfigContext,
   beginModelStateRead,
-  getModelStateOrder,
-  getPlanExecutionMode,
-  recordModelStateOrder,
+  isModelsOnlyContext,
   mapProviderStatus,
   mapSessionContextModels,
   mapReasoningControls,
-  mapSessionContextReasoning,
   mapSupportedCommands,
   mergeModelMetadata,
   reconcileContextUsageSnapshot,
@@ -114,6 +110,7 @@ import {
   type SessionConfigSync,
 } from './session-config-sync.js';
 import {
+  applyLoadedSessionContext,
   applyModelRefreshToConnection,
   applyModelSelectionContext,
   refreshModelContextAfterRewind,
@@ -657,9 +654,10 @@ export function createDaemonSessionActions({
       session,
     );
     const { context: previousContext, models } = getConnection();
-    const configCurrent = previousContext
-      ? undefined
-      : beginSessionConfigRead(sessionConfigGeneration, session);
+    const configCurrent =
+      previousContext && !isModelsOnlyContext(previousContext)
+        ? undefined
+        : beginSessionConfigRead(sessionConfigGeneration, session);
     const isOwner = captureConfigOwner(session);
     const modelReadOrder = beginModelStateRead();
     const context = await withActionTimeout(
@@ -3638,10 +3636,14 @@ export function createDaemonSessionActions({
       );
       const isOwner = captureConfigOwner(session);
       const { models } = getConnection();
-      const modelReadOrder = beginModelStateRead();
       try {
+        const contextPromise = dedup.fetchSessionContextDeduped(
+          session,
+          opts?.silent,
+        );
+        const modelReadOrder = dedup.getDedupContextReadOrder(contextPromise);
         const context = await withActionTimeout(
-          dedup.fetchSessionContextDeduped(session, opts?.silent),
+          contextPromise,
           'Load context timed out',
         );
         setConnection((current) => {
@@ -3650,39 +3652,14 @@ export function createDaemonSessionActions({
           }
           if (context.sessionId !== session.sessionId)
             return { ...current, workflowModeStatus: 'unknown' };
-          const staleModelState =
-            current.context?.sessionId === context.sessionId &&
-            getModelStateOrder(current.context.state.models) > modelReadOrder;
-          if (staleModelState && current.context) {
-            return {
-              ...current,
-              context: {
-                ...current.context,
-                recovery: current.context.recovery ?? context.recovery,
-              },
-            };
-          }
-          recordModelStateOrder(context.state.models, modelReadOrder);
-          const currentMode = getModeFromSessionContext(context);
-          return {
-            ...applyConfigOptions(current, context.state.configOptions ?? []),
-            context: {
-              ...context,
-              recovery: current.context
-                ? current.context.recovery
-                : context.recovery,
-            },
-            currentMode: currentMode ?? current.currentMode,
-            planExecutionMode:
-              currentMode !== undefined
-                ? getPlanExecutionMode(context)
-                : current.planExecutionMode,
-            currentModel:
-              current.models === models
-                ? (getModelFromSessionContext(context) ?? current.currentModel)
-                : current.currentModel,
-            reasoning: mapSessionContextReasoning(context),
-          };
+          return applyLoadedSessionContext(
+            current,
+            context,
+            models,
+            modelReadOrder,
+            getModeFromSessionContext(context),
+            getModelFromSessionContext(context),
+          );
         });
         return context;
       } catch (error) {

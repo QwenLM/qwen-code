@@ -89,10 +89,7 @@ import {
 } from './managed-question-response';
 import { useManagedContextCompression } from './use-managed-context-compression';
 import { useManagedModelChange } from './use-managed-model-change';
-import {
-  ManagedModelHistory,
-  useObservedManagedModelSelections,
-} from '../SessionModelHistory';
+import { useManagedModelHistoryElement } from '../SessionModelHistory';
 import { useManagedApprovalChange } from './use-managed-approval-change';
 import { ManagedPermissionRulesDialog } from './ManagedPermissionRulesDialog';
 import { useManagedSkills } from './use-managed-skills';
@@ -2734,10 +2731,20 @@ function ManagedSessionsContent({
     });
     return true;
   };
-  const observedModelSelections = useObservedManagedModelSelections(
-    sessionId ? `${provider.storageKey}:${sessionId}` : undefined,
-    modelChange.selection,
-  );
+  const managedModelHistory = useManagedModelHistoryElement({
+    scopeKey: sessionId ? `${provider.storageKey}:${sessionId}` : undefined,
+    sessionId,
+    supported: modelChange.supported,
+    events: detail.events,
+    selection: modelChange.selection,
+    models: modelChange.options?.models,
+    softDisabled: modelChange.busy || modelChange.optionsLoading,
+    disabled:
+      modelControlsDisabled ||
+      modelChange.optionsLoading ||
+      modelChange.optionsError,
+    onBack: selectModel,
+  });
   const displayedModel =
     hostSessionOnly && !modelChange.supported
       ? ''
@@ -4208,26 +4215,7 @@ function ManagedSessionsContent({
                   onSelectModel: modelChange.supported
                     ? selectModel
                     : undefined,
-                  modelHistory:
-                    sessionId && modelChange.supported ? (
-                      <ManagedModelHistory
-                        key={`${provider.storageKey}:${sessionId}`}
-                        sessionId={sessionId}
-                        events={detail.events}
-                        selection={modelChange.selection}
-                        observed={observedModelSelections}
-                        models={modelChange.options?.models}
-                        softDisabled={
-                          modelChange.busy || modelChange.optionsLoading
-                        }
-                        disabled={
-                          modelControlsDisabled ||
-                          modelChange.optionsLoading ||
-                          modelChange.optionsError
-                        }
-                        onBack={selectModel}
-                      />
-                    ) : undefined,
+                  modelHistory: managedModelHistory,
                   tokenCount: contextUsageKnown ? modelContext!.inputTokens : 0,
                   contextWindow: contextUsageKnown
                     ? modelContext!.contextWindowSize

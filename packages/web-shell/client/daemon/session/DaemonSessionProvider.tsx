@@ -189,6 +189,7 @@ import {
 } from './mappers.js';
 import {
   adoptMetadataModelContext,
+  isFreshMetadataReadCurrent,
   maybeRefreshConfigOnModelSwitch,
   startMetadataModelRead,
 } from './session-model-sync.js';
@@ -4058,9 +4059,12 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             const currentMode = getCurrentMode(context);
             const configSnapshotCurrent = configCurrent();
             if (
-              isFreshEmptySession &&
-              configSnapshotCurrent &&
-              context !== undefined
+              isFreshMetadataReadCurrent(
+                isFreshEmptySession,
+                configSnapshotCurrent,
+                context,
+                metadataReadOrder,
+              )
             )
               freshInitialContextApplied = true;
 
@@ -4076,6 +4080,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const {
                 staleMetadataModelState,
                 acceptedMetadataContext,
+                nextContext,
                 recovery: metadataRecovery,
               } = adoptMetadataModelContext(
                 current,
@@ -4095,8 +4100,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 !liveUpdates.has('model_switched') &&
                 current.currentModel === atLoad.currentModel;
               const modeCurrent =
-                configSnapshotCurrent &&
-                !staleMetadataModelState &&
+                (context === undefined
+                  ? configSnapshotCurrent
+                  : acceptedMetadataContext !== undefined) &&
                 !liveUpdates.has('session_snapshot') &&
                 !liveUpdates.has('approval_mode_changed') &&
                 current.currentMode === atLoad.currentMode &&
@@ -4104,17 +4110,6 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               const commandsCurrent =
                 current.commands === atLoad.commands &&
                 current.skills === atLoad.skills;
-              const nextContext =
-                acceptedMetadataContext ??
-                current.context ??
-                (context?.recovery
-                  ? {
-                      v: context.v,
-                      sessionId: context.sessionId,
-                      workspaceCwd: context.workspaceCwd,
-                      state: {},
-                    }
-                  : undefined);
               return {
                 ...current,
                 // Empty snapshots are authoritative too, unless a newer
@@ -4158,7 +4153,9 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                       }
                   : {}),
                 reasoning:
-                  modelCurrent && acceptedMetadataContext !== undefined
+                  acceptedMetadataContext !== undefined &&
+                  !liveUpdates.has('model_switched') &&
+                  (modelCurrent || staleMetadataModelState)
                     ? mapSessionContextReasoning(acceptedMetadataContext)
                     : current.reasoning,
                 contextSummaryCount:

@@ -759,6 +759,34 @@ export function deleteTranscriptMessageGroups(
             ),
           },
         };
+      } else if (
+        record.subtype === 'session_model' &&
+        typeof record.modelHistoryTurnCount === 'number'
+      ) {
+        let removedTurnsBefore = 0;
+        let cursor = record.parentUuid;
+        while (cursor !== null) {
+          const ancestor = byId.get(cursor);
+          if (!ancestor) break;
+          if (
+            removed.has(cursor) &&
+            ancestor.type === 'user' &&
+            ancestor.subtype === undefined &&
+            !displayCommandRecords.has(ancestor.uuid)
+          ) {
+            removedTurnsBefore += 1;
+          }
+          cursor = ancestor.parentUuid;
+        }
+        if (removedTurnsBefore > 0) {
+          rewritten = {
+            ...rewritten,
+            modelHistoryTurnCount: Math.max(
+              0,
+              record.modelHistoryTurnCount - removedTurnsBefore,
+            ),
+          };
+        }
       }
       return { ...rewritten, parentUuid: survivingParent(record.parentUuid) };
     });

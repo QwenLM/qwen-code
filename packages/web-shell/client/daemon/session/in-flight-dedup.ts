@@ -13,7 +13,10 @@ import type {
   DaemonSessionTurnIndexPageOptions,
 } from '@qwen-code/sdk/daemon';
 
+import { beginModelStateRead } from './mappers.js';
+
 const clientInFlightMaps = new WeakMap<object, Map<string, Promise<unknown>>>();
+const dedupContextReadOrders = new WeakMap<Promise<unknown>, number>();
 
 export function getInFlightMap(owner: object): Map<string, Promise<unknown>> {
   let map = clientInFlightMaps.get(owner);
@@ -90,9 +93,22 @@ export function fetchSessionContextDeduped(
   session: DaemonSessionClient,
   silent: boolean | undefined,
 ): ReturnType<DaemonSessionClient['context']> {
-  return silent
-    ? dedupInFlight(session, 'silentContext', () => session.context())
-    : session.context();
+  let createdOrder: number | undefined;
+  const start = () => {
+    createdOrder = beginModelStateRead();
+    return session.context();
+  };
+  const promise = silent
+    ? dedupInFlight(session, 'silentContext', start)
+    : start();
+  if (createdOrder !== undefined) {
+    dedupContextReadOrders.set(promise, createdOrder);
+  }
+  return promise;
+}
+
+export function getDedupContextReadOrder(promise: Promise<unknown>): number {
+  return dedupContextReadOrders.get(promise) ?? beginModelStateRead();
 }
 
 export function fetchSessionMidTurnMessagesDeduped(

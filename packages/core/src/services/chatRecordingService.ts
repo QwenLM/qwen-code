@@ -80,7 +80,8 @@ import {
   isValidSessionModelPayload,
   normalizeSessionModelPayload,
   prepareReattachedModelRecord,
-  resolvePreviousSessionModel,
+  prepareSessionModelWrite,
+  rebuildModelHistoryFromRecords,
   sessionModelPayloadsEqual,
 } from './session-model-history.js';
 export {
@@ -3499,6 +3500,7 @@ export class ChatRecordingService {
         const active = prepareTranscriptRecords(records)
           .records as ChatRecord[];
         this.rebuildTurnBoundaries(active);
+        this.modelHistory = rebuildModelHistoryFromRecords(active);
         this.clearPrefixUuidBloom();
         const sidecarPath = this.promptTimeSidecarPath();
         if (sidecarPath) removeSessionPromptTimeSidecar(sidecarPath);
@@ -5696,38 +5698,26 @@ export class ChatRecordingService {
     if (!isValidSessionModelPayload(payload)) {
       return false;
     }
-    const normalized = normalizeSessionModelPayload(payload);
-    const previousSessionModel = resolvePreviousSessionModel(
-      normalized,
+    const prepared = prepareSessionModelWrite(
+      payload,
       this.currentSessionModel,
       before,
+      this.modelHistory,
+      this.createBaseRecord('system'),
+      this.turnParentUuids.length,
     );
-    const matchesCurrent =
-      this.currentSessionModel !== undefined &&
-      sessionModelPayloadsEqual(this.currentSessionModel, normalized);
-    if (matchesCurrent && !previousSessionModel) {
-      return true;
-    }
+    if (!prepared) return true;
+    const { normalized, record, nextHistory } = prepared;
     try {
-      const record: ChatRecord = {
-        ...this.createBaseRecord('system'),
-        type: 'system',
-        subtype: 'session_model',
-        ...(previousSessionModel ? { previousSessionModel } : {}),
-        modelHistoryTurnCount: this.turnParentUuids.length,
-        systemPayload: normalized,
-      };
       // Assign before the awaited write so a rewind landing in the
       // pending-write window re-appends the new binding rather than the
       // stale one. Roll back on failure: ensureConversationFile can throw
       // before writeFailure latches, and a later identical call would
       // otherwise skip the write.
       const previous = this.currentSessionModel;
-      this.currentSessionModel = normalized;
       const history = this.modelHistory;
-      const nextHistory = history.slice();
+      this.currentSessionModel = normalized;
       this.modelHistory = nextHistory;
-      appendModelHistory(nextHistory, record);
       try {
         await this.appendRecordStrict(record);
       } catch (error) {

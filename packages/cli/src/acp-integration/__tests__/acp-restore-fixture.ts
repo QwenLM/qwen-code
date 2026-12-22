@@ -217,7 +217,7 @@ function restoreModelHistoryFromMessages(messages: unknown[] = []): Array<{
       typeof message['timestamp'] === 'string'
         ? message['timestamp']
         : undefined;
-    add(message['previousSessionModel'], at);
+    add(message['previousSessionModel']);
     add(message['systemPayload'], at);
   }
   return history;

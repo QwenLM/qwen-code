@@ -1,10 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import {
+  deleteTranscriptMessageGroups,
+  getTranscriptMessageGroups,
+} from '../utils/message-group-deletion.js';
 import type { ChatRecord } from './chatRecordingService.js';
 import {
   appendModelHistory,
   filterModelHistoryForRewind,
   isValidSessionModelPayload,
   type ModelHistoryEntry,
+  rebuildModelHistoryFromRecords,
 } from './session-model-history.js';
 
 function record(overrides: Partial<ChatRecord>): ChatRecord {
@@ -98,7 +103,7 @@ describe('session model history projection', () => {
     ).toBe(true);
   });
 
-  it('filters rewind bindings by turn count or known dropped record uuids', () => {
+  it('filters rewind bindings by known active branch and falls back to turn count', () => {
     const history: ModelHistoryEntry[] = [
       { modelId: 'a', authType: 'openai', turnCount: 1, recordUuid: 'ra' },
       { modelId: 'b', authType: 'openai', turnCount: 2, recordUuid: 'rb' },
@@ -113,14 +118,105 @@ describe('session model history projection', () => {
       filterModelHistoryForRewind(
         history,
         1,
+        [null, 'ra'],
+        activeBranchRecords,
+      ).map((entry) => entry.modelId),
+    ).toEqual(['a']);
+    // After deleting an earlier turn, a surviving record on the active prefix
+    // can carry a higher original turnCount and must still be kept.
+    expect(
+      filterModelHistoryForRewind(
+        history,
+        1,
         [null, 'rb'],
         activeBranchRecords,
       ).map((entry) => entry.modelId),
+    ).toEqual(['a', 'b']);
+    // Even without activeBranchRecords (projected restore), a surviving
+    // turnParentUuid anchor is kept while entries beyond targetTurnIndex drop.
+    expect(
+      filterModelHistoryForRewind(history, 1, [null, 'ra'], []).map(
+        (entry) => entry.modelId,
+      ),
     ).toEqual(['a']);
     expect(
       filterModelHistoryForRewind(history, 1, [null, 'rb'], []).map(
         (entry) => entry.modelId,
       ),
-    ).toEqual(['a']);
+    ).toEqual(['a', 'b']);
+
+    // Deleting an earlier turn rewrites surviving session_model turn counts so
+    // live, TS-restored, and Rust-restored rewind all agree.
+    const base = {
+      sessionId: 's1',
+      timestamp: '2026-12-20T00:00:00.000Z',
+      cwd: '/tmp',
+      version: '1',
+    };
+    const transcript = [
+      {
+        ...base,
+        uuid: 'u0',
+        parentUuid: null,
+        type: 'user',
+        promptId: 'p0',
+        message: { role: 'user', parts: [{ text: 't0' }] },
+      },
+      {
+        ...base,
+        uuid: 'a0',
+        parentUuid: 'u0',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'r0' }] },
+      },
+      {
+        ...base,
+        uuid: 'm1',
+        parentUuid: 'a0',
+        type: 'system',
+        subtype: 'session_model',
+        modelHistoryTurnCount: 1,
+        systemPayload: { modelId: 'm1', authType: 'openai' },
+      },
+      {
+        ...base,
+        uuid: 'u1',
+        parentUuid: 'm1',
+        type: 'user',
+        promptId: 'p1',
+        message: { role: 'user', parts: [{ text: 't1' }] },
+      },
+      {
+        ...base,
+        uuid: 'a1',
+        parentUuid: 'u1',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'r1' }] },
+      },
+      {
+        ...base,
+        uuid: 'm2',
+        parentUuid: 'a1',
+        type: 'system',
+        subtype: 'session_model',
+        modelHistoryTurnCount: 2,
+        systemPayload: { modelId: 'm2', authType: 'openai' },
+      },
+    ] as ChatRecord[];
+    const [firstGroup] = getTranscriptMessageGroups(transcript);
+    const deleted = deleteTranscriptMessageGroups(transcript, [firstGroup.id], {
+      ...base,
+      uuid: 'del-anchor',
+      parentUuid: null,
+      type: 'system',
+      subtype: 'message_group_deletion',
+    } as unknown as ChatRecord);
+    const rebuilt = rebuildModelHistoryFromRecords(deleted.records);
+    expect(rebuilt.map((entry) => entry.turnCount)).toEqual([0, 1]);
+    expect(
+      filterModelHistoryForRewind(rebuilt, 0, ['m1', 'm2'], []).map(
+        (entry) => entry.modelId,
+      ),
+    ).toEqual(['m1']);
   });
 });

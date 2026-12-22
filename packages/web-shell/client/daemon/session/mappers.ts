@@ -354,21 +354,67 @@ export function applyConfigOptions(
 }
 
 let modelStateReadOrder = 0;
-const modelStateOrders = new WeakMap<object, number>();
+const modelStateOrders = new WeakMap<
+  object,
+  { modelsOrder: number; fullContextOrder: number }
+>();
+const modelsOnlyContexts = new WeakSet<object>();
+
+export function markModelsOnlyContext<T extends object>(context: T): T {
+  modelsOnlyContexts.add(context);
+  return context;
+}
+
+export function isModelsOnlyContext(context: unknown): boolean {
+  return (
+    context !== null &&
+    typeof context === 'object' &&
+    modelsOnlyContexts.has(context)
+  );
+}
+
+export function isStaleModelMismatch(
+  currentModel: string | undefined,
+  context: DaemonSessionContextStatus,
+): boolean {
+  if (context.state.models === undefined) return false;
+  return mapSessionContextModels(context)?.currentModel !== currentModel;
+}
 
 export function beginModelStateRead(): number {
   return ++modelStateReadOrder;
 }
 
-export function recordModelStateOrder(models: unknown, order: number): void {
+export function isLatestModelStateRead(order: number): boolean {
+  return order === modelStateReadOrder;
+}
+
+export function recordModelStateOrder(
+  models: unknown,
+  modelsOrder: number,
+  fullContextOrder = modelsOrder,
+): void {
   if (models && typeof models === 'object') {
-    modelStateOrders.set(models, order);
+    const existing = modelStateOrders.get(models);
+    modelStateOrders.set(models, {
+      modelsOrder: Math.max(existing?.modelsOrder ?? 0, modelsOrder),
+      fullContextOrder: Math.max(
+        existing?.fullContextOrder ?? 0,
+        fullContextOrder,
+      ),
+    });
   }
 }
 
 export function getModelStateOrder(models: unknown): number {
   return models && typeof models === 'object'
-    ? (modelStateOrders.get(models) ?? 0)
+    ? (modelStateOrders.get(models)?.modelsOrder ?? 0)
+    : 0;
+}
+
+export function getFullContextOrder(models: unknown): number {
+  return models && typeof models === 'object'
+    ? (modelStateOrders.get(models)?.fullContextOrder ?? 0)
     : 0;
 }
 
@@ -466,27 +512,32 @@ export function applySessionConfigContext(
     ? getRecord(current.context?.state.models)
     : undefined;
   const currentOrder = getModelStateOrder(currentModelsState);
+  const currentFullContextOrder = getFullContextOrder(currentModelsState);
+  const models = mapSessionContextModels(context);
   const preserveCurrentModels =
     sameSession &&
     (readOrder !== undefined
       ? currentOrder > 0 && readOrder <= currentOrder
       : current.models !== modelsAtReadStart);
-  if (preserveCurrentModels && current.context) {
-    return {
-      ...current,
-      context: {
-        ...current.context,
-        recovery: current.context.recovery ?? context.recovery,
-      },
-    };
+  const rejectStaleFullContext =
+    sameSession &&
+    readOrder !== undefined &&
+    ((currentFullContextOrder > 0 && readOrder <= currentFullContextOrder) ||
+      (preserveCurrentModels &&
+        isStaleModelMismatch(current.currentModel, context)));
+  if (rejectStaleFullContext && current.context) {
+    return current;
   }
-  const models = mapSessionContextModels(context);
   const incomingModelsState = getRecord(context.state.models);
-  if (readOrder !== undefined && incomingModelsState) {
-    recordModelStateOrder(incomingModelsState, readOrder);
+  if (readOrder !== undefined) {
+    if (preserveCurrentModels) {
+      recordModelStateOrder(currentModelsState, currentOrder, readOrder);
+    } else if (incomingModelsState) {
+      recordModelStateOrder(incomingModelsState, readOrder, readOrder);
+    }
   }
   const fallbackModels =
-    models && models.models.length > 0
+    !preserveCurrentModels && models && models.models.length > 0
       ? [
           ...(current.providers
             ? mapProviderStatus(current.providers).models
@@ -495,6 +546,7 @@ export function applySessionConfigContext(
         ]
       : undefined;
   const mergedModels =
+    !preserveCurrentModels &&
     models &&
     (models.models.length > 0 ||
       Array.isArray(getRecord(context.state.models)?.['availableModels']))
@@ -505,15 +557,23 @@ export function applySessionConfigContext(
     {
       ...current,
       ...(mergedModels ? { models: mergedModels } : {}),
-      currentModel: models?.currentModel ?? current.currentModel,
+      currentModel: preserveCurrentModels
+        ? current.currentModel
+        : (models?.currentModel ?? current.currentModel),
       currentMode: mode ?? current.currentMode,
       planExecutionMode:
         mode !== undefined
           ? getPlanExecutionMode(context)
           : current.planExecutionMode,
-      contextWindow: models?.contextWindow ?? current.contextWindow,
+      contextWindow: preserveCurrentModels
+        ? current.contextWindow
+        : (models?.contextWindow ?? current.contextWindow),
       context: {
         ...context,
+        state:
+          preserveCurrentModels && current.context
+            ? { ...context.state, models: current.context.state.models }
+            : context.state,
         recovery: current.context?.recovery ?? context.recovery,
       },
     },

@@ -15,10 +15,16 @@ import {
   applyConfigOptions,
   applySessionConfigContext,
   beginModelStateRead,
+  getFullContextOrder,
   getModelStateOrder,
+  getPlanExecutionMode,
+  isLatestModelStateRead,
+  isModelsOnlyContext,
+  isStaleModelMismatch,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
+  markModelsOnlyContext,
   mergeModelMetadata,
   recordModelStateOrder,
 } from './mappers.js';
@@ -53,6 +59,21 @@ export function maybeRefreshConfigOnModelSwitch(
   refreshConfig();
 }
 
+export function isFreshMetadataReadCurrent(
+  isFreshEmptySession: boolean,
+  configCurrent: boolean,
+  context: DaemonSessionContextStatus | undefined,
+  readOrder: number | undefined,
+): boolean {
+  return (
+    isFreshEmptySession &&
+    configCurrent &&
+    context !== undefined &&
+    readOrder !== undefined &&
+    isLatestModelStateRead(readOrder)
+  );
+}
+
 export function adoptMetadataModelContext(
   current: DaemonConnectionState,
   context: DaemonSessionContextStatus | undefined,
@@ -63,23 +84,49 @@ export function adoptMetadataModelContext(
 ): {
   staleMetadataModelState: boolean;
   acceptedMetadataContext: DaemonSessionContextStatus | undefined;
+  nextContext: DaemonSessionContextStatus | undefined;
   recovery: DaemonSessionContextStatus['recovery'];
 } {
+  const currentModelsState =
+    context !== undefined && current.context?.sessionId === context.sessionId
+      ? current.context.state.models
+      : undefined;
+  const currentModelsOrder = getModelStateOrder(currentModelsState);
   const staleMetadataModelState =
+    currentModelsState !== undefined &&
+    configCurrent &&
+    readOrder !== undefined &&
+    currentModelsOrder > readOrder;
+  const rejectStaleFullContext =
+    currentModelsState !== undefined &&
     context !== undefined &&
     configCurrent &&
     readOrder !== undefined &&
-    current.context?.sessionId === context.sessionId &&
-    getModelStateOrder(current.context.state.models) > readOrder;
+    (getFullContextOrder(currentModelsState) > readOrder ||
+      (staleMetadataModelState &&
+        isStaleModelMismatch(current.currentModel, context)));
   const acceptedMetadataContext =
-    configCurrent && context !== undefined && !staleMetadataModelState
-      ? context
+    configCurrent && context !== undefined && !rejectStaleFullContext
+      ? staleMetadataModelState
+        ? {
+            ...context,
+            state: { ...context.state, models: currentModelsState },
+          }
+        : context
       : undefined;
   if (acceptedMetadataContext && readOrder !== undefined) {
-    recordModelStateOrder(acceptedMetadataContext.state.models, readOrder);
+    if (staleMetadataModelState) {
+      recordModelStateOrder(currentModelsState, currentModelsOrder, readOrder);
+    } else {
+      recordModelStateOrder(
+        acceptedMetadataContext.state.models,
+        readOrder,
+        readOrder,
+      );
+    }
   }
   const recovery =
-    recoverySnapshotCurrent && !staleMetadataModelState
+    recoverySnapshotCurrent && !rejectStaleFullContext
       ? context?.recovery
       : ((current.context?.sessionId === activeSessionId
           ? current.context.recovery
@@ -87,7 +134,23 @@ export function adoptMetadataModelContext(
         (context?.recovery
           ? { ...context.recovery, canContinue: false }
           : undefined));
-  return { staleMetadataModelState, acceptedMetadataContext, recovery };
+  const nextContext =
+    acceptedMetadataContext ??
+    current.context ??
+    (context?.recovery
+      ? {
+          v: context.v,
+          sessionId: context.sessionId,
+          workspaceCwd: context.workspaceCwd,
+          state: {},
+        }
+      : undefined);
+  return {
+    staleMetadataModelState,
+    acceptedMetadataContext,
+    nextContext,
+    recovery,
+  };
 }
 
 export function refreshModelContextAfterRewind({
@@ -148,14 +211,37 @@ export function applyModelSelectionContext(
   context: DaemonSessionContextStatus | undefined,
   modelReadOrder: number,
 ): DaemonConnectionState {
+  const currentModelsState =
+    context !== undefined && current.context?.sessionId === context.sessionId
+      ? current.context.state.models
+      : undefined;
+  const currentModelsOrder = getModelStateOrder(currentModelsState);
   const staleModelState =
+    currentModelsState !== undefined && currentModelsOrder > modelReadOrder;
+  const rejectStaleFullContext =
+    currentModelsState !== undefined &&
     context !== undefined &&
-    current.context?.sessionId === context.sessionId &&
-    getModelStateOrder(current.context.state.models) > modelReadOrder;
-  const acceptedContext = context && !staleModelState ? context : undefined;
+    (getFullContextOrder(currentModelsState) > modelReadOrder ||
+      (staleModelState && isStaleModelMismatch(current.currentModel, context)));
+  const acceptedContext =
+    context && !rejectStaleFullContext ? context : undefined;
   if (acceptedContext) {
-    recordModelStateOrder(acceptedContext.state.models, modelReadOrder);
+    if (staleModelState) {
+      recordModelStateOrder(
+        currentModelsState,
+        currentModelsOrder,
+        modelReadOrder,
+      );
+    } else {
+      recordModelStateOrder(
+        acceptedContext.state.models,
+        modelReadOrder,
+        modelReadOrder,
+      );
+    }
   }
+  const hasHydratedContext =
+    current.context !== undefined && !isModelsOnlyContext(current.context);
   return {
     ...current,
     ...(acceptedContext
@@ -166,8 +252,11 @@ export function applyModelSelectionContext(
     context: acceptedContext
       ? {
           ...acceptedContext,
-          recovery: current.context
-            ? current.context.recovery
+          state: staleModelState
+            ? { ...acceptedContext.state, models: currentModelsState }
+            : acceptedContext.state,
+          recovery: hasHydratedContext
+            ? current.context!.recovery
             : acceptedContext.recovery,
         }
       : current.context,
@@ -176,6 +265,63 @@ export function applyModelSelectionContext(
       : context
         ? current.reasoning
         : undefined,
+  };
+}
+
+export function applyLoadedSessionContext(
+  current: DaemonConnectionState,
+  context: DaemonSessionContextStatus,
+  modelsAtReadStart: DaemonConnectionState['models'],
+  modelReadOrder: number,
+  currentMode: string | undefined,
+  incomingModel: string | undefined,
+): DaemonConnectionState {
+  const currentModelsState =
+    current.context?.sessionId === context.sessionId
+      ? current.context.state.models
+      : undefined;
+  const currentModelsOrder = getModelStateOrder(currentModelsState);
+  const staleModelState =
+    currentModelsState !== undefined && currentModelsOrder > modelReadOrder;
+  const rejectStaleFullContext =
+    currentModelsState !== undefined &&
+    (getFullContextOrder(currentModelsState) > modelReadOrder ||
+      (staleModelState && isStaleModelMismatch(current.currentModel, context)));
+  if (rejectStaleFullContext && current.context) {
+    return current;
+  }
+  if (staleModelState) {
+    recordModelStateOrder(
+      currentModelsState,
+      currentModelsOrder,
+      modelReadOrder,
+    );
+  } else {
+    recordModelStateOrder(context.state.models, modelReadOrder, modelReadOrder);
+  }
+  const hasHydratedContext =
+    current.context !== undefined && !isModelsOnlyContext(current.context);
+  return {
+    ...applyConfigOptions(current, context.state.configOptions ?? []),
+    context: {
+      ...context,
+      state: staleModelState
+        ? { ...context.state, models: currentModelsState }
+        : context.state,
+      recovery: hasHydratedContext
+        ? current.context!.recovery
+        : context.recovery,
+    },
+    currentMode: currentMode ?? current.currentMode,
+    planExecutionMode:
+      currentMode !== undefined
+        ? getPlanExecutionMode(context)
+        : current.planExecutionMode,
+    currentModel:
+      !staleModelState && current.models === modelsAtReadStart
+        ? (incomingModel ?? current.currentModel)
+        : current.currentModel,
+    reasoning: mapSessionContextReasoning(context),
   };
 }
 
@@ -244,37 +390,59 @@ export function applyModelRefreshToConnection(
     };
   }
   const currentContext = current.context;
+  const modelMatches =
+    current.currentModel === undefined ||
+    current.currentModel === refreshed?.currentModel;
   const appliesContext =
     priorModelMutation === modelMutationGeneration &&
     (currentContext
       ? readOnly || current.currentModel === refreshed?.currentModel
-      : !readOnly && status.sessionId === sessionId);
+      : status.sessionId === sessionId && (readOnly || modelMatches));
   if (appliesContext) {
-    recordModelStateOrder(status.state.models, modelReadOrder);
+    const prevFullContextOrder =
+      currentContext?.sessionId === sessionId
+        ? getFullContextOrder(currentContext.state.models)
+        : 0;
+    recordModelStateOrder(
+      status.state.models,
+      modelReadOrder,
+      prevFullContextOrder,
+    );
   }
+  const nextContext = appliesContext
+    ? currentContext
+      ? {
+          ...currentContext,
+          state: {
+            ...currentContext.state,
+            ...(readOnly
+              ? {
+                  _meta: {
+                    ...currentContext.state._meta,
+                    authType: status.state._meta?.['authType'],
+                  },
+                }
+              : {}),
+            models: status.state.models,
+          },
+        }
+      : markModelsOnlyContext({
+          v: status.v,
+          sessionId: status.sessionId,
+          workspaceCwd: status.workspaceCwd,
+          state: {
+            ...(readOnly && status.state._meta?.['authType'] !== undefined
+              ? { _meta: { authType: status.state._meta['authType'] } }
+              : {}),
+            models: status.state.models,
+          },
+        })
+    : undefined;
   return {
     ...current,
     providers,
     models: models.models,
-    ...(appliesContext
-      ? {
-          context: {
-            ...(currentContext ?? status),
-            state: {
-              ...(currentContext?.state ?? status.state),
-              ...(readOnly && currentContext
-                ? {
-                    _meta: {
-                      ...currentContext.state._meta,
-                      authType: status.state._meta?.['authType'],
-                    },
-                  }
-                : {}),
-              models: status.state.models,
-            },
-          },
-        }
-      : {}),
+    ...(nextContext ? { context: nextContext } : {}),
     contextWindow:
       models.models.find((model) => model.id === current.currentModel)
         ?.contextWindow ?? current.contextWindow,
