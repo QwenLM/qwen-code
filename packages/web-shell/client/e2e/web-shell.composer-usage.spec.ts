@@ -179,6 +179,16 @@ for (const { width, language, theme } of [
     expect(
       await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
     ).toBe(true);
+    await bar.evaluate((el) => {
+      el.style.width = '120px';
+      el.style.fontSize = '12px';
+    });
+    await expect(button).toHaveText('#123456 · 987.65M', {
+      useInnerText: true,
+    });
+    expect(
+      await button.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
     await bar.evaluate((el) => el.removeAttribute('style'));
     await button.click();
     const panel = page.getByTestId('token-usage-panel');

@@ -4,6 +4,7 @@ import { useI18n } from '../i18n';
 import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
 import { useStreamingLoadingMetrics } from '../hooks/useStreamingLoadingMetrics';
 import { formatTokenCount } from '../utils/formatTokenCount';
+import { formatSpeed } from './artifacts/tokenUsageTotals';
 import type { ComposerCompressionStripProps } from './composer/ComposerCompressionStrip';
 import { COMPOSER_COMPRESSION_NARROW_QUERY } from './composer/composer-compression-strip-policy';
 import { compactRetryReasonText } from './sidebar/retry-status-label';
@@ -431,7 +432,7 @@ export function StreamingStatus({
 
 function formatTokensPerSecond(rate: number): string {
   if (!Number.isFinite(rate) || rate <= 0) return '0';
-  return rate >= 10 ? String(Math.round(rate)) : rate.toFixed(1);
+  return formatSpeed(rate);
 }
 
 function elapsedSeconds(startedAt: number): number {

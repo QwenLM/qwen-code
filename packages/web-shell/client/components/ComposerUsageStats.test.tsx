@@ -163,7 +163,7 @@ describe('formatSpeed', () => {
 });
 
 describe('ComposerUsageStats', () => {
-  it('shows turns, output speed, total tokens and cache hit for the session', async () => {
+  it('shows turns, cumulative tokens, cache hit and output speed for the session', async () => {
     const { container } = render();
     await flush();
     const button = container.querySelector('button')!;
@@ -208,6 +208,14 @@ describe('ComposerUsageStats', () => {
       loadStats: vi.fn(async () => stats({ promptCount: 0 })),
     });
     await flush();
+    const button = container.querySelector('button')!;
+    expect(
+      container.querySelector('button > span:first-child')?.textContent,
+    ).toBe('4.36M tok total');
+    expect(container.querySelector('button span[dir="ltr"]')?.textContent).toBe(
+      '4.36M tok',
+    );
+    expect(button.getAttribute('aria-label')).toMatch(/^4\.36M tok total · /);
     expect(container.textContent).toContain('4.36M tok');
     expect(container.textContent).not.toContain('turn');
   });
