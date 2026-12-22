@@ -25,7 +25,7 @@ import {
 import {
   formatAotPreviewTag,
   parseAotPreviewTag,
-} from '../utils/aot-preview-release.js';
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { loadUndici } from '../utils/load-undici.js';
 import { verifySignature } from '../utils/standalone-update-verify.js';
 import { updateEventEmitter } from '../utils/updateEventEmitter.js';

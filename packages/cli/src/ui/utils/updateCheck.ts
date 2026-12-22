@@ -21,7 +21,7 @@ import {
   type ParsedAotPreviewTag,
   parseNextReleasesPageUrl,
   selectLatestAotPreviewRelease,
-} from '../../utils/aot-preview-release.js';
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { isBunRuntime } from '@qwen-code/qwen-code-core/utils/runtime-info.js';
 import { t } from '../../i18n/index.js';

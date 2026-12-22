@@ -48,7 +48,7 @@ export const updateCommand: CommandModule<object, UpdateArgs> = {
       import('../ui/utils/updateCheck.js'),
       import('../utils/installationInfo.js'),
       import('../ui/standalone-update.js'),
-      import('../utils/aot-preview-release.js'),
+      import('@qwen-code/serve/support/utils/aot-preview-release.js'),
       import('../utils/stdioHelpers.js'),
       import('../utils/updateEventEmitter.js'),
       import('@qwen-code/qwen-code-core/utils/textUtils.js'),

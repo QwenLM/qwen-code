@@ -17,7 +17,7 @@ import {
   compareAotPreviewTags,
   parseAotPreviewTag,
   type ParsedAotPreviewTag,
-} from '../../utils/aot-preview-release.js';
+} from '@qwen-code/serve/support/utils/aot-preview-release.js';
 
 const CHECK_CACHE_MS = 15 * 60_000;
 const ERROR_CACHE_MS = 60_000;
