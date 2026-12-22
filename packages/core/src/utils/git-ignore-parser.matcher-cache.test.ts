@@ -132,6 +132,8 @@ describe('GitIgnoreParser matcher retention', () => {
     };
     expect(leafCache.size).toBeLessThanOrEqual(10_000);
     expect(cache.size).toBe(25_002);
+    // The compiled matchers outlive both start-overs.
+    expect(compiled.matchers).toBe(2);
     expect(parser.isIgnored('deep/dir24999/x/a.log')).toBe(true);
     expect(parser.isIgnored('deep/dir24999/x/a.js')).toBe(false);
   });
