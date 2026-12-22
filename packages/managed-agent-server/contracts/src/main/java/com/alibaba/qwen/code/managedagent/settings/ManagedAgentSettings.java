@@ -57,6 +57,10 @@ public interface ManagedAgentSettings {
 
     public interface Diagnostics {
         boolean isExposeTraceId();
+
+        default boolean isPhaseTimingsPersistenceEnabled() {
+            return true;
+        }
     }
     public SessionStore getSessionStore();
     public ClientFiles getClientFiles();
