@@ -1059,6 +1059,27 @@ describe('daemon update routes', () => {
     expect(mocks.standalone).not.toHaveBeenCalled();
   });
 
+  it('forwards releaseTag to prepareStandaloneUpdate for Bun AOT preview updates', async () => {
+    mocks.check.mockResolvedValue({
+      status: 'update',
+      info: {
+        message: 'Update available',
+        update: {
+          current: '0.30.8',
+          latest: '0.30.9',
+          name: '@qwen-code/qwen-code',
+          type: 'latest',
+          releaseTag: 'bun-aot-preview-v0.30.9-r2',
+        },
+      },
+    });
+    const app = await makeApp();
+    await ready(app);
+    expect(mocks.standalone).toHaveBeenCalledWith(standaloneDir, '0.30.9', {
+      releaseTag: 'bun-aot-preview-v0.30.9-r2',
+    });
+  });
+
   it('keeps the daemon usable after activation failure and restages for retry', async () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000);
     mocks.activate.mockRejectedValueOnce(new Error('Activation failed'));

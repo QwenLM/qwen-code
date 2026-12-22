@@ -169,6 +169,7 @@ function createUpdateController(deps: UpdateRouteDeps) {
   // and the pre-activation re-resolve so both agree on what one-click covers.
   const resolveInstallTarget = async (
     latestVersion: string,
+    releaseTag?: string,
   ): Promise<{
     prepare?: () => Promise<PreparedUpdate>;
     instructions?: string[];
@@ -185,10 +186,14 @@ function createUpdateController(deps: UpdateRouteDeps) {
       const launcher = await standaloneUpdateLauncher(standaloneDir);
       if (launcher) {
         prepare = async () => ({
-          ...(await selfUpdate.prepareStandaloneUpdate(
-            standaloneDir,
-            latestVersion,
-          )),
+          ...(await (releaseTag
+            ? selfUpdate.prepareStandaloneUpdate(standaloneDir, latestVersion, {
+                releaseTag,
+              })
+            : selfUpdate.prepareStandaloneUpdate(
+                standaloneDir,
+                latestVersion,
+              ))),
           launcher,
         });
       }
@@ -298,7 +303,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
           return status;
         }
         const latestVersion = result.info.update.latest;
-        const target = await resolveInstallTarget(latestVersion);
+        const target = await resolveInstallTarget(
+          latestVersion,
+          result.info.update.releaseTag,
+        );
         const afterResolve = abortedStatus(epoch);
         if (afterResolve) return afterResolve;
         prepare = target.prepare;
@@ -384,7 +392,10 @@ function createUpdateController(deps: UpdateRouteDeps) {
       if (result.status !== 'update') return candidate;
       const latestVersion = result.info.update.latest;
       if (!semver.gt(latestVersion, preparedVersion)) return candidate;
-      const target = await resolveInstallTarget(latestVersion);
+      const target = await resolveInstallTarget(
+        latestVersion,
+        result.info.update.releaseTag,
+      );
       if (!target.prepare) return candidate;
       const staged = await target.prepare();
       prepared = staged;

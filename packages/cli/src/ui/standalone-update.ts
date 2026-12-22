@@ -22,6 +22,10 @@ import {
   hasStandaloneArchiveLayout,
   standaloneRuntimePaths,
 } from '../utils/installationInfo.js';
+import {
+  formatAotPreviewTag,
+  parseAotPreviewTag,
+} from '../utils/aot-preview-release.js';
 import { loadUndici } from '../utils/load-undici.js';
 import { verifySignature } from '../utils/standalone-update-verify.js';
 import { updateEventEmitter } from '../utils/updateEventEmitter.js';
@@ -54,11 +58,45 @@ function isConcreteVersion(version: string): boolean {
 
 type TarFilterEntry = Stats | ReadEntry | { type?: string; linkpath?: unknown };
 
+export interface StandaloneUpdateOptions {
+  releaseTag?: string;
+}
+
 export function normalizeVersion(version: string): string {
   if (!isConcreteVersion(version)) {
     throw new Error(`Invalid version format: ${version}`);
   }
   return version.startsWith('v') ? version : `v${version}`;
+}
+
+function resolveStandaloneReleaseTag(
+  newVersion: string,
+  aot: boolean,
+  releaseTag?: string,
+): string {
+  const normalized = normalizeVersion(newVersion);
+  const bareVersion = normalized.slice(1);
+  if (!aot) {
+    if (releaseTag !== undefined) {
+      throw new Error(
+        'Release tag override is only supported for Bun AOT preview updates',
+      );
+    }
+    return normalized;
+  }
+  if (releaseTag !== undefined) {
+    const parsed = parseAotPreviewTag(releaseTag);
+    if (!parsed) {
+      throw new Error(`Invalid Bun AOT preview release tag: ${releaseTag}`);
+    }
+    if (!semver.eq(parsed.version, bareVersion)) {
+      throw new Error(
+        `Release tag ${releaseTag} does not match target version ${bareVersion}`,
+      );
+    }
+    return parsed.tag;
+  }
+  return formatAotPreviewTag(bareVersion);
 }
 
 function validateTarget(target: string): void {
@@ -155,6 +193,7 @@ async function downloadWithFallback(
   filename: string,
   timeoutMs = FETCH_TIMEOUT_MS,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<UndiciResponse> {
   if (baseUrl) {
     const result = await tryFetch(
@@ -164,6 +203,15 @@ async function downloadWithFallback(
     if (result.response) return result.response;
     throw new Error(
       `Failed to download ${filename} from QWEN_UPDATE_BASE_URL: ${result.error.message}`,
+    );
+  }
+
+  if (options?.skipOss) {
+    const ghUrl = `${GITHUB_BASE}/${versionPath}/${filename}`;
+    const ghResult = await tryFetch(ghUrl, timeoutMs);
+    if (ghResult.response) return ghResult.response;
+    throw new Error(
+      `Failed to download ${filename}: GitHub (${ghResult.error?.message ?? 'unknown'})`,
     );
   }
 
@@ -185,12 +233,14 @@ async function verifyChecksum(
   filename: string,
   versionPath: string,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<void> {
   const response = await downloadWithFallback(
     versionPath,
     'SHA256SUMS',
     FETCH_TIMEOUT_MS,
     baseUrl,
+    options,
   );
   const text = await response.text();
 
@@ -206,6 +256,7 @@ async function verifyChecksum(
       'SHA256SUMS.sig',
       FETCH_TIMEOUT_MS,
       baseUrl,
+      options,
     );
   } catch (err) {
     debugLogger.debug('SHA256SUMS.sig not available:', err);
@@ -251,12 +302,14 @@ async function downloadToFile(
   filename: string,
   destPath: string,
   baseUrl?: string,
+  options?: { skipOss?: boolean },
 ): Promise<string> {
   const response = await downloadWithFallback(
     versionPath,
     filename,
     ARCHIVE_TIMEOUT_MS,
     baseUrl,
+    options,
   );
   const body = response.body;
   if (!body) throw new Error('Empty response body');
@@ -1384,16 +1437,23 @@ function downloadedStandaloneManifest(standaloneDir: string) {
 export async function prepareStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<{
   activate(): Promise<'done' | 'deferred'>;
   cleanup(): void;
 }> {
-  const versionPath = normalizeVersion(newVersion);
+  normalizeVersion(newVersion);
   const baseUrl = resolveUpdateBaseUrl();
   const { target, runtime, version, aot } =
     standaloneUpdateTarget(standaloneDir);
+  const versionPath = resolveStandaloneReleaseTag(
+    newVersion,
+    aot,
+    options?.releaseTag,
+  );
   const identity = standaloneDirectoryIdentity(standaloneDir);
   const filename = archiveFilename(target, runtime, aot);
+  const downloadOptions = aot ? { skipOss: true } : undefined;
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-code-update-'));
   const cleanup = () => {
     process.off('exit', cleanup);
@@ -1410,8 +1470,15 @@ export async function prepareStandaloneUpdate(
       filename,
       path.join(directory, filename),
       baseUrl,
+      downloadOptions,
     );
-    await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+    await verifyChecksum(
+      archiveHash,
+      filename,
+      versionPath,
+      baseUrl,
+      downloadOptions,
+    );
     return {
       async activate() {
         try {
@@ -1422,6 +1489,7 @@ export async function prepareStandaloneUpdate(
             aot,
             version,
             identity,
+            releaseTag: options?.releaseTag,
           });
         } finally {
           cleanup();
@@ -1438,8 +1506,9 @@ export async function prepareStandaloneUpdate(
 export async function performStandaloneUpdate(
   standaloneDir: string,
   newVersion: string,
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  return applyStandaloneUpdate(standaloneDir, newVersion);
+  return applyStandaloneUpdate(standaloneDir, newVersion, undefined, options);
 }
 
 async function applyStandaloneUpdate(
@@ -1452,13 +1521,21 @@ async function applyStandaloneUpdate(
     aot: boolean;
     version?: string;
     identity: ReturnType<typeof standaloneDirectoryIdentity>;
+    releaseTag?: string;
   },
+  options?: StandaloneUpdateOptions,
 ): Promise<'done' | 'deferred'> {
-  const versionPath = normalizeVersion(newVersion);
+  normalizeVersion(newVersion);
   const baseUrl = preparedArchive ? undefined : resolveUpdateBaseUrl();
   const { target, runtime, aot, isFirstTimeMigration } =
     standaloneUpdateTarget(standaloneDir);
+  const versionPath = resolveStandaloneReleaseTag(
+    newVersion,
+    aot,
+    preparedArchive?.releaseTag ?? options?.releaseTag,
+  );
   const filename = archiveFilename(target, runtime, aot);
+  const downloadOptions = aot ? { skipOss: true } : undefined;
   const parentDir = path.dirname(standaloneDir);
 
   // Ensure the parent directory exists so the lock file can be created.
@@ -1533,10 +1610,17 @@ async function applyStandaloneUpdate(
         filename,
         archivePath,
         baseUrl,
+        downloadOptions,
       );
 
       debugLogger.info('Verifying checksum...');
-      await verifyChecksum(archiveHash, filename, versionPath, baseUrl);
+      await verifyChecksum(
+        archiveHash,
+        filename,
+        versionPath,
+        baseUrl,
+        downloadOptions,
+      );
     }
 
     debugLogger.info('Extracting archive...');
