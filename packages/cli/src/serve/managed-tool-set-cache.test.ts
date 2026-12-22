@@ -11,7 +11,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ReadFileTool } from '@qwen-code/qwen-code-core/tools/read-file.js';
 import { EditTool } from '@qwen-code/qwen-code-core/tools/edit.js';
@@ -41,11 +40,14 @@ import {
   createManagedToolSet,
   ManagedToolExecutor,
 } from './managed-runtime-tool-executor.js';
+import { ManagedWorkerToolConfig } from './managed-runtime-toolset.js';
+import {
+  parseProcStatPgrp,
+  readCurrentProcessGroupId,
+} from './managed-process-group.js';
 import {
   ManagedToolSetCache,
-  parseProcStatPgrp,
   pickManagedToolMap,
-  readCurrentProcessGroupId,
   RESIDENT_MANAGED_TOOL_NAMES,
   restrictManagedToolMapToResident,
 } from './managed-tool-set-cache.js';
@@ -614,7 +616,10 @@ describe('ManagedToolSetCache', () => {
     // 6. TodoWriteTool: consecutive updates overwrite cleanly on disk without
     // accumulating per-prompt reminder maps on the cached worker Config.
     const todoTool = toolSet.tools.get(TodoWriteTool.Name) as TodoWriteTool;
-    const sessionIdSpy = vi.spyOn(Config.prototype, 'getSessionId');
+    const sessionIdSpy = vi.spyOn(
+      ManagedWorkerToolConfig.prototype,
+      'getSessionId',
+    );
     const todoFile = path.join(
       Storage.getRuntimeBaseDir(),
       'todos',
@@ -641,7 +646,7 @@ describe('ManagedToolSetCache', () => {
         expect(String(res.llmContent)).toContain(`task ${turn}`);
       }
       const observedConfig = sessionIdSpy.mock.contexts[0] as
-        | Config
+        | ManagedWorkerToolConfig
         | undefined;
       expect(observedConfig).toBeDefined();
       const internal = observedConfig as unknown as {

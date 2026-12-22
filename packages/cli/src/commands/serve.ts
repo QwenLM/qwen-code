@@ -255,6 +255,12 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Deployment default approval mode for --managed Hosted Sessions: "default" (default) or "auto-edit". Hosted Workspace Shell disallows "yolo" as the deployment default; select Full Access per session in WebShell.',
       })
+      .option('reset-local-storage', {
+        type: 'boolean',
+        default: false,
+        description:
+          'Archive embedded local H2 database and workspaces into <dataDir>/backups/archived-reset-<timestamp>-<shortId>/ while keeping state.json, then initialize fresh local storage (requires --managed; incompatible with external MySQL).',
+      })
       .option('managed-db-url', {
         type: 'string',
         requiresArg: true,
@@ -894,6 +900,7 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         if (
           argv.managed ||
           argv['managed-only'] ||
+          argv['reset-local-storage'] ||
           argv.profile !== 'default' ||
           !argv.web ||
           argv.workspace !== undefined ||
@@ -977,6 +984,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       writeStderrLine(
         'qwen serve: --managed-approval-mode requires --managed.',
       );
+      process.exit(1);
+    }
+    if (argv['reset-local-storage']) {
+      writeStderrLine('qwen serve: --reset-local-storage requires --managed.');
       process.exit(1);
     }
     for (const dbFlag of [

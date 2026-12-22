@@ -3318,8 +3318,6 @@ try {
     throw new Error('Fake model server did not start');
   }
 
-  const mysqlPort = await freePort();
-  dumpPort = mysqlPort;
   const harnessHealthFile = path.join(
     harnessHome,
     'hosted-harness-health.json',
@@ -3364,54 +3362,84 @@ try {
   if (initialized.status !== 0) {
     throw new Error(`MySQL initialization failed: ${initialized.stderr}`);
   }
-  const mysqlServer = start(
-    mysqld,
-    [
-      '--no-defaults',
-      ...mysqldUserArguments,
-      `--datadir=${mysqlData}`,
-      `--socket=${mysqlSocket}`,
-      `--port=${mysqlPort}`,
-      '--bind-address=127.0.0.1',
-      '--mysqlx=0',
-      `--pid-file=${path.join(temporary, 'mysql.pid')}`,
-      `--log-error=${mysqlError}`,
-    ],
-    {},
-    'MySQL',
-  );
-  await waitUntil(
-    'MySQL',
-    // spawnSync blocks the event loop, so the race deadline cannot fire
-    // inside one iteration: the probe carries its own timeout.
-    () =>
-      spawnSync(
-        mysqladmin,
-        [
-          '--no-defaults',
-          '--protocol=tcp',
-          '--host=127.0.0.1',
-          `--port=${mysqlPort}`,
-          '--user=root',
-          'ping',
-        ],
-        {
-          stdio: 'ignore',
-          env: mysqlClientEnv,
-          timeout: 10_000,
-        },
-      ).status === 0,
-    60_000,
-    mysqlServer,
-  );
+  const isPortInUseError = (error: unknown): boolean =>
+    error instanceof Error &&
+    /Port \d+ was already in use|Address already in use/i.test(error.message);
+
+  const isMysqlPortInUse = (error: unknown): boolean => {
+    if (isPortInUseError(error)) return true;
+    if (!existsSync(mysqlError)) return false;
+    const logTail = readFileSync(mysqlError, 'utf8').slice(-16_384);
+    return /MY-010262|Bind on TCP\/IP port: Address already in use|Do you already have another mysqld server running on port/i.test(
+      logTail,
+    );
+  };
+
+  // Reserve the MySQL port only after --initialize-insecure completes, and
+  // retry with a fresh ephemeral port if another process on a shared runner
+  // binds it before mysqld opens its TCP listener (MY-010262).
+  const mysqlPidFile = path.join(temporary, 'mysql.pid');
+  let mysqlPort = 0;
+  for (let attempt = 1; ; attempt++) {
+    rmSync(mysqlError, { force: true });
+    rmSync(mysqlSocket, { force: true });
+    rmSync(mysqlPidFile, { force: true });
+    mysqlPort = await freePort();
+    dumpPort = mysqlPort;
+    const mysqlServer = start(
+      mysqld,
+      [
+        '--no-defaults',
+        ...mysqldUserArguments,
+        `--datadir=${mysqlData}`,
+        `--socket=${mysqlSocket}`,
+        `--port=${mysqlPort}`,
+        '--bind-address=127.0.0.1',
+        '--mysqlx=0',
+        `--pid-file=${mysqlPidFile}`,
+        `--log-error=${mysqlError}`,
+      ],
+      {},
+      'MySQL',
+    );
+    try {
+      await waitUntil(
+        'MySQL',
+        // spawnSync blocks the event loop, so the race deadline cannot fire
+        // inside one iteration: the probe carries its own timeout.
+        () =>
+          spawnSync(
+            mysqladmin,
+            [
+              '--no-defaults',
+              '--protocol=tcp',
+              '--host=127.0.0.1',
+              `--port=${mysqlPort}`,
+              '--user=root',
+              'ping',
+            ],
+            {
+              stdio: 'ignore',
+              env: mysqlClientEnv,
+              timeout: 10_000,
+            },
+          ).status === 0,
+        60_000,
+        mysqlServer,
+      );
+      break;
+    } catch (error) {
+      if (attempt < 3 && isMysqlPortInUse(error)) {
+        await stopChild(mysqlServer.child);
+        continue;
+      }
+      throw error;
+    }
+  }
   runMysql(
     mysqlPort,
     'CREATE DATABASE qwen_managed_agent CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci',
   );
-
-  const isPortInUseError = (error: unknown): boolean =>
-    error instanceof Error &&
-    /Port \d+ was already in use|Address already in use/i.test(error.message);
 
   // Reserve the Spring port only after MySQL is up, and retry with a fresh
   // ephemeral port if another process on a shared runner binds it during

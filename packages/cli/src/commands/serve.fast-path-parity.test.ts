@@ -71,6 +71,7 @@ describe('serve fast path parity with the yargs command', () => {
       ['managed-only', ['--managed-only']],
       ['managed-data-dir', ['--managed-data-dir', '/tmp/qwen-managed-data']],
       ['managed-approval-mode', ['--managed-approval-mode', 'auto-edit']],
+      ['reset-local-storage', ['--reset-local-storage']],
       [
         'managed-db-url',
         ['--managed-db-url', 'jdbc:mysql://127.0.0.1:3306/qwen_managed_agent'],
@@ -229,6 +230,7 @@ describe('serve fast path parity with the yargs command', () => {
       'managed-only',
       'managed-data-dir',
       'managed-approval-mode',
+      'reset-local-storage',
       'managed-db-url',
       'managed-db-username',
       'managed-db-password',

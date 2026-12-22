@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from '../adapters/types';
-import { filterModelSwitchMessages } from './modelSwitchMessages';
+import {
+  filterModelSwitchMessages,
+  getMessageProjectionDelta,
+  isModelSwitchMessage,
+  recordMessageProjectionDelta,
+} from './modelSwitchMessages';
 
 function modelSwitchSummary(id: string, modelId: string): Message {
   return {
@@ -98,4 +103,70 @@ describe('filterModelSwitchMessages', () => {
       expect(filterModelSwitchMessages(messages)).toEqual(messages);
     },
   );
+
+  it('reuses the input array without reallocating or mutating when no model switch messages exist', () => {
+    const messages = [
+      userMessage('user'),
+      systemInfoMessage('info'),
+      assistantMessage('assistant'),
+    ];
+    expect(filterModelSwitchMessages(messages)).toBe(messages);
+  });
+
+  it('returns a new filtered array without mutating the source array when model switch messages exist', () => {
+    const messages = [
+      userMessage('user'),
+      modelSwitchSummary('summary', 'qwen-plus'),
+      assistantMessage('assistant'),
+    ];
+    const snapshot = [...messages];
+    const filtered = filterModelSwitchMessages(messages);
+    expect(filtered).not.toBe(messages);
+    expect(filtered).toEqual([
+      userMessage('user'),
+      assistantMessage('assistant'),
+    ]);
+    expect(messages).toEqual(snapshot);
+  });
+
+  it('identifies model switch messages directly via isModelSwitchMessage', () => {
+    expect(isModelSwitchMessage(modelSwitchSummary('s', 'qwen-max'))).toBe(
+      true,
+    );
+    expect(isModelSwitchMessage(modelSwitchStatus('st', 'qwen-max'))).toBe(
+      true,
+    );
+    expect(isModelSwitchMessage(systemInfoMessage('info'))).toBe(false);
+    expect(isModelSwitchMessage(assistantMessage('a'))).toBe(false);
+  });
+
+  it('records and reads WeakMap projection deltas and ignores self-referential deltas', () => {
+    const previous = [userMessage('u1'), assistantMessage('a1')];
+    const next = [previous[0]!, assistantMessage('a1')];
+    const delta = {
+      kind: 'replace-one' as const,
+      previous,
+      index: 1,
+    };
+    recordMessageProjectionDelta(next, delta);
+    expect(getMessageProjectionDelta(next)).toEqual(delta);
+    expect(getMessageProjectionDelta(next)?.previous).toBe(previous);
+
+    const appended = [...next, userMessage('u2')];
+    const appendDelta = {
+      kind: 'append-tail' as const,
+      previous: next,
+      appendedStartIndex: next.length,
+    };
+    recordMessageProjectionDelta(appended, appendDelta);
+    expect(getMessageProjectionDelta(appended)).toEqual(appendDelta);
+    expect(getMessageProjectionDelta(appended)?.previous).toBe(next);
+
+    recordMessageProjectionDelta(previous, {
+      kind: 'replace-one',
+      previous,
+      index: 0,
+    });
+    expect(getMessageProjectionDelta(previous)).toBeUndefined();
+  });
 });
