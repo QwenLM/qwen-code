@@ -294,39 +294,8 @@ final class AgentSessionQueries {
         Map<String, JdbcSessionWorktreeStore.Row> worktrees = new LinkedHashMap<>();
         List<SessionRecord> rows =
                 jdbc.query(
-                        "SELECT ma_session.tenant_id, ma_session.session_id, ma_session.agent_id,"
-                            + " ma_session.agent_revision, ma_session.title, ma_session.status,"
-                            + " ma_session.harness_boot_id, ma_session.harness_event_epoch, ma_session.harness_last_event_id,"
-                            + " ma_session.gmt_create, ma_session.gmt_modified, ma_session.deleted_at, ma_session.version,"
-                            + " ma_session.approval_mode, ma_session.tool_profile, ma_session.agent_definition_digest,"
-                            + " ma_session.public_child_agents_version, ma_session.model_config_digest, ma_session.memory_store_id,"
-                            + " ma_session.owner_only, ma_session.preview, ma_session.workspace_id, ma_session.workspace_generation,"
-                            + " ma_session.workspace_storage_id, ma_session.workspace_config_ref, ma_session.workspace_policy_ref,"
-                            + " ma_session.context_config_ref, ma_session.context_revision, ma_session.cwd_relative,"
-                            + " COALESCE(es.last_sequence, 0) AS list_last_sequence,"
-                            + " COALESCE(es.replay_floor_sequence, 0) AS list_floor_sequence,"
-                            + " w.tenant_id AS worktree_tenant_id, w.session_id AS worktree_session_id,"
-                            + " w.workspace_id AS worktree_workspace_id, w.worktree_id AS worktree_worktree_id,"
-                            + " w.state AS worktree_state, w.plan_json AS worktree_plan_json,"
-                            + " w.identity_json AS worktree_identity_json, w.operation_id AS worktree_operation_id,"
-                            + " w.revision AS worktree_revision, w.failure_code AS worktree_failure_code,"
-                            + " w.owner_actor_key AS worktree_owner_actor_key, o.claim_owner AS worktree_claim_owner,"
-                            + " o.claim_generation AS worktree_claim_generation, o.claim_until AS worktree_claim_until,"
-                            + " o.phase AS worktree_phase, o.attempt_count AS worktree_attempt_count FROM"
-                            + " ma_session LEFT JOIN ma_event_stream es ON es.tenant_id ="
-                            + " ma_session.tenant_id AND es.session_id = ma_session.session_id AND"
-                            + " es.stream_kind = 'SESSION' AND es.stream_id = ''"
-                            + " LEFT JOIN ma_session_worktree w ON w.tenant_id = ma_session.tenant_id"
-                            + " AND w.session_id = ma_session.session_id LEFT JOIN ma_operation o"
-                            + " ON o.operation_kind = 'SESSION_WORKTREE' AND o.tenant_id = w.tenant_id"
-                            + " AND o.operation_id = w.operation_id WHERE"
-                            + " ma_session.session_kind = 'PUBLIC' AND ma_session.tenant_id = ? AND"
-                            + " ma_session.status <> 'DELETED' AND (ma_session.workspace_id IS NULL OR EXISTS (SELECT 1"
-                            + " FROM ma_workspace_access wa WHERE wa.tenant_id ="
-                            + " ma_session.tenant_id AND wa.workspace_id = ma_session.workspace_id"
-                            + " AND wa.actor_id = ? AND wa.role IN ('READER', 'OPERATOR',"
-                            + " 'OWNER'))) AND (ma_session.owner_only = 0 OR"
-                            + " COALESCE(ma_session.owner_actor_key, ma_session.creator_actor_key) = ?)"
+                        AgentStoreRows.SESSION_LIST_SELECT_FROM
+                                + AgentStoreRows.AUTHORIZED_SESSION_WHERE
                                 + archiveClause + titleClause + cursorClause
                                 + " ORDER BY ma_session.gmt_create DESC, ma_session.session_id DESC"
                                 + " LIMIT ?",
@@ -513,12 +482,12 @@ final class AgentSessionQueries {
                         + " s.workspace_id, s.tool_profile, s.parent_session_id, s.public_child_agents_version FROM ma_turn t JOIN ma_session s"
                         + " ON s.tenant_id=t.tenant_id AND s.session_id=t.session_id"
                         + " WHERE t.tenant_id=? AND t.session_id=? AND t.prompt_id=?", (row, index) -> {
-                    if (("qwen-code".equals(row.getString("agent_id"))
-                            ? row.getString("agent_definition_digest") != null
-                            : row.getString("agent_definition_digest") == null) || row.getString("workspace_id") == null
+                    if (!WorkspaceToolProfiles.hasAgentIdentity(
+                                    row.getString("agent_id"), row.getString("agent_definition_digest"))
+                            || row.getString("workspace_id") == null
                             || !(WorkspaceToolProfiles.isExternal(row.getString("tool_profile"))
-                                    ? "qwen-code".equals(row.getString("agent_id")) && row.getString("agent_definition_digest") == null
-                                            && row.getString("parent_session_id") == null && row.getInt("public_child_agents_version") == 0
+                                    ? row.getString("parent_session_id") == null
+                                            && row.getInt("public_child_agents_version") == 0
                                     : WorkspaceToolProfiles.FILES.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V3.equals(row.getString("tool_profile"))
                             || WorkspaceToolProfiles.FILES_V4.equals(row.getString("tool_profile"))

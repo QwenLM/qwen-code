@@ -156,20 +156,22 @@ test('desktop turn header uses single-row action summaries and reveals full text
 
   const heavyToggle = toggles.nth(0);
   const trigger = heavyToggle.locator('[data-turn-summary-trigger]');
-  const execution = heavyToggle.locator('[data-turn-execution-mode="prose"]');
+  const execution = heavyToggle.locator('[data-turn-execution-mode="labeled"]');
+  const tokenMetric = heavyToggle.locator('[data-turn-token-metric]');
   const duration = heavyToggle.locator('[data-turn-duration]');
 
   await expect(execution).toBeVisible();
   await expect(execution.locator('[data-turn-stat="failed"]')).toHaveCount(0);
-  await expect(execution.locator('[data-turn-stat]')).toHaveCount(2);
-  await expect(execution).toHaveText('编辑文件 4 次，执行命令 8 次 +4');
+  await expect(execution.locator('[data-turn-stat]')).toHaveCount(3);
+  await expect(execution).toHaveText('编辑 4 命令 8 读取 6 +3');
   await expect(
     execution.locator('[data-turn-stat="ranCommands"]'),
   ).toHaveAttribute('aria-label', '执行命令 8 次');
-  await expect(execution.locator('svg')).toHaveCount(0);
+  await expect(execution.locator('svg')).toHaveCount(3);
+  await expect(tokenMetric).toHaveText('↑337.4M (98%) ↓921.5k');
   await expect(duration).toHaveText('6小时11分');
   await expect(heavyToggle.locator('[class*="summaryMetrics"]')).toHaveCount(0);
-  await expect(heavyToggle).not.toContainText('↑337.4M');
+  await expect(heavyToggle).not.toContainText('331.0M');
   await expect(heavyToggle).not.toContainText('思考');
 
   // Native title attributes must not duplicate or obscure the rich desktop tooltip.
@@ -187,11 +189,13 @@ test('desktop turn header uses single-row action summaries and reveals full text
       '[data-turn-summary-trigger]',
     )!;
     const execEl = row.querySelector<HTMLElement>(
-      '[data-turn-execution-mode="prose"]',
+      '[data-turn-execution-mode="labeled"]',
     )!;
+    const tokenEl = row.querySelector<HTMLElement>('[data-turn-token-metric]')!;
     const durationEl = row.querySelector<HTMLElement>('[data-turn-duration]')!;
     const triggerRect = triggerEl.getBoundingClientRect();
     const execRect = execEl.getBoundingClientRect();
+    const tokenRect = tokenEl.getBoundingClientRect();
     const durationRect = durationEl.getBoundingClientRect();
     return {
       rowHeight: Math.round(rowRect.height * 10) / 10,
@@ -199,18 +203,24 @@ test('desktop turn header uses single-row action summaries and reveals full text
       triggerWidth: Math.round(triggerRect.width * 10) / 10,
       triggerLeft: Math.round(triggerRect.left * 10) / 10,
       execTop: execRect.top,
+      execRight: execRect.right,
+      tokenTop: tokenRect.top,
+      tokenLeft: tokenRect.left,
       durationTop: durationRect.top,
       durationRight: durationRect.right,
       rowRight: rowRect.right,
     };
   });
   expect(geometry.rowHeight).toBeLessThanOrEqual(44);
+  expect(Math.abs(geometry.tokenTop - geometry.execTop)).toBeLessThanOrEqual(4);
   expect(Math.abs(geometry.durationTop - geometry.execTop)).toBeLessThanOrEqual(
     4,
   );
-  expect(geometry.durationRight).toBeLessThanOrEqual(geometry.rowRight + 1);
-  // Trigger shrinks to its summary and duration instead of spanning the whole row.
   expect(geometry.triggerWidth).toBeLessThan(geometry.rowWidth * 0.65);
+  expect(geometry.tokenLeft).toBeGreaterThan(geometry.execRight + 8);
+  expect(
+    Math.abs(geometry.rowRight - geometry.durationRight),
+  ).toBeLessThanOrEqual(2);
 
   await trigger.hover();
   const tooltip = page.locator('[data-turn-summary-tooltip]');
@@ -228,6 +238,20 @@ test('desktop turn header uses single-row action summaries and reveals full text
   expect(Math.abs(tooltipBox!.x - geometry.triggerLeft)).toBeLessThanOrEqual(
     24,
   );
+
+  // Hovering the right-aligned metrics also reveals the full tooltip anchored on the right.
+  await page.mouse.move(0, 0);
+  await expect(tooltip).toHaveCount(0);
+  await heavyToggle.locator('[data-turn-metrics-trigger]').hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText('↑337.4M (331.0M 缓存, 98%) ↓921.5k');
+  const rightTooltipBox = await tooltip.boundingBox();
+  expect(rightTooltipBox).not.toBeNull();
+  expect(
+    Math.abs(
+      rightTooltipBox!.x + rightTooltipBox!.width - geometry.durationRight,
+    ),
+  ).toBeLessThanOrEqual(24);
 
   // Clicking still expands and collapses steps cleanly.
   await trigger.click();
@@ -269,13 +293,14 @@ test('desktop turn header uses single-row action summaries and reveals full text
   await page.keyboard.press('Escape');
   await expect(tooltip).toHaveCount(0);
 
-  // Second turn: single-file edit keeps filename + duration on one line and reveals full label on hover.
+  // Second turn: single-file edit keeps icon + filename + right-aligned duration on one line.
   const editToggle = toggles.nth(1);
   const editTrigger = editToggle.locator('[data-turn-summary-trigger]');
   const editStat = editToggle.locator('[data-turn-stat="editedFiles"]');
   await expect(editStat).toHaveText(
     '编辑文件 very-long-architecture-report-summary-2026.md',
   );
+  await expect(editStat.locator('svg')).toHaveCount(1);
   await expect(editStat).toHaveAttribute(
     'aria-label',
     '编辑文件 very-long-architecture-report-summary-2026.md',
@@ -291,7 +316,9 @@ test('desktop turn header uses single-row action summaries and reveals full text
   const list = page.locator('[data-web-shell-message-list]');
   await list.evaluate((el) => (el.style.width = '520px'));
   const compact = heavyToggle.locator('[data-turn-execution-mode="compact"]');
-  await expect(compact).toHaveText('编辑 4 · 命令 8 +4');
+  await expect(compact).toHaveText('编辑 4 命令 8 +4');
+  await expect(compact.locator('svg')).toHaveCount(2);
+  await expect(tokenMetric).toBeVisible();
   await expect(duration).toBeVisible();
   await expect(compact).toBeVisible();
   await expect
@@ -299,4 +326,165 @@ test('desktop turn header uses single-row action summaries and reveals full text
     .toBeLessThanOrEqual(44);
   await list.evaluate((el) => el.style.removeProperty('width'));
   await expect(execution).toBeVisible();
+});
+
+test('expanding completed steps at the bottom keeps the summary in place', async ({
+  page,
+  baseURL,
+}) => {
+  const chunk = (id: number, sessionUpdate: string, text: string) =>
+    stampedUpdate(id, 1_800_000_000_000 + id * 1000, {
+      sessionUpdate,
+      content: { type: 'text', text },
+    });
+  const events = [
+    chunk(1, 'user_message_chunk', 'Review the report'),
+    chunk(2, 'agent_message_chunk', 'Earlier findings.\n\n'.repeat(25)),
+    turnCompleteEvent('previous', { id: 3 }),
+    chunk(4, 'user_message_chunk', 'Check the file'),
+    chunk(5, 'agent_message_chunk', 'Intermediate findings.\n\n'.repeat(8)),
+    stampedUpdate(6, 1_800_000_006_000, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read',
+      toolName: 'read_file',
+      title: 'read_file',
+      status: 'completed',
+      kind: 'read',
+    }),
+    chunk(7, 'agent_message_chunk', 'Final answer.'),
+    turnCompleteEvent('latest', { id: 8 }),
+  ];
+  const scenario = createWebShellDaemonScenario({ events });
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  await page.goto(`/session/${scenario.sessionId}?lang=zh-CN`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: events.length,
+    }),
+  );
+
+  const list = page.locator('[data-web-shell-message-list]');
+  const toggle = page
+    .getByRole('button', { name: '展开步骤', exact: true })
+    .last();
+  await expect(toggle).toBeInViewport();
+  await expect
+    .poll(() =>
+      list.evaluate(
+        (el) =>
+          el.scrollTop > 0 &&
+          Math.abs(el.scrollHeight - el.clientHeight - el.scrollTop) <= 1,
+      ),
+    )
+    .toBe(true);
+  const top = (await toggle.boundingBox())!.y;
+  await toggle.click();
+  const expanded = page.getByRole('button', { name: '折叠步骤', exact: true });
+  await expect(expanded).toBeVisible();
+  // Sample across the disclosure and resize callbacks, including intermediate paints.
+  const maxDrift = await expanded.evaluate(async (el, before) => {
+    let drift = 0;
+    for (let frame = 0; frame < 24; frame++) {
+      await new Promise(requestAnimationFrame);
+      drift = Math.max(
+        drift,
+        Math.abs(el.getBoundingClientRect().top - before),
+      );
+    }
+    return drift;
+  }, top);
+  expect(maxDrift).toBeLessThanOrEqual(2);
+});
+
+test('live desktop turn header shows labeled icons with right-aligned duration', async ({
+  page,
+  baseURL,
+}) => {
+  const scenario = createWebShellDaemonScenario({});
+  const daemon = await installMockDaemon(page, scenario, { baseURL });
+  await page.goto(`/session/${scenario.sessionId}?lang=en&theme=dark`);
+  await daemon.sse.waitForConnection(scenario.sessionId);
+  await daemon.sendEvent(
+    replayCompleteEvent({
+      sessionId: scenario.sessionId,
+      replayedCount: 0,
+    }),
+  );
+
+  const editor = page.locator('[contenteditable="true"]').first();
+  await editor.click();
+  await editor.fill('Run test suite');
+  await page.locator('[data-web-shell-composer-submit]').click();
+  await expect.poll(() => daemon.promptRequests().length).toBe(1);
+
+  const baseTs = Date.now();
+  await daemon.sendEvent(
+    stampedUpdate(1, baseTs + 100, {
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 'Running command.' },
+    }),
+  );
+  await daemon.sendEvent(
+    stampedUpdate(2, baseTs + 200, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-live-cmd',
+      toolName: 'run_shell_command',
+      title: 'run_shell_command',
+      kind: 'other',
+      status: 'completed',
+      rawInput: {},
+    }),
+  );
+  await daemon.sendEvent(
+    stampedUpdate(3, baseTs + 300, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call-live-read',
+      toolName: 'read_file',
+      title: 'read_file',
+      kind: 'read',
+      status: 'in_progress',
+      rawInput: {},
+    }),
+  );
+
+  const toggle = page.getByRole('button', {
+    name: 'Collapse steps',
+    exact: true,
+  });
+  await expect(toggle).toBeVisible();
+  const execution = toggle.locator('[data-turn-execution-mode="labeled"]');
+  const duration = toggle.locator('[data-turn-duration]');
+  await expect(toggle).toContainText('Processing');
+  await expect(execution).toHaveText('1 command');
+  await expect(execution.locator('svg')).toHaveCount(1);
+  await expect(duration).toBeVisible();
+
+  const geometry = await toggle.evaluate((row) => {
+    const rowRect = row.getBoundingClientRect();
+    const execRect = row
+      .querySelector<HTMLElement>('[data-turn-execution-mode="labeled"]')!
+      .getBoundingClientRect();
+    const durationRect = row
+      .querySelector<HTMLElement>('[data-turn-duration]')!
+      .getBoundingClientRect();
+    return {
+      rowHeight: rowRect.height,
+      execTop: execRect.top,
+      execRight: execRect.right,
+      durationTop: durationRect.top,
+      durationLeft: durationRect.left,
+      durationRight: durationRect.right,
+      rowRight: rowRect.right,
+    };
+  });
+  expect(geometry.rowHeight).toBeLessThanOrEqual(44);
+  expect(Math.abs(geometry.durationTop - geometry.execTop)).toBeLessThanOrEqual(
+    4,
+  );
+  expect(geometry.durationLeft).toBeGreaterThan(geometry.execRight + 8);
+  expect(
+    Math.abs(geometry.rowRight - geometry.durationRight),
+  ).toBeLessThanOrEqual(2);
 });

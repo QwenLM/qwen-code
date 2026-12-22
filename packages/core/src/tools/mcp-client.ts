@@ -19,6 +19,7 @@ import {
   type StreamableHTTPClientTransportOptions,
   type Transport,
 } from '@modelcontextprotocol/client';
+import { EventsClientExtension } from '@modelcontextprotocol/client/ext/events';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import type { Client as GenAiMcpClient } from '@modelcontextprotocol/sdk/client/index.js';
 import {
@@ -37,6 +38,7 @@ import type { McpToolAnnotations } from './mcp-tool.js';
 import { McpToolsRefresh } from './mcp-tools-refresh.js';
 import { connectWithLegacyFallback } from './mcp-legacy-fallback.js';
 import { McpListenKeeper } from './mcp-listen-keeper.js';
+import { connectionIdOf } from './mcp-pool-key.js';
 import { SdkControlClientTransport } from './sdk-control-client-transport.js';
 import {
   collectExpandedMcpSecretValues,
@@ -508,12 +510,14 @@ export function createMcpClient(
   name: string,
   cfg: MCPServerConfig,
   listChanged?: ListChangedHandlers,
+  events?: EventsClientExtension,
 ): Client {
   return new Client(
     { name, version: '0.0.1' },
     {
       versionNegotiation: mcpVersionNegotiationFor(cfg),
       listChanged,
+      extensions: events && [events],
       // Keep listing until the server ends pagination. The SDK still stops on
       // repeated cursors, while its default 64-page cap turns larger valid
       // catalogs into a discovery failure that this module reports as empty.
@@ -584,6 +588,11 @@ export enum MCPDiscoveryState {
 const DISCOVERY_EMPTY_SENTINEL =
   'No prompts, tools, or resources found on the server.';
 
+export interface McpEventsConnection {
+  client: EventsClientExtension;
+  connectionId: string;
+}
+
 /**
  * A client for a single MCP server.
  *
@@ -619,6 +628,8 @@ export class McpClient {
   private listenKeeper?: McpListenKeeper;
   /** Tells a connect attempt that a later `connect()` replaced it. */
   private connectAttempts = 0;
+  /** The MCP Events client of this connection, when events are active. */
+  private readonly events?: McpEventsConnection;
   /** How the last discovery listed tools, so that a refresh lists the same way. */
   private lastToolsListing?: {
     cliConfig: Config;
@@ -635,12 +646,21 @@ export class McpClient {
     private readonly toolRegistry: Pick<
       ToolRegistry,
       'registerTool' | 'mcpStatusIsolated'
-    >,
+    > &
+      Partial<Pick<ToolRegistry, 'mcpEvents'>>,
     private readonly promptRegistry: Pick<PromptRegistry, 'registerPrompt'>,
     private readonly workspaceContext: WorkspaceContext,
     private readonly debugMode: boolean,
     private readonly sendSdkMcpMessage?: SendSdkMcpMessage,
   ) {
+    // Agent-scoped registries get no Events: subscriptions belong to the
+    // session's main agent.
+    if (toolRegistry.mcpEvents && !toolRegistry.mcpStatusIsolated) {
+      this.events = {
+        client: new EventsClientExtension(),
+        connectionId: connectionIdOf(serverName, serverConfig),
+      };
+    }
     // The SDK only reports the notification: refreshing goes through this
     // module's discovery path, which applies the config filters, the
     // conversion and the duplicate-name rule. The SDK registers its handler
@@ -656,6 +676,7 @@ export class McpClient {
           onChanged: () => this.toolsListChanged(),
         },
       },
+      this.events?.client,
     );
     this.client.setNotificationHandler?.(
       'notifications/tools/list_changed',
@@ -1186,6 +1207,10 @@ export class McpClient {
 
   getInstructions(): string | undefined {
     return this.instructions;
+  }
+
+  getEvents(): McpEventsConnection | undefined {
+    return this.events;
   }
 
   clearOAuthState(): void {

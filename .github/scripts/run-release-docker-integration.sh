@@ -28,7 +28,20 @@ if [ "${1:-}" = 'cleanup' ]; then
   exit 0
 fi
 
-trap cleanup_release_containers EXIT
+cleanup_release_step() {
+  local status=$?
+  if [ -n "${disk_sampler_pid:-}" ]; then
+    kill "$disk_sampler_pid" 2>/dev/null || true
+    wait "$disk_sampler_pid" 2>/dev/null || true
+    # A fast failure can reach cleanup before the first sample is saved.
+    if [ "$status" -ne 0 ] && [ ! -s "$RELEASE_DOCKER_DISK_SAMPLES" ]; then
+      sample_release_disk || true
+    fi
+  fi
+  cleanup_release_containers
+}
+
+trap cleanup_release_step EXIT
 trap 'exit 1' INT TERM
 
 # The test retry below reserves time inside the 120-minute job, so capture
@@ -205,6 +218,34 @@ fi
 # after the build succeeded. DISK_FLOOR_DOCKER_POST_MIN_FREE_KB tunes this
 # checkpoint independently of the pre-build floor.
 check_docker_data_root_floor "${DISK_FLOOR_DOCKER_POST_MIN_FREE_KB:-}" pre-vitest
+
+if [ -n "${RELEASE_DOCKER_DISK_SAMPLES:-}" ]; then
+  runner_temp="${RUNNER_TEMP:-/tmp}"
+  disk_stats() {
+    local path="$1" space inodes
+    space="$(timeout 2 df -h -- "$path" 2>/dev/null | tail -n 1)" || space='unavailable'
+    inodes="$(timeout 2 df -i -- "$path" 2>/dev/null | tail -n 1)" || inodes='unavailable'
+    printf 'space[%s] inodes[%s]' "$space" "$inodes"
+  }
+  sample_release_disk() {
+    local sample
+    # Hosted runners skip the floor gate, and a lookup that failed there left
+    # docker_root set but empty: `:-`, not `-`, so an empty root is rediscovered
+    # instead of cached forever, while a hit still answers every later sample.
+    docker_root="${docker_root:-$(timeout 5 docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)}"
+    sample="DFSAMPLE $(date -u +%H:%M:%S) docker[${docker_root:-unknown}] $(disk_stats "$docker_root") tmpdir[$runner_temp] $(disk_stats "$runner_temp") load[$(cut -d' ' -f1-3 /proc/loadavg 2>/dev/null || true)] memavail[$(awk '/MemAvailable/ {print $2, $3}' /proc/meminfo 2>/dev/null || true)]"
+    # Stream as well as save: a runner crash can prevent the upload step.
+    printf '%s\n' "$sample"
+    { printf '%s\n' "$sample" >> "$RELEASE_DOCKER_DISK_SAMPLES"; } 2>/dev/null || true
+  }
+  (
+    while true; do
+      sample_release_disk
+      sleep 10 >/dev/null 2>&1
+    done
+  ) 9>&- &
+  disk_sampler_pid=$!
+fi
 
 # The package.json docker test scripts each rebuild the sandbox image. Run
 # vitest directly here so this job reuses the image built above.

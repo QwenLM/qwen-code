@@ -21,6 +21,7 @@ import type {
 
 const listWorkspaceSessionsForResponse = vi.fn();
 const searchWorkspaceSessionsForResponse = vi.fn();
+const retirementFenced = vi.hoisted(() => vi.fn(() => false));
 
 vi.mock('../server/session-list.js', () => ({
   listWorkspaceSessionsForResponse: (...args: unknown[]) =>
@@ -56,7 +57,7 @@ vi.mock('../server/session-list.js', () => ({
     }
     return result;
   },
-  isBridgeSessionRetirementFenced: () => false,
+  isBridgeSessionRetirementFenced: retirementFenced,
 }));
 vi.mock('../server/worktree-root.js', () => ({
   resolveRuntimeWorktreeRootSetting: () => undefined,
@@ -76,6 +77,8 @@ function makeRuntime(
     sessionRuntimeBaseDir: `/base${cwd}`,
     primary: false,
     trusted: true,
+    crossWorkspaceSessionReferences: true,
+    routeFileSystemFactory: {} as WorkspaceRuntime['routeFileSystemFactory'],
     bridge: {} as WorkspaceRuntime['bridge'],
     ...overrides,
   } as WorkspaceRuntime;
@@ -214,6 +217,10 @@ describe('POST /sessions/search/stream', () => {
     [{}, 'invalid_search_query'],
     [{ q: '   ' }, 'invalid_search_query'],
     [{ q: 'a'.repeat(201) }, 'invalid_search_query'],
+    [{ q: '', referencesOnly: false }, 'invalid_search_query'],
+    [{ referencesOnly: true }, 'invalid_search_query'],
+    [{ q: 1, referencesOnly: true }, 'invalid_search_query'],
+    [{ q: 'x', referencesOnly: 'true' }, 'invalid_search_references_only'],
     [{ q: 'x', workspaces: [] }, 'invalid_search_workspaces'],
     [{ q: 'x', workspaces: [''] }, 'invalid_search_workspaces'],
     [
@@ -236,6 +243,86 @@ describe('POST /sessions/search/stream', () => {
       .send(body);
     expect(res.status).toBe(400);
     expect(res.body.code).toBe(code);
+  });
+
+  it('pages past ineligible rows and spends the reference quota only on titles and IDs', async () => {
+    const id = 'acdc4321-ffb0-433b-8952-000000000001';
+    const row = session(id, {
+      lastUserPromptAt: '2026-12-01T00:00:00Z',
+      displayName: 'needle',
+    });
+    retirementFenced.mockReturnValueOnce(true);
+    listWorkspaceSessionsForResponse
+      .mockResolvedValueOnce({
+        sessions: [
+          { ...row, lastUserPromptAt: undefined },
+          { ...row, isArchived: true },
+          { ...row, sourceType: 'agent' },
+          { ...row, sourceType: 'standalone' },
+          { ...row, sourceType: 'default', sourceId: 'realtime_voice:1' },
+          { ...row, sessionId: 'invalid' },
+          { ...row, displayName: 'other', branch: { name: 'needle' } },
+          { ...row, sessionId: id.replace('1-', '2-') },
+        ],
+        nextCursor: 'second',
+      })
+      .mockResolvedValueOnce({
+        sessions: [row, { ...row, sessionId: id.replace('1-', '3-') }],
+        nextCursor: 'third',
+      });
+    const res = await request(makeApp([makeEntry('/a')]))
+      .post('/sessions/search/stream')
+      .send({ q: 'Needle', referencesOnly: true, maxResults: 1 })
+      .expect(200);
+    const frames = parseSse(res.text);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledTimes(2);
+    expect(
+      frames
+        .filter((f) => f.event === 'metadata_hits')
+        .map((f) => f.data['session']),
+    ).toEqual([row]);
+    expect(frames.filter((f) => f.event === 'workspace_done')).toHaveLength(1);
+    expect(frames.at(-1)?.event).toBe('done');
+    expect(frames.some((f) => f.data['stage'] === 'content')).toBe(false);
+    expect(searchWorkspaceSessionsForResponse).not.toHaveBeenCalled();
+  });
+
+  it('excludes ineligible runtimes and discards a page on trust loss', async () => {
+    const active = makeEntry('/a');
+    const entries = [active];
+    for (const [name, attributes] of Object.entries({
+      unbound: { crossWorkspaceSessionReferences: false },
+      untrusted: { trusted: false },
+      ssh: { routeFileSystemFactory: { sshWorkspace: {} } },
+      scratch: { provenance: 'managed-scratch' },
+      live: { provenance: 'live-conversation' },
+    })) {
+      const entry = makeEntry('/' + name);
+      Object.assign(entry.current!.runtime, attributes);
+      entries.push(entry);
+    }
+    listWorkspaceSessionsForResponse.mockImplementationOnce(async () => {
+      Object.assign(active.current!.runtime, { trusted: false });
+      return {
+        sessions: [
+          session('acdc4321-ffb0-433b-8952-000000000001', {
+            lastUserPromptAt: '2026-12-01T00:00:00Z',
+          }),
+        ],
+      };
+    });
+    const res = await request(makeApp(entries))
+      .post('/sessions/search/stream')
+      .send({ q: '', referencesOnly: true })
+      .expect(200);
+    const frames = parseSse(res.text);
+    expect(frames[0]!.data['workspaces']).toEqual([{ workspaceCwd: '/a' }]);
+    expect(listWorkspaceSessionsForResponse).toHaveBeenCalledOnce();
+    expect(frames.filter((f) => f.event === 'metadata_hits')).toHaveLength(0);
+    expect(
+      frames.filter((f) => f.event === 'workspace_done' && f.data['error']),
+    ).toHaveLength(entries.length);
+    expect(searchWorkspaceSessionsForResponse).not.toHaveBeenCalled();
   });
 
   it('streams metadata hits before content hits and reports per-workspace progress, timedOut, and truncated, including both flags on one workspace', async () => {

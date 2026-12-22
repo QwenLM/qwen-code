@@ -17,6 +17,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/agent/web-shell/v1/sessions/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["webShellSearchSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/agent/web-shell/v1/sessions/get": {
         parameters: {
             query?: never;
@@ -667,7 +683,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4. With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
+        /** @description Change the execution approval policy of an eligible Workspace Session: built-in qwen-code or a stored AgentDefinition on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit). With liveSupported, execution policy changes affect subsequent current-Turn permission checks and permit eligible pending ordinary tool approvals. Otherwise the Session must be idle. Plan changes remain idle-only. Requires its recorded owner, current OPERATOR or OWNER access and Session-specific Harness feature support. Changes are revision-checked and actor/session-scoped idempotent. Definition creation policy and pins remain immutable. Classifier auto requires auto-approval/1. Optional permissionRules requires permission-rules/1 and an idle Session. Omitted rules preserve the current selection; three empty arrays clear it. Mode, Plan and rules share one approval revision and receipt. Persisted rules are also snapshotted at Turn admission; replay preserves the original policy. Empty rules are omitted from responses and Harness payloads. */
         post: operations["changeWebShellSessionApproval"];
         delete?: never;
         options?: never;
@@ -1887,6 +1903,48 @@ export interface components {
             /** @description Case-insensitive literal title substring, with surrounding whitespace stripped. Empty means no title filter; %, _ and backslash are literal. Applied before pagination. Cursors are bound to the stripped query and archiveState; listing is not a snapshot across title or archive changes. */
             titleQuery?: string | null;
         };
+        WebShellSessionSearchRequest: {
+            /** @description Case-insensitive literal search query matched against session titles and user/assistant message text. */
+            query: string;
+            /**
+             * @description Filter by session archive state. Omission defaults to all readable, undeleted sessions.
+             * @default all
+             * @enum {string|null}
+             */
+            archiveState?: "unarchived" | "archived" | "all" | null;
+            /** @description Optional workspace identifier filter. Unauthorized or unknown workspaces return empty results. Mutually exclusive with unassignedOnly. */
+            workspaceId?: string | null;
+            /**
+             * @description When true, restrict results to readable sessions without a bound workspace (workspace_id IS NULL). Mutually exclusive with workspaceId.
+             * @default false
+             */
+            unassignedOnly?: boolean | null;
+            /** @default 20 */
+            limit?: number | null;
+        };
+        WebShellSessionSearchMatch: {
+            /** @enum {string} */
+            field: "title" | "content";
+            /** @description Plain-text excerpt around the content match, or null for title matches. */
+            snippet?: string | null;
+            /** @description Inclusive UTF-16 char offset of the match start within snippet, or null for title matches. */
+            matchStart?: number | null;
+            /** @description Exclusive UTF-16 char offset of the match end within snippet, or null for title matches. */
+            matchEnd?: number | null;
+            /**
+             * @description Message role for content matches, or null for title matches.
+             * @enum {string|null}
+             */
+            role?: "user" | "assistant" | null;
+        };
+        WebShellSessionSearchHit: {
+            session: components["schemas"]["WebShellSession"];
+            match: components["schemas"]["WebShellSessionSearchMatch"];
+        };
+        WebShellSessionSearchResponse: {
+            data: components["schemas"]["WebShellSessionSearchHit"][];
+            truncated: boolean;
+        };
         WebShellSessionRequest: {
             /** Format: uuid */
             sessionId: string;
@@ -2116,7 +2174,7 @@ export interface components {
             foregroundShell?: boolean;
             /** @description The caller may change the Session model selection for later Turns using the server model catalog, including while a Turn or approval is active. Missing means unsupported; authorization, recovery and revision admission still apply. */
             modelChange?: boolean;
-            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3 or hosted-workspace-shell/4 also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
+            /** @description The caller owns this eligible Workspace Session with current OPERATOR or OWNER access. Built-in qwen-code requires approval-selection/1; stored AgentDefinitions on exactly hosted-workspace-files/1, hosted-workspace-files/3, hosted-workspace-files/4, hosted-workspace-shell/1, hosted-workspace-shell/3, hosted-workspace-shell/4, hosted-workspace-external-files/1 or hosted-workspace-external-shell/1 (top-level only for external profiles; hosted-workspace-external-shell/1 allows only default and auto-edit) also require agent-definition-approval-selection/1. Idle-state admission is checked separately. Missing means false. */
             approvalModeChange?: boolean;
             /** @description True when the Harness supports input-attachments/1 and the visible Session admits attachment input: a Workspace-bound Session requires the fresh Workspace Turn admission (files opt-in, current OPERATOR access and the original binding's frozen execution facts), while an unbound Session requires ACTIVE status and must not be a public child. An active Turn does not itself make this false; the composer separately disables sending while a Turn runs. Missing means false. */
             inputAttachments?: boolean;
@@ -3423,7 +3481,7 @@ export interface components {
              */
             deliveryState: "pending" | "leased" | "confirmed" | "blocked";
         };
-        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 32 unique strings per list, 64 across all lists and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. */
+        /** @description Session-scoped portable permission-rules/1. Each rule must be trimmed, nonempty, free of control characters, and at most 512 UTF-8 bytes. At most 64 unique strings in allow, 32 each in ask and deny, 64 across all lists, and 8192 UTF-8 bytes of compact JSON. Tool names and aliases match whole tools; MCP names may end with a wildcard. Bash/Shell/run_shell_command/monitor command globs and WebFetch/web_fetch(domain:host) are supported; file-path specifiers and arbitrary tool predicates are rejected. Deny takes precedence over ask, then allow, in every mode. Rules do not provide filesystem or process isolation. Older permission-rules/1 validators that still cap allow at 32 entries fail closed and reject 33-64 allow rules rather than dropping or broadening them. */
         ManagedPermissionRules: {
             allow: string[];
             ask: string[];
@@ -3709,6 +3767,12 @@ export interface components {
                 generationCount: number;
                 totalGenerationMs: number;
                 throughputOutputTokens: number;
+                /** @description Present on statistics.version = 2. Sum of generationMs across calls that recorded both ttftMs and generationMs. */
+                totalTimedGenerationMs?: number;
+                /** @description Present on statistics.version = 2. Sum of billable output tokens across calls contributing to effective output speed. */
+                totalOutputSpeedTokens?: number;
+                /** @description Present on statistics.version = 2. Sum of (ttftMs + generationMs) across calls contributing to effective output speed. */
+                totalOutputSpeedDurationMs?: number;
             };
             failures: {
                 http: number;
@@ -3719,8 +3783,8 @@ export interface components {
             backoffRetries: number;
         };
         ManagedModelStatisticsSnapshot: {
-            /** @constant */
-            version: 1;
+            /** @enum {integer} */
+            version: 1 | 2;
             snapshotRevision: number;
             observedAt: number;
             coverage: {
@@ -3851,6 +3915,8 @@ export interface components {
             coverageReasons: string[];
             sourceSequence: string | null;
             rollup?: components["schemas"]["ManagedDiagnosticStatsRollup"];
+            /** @description Authoritative user turn count recorded for this Session in ma_turn. */
+            promptCount?: number;
             statistics: components["schemas"]["ManagedModelStatisticsSnapshot"] | null;
         };
         ManagedDiagnosticSkill: {
@@ -4757,6 +4823,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WebShellSessionPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["PayloadTooLarge"];
+        };
+    };
+    webShellSearchSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebShellSessionSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Authorized WebShell sessions matching the query by title or message content. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebShellSessionSearchResponse"];
                 };
             };
             400: components["responses"]["BadRequest"];

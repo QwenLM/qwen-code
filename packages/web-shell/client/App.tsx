@@ -55,6 +55,7 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
+import { useFollowupListPresentation } from './hooks/useFollowupListPresentation';
 import {
   useMobileComposerCollapseController,
   useMobileComposerCollapseState,
@@ -68,7 +69,7 @@ import {
   useSettingsPanelNavigation,
 } from './hooks/use-settings-panel-navigation';
 import { useSettingsModelActions } from './hooks/use-settings-model-actions';
-import { useSettingsModelManagementProps } from './settings/use-settings-model-management';
+import { buildSettingsModelManagementProps } from './settings/use-settings-model-management';
 import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
@@ -206,6 +207,7 @@ import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
+  SESSION_SHELL_COMMAND_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_DAEMON_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -220,10 +222,8 @@ import {
 import type { MessageListHandle } from './components/MessageList';
 import {
   buildDisplayMessages,
-  EMPTY_TOKEN_USAGE_INPUT,
   LiveMessageList,
   LiveRewindDialog,
-  LiveWaitingMinigame,
   type LocalAnchoredMessage,
 } from './components/LiveTranscriptSections';
 import { SessionPreview } from './components/SessionPreview';
@@ -327,6 +327,10 @@ import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-compo
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
 import { WorkspaceRuntimeContext } from './utils/workspace-context.js';
+import {
+  ImageProxyContext,
+  useMergedImageProxyConfig,
+} from './components/messages/image-proxy-auth';
 import { useAppManagedWorkspaceImport } from './components/managed/LocalWorkspaceManagedImportDialog';
 import { getWorkflowModeMessages } from './components/workflow-mode-messages';
 import {
@@ -361,8 +365,6 @@ import { buildRecoveryModels } from './components/recoveryModels';
 import { SessionLimitBanner } from './components/SessionLimitBanner';
 import { GoalEditDialog } from './components/dialogs/GoalEditDialog';
 import { StreamingStatus } from './components/StreamingStatus';
-import { WaitingMinigameButton } from './components/WaitingMinigame';
-import { readWaitingGamesEnabled } from './utils/waitingGamesConfig';
 import {
   ToastHost,
   TOAST_REQUEST_EVENT,
@@ -740,6 +742,7 @@ import { OVERLOAD_REFUSAL_TTL_MS } from './daemon/workspace/hooks/useDaemonOverl
 import { useAppDaemonHealth } from './daemon/workspace/hooks/useAppDaemonHealth.js';
 import { useDaemonModelHealth } from './daemon/workspace/hooks/useDaemonModelHealth.js';
 import { ModelHealthEnabledContext } from './ModelHealthEnabledContext.js';
+import { ModelChannelsEnabledContext } from './ModelChannelsEnabledContext.js';
 import {
   getLocalCommands,
   localizeBuiltinDescriptions,
@@ -752,6 +755,7 @@ import {
   useSessionScheduledTasks,
   type SessionScheduledTask,
 } from './hooks/useSessionScheduledTasks';
+import { useSideTaskArchiveCatalog } from './hooks/useSideTaskArchiveCatalog';
 import { useEnvironmentSubSessions } from './hooks/useSubSessionTasks';
 import {
   extractErrorDetail,
@@ -918,7 +922,7 @@ import type {
 } from './adapters/types';
 import {
   isBackgroundSubAgentToolCall,
-  isNamedSubSessionApproval,
+  requiresExplicitToolApproval,
 } from './adapters/toolClassification';
 import {
   getAgentToolsForPlan,
@@ -1058,6 +1062,7 @@ interface PaneArtifactSnapshot {
 const BOUND_RUN_SWITCH_TIMEOUT_MS = 30_000;
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
+const NOOP = () => {};
 
 /** Maps each ModelDialogMode to its i18n title key — single source of truth. */
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
@@ -4304,11 +4309,19 @@ export function App({
   }, []);
   const sessionOwnerGuard = useDaemonSessionOwnerGuard();
   const workspace = useWorkspace();
+  const imageProxyConfig = useMergedImageProxyConfig(
+    workspace.baseUrl,
+    workspace.token,
+    workspace.restFetch,
+  );
   const modelPreferencesSupported =
     standalone &&
     workspace.capabilities?.features?.includes(
       'workspace_model_preferences',
     ) === true;
+  const shellCommandEnabled = Boolean(
+    workspace.capabilities?.features?.includes(SESSION_SHELL_COMMAND_FEATURE),
+  );
   const [skillsSource, setSkillsSource] = useState<{
     client: typeof workspace.client;
     cwd: string;
@@ -4827,6 +4840,10 @@ export function App({
   const showModelHealth =
     !managedMode &&
     workspaceSettings.find((s) => s.key === 'ui.showModelHealth')?.values
+      .effective === true;
+  const showModelChannels =
+    !managedMode &&
+    workspaceSettings.find((s) => s.key === 'ui.showModelChannels')?.values
       .effective === true;
   const showSidebarResourceStrip =
     workspaceSettings.find((s) => s.key === 'ui.sidebar.showResourceStrip')
@@ -6138,11 +6155,27 @@ export function App({
     items: [],
     loaded: false,
   });
-  const [archivedSideTaskCatalog, setArchivedSideTaskCatalog] =
-    useState<SideTaskCatalogState>({
-      items: [],
-      loaded: false,
-    });
+  const hasSavedSideTaskTabs = useCallback(
+    () =>
+      !!panelStateKey &&
+      artifactPanelPersistedStatesRef.current[panelStateKey]?.tabs.some(
+        (tab) => tab.kind === 'side_task',
+      ) === true,
+    [panelStateKey],
+  );
+  const {
+    catalog: archivedSideTaskCatalog,
+    retry: retrySideTaskArchive,
+    refreshAfterMutation: refreshSideTaskArchive,
+  } = useSideTaskArchiveCatalog({
+    client: workspace.client,
+    scopeKey: logicalSessionKey,
+    parentSessionId: connection.sessionId,
+    workspaceCwd: connection.workspaceCwd,
+    enabled: sideTasksAvailable && sideTaskRestoreAvailable,
+    panelOpen: artifactPanelOpen,
+    hasSavedTabs: hasSavedSideTaskTabs,
+  });
   const [sideTaskCatalogRefreshNonce, setSideTaskCatalogRefreshNonce] =
     useState(0);
   const refreshSideTaskCatalog = useCallback(() => {
@@ -6154,7 +6187,6 @@ export function App({
     sideTaskCatalogRequestGenerationRef.current += 1;
     removedSideTaskSessionIdsRef.current.clear();
     setSideTaskCatalog({ items: [], loaded: false });
-    setArchivedSideTaskCatalog({ items: [], loaded: false });
   }, [logicalSessionKey]);
   const optimisticSideTaskIdsRef = useRef(new Set<string>());
   const visibleSideTasks =
@@ -6165,14 +6197,14 @@ export function App({
     archivedSideTaskCatalog.parentSessionId === connection.sessionId
       ? archivedSideTaskCatalog.items
       : [];
+  const sideTaskArchiveLoadFailed =
+    sideTaskRestoreAvailable &&
+    archivedSideTaskCatalog.parentSessionId === connection.sessionId &&
+    archivedSideTaskCatalog.loadFailed === true;
   const sideTasksLoading =
     visibleSideTasks.length === 0 &&
-    visibleArchivedSideTasks.length === 0 &&
     (sideTaskCatalog.parentSessionId !== connection.sessionId ||
-      !sideTaskCatalog.loaded ||
-      (sideTaskRestoreAvailable &&
-        (archivedSideTaskCatalog.parentSessionId !== connection.sessionId ||
-          !archivedSideTaskCatalog.loaded)));
+      !sideTaskCatalog.loaded);
   const nextSideTaskTabIdRef = useRef(0);
   const createSideTask = useCallback(
     (
@@ -6608,7 +6640,6 @@ export function App({
     const workspaceCwd = connection.workspaceCwd;
     if (!sideTasksAvailable || !parentSessionId || !workspaceCwd) {
       setSideTaskCatalog({ items: [], loaded: false });
-      setArchivedSideTaskCatalog({ items: [], loaded: false });
       return;
     }
     if (!artifactPanelOpen) return;
@@ -6618,49 +6649,33 @@ export function App({
         ? { ...catalog, loaded: false }
         : { parentSessionId, items: [], loaded: false },
     );
-    setArchivedSideTaskCatalog((catalog) =>
-      catalog.parentSessionId === parentSessionId
-        ? { ...catalog, loaded: !sideTaskRestoreAvailable }
-        : {
-            parentSessionId,
-            items: [],
-            loaded: !sideTaskRestoreAvailable,
-          },
-    );
     let cancelled = false;
     const requestIsCurrent = () =>
       !cancelled &&
       sideTaskCatalogRequestGenerationRef.current === requestGeneration;
-    const toSideTaskListItem = (
-      session: DaemonSessionSummary,
-    ): SideTaskListItem => ({
-      sessionId: session.sessionId,
-      title:
-        session.displayName?.trim() ||
-        `${t('sideTask.title')} ${session.sessionId.slice(0, 8)}`,
-      workspaceCwd: session.workspaceCwd || workspaceCwd,
-      updatedAt: session.updatedAt || session.createdAt,
-    });
-    const loadSideTasks = (archiveState: 'active' | 'archived') =>
-      loadSessionCatalogOnce(
-        workspace.client,
-        {
-          routeKind: 'legacy',
-          workspaceCwd,
-          options: {
-            pageSize: SESSION_LIST_PAGE_SIZE,
-            archiveState,
-            sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
-            sourceId: parentSessionId,
-          },
+    void loadSessionCatalogOnce(
+      workspace.client,
+      {
+        routeKind: 'legacy',
+        workspaceCwd,
+        options: {
+          pageSize: SESSION_LIST_PAGE_SIZE,
+          archiveState: 'active',
+          sourceType: WEB_SHELL_SIDE_TASK_SOURCE_TYPE,
+          sourceId: parentSessionId,
         },
-        { fresh: true },
-      );
-    void loadSideTasks('active')
+      },
+      { fresh: true },
+    )
       .then((page) => {
         if (!requestIsCurrent()) return;
         const listedItems = page.sessions.map((session) => ({
-          ...toSideTaskListItem(session),
+          sessionId: session.sessionId,
+          title:
+            session.displayName?.trim() ||
+            `${t('sideTask.title')} ${session.sessionId.slice(0, 8)}`,
+          workspaceCwd: session.workspaceCwd || workspaceCwd,
+          updatedAt: session.updatedAt || session.createdAt,
           archivable: canArchiveSideTaskSummary(session),
         }));
         for (const item of listedItems) {
@@ -6683,25 +6698,6 @@ export function App({
             : catalog,
         );
       });
-    if (sideTaskRestoreAvailable) {
-      void loadSideTasks('archived')
-        .then((page) => {
-          if (!requestIsCurrent()) return;
-          setArchivedSideTaskCatalog({
-            parentSessionId,
-            loaded: true,
-            items: page.sessions.map(toSideTaskListItem),
-          });
-        })
-        .catch(() => {
-          if (!requestIsCurrent()) return;
-          setArchivedSideTaskCatalog((catalog) =>
-            catalog.parentSessionId === parentSessionId
-              ? { ...catalog, loaded: true }
-              : catalog,
-          );
-        });
-    }
     return () => {
       cancelled = true;
     };
@@ -6710,7 +6706,6 @@ export function App({
     connection.workspaceCwd,
     artifactPanelOpen,
     sideTaskCatalogRefreshNonce,
-    sideTaskRestoreAvailable,
     sideTasksAvailable,
     t,
     workspace.client,
@@ -9703,6 +9698,8 @@ export function App({
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
   const composerTextRef = useRef('');
+  const followupListSyncRef = useRef<(text: string) => void>(() => {});
+  const [composerShellMode, setComposerShellMode] = useState(false);
   const [hasComposerText, setHasComposerText] = useState(false);
   const effectiveComposerCollapsedRef = useRef(false);
   const mobileComposerCollapseState = useMobileComposerCollapseState({
@@ -10270,9 +10267,6 @@ export function App({
     reveal: (viewport: HTMLElement) => void;
   }>();
   const toolRevealStore = useMemo(createToolRevealStore, []);
-  const locateWaitingActivity = useCallback((messageId: string) => {
-    messageListRef.current?.scrollToMessage(messageId);
-  }, []);
   const editorRef = useRef<EditorHandle | null>(null);
   const chatFocusBlockedRef = useRef(false);
   const focusChatAfterNavigation = useCallback(() => {
@@ -10364,10 +10358,13 @@ export function App({
     followupState: modelFollowup,
     onAcceptFollowup,
     onDismissFollowup,
+    onDismissFollowupItem,
+    followupGroupKey,
     followupSuggestions: modelSuggestions,
     clear: clearFollowup,
   } = useDaemonFollowupSuggestion({
     getMessages: getLatestMessages,
+    isTouch: isTouchComposer,
     onAccept: (suggestion) => {
       expandMobileComposerIfCollapsed();
       editorRef.current?.insertText(suggestion);
@@ -10409,18 +10406,6 @@ export function App({
       failedPromptRetryIsCurrent &&
       (!failedPromptRetry.admitted || failedPromptRetry.settled),
   );
-  const waitingMinigameVisible =
-    !suppressFailedPromptRetryStreaming &&
-    (streamingState !== 'idle' || sessionHasActivePrompt);
-  const waitingGamesEnabled = useMemo(() => readWaitingGamesEnabled(), []);
-  const [waitingMinigameOpen, setWaitingMinigameOpen] = useState(false);
-  const closeWaitingMinigame = useCallback(
-    () => setWaitingMinigameOpen(false),
-    [],
-  );
-  useEffect(() => {
-    if (!waitingMinigameVisible) setWaitingMinigameOpen(false);
-  }, [waitingMinigameVisible]);
   const streamingStateRef = useRef<DaemonStreamingState>(streamingState);
   streamingStateRef.current = streamingState;
   // Cleared in three places: the session-switch effect, the drain loop, and
@@ -14255,6 +14240,29 @@ export function App({
       writeStoredDetailsChildren(DETAILS_CHILDREN_STORAGE_KEY, next);
     }
   }, []);
+  const {
+    items: confirmedArchivedSideTasks,
+    parentSessionId: archivedParentId,
+  } = archivedSideTaskCatalog;
+  useEffect(() => {
+    if (
+      archivedParentId !== connection.sessionId ||
+      confirmedArchivedSideTasks.length === 0
+    ) {
+      return;
+    }
+    const archivedIds = new Set(
+      confirmedArchivedSideTasks.map((task) => task.sessionId),
+    );
+    removeSideTaskTabs(archivedIds);
+    forgetDetailsChildren(archivedIds);
+  }, [
+    archivedParentId,
+    confirmedArchivedSideTasks,
+    connection.sessionId,
+    forgetDetailsChildren,
+    removeSideTaskTabs,
+  ]);
   const archiveSideTasks = useCallback(
     async (sideTasks: readonly SideTaskListItem[]) => {
       if (!sideTaskArchiveAvailable) return;
@@ -14322,6 +14330,7 @@ export function App({
           // pointing at it; the next click provisions a fresh child instead
           // of reopening an unloadable one.
           forgetDetailsChildren(archived);
+          refreshSideTaskArchive();
           setSideTaskCatalogRefreshNonce((nonce) => nonce + 1);
         }
         const errorMessages = [
@@ -14351,6 +14360,7 @@ export function App({
     },
     [
       forgetDetailsChildren,
+      refreshSideTaskArchive,
       reportError,
       removeSideTaskTabs,
       sideTaskArchiveAvailable,
@@ -14389,12 +14399,7 @@ export function App({
         ]);
         if (restored.size > 0) {
           sideTaskCatalogRequestGenerationRef.current += 1;
-          setArchivedSideTaskCatalog((catalog) => ({
-            ...catalog,
-            items: catalog.items.filter(
-              (sideTask) => !restored.has(sideTask.sessionId),
-            ),
-          }));
+          refreshSideTaskArchive(restored);
           setSideTaskCatalogRefreshNonce((nonce) => nonce + 1);
         }
         const errorMessages = [
@@ -14422,7 +14427,13 @@ export function App({
         reportError(error, t('sidebar.unarchiveFailed'));
       }
     },
-    [reportError, sideTaskRestoreAvailable, t, workspace.client],
+    [
+      refreshSideTaskArchive,
+      reportError,
+      sideTaskRestoreAvailable,
+      t,
+      workspace.client,
+    ],
   );
   const refuseModelSetup = useCallback(
     (text: string) => {
@@ -14691,6 +14702,7 @@ export function App({
           text: preparedPrompt,
           images,
           files,
+          shellCommandEnabled,
         })
       ) {
         pendingWelcomeToken = Symbol('pending-welcome-prompt');
@@ -15177,6 +15189,7 @@ export function App({
       sessionActions,
       sessionOwnerGuard,
       store,
+      shellCommandEnabled,
     ],
   );
 
@@ -15253,6 +15266,7 @@ export function App({
     () =>
       (connection.models ?? []).filter(isVisibleComposerModel).map((m) => ({
         id: m.id,
+        channelKey: m.channelKey,
         label: getModelDisplayName(m.label || m.id),
         ...(m.description ? { description: m.description } : {}),
         ...(m.reasoningPreview ? { reasoningPreview: m.reasoningPreview } : {}),
@@ -15441,15 +15455,23 @@ export function App({
       if (!workspaceCwd || !gitHubPrsSupported) return false;
       setGitDialog({
         workspaceCwd,
-        gitCwd: request.gitCwd,
-        gitSessionId: request.gitSessionId,
+        gitCwd:
+          connection.sessionId && workspaceCwd === connection.workspaceCwd
+            ? sessionWorktree?.path
+            : undefined,
         view: 'prs',
         initialPrNumber: request.number,
         initialPrUrl: request.url,
       });
       return true;
     },
-    [gitDiffWorkspaceCwd, gitHubPrsSupported],
+    [
+      connection.sessionId,
+      connection.workspaceCwd,
+      gitDiffWorkspaceCwd,
+      gitHubPrsSupported,
+      sessionWorktree?.path,
+    ],
   );
   const sidebarGitCwd = (cwd: string) =>
     cwd === activeWorkspaceCwd ? sessionWorktree?.path : undefined;
@@ -15808,6 +15830,7 @@ export function App({
     canQueryPendingPrompts:
       connection.capabilities?.features.includes('session_prompt') === true,
     canInjectMidTurnMedia,
+    shellCommandEnabled,
     workspaceFileActions: artifactWorkspaceActions,
     streamingState,
     sessionHasActivePrompt,
@@ -16418,24 +16441,19 @@ export function App({
       // Surfaces that own the keyboard yield the keys they actually consume.
       // Dialogs/drawers (including component-local confirms portaled into the
       // shell root) own Escape only — Enter/Space on their body still dismiss
-      // a settled explanation, and on a control still activate it. The waiting
-      // minigame (Space pauses, Enter restarts) and keyboard-scoped status
-      // cards (Enter/Space open/close detail and server actions) consume
-      // Enter/Space as well as Escape, so yield those keys to them too. The
-      // cancel chords are never owned by these surfaces, except Ctrl+C's copy
-      // role on a real text surface under a guard: Ctrl+D never copies, and a
-      // keyboard scope is not itself a text surface (a button inside a status
-      // card still cancels).
+      // a settled explanation, and on a control still activate it.
+      // Keyboard-scoped status cards (Enter/Space open/close detail and server
+      // actions) consume Enter/Space as well as Escape, so yield those keys to
+      // them too. The cancel chords are never owned by these surfaces, except
+      // Ctrl+C's copy role on a real text surface under a guard: Ctrl+D never
+      // copies, and a keyboard scope is not itself a text surface (a button
+      // inside a status card still cancels).
       const inKeyboardScope =
         target instanceof Element &&
         target.closest('[data-keyboard-scope]') !== null;
-      const guardApplies =
-        hasOpenModalSurface(portalRoot) ||
-        waitingMinigameOpen ||
-        inKeyboardScope;
+      const guardApplies = hasOpenModalSurface(portalRoot) || inKeyboardScope;
       const guardOwnsActivation =
-        (waitingMinigameOpen || inKeyboardScope) &&
-        (e.key === 'Enter' || e.key === ' ');
+        inKeyboardScope && (e.key === 'Enter' || e.key === ' ');
       const textCopy =
         guardApplies &&
         isCtrlCancel &&
@@ -16502,7 +16520,6 @@ export function App({
     dismissBtwMessage,
     pendingApproval,
     portalRoot,
-    waitingMinigameOpen,
   ]);
 
   // Echo a local command into the transcript, or suppress it while a turn is
@@ -17187,6 +17204,7 @@ export function App({
             baseModelId: model.modelId,
             label: model.name ?? model.modelId,
             authType: model.authType,
+            channelKey: model.channelKey,
             baseUrl: model.baseUrl,
             envKey: model.envKey,
             contextWindow: model.contextWindowSize,
@@ -17623,7 +17641,7 @@ export function App({
           !planMode &&
           approval &&
           !isExitPlanApprovalRequest(approval) &&
-          !isNamedSubSessionApproval(approval) &&
+          !requiresExplicitToolApproval(approval) &&
           (modeId === 'yolo' ||
             (modeId === 'auto-edit' && isEditToolPermission(approval)))
         ) {
@@ -19491,6 +19509,7 @@ export function App({
     (text: string) => {
       if (text !== composerTextRef.current) dismissAutoRecap();
       composerTextRef.current = text;
+      followupListSyncRef.current(text);
       if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
@@ -22692,6 +22711,54 @@ export function App({
     [hiddenSlashCommands],
   );
 
+  const renameCurrentSession = useCallback(
+    async (name: string, source: 'command' | 'header') => {
+      const { sessionId, workspaceCwd } = connectionRef.current;
+      if (!sessionId) return;
+      const owner = sessionOwnerGuard.capture();
+      try {
+        const result = sessionIsStandalone
+          ? await workspace.client.renameStandaloneSession(sessionId, name)
+          : await sessionActions.renameSession(name);
+        const savedName = result?.displayName || name;
+        reconcileCatalogRename(
+          workspaceContextActive ? workspaceCwd : undefined,
+          sessionId,
+          savedName,
+        );
+        if (sessionIsStandalone) {
+          setStandaloneSessionsReloadToken((value) => value + 1);
+        }
+        if (source === 'command' && owner.isCurrent()) {
+          store.dispatch([
+            {
+              type: 'status',
+              promptId: `local-command:${randomUUID()}`,
+              text: t('rename.success', { name: savedName }),
+            },
+          ]);
+        }
+      } catch (error) {
+        if (workspaceContextActive && workspaceCwd) {
+          sessionCatalogController.invalidateWorkspace(workspaceCwd);
+        }
+        if (owner.isCurrent()) reportError(error, t('sidebar.renameFailed'));
+      }
+    },
+    [
+      reconcileCatalogRename,
+      reportError,
+      sessionActions,
+      sessionCatalogController,
+      sessionIsStandalone,
+      sessionOwnerGuard,
+      store,
+      t,
+      workspace.client,
+      workspaceContextActive,
+    ],
+  );
+
   const handleSubmit = useCallback(
     (
       submittedText: string,
@@ -23875,43 +23942,7 @@ export function App({
               return true;
             }
             if (!requireActiveSessionForLocalCommand()) return false;
-            const renamedSessionId = connectionRef.current.sessionId;
-            const renamedWorkspaceCwd = connectionRef.current.workspaceCwd;
-            const owner = sessionOwnerGuard.capture();
-            const renamePromise =
-              effectiveSessionContext?.kind === 'standalone' && renamedSessionId
-                ? workspace.client.renameStandaloneSession(
-                    renamedSessionId,
-                    displayName,
-                  )
-                : sessionActions.renameSession(displayName);
-            renamePromise
-              .then(() => {
-                if (renamedSessionId) {
-                  reconcileCatalogRename(
-                    workspaceContextActive ? renamedWorkspaceCwd : undefined,
-                    renamedSessionId,
-                    displayName,
-                  );
-                }
-                if (!owner.isCurrent()) return;
-                store.dispatch([
-                  {
-                    type: 'status',
-                    promptId: `local-command:${randomUUID()}`,
-                    text: t('rename.success', { name: displayName }),
-                  },
-                ]);
-              })
-              .catch((error: unknown) => {
-                if (workspaceContextActive && renamedWorkspaceCwd) {
-                  sessionCatalogController.invalidateWorkspace(
-                    renamedWorkspaceCwd,
-                  );
-                }
-                if (!owner.isCurrent()) return;
-                reportError(error, 'Failed to rename session');
-              });
+            void renameCurrentSession(displayName, 'command');
             return true;
           }
           if (cmd === 'resume') {
@@ -24213,9 +24244,17 @@ export function App({
         // Local slash commands above stay reachable during an outage; only
         // network submissions are gated.
         return false;
-      } else if (text.startsWith('!')) {
+      } else if (
+        shellCommandEnabled &&
+        text.startsWith('!') &&
+        (metadata?.shellMode === true || !/[\r\n]/.test(text))
+      ) {
         const cmd = text.slice(1).trim();
         if (!cmd) return false;
+        if (hasCommandAttachments) {
+          pushToast('error', t('composerShell.attachmentsUnsupported'));
+          return false;
+        }
         const needsSession = !connectionRef.current.sessionId;
         if (
           needsSession &&
@@ -24373,7 +24412,7 @@ export function App({
       runVisibleBtw,
       runSendCommand,
       sendCommandAvailable,
-      reconcileCatalogRename,
+      renameCurrentSession,
       requireActiveSessionForLocalCommand,
       selectedLanguage,
       modelShortcutsKey,
@@ -24394,6 +24433,7 @@ export function App({
       workspaceActions,
       workspace.capabilities,
       workspace.client,
+      shellCommandEnabled,
       workspaceContextActive,
       composerAttachmentsEnabled,
       effectiveSessionContext,
@@ -24679,15 +24719,19 @@ export function App({
   const userShellActions = useMemo(
     () => ({
       ...(connection.clientId ? { clientId: connection.clientId } : {}),
-      onRerunCommand: (command: string) => {
-        handleSubmitRef.current(`!${command}`, undefined, undefined, () => {});
-      },
-      onEditCommand: (command: string) => {
-        expandMobileComposerIfCollapsed();
-        const editor = editorRef.current;
-        editor?.editShellCommand(command);
-        editor?.focus();
-      },
+      onRerunCommand: shellCommandEnabled
+        ? (command: string) =>
+            handleSubmitRef.current(`!${command}`, undefined, undefined, NOOP, {
+              shellMode: true,
+            })
+        : undefined,
+      onEditCommand: shellCommandEnabled
+        ? (command: string) => {
+            expandMobileComposerIfCollapsed();
+            editorRef.current?.editShellCommand(command);
+            editorRef.current?.focus();
+          }
+        : undefined,
       onCancelCommand: (command?: string, executionId?: string) =>
         executionId !== undefined
           ? sessionActions.cancelShellCommand?.(command, executionId)
@@ -24699,6 +24743,7 @@ export function App({
       expandMobileComposerIfCollapsed,
       openTerminalTab,
       sessionActions,
+      shellCommandEnabled,
       webTerminalAvailable,
     ],
   );
@@ -24722,7 +24767,6 @@ export function App({
   const prPanelIntegration = prPanel.usePrPanelIntegration({
     managedMode,
     activeWorkspaceCwd,
-    activeSessionId: connection.sessionId,
     artifactPanelOpenRef,
     useFloatingArtifactPanel,
     getDefaultPanelWidth: getDefaultReviewPanelWidth,
@@ -24733,7 +24777,8 @@ export function App({
     setArtifactPanelFullscreen,
     closeArtifactPanel,
     onReturnToEditor: handleReturnToEditor,
-    getComposerText: () => editorRef.current?.getText() ?? '',
+    getComposerTextBeforeCaret: () =>
+      editorRef.current?.getTextBeforeCaret?.() ?? '',
   });
   const handleCancelComposerTask = useCancelComposerTask(
     sessionActions,
@@ -25227,7 +25272,6 @@ export function App({
     interactionBlocked,
     handleCancel,
     handleCycleMode,
-    waitingMinigameOpen,
   });
   escLiveRef.current = {
     streamingState,
@@ -25236,7 +25280,6 @@ export function App({
     interactionBlocked,
     handleCancel,
     handleCycleMode,
-    waitingMinigameOpen,
   };
 
   // Clear a half-armed two-press whenever the streaming/idle boundary flips — the
@@ -25314,11 +25357,6 @@ export function App({
         }
         return;
       }
-
-      // The open waiting minigame owns Escape: its own window listener
-      // collapses the board. Don't also arm the two-press stream cancel
-      // behind it, or a second Escape would stop the turn by surprise.
-      if (live.waitingMinigameOpen) return;
 
       // A keyboard-scoped surface (Tasks/Mcp status cards) owns Escape too:
       // its own delayed window listener collapses the card, and that listener
@@ -25971,7 +26009,7 @@ export function App({
       });
   };
 
-  const settingsModelProps = useSettingsModelManagementProps({
+  const settingsModelProps = buildSettingsModelManagementProps({
     enabled: projectFeaturesAvailable,
     policy: modelManagementPolicy,
     providersState: secondarySettingsWorkspaceCwd
@@ -26645,6 +26683,7 @@ export function App({
       const text = command?.text ?? submittedText;
       if (
         !collaborationAvailable ||
+        metadata?.shellMode === true ||
         command?.text.startsWith('!') ||
         (/^\/send(?:\s|$)/i.test(text) &&
           (sendCommandAvailable ||
@@ -26757,7 +26796,10 @@ export function App({
       showTasks: environmentPanelItems.includes('subSessions'),
       onTasks: subSessions.fleet.onOpenPanel,
       onGit: handleOpenGitDiff,
-      empty: !hasComposerText && !hasComposerAttachments,
+      empty:
+        !composerShellMode &&
+        !composerTextRef.current &&
+        !hasComposerAttachments,
       editorRef,
       expand: expandMobileComposerIfCollapsed,
     });
@@ -26790,11 +26832,32 @@ export function App({
     onSessionIdChange,
   });
   visibleReminderRef.current = longSession?.dismiss;
+  const composerDisabled =
+    (collaborationAvailable && agentChatEntry.pending) ||
+    composerInputDisabled ||
+    isStartingNewSessionSuggestion ||
+    interactionBlocked ||
+    approvalOverlayActive;
   const hidePredictions =
-    approvalOverlayActive || showCurrentRetryHint || !!visibleFailedPromptBlock;
+    composerShellMode ||
+    approvalOverlayActive ||
+    showCurrentRetryHint ||
+    !!visibleFailedPromptBlock;
   const followupState = hidePredictions ? undefined : modelFollowup;
-  const followupSuggestions =
+  const visibleModelSuggestions =
     hidePredictions || hasStatusActions ? [] : modelSuggestions;
+  const inlineFollowup =
+    !composerDisabled && !effectiveComposerCollapsed && followupState?.isVisible
+      ? followupState.suggestion
+      : null;
+  const followup = useFollowupListPresentation(
+    visibleModelSuggestions,
+    composerTextRef,
+    isTouchComposer,
+    inlineFollowup,
+    !!subSessions.currentTasks?.length,
+  );
+  followupListSyncRef.current = followup.syncDraft;
   const { tailContent: followupTail, tailKey: transcriptTailKey } =
     useFollowupTranscriptTail({
       leadingTail: withModelRetry(
@@ -26804,10 +26867,14 @@ export function App({
         handleRetry,
       ),
       leadingTailKey: 'session-agent-runs',
-      suggestions: followupSuggestions,
+      suggestions: followup.suggestions,
+      groupSource: followupGroupKey,
+      primaryHidden: followup.primaryHidden,
       disabled: tailDisabled,
       onFill: fillFollowup,
       onCommitFollowup: clearFollowup,
+      onDismiss: onDismissFollowup,
+      onDismissItem: onDismissFollowupItem,
     });
   const transcriptTail = useAsyncUserQuestionTail({
     blocks: getLatestBlocks(),
@@ -27188,6 +27255,18 @@ export function App({
     closeArtifactPanel,
     openArtifactsListPanel,
   });
+  const sessionActionItems =
+    sidebarOptions.sessionActions?.items ?? DEFAULT_SESSION_ACTION_ITEMS;
+  const canRenameHeader =
+    chatActive &&
+    connected &&
+    connection.sessionId &&
+    !sessionWriteBlocked &&
+    !standaloneInteractionBlocked &&
+    !connection.catchingUp &&
+    !pendingSessionContext &&
+    !sidebarSwitchingSessionId &&
+    sessionActionItems.includes('rename');
   const headerParentSession = useHeaderParentSession({
     enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
     connection,
@@ -27591,6 +27670,9 @@ export function App({
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
+    sideTaskArchiveLoadFailed,
+    sideTaskArchiveRetrying: archivedSideTaskCatalog.retrying,
+    onRetrySideTaskArchive: retrySideTaskArchive,
     overloadPaused: overloadPaused && !managedMode,
     onCreateSideTask: createEmptySideTask,
     onOpenSideTask: openSideTask,
@@ -27792,12 +27874,6 @@ export function App({
     sessionWorkflowEnabled,
   };
 
-  const composerDisabled =
-    (collaborationAvailable && agentChatEntry.pending) ||
-    composerInputDisabled ||
-    isStartingNewSessionSuggestion ||
-    interactionBlocked ||
-    approvalOverlayActive;
   const regenerateDisabled = isDisabled || composerDisabled;
 
   const handleInlinePanelBack = () => {
@@ -28273,6 +28349,8 @@ export function App({
           <AutofixPrContext.Provider value={autofixPrContextValue}>
           <prPanel.PrPanelIntegrationProvider value={prPanelIntegration}>
           <WorkspaceRuntimeContext.Provider value={workspace}>
+          <ImageProxyContext.Provider value={imageProxyConfig}>
+          <ModelChannelsEnabledContext.Provider value={showModelChannels}>
           <ModelHealthEnabledContext.Provider value={showModelHealth}>
           <UsageNavigation.Provider value={resolveUsageNavigation}>
           <DaemonStatusCardsContext.Provider
@@ -28449,7 +28527,12 @@ export function App({
               initialView={gitDialog.view}
               initialPrNumber={gitDialog.initialPrNumber}
               initialPrUrl={gitDialog.initialPrUrl}
-              sessionId={gitDialog.gitSessionId ?? connection.sessionId}
+              sessionId={
+                gitDialog.gitSessionId ??
+                (connection.workspaceCwd === gitDialog.workspaceCwd
+                  ? connection.sessionId
+                  : undefined)
+              }
               lockedWorkspaceCwd={lockedWorkspaceCwd}
               resolveSessionForWorkspace={resolveSessionForWorkspace}
               onOpenSession={(sessionId, targetWorkspaceCwd) => {
@@ -29505,8 +29588,13 @@ export function App({
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
                           <SessionHeaderTitle
+                            key={canRenameHeader ? logicalSessionKey : undefined}
                             title={chatHeaderTitle}
-                            loadingLabel={t('session.resolving')}
+                            onRename={
+                              canRenameHeader
+                                ? (name) => renameCurrentSession(name, 'header')
+                                : undefined
+                            }
                           />
                         ) : null
                       }
@@ -30317,10 +30405,7 @@ export function App({
                       <SplitView
                         {...embeddedChatPaneProps}
                         sessionIds={splitSessionIds}
-                        showSessionDetails={
-                          (sidebarOptions.sessionActions?.items ??
-                            DEFAULT_SESSION_ACTION_ITEMS).includes('details')
-                        }
+                        showSessionDetails={sessionActionItems.includes('details')}
                         // Mirror live pane add/remove back up so switching away
                         // and re-entering restores the same panes. Keep this
                         // callback stable to avoid looping SplitView's reporting
@@ -30874,13 +30959,12 @@ export function App({
                       )}
                       <DaemonAutoRecapHint
                         recap={autoRecapEnabled ? autoRecap : null}
-                        suggestions={tailDisabled ? [] : followupSuggestions}
+                        suggestions={tailDisabled ? [] : followup.suggestions}
                         inline={
                           !tailDisabled &&
-                          !effectiveComposerCollapsed &&
-                          composerTextRef.current === '' &&
-                          followupState?.isVisible
-                            ? followupState.suggestion
+                          (composerTextRef.current === '' ||
+                            followup.primaryHidden)
+                            ? inlineFollowup
                             : null
                         }
                         onDismiss={dismissAutoRecap}
@@ -31119,20 +31203,6 @@ export function App({
                             </span>
                           </div>
                         )}
-                        {waitingMinigameVisible && (
-                          <LiveWaitingMinigame
-                            open={waitingMinigameOpen}
-                            onClose={closeWaitingMinigame}
-                            onSelectActivity={locateWaitingActivity}
-                            gamesEnabled={waitingGamesEnabled}
-                            t={t}
-                            tokenUsageInput={
-                              connection.tokenUsage ?? EMPTY_TOKEN_USAGE_INPUT
-                            }
-                            tokenCount={connection.tokenCount}
-                            contextWindow={connection.contextWindow}
-                          />
-                        )}
                         <div
                           ref={composerTaskListSlotRef}
                           className={styles.composerTaskListSlot}
@@ -31173,14 +31243,6 @@ export function App({
                                   connection.backgroundTurn?.kind
                                 }
                                 backgroundKind={connection.backgroundTurn?.kind}
-                                trailing={
-                                  <WaitingMinigameButton
-                                    open={waitingMinigameOpen}
-                                    onToggle={() =>
-                                      setWaitingMinigameOpen((value) => !value)
-                                    }
-                                  />
-                                }
                               />
                             )
                           ) : newSessionSuggestion || longSession ? (
@@ -31241,6 +31303,7 @@ export function App({
                               prompts: queuedPrompts,
                               shellCommands: queuedShellCommands,
                               t,
+                              shellCommandEnabled,
                               canMutateMidTurn,
                               canInsertMidTurn:
                                 streamingState !== 'idle' ||
@@ -31349,6 +31412,8 @@ export function App({
                           btwEnabled:
                             Boolean(connection.sessionId) &&
                             !hiddenCommands.has('btw'),
+                          shellModeEnabled: shellCommandEnabled,
+                          oneShotShellMode: true,
                           onImageIngestionNotice: pushToast,
                           preparePastedImage:
                             canInjectMidTurnMedia && !sessionWriteBlocked
@@ -31525,6 +31590,8 @@ export function App({
                           followupState,
                           onAcceptFollowup,
                           onDismissFollowup,
+                          ...followup.composerProps,
+                          onShellModeChange: setComposerShellMode,
                           composerInput,
                           composerInputVersion,
                           placeholderText: composerPlaceholderText,
@@ -31963,6 +32030,8 @@ export function App({
         </DaemonStatusCardsContext.Provider>
         </UsageNavigation.Provider>
         </ModelHealthEnabledContext.Provider>
+        </ModelChannelsEnabledContext.Provider>
+        </ImageProxyContext.Provider>
         </WorkspaceRuntimeContext.Provider>
         </prPanel.PrPanelIntegrationProvider>
         </AutofixPrContext.Provider>

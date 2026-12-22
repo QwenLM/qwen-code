@@ -301,7 +301,8 @@ describe('installation scripts', () => {
       'if /i "!PROCESSOR_ARCHITECTURE!"=="AMD64" set "TARGET=win-x64"',
     );
     expect(script).not.toContain('if /i "%PROCESSOR_ARCHITECTURE%"=="AMD64"');
-    expect(script).toContain('Expand-Archive');
+    expect(script).toContain('[IO.Compression.ZipFile]::ExtractToDirectory');
+    expect(script).not.toContain('Expand-Archive');
     expect(script).toContain('$env:QWEN_DOWNLOAD_URL');
     expect(script).toContain('$env:QWEN_ARCHIVE_FILE');
     expect(script).toContain(

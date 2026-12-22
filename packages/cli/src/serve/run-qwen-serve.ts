@@ -15,6 +15,7 @@ import {
   type ServeExecutionSandboxProbe,
 } from './execution-sandbox/guards.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
+import { createDesktopProjectBridgeOptions } from './desktop-project-bridge-options.js';
 import type { SettingScope } from '@qwen-code/settings/config/settings.js';
 import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
@@ -295,6 +296,7 @@ import {
 } from './workspace-registration-store.js';
 import type { PermissionPolicy } from '@qwen-code/acp-bridge';
 import type {
+  BridgeOptions,
   ChannelDeliveryHandler,
   ChannelDeliveryHostResult,
   ChannelDeliverySingleHostResult,
@@ -428,6 +430,7 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  buildDaemonDiscoveryManagedLocal,
   createDaemonDiscoveryTracker,
   currentPidNamespace,
   daemonDiscoveryUrl,
@@ -1751,7 +1754,7 @@ type ChannelWorkerRuntime = {
     opts: CreateChannelWorkerSupervisorOptions,
   ): ChannelWorkerSupervisor;
   channelServicePidfile: ChannelServicePidfile;
-  loadChannelsConfig: (typeof import('../commands/channel/runtime.js'))['loadChannelsConfig'];
+  loadChannelsConfig: (typeof import('@qwen-code/serve/support/commands/channel/runtime.js'))['loadChannelsConfig'];
   createChannelWorkerGroup: (typeof import('./channel-worker-group.js'))['createChannelWorkerGroup'];
   createChannelWorkerManager: (
     opts: CreateChannelWorkerManagerOptions,
@@ -1768,7 +1771,7 @@ async function loadChannelWorkerRuntime(): Promise<ChannelWorkerRuntime> {
   channelWorkerRuntimePromise ??= Promise.all([
     import('./channel-worker-supervisor.js'),
     import('@qwen-code/serve/support/commands/channel/pidfile.js'),
-    import('../commands/channel/runtime.js'),
+    import('@qwen-code/serve/support/commands/channel/runtime.js'),
     import('@qwen-code/serve/support/commands/channel/cli-entry-path.js'),
     import('./channel-worker-group.js'),
     import('./channel-worker-manager.js'),
@@ -5133,6 +5136,19 @@ async function runQwenServeImpl(
       import('./workflow-ancestor-trust.js'),
       getGitAvailability(),
     ]);
+    const desktopProjectOptions = createDesktopProjectBridgeOptions(
+      opts.requireAuth === true &&
+        Boolean(token && workspaceRegistrationStore) &&
+        !deps.managedLocalWeb &&
+        !pinnedExecutionSandbox &&
+        !remoteOAuthRuntime &&
+        opts.profile !== 'hosted-harness' &&
+        !opts.experimentalPairedEngines,
+      opts.hostname,
+      daemonRuntimeBaseEnv,
+      () => app,
+      () => runtimeApp,
+    );
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
     flushTranscriptIndexWrites = runtime.flushPersistedTranscriptIndexWrites;
@@ -6222,6 +6238,7 @@ async function runQwenServeImpl(
       key: string,
       value: unknown,
       assertGenerationOpen?: () => void,
+      options?: { throwOnWriteFailure?: boolean },
     ) =>
       withSettingsLock(workspace, async () => {
         assertGenerationOpen?.();
@@ -6243,7 +6260,7 @@ async function runQwenServeImpl(
             assertGenerationOpen,
           );
         } else {
-          fresh.setValue(scope, key, value, assertGenerationOpen);
+          fresh.setValue(scope, key, value, assertGenerationOpen, options);
         }
         bumpVoiceCacheVersion();
         return fresh;
@@ -6340,6 +6357,25 @@ async function runQwenServeImpl(
       getWorkspaceRegistry: () => workspaceRegistryForPersistence.current,
       getArchive: getSubSessionArchiveCoordinator,
     });
+    const crossWorkspaceSessionReferences =
+      opts.profile !== 'hosted-harness' && !pinnedExecutionSandbox;
+    const bindSessionReference = (receiver: {
+      current?: WorkspaceRuntime;
+    }): BridgeOptions['onSessionReference'] => {
+      if (!crossWorkspaceSessionReferences) return;
+      return async (request) => {
+        const registry = workspaceRegistryForPersistence.current;
+        if (!registry || !receiver.current) return;
+        const { readWorkspaceSessionReference } = await import(
+          './workspace-session-reference.js'
+        );
+        return readWorkspaceSessionReference(
+          registry,
+          receiver.current,
+          request,
+        );
+      };
+    };
     const createCurrentSessionScheduledTaskHandler =
       (
         workspaceCwd: string,
@@ -6479,6 +6515,8 @@ async function runQwenServeImpl(
         onCreateSubSession: subSessionLauncher.launch,
         onQuerySubSessions: subSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace: subSessionLauncher.resolveDestination,
+        onSessionReference: bindSessionReference(primaryRef),
+        ...desktopProjectOptions(boundWorkspace, primaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => bridgeRef,
           primaryGenerationGuard,
@@ -6761,6 +6799,8 @@ async function runQwenServeImpl(
           : {}),
         primary: true,
         trusted: trustedWorkspace,
+        crossWorkspaceSessionReferences:
+          !deps.bridge && crossWorkspaceSessionReferences,
         removable: false,
         startup: true,
         registrationIds: workspaceInputs[0]?.registrationIds ?? [],
@@ -7134,6 +7174,8 @@ async function runQwenServeImpl(
         onQuerySubSessions: secondarySubSessionLauncher.queryOutgoing,
         onResolveSubSessionWorkspace:
           secondarySubSessionLauncher.resolveDestination,
+        onSessionReference: bindSessionReference(secondaryRef),
+        ...desktopProjectOptions(workspaceInput.cwd, secondaryGenerationGuard),
         onUpdateAutofixWatch: watch.bind(
           () => secondaryBridgeRef,
           secondaryGenerationGuard,
@@ -7428,6 +7470,7 @@ async function runQwenServeImpl(
           : {}),
         primary: false,
         trusted: secondaryTrusted,
+        crossWorkspaceSessionReferences,
         removable: workspaceInput.removable,
         startup: workspaceInput.startup,
         registrationIds: workspaceInput.registrationIds,
@@ -7918,6 +7961,8 @@ async function runQwenServeImpl(
           onCreateSubSession: wsSubSessionLauncher.launch,
           onQuerySubSessions: wsSubSessionLauncher.queryOutgoing,
           onResolveSubSessionWorkspace: wsSubSessionLauncher.resolveDestination,
+          onSessionReference: bindSessionReference(wsRef),
+          ...desktopProjectOptions(cwd, generationGuard),
           onUpdateAutofixWatch: watch.bind(() => wsBridgeRef, generationGuard),
           onCreateCurrentSessionScheduledTask:
             createCurrentSessionScheduledTaskHandler(
@@ -7940,6 +7985,15 @@ async function runQwenServeImpl(
           freshSessionAdmission: totalSessionAdmission.admit,
           sessionLifecycle: (event) => {
             if (event.type === 'registered' && generationGuard.closed) return;
+            if (
+              event.type === 'removed' &&
+              provenance === 'live-conversation' &&
+              wsBridgeRef
+            ) {
+              (runtimeApp ?? runtimeAppForCleanup)?.locals?.[
+                'standaloneSessionService'
+              ]?.releaseDirectoryPin(event.sessionId, wsBridgeRef);
+            }
             sessionOwnerIndex.handleBridgeSessionLifecycle(event);
           },
           ...(opts.maxPendingPromptsPerSession !== undefined
@@ -8257,6 +8311,7 @@ async function runQwenServeImpl(
             : {}),
         primary: buildOptions?.primary ?? false,
         trusted,
+        crossWorkspaceSessionReferences,
         provenance,
         removable:
           buildOptions?.removable ?? provenance !== 'live-conversation',
@@ -11552,18 +11607,15 @@ async function runQwenServeImpl(
         try {
           const discoveryLogPath = daemonLog.getLogPath();
           const managedLocalDiscovery = deps.managedLocalWeb
-            ? {
-                enabled: true as const,
-                ...(deps.managedLocalWeb.dataDirectory
-                  ? { dataDirectory: deps.managedLocalWeb.dataDirectory }
-                  : {}),
-                ...(deps.managedLocalWeb.approvalMode !== undefined
-                  ? { approvalMode: deps.managedLocalWeb.approvalMode }
-                  : {}),
-                ...(deps.managedLocalWeb.managedOnly === true
-                  ? { managedOnly: true }
-                  : {}),
-              }
+            ? buildDaemonDiscoveryManagedLocal({
+                dataDirectory: deps.managedLocalWeb.dataDirectory,
+                approvalMode: deps.managedLocalWeb.approvalMode,
+                managedOnly: deps.managedLocalWeb.managedOnly,
+                databaseEngine: deps.managedLocalWeb.localOps?.databaseEngine,
+                databaseTarget: deps.managedLocalWeb.localOps?.databaseTarget,
+                databasePasswordProtected:
+                  deps.managedLocalWeb.localOps?.databasePasswordProtected,
+              })
             : undefined;
           discoveryTracker.publish({
             v: DAEMON_DISCOVERY_VERSION,

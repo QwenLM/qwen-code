@@ -21,15 +21,31 @@ import {
 } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import path from 'node:path';
+import { readRangeAsync } from '@qwen-code/qwen-code-core/noFollowOpen';
 import lockfile from 'proper-lockfile';
+import { openNoFollowRegularFileForRead } from './no-follow-open.js';
 
 const OWNER_DIRECTORY = 0o700;
 const OWNER_FILE = 0o600;
-const STORAGE_META_FILE = 'storage-meta.json';
+export const STORAGE_META_FILE = 'storage-meta.json';
+const RESET_IN_PROGRESS_FILE = '.reset-in-progress.json';
 const BACKUPS_DIR = 'backups';
 const BACKUP_MANIFEST_FILE = 'backup-manifest.json';
 const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
 const MAX_DIAGNOSTIC_LOG_BYTES = 64 * 1024;
+const MAX_CONTROL_FILE_BYTES = 16 * 1024;
+const MAX_STORAGE_META_BYTES = 64 * 1024;
+
+const DISPLACED_DB_DIR_NAME_PATTERN = /^\.tmp-displaced-db-[a-zA-Z0-9-]+$/u;
+
+interface ResetInProgressMarker {
+  schemaVersion: 1;
+  archivePath: string;
+  startedAt: string;
+  hadDatabase: boolean;
+  hadWorkspaces: boolean;
+  displacedDbName?: string;
+}
 
 export type ManagedLocalBackupKind =
   | 'pre-upgrade'
@@ -73,6 +89,7 @@ export interface ManagedLocalBackupManifest {
   previousRuntimeFingerprint?: string;
   targetRuntimeFingerprint?: string;
   note?: string;
+  archivedWorkspaces?: boolean;
   files: ManagedLocalBackupFileEntry[];
 }
 
@@ -147,6 +164,7 @@ export interface ArchiveAndResetManagedLocalDatabaseResult {
   archivePath?: string;
   archivedFiles: string[];
   databaseReset: boolean;
+  workspacesReset: boolean;
 }
 
 interface BackupSnapshotParams {
@@ -158,6 +176,7 @@ interface BackupSnapshotParams {
   previousRuntimeFingerprint?: string;
   targetRuntimeFingerprint?: string;
   note?: string;
+  archivedWorkspaces?: boolean;
   now: Date;
 }
 
@@ -320,17 +339,42 @@ async function ensurePrivateDirectory(directoryPath: string): Promise<void> {
   await chmod(directoryPath, OWNER_DIRECTORY);
 }
 
-async function resolveSafeDataDirectory(
+/**
+ * Read-only inspection for a recorded managed-local data directory. Returns
+ * undefined only when the path does not exist; symlinks, non-directories, and
+ * inspection errors are rejected.
+ */
+export async function inspectManagedLocalDataDirectory(
   dataDirectory: string,
-): Promise<string> {
+): Promise<string | undefined> {
   const resolved = path.resolve(dataDirectory);
-  const info = await lstat(resolved);
+  let info;
+  try {
+    info = await lstat(resolved);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return undefined;
+    }
+    throw error;
+  }
   if (info.isSymbolicLink() || !info.isDirectory()) {
     throw new Error(
       `Managed local data directory must be a non-symlink directory: ${resolved}`,
     );
   }
   return realpath(resolved);
+}
+
+async function resolveSafeDataDirectory(
+  dataDirectory: string,
+): Promise<string> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) {
+    throw new Error(
+      `Managed local data directory does not exist: ${path.resolve(dataDirectory)}`,
+    );
+  }
+  return canonical;
 }
 
 async function measureAndHashFile(
@@ -407,7 +451,9 @@ async function writeJsonAtomically(
   }
 }
 
-function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
+export function parseManagedLocalStorageMeta(
+  raw: unknown,
+): ManagedLocalStorageMeta | undefined {
   if (!isObjectRecord(raw) || raw['schemaVersion'] !== 1) {
     return undefined;
   }
@@ -464,23 +510,64 @@ function parseStorageMeta(raw: unknown): ManagedLocalStorageMeta | undefined {
   return meta;
 }
 
+export interface ManagedLocalStorageState {
+  canonicalDataDirectory: string;
+  meta?: ManagedLocalStorageMeta;
+  corrupt: boolean;
+  dbFiles: readonly string[];
+  binding?: { engine: 'h2' | 'mysql'; target?: string };
+}
+
+function corruptMetadataWithoutH2Error(canonicalDir: string): Error {
+  return new Error(
+    `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
+  );
+}
+
 export async function readManagedLocalStorageMeta(
   dataDirectory: string,
 ): Promise<{ meta?: ManagedLocalStorageMeta; corrupt: boolean }> {
   const metaPath = path.join(dataDirectory, STORAGE_META_FILE);
-  const exists = await assertNotSymlinkIfExists(metaPath);
-  if (!exists) {
-    return { meta: undefined, corrupt: false };
+  const missing = { meta: undefined, corrupt: false };
+  const corrupt = { meta: undefined, corrupt: true };
+  const symlinkErr = () =>
+    new Error(`Managed local storage refuses symbolic links: ${metaPath}`);
+  const regularErr = () =>
+    new Error(
+      `Managed local storage metadata must be a regular file: ${metaPath}`,
+    );
+
+  let opened;
+  try {
+    opened = await openNoFollowRegularFileForRead(metaPath);
+  } catch {
+    return corrupt;
+  }
+  if (!opened.ok) {
+    if (opened.kind === 'missing') return missing;
+    if (opened.kind === 'symlink') throw symlinkErr();
+    if (opened.kind === 'unverifiable') {
+      throw new Error(
+        `Managed local storage metadata file identity cannot be verified: ${metaPath}`,
+      );
+    }
+    throw regularErr();
   }
   try {
-    const parsed = JSON.parse(await readFile(metaPath, 'utf8'));
-    const meta = parseStorageMeta(parsed);
-    if (!meta) {
-      return { meta: undefined, corrupt: true };
+    if (opened.stat.size > MAX_STORAGE_META_BYTES) return corrupt;
+    const buf = Buffer.alloc(MAX_STORAGE_META_BYTES + 1);
+    try {
+      const offset = await readRangeAsync(opened.handle, buf, buf.length, 0);
+      if (offset > MAX_STORAGE_META_BYTES) return corrupt;
+      const meta = parseManagedLocalStorageMeta(
+        JSON.parse(buf.subarray(0, offset).toString('utf8')),
+      );
+      return meta ? { meta, corrupt: false } : corrupt;
+    } catch {
+      return corrupt;
     }
-    return { meta, corrupt: false };
-  } catch {
-    return { meta: undefined, corrupt: true };
+  } finally {
+    await opened.handle.close().catch(() => {});
   }
 }
 
@@ -623,6 +710,7 @@ async function createAtomicSnapshot(params: BackupSnapshotParams): Promise<{
         ? { targetRuntimeFingerprint: params.targetRuntimeFingerprint }
         : {}),
       ...(params.note ? { note: params.note } : {}),
+      ...(params.archivedWorkspaces ? { archivedWorkspaces: true } : {}),
       files,
     };
 
@@ -694,6 +782,7 @@ function parseBackupManifest(raw: unknown): ManagedLocalBackupManifest | null {
       ? { targetRuntimeFingerprint: raw['targetRuntimeFingerprint'] }
       : {}),
     ...(typeof raw['note'] === 'string' ? { note: raw['note'] } : {}),
+    ...(raw['archivedWorkspaces'] === true ? { archivedWorkspaces: true } : {}),
     files: parsedFiles,
   };
 }
@@ -829,6 +918,124 @@ async function cleanupAbandonedBackupTemps(backupsDir: string): Promise<void> {
   }
 }
 
+type ParsedResetMarkerResult =
+  | { kind: 'absent' }
+  | { kind: 'corrupt'; markerPath: string }
+  | { kind: 'valid'; markerPath: string; marker: ResetInProgressMarker };
+
+async function readResetInProgressMarker(
+  canonicalDir: string,
+): Promise<ParsedResetMarkerResult> {
+  const markerPath = path.join(canonicalDir, RESET_IN_PROGRESS_FILE);
+  if (!(await assertNotSymlinkIfExists(markerPath))) {
+    return { kind: 'absent' };
+  }
+  try {
+    const info = await lstat(markerPath);
+    if (!info.isFile() || info.size > MAX_CONTROL_FILE_BYTES) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const parsed: unknown = JSON.parse(await readFile(markerPath, 'utf8'));
+    if (!isObjectRecord(parsed) || parsed['schemaVersion'] !== 1) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const archivePath = parsed['archivePath'];
+    const startedAt = parsed['startedAt'];
+    const hadDatabase = parsed['hadDatabase'];
+    const hadWorkspaces = parsed['hadWorkspaces'];
+    const displacedDbName = parsed['displacedDbName'];
+    if (
+      typeof archivePath !== 'string' ||
+      !archivePath.trim() ||
+      typeof startedAt !== 'string' ||
+      !startedAt.trim() ||
+      typeof hadDatabase !== 'boolean' ||
+      typeof hadWorkspaces !== 'boolean' ||
+      (displacedDbName !== undefined &&
+        (typeof displacedDbName !== 'string' ||
+          !DISPLACED_DB_DIR_NAME_PATTERN.test(displacedDbName)))
+    ) {
+      return { kind: 'corrupt', markerPath };
+    }
+    const resolvedArchive = resolveBackupTarget(canonicalDir, archivePath);
+    if (
+      resolvedArchive !== path.resolve(archivePath) ||
+      !path.basename(resolvedArchive).startsWith('archived-reset-')
+    ) {
+      return { kind: 'corrupt', markerPath };
+    }
+    return {
+      kind: 'valid',
+      markerPath,
+      marker: {
+        schemaVersion: 1,
+        archivePath: resolvedArchive,
+        startedAt,
+        hadDatabase,
+        hadWorkspaces,
+        ...(displacedDbName !== undefined ? { displacedDbName } : {}),
+      },
+    };
+  } catch {
+    return { kind: 'corrupt', markerPath };
+  }
+}
+
+async function checkInterruptedResetMarker(
+  canonicalDir: string,
+  liveMeta: ManagedLocalStorageMeta | undefined,
+  dbFiles: string[],
+): Promise<void> {
+  const parsed = await readResetInProgressMarker(canonicalDir);
+  if (parsed.kind === 'absent') {
+    return;
+  }
+  if (parsed.kind === 'corrupt') {
+    throw new Error(
+      `Interrupted local storage reset detected (${parsed.markerPath} is corrupt); refusing to start. Inspect ${path.join(canonicalDir, BACKUPS_DIR)} before restarting.`,
+    );
+  }
+  const { markerPath, marker } = parsed;
+  const entries = await readdir(canonicalDir);
+  const hasDisplacedDb = entries.some((name) =>
+    name.startsWith('.tmp-displaced-db-'),
+  );
+  const workspacesDir = path.join(canonicalDir, 'workspaces');
+  const hasWorkspacesDir = await assertNotSymlinkIfExists(workspacesDir);
+  let workspacesEmpty = true;
+  if (hasWorkspacesDir) {
+    const wsInfo = await lstat(workspacesDir);
+    workspacesEmpty =
+      wsInfo.isDirectory() && (await readdir(workspacesDir)).length === 0;
+  }
+  // If both directories and storage-meta.json were already committed and the
+  // process died right before removing the marker, clean up the stale marker.
+  if (
+    liveMeta?.lastArchiveResetPath === marker.archivePath &&
+    dbFiles.length === 0 &&
+    !hasDisplacedDb &&
+    workspacesEmpty
+  ) {
+    for (const name of entries) {
+      if (
+        name.startsWith('.tmp-empty-db-') ||
+        name.startsWith('.tmp-empty-workspaces-')
+      ) {
+        await rm(path.join(canonicalDir, name), {
+          recursive: true,
+          force: true,
+        }).catch(() => {});
+      }
+    }
+    await rm(markerPath, { force: true });
+    return;
+  }
+  throw new Error(
+    `Interrupted local storage reset detected (archive: ${marker.archivePath}); refusing to start with potentially mismatched database and workspaces. ` +
+      `Re-run 'qwen serve --managed --reset-local-storage' to finish the reset, or restore database/ and workspaces/ from ${marker.archivePath} and remove ${markerPath}.`,
+  );
+}
+
 async function checkInterruptedDatabaseSwap(
   canonicalDir: string,
   dbFiles: string[],
@@ -846,7 +1053,8 @@ async function checkInterruptedDatabaseSwap(
       }
     } else if (
       name.startsWith('.tmp-restore-db-') ||
-      name.startsWith('.tmp-empty-db-')
+      name.startsWith('.tmp-empty-db-') ||
+      name.startsWith('.tmp-empty-workspaces-')
     ) {
       const fullPath = path.join(canonicalDir, name);
       const info = await lstat(fullPath);
@@ -862,9 +1070,7 @@ async function checkInterruptedDatabaseSwap(
     );
   }
   if (dbFiles.length === 0 && corruptMetadata) {
-    throw new Error(
-      `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
-    );
+    throw corruptMetadataWithoutH2Error(canonicalDir);
   }
   if (dbFiles.length > 0) {
     for (const stale of displaced) {
@@ -1042,6 +1248,87 @@ async function persistManagedLocalMySqlBinding(
   await writeJsonAtomically(path.join(canonical, STORAGE_META_FILE), updated);
 }
 
+function isManagedLocalH2Storage(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): boolean {
+  return dbFiles.length > 0 || meta?.databaseEngine === 'h2';
+}
+
+function inferManagedLocalStorageBinding(
+  meta: ManagedLocalStorageMeta | undefined,
+  dbFiles: readonly string[],
+): ManagedLocalStorageState['binding'] {
+  if (meta?.databaseEngine === 'mysql') {
+    const target = meta.databaseTarget?.trim() || undefined;
+    return { engine: 'mysql', ...(target ? { target } : {}) };
+  }
+  return isManagedLocalH2Storage(meta, dbFiles) ? { engine: 'h2' } : undefined;
+}
+
+function assertManagedLocalMySqlStorageCompatible(
+  canonical: string,
+  dbFiles: readonly string[],
+  meta: ManagedLocalStorageMeta | undefined,
+  corrupt: boolean,
+  databaseTarget: string,
+): void {
+  if (isManagedLocalH2Storage(meta, dbFiles)) {
+    throw new Error(
+      `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
+    );
+  }
+  if (corrupt) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
+    );
+  }
+  if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
+    throw new Error(
+      `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
+    );
+  }
+  if (
+    meta?.databaseEngine === 'mysql' &&
+    meta.databaseTarget !== databaseTarget
+  ) {
+    throw new Error(
+      `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
+    );
+  }
+}
+
+export async function inspectManagedLocalStorageState(
+  dataDirectory: string,
+): Promise<ManagedLocalStorageState | undefined> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) return undefined;
+  const dbFiles = await listDatabaseRegularFiles(canonical);
+  const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
+  const binding = inferManagedLocalStorageBinding(meta, dbFiles);
+  if (!binding && corrupt) throw corruptMetadataWithoutH2Error(canonical);
+  return {
+    canonicalDataDirectory: canonical,
+    ...(meta ? { meta } : {}),
+    corrupt,
+    dbFiles,
+    ...(binding ? { binding } : {}),
+  };
+}
+
+export function checkManagedLocalMySqlRestartCompatibility(
+  state: ManagedLocalStorageState,
+  databaseTarget: string,
+): void {
+  assertManagedLocalMySqlStorageCompatible(
+    state.canonicalDataDirectory,
+    state.dbFiles,
+    state.meta,
+    state.corrupt,
+    databaseTarget,
+  );
+}
+
 export async function prepareManagedLocalStorageForStartup(
   dataDirectory: string,
   options: ManagedLocalStartupPrepareOptions,
@@ -1055,35 +1342,21 @@ export async function prepareManagedLocalStorageForStartup(
   const dbFiles = await listDatabaseRegularFiles(canonical);
   const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
 
+  await checkInterruptedResetMarker(canonical, meta, dbFiles);
+
   if (databaseEngine === 'mysql') {
     if (!options.databaseTarget) {
       throw new Error(
         'Managed local MySQL startup preparation requires a database target binding.',
       );
     }
-    if (dbFiles.length > 0 || meta?.databaseEngine === 'h2') {
-      throw new Error(
-        `Managed local data directory (${canonical}) already belongs to an embedded H2 database. Use a separate --managed-data-dir for MySQL so H2 sessions, workspaces, and durable workers are not mixed with MySQL.`,
-      );
-    }
-    if (corrupt) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) is corrupt; inspect or choose a fresh --managed-data-dir before starting in MySQL mode.`,
-      );
-    }
-    if (meta?.databaseEngine === 'mysql' && !meta.databaseTarget?.trim()) {
-      throw new Error(
-        `Managed local storage metadata (${path.join(canonical, STORAGE_META_FILE)}) records databaseEngine "mysql" without a databaseTarget; inspect or choose a fresh --managed-data-dir.`,
-      );
-    }
-    if (
-      meta?.databaseEngine === 'mysql' &&
-      meta.databaseTarget !== options.databaseTarget
-    ) {
-      throw new Error(
-        `Managed local data directory (${canonical}) is bound to MySQL database ${meta.databaseTarget}, not ${options.databaseTarget}. Use a separate --managed-data-dir for each MySQL catalog.`,
-      );
-    }
+    assertManagedLocalMySqlStorageCompatible(
+      canonical,
+      dbFiles,
+      meta,
+      corrupt,
+      options.databaseTarget,
+    );
     await persistManagedLocalMySqlBinding(
       canonical,
       meta,
@@ -1444,7 +1717,7 @@ function buildRecoverySteps(
     );
   }
   steps.push(
-    `To start fresh without losing historical data: stop 'qwen serve --managed', move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>/), then restart; state.json keeps your installation identity and ports.`,
+    `To start fresh without losing historical data: stop 'qwen serve --managed' and run 'qwen serve --managed --reset-local-storage' (add '--managed-data-dir ${dataDirectory}' if using a custom data directory), or manually move ${databasePath} and ${path.join(dataDirectory, 'workspaces')} (stale workspace storage markers block a fresh start) into ${path.join(dataDirectory, 'backups')} (for example archived-reset-<timestamp>-<shortId>/), then restart; state.json keeps your installation identity and ports.`,
   );
   return steps;
 }
@@ -1636,7 +1909,10 @@ function probeTcpPort(port: number): Promise<boolean> {
   });
 }
 
-async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
+async function assertNoLiveDatabaseUser(
+  canonicalDir: string,
+  options?: { validatedPorts?: { javaPort: number; harnessPort: number } },
+): Promise<void> {
   const dbDir = path.join(canonicalDir, 'database');
   if (await assertNotSymlinkIfExists(dbDir)) {
     const entries = await readdir(dbDir).catch(() => [] as string[]);
@@ -1647,32 +1923,63 @@ async function assertNoLiveDatabaseUser(canonicalDir: string): Promise<void> {
       );
     }
   }
-  const statePath = path.join(canonicalDir, 'state.json');
-  if (!(await assertNotSymlinkIfExists(statePath))) {
-    return;
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(await readFile(statePath, 'utf8'));
-  } catch {
-    return;
-  }
-  if (!isObjectRecord(parsed)) {
-    return;
-  }
-  const port = parsed['javaPort'];
-  if (
-    typeof port !== 'number' ||
-    !Number.isInteger(port) ||
-    port <= 0 ||
-    port > 65535
-  ) {
-    return;
-  }
-  if (await probeTcpPort(port)) {
-    throw new Error(
-      `Managed local control plane appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
+  const portsToProbe: Array<{ port: number; label: string }> = [];
+  if (options?.validatedPorts) {
+    portsToProbe.push(
+      { port: options.validatedPorts.javaPort, label: 'control plane' },
+      { port: options.validatedPorts.harnessPort, label: 'hosted harness' },
     );
+  } else {
+    const statePath = path.join(canonicalDir, 'state.json');
+    if (!(await assertNotSymlinkIfExists(statePath))) {
+      return;
+    }
+    const stateInfo = await lstat(statePath);
+    if (!stateInfo.isFile() || stateInfo.size > MAX_CONTROL_FILE_BYTES) {
+      throw new Error(
+        `Managed state.json must be a regular file at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(statePath, 'utf8'));
+    } catch {
+      throw new Error(
+        `Managed state.json is corrupt or unreadable at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    if (!isObjectRecord(parsed)) {
+      throw new Error(
+        `Managed state.json is invalid at ${statePath}; refusing to modify local storage.`,
+      );
+    }
+    for (const [portKey, label] of [
+      ['javaPort', 'control plane'],
+      ['harnessPort', 'hosted harness'],
+    ] as const) {
+      const port = parsed[portKey];
+      if (port === undefined) {
+        continue;
+      }
+      if (
+        typeof port !== 'number' ||
+        !Number.isInteger(port) ||
+        port <= 0 ||
+        port > 65535
+      ) {
+        throw new Error(
+          `Managed state.json has invalid ${portKey} at ${statePath}; refusing to modify local storage.`,
+        );
+      }
+      portsToProbe.push({ port, label });
+    }
+  }
+  for (const { port, label } of portsToProbe) {
+    if (await probeTcpPort(port)) {
+      throw new Error(
+        `Managed local ${label} appears to be running on 127.0.0.1:${port}; stop qwen serve --managed before restoring or resetting the database.`,
+      );
+    }
   }
 }
 
@@ -1703,11 +2010,12 @@ async function replaceDatabaseDirectoryWithRollback(
   stagedDbDir: string,
   commitMetadata: () => Promise<void>,
   rollbackMetadata?: () => Promise<void>,
-): Promise<void> {
+  options?: { deferDisplacedCleanup?: boolean; displacedDbName?: string },
+): Promise<{ displacedDbDir?: string }> {
   const liveDbDir = path.join(canonicalDir, 'database');
   const displacedDbDir = path.join(
     canonicalDir,
-    `.tmp-displaced-db-${randomUUID()}`,
+    options?.displacedDbName ?? `.tmp-displaced-db-${randomUUID()}`,
   );
   const hasLiveDb = await assertNotSymlinkIfExists(liveDbDir);
   if (hasLiveDb) {
@@ -1731,9 +2039,10 @@ async function replaceDatabaseDirectoryWithRollback(
     }
     throw error;
   }
-  if (hasLiveDb) {
+  if (hasLiveDb && !options?.deferDisplacedCleanup) {
     await rm(displacedDbDir, { recursive: true, force: true }).catch(() => {});
   }
+  return { displacedDbDir: hasLiveDb ? displacedDbDir : undefined };
 }
 
 async function copyFileAtomically(
@@ -1791,6 +2100,9 @@ export async function restoreManagedLocalBackup(
   const stagedDbDir = path.join(canonical, `.tmp-restore-db-${randomUUID()}`);
   try {
     await assertNoLiveDatabaseUser(canonical);
+    const liveDbFiles = await listDatabaseRegularFiles(canonical);
+    const { meta: liveMeta } = await readManagedLocalStorageMeta(canonical);
+    await checkInterruptedResetMarker(canonical, liveMeta, liveDbFiles);
     const backupDir = resolveBackupTarget(canonical, backupNameOrPath);
     const manifest = await verifyBackupDirectoryIntegrity(backupDir);
     const dbEntries = manifest.files.filter((entry) =>
@@ -1904,40 +2216,284 @@ export async function restoreManagedLocalBackup(
   }
 }
 
+async function listDisplacedDatabaseDirs(
+  canonicalDir: string,
+): Promise<string[]> {
+  const entries = await readdir(canonicalDir);
+  const displaced: string[] = [];
+  for (const name of entries) {
+    if (!name.startsWith('.tmp-displaced-db-')) {
+      continue;
+    }
+    const fullPath = path.join(canonicalDir, name);
+    const info = await lstat(fullPath);
+    if (!info.isSymbolicLink() && info.isDirectory()) {
+      displaced.push(fullPath);
+    }
+  }
+  return displaced;
+}
+
+async function compareDatabaseDirectoryToArchive(
+  dirPath: string,
+  manifest: ManagedLocalBackupManifest,
+  options?: { allowSubset?: boolean },
+): Promise<{ matches: boolean; reason?: string }> {
+  const expected = new Map<string, { bytes: number; sha256: string }>();
+  for (const entry of manifest.files) {
+    if (entry.relativePath.startsWith('database/')) {
+      expected.set(entry.relativePath.slice('database/'.length), {
+        bytes: entry.bytes,
+        sha256: entry.sha256,
+      });
+    }
+  }
+  const actualEntries = (await readdir(dirPath)).sort();
+  if (!options?.allowSubset && actualEntries.length !== expected.size) {
+    return {
+      matches: false,
+      reason: `file count differs (directory has ${actualEntries.length}, archive has ${expected.size})`,
+    };
+  }
+  for (const name of actualEntries) {
+    const expectedFile = expected.get(name);
+    if (!expectedFile) {
+      return {
+        matches: false,
+        reason: `unexpected file "${name}" not present in archive`,
+      };
+    }
+    const fullPath = path.join(dirPath, name);
+    const info = await lstat(fullPath);
+    if (info.isSymbolicLink() || !info.isFile()) {
+      return {
+        matches: false,
+        reason: `non-regular or symlink entry "${name}"`,
+      };
+    }
+    if (info.size !== expectedFile.bytes) {
+      return {
+        matches: false,
+        reason: `size mismatch for "${name}" (${info.size} bytes vs archive ${expectedFile.bytes} bytes)`,
+      };
+    }
+    const { bytes, sha256 } = await measureAndHashFile(fullPath);
+    if (bytes !== expectedFile.bytes || sha256 !== expectedFile.sha256) {
+      return {
+        matches: false,
+        reason: `SHA-256 digest mismatch for "${name}"`,
+      };
+    }
+  }
+  return { matches: true };
+}
+
 export async function archiveAndResetManagedLocalDatabase(
   dataDirectory: string,
-  options?: { reasonNote?: string; now?: () => Date },
+  options?: {
+    reasonNote?: string;
+    now?: () => Date;
+    validateStateBeforeReset?: (
+      canonicalDir: string,
+    ) => Promise<{ javaPort: number; harnessPort: number }>;
+  },
 ): Promise<ArchiveAndResetManagedLocalDatabaseResult> {
   const canonical = await resolveSafeDataDirectory(dataDirectory);
   const lock = await acquireExclusiveLauncherLock(canonical);
   const emptyDbDir = path.join(canonical, `.tmp-empty-db-${randomUUID()}`);
+  const emptyWorkspacesDir = path.join(
+    canonical,
+    `.tmp-empty-workspaces-${randomUUID()}`,
+  );
+  const workspacesDir = path.join(canonical, 'workspaces');
+  const markerPath = path.join(canonical, RESET_IN_PROGRESS_FILE);
+  let archivePath: string | undefined;
+  let createdArchiveInThisAttempt = false;
+  let markerWrittenInThisAttempt = false;
+  let workspacesMovedToArchive = false;
+  let workspacesReplacedWithEmpty = false;
+  let metadataRollbackOk = true;
+  let committed = false;
+
+  const rollbackWorkspaces = async (): Promise<boolean> => {
+    if (!workspacesMovedToArchive || !archivePath) {
+      return true;
+    }
+    const archivedWorkspacesPath = path.join(archivePath, 'workspaces');
+    try {
+      if (workspacesReplacedWithEmpty) {
+        await rm(workspacesDir, { recursive: true, force: true });
+        workspacesReplacedWithEmpty = false;
+      }
+      await rename(archivedWorkspacesPath, workspacesDir);
+      workspacesMovedToArchive = false;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
   try {
-    await assertNoLiveDatabaseUser(canonical);
+    const validatedPorts = options?.validateStateBeforeReset
+      ? await options.validateStateBeforeReset(canonical)
+      : undefined;
+    await assertNoLiveDatabaseUser(canonical, { validatedPorts });
+    const { meta: existingMeta, corrupt: metaCorrupt } =
+      await readManagedLocalStorageMeta(canonical);
+    if (existingMeta?.databaseEngine === 'mysql') {
+      throw new Error(
+        `Cannot reset local storage: data directory ${canonical} is bound to an external MySQL database. --reset-local-storage only applies to the embedded local H2 database.`,
+      );
+    }
+
     const dbFiles = await listDatabaseRegularFiles(canonical);
-    let archivePath: string | undefined;
+    const displacedDbDirs = await listDisplacedDatabaseDirs(canonical);
+    const hasWorkspacesDir = await assertNotSymlinkIfExists(workspacesDir);
+    let hasWorkspacesContent = false;
+    if (hasWorkspacesDir) {
+      const workspacesInfo = await lstat(workspacesDir);
+      if (!workspacesInfo.isDirectory()) {
+        throw new Error(
+          `Managed local workspaces path is not a directory: ${workspacesDir}`,
+        );
+      }
+      hasWorkspacesContent = (await readdir(workspacesDir)).length > 0;
+    }
+
+    const interruptedMarker = await readResetInProgressMarker(canonical);
+    if (interruptedMarker.kind === 'corrupt') {
+      throw new Error(
+        `Interrupted local storage reset detected (${interruptedMarker.markerPath} is corrupt); refusing to reset. Inspect ${path.join(canonical, BACKUPS_DIR)} manually.`,
+      );
+    }
+
+    const now = (options?.now ?? (() => new Date()))();
     let archivedFiles: string[] = [];
     let archiveHasMeta = false;
     let previousMetaRaw: Buffer | undefined;
-    const now = (options?.now ?? (() => new Date()))();
-    if (dbFiles.length > 0) {
+    let shouldMoveWorkspaces = hasWorkspacesContent;
+    let archivedWorkspacesAlreadyPresent = false;
+    let hadDatabaseForReturn = dbFiles.length > 0;
+    let hadWorkspacesForReturn = hasWorkspacesContent;
+    const verifiedDisplacedDirsToClean: string[] = [];
+
+    if (interruptedMarker.kind === 'valid') {
+      // Resume an interrupted reset using the already-verified archive rather
+      // than taking a second snapshot over a half-emptied directory.
+      const existingArchive = interruptedMarker.marker.archivePath;
+      const manifest = await verifyBackupDirectoryIntegrity(existingArchive);
+      if (manifest.kind !== 'archived-reset') {
+        throw new Error(
+          `Interrupted local storage reset marker points to a non-reset backup (${existingArchive}); refusing to resume.`,
+        );
+      }
+      if (dbFiles.length > 0) {
+        const liveDbMatch = await compareDatabaseDirectoryToArchive(
+          path.join(canonical, 'database'),
+          manifest,
+        );
+        if (!liveDbMatch.matches) {
+          throw new Error(
+            `Interrupted local storage reset cannot resume because live database/ diverged from archive ${existingArchive} (${liveDbMatch.reason}). Refusing to discard modified or newly added database files; reconcile database/ manually before retrying.`,
+          );
+        }
+      }
+      const resetAlreadyCommitted =
+        existingMeta?.lastArchiveResetPath === existingArchive &&
+        dbFiles.length === 0 &&
+        !hasWorkspacesContent;
+      for (const displacedDir of displacedDbDirs) {
+        const isOwnDisplacedDir =
+          interruptedMarker.marker.displacedDbName !== undefined &&
+          path.basename(displacedDir) ===
+            interruptedMarker.marker.displacedDbName;
+        // Only allow a verified subset (including empty dir after partial rm)
+        // when the reset was already committed and this directory is the exact
+        // displaced DB recorded for this reset; pre-commit and foreign dirs
+        // still require an exact 1:1 file-set match.
+        const displacedMatch = await compareDatabaseDirectoryToArchive(
+          displacedDir,
+          manifest,
+          { allowSubset: resetAlreadyCommitted && isOwnDisplacedDir },
+        );
+        if (!displacedMatch.matches) {
+          throw new Error(
+            `Interrupted local storage reset found displaced database directory ${displacedDir} that does not match archive ${existingArchive} (${displacedMatch.reason}); refusing to delete unarchived database files.`,
+          );
+        }
+        verifiedDisplacedDirsToClean.push(displacedDir);
+      }
+      archivePath = existingArchive;
+      archivedFiles = manifest.files.map((entry) => entry.relativePath);
+      archiveHasMeta = manifest.files.some(
+        (entry) => entry.relativePath === STORAGE_META_FILE,
+      );
+      const archivedWorkspacesPath = path.join(existingArchive, 'workspaces');
+      archivedWorkspacesAlreadyPresent = await assertNotSymlinkIfExists(
+        archivedWorkspacesPath,
+      );
+      if (archivedWorkspacesAlreadyPresent && hasWorkspacesContent) {
+        throw new Error(
+          `Interrupted local storage reset has non-empty workspaces in both ${workspacesDir} and ${archivedWorkspacesPath}; resolve the conflict manually before retrying.`,
+        );
+      }
+      if (!interruptedMarker.marker.hadWorkspaces && hasWorkspacesContent) {
+        throw new Error(
+          `Interrupted local storage reset originally had no workspaces, but ${workspacesDir} now contains files; inspect ${existingArchive} and ${workspacesDir} before retrying.`,
+        );
+      }
+      shouldMoveWorkspaces =
+        hasWorkspacesContent && !archivedWorkspacesAlreadyPresent;
+      hadDatabaseForReturn =
+        interruptedMarker.marker.hadDatabase || dbFiles.length > 0;
+      hadWorkspacesForReturn =
+        interruptedMarker.marker.hadWorkspaces ||
+        archivedWorkspacesAlreadyPresent ||
+        hasWorkspacesContent;
+    } else {
+      if (displacedDbDirs.length > 0) {
+        throw new Error(
+          `Interrupted database swap detected (${displacedDbDirs.join(', ')}); ` +
+            'refusing to reset while an unarchived displaced database directory is present. Inspect or restore the displaced directory before resetting.',
+        );
+      }
+      if (metaCorrupt && dbFiles.length === 0 && hasWorkspacesContent) {
+        throw new Error(
+          `Cannot reset local storage: ${path.join(canonical, STORAGE_META_FILE)} is corrupt and no embedded H2 database files exist to confirm that ${workspacesDir} belongs to H2 rather than an external MySQL database. Restore ${STORAGE_META_FILE} before resetting.`,
+        );
+      }
+
+      if (dbFiles.length === 0 && !hasWorkspacesContent && !metaCorrupt) {
+        return {
+          archivePath: undefined,
+          archivedFiles: [],
+          databaseReset: false,
+          workspacesReset: false,
+        };
+      }
+
       const snapshot = await createAtomicSnapshot({
         dataDirectory: canonical,
         kind: 'archived-reset',
         reason: 'manual-reset',
         note:
           options?.reasonNote ??
-          'Explicit non-destructive database archive and reset',
+          'Explicit non-destructive local storage archive and reset',
+        archivedWorkspaces: hasWorkspacesContent,
         now,
       });
       await verifyBackupDirectoryIntegrity(snapshot.path);
       archivePath = snapshot.path;
+      createdArchiveInThisAttempt = true;
       archivedFiles = snapshot.manifest.files.map(
         (entry) => entry.relativePath,
       );
       archiveHasMeta = snapshot.manifest.files.some(
         (entry) => entry.relativePath === STORAGE_META_FILE,
       );
-    } else {
+    }
+
+    if (!archiveHasMeta) {
       const metaPath = path.join(canonical, STORAGE_META_FILE);
       if (await assertNotSymlinkIfExists(metaPath)) {
         const info = await lstat(metaPath);
@@ -1948,48 +2504,184 @@ export async function archiveAndResetManagedLocalDatabase(
     }
 
     lock.assertHeld();
+    const existingDisplacedNames = new Set(
+      verifiedDisplacedDirsToClean.map((dir) => path.basename(dir)),
+    );
+    const markerDisplacedName =
+      interruptedMarker.kind === 'valid'
+        ? interruptedMarker.marker.displacedDbName
+        : undefined;
+    const plannedDisplacedDbName =
+      dbFiles.length > 0
+        ? markerDisplacedName &&
+          !existingDisplacedNames.has(markerDisplacedName)
+          ? markerDisplacedName
+          : `.tmp-displaced-db-${randomUUID()}`
+        : undefined;
+    if (interruptedMarker.kind === 'absent') {
+      const marker: ResetInProgressMarker = {
+        schemaVersion: 1,
+        archivePath,
+        startedAt: now.toISOString(),
+        hadDatabase: dbFiles.length > 0,
+        hadWorkspaces: hasWorkspacesContent,
+        ...(plannedDisplacedDbName
+          ? { displacedDbName: plannedDisplacedDbName }
+          : {}),
+      };
+      await writeJsonAtomically(markerPath, marker);
+      markerWrittenInThisAttempt = true;
+    } else if (
+      plannedDisplacedDbName &&
+      interruptedMarker.marker.displacedDbName !== plannedDisplacedDbName
+    ) {
+      await writeJsonAtomically(markerPath, {
+        ...interruptedMarker.marker,
+        displacedDbName: plannedDisplacedDbName,
+      });
+    }
+
     await mkdir(emptyDbDir, { mode: OWNER_DIRECTORY });
     await chmod(emptyDbDir, OWNER_DIRECTORY);
+    if (shouldMoveWorkspaces) {
+      await mkdir(emptyWorkspacesDir, { mode: OWNER_DIRECTORY });
+      await chmod(emptyWorkspacesDir, OWNER_DIRECTORY);
+      await rename(workspacesDir, path.join(archivePath, 'workspaces'));
+      workspacesMovedToArchive = true;
+      await rename(emptyWorkspacesDir, workspacesDir);
+      workspacesReplacedWithEmpty = true;
+      await chmod(workspacesDir, OWNER_DIRECTORY);
+    } else if (!hasWorkspacesDir) {
+      await mkdir(workspacesDir, { recursive: true, mode: OWNER_DIRECTORY });
+      await chmod(workspacesDir, OWNER_DIRECTORY);
+    }
+
     const updatedMeta: ManagedLocalStorageMeta = {
       schemaVersion: 1,
-      ...(archivePath
-        ? {
-            lastArchiveResetPath: archivePath,
-            lastBackupPath: archivePath,
-            lastBackupAt: now.toISOString(),
-            lastBackupReason: 'manual-reset',
-          }
-        : {}),
+      lastArchiveResetPath: archivePath,
+      lastBackupPath: archivePath,
+      lastBackupAt: now.toISOString(),
+      lastBackupReason: 'manual-reset',
     };
+    let metaMutated = false;
     const liveMetaPath = path.join(canonical, STORAGE_META_FILE);
-    await replaceDatabaseDirectoryWithRollback(
-      canonical,
-      emptyDbDir,
-      async () => {
-        await writeJsonAtomically(liveMetaPath, updatedMeta);
-        lock.assertHeld();
-      },
-      async () => {
-        if (archivePath && archiveHasMeta) {
-          await copyFileAtomically(
-            path.join(archivePath, STORAGE_META_FILE),
-            liveMetaPath,
-          );
-        } else if (previousMetaRaw) {
-          await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
-        } else {
-          await rm(liveMetaPath, { force: true }).catch(() => {});
+    const commitMetadata = async () => {
+      await writeJsonAtomically(liveMetaPath, updatedMeta);
+      metaMutated = true;
+      lock.assertHeld();
+    };
+    const rollbackAll = async () => {
+      if (metaMutated) {
+        try {
+          if (archivePath && archiveHasMeta) {
+            await copyFileAtomically(
+              path.join(archivePath, STORAGE_META_FILE),
+              liveMetaPath,
+            );
+          } else if (previousMetaRaw) {
+            await writeRawFileAtomically(liveMetaPath, previousMetaRaw);
+          } else {
+            await rm(liveMetaPath, { force: true });
+          }
+        } catch {
+          metadataRollbackOk = false;
         }
-      },
-    );
+      }
+      await rollbackWorkspaces();
+    };
+
+    let currentDisplacedDbDir: string | undefined;
+    if (dbFiles.length > 0) {
+      const swapped = await replaceDatabaseDirectoryWithRollback(
+        canonical,
+        emptyDbDir,
+        commitMetadata,
+        rollbackAll,
+        {
+          deferDisplacedCleanup: true,
+          displacedDbName: plannedDisplacedDbName,
+        },
+      );
+      currentDisplacedDbDir = swapped.displacedDbDir;
+    } else {
+      await ensurePrivateDirectory(path.join(canonical, 'database'));
+      try {
+        await commitMetadata();
+      } catch (error) {
+        await rollbackAll().catch(() => {});
+        throw error;
+      }
+    }
+    // Past this point database/, workspaces/, and storage-meta.json are all
+    // atomically committed. Any subsequent cleanup error (removing the displaced
+    // old database directory or .reset-in-progress.json) must preserve archivePath
+    // and keep the marker so a subsequent reset/startup can recover cleanly.
+    committed = true;
+
+    if (currentDisplacedDbDir) {
+      verifiedDisplacedDirsToClean.push(currentDisplacedDbDir);
+    }
+    for (const staleDisplaced of verifiedDisplacedDirsToClean) {
+      await rm(staleDisplaced, { recursive: true, force: true });
+    }
+    await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});
+    for (const entry of await readdir(canonical)) {
+      if (
+        entry.startsWith('.tmp-empty-db-') ||
+        entry.startsWith('.tmp-empty-workspaces-')
+      ) {
+        const candidate = path.join(canonical, entry);
+        const info = await lstat(candidate).catch(() => undefined);
+        if (info && !info.isSymbolicLink() && info.isDirectory()) {
+          const children = await readdir(candidate).catch(() => ['non-empty']);
+          if (children.length === 0) {
+            await rm(candidate, { recursive: true, force: true }).catch(
+              () => {},
+            );
+          }
+        }
+      }
+    }
+    await rm(markerPath, { force: true });
 
     return {
       archivePath,
-      archivedFiles,
-      databaseReset: true,
+      archivedFiles: [
+        ...archivedFiles,
+        ...(hadWorkspacesForReturn ? ['workspaces/'] : []),
+      ],
+      databaseReset: hadDatabaseForReturn,
+      workspacesReset: hadWorkspacesForReturn,
     };
   } catch (error) {
+    if (!committed) {
+      const workspacesSafelyRestored = await rollbackWorkspaces();
+      const remainingEntries = await readdir(canonical).catch(
+        () => [] as string[],
+      );
+      const hasDisplacedDb = remainingEntries.some((entry) =>
+        entry.startsWith('.tmp-displaced-db-'),
+      );
+      if (
+        createdArchiveInThisAttempt &&
+        workspacesSafelyRestored &&
+        metadataRollbackOk &&
+        !hasDisplacedDb
+      ) {
+        if (markerWrittenInThisAttempt) {
+          await rm(markerPath, { force: true }).catch(() => {});
+        }
+        if (archivePath) {
+          await rm(archivePath, { recursive: true, force: true }).catch(
+            () => {},
+          );
+        }
+      }
+    }
     await rm(emptyDbDir, { recursive: true, force: true }).catch(() => {});
+    await rm(emptyWorkspacesDir, { recursive: true, force: true }).catch(
+      () => {},
+    );
     throw error;
   } finally {
     await lock.release();

@@ -5,13 +5,18 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import type { ManagedChannelRuntime } from '@qwen-code/channel-base';
+import { formatManagedChannelReadyLine } from '@qwen-code/serve/support/commands/channel/managed-channel-ready.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { HttpManagedChannelControlPlane } from './managed-channel-client.js';
 import {
   loadChannelsConfig,
+  loadChannelsFromExtensions,
   parseConfiguredChannels,
   type ParsedChannel,
 } from './runtime.js';
+
+export type { ManagedChannelRuntime } from '@qwen-code/channel-base';
 
 export interface ManagedChannelArgs {
   name: string;
@@ -24,11 +29,28 @@ export interface ManagedChannelArgs {
   cwd: string;
 }
 
-/** The lifecycle surface every managed adapter exposes to the command. */
-export interface ManagedChannelRuntime {
-  readonly generation: number | undefined;
-  connect(): Promise<void>;
-  disconnect(): Promise<void>;
+export interface ManagedChannelExtensionAdapterSpec {
+  /** Display label used in the running message. */
+  readonly label: string;
+  /** Builds the extension-provided managed adapter. */
+  readonly createAdapter: (
+    channel: ParsedChannel,
+    controlPlane: HttpManagedChannelControlPlane,
+    cwd: string,
+  ) => ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
+}
+
+export interface ManagedChannelDispatcherOptions {
+  /**
+   * Resolves a managed adapter for a channel type not served by a built-in
+   * spec, such as an extension plugin implementing `createManagedAdapter`.
+   */
+  readonly resolveExtensionAdapter?: (
+    channel: ParsedChannel,
+  ) =>
+    | ManagedChannelExtensionAdapterSpec
+    | undefined
+    | Promise<ManagedChannelExtensionAdapterSpec | undefined>;
 }
 
 export interface ManagedChannelCommandSpec {
@@ -48,7 +70,7 @@ export interface ManagedChannelCommandSpec {
     channel: ParsedChannel,
     controlPlane: HttpManagedChannelControlPlane,
     cwd: string,
-  ) => ManagedChannelRuntime;
+  ) => ManagedChannelRuntime | Promise<ManagedChannelRuntime>;
 }
 
 function buildManagedChannelArgs(
@@ -111,10 +133,10 @@ async function runManagedChannelLifecycle(
     workspaceId: argv.workspace,
     cwdRelative: argv['cwd-relative'],
   });
-  const adapter = spec.createAdapter(channel, controlPlane, argv.cwd);
+  const adapter = await spec.createAdapter(channel, controlPlane, argv.cwd);
   await adapter.connect();
   writeStderrLine(
-    `Managed ${spec.label} channel "${channel.name}" is running (generation ${adapter.generation}).`,
+    formatManagedChannelReadyLine(spec.label, channel.name, adapter.generation),
   );
   await new Promise<void>((resolve) => {
     const stop = () => {
@@ -160,6 +182,7 @@ export function createManagedChannelCommand(
  */
 export function createManagedChannelDispatcherCommand(
   specs: readonly ManagedChannelCommandSpec[],
+  options: ManagedChannelDispatcherOptions = {},
 ): CommandModule<unknown, ManagedChannelArgs> {
   const byType = new Map<string, ManagedChannelCommandSpec>(
     specs.map((spec) => [spec.adapterType, spec]),
@@ -175,14 +198,20 @@ export function createManagedChannelDispatcherCommand(
         'Local workspace for channel config resolution and managed state scoping',
       ),
     handler: async (argv) => {
+      await loadChannelsFromExtensions(argv.cwd);
       const [channel] = await parseConfiguredChannels(
         loadChannelsConfig(argv.cwd),
         [argv.name],
         { defaultCwd: argv.cwd },
       );
       const channelType = channel?.config['type'];
-      const spec =
+      const builtIn =
         typeof channelType === 'string' ? byType.get(channelType) : undefined;
+      const spec =
+        builtIn ??
+        (channel
+          ? await options.resolveExtensionAdapter?.(channel)
+          : undefined);
       if (!channel || !spec) {
         throw new Error(
           `Channel "${argv.name}" has type "${String(channelType ?? 'unknown')}", which is not enabled on the managed path (supported: ${supportedTypes}).`,

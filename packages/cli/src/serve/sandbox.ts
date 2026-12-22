@@ -106,6 +106,8 @@ export function getSandboxPassthroughEnvArgs(
     // env force on/off must reach the inner CLI, not be shadowed by the
     // mounted settings.
     'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
+    // Otherwise the container writes project memory to the global memory dir.
+    'QWEN_CODE_MEMORY_LOCAL',
   ].flatMap((envVar) =>
     env[envVar] === undefined ? [] : ['--env', `${envVar}=${env[envVar]}`],
   );
