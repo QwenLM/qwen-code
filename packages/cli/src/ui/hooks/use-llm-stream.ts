@@ -93,15 +93,16 @@ import {
   decideNotificationAdmission,
   DroppedNotificationTally,
   MAX_BACKGROUND_NOTIFICATION_QUEUE,
-  type BackgroundNotificationKind,
   renderGoalContinuationTurn,
 } from '@qwen-code/qwen-code-core';
 import type { HumanPromptInput } from '@qwen-code/qwen-code-core/core/workflow-intent.js';
 import { getStructuredErrorCause } from '@qwen-code/qwen-code-core/core/turn.js';
 import {
-  backgroundNoticePolicy,
-  interimTurnWaitMs,
-} from '@qwen-code/qwen-code-core/agents/background-notice-policy.js';
+  type QueuedNotification,
+  interimMonitorWaitMs,
+  isProtectedNotification,
+  prepareShellNotifications,
+} from './use-llm-stream-notifications.js';
 import type {
   AgentLoopRound,
   AgentLoopStopReason,
@@ -579,19 +580,6 @@ const STREAM_PENDING_COMMIT_RESERVE_ROWS = 5;
 const STREAM_PENDING_COMPOSER_RESERVE_ROWS = 12;
 const LOADING_THOUGHT_DESCRIPTION_MAX_CHARS = 4_096;
 
-/** How long the notification batch at the front of `queue` still waits. */
-function interimMonitorWaitMs(
-  queue: readonly QueuedNotification[],
-  lastInterimMonitorTurnAt: number,
-): number {
-  const leading = queue[0];
-  const interim = leading?.monitor?.status === 'running';
-  return leading?.sendMessageType === SendMessageType.Notification &&
-    backgroundNoticePolicy('tui', { interim }).gated
-    ? interimTurnWaitMs(lastInterimMonitorTurnAt)
-    : 0;
-}
-
 /**
  * An overflow summary taken from the tally and awaiting a turn to carry it.
  * `displayed` mirrors the per-notification flag so a re-queued summary is not
@@ -602,32 +590,6 @@ interface PendingDroppedSummary {
   modelText: string;
   status: 'dropped' | 'recorded';
   displayed?: boolean;
-}
-
-/**
- * One entry in the unified notification queue. `kind`, `taskId` and `interim`
- * feed the shared admission rule and name what was lost when overflow discards
- * an entry; `monitor` stays separate because the drain also uses it to prune
- * pulses from monitors that were cancelled while queued.
- */
-interface QueuedNotification {
-  displayText: string;
-  modelText: string;
-  sendMessageType: SendMessageType;
-  kind: BackgroundNotificationKind;
-  taskId?: string;
-  interim?: boolean;
-  monitor?: { id: string; status: string };
-  todoWorkChainId?: string;
-  onDelivered?: () => void;
-  onDeliveryFailed?: () => void;
-  displayed?: boolean;
-}
-
-function isProtectedNotification(item: QueuedNotification): boolean {
-  return (
-    item.kind === 'agent' || item.kind === 'workflow' || item.kind === 'cron'
-  );
 }
 
 type BufferedStreamEvent =
@@ -8122,38 +8084,15 @@ export const useLlmStream = (
       return undefined;
     }
     {
-      const waiting = goalQueueRef?.current?.getWaitingShellId?.();
-      const pending = notificationQueueRef.current;
-      if (preemptedShellWaits.current.size) {
-        const reserved = awaitedShellResult.current;
-        for (const item of reserved ? [reserved, ...pending] : [...pending]) {
-          if (
-            item.kind === 'shell' &&
-            item.taskId &&
-            preemptedShellWaits.current.delete(item.taskId) &&
-            item.taskId !== waiting
-          ) {
-            if (item === reserved) {
-              awaitedShellResult.current = undefined;
-            } else {
-              pending.splice(pending.indexOf(item), 1);
-            }
-            addItem(
-              { type: 'notification', text: item.displayText },
-              Date.now(),
-            );
-          }
-        }
-        if (!pending.length && !awaitedShellResult.current) return;
-      }
-      // Give the awaited result first claim on the reserved turn, even
-      // when a cron prompt or a throttled monitor pulse arrived earlier.
-      if (waiting) {
-        const index = pending.findIndex(
-          (item) => item.kind === 'shell' && item.taskId === waiting,
-        );
-        if (index > 0) pending.unshift(...pending.splice(index, 1));
-      }
+      prepareShellNotifications(
+        notificationQueueRef.current,
+        goalQueueRef?.current?.getWaitingShellId?.(),
+        preemptedShellWaits.current,
+        awaitedShellResult,
+        (text) => addItem({ type: 'notification', text }, Date.now()),
+      );
+      if (!notificationQueueRef.current.length && !awaitedShellResult.current)
+        return;
       // #10818: interim monitor pulses arrive at whatever rate the monitored
       // command prints; without a session-level minimum interval each pulse
       // starts its own model turn and the session never returns to idle (Esc
