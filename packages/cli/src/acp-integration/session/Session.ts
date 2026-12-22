@@ -593,12 +593,7 @@ import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js
 import { deriveLedgerTurnKey } from './ledger-turn-key.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { ToolCallEmitter } from './emitters/tool-call-emitter.js';
-import {
-  assertNoActiveGoal,
-  hasToolCeiling,
-  prepareToolFreePrompt,
-  runToolFreePrompt,
-} from './tool-ceiling.js';
+import * as toolCeiling from './tool-ceiling.js';
 import { ToolCallPreparationTracker } from './tool-call-preparation-tracker.js';
 import { PlanEmitter } from './emitters/PlanEmitter.js';
 import {
@@ -1303,12 +1298,6 @@ function extractTurnPromptText(content: ContentBlock[]): string {
   return hasImage ? IMAGE_ONLY_PROMPT_TEXT : '';
 }
 
-export interface RestrictedTurnCapture {
-  promptId: string;
-  turnId?: string;
-  generated?: boolean;
-}
-
 interface InFlightTurnRecording {
   promptId: string;
   originatorClientId?: string;
@@ -1419,12 +1408,12 @@ function getStructuredMidTurnDisplayText(
 function parseMidTurnDrainResponse(response: unknown): DrainedMidTurnMessage[] {
   if (!isRecord(response)) return [];
   // Mid-turn input joins an already running loop and cannot narrow it.
-  if (hasToolCeiling(response['_meta'])) return [];
+  if (toolCeiling.hasToolCeiling(response['_meta'])) return [];
 
   if (Array.isArray(response['items'])) {
     return capMidTurnDrainItems(response['items'], 'item(s)').flatMap(
       (item): DrainedMidTurnMessage[] => {
-        if (!isRecord(item) || hasToolCeiling(item['_meta'])) {
+        if (!isRecord(item) || toolCeiling.hasToolCeiling(item['_meta'])) {
           return [];
         }
         const content = getValidMidTurnContentBlocks(
@@ -1604,7 +1593,7 @@ interface ChannelTaskResponseCapture {
 }
 
 interface AgentResponseCapture {
-  restricted?: RestrictedTurnCapture;
+  restricted?: toolCeiling.RestrictedTurnCapture;
   turnId?: string;
   asyncUserQuestions?: boolean;
   channelTask?: ChannelTaskResponseCapture;
@@ -5845,33 +5834,16 @@ export class Session implements SessionContext {
     admissionCancellation?: AbortSignal,
     modelPrompt?: string,
     scheduledGoalTurn?: AcpGoalTurn,
-    restricted?: RestrictedTurnCapture,
+    restricted?: toolCeiling.RestrictedTurnCapture,
   ): Promise<PromptResponse> {
-    if (restricted || hasToolCeiling(params._meta)) {
-      if (!hasToolCeiling(params._meta)) throw RequestError.invalidParams();
-      params = prepareToolFreePrompt(
-        params,
-        this.config,
-        !invocationContext && modelPrompt === undefined && !scheduledGoalTurn,
-      );
-    }
-    if (invocationContext?.sessionId === this.sessionId) {
-      // `/clear` rotates Config's internal id while the daemon keeps this
-      // transport id. Rebind that trusted context before tools and hooks run.
-      invocationContext = {
-        ...invocationContext,
-        sessionId: this.config.getSessionId(),
-      };
-    }
-    if (
-      invocationContext !== undefined &&
-      invocationContext.sessionId !== this.config.getSessionId()
-    ) {
-      throw RequestError.invalidParams(
-        undefined,
-        'Invocation context session does not match the active session',
-      );
-    }
+    ({ params, invocationContext } = toolCeiling.prepareSessionPrompt(
+      params,
+      this.config,
+      this.sessionId,
+      invocationContext,
+      modelPrompt === undefined && !scheduledGoalTurn,
+      restricted,
+    ));
     this.#assertExpectedApprovalMode(params);
     const managedSessionBlock = this.config.getManagedSessionBlock?.();
     if (managedSessionBlock) {
@@ -5889,13 +5861,11 @@ export class Session implements SessionContext {
       }
     }
     if (restricted) {
-      if (this.config.getSessionId() !== params.sessionId)
-        throw RequestError.invalidParams();
-      invocationContext = {
-        version: 1,
-        sessionId: params.sessionId,
-        promptId: restricted.promptId,
-      };
+      invocationContext = toolCeiling.restrictedInvocation(
+        this.config,
+        params.sessionId,
+        restricted,
+      );
     }
     const turnRecording = this.#beginTurnRecording(params, invocationContext);
     const controller = new AbortController();
@@ -6111,7 +6081,7 @@ export class Session implements SessionContext {
     scheduledGoalTurn: AcpGoalTurn | undefined,
     turnRecording: InFlightTurnRecording | null,
     channelTask?: ChannelTaskResponseCapture,
-    restricted?: RestrictedTurnCapture,
+    restricted?: toolCeiling.RestrictedTurnCapture,
   ): Promise<PromptResponse> {
     this.assertHistoryContextAvailable();
     if (this.closing) {
@@ -6155,7 +6125,9 @@ export class Session implements SessionContext {
     if (admissionCancellation?.aborted) {
       return { stopReason: 'cancelled' };
     }
-    if (hasToolCeiling(params._meta)) assertNoActiveGoal(this.config);
+    if (toolCeiling.hasToolCeiling(params._meta)) {
+      toolCeiling.assertNoActiveGoal(this.config);
+    }
     const todoStopGuardPreparation =
       this.#prepareTodoStopGuardForPrompt(params);
     let goalTurn = scheduledGoalTurn;
@@ -7262,19 +7234,15 @@ export class Session implements SessionContext {
               ),
             );
 
-            if (hasToolCeiling(params._meta)) {
-              const { restricted } = responseCapture;
-              if (restricted) restricted.turnId = responseCapture.turnId;
-              const result = await runToolFreePrompt(
+            if (toolCeiling.hasToolCeiling(params._meta)) {
+              return await toolCeiling.runToolFreePrompt(
                 this.config,
                 promptText,
                 promptId,
                 pendingSend.signal,
                 (text) => this.emitModelText(text, {}),
+                responseCapture,
               );
-              if (restricted)
-                restricted.generated = result.stopReason === 'end_turn';
-              return result;
             }
 
             // Retry: strip orphaned user entries so the model sees a clean

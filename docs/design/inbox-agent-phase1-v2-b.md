@@ -8,7 +8,7 @@
 
 ## Identity and ordering
 
-Reserve the workspace and intent UUID exclusively in private daemon storage (0700/0600, flush file and directory) before the in-flight ledger entry and handoff. Bind storage, Case, decision, action, session, generated receipt and prompt UUIDs. Do not store text here. Duplicate calls reject; query by workspace and key instead. Only the private parent can request `qwen/control/session/restrictedTurn`; `acpAgent.ts` constructs the fixed V2-A prompt and `Session.ts` captures the actual history turn ID in that invocation. Require successful tool-free generation and normal settlement, not request metadata, idle status or ID inference.
+Reserve the workspace and intent UUID exclusively in private daemon storage (0700/0600, flush file and directory) before the in-flight ledger entry and handoff. Bind storage, Case, decision, action, session, generated receipt and prompt UUIDs. Do not store text here. Duplicate calls reject; query by workspace and key instead. Only the private parent can request `qwen/control/session/restrictedTurn`; `acpAgent.ts` gates access and `session/tool-ceiling.ts` constructs the fixed V2-A prompt and captures the actual history turn ID supplied by `Session.ts` for that invocation. Require successful tool-free generation and normal settlement, not request metadata, idle status or ID inference.
 
 ## Failure and verification
 

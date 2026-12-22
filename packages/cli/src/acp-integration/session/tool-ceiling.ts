@@ -3,10 +3,72 @@ import {
   type PromptRequest,
   type PromptResponse,
 } from '@agentclientprotocol/sdk';
+import { z } from 'zod';
 import type { Config } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
+import type { InvocationContextV1 } from '@qwen-code/qwen-code-core/utils/invocation-context.js';
 
 const KEY = 'qwen.toolCeiling';
+
+export interface RestrictedTurnCapture {
+  promptId: string;
+  turnId?: string;
+  generated?: boolean;
+}
+
+export async function runRestrictedTurn(
+  params: Record<string, unknown>,
+  config: Config | undefined,
+  canStart: (sessionId: string) => boolean,
+  prompt: (
+    request: PromptRequest,
+    capture: RestrictedTurnCapture,
+  ) => Promise<PromptResponse>,
+) {
+  const { sessionId, promptId, text } = params;
+  if (
+    typeof sessionId !== 'string' ||
+    config?.getSessionId() !== sessionId ||
+    config.getTargetDir() !== params['cwd'] ||
+    Storage.getRuntimeBaseDir() !== params['runtimeBaseDir'] ||
+    !canStart(sessionId) ||
+    typeof promptId !== 'string' ||
+    !z.uuidv4().safeParse(promptId).success ||
+    typeof text !== 'string' ||
+    Object.keys(params).length !== 5
+  ) {
+    throw RequestError.invalidParams(undefined, 'Invalid restricted turn');
+  }
+  const capture: RestrictedTurnCapture = { promptId };
+  let terminal: 'completed' | 'cancelled' | 'error' = 'error';
+  try {
+    const result = await prompt(
+      {
+        sessionId,
+        prompt: [{ type: 'text', text }],
+        _meta: { [KEY]: 'deny-all-tools' },
+      },
+      capture,
+    );
+    if (result.stopReason === 'cancelled') terminal = 'cancelled';
+    else if (
+      result.stopReason === 'end_turn' &&
+      capture.generated &&
+      capture.turnId &&
+      config.getSessionId() === sessionId
+    ) {
+      const recording = config.getChatRecordingService();
+      if (recording) {
+        await recording.flush();
+        terminal = 'completed';
+      }
+    }
+  } catch {
+    // Keep a failed native turn distinguishable from a lost ACP response.
+  }
+  return { sessionId, promptId, turnId: capture.turnId, terminal };
+}
 
 export function hasToolCeiling(meta: unknown): boolean {
   return typeof meta === 'object' && meta !== null && Object.hasOwn(meta, KEY);
@@ -32,7 +94,43 @@ export function validateToolCeiling(params: PromptRequest): void {
   }
 }
 
-export function prepareToolFreePrompt(
+export function prepareSessionPrompt(
+  params: PromptRequest,
+  config: Config,
+  transportId: string,
+  context: InvocationContextV1 | undefined,
+  foreground: boolean,
+  restricted?: RestrictedTurnCapture,
+) {
+  if (hasToolCeiling(params._meta)) {
+    params = prepareToolFreePrompt(params, config, !context && foreground);
+  } else if (restricted) {
+    throw RequestError.invalidParams();
+  }
+  if (context?.sessionId === transportId) {
+    // `/clear` rotates Config's internal id while the daemon keeps this
+    // transport id. Rebind that trusted context before tools and hooks run.
+    context = { ...context, sessionId: config.getSessionId() };
+  }
+  if (context !== undefined && context.sessionId !== config.getSessionId()) {
+    throw RequestError.invalidParams(
+      undefined,
+      'Invocation context session does not match the active session',
+    );
+  }
+  return { params, invocationContext: context };
+}
+
+export function restrictedInvocation(
+  config: Config,
+  sessionId: string,
+  capture: RestrictedTurnCapture,
+): InvocationContextV1 {
+  if (config.getSessionId() !== sessionId) throw RequestError.invalidParams();
+  return { version: 1, sessionId, promptId: capture.promptId };
+}
+
+function prepareToolFreePrompt(
   params: PromptRequest,
   config: Config,
   foreground: boolean,
@@ -69,7 +167,10 @@ export async function runToolFreePrompt(
   promptId: string,
   signal: AbortSignal,
   emit: (text: string) => Promise<void>,
+  capture: { restricted?: RestrictedTurnCapture; turnId?: string },
 ): Promise<PromptResponse> {
+  const { restricted } = capture;
+  if (restricted) restricted.turnId = capture.turnId;
   const client = config.getLlmClient();
   const chat = client.getChat();
   const model = config.getModel();
@@ -110,5 +211,6 @@ export async function runToolFreePrompt(
     tokens: response.usageMetadata,
   });
   await emit(answer);
+  if (restricted) restricted.generated = true;
   return { stopReason: 'end_turn' };
 }

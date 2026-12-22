@@ -8,7 +8,7 @@
 
 ## 身份与顺序
 
-先在 daemon 私有存储按工作区和意图 UUID 排他占位（0700/0600，刷文件和目录），再写在途账本和交接。绑定存储、Case、决策、动作、会话、生成的回执和提示 UUID。这里不存文本。重复调用拒绝，改按工作区和键查询。仅私有父进程可请求 `qwen/control/session/restrictedTurn`；`acpAgent.ts` 构建固定 V2-A 提示，`Session.ts` 在本次调用捕获真实历史轮次 ID。要求无工具生成成功且正常结算，不靠请求元数据、空闲状态或 ID 推断。
+先在 daemon 私有存储按工作区和意图 UUID 排他占位（0700/0600，刷文件和目录），再写在途账本和交接。绑定存储、Case、决策、动作、会话、生成的回执和提示 UUID。这里不存文本。重复调用拒绝，改按工作区和键查询。仅私有父进程可请求 `qwen/control/session/restrictedTurn`；`acpAgent.ts` 检查准入，`session/tool-ceiling.ts` 构建固定 V2-A 提示，捕获 `Session.ts` 为本次调用提供的真实历史轮次 ID。要求无工具生成成功且正常结算，不靠请求元数据、空闲状态或 ID 推断。
 
 ## 失败与验收
 

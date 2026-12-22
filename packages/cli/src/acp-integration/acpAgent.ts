@@ -425,14 +425,10 @@ import {
   applyWorkspaceRuntimeChange as applyRuntimeChange,
   refreshWorkspaceRuntimeContext,
 } from './workspace-runtime-change.js';
-import {
-  Session,
-  registerCreateSubSessionTool,
-  type RestrictedTurnCapture,
-} from './session/Session.js';
+import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { registerDesktopProjectTool } from './session/desktop-project-tool.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
-import { validateToolCeiling } from './session/tool-ceiling.js';
+import * as toolCeiling from './session/tool-ceiling.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
 import {
   copyModelPreferences,
@@ -7850,7 +7846,7 @@ class QwenAgent implements Agent {
 
   private async runPrompt(
     params: PromptRequest,
-    restricted?: RestrictedTurnCapture,
+    restricted?: toolCeiling.RestrictedTurnCapture,
   ): Promise<PromptResponse> {
     if (this.workspaceChangeInFlight > 0) {
       throw new RequestError(
@@ -7864,7 +7860,7 @@ class QwenAgent implements Agent {
     if (!session) {
       throw new Error(`Session not found: ${sessionId}`);
     }
-    validateToolCeiling(params);
+    toolCeiling.validateToolCeiling(params);
     const sanitizedParams = { ...params, sessionId };
     const meta =
       params._meta && typeof params._meta === 'object'
@@ -10852,55 +10848,15 @@ class QwenAgent implements Agent {
       /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
     switch (method) {
-      case 'qwen/control/session/restrictedTurn': {
-        const promptId = params['promptId'];
-        const text = params['text'];
-        if (
-          !this.isTrustedManagedParent() ||
-          typeof sessionId !== 'string' ||
-          sessionConfig?.getSessionId() !== sessionId ||
-          sessionConfig.getTargetDir() !== requestedCwd ||
-          Storage.getRuntimeBaseDir() !== params['runtimeBaseDir'] ||
-          this.activePromptCalls.has(sessionId) ||
-          !this.sessions.get(sessionId)?.isIdle() ||
-          typeof promptId !== 'string' ||
-          !UUID_V4_RE.test(promptId) ||
-          typeof text !== 'string' ||
-          Object.keys(params).length !== 5
-        )
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid restricted turn',
-          );
-        const capture: RestrictedTurnCapture = { promptId };
-        let terminal: 'completed' | 'cancelled' | 'error' = 'error';
-        try {
-          const result = await this.runPrompt(
-            {
-              sessionId,
-              prompt: [{ type: 'text', text }],
-              _meta: { 'qwen.toolCeiling': 'deny-all-tools' },
-            },
-            capture,
-          );
-          if (result.stopReason === 'cancelled') terminal = 'cancelled';
-          else if (
-            result.stopReason === 'end_turn' &&
-            capture.generated &&
-            capture.turnId &&
-            sessionConfig.getSessionId() === sessionId
-          ) {
-            const recording = sessionConfig.getChatRecordingService();
-            if (recording) {
-              await recording.flush();
-              terminal = 'completed';
-            }
-          }
-        } catch {
-          // Keep a failed native turn distinguishable from a lost ACP response.
-        }
-        return { sessionId, promptId, turnId: capture.turnId, terminal };
-      }
+      case 'qwen/control/session/restrictedTurn':
+        return toolCeiling.runRestrictedTurn(
+          params,
+          this.isTrustedManagedParent() ? sessionConfig : undefined,
+          (id) =>
+            !this.activePromptCalls.has(id) &&
+            this.sessions.get(id)?.isIdle() === true,
+          (request, capture) => this.runPrompt(request, capture),
+        );
       case TURN_SKILL_LEASE_METHOD: {
         const key = params['key'];
         if (
