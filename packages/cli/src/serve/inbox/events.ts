@@ -82,6 +82,10 @@ export class InboxEvents {
     return JSON.stringify([...this.rows.values()]);
   }
 
+  fingerprintOf(id: string): string | undefined {
+    return this.rows.get(id)?.fingerprint;
+  }
+
   current(visible: ReadonlySet<string>): InboxEvent[] {
     return [...this.rows.values()]
       .filter((r) => !r.workspaceId || visible.has(r.workspaceId))

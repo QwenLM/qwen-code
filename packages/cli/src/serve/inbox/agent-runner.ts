@@ -23,6 +23,7 @@ const day = 24 * hour;
 const time = z.int().nonnegative();
 const journal = z.object({
   baseline: z.array(z.string()),
+  baselineFingerprints: z.record(z.string(), z.string()).optional(),
   seen: z.array(z.string()),
   pending: z.array(
     z.object({
@@ -53,7 +54,9 @@ export interface InboxAgentWork {
 
 export interface InboxRunnerOptions {
   file: string;
-  inbox: Pick<DaemonInbox, 'current' | 'subscribe'>;
+  inbox: Pick<DaemonInbox, 'current' | 'subscribe'> & {
+    fingerprint?: (id: string) => string | undefined;
+  };
   settings(): {
     revision: number;
     mode: 'off' | 'observe' | 'assist' | 'automatic';
@@ -97,6 +100,20 @@ function load(file: string) {
 function ref(event: Pick<InboxEvent, 'id' | 'version'>) {
   return JSON.stringify([event.id, event.version]);
 }
+function parseRef(value: string): { id: string; version: string } | undefined {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (
+      Array.isArray(parsed) &&
+      typeof parsed[0] === 'string' &&
+      typeof parsed[1] === 'string'
+    )
+      return { id: parsed[0], version: parsed[1] };
+  } catch {
+    // Ignore malformed baseline refs.
+  }
+  return undefined;
+}
 function key(row: InboxAgentWork) {
   return JSON.stringify([row.workspaceId, row.key]);
 }
@@ -136,13 +153,65 @@ export function startInboxAgentRunner(options: InboxRunnerOptions) {
     const events = inbox.current();
     if (events.length >= 1000) lastError = 'Inbox coverage may be incomplete';
     if (!state) {
+      const baselineFingerprints: Record<string, string> = {};
+      for (const event of events) {
+        const fingerprint = inbox.fingerprint?.(event.id);
+        if (fingerprint !== undefined)
+          baselineFingerprints[event.id] = fingerprint;
+      }
       state = {
         baseline: events.map(ref),
+        ...(Object.keys(baselineFingerprints).length > 0
+          ? { baselineFingerprints }
+          : {}),
         seen: [],
         pending: [],
         calls: [],
         created: [],
       };
+      needsFlush = true;
+    }
+    const currentById = new Map(events.map((e) => [e.id, e]));
+    const baseline = [...state.baseline];
+    const baselineFingerprints = { ...state.baselineFingerprints };
+    let baselineChanged = false;
+    for (let i = 0; i < baseline.length; i++) {
+      const stored = parseRef(baseline[i]!);
+      if (!stored) continue;
+      const event = currentById.get(stored.id);
+      if (!event) continue;
+      const fingerprint = inbox.fingerprint?.(event.id);
+      if (event.version === stored.version) {
+        if (
+          fingerprint !== undefined &&
+          baselineFingerprints[stored.id] === undefined
+        ) {
+          baselineFingerprints[stored.id] = fingerprint;
+          baselineChanged = true;
+        }
+        continue;
+      }
+      const storedFingerprint = baselineFingerprints[stored.id];
+      if (
+        fingerprint !== undefined &&
+        storedFingerprint !== undefined &&
+        storedFingerprint === fingerprint
+      ) {
+        baseline[i] = ref(event);
+        baselineChanged = true;
+      } else if (
+        fingerprint !== undefined &&
+        storedFingerprint !== undefined &&
+        storedFingerprint !== fingerprint
+      ) {
+        baseline.splice(i, 1);
+        i--;
+        delete baselineFingerprints[stored.id];
+        baselineChanged = true;
+      }
+    }
+    if (baselineChanged) {
+      state = { ...state, baseline, baselineFingerprints };
       needsFlush = true;
     }
     const current = new Map(events.map((e) => [ref(e), e.workspaceId]));

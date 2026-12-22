@@ -282,6 +282,7 @@ export function startInbox(
             .map((r) => r.workspaceId),
         ),
       ),
+    fingerprint: (id: string) => events.fingerprintOf(id),
     observePrs(
       runtime: WorkspaceRuntime,
       sessionId: string,

@@ -4,16 +4,28 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type {
+  BridgeSessionSummary,
+  SessionPrInfo,
+} from '@qwen-code/acp-bridge/bridgeTypes';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import type { InboxEvent } from './events.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
   startInboxAgentRunner,
   type InboxAgentWork,
   type InboxRunnerOptions,
 } from './agent-runner.js';
+import { startInbox } from './collector.js';
+import type { InboxEvent } from './events.js';
 
 let root: string;
 let runner: ReturnType<typeof startInboxAgentRunner>;
@@ -394,4 +406,78 @@ it('fails closed on corrupt budget data', () => {
   start();
   expect(runner.status().lastError).toBeTruthy();
   expect(options.decide).not.toHaveBeenCalled();
+});
+
+it('keeps the initial baseline after restart when the collector snapshot was not saved', async () => {
+  const pr: SessionPrInfo = {
+    url: 'https://example.org/org/repo/pull/1',
+    number: 1,
+    state: 'open',
+    activity: { observedAt: '2026-12-01T01:00:00Z', checks: 'failing' },
+  };
+  const summary: BridgeSessionSummary = {
+    sessionId: 's',
+    workspaceCwd: '/project',
+    createdAt: '2026-12-01T01:00:00Z',
+    clientCount: 0,
+    hasActivePrompt: false,
+    hasTurnError: false,
+    isWaitingForPermission: false,
+    isWaitingForUserQuestion: false,
+    prs: [pr],
+  };
+  const runtime = {
+    workspaceId: 'a',
+    workspaceCwd: '/project',
+    trusted: true,
+    bridge: { listWorkspaceSessions: () => [summary] },
+  };
+  const registry = {
+    primary: runtime,
+    list: () => [runtime],
+    getByWorkspaceId: () => runtime,
+  } as unknown as WorkspaceRegistry;
+  const open = () => startInbox(registry, root, 12345, async () => [], vi.fn());
+  const accept = vi.fn<InboxRunnerOptions['accept']>(() => true);
+  const decide = vi.fn<InboxRunnerOptions['decide']>(async () => {});
+  const start = (inbox: ReturnType<typeof startInbox>) =>
+    startInboxAgentRunner({
+      file: join(root, 'runner.json'),
+      inbox,
+      settings: () => ({
+        revision: 1,
+        mode: 'automatic',
+        workspaceIds: ['a'],
+        limits: {
+          maxConcurrentDecisions: 2,
+          maxConcurrentTasks: 2,
+          maxTasksPerWorkspace: 1,
+          maxModelCallsPerHour: 60,
+          maxNewSessionsPerDay: 10,
+          maxAttemptsPerCase: 2,
+        },
+      }),
+      trusted: () => true,
+      accept,
+      work: () => [],
+      decide,
+      execute: vi.fn<InboxRunnerOptions['execute']>(async () => {}),
+    });
+  let inbox = open();
+  runner = start(inbox);
+  expect(inbox.current()).toHaveLength(1);
+  expect(accept).not.toHaveBeenCalled();
+  await inbox.stop();
+  runner.stop();
+  const inboxDir = join(root, 'serve', 'inbox');
+  for (const name of readdirSync(inboxDir))
+    rmSync(join(inboxDir, name), { recursive: true, force: true });
+
+  inbox = open();
+  runner = start(inbox);
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(inbox.current()).toHaveLength(1);
+  expect(accept).not.toHaveBeenCalled();
+  expect(decide).not.toHaveBeenCalled();
+  await inbox.stop();
 });
