@@ -9,10 +9,13 @@ import * as path from 'node:path';
 import type { ExtensionInstallMetadata } from '../config/config.js';
 import { MCPServerConfig } from '../config/mcp-server-config.js';
 import { SubagentError } from '../subagents/types.js';
+import { copyPortableHookMarker } from './agent-plugins-v1/hooks.js';
 import {
   AGENT_PLUGIN_MANIFEST,
   getAgentPluginSchemaStatus,
 } from './agent-plugins-v1/index.js';
+import type { HookDefinition } from '../hooks/types.js';
+import { isInternalSecretEnvVar } from '../utils/sanitize-child-env.js';
 import { resolveContainedExistingPath } from './agent-plugins-v1/paths.js';
 import { getExtensionContextFileNames } from './context-files.js';
 import type { Extension } from './extensionManager.js';
@@ -262,7 +265,9 @@ export function collectExtensionSubresourceStamps(
           return null;
         }
       }
-      for (const fileName of ['mcp.json', '.mcp.json']) {
+      // `loadAgentPluginHooks()` reads the plugin-root hooks.json, not the
+      // hooks/ directory, so an in-place edit there must invalidate too.
+      for (const fileName of ['mcp.json', '.mcp.json', 'hooks.json']) {
         if (!addWatchedPath(path.join(root, fileName), stamps)) {
           return null;
         }
@@ -300,6 +305,13 @@ export function collectExtensionSubresourceStamps(
         ? [extension.config.workflows]
         : [];
     for (const workflowEntry of declaredWorkflows) {
+      // Mirror `declaredWorkflowCandidates()`: the loader ignores non-string
+      // and blank entries, so stamping must not throw on them.
+      if (
+        typeof workflowEntry !== 'string' ||
+        workflowEntry.trim().length === 0
+      )
+        continue;
       const workflowPath = path.isAbsolute(workflowEntry)
         ? workflowEntry
         : path.join(root, workflowEntry);
@@ -319,6 +331,54 @@ export function collectExtensionSubresourceStamps(
     }
   }
   return [...stamps.entries()];
+}
+
+const ENV_REFERENCE = /\$(?:(\w+)|\{([^}]+)\})/g;
+// Placeholders the loaders expand from plugin/session context, not process.env.
+const NON_ENV_PLACEHOLDERS = new Set([
+  'PLUGIN_ROOT',
+  'PLUGIN_DATA',
+  'EXTENSIONPATH',
+  'SESSION_ID',
+  'QWEN_CODE_SESSION_ID',
+]);
+
+/**
+ * Manifest values are env-expanded once at load time, so a cached snapshot
+ * would keep serving the expansion of whichever environment happened to be
+ * active. File stamps cannot see that: an unset variable that later becomes
+ * defined changes no watched file. Decline to cache such extensions.
+ */
+function declaresEnvironmentVariables(paths: readonly string[]): boolean {
+  // Only string *values* are env-expanded; scanning raw text would flag JSON
+  // keys such as "$schema".
+  const visit = (value: unknown): boolean => {
+    if (typeof value === 'string') {
+      for (const match of value.matchAll(ENV_REFERENCE)) {
+        const name = match[1] ?? match[2] ?? '';
+        if (!name) continue;
+        if (NON_ENV_PLACEHOLDERS.has(name.toUpperCase())) continue;
+        if (isInternalSecretEnvVar(name)) continue;
+        return true;
+      }
+      return false;
+    }
+    if (Array.isArray(value)) return value.some(visit);
+    if (value && typeof value === 'object') {
+      return Object.values(value as Record<string, unknown>).some(visit);
+    }
+    return false;
+  };
+  for (const file of paths) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    } catch {
+      continue;
+    }
+    if (visit(parsed)) return true;
+  }
+  return false;
 }
 
 export function verifyExtensionWatchedStamps(
@@ -350,6 +410,36 @@ export function cloneMcpServersMap(
   return result;
 }
 
+function restorePortableHookMarkers(
+  source: Extension['hooks'],
+  target: Extension['hooks'],
+): void {
+  if (
+    !source ||
+    !target ||
+    typeof source !== 'object' ||
+    typeof target !== 'object'
+  ) {
+    return;
+  }
+  const sourceEvents = source as Record<string, HookDefinition[]>;
+  const targetEvents = target as Record<string, HookDefinition[]>;
+  for (const [event, definitions] of Object.entries(sourceEvents)) {
+    const clonedDefinitions = targetEvents[event];
+    if (!Array.isArray(definitions) || !Array.isArray(clonedDefinitions)) {
+      continue;
+    }
+    definitions.forEach((definition, definitionIndex) => {
+      const clonedDefinition = clonedDefinitions[definitionIndex];
+      if (!clonedDefinition) return;
+      definition.hooks?.forEach((hook, hookIndex) => {
+        const clonedHook = clonedDefinition.hooks?.[hookIndex];
+        if (clonedHook) copyPortableHookMarker(hook, clonedHook);
+      });
+    });
+  }
+}
+
 export function cloneExtensionForSnapshot(extension: Extension): Extension {
   const { mcpServers, skills, agentExecutorRefusals, ...rest } = extension;
   const clonedRest = structuredClone(rest);
@@ -377,6 +467,7 @@ export function cloneExtensionForSnapshot(extension: Extension): Extension {
         }
       : {}),
   };
+  restorePortableHookMarkers(extension.hooks, cloned.hooks);
   return cloned;
 }
 
@@ -429,6 +520,16 @@ export function exportExtensionManagerCacheSnapshot(
   }
   for (const extension of loaded) {
     if (extension.skillsDiscoveryHasErrors) {
+      return null;
+    }
+    if (
+      declaresEnvironmentVariables([
+        path.join(extension.path, EXTENSIONS_CONFIG_FILENAME),
+        path.join(extension.path, AGENT_PLUGIN_MANIFEST),
+        path.join(extension.path, 'mcp.json'),
+        path.join(extension.path, '.mcp.json'),
+      ])
+    ) {
       return null;
     }
     extraWatchedPaths.push(

@@ -12,8 +12,12 @@ import type { FSWatcher } from 'chokidar';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ExtensionManagerCacheSnapshot } from '@qwen-code/qwen-code-core/extension/workspace-extension-cache.js';
 import { getSharedSkillWatcherCountForTesting } from '@qwen-code/qwen-code-core/skills/shared-skill-watcher.js';
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { LoadedSettings } from '../../config/settings.js';
-import { AcpWorkspaceSessionCache } from './workspace-session-cache.js';
+import {
+  AcpWorkspaceSessionCache,
+  reconcileSessionHooksBeforePublish,
+} from './workspace-session-cache.js';
 
 function createFakeWatcher(): FSWatcher & {
   close: ReturnType<typeof vi.fn>;
@@ -286,5 +290,118 @@ describe('AcpWorkspaceSessionCache', () => {
     expect(cache.isOwnWorkspaceEnvApplied(nestedDir, nestedStamp)).toBe(false);
     cache.invalidateOwnWorkspaceEnv();
     expect(cache.isOwnWorkspaceEnvApplied(workspaceA, envStamp2)).toBe(false);
+  });
+});
+
+describe('workspace session cache review regressions', () => {
+  let root: string;
+  let workspace: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-cache-review-'));
+    workspace = path.join(root, 'ws');
+    fs.mkdirSync(workspace, { recursive: true });
+    fs.writeFileSync(path.join(workspace, '.env'), 'FOO=root\n');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function settingsWith(user: Record<string, unknown>, workspaceObj: unknown) {
+    const userPath = path.join(root, 'user.json');
+    const workspacePath = path.join(workspace, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(workspacePath), { recursive: true });
+    fs.writeFileSync(userPath, JSON.stringify(user));
+    fs.writeFileSync(workspacePath, JSON.stringify(workspaceObj));
+    return new LoadedSettings(
+      {
+        path: path.join(root, 'system.json'),
+        originalSettings: {},
+        settings: {},
+      },
+      {
+        path: path.join(root, 'defaults.json'),
+        originalSettings: {},
+        settings: {},
+      },
+      { path: userPath, originalSettings: user, settings: user },
+      {
+        path: workspacePath,
+        originalSettings: workspaceObj as never,
+        settings: workspaceObj as never,
+      },
+      true,
+      new Set(),
+    );
+  }
+
+  it('changes the env stamp when advanced.excludedEnvVars changes', () => {
+    const cache = new AcpWorkspaceSessionCache();
+    const before = settingsWith({}, {});
+    const stampBefore = cache.computeOwnWorkspaceEnvStamp(workspace, before)!;
+    expect(stampBefore).toBeDefined();
+
+    const after = settingsWith({ advanced: { excludedEnvVars: ['FOO'] } }, {});
+    const stampAfter = cache.computeOwnWorkspaceEnvStamp(workspace, after)!;
+    // reloadEnvironment() filters .env keys through this list, so the applied
+    // environment changes without any env file changing.
+    expect(stampAfter).not.toBe(stampBefore);
+  });
+
+  it('re-reads model preferences when their revision advances during hook reload', async () => {
+    const cache = new AcpWorkspaceSessionCache();
+    const prefs = (contextWindow: number) => ({
+      model: {
+        preferences: { 'qwen-oauth/qwen3-coder-plus': { contextWindow } },
+      },
+    });
+    const settings = settingsWith({ disableAllHooks: false }, prefs(128000));
+    const snapshot = cache.captureSettingsSnapshot(settings, workspace, {
+      providerReloadRevision: 0,
+      generatedUiReloadRevision: 0,
+      hooksReloadRevision: 0,
+      modelPreferencesReloadRevision: 0,
+    });
+
+    let preferencesRevision = 0;
+    const config = {
+      storage: { getProjectRoot: () => workspace },
+      getHookSystem: () => undefined,
+      isHookSystemInitializing: () => false,
+      getBareMode: () => false,
+      isSafeMode: () => false,
+      getTopTierMcpServers: () => ({}),
+      setHooksFromSettings: vi.fn(),
+      setProjectHooksApproval: vi.fn(),
+      getDisableAllHooks: () => false,
+      // The preference edit lands while the hook reload is still awaited.
+      setDisableAllHooks: vi.fn(async () => {
+        fs.writeFileSync(
+          path.join(workspace, '.qwen', 'settings.json'),
+          JSON.stringify(prefs(256000)),
+        );
+        preferencesRevision += 1;
+      }),
+      usesWorkspaceModelPreferences: () => true,
+    } as unknown as Config;
+
+    const handle = await reconcileSessionHooksBeforePublish({
+      config,
+      settings,
+      workspaceSessionCache: cache,
+      settingsSnapshot: snapshot,
+      currentHooksReloadRevision: 0,
+      getModelPreferencesReloadRevision: () => preferencesRevision,
+    });
+
+    const applied: number[] = [];
+    handle.applyModelPreferences((model) => {
+      applied.push(
+        model?.preferences?.['qwen-oauth/qwen3-coder-plus']?.contextWindow ?? 0,
+      );
+    });
+    expect(applied).toEqual([256000]);
   });
 });

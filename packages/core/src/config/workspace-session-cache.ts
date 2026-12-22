@@ -99,6 +99,17 @@ export function verifyAutoMemoryPathStamps(
   return true;
 }
 
+function sameAutoMemoryStamps(
+  before: Array<[string, string]> | null,
+  after: Array<[string, string]> | null,
+): boolean {
+  if (!before || !after || before.length !== after.length) return false;
+  return before.every(
+    ([target, stamp], index) =>
+      target === after[index]?.[0] && stamp === after[index]?.[1],
+  );
+}
+
 function isProjectIndexRebuildPending(cursorPath: string): boolean {
   try {
     const raw = JSON.parse(fs.readFileSync(cursorPath, 'utf-8')) as {
@@ -183,6 +194,41 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
       ? cachedUserRead.read
       : undefined;
 
+  const metaPath = path.join(
+    path.dirname(projectMemoryRoot),
+    AUTO_MEMORY_METADATA_FILENAME,
+  );
+  const cursorPath = path.join(
+    path.dirname(projectMemoryRoot),
+    AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
+  );
+  const legacyRoot =
+    process.env['QWEN_CODE_MEMORY_LOCAL'] === '1'
+      ? null
+      : getLegacyWorkspaceProjectMemoryRoot(
+          owner.cwd ?? projectRoot,
+          owner.memoryBaseDir,
+        );
+  const projectPaths = [
+    projectIndexPath,
+    projectMemoryRoot,
+    metaPath,
+    cursorPath,
+    ...(legacyRoot ? [legacyRoot] : []),
+  ];
+  const userPaths = [userIndexPath, path.dirname(userIndexPath)];
+  const canPublish = Boolean(autoMemoryCache?.setAutoMemoryIndexSnapshot);
+  // Stamp before reading: a file replaced while the read is in flight must not
+  // be published under the replacement's stamp.
+  const projectStampsBefore =
+    canPublish && validProjectRead === undefined
+      ? collectAutoMemoryPathStamps(projectPaths)
+      : null;
+  const userStampsBefore =
+    canPublish && validUserRead === undefined
+      ? collectAutoMemoryPathStamps(userPaths)
+      : null;
+
   const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
     await Promise.all([
       validProjectRead !== undefined
@@ -204,28 +250,7 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
     managedAutoMemoryIndexRead !== null &&
     legacyNotice.warnings.length === 0
   ) {
-    const metaPath = path.join(
-      path.dirname(projectMemoryRoot),
-      AUTO_MEMORY_METADATA_FILENAME,
-    );
-    const cursorPath = path.join(
-      path.dirname(projectMemoryRoot),
-      AUTO_MEMORY_EXTRACT_CURSOR_FILENAME,
-    );
-    const legacyRoot =
-      process.env['QWEN_CODE_MEMORY_LOCAL'] === '1'
-        ? null
-        : getLegacyWorkspaceProjectMemoryRoot(
-            owner.cwd ?? projectRoot,
-            owner.memoryBaseDir,
-          );
-    const projectStamps = collectAutoMemoryPathStamps([
-      projectIndexPath,
-      projectMemoryRoot,
-      metaPath,
-      cursorPath,
-      ...(legacyRoot ? [legacyRoot] : []),
-    ]);
+    const projectStamps = collectAutoMemoryPathStamps(projectPaths);
     const stampByPath = projectStamps
       ? new Map(projectStamps.map(([target, stamp]) => [target, stamp]))
       : undefined;
@@ -235,6 +260,7 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
       stampByPath?.get(path.resolve(legacyRoot)) !== 'missing';
     if (
       projectStamps &&
+      sameAutoMemoryStamps(projectStampsBefore, projectStamps) &&
       !legacyRootExists &&
       !isProjectIndexRebuildPending(cursorPath) &&
       (process.env['QWEN_CODE_MEMORY_LOCAL'] === '1' ||
@@ -251,11 +277,8 @@ export async function readAutoMemoryIndicesWithWorkspaceCache(params: {
     validUserRead === undefined &&
     userAutoMemoryIndexRead !== null
   ) {
-    const userStamps = collectAutoMemoryPathStamps([
-      userIndexPath,
-      path.dirname(userIndexPath),
-    ]);
-    if (userStamps) {
+    const userStamps = collectAutoMemoryPathStamps(userPaths);
+    if (userStamps && sameAutoMemoryStamps(userStampsBefore, userStamps)) {
       autoMemoryCache.setAutoMemoryIndexSnapshot(userMemoryCacheKey, {
         watchedStamps: userStamps,
         read: userAutoMemoryIndexRead,

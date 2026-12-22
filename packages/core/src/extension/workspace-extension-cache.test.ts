@@ -16,7 +16,10 @@ import type {
   WorkspaceSessionCache,
   WorkspaceSessionCacheKeyDimensions,
 } from '../config/workspace-session-cache.js';
+import type { HookConfig, HookDefinition } from '../hooks/types.js';
 import { getAutoMemoryIndexPath, getAutoMemoryRoot } from '../memory/paths.js';
+import { isPortableHook } from './agent-plugins-v1/hooks.js';
+import { AGENT_PLUGIN_DRAFT_SCHEMA } from './agent-plugins-v1/manifest.js';
 import { getSharedSkillWatcherCountForTesting } from '../skills/shared-skill-watcher.js';
 import { SubagentError, SubagentErrorCode } from '../subagents/types.js';
 import { ExtensionManager } from './extensionManager.js';
@@ -393,5 +396,143 @@ describe('workspace extension cache & Config workspaceSessionCache integration',
       }),
     ).rejects.toThrow('cancelled');
     expect(getSharedSkillWatcherCountForTesting()).toBe(0);
+  });
+});
+
+describe('workspace extension cache review regressions', () => {
+  let root: string;
+  let qwenHome: string;
+  let workspace: string;
+  let prevQwenHome: string | undefined;
+  let prevRuntimeBaseDir: string;
+
+  beforeEach(() => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-ext-review-'));
+    qwenHome = path.join(root, 'qwen-home');
+    workspace = path.join(root, 'ws');
+    fs.mkdirSync(qwenHome, { recursive: true });
+    fs.mkdirSync(workspace, { recursive: true });
+    prevQwenHome = process.env['QWEN_HOME'];
+    prevRuntimeBaseDir = Storage.getRuntimeBaseDir();
+    process.env['QWEN_HOME'] = qwenHome;
+    Storage.setRuntimeBaseDir(qwenHome);
+  });
+
+  afterEach(() => {
+    Storage.setRuntimeBaseDir(prevRuntimeBaseDir);
+    if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
+    else process.env['QWEN_HOME'] = prevQwenHome;
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function writePortablePlugin(name: string, arg: string): string {
+    const pluginRoot = path.join(qwenHome, 'extensions', name);
+    fs.mkdirSync(pluginRoot, { recursive: true });
+    fs.writeFileSync(
+      path.join(pluginRoot, 'plugin.json'),
+      JSON.stringify({
+        $schema: AGENT_PLUGIN_DRAFT_SCHEMA,
+        name,
+        version: '1.0.0',
+      }),
+    );
+    fs.writeFileSync(path.join(pluginRoot, 'run.sh'), '#!/bin/sh\nexit 0\n');
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './run.sh', args: [arg] }] },
+      }),
+    );
+    return pluginRoot;
+  }
+
+  function manager(): ExtensionManager {
+    return new ExtensionManager({
+      workspaceDir: workspace,
+      isWorkspaceTrusted: true,
+    });
+  }
+
+  function firstHook(loaded: ExtensionManager): HookConfig | undefined {
+    const hooks = loaded.getLoadedExtensions()[0]?.hooks;
+    if (!hooks) return undefined;
+    const definitions = (hooks as Record<string, HookDefinition[]>)[
+      'SessionStart'
+    ];
+    return definitions?.[0]?.hooks?.[0];
+  }
+
+  it('keeps the Agent Plugins 1.1 portable hook marker across a snapshot', async () => {
+    writePortablePlugin('portable-demo', 'v1');
+    const cold = manager();
+    await cold.refreshCache();
+    const sourceHook = firstHook(cold);
+    expect(sourceHook).toBeDefined();
+    expect(isPortableHook(sourceHook!)).toBe(true);
+
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+    const warm = manager();
+    expect(warm.hydrateFromCacheSnapshot(snapshot!)).toBe(true);
+    const warmHook = firstHook(warm);
+    expect(warmHook).toBeDefined();
+    // structuredClone drops symbol keys; losing this marker makes the runner
+    // execute plugin-relative commands from the workspace cwd.
+    expect(isPortableHook(warmHook!)).toBe(true);
+    expect(warmHook).toMatchObject({ command: './run.sh', args: ['v1'] });
+  });
+
+  it('invalidates a snapshot when the plugin-root hooks.json is edited in place', async () => {
+    const pluginRoot = writePortablePlugin('portable-edit', 'v1');
+    const cold = manager();
+    await cold.refreshCache();
+    const snapshot = cold.exportCacheSnapshot();
+    expect(snapshot).not.toBeNull();
+
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 15);
+    fs.writeFileSync(
+      path.join(pluginRoot, 'hooks.json'),
+      JSON.stringify({
+        $schema: 'https://agent-plugins.org/schemas/1.1.0/hooks.schema.json',
+        hooks: { SessionStart: [{ command: './run.sh', args: ['v2-edit'] }] },
+      }),
+    );
+    expect(manager().hydrateFromCacheSnapshot(snapshot!)).toBe(false);
+  });
+
+  it('does not throw while stamping non-string workflow entries', async () => {
+    const extDir = path.join(qwenHome, 'extensions', 'bad-workflows');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'bad-workflows',
+        version: '1.0.0',
+        workflows: [null, 'workflows'],
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(() => cold.exportCacheSnapshot()).not.toThrow();
+  });
+
+  it('declines to cache a manifest whose values depend on the environment', async () => {
+    const extDir = path.join(qwenHome, 'extensions', 'env-demo');
+    fs.mkdirSync(extDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(extDir, 'qwen-extension.json'),
+      JSON.stringify({
+        name: 'env-demo',
+        version: '1.0.0',
+        mcpServers: {
+          demo: { command: 'node', args: ['$S4_CACHE_ENV_PROBE'] },
+        },
+      }),
+    );
+    const cold = manager();
+    await cold.refreshCache();
+    expect(cold.exportCacheSnapshot()).toBeNull();
   });
 });

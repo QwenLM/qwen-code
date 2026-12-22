@@ -16762,6 +16762,9 @@ class QwenAgent implements Agent {
             ? this.settings.workspace?.settings?.env
             : undefined,
         );
+        // This replaces the process-wide env, so no previously applied
+        // workspace stamp may survive it.
+        this.workspaceSessionCache.invalidateOwnWorkspaceEnv();
         const providerProtocol = merged.providerProtocol ?? {};
         let configsRefreshed = 0;
         let configsFailed = 0;
@@ -19080,6 +19083,7 @@ class QwenAgent implements Agent {
                 ? settings.workspace?.settings?.env
                 : undefined,
             );
+            this.workspaceSessionCache.invalidateOwnWorkspaceEnv();
           } else {
             debugLogger.warn(
               'Deferred session settings reload failed; keeping current environment',

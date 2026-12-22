@@ -24,6 +24,7 @@ import type {
   Config,
   ConfigInitializeOptions,
 } from '@qwen-code/qwen-code-core';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { loadCliConfig } from '../config/config.js';
 import { Session } from './session/Session.js';
 
@@ -453,6 +454,78 @@ describe('QwenAgent session_register deduplication and workspace cache wiring', 
         mcpServers: [],
       });
       expect(reloadEnvironment).toHaveBeenCalledTimes(3);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
+  it('clears the applied env stamp when a provider reload rewrites process env', async () => {
+    const { settings } = createRealDiskSettings(tempRoot, { workspaceDir });
+    fs.writeFileSync(path.join(workspaceDir, '.env'), 'AB_ENV_KEY=root\n');
+    const nestedDir = path.join(workspaceDir, 'work', 'sub');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    fs.writeFileSync(path.join(nestedDir, '.env'), 'AB_ENV_KEY=nested\n');
+    vi.mocked(loadSettings).mockReturnValue(settings);
+
+    const sNested1 = makeSessionConfig('sess-nested-1', nestedDir);
+    const sNested2 = makeSessionConfig('sess-nested-2', nestedDir);
+    vi.mocked(loadCliConfig)
+      .mockResolvedValueOnce(sNested1.config)
+      .mockResolvedValueOnce(sNested2.config);
+
+    vi.mocked(Session).mockImplementation(
+      (_id, cfg) =>
+        ({
+          getId: vi.fn().mockReturnValue(cfg.getSessionId()),
+          getConfig: vi.fn().mockReturnValue(cfg),
+          isIdle: vi.fn().mockReturnValue(true),
+          getDefaultReasoningConfig: vi.fn(),
+          shouldHintAskUserQuestionRestore: vi.fn().mockReturnValue(false),
+          sendAvailableCommandsUpdate: vi.fn().mockResolvedValue(undefined),
+          replayHistory: vi.fn().mockResolvedValue(undefined),
+          installMods: vi.fn(),
+          startCronScheduler: vi.fn(),
+          dispose: vi.fn(),
+          reloadWorkspaceModelPreferences: vi.fn(),
+          takeQueuedPeerDeliveries: () => [],
+        }) as unknown as InstanceType<typeof Session>,
+    );
+
+    const { agent, agentPromise } = await spawnAgent();
+    try {
+      // The daemon-owned settings are a real LoadedSettings in production.
+      (agent as unknown as { settings: LoadedSettings }).settings = settings;
+      await agent.loadSession({
+        sessionId: 'sess-nested-1',
+        cwd: nestedDir,
+        mcpServers: [],
+      });
+      const afterFirst = vi.mocked(reloadEnvironment).mock.calls.length;
+
+      await (
+        agent as unknown as {
+          extMethod: (
+            method: string,
+            params: Record<string, unknown>,
+          ) => Promise<unknown>;
+        }
+      ).extMethod(SERVE_CONTROL_EXT_METHODS.workspaceModelProvidersReload, {
+        cwd: workspaceDir,
+      });
+      const afterReload = vi.mocked(reloadEnvironment).mock.calls.length;
+      expect(afterReload).toBeGreaterThan(afterFirst);
+
+      // The provider reload replaced the process-wide env, so the nested
+      // stamp must not survive it.
+      await agent.loadSession({
+        sessionId: 'sess-nested-2',
+        cwd: nestedDir,
+        mcpServers: [],
+      });
+      expect(vi.mocked(reloadEnvironment).mock.calls.length).toBeGreaterThan(
+        afterReload,
+      );
     } finally {
       mockConnectionState.resolve();
       await agentPromise;

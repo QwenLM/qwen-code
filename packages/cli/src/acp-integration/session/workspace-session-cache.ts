@@ -281,6 +281,9 @@ export class AcpWorkspaceSessionCache implements WorkspaceSessionCache {
       `trusted=${String(settings.isTrusted)}`,
       `mergedEnv=${JSON.stringify(settings.merged.env ?? null)}`,
       `workspaceEnv=${JSON.stringify(settings.isTrusted ? (settings.workspace.settings?.env ?? null) : null)}`,
+      // reloadEnvironment() filters .env keys through this list, so changing it
+      // changes the applied environment without touching any env file.
+      `excludedEnvVars=${JSON.stringify(settings.merged.advanced?.excludedEnvVars ?? null)}`,
     );
     return parts.join('|');
   }
@@ -601,10 +604,21 @@ export async function reconcileSessionHooksBeforePublish(params: {
     canonicalWorkspacePath(workspaceRoot) ===
       canonicalWorkspacePath(settingsSnapshot.settingsLoadDir) &&
     workspaceSessionCache.isSettingsFilesUnchanged(settings, settingsSnapshot);
-  let postConfigRequestSettings: LoadedSettings | undefined;
+  let postConfigRequestSettings:
+    | { settings: LoadedSettings; modelPreferencesRevision: number }
+    | undefined;
   const getPostConfigRequestSettings = (): LoadedSettings => {
-    postConfigRequestSettings ??= loadRequestSettings(workspaceRoot);
-    return postConfigRequestSettings;
+    const revision = getModelPreferencesReloadRevision();
+    if (
+      postConfigRequestSettings === undefined ||
+      postConfigRequestSettings.modelPreferencesRevision !== revision
+    ) {
+      postConfigRequestSettings = {
+        settings: loadRequestSettings(workspaceRoot),
+        modelPreferencesRevision: revision,
+      };
+    }
+    return postConfigRequestSettings.settings;
   };
   const hooksUnchanged =
     canReusePostConfigSettings &&
