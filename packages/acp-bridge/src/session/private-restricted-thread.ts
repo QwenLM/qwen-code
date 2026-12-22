@@ -22,6 +22,8 @@ export function privateThreads(deps: {
   }) => { ensure(): void; releaseOnce(): void };
   assertOpen: () => void;
   emit: BridgeSessionLifecycle;
+  markChanged: () => void;
+  touchActivity: () => void;
 }) {
   const live = new Map<string, () => BridgeSessionSummary>();
   const closing = new Set<() => Promise<void>>();
@@ -84,13 +86,26 @@ export function privateThreads(deps: {
             activeWorkState: busy ? 'active' : 'idle',
           };
         });
+        // sessionCount now includes this live thread; releasing its global
+        // admission reservation here keeps total-session accounting at one.
+        admission.releaseOnce();
+        deps.touchActivity();
+        deps.markChanged();
         deps.emit({ ...identity, type: 'registered' });
+      },
+      markActivityChanged() {
+        if (released || !live.has(sessionId)) return;
+        deps.touchActivity();
+        deps.markChanged();
       },
       release() {
         if (released) return;
         released = true;
         closing.delete(close);
-        if (live.delete(sessionId)) deps.emit({ ...identity, type: 'removed' });
+        if (live.delete(sessionId)) {
+          deps.markChanged();
+          deps.emit({ ...identity, type: 'removed' });
+        }
         release();
       },
     };
@@ -99,6 +114,13 @@ export function privateThreads(deps: {
     reserve,
     live,
     closing,
+    activeCount: () => {
+      let count = 0;
+      for (const summary of live.values()) {
+        if (summary().hasActivePrompt) count += 1;
+      }
+      return count;
+    },
     close: () =>
       Promise.allSettled(
         [...closing].map((close) => Promise.resolve().then(() => close())),

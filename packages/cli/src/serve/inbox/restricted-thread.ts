@@ -235,10 +235,12 @@ async function connect(
         async run<T>(operation: (client: ClientSideConnection) => Promise<T>) {
           check(!closed && !active && child.connected);
           active = true;
+          slot.markActivityChanged();
           try {
             return await operation(client);
           } finally {
             active = false;
+            slot.markActivityChanged();
           }
         },
       };

@@ -20,6 +20,7 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import { isTurnResultRecordPayload } from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
 import {
   danglingInFlightPromptIds,
+  isPromptLedgerTerminalRecord,
   readPromptLedgerRecordsAsync,
 } from '@qwen-code/acp-bridge/promptLedger';
 import { LoadedSettings } from '@qwen-code/settings/config/settings.js';
@@ -69,7 +70,9 @@ async function history(service: SessionService, input: Opening) {
   const lines = (await readFile(path, 'utf8')).split('\n');
   check(lines.pop() === '');
   let parent: string | null = null;
-  let turns = 0;
+  let lastUuid = '';
+  let trailingSourceUuid: string | null = null;
+  const turns: Array<{ promptId: string; turnId: string }> = [];
   let turn: string | undefined;
   let sawCheckpoint = false;
   let phase = 'session_automatic_memory';
@@ -96,8 +99,12 @@ async function history(service: SessionService, input: Opening) {
         goalContext: z.never().optional(),
       })
       .parse(JSON.parse(line));
-    check(row.parentUuid === parent);
+    check(
+      row.parentUuid === parent ||
+        (trailingSourceUuid !== null && row.parentUuid === trailingSourceUuid),
+    );
     check((row.type === 'system') === (row.subtype !== undefined));
+    lastUuid = row.uuid;
     const kind = row.type === 'system' ? row.subtype : row.type;
     if (kind === 'session_source') {
       check(phase !== 'session_automatic_memory');
@@ -105,9 +112,14 @@ async function history(service: SessionService, input: Opening) {
         sourceType: z.literal('inbox-agent'),
         sourceId: z.literal(sourceId),
       }).parse(row.systemPayload);
-      // Recorder re-anchors repeat the source without advancing the conversation chain.
-      if (phase !== 'session_source') continue;
+      // Recorder re-anchors are side records while writing, but after a cold
+      // restore the leaf anchor becomes the active tail for the next record.
+      if (phase !== 'session_source') {
+        trailingSourceUuid = row.uuid;
+        continue;
+      }
     }
+    trailingSourceUuid = null;
     parent = row.uuid;
     if (
       kind === 'branch_checkpoint' &&
@@ -139,12 +151,29 @@ async function history(service: SessionService, input: Opening) {
           row.systemPayload.state === 'completed' &&
           row.systemPayload.stopReason === 'end_turn',
       );
-      turns++;
+      turns.push({
+        promptId: row.systemPayload.promptId,
+        turnId: turn,
+      });
       sawCheckpoint = false;
       phase = 'user';
     }
   }
   check(phase === 'user');
+  check(
+    new Set(turns.map((entry) => entry.promptId)).size === turns.length &&
+      new Set(turns.map((entry) => entry.turnId)).size === turns.length,
+  );
+  const terminals = ledger.filter(isPromptLedgerTerminalRecord);
+  check(
+    terminals.length === turns.length &&
+      terminals.every(
+        (entry, index) =>
+          entry.terminal === 'completed' &&
+          entry.promptId === turns[index]!.promptId &&
+          entry.turnId === turns[index]!.turnId,
+      ),
+  );
   const projection = await service.readRestoreProjection(sessionId, {
     replay: { kind: 'none' },
   });
@@ -156,10 +185,10 @@ async function history(service: SessionService, input: Opening) {
       !projection.runtime.backgroundNotificationTaskIds.length &&
       !projection.runtime.pendingBackgroundNotificationTaskIds?.length &&
       !projection.runtime.completedToolCallIds?.length &&
-      projection.runtime.initialTurn === turns &&
+      projection.runtime.initialTurn === turns.length &&
       projection.runtime.recording.sourceId === sourceId &&
-      projection.runtime.apiHistory.length === turns * 2 &&
-      projection.runtime.recording.lastCompletedUuid === parent,
+      projection.runtime.apiHistory.length === turns.length * 2 &&
+      projection.runtime.recording.lastCompletedUuid === lastUuid,
   );
   return projection;
 }
