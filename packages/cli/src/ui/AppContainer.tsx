@@ -392,6 +392,18 @@ export function shouldDrainMessageQueue({
   );
 }
 
+function activeGoalTarget(config: Config) {
+  try {
+    const goal = config.getGoalRuntime().getSnapshot().goal;
+    if (goal?.status === 'active') {
+      return { goalId: goal.goalId, revision: goal.revision };
+    }
+  } catch {
+    // Goal persistence can be disabled for this session.
+  }
+  return undefined;
+}
+
 export function useQueuedSubmissionDrain({
   config,
   isConfigInitialized,
@@ -481,20 +493,9 @@ export function useQueuedSubmissionDrain({
       return;
     }
 
-    let goalControlMode: Parameters<typeof popNextSubmission>[0] = 'normal';
-    try {
-      const status = config.getGoalRuntime().getSnapshot().goal?.status;
-      // Only an actively-running Goal holds ordinary input: while a Goal turn
-      // is in flight the message can't be delivered, so it queues (criterion
-      // #2). In paused/blocked/usage_limited nothing is running, so the queue
-      // drains normally — holding input there stranded it until /goal clear.
-      if (status === 'active') {
-        goalControlMode = 'priority';
-      }
-    } catch {
-      // Goal persistence can be disabled for this session.
-    }
-    const submission = popNextSubmission(goalControlMode);
+    const submission = popNextSubmission(
+      activeGoalTarget(config) ? 'priority' : 'normal',
+    );
     if (submission === null) return;
     if (
       submission.kind === 'peer' &&
@@ -598,10 +599,9 @@ export function useQueuedSubmissionDrain({
             ? {}
             : { shellMode: submission.shellMode }),
           onAdmissionFailed: () => {
-            // Deferred until idle, the same recovery the direct /btw
-            // path uses: admission failed because a turn is active.
+            // A failed admission must not turn Goal steering into Ctrl+Q.
             restoreMessages(
-              [submission.modelText],
+              [submission.goalSteer ?? submission.modelText],
               submission.submittedPrompt,
               true,
               submission.shellMode,
@@ -1978,6 +1978,7 @@ export const AppContainer = (props: AppContainerProps) => {
     isVisionModelMode,
     isCompactionModelMode,
     isImageModelMode,
+    isVideoModelMode,
     modelDialogPersistScope,
     openModelDialog,
     closeModelDialog,
@@ -2832,12 +2833,17 @@ export const AppContainer = (props: AppContainerProps) => {
     disabled: agentViewState.activeView !== 'main',
   });
 
+  const getActiveGoalTarget = useCallback(
+    () => activeGoalTarget(config),
+    [config],
+  );
   const {
     messageQueue,
     pendingSubmissionCount,
     addMessage,
     enqueueGoalTurn,
     peekNextUserBatchKey,
+    hasPendingGoalSteer,
     hasQueuedUserMessages,
     getPendingSubmissionCount,
     getQueuedPeerCount,
@@ -2850,7 +2856,7 @@ export const AppContainer = (props: AppContainerProps) => {
     drainQueue,
     addPeerMessage,
     restorePeerMessage,
-  } = useMessageQueue();
+  } = useMessageQueue(getActiveGoalTarget);
 
   // While a Mod hooks prompt.submit, prompts typed during a turn are not
   // steered into it at a tool boundary: they wait for the turn to end and are
@@ -2931,6 +2937,7 @@ export const AppContainer = (props: AppContainerProps) => {
 
   useEffect(() => {
     const host: GoalTurnHost = {
+      hasPendingSteer: hasPendingGoalSteer,
       startGoalTurn: async (input) => {
         enqueueGoalTurn(input);
       },
@@ -2940,7 +2947,13 @@ export const AppContainer = (props: AppContainerProps) => {
       },
     };
     return config.bindGoalTurnHost(host);
-  }, [config, enqueueGoalTurn, preemptGoalTurn, removeGoalTurns]);
+  }, [
+    config,
+    enqueueGoalTurn,
+    hasPendingGoalSteer,
+    preemptGoalTurn,
+    removeGoalTurns,
+  ]);
 
   const remoteInput = useRemoteInput();
   useEffect(() => {
@@ -5413,6 +5426,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isVisionModelMode,
       isCompactionModelMode,
       isImageModelMode,
+      isVideoModelMode,
       modelDialogPersistScope,
       isTrustDialogOpen,
       activeArenaDialog,
@@ -5566,6 +5580,7 @@ export const AppContainer = (props: AppContainerProps) => {
       isVisionModelMode,
       isCompactionModelMode,
       isImageModelMode,
+      isVideoModelMode,
       modelDialogPersistScope,
       isTrustDialogOpen,
       activeArenaDialog,

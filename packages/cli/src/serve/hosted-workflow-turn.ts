@@ -20,6 +20,7 @@ import { getSeparatedHookSettings } from '@qwen-code/serve/support/config/hook-a
 import { writeStderrLineSafe } from '@qwen-code/serve/support/utils/stdioHelpers.js';
 import {
   applyHostedModelPin,
+  applyHostedReasoningEffort,
   type HostedHarnessModelResult,
 } from './hosted-harness-model.js';
 import {
@@ -276,6 +277,12 @@ export async function runHostedWorkflowTurn(input: {
       if (model) throw new HostedModelUnavailableError(cause);
       throw cause;
     }
+    applyHostedReasoningEffort(
+      config,
+      sessionModelConfig?.reasoning
+        ? sessionModelConfig.reasoning.effort
+        : undefined,
+    );
     const instructions = [
       input.userInstructions
         ? `# User instructions\n\n${input.userInstructions}`

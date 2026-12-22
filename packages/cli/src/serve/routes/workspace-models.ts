@@ -30,6 +30,7 @@ import {
   isImageModelConfiguration,
   listModelConfigurations,
   listImageModelConfigurations,
+  listVideoModelConfigurations,
 } from '../model-configuration.js';
 import type { Application, Request, Response } from 'express';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
@@ -196,12 +197,13 @@ export function registerWorkspaceModelsRoutes(
       ? (runtime.env.effectiveEnv ?? deps.baseEnv ?? deps.env ?? {})
       : (runtime.env.effectiveEnv ?? {});
 
-  const imageModels = async (
+  const generationModels = async (
     res: Response,
     cwd: string,
     trusted: boolean | undefined,
     environment: Readonly<NodeJS.ProcessEnv>,
     assertOpen: () => void,
+    scene: 'image' | 'video' = 'image',
   ) => {
     const controller = new AbortController();
     res.once('close', () => {
@@ -243,7 +245,13 @@ export function registerWorkspaceModelsRoutes(
         tolerateUnsupportedVersion: true,
       });
       res.json({
-        models: listImageModelConfigurations(loaded, includeSubscription),
+        models:
+          scene === 'video'
+            ? listVideoModelConfigurations(
+                loaded,
+                includeSubscription && !!identity,
+              )
+            : listImageModelConfigurations(loaded, includeSubscription),
         ...(modelCatalogWarning ? { modelCatalogWarning } : {}),
       });
     } catch (error) {
@@ -263,7 +271,7 @@ export function registerWorkspaceModelsRoutes(
   };
   app.get('/workspace/image-models', (_req, res) => {
     const assertOpen = deps.captureGenerationAssertion?.() ?? (() => {});
-    return imageModels(
+    return generationModels(
       res,
       boundWorkspace,
       deps.isWorkspaceTrusted?.(),
@@ -279,7 +287,7 @@ export function registerWorkspaceModelsRoutes(
         res,
       );
       if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-      return imageModels(
+      return generationModels(
         res,
         runtime.workspaceCwd,
         runtime.trusted,
@@ -289,14 +297,24 @@ export function registerWorkspaceModelsRoutes(
     });
   }
 
-  const listModels = (
+  const listModels = async (
     res: Response,
     workspaceCwd: string,
     trusted: boolean | undefined,
     environment: Readonly<NodeJS.ProcessEnv>,
     assertOpen: () => void,
     routeLabel: string,
+    scene: unknown,
   ) => {
+    if (scene === 'video')
+      return generationModels(
+        res,
+        workspaceCwd,
+        trusted,
+        environment,
+        assertOpen,
+        'video',
+      );
     try {
       assertOpen();
       // Snapshot read, like the image-models sibling: it resolves ${VAR}
@@ -314,15 +332,16 @@ export function registerWorkspaceModelsRoutes(
       res.status(500).json({ error: 'Unable to load model configurations' });
     }
   };
-  app.get('/workspace/models', (_req, res) => {
+  app.get('/workspace/models', (req, res) => {
     const assertOpen = deps.captureGenerationAssertion?.() ?? (() => {});
-    listModels(
+    return listModels(
       res,
       boundWorkspace,
       deps.isWorkspaceTrusted?.(),
       deps.env ?? {},
       assertOpen,
       'GET /workspace/models',
+      req.query['scene'],
     );
   });
   if (deps.workspaceRegistry) {
@@ -333,13 +352,14 @@ export function registerWorkspaceModelsRoutes(
         res,
       );
       if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return;
-      listModels(
+      return listModels(
         res,
         runtime.workspaceCwd,
         runtime.trusted,
         resolveRuntimeEnv(runtime),
         () => runtime.generationGuard?.assertOpen(),
         'GET /workspaces/:workspace/models',
+        req.query['scene'],
       );
     });
   }
@@ -504,13 +524,15 @@ export function registerWorkspaceModelsRoutes(
           err instanceof WorkspaceSettingsPartialPersistError &&
           err.committedWrites.length > 0
         ) {
+          if (sendGenerationClosedError(res, err.cause)) return;
+          target.assertGenerationOpen();
           for (const write of err.committedWrites) {
             try {
               emitSettingsChanged(
                 target,
                 write.key,
                 write.key === 'modelProviders' ? undefined : write.value,
-                write.scope === SettingScope.Workspace ? 'workspace' : 'user',
+                scopeToWire(write.scope),
                 clientId,
               );
             } catch {
@@ -519,6 +541,34 @@ export function registerWorkspaceModelsRoutes(
               );
             }
           }
+          const providerWrite = err.committedWrites.find(
+            (write) => write.key === 'modelProviders',
+          );
+          if (providerWrite) {
+            const syncScope = err.committedWrites.some(
+              (write) => write.scope === SettingScope.User,
+            )
+              ? SettingScope.User
+              : providerWrite.scope;
+            if (shouldSyncRuntime(target, syncScope)) {
+              try {
+                await syncRuntime(target, syncScope, 'PATCH');
+              } catch (syncError) {
+                if (sendGenerationClosedError(res, syncError)) return;
+                writeStderrLine(
+                  `qwen serve: ${target.routeLabel} runtime sync failed after partial persistence`,
+                );
+              }
+              target.assertGenerationOpen();
+            }
+          }
+          writeStderrLine(`qwen serve: ${target.routeLabel} failed`);
+          res.status(500).json({
+            error: 'Model configuration update only partially persisted',
+            code: 'partial_persist_error',
+            committedKeys: err.committedWrites.map((write) => write.key),
+          });
+          return;
         }
         throw err;
       }
@@ -1014,11 +1064,19 @@ export function registerWorkspaceModelsRoutes(
         for (const key of [
           'voiceModel',
           'imageModel',
+          'videoModel',
           'advisorModel',
           'visionModel',
           'fastModel',
           'compactionModel',
         ] as const) {
+          // A workspace override cannot invalidate the user's video route elsewhere.
+          if (
+            key === 'videoModel' &&
+            scope === SettingScope.Workspace &&
+            selectionScope === SettingScope.User
+          )
+            continue;
           const value = settings[key];
           if (typeof value !== 'string' || !value) continue;
           const separator = value.indexOf('\0');
@@ -1047,21 +1105,25 @@ export function registerWorkspaceModelsRoutes(
                 (!selector.authType || authType === selector.authType) &&
                 (endpoint === undefined ||
                   endpoint === (model.baseUrl ?? '')) &&
-                (key === 'voiceModel'
-                  ? true
-                  : key === 'imageModel'
-                    ? isImageModelConfiguration(model, authType)
-                    : key === 'fastModel'
-                      ? !model.imageOnly &&
-                        !model.voiceOnly &&
-                        !model.realtimeOnly &&
-                        !model.visionOnly
-                      : key === 'visionModel'
-                        ? !model.imageOnly &&
-                          !model.voiceOnly &&
-                          !model.realtimeOnly &&
-                          !model.fastOnly
-                        : isConversationModelConfiguration(model)),
+                (key === 'videoModel'
+                  ? model.videoOnly === true
+                  : model.videoOnly
+                    ? false
+                    : key === 'voiceModel'
+                      ? true
+                      : key === 'imageModel'
+                        ? isImageModelConfiguration(model, authType)
+                        : key === 'fastModel'
+                          ? !model.imageOnly &&
+                            !model.voiceOnly &&
+                            !model.realtimeOnly &&
+                            !model.visionOnly
+                          : key === 'visionModel'
+                            ? !model.imageOnly &&
+                              !model.voiceOnly &&
+                              !model.realtimeOnly &&
+                              !model.fastOnly
+                            : isConversationModelConfiguration(model)),
             )
           ) {
             writes.push({ scope: selectionScope, key, value: '' });

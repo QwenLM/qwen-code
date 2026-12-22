@@ -335,13 +335,41 @@ export function parseAuthProviderInstallRequest(
       ? (body['advancedConfig'] as Record<string, unknown>)
       : undefined;
   const purpose = rawAdvanced?.['purpose'];
-  if (purpose !== undefined && purpose !== 'image' && purpose !== 'voice') {
+  if (
+    purpose !== undefined &&
+    purpose !== 'image' &&
+    purpose !== 'voice' &&
+    purpose !== 'auxiliary' &&
+    purpose !== 'video'
+  ) {
     return {
       ok: false,
       code: 'invalid_model_purpose',
       error: 'Invalid model purpose',
     };
   }
+  if (purpose === 'auxiliary' && (!modelIds?.length || !baseUrl)) {
+    return {
+      ok: false,
+      code: 'invalid_auxiliary_model',
+      error: 'Auxiliary models require an endpoint and model ID.',
+    };
+  }
+  const videoProtocol = rawAdvanced?.['videoProtocol'];
+  if (
+    purpose === 'video' &&
+    ((videoProtocol !== 'dashscope-video' &&
+      videoProtocol !== 'openai-videos') ||
+      !modelIds?.length ||
+      !baseUrl?.startsWith('https://') ||
+      new URL(baseUrl).search ||
+      new URL(baseUrl).hash)
+  )
+    return {
+      ok: false,
+      code: 'invalid_video_model',
+      error: 'Video generation requires an HTTPS endpoint and video protocol.',
+    };
   if (purpose && providerId.trim() !== 'custom-openai-compatible') {
     return {
       ok: false,
@@ -397,6 +425,11 @@ export function parseAuthProviderInstallRequest(
             ? { replaceExisting: true }
             : {}),
           ...(purpose ? { purpose } : {}),
+          ...(purpose === 'video' &&
+          (videoProtocol === 'dashscope-video' ||
+            videoProtocol === 'openai-videos')
+            ? { videoProtocol }
+            : {}),
           ...(typeof rawAdvanced['enableThinking'] === 'boolean'
             ? { enableThinking: rawAdvanced['enableThinking'] }
             : {}),

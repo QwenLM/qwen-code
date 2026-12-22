@@ -16,12 +16,27 @@ import {
   getModelConfigurationKey,
   isImageModelConfiguration,
   listImageModelConfigurations,
-  buildImageModelSettingsWrites,
+  listVideoModelConfigurations,
+  buildGenerationModelSettingsWrites,
   findModelConfiguration,
   findModelConfigurationForDeletion,
   listModelConfigurations,
-  updateModelContextWindow,
 } from './model-configuration.js';
+import { planModelConfigurationPatch } from './model-configuration-edit.js';
+
+function applyContextWindowPatch(
+  loaded: ReturnType<typeof loadSettings>,
+  key: string,
+  contextWindowSize: number | null,
+  assertGenerationOpen?: () => void,
+): 'user' | 'workspace' | undefined {
+  const plan = planModelConfigurationPatch(loaded, key, {
+    contextWindowSize,
+  });
+  if (!plan.ok) return undefined;
+  loaded.setValues(plan.writes, undefined, assertGenerationOpen);
+  return plan.settingScope === SettingScope.Workspace ? 'workspace' : 'user';
+}
 
 let temp: string;
 let previousHome: string | undefined;
@@ -78,6 +93,33 @@ afterEach(() => {
   fs.rmSync(temp, { recursive: true, force: true });
 });
 describe('persisted model configuration', () => {
+  it('lists video-only selectors without creating image or advisor candidates', () => {
+    const route = {
+      id: 'studio-alias',
+      videoProtocol: 'dashscope-video',
+      videoOnly: true,
+      envKey: 'VIDEO_KEY',
+      baseUrl: 'https://video.example/api/v1',
+    };
+    fs.writeFileSync(
+      path.join(temp, 'settings.json'),
+      JSON.stringify({
+        modelProviders: {
+          openai: [route, { ...route, id: 'bad', baseUrl: 'http://invalid' }],
+        },
+      }),
+    );
+    const [first, bad] = listModelConfigurations(load());
+    expect(first).toMatchObject({
+      purpose: 'video',
+      videoProtocol: 'dashscope-video',
+      videoModel: 'openai:studio-alias\0https://video.example/api/v1',
+    });
+    expect(first?.advisorModel).toBeUndefined();
+    expect(first?.imageModel).toBeUndefined();
+    expect(bad?.videoModel).toBeUndefined();
+  });
+
   it('edits only the requested API when both routes share a model and URL', () => {
     const chat = {
       id: 'same',
@@ -179,7 +221,7 @@ describe('persisted model configuration', () => {
       expect(
         configs.map(({ authType, modelId }) => ({ authType, modelId })),
       ).toEqual([{ authType: 'gemini', modelId: 'g' }]);
-      expect(updateModelContextWindow(load(), configs[0]!.key, 32768)).toBe(
+      expect(applyContextWindowPatch(load(), configs[0]!.key, 32768)).toBe(
         'user',
       );
       expect(read().modelProviders).toEqual({
@@ -348,7 +390,7 @@ describe('persisted model configuration', () => {
           'utf8',
         );
         expect(
-          updateModelContextWindow(loaded, configs[0]!.key, 65536),
+          applyContextWindowPatch(loaded, configs[0]!.key, 65536),
         ).toBeUndefined();
         expect(fs.readFileSync(path.join(temp, 'settings.json'), 'utf8')).toBe(
           before,
@@ -391,7 +433,7 @@ describe('persisted model configuration', () => {
         configs.find((model) => model.baseUrl === models[0]!.baseUrl)?.key,
       );
       expect(key).toBeDefined();
-      expect(updateModelContextWindow(load(), key!, 65536)).toBe('user');
+      expect(applyContextWindowPatch(load(), key!, 65536)).toBe('user');
       expect(
         read().modelProviders.openai[0].generationConfig.contextWindowSize,
       ).toBe(65536);
@@ -423,7 +465,7 @@ describe('persisted model configuration', () => {
       );
       try {
         const key = listModelConfigurations(load())[0]!.key;
-        expect(updateModelContextWindow(load(), key, 65536)).toBe(scope);
+        expect(applyContextWindowPatch(load(), key, 65536)).toBe(scope);
         const saved = JSON.parse(fs.readFileSync(filename, 'utf8'));
         expect(saved.modelProviders.openai).toEqual([
           {
@@ -479,7 +521,7 @@ describe('persisted model configuration', () => {
 
   it('edits the exact endpoint and resets only the window field', () => {
     const key = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), key, 65536)).toBe('user');
+    expect(applyContextWindowPatch(load(), key, 65536)).toBe('user');
     expect(read().modelProviders.openai[0]).toEqual({
       ...models[0],
       generationConfig: {
@@ -489,7 +531,7 @@ describe('persisted model configuration', () => {
     });
     expect(read().modelProviders.openai.slice(1)).toEqual(models.slice(1));
     expect(read().env).toEqual({ ONE: 'env-secret' });
-    updateModelContextWindow(load(), key, null);
+    applyContextWindowPatch(load(), key, null);
     expect(read().modelProviders.openai[0].generationConfig).toEqual({
       samplingParams: { max_tokens: 4000 },
       customHeaders: { 'X-Secret': 'private' },
@@ -505,9 +547,9 @@ describe('persisted model configuration', () => {
     );
     load();
     const before = fs.readFileSync(filename, 'utf8');
-    expect(updateModelContextWindow(load(), key, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), key, 1)).toBeUndefined();
     const duplicatedKey = listModelConfigurations(load())[0]!.key;
-    expect(updateModelContextWindow(load(), duplicatedKey, 1)).toBeUndefined();
+    expect(applyContextWindowPatch(load(), duplicatedKey, 1)).toBeUndefined();
     expect(fs.readFileSync(filename, 'utf8')).toBe(before);
   });
   it('does not load untrusted workspace providers or write after generation closes', () => {
@@ -520,7 +562,7 @@ describe('persisted model configuration', () => {
     expect(configs.map((model) => model.modelId)).not.toContain('untrusted');
     const before = read();
     expect(() =>
-      updateModelContextWindow(load(false), configs[0]!.key, 10, () => {
+      applyContextWindowPatch(load(false), configs[0]!.key, 10, () => {
         throw new Error('closed');
       }),
     ).toThrow('closed');
@@ -528,7 +570,7 @@ describe('persisted model configuration', () => {
   });
 });
 
-describe('subscription image configuration', () => {
+describe('subscription generation configuration', () => {
   const image = {
     id: 'qwen-image-3.0',
     baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
@@ -536,7 +578,7 @@ describe('subscription image configuration', () => {
     imageOnly: true,
     supportsImageGeneration: true,
   };
-  function catalog(ids = ['qwen-image-3.0']) {
+  function catalog(ids = ['qwen-image-3.0'], videoIds: string[] = []) {
     fs.writeFileSync(
       path.join(temp, 'subscription_credentials.json'),
       JSON.stringify({
@@ -551,6 +593,7 @@ describe('subscription image configuration', () => {
           expiresAt: Date.now() + 3600000,
         },
         scenes: {
+          video: videoIds.map((id) => ({ id })),
           image: ids.map((id) => ({
             id,
             display_name: 'Qwen Image',
@@ -560,6 +603,70 @@ describe('subscription image configuration', () => {
       }),
     );
   }
+  it('persists a discovered video independently and ignores it once withdrawn', () => {
+    catalog([], ['sub-video']);
+    const loaded = load();
+    const selector = 'qwen-subscription:sub-video';
+    expect(listVideoModelConfigurations(loaded)).toMatchObject([
+      { videoModel: selector, videoProtocol: 'dashscope-video' },
+    ]);
+    const writes = buildGenerationModelSettingsWrites(
+      loaded,
+      SettingScope.User,
+      selector,
+      'videoModel',
+    );
+    loaded.setValues(writes);
+    expect(read().videoModel).toBe(selector);
+    expect(read().imageModel).toBeUndefined();
+    expect(read().modelProviders['qwen-subscription'][0]).toMatchObject({
+      id: 'sub-video',
+      subscriptionScenes: ['video'],
+      subscriptionChatModel: false,
+    });
+    catalog([]);
+    expect(listVideoModelConfigurations(load())).toEqual([]);
+    expect(() =>
+      buildGenerationModelSettingsWrites(
+        load(),
+        SettingScope.User,
+        selector,
+        'videoModel',
+      ),
+    ).toThrow();
+  });
+  it('retains all roles of a video model and excludes ambiguous subscription entries', () => {
+    catalog(['shared'], ['shared', 'duplicate', 'duplicate']);
+    const file = path.join(temp, 'subscription_credentials.json');
+    const credentials = JSON.parse(fs.readFileSync(file, 'utf8'));
+    credentials.models = ['shared'];
+    fs.writeFileSync(file, JSON.stringify(credentials));
+    const loaded = load();
+    expect(listVideoModelConfigurations(loaded)).toMatchObject([
+      { videoModel: 'qwen-subscription:shared' },
+    ]);
+    expect(() =>
+      buildGenerationModelSettingsWrites(
+        loaded,
+        SettingScope.User,
+        'qwen-subscription:duplicate',
+        'videoModel',
+      ),
+    ).toThrow();
+    loaded.setValues(
+      buildGenerationModelSettingsWrites(
+        loaded,
+        SettingScope.User,
+        'qwen-subscription:shared',
+        'videoModel',
+      ),
+    );
+    expect(read().modelProviders['qwen-subscription'][0]).toMatchObject({
+      subscriptionChatModel: true,
+      subscriptionScenes: ['image', 'video'],
+      supportsImageGeneration: true,
+    });
+  });
   it('requires an explicit account route for keyless image models', () => {
     const model = { ...image, subscriptionScenes: ['image' as const] };
     expect(isImageModelConfiguration(model, 'qwen-subscription')).toBe(true);
@@ -585,7 +692,7 @@ describe('subscription image configuration', () => {
       }),
     );
     const loaded = load();
-    const writes = buildImageModelSettingsWrites(
+    const writes = buildGenerationModelSettingsWrites(
       loaded,
       SettingScope.User,
       'qwen-subscription:qwen-image-3.0',
@@ -613,7 +720,7 @@ describe('subscription image configuration', () => {
   it('persists the selected definition and selector together and restores them after cache removal', () => {
     catalog();
     const loaded = load();
-    const writes = buildImageModelSettingsWrites(
+    const writes = buildGenerationModelSettingsWrites(
       loaded,
       SettingScope.User,
       'qwen-subscription:qwen-image-3.0',
@@ -643,7 +750,7 @@ describe('subscription image configuration', () => {
   it('honors an empty refreshed catalog and preserves the saved selection', () => {
     catalog();
     load().setValues(
-      buildImageModelSettingsWrites(
+      buildGenerationModelSettingsWrites(
         load(),
         SettingScope.User,
         'qwen-subscription:qwen-image-3.0',
@@ -657,7 +764,7 @@ describe('subscription image configuration', () => {
     ).toBe(true);
     expect(read().imageModel).toBe('qwen-subscription:qwen-image-3.0');
     expect(() =>
-      buildImageModelSettingsWrites(
+      buildGenerationModelSettingsWrites(
         load(),
         SettingScope.User,
         'qwen-subscription:qwen-image-3.0',
@@ -667,14 +774,14 @@ describe('subscription image configuration', () => {
   it('keeps API-key selection and disable writes unchanged', () => {
     for (const value of ['', 'openai:image-01\0https://images.example/v1']) {
       expect(
-        buildImageModelSettingsWrites(load(), SettingScope.User, value),
+        buildGenerationModelSettingsWrites(load(), SettingScope.User, value),
       ).toEqual([{ scope: SettingScope.User, key: 'imageModel', value }]);
     }
   });
   it('does not offer or reselect a logged-out account route', () => {
     catalog();
     load().setValues(
-      buildImageModelSettingsWrites(
+      buildGenerationModelSettingsWrites(
         load(),
         SettingScope.User,
         'qwen-subscription:qwen-image-3.0',
@@ -687,7 +794,7 @@ describe('subscription image configuration', () => {
       ),
     ).toBe(true);
     expect(() =>
-      buildImageModelSettingsWrites(
+      buildGenerationModelSettingsWrites(
         load(),
         SettingScope.User,
         'qwen-subscription:qwen-image-3.0',

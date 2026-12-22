@@ -261,13 +261,71 @@ describe('ArtifactTool', () => {
     await expect(fs.readdir(outDir)).resolves.toEqual([]);
   });
 
-  it('rejects a full-document fragment', async () => {
+  it('distinguishes download-only HTML and temporary publish files in tool guidance', () => {
+    expect(tool.description).toContain('download-only HTML');
+    expect(tool.description).toContain('record_as_artifact: false');
+    expect(tool.description).toContain('full HTML document');
+  });
+
+  it('publishes a self-contained full HTML document with CSP and preserves its layout', async () => {
+    const fullDoc =
+      '<!DOCTYPE html><html><head><title>Report</title><style>body{background:#111}</style></head><body><h1>Report</h1><p>Units sold: 123</p></body></html>';
+    const res = await publish('report.html', fullDoc);
+
+    expect(res.error).toBeUndefined();
+    expect(res.artifacts).toMatchObject([
+      {
+        kind: 'html',
+        storage: 'published',
+        title: 'report',
+        mimeType: 'text/html',
+      },
+      {
+        kind: 'html',
+        storage: 'published',
+        title: 'report',
+        metadata: { artifactType: 'web_preview_snapshot' },
+      },
+    ]);
+    const published = res.resultFilePaths?.[0];
+    expect(published).toBeTruthy();
+    const html = await fs.readFile(published!, 'utf8');
+    expect(html).toContain('Content-Security-Policy');
+    expect(html).toContain("connect-src 'none'");
+    expect(html).toContain('<title>Report</title>');
+    expect(html).toContain('<style>body{background:#111}</style>');
+    expect(html).not.toContain('box-sizing:border-box');
+    expect(html).toContain('<h1>Report</h1><p>Units sold: 123</p>');
+
+    const snapshotHtml = await readArtifactSnapshot(
+      res.artifacts![1]!,
+      path.join(outDir, 'runtime'),
+    );
+    expect(snapshotHtml).toBe(html);
+  });
+
+  it('rejects a full HTML document with external references and does not publish', async () => {
     const res = await publish(
-      'full.html',
-      '<!doctype html><html><body><p>x</p></body></html>',
+      'full-external.html',
+      '<!doctype html><html><head><base href="https://evil.example/"></head><body><p>x</p></body></html>',
     );
     expect(res.error?.type).toBe(ToolErrorType.EXECUTION_FAILED);
-    expect(res.llmContent).toMatch(/full-document/i);
+    expect(res.llmContent).toMatch(/self-contained/i);
+    expect(openSpy).not.toHaveBeenCalled();
+    await expect(fs.readdir(outDir)).resolves.toEqual([]);
+  });
+
+  it('enforces the published artifact size cap on full HTML documents', async () => {
+    const overhead = '<!doctype html><html><head></head><body></body></html>'
+      .length;
+    const almostTooBig =
+      '<!doctype html><html><head></head><body>' +
+      'a'.repeat(MAX_ARTIFACT_BYTES - overhead - 1) +
+      '</body></html>';
+    const res = await publish('full-big.html', almostTooBig);
+    expect(res.error?.type).toBe(ToolErrorType.FILE_TOO_LARGE);
+    expect(res.error?.message).toContain('Artifact is too large');
+    expect(openSpy).not.toHaveBeenCalled();
   });
 
   it('returns FILE_NOT_FOUND for a missing source file', async () => {
