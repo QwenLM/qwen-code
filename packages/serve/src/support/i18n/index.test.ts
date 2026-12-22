@@ -150,6 +150,25 @@ describe('language normalization', () => {
     expect(t('show version info')).toBe('버전 정보 표시');
   });
 
+  it('normalizes Spanish locale variants before loading translations', async () => {
+    const { initializeI18n, getCurrentLanguage, t } = await import(
+      './index.js'
+    );
+    const { resolveSupportedLanguage } = await import(
+      '@qwen-code/settings/i18n/languages.js'
+    );
+
+    expect(resolveSupportedLanguage('es')).toBe('es');
+    expect(resolveSupportedLanguage('es-ES')).toBe('es');
+    expect(resolveSupportedLanguage('es_ES.UTF-8')).toBe('es');
+    expect(resolveSupportedLanguage('es-MX')).toBe('es');
+
+    await initializeI18n('es_ES.UTF-8');
+
+    expect(getCurrentLanguage()).toBe('es');
+    expect(t('show version info')).toBe('Mostrar información de versión');
+  });
+
   it('normalizes Arabic locale variants before loading translations', async () => {
     const { initializeI18n, getCurrentLanguage, t } = await import(
       './index.js'
