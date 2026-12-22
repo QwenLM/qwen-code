@@ -416,6 +416,7 @@ it('renders loaded turns immediately, merges older pages without stealing focus 
   await renderSearch({
     messages: loadedMessages,
     olderCursor: 'cursor-1',
+    loadingOlder: true,
   });
   await openDialog();
 
@@ -431,6 +432,15 @@ it('renders loaded turns immediately, merges older pages without stealing focus 
   await pressKey('ArrowDown');
   expect(getOutlineOptions()[0]!.getAttribute('aria-selected')).toBe('true');
 
+  // Host-owned older loading suppresses a duplicate background scan.
+  await flushOutlineScan();
+  expect(getTranscript).not.toHaveBeenCalled();
+
+  await renderSearch({
+    messages: loadedMessages,
+    olderCursor: 'cursor-1',
+    loadingOlder: false,
+  });
   await flushOutlineScan();
   expect(getTranscript).toHaveBeenCalledWith(
     'session-1',
@@ -593,6 +603,27 @@ it('locates unloaded historical outline turns via sequential loadOlder and repor
   expect(scrollToMessage).toHaveBeenCalledWith('managed:session-1:t1:10');
   expect(getSearchInput()).toBeNull();
   expect(getTranscript).toHaveBeenCalledTimes(2);
+
+  // Reopening marks the turn located through the pending loadOlder path.
+  await openDialog();
+  expect(getOutlineOptions()).toHaveLength(3);
+  expect(
+    document
+      .querySelector('[data-outline-ordinal="0"]')
+      ?.getAttribute('aria-current'),
+  ).toBe('location');
+  expect(
+    document.querySelector('[data-outline-ordinal="0"]')?.textContent,
+  ).toContain('Oldest turn');
+  await act(async () => {
+    getSearchInput()!.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
 
   // Locate failure shows chat.searchLocateFailed and re-enables outline options.
   const failingLoadOlder = vi.fn(async () => {

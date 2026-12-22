@@ -385,10 +385,10 @@ export function ManagedConversationSearch({
     }
     if (!isOpen || !sessionId || needle || !olderCursor) {
       setOutlineLoading(false);
-      if (!olderCursor || !sessionId) setOutlineError(false);
+      setOutlineError(false);
       return;
     }
-    if (locating) {
+    if (locating || loadingOlder) {
       setOutlineLoading(false);
       return;
     }
@@ -480,6 +480,7 @@ export function ManagedConversationSearch({
   }, [
     clientId,
     isOpen,
+    loadingOlder,
     locating,
     needle,
     olderCursor,
