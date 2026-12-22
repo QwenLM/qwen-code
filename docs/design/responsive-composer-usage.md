@@ -1,0 +1,11 @@
+# Responsive composer usage
+
+[English](responsive-composer-usage.md) | [简体中文](responsive-composer-usage.zh-CN.md)
+
+## Decision
+
+`ComposerUsageStats` currently clips two groups independently. Keep one quiet line for Daemon and Managed: turns, cumulative tokens (not context occupancy), cache hit, output speed. Drop icons. As space runs out, omit cache first, then speed. Below 16.5em use `#123456 · 987.65M tok`, dropping the unit below 11em. Keep the full reading accessible and open usage directly. Preserve input and output in the tooltip even without cache data. Explain the speed sample or fallback, use tok/s in `StreamingStatus`, and show turns in `TokenUsagePanel` when known. No changes to requests, counters or header actions.
+
+## Verification
+
+Check wide, phone and narrow containers, long numbers and enlarged type. Visible metrics must remain whole without adding rows. Verify missing fields, updates and one-click navigation.

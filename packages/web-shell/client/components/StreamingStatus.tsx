@@ -215,7 +215,7 @@ export function StreamingStatus({
     isReceivingContent &&
     actualOutputTokens > 0 &&
     receivingElapsedMs >= 500
-      ? ` · ${formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000))}`
+      ? ` · ${t('tokenUsage.tokensPerSecond', { rate: formatTokensPerSecond(actualOutputTokens / (receivingElapsedMs / 1000)) })}`
       : '';
   // Same copy on every pointer: touch devices may still have a hardware Esc
   // (iPad + keyboard), and the hint is a tappable button for those that don't.
@@ -434,8 +434,8 @@ export function StreamingStatus({
 }
 
 function formatTokensPerSecond(rate: number): string {
-  if (!Number.isFinite(rate) || rate <= 0) return '0 t/s';
-  return `${rate >= 10 ? Math.round(rate) : rate.toFixed(1)} t/s`;
+  if (!Number.isFinite(rate) || rate <= 0) return '0';
+  return rate >= 10 ? String(Math.round(rate)) : rate.toFixed(1);
 }
 
 function elapsedSeconds(startedAt: number): number {

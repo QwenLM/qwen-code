@@ -377,6 +377,11 @@ function TokenUsageBody({
     <div key="boards" className={styles.boards}>
       <div key="primary" className={styles.primaryColumn}>
         <div className={styles.heroMeta}>
+          {status.promptCount > 0 && (
+            <span className={styles.updatedAt}>
+              {t('tokenUsage.bar.turns', { count: status.promptCount })}
+            </span>
+          )}
           <button
             type="button"
             className={styles.refreshButton}

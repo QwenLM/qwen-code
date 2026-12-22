@@ -8959,7 +8959,7 @@ describe('ManagedSessionsPage', () => {
     const usageBar = container.querySelector('[data-web-shell-composer-usage]');
     expect(usageBar).not.toBeNull();
     expect(usageBar?.textContent).toContain('110 tok');
-    expect(usageBar?.textContent).toContain('20% cache hit');
+    expect(usageBar?.textContent).toContain('20% cached');
     expect(usageBar?.textContent).toContain('10 tok/s');
     expect(usageBar?.textContent).not.toContain('turn');
     expect(mocks.editorProps?.onOpenContextUsage).toBeTypeOf('function');

@@ -5,7 +5,6 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { DatabaseIcon, GaugeIcon } from 'lucide-react';
 import { useI18n } from '../i18n';
 import {
   formatCompact,
@@ -65,8 +64,8 @@ export function formatCacheHitPercent(
 export { formatSpeed };
 
 /**
- * Reading under the composer: turns and the active model's recent main-request
- * output speed, then session token totals and cache hit. It reads the same
+ * Reading under the composer: turns, cumulative tokens, cache hit and
+ * the active model's recent main-request output speed. It reads the same
  * stats as the token usage panel, with the same definitions, and falls back to
  * the latest active main model or session totals when no active-model samples
  * exist.
@@ -218,26 +217,30 @@ export function ComposerUsageStats({
     count: formatCompact(totals.total),
   });
 
-  const activity = [turnsText, speedText].filter(
-    (part): part is string => !!part,
+  const reading = [turnsText, tokensText, cacheText, speedText]
+    .filter(Boolean)
+    .join(' · ');
+  const speedTooltip =
+    formatOutputSpeedTooltip(speedReading, formatSpeed, t) ??
+    (speedText && t('tokenUsage.bar.speedSessionAvg', { speed: speedText }));
+  const tokenDetail = t(
+    cacheHitUnknown
+      ? 'tokenUsage.tokenCompositionNoCache'
+      : 'tokenUsage.bar.detailTokens',
+    {
+      total: formatCompact(totals.total),
+      input: formatCompact(totals.prompt),
+      cached: formatCompact(totals.cached),
+      output: formatCompact(totals.output),
+    },
   );
-  const usage = [tokensText, cacheText].filter(
-    (part): part is string => !!part,
-  );
-  const reading = [...activity, ...usage].join(' · ');
-  const speedTooltip = formatOutputSpeedTooltip(speedReading, formatSpeed, t);
-  const tokenDetail = cacheHitUnknown
-    ? undefined
-    : t('tokenUsage.bar.detailTokens', {
-        total: formatCompact(totals.total),
-        input: formatCompact(totals.prompt),
-        cached: formatCompact(totals.cached),
-        output: formatCompact(totals.output),
-      });
-  const titleParts = [speedTooltip, tokenDetail].filter(
-    (part): part is string => Boolean(part),
-  );
-  const title = titleParts.length > 0 ? titleParts.join('\n') : undefined;
+  const title = [
+    [turnsText, cacheText].filter(Boolean).join(' · '),
+    tokenDetail,
+    speedTooltip,
+  ]
+    .filter(Boolean)
+    .join('\n');
 
   return (
     <div className={styles.bar} data-web-shell-composer-usage>
@@ -253,43 +256,17 @@ export function ComposerUsageStats({
         }
         title={title}
       >
-        {activity.length > 0 && (
-          <span className={styles.group} data-stat="activity">
-            <GaugeIcon
-              className={styles.icon}
-              strokeWidth={1.5}
-              aria-hidden="true"
-            />
-            <Segments parts={activity} />
-          </span>
-        )}
-        {activity.length > 0 && <span aria-hidden="true"> · </span>}
-        <span className={styles.group} data-stat="usage">
-          <DatabaseIcon
-            className={styles.icon}
-            strokeWidth={1.5}
-            aria-hidden="true"
-          />
-          <Segments parts={usage} />
+        <span className={styles.primary}>
+          {[turnsText, tokensText].filter(Boolean).join(' · ')}
         </span>
+        <span className={styles.compact} dir="ltr" aria-hidden="true">
+          {turnsText && `#${status.promptCount} · `}
+          {formatCompact(totals.total)}
+          <span className={styles.unit}> tok</span>
+        </span>
+        {cacheText && <span className={styles.cache}> · {cacheText}</span>}
+        {speedText && <span className={styles.speed}> · {speedText}</span>}
       </button>
     </div>
-  );
-}
-
-function Segments({ parts }: { parts: string[] }) {
-  return (
-    <span className={styles.text}>
-      {parts.map((part, index) => (
-        <span key={index}>
-          {index > 0 && (
-            <span className={styles.separator} aria-hidden="true">
-              ·
-            </span>
-          )}
-          {part}
-        </span>
-      ))}
-    </span>
   );
 }

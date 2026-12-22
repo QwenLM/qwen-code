@@ -168,22 +168,22 @@ describe('ComposerUsageStats', () => {
     await flush();
     const button = container.querySelector('button')!;
     // 140,000 tok over 5,380 s; 3,864,000 of 4,200,000 input tokens cached.
-    expect(button.textContent).toBe(
-      '2 turns·26 tok/s · 4.36M tok·92% cache hit',
+    expect(button.getAttribute('aria-label')).toContain(
+      '2 turns · 4.36M tok total · 92% cached · 26 tok/s',
     );
     expect(button.getAttribute('title')).toBe(
-      'Total 4.36M · Input 4.2M (cache 3.86M) · Output 160K',
+      '2 turns · 92% cached\nTotal 4.36M · Input 4.2M (cache 3.86M) · Output 160K\nSession avg 26 tok/s',
     );
   });
 
   it('localizes the reading', async () => {
     const { container } = render({}, 'zh-CN');
     await flush();
-    expect(container.textContent).toBe(
-      '2 轮·26 tok/s · 4.36M tok·缓存命中 92%',
-    );
+    expect(
+      container.querySelector('button')!.getAttribute('aria-label'),
+    ).toContain('2 轮 · 累计 4.36M tok · 缓存 92% · 26 tok/s');
     expect(container.querySelector('button')!.getAttribute('title')).toBe(
-      '总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K',
+      '2 轮 · 缓存 92%\n总计 4.36M · 输入 4.2M（缓存 3.86M） · 输出 160K\n会话均值 26 tok/s',
     );
   });
 
@@ -192,7 +192,7 @@ describe('ComposerUsageStats', () => {
       loadStats: vi.fn(async () => stats({ promptCount: 1 })),
     });
     await flush();
-    expect(container.textContent).toContain('1 turn·');
+    expect(container.textContent).toContain('1 turn · ');
     expect(container.textContent).not.toContain('1 turns');
   });
 
@@ -491,9 +491,11 @@ describe('ComposerUsageStats', () => {
     });
     await flush();
     expect(container.textContent).toContain('4.36M tok');
-    expect(container.textContent).not.toContain('cache hit');
+    expect(container.textContent).not.toContain('cached');
     expect(container.textContent).not.toContain('turn');
-    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+    expect(container.querySelector('button')?.getAttribute('title')).toBe(
+      'Input 4.2M · Output 160K\nSession avg 26 tok/s',
+    );
   });
 
   it('suppresses cache hit when a per-model bucket marks cacheHitUnknown (partial coverage)', async () => {
@@ -528,8 +530,10 @@ describe('ComposerUsageStats', () => {
     });
     await flush();
     expect(container.textContent).toContain('215K tok');
-    expect(container.textContent).not.toContain('cache hit');
-    expect(container.querySelector('button')?.getAttribute('title')).toBeNull();
+    expect(container.textContent).not.toContain('cached');
+    expect(container.querySelector('button')?.getAttribute('title')).toBe(
+      'Input 200K · Output 15K',
+    );
   });
 
   it('tracks the active model recent main requests, excludes background agents, and localizes the speed tooltip', async () => {
