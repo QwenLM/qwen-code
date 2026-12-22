@@ -171,8 +171,16 @@ export function spanToOtelLlmRequestRecord(
     'thoughts_token_count',
   );
   const errorStatusCode = readPositiveSafeIntAttr(attrs, 'error_status_code');
-  const errorType =
+  const rawErrorType = readIdentityString(identity?.errorType)?.trim();
+  const attributeErrorType =
     readStringAttr(attrs, 'error_type') ?? readStringAttr(attrs, 'error.type');
+  const errorType =
+    rawErrorType &&
+    attributeErrorType &&
+    attributeErrorType.length < rawErrorType.length &&
+    rawErrorType.startsWith(attributeErrorType)
+      ? undefined
+      : attributeErrorType;
   const failureReason =
     readIdentityString(identity?.failureReason) ??
     readStringAttr(attrs, 'failure_reason');

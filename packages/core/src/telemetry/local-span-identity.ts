@@ -13,6 +13,7 @@ export interface LocalLlmSpanIdentity {
   readonly source?: string;
   readonly cancelled?: boolean;
   readonly failureReason?: string;
+  readonly errorType?: string;
 }
 
 const identityBySpan = new WeakMap<object, LocalLlmSpanIdentity>();

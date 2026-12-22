@@ -22,12 +22,22 @@ import {
   SamplingDecision,
   type ReadableSpan,
 } from '@opentelemetry/sdk-trace-node';
-import { SPAN_LLM_REQUEST } from './constants.js';
+import {
+  MODEL_FAILURE_REASON_NETWORK_ERROR,
+  MODEL_FAILURE_REASON_RATE_LIMITED,
+  MODEL_FAILURE_REASON_TIMEOUT,
+  SPAN_LLM_REQUEST,
+  type ModelFailureReason,
+} from './constants.js';
 import {
   LocalLlmRecordingSampler,
   LocalSessionLlmSpanProcessor,
   spanToOtelLlmRequestRecord,
 } from './local-session-llm-exporter.js';
+import {
+  aggregatePerRequestTelemetry,
+  managedModelTelemetryKey,
+} from './request-telemetry-aggregation.js';
 import {
   isSafeSessionTelemetryId,
   readLocalSessionLlmRecords,
@@ -420,6 +430,159 @@ describe('local-session-llm-exporter', () => {
         source: 'compression',
         outcome: 'cancelled',
         failureReason: 'cancelled',
+      });
+    } finally {
+      if (prevLimit === undefined) {
+        delete process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+      } else {
+        process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = prevLimit;
+      }
+    }
+  });
+
+  it('normalizes local failureReason consistently with span attributes', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-reason-'));
+    dirsToCleanup.push(dir);
+    await initializeTelemetry(
+      createRuntimeConfig({
+        getTelemetryEnabled: () => false,
+        getLocalSessionTraceDir: () => dir,
+      }),
+    );
+
+    const rawSecret = 'raw upstream error sk-secret-12345';
+    const invalid = startLLMRequestSpanWithContext(
+      'mock-model',
+      'prompt-invalid-failure',
+      { sessionId: 's-reason', executionId: 'exec-invalid-failure' },
+    );
+    endLLMRequestSpan(invalid.span, {
+      success: false,
+      failureReason: rawSecret as unknown as ModelFailureReason,
+    });
+
+    const valid = startLLMRequestSpanWithContext(
+      'mock-model',
+      'prompt-valid-failure',
+      { sessionId: 's-reason', executionId: 'exec-valid-failure' },
+    );
+    endLLMRequestSpan(valid.span, {
+      success: false,
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+    });
+
+    const success = startLLMRequestSpanWithContext(
+      'mock-model',
+      'prompt-success-failure',
+      { sessionId: 's-reason', executionId: 'exec-success-failure' },
+    );
+    endLLMRequestSpan(success.span, {
+      success: true,
+      failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+    });
+
+    await forceFlushTraces();
+    const { records } = await readLocalSessionLlmRecords(dir, 's-reason');
+    expect(records).toHaveLength(3);
+    const byId = new Map(records.map((record) => [record.executionId, record]));
+    expect(byId.get('exec-invalid-failure')).toMatchObject({
+      outcome: 'error',
+      failureReason: 'unknown',
+    });
+    expect(byId.get('exec-valid-failure')).toMatchObject({
+      outcome: 'error',
+      failureReason: 'rate_limited',
+    });
+    expect(byId.get('exec-success-failure')).toMatchObject({
+      outcome: 'success',
+    });
+    expect(byId.get('exec-success-failure')?.failureReason).toBeUndefined();
+    const filePath = resolveSessionTelemetryFilePath(dir, 's-reason')!;
+    expect(await readFile(filePath, 'utf8')).not.toContain(rawSecret);
+  });
+
+  it('falls back to normalized failureReason for failure kinds when error_type is truncated', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'qwen-local-otel-kind-'));
+    dirsToCleanup.push(dir);
+    const prevLimit = process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'];
+    process.env['OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT'] = '8';
+    try {
+      await initializeTelemetry(
+        createRuntimeConfig({
+          getTelemetryEnabled: () => false,
+          getLocalSessionTraceDir: () => dir,
+        }),
+      );
+      const failures: Array<{
+        executionId: string;
+        errorType?: string;
+        failureReason: ModelFailureReason;
+        errorStatusCode?: number;
+      }> = [
+        {
+          executionId: 'exec-net',
+          errorType: 'APIConnectionError',
+          failureReason: MODEL_FAILURE_REASON_NETWORK_ERROR,
+        },
+        {
+          executionId: 'exec-timeout',
+          errorType: 'APIConnectionTimeoutError',
+          failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+        },
+        {
+          executionId: 'exec-http',
+          errorType: 'APIConnectionTimeoutError',
+          failureReason: MODEL_FAILURE_REASON_TIMEOUT,
+          errorStatusCode: 429,
+        },
+        {
+          executionId: 'exec-no-type',
+          failureReason: MODEL_FAILURE_REASON_RATE_LIMITED,
+        },
+      ];
+      for (const failure of failures) {
+        const { span } = startLLMRequestSpanWithContext(
+          'mock-model',
+          `prompt-${failure.executionId}`,
+          {
+            sessionId: 's-short-kind',
+            executionId: failure.executionId,
+            source: 'main',
+          },
+        );
+        endLLMRequestSpan(span, {
+          success: false,
+          ...(failure.errorType ? { errorType: failure.errorType } : {}),
+          failureReason: failure.failureReason,
+          ...(failure.errorStatusCode !== undefined
+            ? { errorStatusCode: failure.errorStatusCode }
+            : {}),
+        });
+      }
+      await forceFlushTraces();
+      const { records } = await readLocalSessionLlmRecords(dir, 's-short-kind');
+      expect(records).toHaveLength(4);
+      const byId = new Map(
+        records.map((record) => [record.executionId, record]),
+      );
+      expect(byId.get('exec-net')?.errorType).toBeUndefined();
+      expect(byId.get('exec-net')?.failureReason).toBe('network_error');
+      expect(byId.get('exec-timeout')?.errorType).toBeUndefined();
+      expect(byId.get('exec-timeout')?.failureReason).toBe('timeout');
+      expect(byId.get('exec-http')?.errorType).toBeUndefined();
+      expect(byId.get('exec-http')?.errorStatusCode).toBe(429);
+      expect(byId.get('exec-no-type')?.errorType).toBeUndefined();
+      expect(byId.get('exec-no-type')?.failureReason).toBe('rate_limited');
+
+      const aggregate = aggregatePerRequestTelemetry(records, {
+        sessionId: 's-short-kind',
+      });
+      const modelKey = managedModelTelemetryKey('mock-model');
+      expect(aggregate.failuresByModel[modelKey]?.byKind).toEqual({
+        network_error: 1,
+        timeout: 1,
+        '429': 1,
+        rate_limited: 1,
       });
     } finally {
       if (prevLimit === undefined) {

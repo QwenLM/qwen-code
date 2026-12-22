@@ -936,17 +936,22 @@ export function endLLMRequestSpan(
     return;
   }
   if (metadata) {
+    const failureReason = metadata.cancelled
+      ? MODEL_FAILURE_REASON_CANCELLED
+      : !metadata.success
+        ? sanitizeModelFailureReason(metadata.failureReason)
+        : undefined;
+    const errorType = metadata.cancelled
+      ? undefined
+      : metadata.errorType || (!metadata.success ? 'llm_error' : undefined);
     mergeLocalLlmSpanIdentity(spanCtx.span, {
       ...(metadata.responseModel ? { model: metadata.responseModel } : {}),
       ...(metadata.executionId ? { executionId: metadata.executionId } : {}),
       ...(metadata.subagentName ? { subagentName: metadata.subagentName } : {}),
       ...(metadata.source ? { source: metadata.source } : {}),
       cancelled: metadata.cancelled === true,
-      ...(metadata.cancelled === true
-        ? { failureReason: 'cancelled' }
-        : metadata.failureReason
-          ? { failureReason: metadata.failureReason }
-          : {}),
+      ...(failureReason ? { failureReason } : {}),
+      ...(errorType ? { errorType } : {}),
     });
   }
 
