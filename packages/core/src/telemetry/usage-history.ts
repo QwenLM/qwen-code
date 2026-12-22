@@ -62,6 +62,14 @@ export function usageHistory(
     : undefined;
 }
 
+export type UsageHistoryMinute = Omit<Minute, 'contextAt'>;
+export type UsageHistoryTurn = Turn;
+export interface UsageHistorySnapshot {
+  minutes: UsageHistoryMinute[];
+  turns: UsageHistoryTurn[];
+  truncated: boolean;
+}
+
 export class UsageHistory {
   private minutes = new Map<number, Minute>();
   private turns = new Map<string, Turn>();
@@ -70,17 +78,23 @@ export class UsageHistory {
   private truncated = false;
 
   constructor(
-    config: object,
+    config: object | undefined,
     readonly sessionId: string,
   ) {
-    histories.set(config, this);
+    if (config) {
+      histories.set(config, this);
+    }
   }
 
-  beginTurn(turnId: string, daemonPromptId?: string) {
+  markTruncated() {
+    this.truncated = true;
+  }
+
+  beginTurn(turnId: string, daemonPromptId?: string, startMs = Date.now()) {
     this.turns.set(turnId, {
       turnId,
       daemonPromptId,
-      startMs: Date.now(),
+      startMs,
       requests: 0,
       errors: 0,
       tools: 0,
@@ -115,8 +129,8 @@ export class UsageHistory {
     return minute;
   }
 
-  mark(kind: 'retry' | 'compression' | 'modelChange') {
-    this.minute(Date.now())[kind]++;
+  mark(kind: 'retry' | 'compression' | 'modelChange', at = Date.now()) {
+    this.minute(at)[kind]++;
   }
 
   beginWait(agentId?: string): () => void {

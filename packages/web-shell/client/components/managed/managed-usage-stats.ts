@@ -16,6 +16,7 @@ import type {
 import type {
   ManagedDiagnosticActivityStats,
   ManagedDiagnosticStats,
+  ManagedSessionModelTelemetry,
 } from './managed-agent-provider';
 
 type ManagedModelBucket = NonNullable<
@@ -305,6 +306,7 @@ export interface ManagedUsagePanelLabels {
 export interface ManagedUsagePanelOptions {
   readonly activityStats?: ManagedDiagnosticActivityStats | null;
   readonly includeChildren?: boolean;
+  readonly modelTelemetry?: ManagedSessionModelTelemetry | null;
 }
 
 function bucketTokens(bucket: ManagedModelBucket): SessionUsageTokens {
@@ -934,6 +936,153 @@ export function managedDiagnosticStatsToPanelSnapshot(
     allowActivityRollup,
     modelRollupHasGaps,
   );
+  const isMultiChildSubtree =
+    usableModelRollup !== undefined &&
+    usableModelRollup.childSessionsIncluded > 0;
+  const usableModelTelemetry =
+    !isMultiChildSubtree &&
+    options?.modelTelemetry != null &&
+    options.modelTelemetry.schemaVersion === 1 &&
+    options.modelTelemetry.sessionId === stats.sessionId &&
+    options.modelTelemetry.recordCount > 0
+      ? options.modelTelemetry
+      : undefined;
+
+  const lookupOwn = <T>(
+    record: Readonly<Record<string, T>>,
+    key: string,
+  ): T | undefined => (Object.hasOwn(record, key) ? record[key] : undefined);
+
+  const countFailures = (
+    failures: SessionUsageModelMetrics['failures'] | undefined,
+  ): number =>
+    failures
+      ? Object.values(failures.byKind).reduce((sum, n) => sum + n, 0)
+      : 0;
+
+  let enrichedTimingFromTelemetry = false;
+  if (usableModelTelemetry) {
+    const modelEntries = Object.entries(models);
+    for (const [modelKey, modelRow] of modelEntries) {
+      let nextTimingSamples: SessionUsageTimingSample[] | undefined;
+      let nextFailures: SessionUsageModelMetrics['failures'] | undefined;
+
+      if (modelKey === 'totals') {
+        const mergedSamples = Object.values(
+          usableModelTelemetry.timingSamplesByModel,
+        )
+          .flat()
+          .sort((a, b) => a.at - b.at)
+          .slice(-200);
+        if (
+          mergedSamples.length > 0 &&
+          mergedSamples.length >= (modelRow.timingSamples?.length ?? 0)
+        ) {
+          nextTimingSamples = mergedSamples.map((sample) => ({ ...sample }));
+          enrichedTimingFromTelemetry = true;
+        }
+        const mergedByKind: Record<string, number> = {};
+        const mergedRecent: Array<{
+          at: number;
+          kind: string;
+          source?: string;
+        }> = [];
+        for (const failure of Object.values(
+          usableModelTelemetry.failuresByModel,
+        )) {
+          for (const [kind, count] of Object.entries(failure.byKind)) {
+            mergedByKind[kind] = (mergedByKind[kind] ?? 0) + count;
+          }
+          for (const item of failure.recent) {
+            mergedRecent.push({ ...item });
+          }
+        }
+        mergedRecent.sort((a, b) => a.at - b.at);
+        const mergedFailureTotal = Object.values(mergedByKind).reduce(
+          (sum, n) => sum + n,
+          0,
+        );
+        if (
+          (mergedFailureTotal > 0 || mergedRecent.length > 0) &&
+          mergedFailureTotal >= countFailures(modelRow.failures)
+        ) {
+          nextFailures = {
+            byKind: mergedByKind,
+            recent: mergedRecent.slice(-50),
+          };
+        }
+      } else {
+        const samples =
+          lookupOwn(usableModelTelemetry.timingSamplesByModel, modelKey) ??
+          (modelRow.label
+            ? lookupOwn(
+                usableModelTelemetry.timingSamplesByModel,
+                modelRow.label,
+              )
+            : undefined);
+        if (
+          samples &&
+          samples.length > 0 &&
+          samples.length >= (modelRow.timingSamples?.length ?? 0)
+        ) {
+          nextTimingSamples = samples.map((sample) => ({ ...sample }));
+          enrichedTimingFromTelemetry = true;
+        }
+
+        const failures =
+          lookupOwn(usableModelTelemetry.failuresByModel, modelKey) ??
+          (modelRow.label
+            ? lookupOwn(usableModelTelemetry.failuresByModel, modelRow.label)
+            : undefined);
+        const otelFailureTotal = failures
+          ? Object.values(failures.byKind).reduce((sum, n) => sum + n, 0)
+          : 0;
+        if (
+          failures &&
+          (otelFailureTotal > 0 || failures.recent.length > 0) &&
+          otelFailureTotal >= countFailures(modelRow.failures)
+        ) {
+          nextFailures = {
+            byKind: { ...failures.byKind },
+            recent: failures.recent.map((item) => ({ ...item })),
+          };
+        }
+      }
+
+      if (nextTimingSamples !== undefined || nextFailures !== undefined) {
+        models[modelKey] = {
+          ...modelRow,
+          ...(nextTimingSamples !== undefined
+            ? { timingSamples: nextTimingSamples }
+            : {}),
+          ...(nextFailures !== undefined ? { failures: nextFailures } : {}),
+        };
+      }
+    }
+  }
+
+  const telemetryUsageHistory =
+    usableModelTelemetry &&
+    (usableModelTelemetry.usageHistory.minutes.length > 0 ||
+      usableModelTelemetry.usageHistory.turns.length > 0)
+      ? usableModelTelemetry.usageHistory
+      : undefined;
+
+  const telemetryCoversAllRequests =
+    usableModelTelemetry !== undefined &&
+    usableModelTelemetry.recordCount >= totals.requests.total;
+  const timingTruncationFields =
+    enrichedTimingFromTelemetry && telemetryCoversAllRequests
+      ? usableModelTelemetry.timingSamplesTruncated
+        ? { timingSamplesTruncated: true, timingWindowSize: 200 }
+        : {}
+      : statistics.samplesTruncated
+        ? {
+            timingSamplesTruncated: true,
+            timingWindowSize: statistics.recent.length,
+          }
+        : {};
+
   return {
     sessionId: stats.sessionId,
     promptCount,
@@ -945,11 +1094,7 @@ export function managedDiagnosticStatsToPanelSnapshot(
     models,
     ...(sources ? { sources } : {}),
     ...(toolTiming ?? {}),
-    ...(statistics.samplesTruncated
-      ? {
-          timingSamplesTruncated: true,
-          timingWindowSize: statistics.recent.length,
-        }
-      : {}),
+    ...(telemetryUsageHistory ? { usageHistory: telemetryUsageHistory } : {}),
+    ...timingTruncationFields,
   };
 }

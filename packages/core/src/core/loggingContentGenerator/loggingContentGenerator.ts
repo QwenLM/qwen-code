@@ -6,7 +6,10 @@
 
 import { randomUUID } from 'node:crypto';
 import { startRequestLifecycle } from '../../telemetry/request-lifecycle.js';
-import { startModelInvocationObservation } from '../../telemetry/model-observation.js';
+import {
+  getCurrentModelObservationSource,
+  startModelInvocationObservation,
+} from '../../telemetry/model-observation.js';
 import type {
   Content,
   EmbedContentParameters,
@@ -131,13 +134,36 @@ function snapshotRetryMetadata(): {
   };
 }
 
+function validNonNegativeTokenCount(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
+    ? value
+    : undefined;
+}
+
 function usageSpanMetadata(
   usage: GenerateContentResponseUsageMetadata | undefined,
+  authType?: string,
 ) {
   const provenance = getGenAiUsageProvenance(usage);
+  const input = validNonNegativeTokenCount(usage?.promptTokenCount);
+  const rawOutput = validNonNegativeTokenCount(usage?.candidatesTokenCount);
+  const thoughts = validNonNegativeTokenCount(usage?.thoughtsTokenCount);
+  const total = validNonNegativeTokenCount(usage?.totalTokenCount);
+  const normalizedOutput =
+    rawOutput !== undefined || (thoughts !== undefined && thoughts > 0)
+      ? outputTokenCount(
+          {
+            input: input ?? 0,
+            output: rawOutput ?? 0,
+            thoughts: thoughts ?? 0,
+            total: total ?? 0,
+          },
+          authType,
+        )
+      : usage?.candidatesTokenCount;
   return {
     inputTokens: usage?.promptTokenCount,
-    outputTokens: usage?.candidatesTokenCount,
+    outputTokens: normalizedOutput,
     cachedInputTokens: usage?.cachedContentTokenCount,
     cachedInputTokensReported:
       provenance?.cachedInputTokensReported ??
@@ -566,6 +592,7 @@ export class LoggingContentGenerator implements ContentGenerator {
 
     const ownerSessionId = this.config.getSessionId();
     const ownerUserId = this.config.getTelemetryUserId();
+    const requestSource = getCurrentModelObservationSource(ownerSessionId);
     const { span: llmSpan, context: llmContext } =
       startLLMRequestSpanWithContext(req.model, userPromptId, {
         operationName: this.genAiOperationName,
@@ -574,6 +601,8 @@ export class LoggingContentGenerator implements ContentGenerator {
         sessionId: ownerSessionId,
         userId: ownerUserId,
         contextUsage,
+        executionId,
+        ...(requestSource ? { source: requestSource } : {}),
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
@@ -681,7 +710,7 @@ export class LoggingContentGenerator implements ContentGenerator {
       endLLMRequestSpan(llmSpan, {
         success: !cancelled,
         cancelled,
-        ...usageSpanMetadata(response.usageMetadata),
+        ...usageSpanMetadata(response.usageMetadata, this.generatorAuthType),
         durationMs: Date.now() - startTime,
         responseId: response.responseId || undefined,
         responseModel: response.modelVersion || undefined,
@@ -775,6 +804,7 @@ export class LoggingContentGenerator implements ContentGenerator {
 
     const ownerSessionId = this.config.getSessionId();
     const ownerUserId = this.config.getTelemetryUserId();
+    const requestSource = getCurrentModelObservationSource(ownerSessionId);
     const { span: llmSpan, context: llmContext } =
       startLLMRequestSpanWithContext(req.model, userPromptId, {
         operationName: this.genAiOperationName,
@@ -783,6 +813,8 @@ export class LoggingContentGenerator implements ContentGenerator {
         sessionId: ownerSessionId,
         userId: ownerUserId,
         contextUsage,
+        executionId,
+        ...(requestSource ? { source: requestSource } : {}),
       });
     const requestSessionId =
       getSessionIdFromContext(llmContext) ?? ownerSessionId;
@@ -1141,7 +1173,13 @@ export class LoggingContentGenerator implements ContentGenerator {
             endLLMRequestSpan(span, {
               success: false,
               cancelled,
-              ...usageSpanMetadata(lastUsageMetadata),
+              ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
+              ttftMs,
+              generationMs,
+              firstVisibleOffsetMs:
+                firstVisibleAt === undefined
+                  ? undefined
+                  : Math.max(0, firstVisibleAt - startTime),
               durationMs: Date.now() - startTime,
               error: cancelled
                 ? API_CALL_ABORTED_SPAN_STATUS_MESSAGE
@@ -1425,11 +1463,17 @@ export class LoggingContentGenerator implements ContentGenerator {
         const observedFinishReasons = exchangeController?.finalize(
           !errorOccurred && !cancelled && streamCompleted,
         );
+        const firstVisibleOffsetMs =
+          firstVisibleAt === undefined
+            ? undefined
+            : Math.max(0, firstVisibleAt - startTime);
         endLLMRequestSpan(span, {
           success: !errorOccurred && !cancelled,
           cancelled,
-          ...usageSpanMetadata(lastUsageMetadata),
+          ...usageSpanMetadata(lastUsageMetadata, this.generatorAuthType),
           ttftMs,
+          generationMs,
+          firstVisibleOffsetMs,
           requestBuildMs: dispatchedAt - startTime,
           durationMs: Date.now() - startTime,
           error: cancelled

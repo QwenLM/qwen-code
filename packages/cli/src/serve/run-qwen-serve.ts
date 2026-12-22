@@ -771,6 +771,7 @@ function createDaemonTelemetryRuntimeConfig(
   defaults: {
     otlpEndpoint: string;
     telemetryTarget: NonNullable<TelemetrySettings['target']>;
+    localSessionTraceDir?: string;
   },
 ): TelemetryRuntimeConfig {
   return {
@@ -797,6 +798,7 @@ function createDaemonTelemetryRuntimeConfig(
     getSessionId: () => daemonSessionId,
     isInteractive: () => false,
     getOutboundCorrelationPropagateTraceContext: () => false,
+    getLocalSessionTraceDir: () => defaults.localSessionTraceDir,
   };
 }
 
@@ -5412,10 +5414,11 @@ async function runQwenServeImpl(
       envFileReadFailures: [...runtimeEnvSnapshot.envFileReadFailures],
     };
     const daemonWorkspaceHash = core.hashDaemonWorkspace(boundWorkspace);
+    const telemetryEnv = process.env;
     let daemonTelemetrySettings: TelemetrySettings;
     try {
       daemonTelemetrySettings = await core.resolveTelemetrySettings({
-        env: process.env,
+        env: telemetryEnv,
         settings: runtimeBootSettings?.merged.telemetry,
       });
     } catch (err) {
@@ -5429,6 +5432,10 @@ async function runQwenServeImpl(
     // Must settle before initializeDaemonMetrics(): metrics.getMeter() caches
     // a noop meter permanently if called before the SDK registers the global
     // MeterProvider. This runs in the deferred runtime load, off the fast path.
+    const localSessionTraceDir =
+      opts.profile === 'hosted-harness'
+        ? telemetryEnv['QWEN_MANAGED_LOCAL_TELEMETRY_DIR']?.trim() || undefined
+        : undefined;
     await core.initializeTelemetry(
       createDaemonTelemetryRuntimeConfig(
         daemonTelemetrySettings,
@@ -5437,6 +5444,7 @@ async function runQwenServeImpl(
         {
           otlpEndpoint: core.DEFAULT_OTLP_ENDPOINT,
           telemetryTarget: core.DEFAULT_TELEMETRY_TARGET,
+          localSessionTraceDir,
         },
       ),
     );

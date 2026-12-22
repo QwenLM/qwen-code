@@ -106,7 +106,9 @@ export function ManagedStandaloneApp({
           boot.enableWorkspaceBinding !== true ||
           ('managedOnly' in boot && typeof boot.managedOnly !== 'boolean') ||
           ('localOpsAvailable' in boot &&
-            typeof boot.localOpsAvailable !== 'boolean')
+            typeof boot.localOpsAvailable !== 'boolean') ||
+          ('localTelemetryAvailable' in boot &&
+            typeof boot.localTelemetryAvailable !== 'boolean')
         ) {
           throw new Error('Managed application returned invalid boot options.');
         }
@@ -143,6 +145,10 @@ export function ManagedStandaloneApp({
             productScope: boot.productScope,
             agentId: boot.agentId,
             enableWorkspaceBinding: true,
+            ...('localTelemetryAvailable' in boot &&
+            boot.localTelemetryAvailable === true
+              ? { enableLocalTelemetry: true }
+              : {}),
             modelPresets,
             getHeaders: (): HeadersInit =>
               daemonToken ? { Authorization: `Bearer ${daemonToken}` } : {},

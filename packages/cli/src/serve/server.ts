@@ -146,6 +146,7 @@ import {
 } from './managed-local-web.js';
 import { mountManagedLocalForkRoutes } from './managed-local-fork.js';
 import { mountManagedLocalDiagnostics } from './managed-local-diagnostics.js';
+import { mountManagedLocalTelemetry } from './managed-local-telemetry.js';
 import {
   mountWorkspaceMemoryRoutes,
   mountWorkspaceQualifiedMemoryRoutes,
@@ -2922,6 +2923,7 @@ export function createServeApp(
         '/managed/acp',
         '/managed/local',
         '/managed/local/ops',
+        '/managed/local/telemetry',
         '/managed/local-assets',
         '/api/agent',
         '/v1/agents',
@@ -2946,6 +2948,7 @@ export function createServeApp(
       },
     });
     mountManagedLocalDiagnostics(app, deps.managedLocalWeb);
+    mountManagedLocalTelemetry(app, deps.managedLocalWeb);
   }
 
   installJsonBodyParser(app);

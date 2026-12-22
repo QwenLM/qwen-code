@@ -43,6 +43,7 @@ import type {
 } from './managed-agent-provider';
 import {
   planManagedRequestTimingInsertions,
+  readManagedTrajectoryModelTelemetry,
   readManagedTrajectoryStats,
 } from './managed-trajectory-stats';
 import {
@@ -621,6 +622,12 @@ async function readManagedTrajectoryPage(
   pageBounds?: {
     newerPageMinAt?: number;
     onOlderPageCursor?: (cursor: string, pageMinAt: number) => void;
+    cachedModelTelemetry?: import('./managed-agent-provider').ManagedSessionModelTelemetry;
+    onModelTelemetryRead?: (
+      telemetry:
+        | import('./managed-agent-provider').ManagedSessionModelTelemetry
+        | undefined,
+    ) => void;
   },
 ): Promise<ManagedTrajectoryBootstrap> {
   const limit = Math.max(
@@ -666,27 +673,38 @@ async function readManagedTrajectoryPage(
     transcript.events,
     MAX_MANAGED_TURN_TIMING_IDS,
   );
-  const [toolResult, stats, serverTurnTimings] = await Promise.all([
-    toolTiming && callIds.size > 0
-      ? readToolTimings(
-          provider,
-          sessionId,
-          request,
-          callIds,
-          DEFAULT_ACTIVITY_PAGE_BUDGET,
-          firstAtByCallId,
-        )
-      : Promise.resolve<ReadToolTimingsResult>({
-          timings: new Map(),
-          extras: new Map(),
-        }),
-    modelStats
-      ? readManagedTrajectoryStats(provider, sessionId, request)
-      : Promise.resolve(undefined),
-    turnTimingsEnabled && turnIds.length > 0
-      ? readTurnTimings(provider, sessionId, request, turnIds)
-      : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
-  ]);
+  const reuseCachedTelemetry =
+    opts.cursor !== undefined && pageBounds?.cachedModelTelemetry !== undefined;
+  const [toolResult, stats, serverTurnTimings, modelTelemetry] =
+    await Promise.all([
+      toolTiming && callIds.size > 0
+        ? readToolTimings(
+            provider,
+            sessionId,
+            request,
+            callIds,
+            DEFAULT_ACTIVITY_PAGE_BUDGET,
+            firstAtByCallId,
+          )
+        : Promise.resolve<ReadToolTimingsResult>({
+            timings: new Map(),
+            extras: new Map(),
+          }),
+      modelStats
+        ? readManagedTrajectoryStats(provider, sessionId, request)
+        : Promise.resolve(undefined),
+      turnTimingsEnabled && turnIds.length > 0
+        ? readTurnTimings(provider, sessionId, request, turnIds)
+        : Promise.resolve(new Map<string, ManagedDiagnosticTurnTimingItem>()),
+      !modelStats
+        ? Promise.resolve(undefined)
+        : reuseCachedTelemetry
+          ? Promise.resolve(pageBounds?.cachedModelTelemetry)
+          : readManagedTrajectoryModelTelemetry(provider, sessionId, request),
+    ]);
+  if (modelStats && !reuseCachedTelemetry) {
+    pageBounds?.onModelTelemetryRead?.(modelTelemetry);
+  }
   const { timings, extras: toolPhaseExtras } = toolResult;
   if (modelStats) options.onStatsRead?.(stats);
 
@@ -826,6 +844,7 @@ async function readManagedTrajectoryPage(
       ...(pageBounds?.newerPageMinAt !== undefined
         ? { newerPageMinAt: pageBounds.newerPageMinAt }
         : {}),
+      ...(modelTelemetry !== undefined ? { modelTelemetry } : {}),
     },
   );
   for (const insertion of requestInsertions) {
@@ -899,11 +918,19 @@ export function createManagedTrajectoryTranscriptClient(
   options: ManagedTrajectoryOptions = {},
 ): TrajectoryTranscriptClient {
   const newerMinBySession = new Map<string, Map<string, number>>();
+  const cachedTelemetryBySession = new Map<
+    string,
+    import('./managed-agent-provider').ManagedSessionModelTelemetry
+  >();
   return {
     async getSessionTranscriptPage(sessionId, opts) {
       const newerPageMinAt =
         opts.cursor !== undefined
           ? newerMinBySession.get(sessionId)?.get(opts.cursor)
+          : undefined;
+      const cachedModelTelemetry =
+        opts.cursor !== undefined
+          ? cachedTelemetryBySession.get(sessionId)
           : undefined;
       const { page } = await readManagedTrajectoryPage(
         provider,
@@ -913,6 +940,16 @@ export function createManagedTrajectoryTranscriptClient(
         options,
         {
           ...(newerPageMinAt !== undefined ? { newerPageMinAt } : {}),
+          ...(cachedModelTelemetry !== undefined
+            ? { cachedModelTelemetry }
+            : {}),
+          onModelTelemetryRead: (telemetry) => {
+            if (telemetry) {
+              cachedTelemetryBySession.set(sessionId, telemetry);
+            } else {
+              cachedTelemetryBySession.delete(sessionId);
+            }
+          },
           onOlderPageCursor: (cursor, pageMinAt) => {
             let bounds = newerMinBySession.get(sessionId);
             if (!bounds) {

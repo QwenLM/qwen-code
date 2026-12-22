@@ -90,6 +90,8 @@ export interface StartLLMRequestSpanOptions {
   sessionId?: string;
   userId?: string;
   contextUsage?: ContextUsageV1;
+  executionId?: string;
+  source?: string;
 }
 
 export interface LLMRequestMetadata {
@@ -123,6 +125,10 @@ export interface LLMRequestMetadata {
    * See docs/design/telemetry-llm-request-timing-design.md (D1).
    */
   ttftMs?: number;
+  generationMs?: number;
+  firstVisibleOffsetMs?: number;
+  executionId?: string;
+  source?: string;
   /**
    * Time from the streaming wrapper's wall-clock start to the request
    * dispatch that `ttftMs` starts from. `durationMs` covers it, so sampling
@@ -873,6 +879,8 @@ export function startLLMRequestSpanWithContext(
     ...(options?.outputType
       ? { 'gen_ai.output.type': options.outputType }
       : {}),
+    ...(options?.executionId ? { execution_id: options.executionId } : {}),
+    ...(options?.source ? { 'llm_request.source': options.source } : {}),
     ...(serializedContextUsage
       ? { [CONTEXT_USAGE_ATTRIBUTE]: serializedContextUsage }
       : {}),
@@ -1008,6 +1016,28 @@ export function endLLMRequestSpan(
             Math.round((metadata.outputTokens / (samplingMs / 1000)) * 100) /
             100;
         }
+      }
+      if (metadata.executionId) {
+        endAttributes['execution_id'] = metadata.executionId;
+      }
+      if (metadata.source) {
+        endAttributes['llm_request.source'] = metadata.source;
+      }
+      if (
+        metadata.generationMs !== undefined &&
+        Number.isFinite(metadata.generationMs) &&
+        metadata.generationMs >= 0
+      ) {
+        endAttributes['generation_ms'] = Math.round(metadata.generationMs);
+      }
+      if (
+        metadata.firstVisibleOffsetMs !== undefined &&
+        Number.isFinite(metadata.firstVisibleOffsetMs) &&
+        metadata.firstVisibleOffsetMs >= 0
+      ) {
+        endAttributes['first_visible_offset_ms'] = Math.round(
+          metadata.firstVisibleOffsetMs,
+        );
       }
       endAttributes['success'] = metadata.success;
       if (metadata.error !== undefined)

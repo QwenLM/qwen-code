@@ -79,6 +79,10 @@ import {
   type ManagedLocalModel,
 } from './managed-local-models.js';
 import {
+  MANAGED_LOCAL_TELEMETRY_DIR_ENV,
+  resolveManagedLocalTelemetryDir,
+} from './managed-local-telemetry.js';
+import {
   ensureManagedLocalAssetManifestPaths,
   readManagedLocalAssetManifestActivity,
 } from './managed-local-assets-bridge.js';
@@ -674,6 +678,8 @@ export async function runManagedLocalServe(
       QWEN_MANAGED_RUNTIME_BROKER_URL: javaUrl,
       QWEN_MANAGED_RUNTIME_BROKER_TOKEN: state.brokerToken,
       QWEN_RUNTIME_DIR: harnessDir,
+      [MANAGED_LOCAL_TELEMETRY_DIR_ENV]:
+        resolveManagedLocalTelemetryDir(directory),
       [MANAGED_LOCAL_ENV_EXCLUSIONS_ENV]: managedLocalEnvExclusions,
     };
     const startHarness = (isRestart: boolean): ChildProcess => {

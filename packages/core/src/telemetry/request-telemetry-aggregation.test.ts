@@ -1,0 +1,325 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import {
+  accumulateGenerationTiming,
+  aggregatePerRequestTelemetry,
+  classifyRequestFailureKind,
+  createEmptyRequestGenerationTotals,
+  type OtelLlmRequestRecord,
+} from './request-telemetry-aggregation.js';
+import { UiTelemetryService, type UiEvent } from './uiTelemetry.js';
+import { ApiErrorEvent, ApiResponseEvent } from './types.js';
+import { EVENT_API_ERROR, EVENT_API_RESPONSE } from './constants.js';
+
+function makeRecord(
+  overrides: Partial<OtelLlmRequestRecord> & { executionId: string },
+): OtelLlmRequestRecord {
+  const { executionId, ...rest } = overrides;
+  return {
+    v: 1,
+    executionId,
+    sessionId: 'sess-1',
+    promptId: 'prompt-1',
+    source: 'main',
+    model: 'qwen3-coder-plus',
+    startedAt: 1_700_000_000_000,
+    at: 1_700_000_000_500,
+    durationMs: 500,
+    ttftMs: 120,
+    generationMs: 380,
+    firstVisibleOffsetMs: 120,
+    outcome: 'success',
+    attempt: 1,
+    inputTokens: 1_000,
+    outputTokens: 100,
+    cachedTokens: 600,
+    ...rest,
+  };
+}
+
+describe('request-telemetry-aggregation', () => {
+  it('matches UiTelemetryService generation timing and failure kind semantics', () => {
+    const ui = new UiTelemetryService();
+    const shared = createEmptyRequestGenerationTotals();
+
+    const samples = [
+      { ttftMs: 100, generationMs: 50, outputTokens: 20 },
+      { ttftMs: 150, generationMs: 250, outputTokens: 80 },
+      { ttftMs: 80, generationMs: 40, outputTokens: 0 },
+    ];
+
+    for (const [index, sample] of samples.entries()) {
+      const event = new ApiResponseEvent(
+        `resp-${index}`,
+        'qwen3-coder-plus',
+        sample.ttftMs + sample.generationMs,
+        `prompt-${index}`,
+        'openai',
+        {
+          promptTokenCount: 100,
+          candidatesTokenCount: sample.outputTokens,
+          totalTokenCount: 100 + sample.outputTokens,
+        },
+        undefined,
+        undefined,
+        sample.ttftMs,
+        `exec-${index}`,
+        sample.generationMs,
+      );
+      ui.addEvent(
+        {
+          ...event,
+          'event.name': EVENT_API_RESPONSE,
+        } as unknown as UiEvent,
+        'sess-1',
+      );
+      accumulateGenerationTiming(shared, {
+        ttftMs: sample.ttftMs,
+        generationMs: sample.generationMs,
+        throughputOutputTokens: sample.outputTokens,
+        outputSpeedTokens: sample.outputTokens,
+      });
+    }
+
+    const uiGen = ui.getMetricsForSession('sess-1').generation;
+    expect(uiGen).toMatchObject(shared);
+    expect(shared.timedRequests).toBe(3);
+    expect(shared.totalTimedGenerationDurationMs).toBe(340);
+    expect(shared.totalGenerationDurationMs).toBe(250);
+    expect(shared.totalThroughputOutputTokens).toBe(80);
+    expect(shared.totalOutputSpeedTokens).toBe(100);
+    expect(shared.totalOutputSpeedDurationMs).toBe(550);
+
+    const errEvent = new ApiErrorEvent({
+      model: 'qwen3-coder-plus',
+      errorMessage: 'rate limited',
+      durationMs: 100,
+      promptId: 'prompt-err',
+      authType: 'openai',
+      errorType: 'RateLimitError',
+      statusCode: 429,
+    });
+    ui.addEvent(
+      { ...errEvent, 'event.name': EVENT_API_ERROR } as unknown as UiEvent,
+      'sess-1',
+    );
+    expect(classifyRequestFailureKind(429, 'RateLimitError')).toBe('429');
+    expect(classifyRequestFailureKind(undefined, 'TimeoutError')).toBe(
+      'TimeoutError',
+    );
+    expect(classifyRequestFailureKind(undefined, undefined)).toBe('unknown');
+    expect(
+      ui.getMetricsForSession('sess-1').statsModels?.['qwen3-coder-plus']
+        ?.failures?.byKind['429'],
+    ).toBe(1);
+  });
+
+  it('aggregates minutes, turns, retries, compressions, model changes, failures, and timing samples', () => {
+    const baseMinute = 1_700_000_040_000; // aligned to minute boundary
+    const aggregate = aggregatePerRequestTelemetry(
+      [
+        // Out-of-order + duplicate executionId to test sort & dedup
+        makeRecord({
+          executionId: 'exec-retry-ok',
+          promptId: 'p-1',
+          startedAt: baseMinute + 2_000,
+          at: baseMinute + 2_400,
+          durationMs: 400,
+          attempt: 2,
+          inputTokens: 2_000,
+          outputTokens: 120,
+          cachedTokens: 1_500,
+          ttftMs: 100,
+          generationMs: 300,
+        }),
+        makeRecord({
+          executionId: 'exec-1-429',
+          promptId: 'p-1',
+          startedAt: baseMinute + 1_000,
+          at: baseMinute + 1_200,
+          durationMs: 200,
+          outcome: 'error',
+          attempt: 1,
+          errorStatusCode: 429,
+          errorType: 'RateLimitError',
+          inputTokens: undefined,
+          outputTokens: undefined,
+          cachedTokens: undefined,
+          ttftMs: undefined,
+          generationMs: undefined,
+        }),
+        // Cancelled request stays in attempts but not failures or usageHistory
+        makeRecord({
+          executionId: 'exec-cancel',
+          promptId: 'p-cancel',
+          startedAt: baseMinute + 3_000,
+          at: baseMinute + 3_100,
+          durationMs: 100,
+          outcome: 'cancelled',
+          failureReason: 'cancelled',
+          inputTokens: undefined,
+          outputTokens: undefined,
+          cachedTokens: undefined,
+          ttftMs: undefined,
+          generationMs: undefined,
+        }),
+        // Compression attempt (retry + success): counted once in compression, not in turns or contextTokens
+        makeRecord({
+          executionId: 'exec-comp-1',
+          promptId: 'compression-1',
+          source: 'compression',
+          startedAt: baseMinute + 4_000,
+          at: baseMinute + 4_300,
+          durationMs: 300,
+          outcome: 'success',
+          inputTokens: 150,
+          outputTokens: 50,
+          cachedTokens: undefined,
+        }),
+        makeRecord({
+          executionId: 'exec-comp-1-dup-prompt',
+          promptId: 'compression-1',
+          source: 'compression',
+          startedAt: baseMinute + 4_400,
+          at: baseMinute + 4_600,
+          durationMs: 200,
+          outcome: 'success',
+          inputTokens: 150,
+          outputTokens: 50,
+        }),
+        // Second turn with different model and unreported cache
+        makeRecord({
+          executionId: 'exec-turn-2',
+          promptId: 'p-2',
+          model: 'qwen3-max',
+          startedAt: baseMinute + 65_000,
+          at: baseMinute + 65_500,
+          durationMs: 500,
+          inputTokens: 5_000,
+          outputTokens: 200,
+          cachedTokens: undefined,
+          ttftMs: 150,
+          generationMs: 50,
+        }),
+      ],
+      {
+        sessionId: 'sess-1',
+        turnIdByPromptId: new Map([
+          ['p-1', 'turn_1'],
+          ['p-2', 'turn_2'],
+        ]),
+      },
+    );
+
+    expect(aggregate.recordCount).toBe(6);
+    expect(aggregate.truncated).toBe(false);
+    expect(aggregate.attempts.map((a) => a.executionId)).toEqual([
+      'exec-1-429',
+      'exec-retry-ok',
+      'exec-cancel',
+      'exec-comp-1',
+      'exec-comp-1-dup-prompt',
+      'exec-turn-2',
+    ]);
+
+    expect(aggregate.failuresByModel['qwen3-coder-plus']).toEqual({
+      byKind: { '429': 1 },
+      recent: [{ at: baseMinute + 1_200, kind: '429' }],
+    });
+    expect(aggregate.timingSamplesByModel['qwen3-coder-plus']).toHaveLength(1);
+    expect(aggregate.timingSamplesByModel['qwen3-max']).toHaveLength(1);
+    expect(
+      aggregate.generationByModel['qwen3-max']?.totalOutputSpeedTokens,
+    ).toBe(200);
+    expect(
+      aggregate.generationByModel['qwen3-max']?.totalOutputSpeedDurationMs,
+    ).toBe(200);
+
+    expect(aggregate.usageHistory.minutes).toHaveLength(2);
+    expect(aggregate.usageHistory.minutes[0]).toMatchObject({
+      requests: 2,
+      errors: 1,
+      retry: 1,
+      compression: 1,
+      modelChange: 0,
+      contextTokens: 2_000,
+      cacheInput: 2_000,
+      cached: 1_500,
+    });
+    expect(aggregate.usageHistory.minutes[1]).toMatchObject({
+      requests: 1,
+      errors: 0,
+      modelChange: 1,
+      contextTokens: 5_000,
+      cacheInput: 0,
+      cached: 0,
+    });
+    expect(aggregate.usageHistory.turns).toEqual([
+      {
+        turnId: 'turn_1',
+        daemonPromptId: 'turn_1',
+        startMs: baseMinute + 1_000,
+        requests: 2,
+        errors: 1,
+        tools: 0,
+        slowestMs: 400,
+      },
+      {
+        turnId: 'turn_2',
+        daemonPromptId: 'turn_2',
+        startMs: baseMinute + 65_000,
+        requests: 1,
+        errors: 0,
+        tools: 0,
+        slowestMs: 500,
+      },
+    ]);
+  });
+
+  it('caps timing samples, failure samples, and attempts and marks truncation', () => {
+    const records: OtelLlmRequestRecord[] = [];
+    for (let i = 0; i < 6; i++) {
+      records.push(
+        makeRecord({
+          executionId: `ok-${i}`,
+          startedAt: 1_700_000_000_000 + i * 1_000,
+          at: 1_700_000_000_500 + i * 1_000,
+        }),
+      );
+      records.push(
+        makeRecord({
+          executionId: `err-${i}`,
+          startedAt: 1_700_000_000_600 + i * 1_000,
+          at: 1_700_000_000_800 + i * 1_000,
+          outcome: 'error',
+          errorStatusCode: 500,
+          ttftMs: undefined,
+          generationMs: undefined,
+        }),
+      );
+    }
+
+    const aggregate = aggregatePerRequestTelemetry(records, {
+      sessionId: 'sess-1',
+      maxTimingSamples: 3,
+      maxFailureSamples: 2,
+      maxAttempts: 4,
+    });
+
+    expect(aggregate.timingSamplesTruncated).toBe(true);
+    expect(aggregate.timingSamplesByModel['qwen3-coder-plus']).toHaveLength(3);
+    expect(aggregate.failuresByModel['qwen3-coder-plus']?.byKind['500']).toBe(
+      6,
+    );
+    expect(aggregate.failuresByModel['qwen3-coder-plus']?.recent).toHaveLength(
+      2,
+    );
+    expect(aggregate.attempts).toHaveLength(4);
+    expect(aggregate.truncated).toBe(true);
+  });
+});

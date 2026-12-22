@@ -1,0 +1,55 @@
+# Managed Local 基于 OpenTelemetry 的逐请求模型遥测收口（PR 2 / 2）
+
+[English](2026-12-22-managed-otel-per-request-telemetry.md) | [简体中文](2026-12-22-managed-otel-per-request-telemetry.zh-CN.md)
+
+- **状态：** 已实现（拆分方案 PR 2 / 2；承接已合入的 [PR #21300](2026-12-18-managed-per-request-telemetry-parity.zh-CN.md)）
+- **日期：** 2026-12-22
+- **影响范围：** `packages/core`（`telemetry`、`loggingContentGenerator`）、`packages/cli`（`serve`）、`packages/web-shell`（`managed` Usage & Time 与 Trajectory P4）
+- **非目标范围：** 零改动 `packages/managed-agent-server`（Java 控制面/持久化）、零 OpenAPI 契约改动、零核心业务表（`ma_session_record` / `ma_resource` / `ma_resource_ref`）侵入。
+
+## 1. 背景与设计目标
+
+PR #21300 已交付云端多租户与 `managed-local` 共同受益的 O(1) 会话级遥测契约（`statistics.version = 2` 输出速度累加器与权威 `promptCount`）。按照 PR #21300 的架构评审结论，逐请求明细观测（`UsageHistory` 分钟/回合表、200 样本趋势图、50 条失败细分、Trajectory P4 逐请求 Token/Context 曲线与突增洞察）统一基于 OpenTelemetry 收口，不再向 Managed Agent 核心事务库双写：
+
+1. **采集层单一真源（`packages/core`）：** 在现有 `qwen-code.llm_request` OTel Span 上补齐 4 个缺失属性（`execution_id`、`llm_request.source`、`generation_ms`、`first_visible_offset_ms`），并通过 `gen-ai-usage.ts` `outputTokenCount` 统一归一化 `gen_ai.usage.output_tokens`。
+2. **`managed-local` 本地零核心库侵入：** 增加轻量本地 OTel `SpanProcessor`（`LocalSessionLlmSpanProcessor`），仅将 `qwen-code.llm_request` Span 按 `session.id` 分片写入 `<managedDataDir>/telemetry/sessions/<sessionId>.jsonl`；支持多 `SpanProcessor` 与远程 OTLP/outfile 并存；通过 `LocalLlmRecordingSampler` 实现本地全量采样（`SamplingDecision.RECORD`，不改写远程 `SAMPLED` 标志）；单会话有界压缩（1,000 条 / 2 MiB），并在 Turn 与压缩结束时主动刷盘（`forceFlushTraces`）。
+3. **无状态 TS 聚合纯函数共用：** 抽离与 `UiTelemetryService` 共用的 `accumulateGenerationTiming` 和 `classifyRequestFailureKind`，并在纯无状态 `aggregatePerRequestTelemetry` 中直接复用 `UsageHistory`，让本地 Daemon、`managed-local` 与未来云端 OTel/SLS 读面共用同一份口径实现。
+4. **本地读面与 Web Shell 消费：** 仅在本地 Managed 网关持有后端（`localOps && dataDirectory`）时挂载只读 `GET /managed/local/telemetry/sessions/:sessionId`，在 `/managed/boot` 下发 `localTelemetryAvailable: true`，Web Shell 通过可选 `ManagedDiagnosticsProvider.getModelTelemetry` 接入 `ManagedUsageTab` 与 `managed-trajectory`（云端保持无缝回退）。
+
+## 2. Span 属性补齐与本地存储设计
+
+### 2.1 `qwen-code.llm_request` 新增/统一属性
+
+| 属性                         | 语义与来源                                                                    |
+| ---------------------------- | ----------------------------------------------------------------------------- |
+| `execution_id`               | `LoggingContentGenerator` 为每次请求生成的唯一 UUID                           |
+| `llm_request.source`         | 当前 `ModelObservationScope` 的来源（`main` / `compression` / `hook`）        |
+| `generation_ms`              | `loggingStreamWrapper` 计算的非负整数流式生成窗口时长                         |
+| `first_visible_offset_ms`    | 请求开始至首个可见输出的非负整数偏移时长                                      |
+| `gen_ai.usage.output_tokens` | 经 `gen-ai-usage.ts` `outputTokenCount` 归一化（消除 Gemini/OpenAI 统计分叉） |
+
+`gen_ai.usage.cache_read.input_tokens` 仍仅在 `cachedInputTokensReported === true` 时落盘，完整保留「未上报缓存」与「显式上报 0」的语义区分。
+
+### 2.2 本地分片 OTel Exporter 与多 `SpanProcessor` 共存
+
+- **纯本地模式（`telemetry.enabled === false` 且 `managed-local-serve.ts` 传入 `QWEN_MANAGED_LOCAL_TELEMETRY_DIR`）：** 启动极简 `NodeSDK`，使用 `AlwaysOnSampler`、`instrumentations: []`（不注入 HTTP/Undici 补丁）、空日志/指标导出器，仅挂 `[SessionIdSpanProcessor, LocalSessionLlmSpanProcessor]`。
+- **共存模式（`telemetry.enabled === true` 且设置了本地目录）：** 保持外部 OTLP/outfile 的 Span、Log、Metric 导出器与 Instrumentation 原样运行，向 `spanProcessors` 追加 `LocalSessionLlmSpanProcessor`，并用 `LocalLlmRecordingSampler` 包装环境变量配置的采样器（仅对 `qwen-code.llm_request` 将 `NOT_RECORD` 提升为 `RECORD`，不置 `TraceFlags.SAMPLED`，远程采样率完全不受影响）。
+- **Turn 结束刷盘：** `hosted-harness-session/turn.ts`（在终态 `wake()` 之前）与 `hosted-context-compression.ts`（`finally`）调用有界且不抛错的 `forceFlushTraces(500)`。
+- **安全与磁盘边界：** 严格校验 `sessionId` 符合 `^[A-Za-z0-9._-]{1,128}$`（拒绝 `.` / `..`）；目录 `0o700`、文件 `0o600`，读写均带 `O_NOFOLLOW` 拒绝符号链接；单会话超过 1,200 次写入或 2 MiB 时经临时文件原子重命名压缩至最新 1,000 条。
+- **Fast-path 打包隔离：** 读侧 JSONL 解析置于零 OTel 依赖的 `local-session-llm-store.ts`，确保 `managed-local-telemetry.ts` 不会把 `@opentelemetry/*` 拉入 `qwen serve` fast-path bundle。
+
+## 3. 路由归属与 Web Shell 消费
+
+- **路由：** `GET /managed/local/telemetry/sessions/:sessionId`
+  - **归属：** 进程级本地 Managed 网关只读路由（与 `/managed/local/ops/*` 同位挂载于 `managed-local-gateway.ts` 与 `server.ts`，受 bearer 鉴权、Host/CORS 与主监听器 `403` 守卫保护；外部 `--managed-web-config` 网关绝不挂载）。
+  - **语义：** 非法 `sessionId` 返回 `400 invalid_session_id`；缺失文件或符号链接返回空聚合 `200`；响应头带 `Cache-Control: no-store`。
+- **`/managed/boot`：** 仅当 `localOps && dataDirectory` 时下发 `localTelemetryAvailable: true`；`ManagedStandaloneApp` 将其透传给 `createJavaManagedAgentProvider({ enableLocalTelemetry })`。
+- **Usage & Time（`managed-usage-stats.ts` / `ManagedUsageTab.tsx`）：** 在单会话场景（含 `childSessionsIncluded === 0` 的零子会话 rollup）下，用本地 OTel 聚合增强模型 `timingSamples`（上限 200）、`failures`（50 条最近失败 + 全量 `byKind`）与 `usageHistory`（`minutes[]`、`turns[]`）。多子会话子树汇总（`childSessionsIncluded > 0`）绝不混入本会话独享的本地 OTel 数据。
+- **Trajectory P4（`managed-trajectory-stats.ts` / `managed-trajectory.ts`）：** 跨旧页翻页按会话缓存 `getModelTelemetry`，将所有 `main` 逐请求 OTel 记录投影为定位准确的 `_meta.timing` 与 `_meta.usage` 帧（突破 20 条 `recent[]` 窗口，解锁逐请求 Token、`mostTokens` 排行与突增洞察）；云端或历史会话无数据时透明回退至 `statistics.recent[]`。
+
+## 4. 验证与验收标准
+
+- Core 单测覆盖 Span 属性补齐与归一化（`logging-content-generator.otel-attributes.test.ts`）、无状态聚合器与 `UiTelemetryService` / `UsageHistory` 对齐（`request-telemetry-aggregation.test.ts`）、本地 Exporter/采样器/SDK 共存（`local-session-llm-exporter.test.ts`）。
+- CLI 单测覆盖路由门禁、非法 `sessionId`、符号链接拒绝、JSONL 聚合（`managed-local-telemetry.test.ts`）、`/managed/boot`（`managed-local-web.test.ts`）、`process-env-guard.test.ts` 与 `check-serve-fast-path-bundle.js`。
+- Web Shell 单测覆盖 `enableLocalTelemetry` fail-closed 开关、Usage & Time 200 样本/50 失败/`UsageHistory` 增强与多子会话屏蔽、Trajectory P4 25 请求投影与翻页缓存（`managed-otel-telemetry.test.tsx`）。
+- 本机真实全栈 `qwen serve --managed` + 无头 Chromium 验证确认磁盘 JSONL 落盘、`/managed/local/telemetry/sessions/:sessionId` 聚合（含真实 429 重试与手动压缩）、Usage & Time 渲染 `Live history`、Trajectory P4 渲染逐请求 Token 与突增洞察，零 pageerror/5xx。

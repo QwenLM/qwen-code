@@ -27,10 +27,12 @@ import type {
   ManagedAgentCommandOptions,
   ManagedAgentPendingAction,
   ManagedAgentProvider,
+  ManagedAgentRequestOptions,
   ManagedAgentRuntimeState,
   ManagedAgentSessionPhase,
   ManagedAgentSessionSummary,
   ManagedDiagnosticTurnTimingsQuery,
+  ManagedSessionModelTelemetry,
   ManagedTaskCancelOperation,
   ManagedApprovalMode,
   ManagedModelContext,
@@ -46,6 +48,11 @@ export interface JavaManagedAgentProviderOptions
   enableWorkspaceBinding?: boolean;
   /** Set to false when targeting a server that does not mount session-turn-timings/query. Defaults to true. */
   enableTurnTimings?: boolean;
+  /**
+   * Enable local OTel per-request telemetry reads (`/managed/local/telemetry/sessions/:sessionId`).
+   * Advertised via `/managed/boot` (`localTelemetryAvailable: true`) only in local `--managed` mode.
+   */
+  enableLocalTelemetry?: boolean;
   modelPresets?: readonly ManagedModelPreset[];
   /** Acquire a streaming save target during the user gesture, then call openStream. */
   saveArtifact?: ManagedArtifactSave;
@@ -117,6 +124,29 @@ async function settleActionResponse(
   throw new Error(
     `Managed Agent approval answer not confirmed yet (operation ${current.operationId} is ${current.status})`,
   );
+}
+
+function parseManagedSessionModelTelemetry(
+  raw: unknown,
+  expectedSessionId: string,
+): ManagedSessionModelTelemetry | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const body = raw as Record<string, unknown>;
+  if (
+    body['schemaVersion'] !== 1 ||
+    body['sessionId'] !== expectedSessionId ||
+    typeof body['recordCount'] !== 'number' ||
+    !Array.isArray(body['attempts']) ||
+    !body['timingSamplesByModel'] ||
+    typeof body['timingSamplesByModel'] !== 'object' ||
+    !body['failuresByModel'] ||
+    typeof body['failuresByModel'] !== 'object' ||
+    !body['usageHistory'] ||
+    typeof body['usageHistory'] !== 'object'
+  ) {
+    return undefined;
+  }
+  return raw as ManagedSessionModelTelemetry;
 }
 
 export function createJavaManagedAgentProvider(
@@ -598,6 +628,39 @@ export function createJavaManagedAgentProvider(
           sessionId,
         );
       },
+      ...(options.enableLocalTelemetry
+        ? {
+            async getModelTelemetry(
+              sessionId: string,
+              request: ManagedAgentRequestOptions,
+            ): Promise<ManagedSessionModelTelemetry | undefined> {
+              const baseUrl = options.baseUrl.replace(/\/+$/, '');
+              const url = `${baseUrl}/managed/local/telemetry/sessions/${encodeURIComponent(sessionId)}`;
+              const requester = options.fetch ?? fetch;
+              const headers = new Headers(
+                options.getHeaders ? await options.getHeaders() : undefined,
+              );
+              headers.set('Accept', 'application/json');
+              try {
+                const response = await requester(url, {
+                  method: 'GET',
+                  headers,
+                  ...(options.credentials
+                    ? { credentials: options.credentials }
+                    : {}),
+                  signal: request.signal,
+                });
+                if (!response.ok) return undefined;
+                return parseManagedSessionModelTelemetry(
+                  await response.json(),
+                  sessionId,
+                );
+              } catch {
+                return undefined;
+              }
+            },
+          }
+        : {}),
     },
     tasks: {
       list: (sessionId, request) =>
