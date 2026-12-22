@@ -239,9 +239,16 @@ For raw protocol inspection, subscribe to the SSE stream directly (`routes/sse-e
 qwen serve
    |
    v (process)
-packages/cli/index.ts              main()
+packages/cli/index.ts              runCliEntryPoint()
    |
    v
+packages/cli/src/cli.ts            runCliEntry()
+   |
+   v
+packages/serve/src/fast-path.ts    tryRunServeFastPath() -> parseServeFastPathArgs()
+   |  `- default: call runQwenServe() directly, skipping yargs
+   |
+   v (only if tryRunServeFastPath() returns false)
 llm.tsx                         main() - parseArguments()
    |
    v (yargs assembly)
