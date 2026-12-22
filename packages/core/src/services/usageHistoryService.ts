@@ -2809,6 +2809,10 @@ async function rebuildFromSessionJsonl(
         keepExecutionIdSessions.has(sessionId) ||
         (cachedSessionId !== undefined &&
           keepExecutionIdSessions.has(cachedSessionId));
+      // Cache hits are classified before the beforeMs skip: isReplayCacheHit
+      // already validates beforeMs bounds, and the JS replay reuses the cached
+      // summary for those files, so they belong in `cached` rather than being
+      // counted as newly scanned.
       if (
         isReplayCacheHit(
           filePath,

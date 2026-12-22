@@ -54,11 +54,16 @@ export function useDaemonUsageDashboard(
   options: DaemonUsageDashboardOptions = {},
 ) {
   const { range, date, heatmapDays, ...resourceOptions } = options;
+  const queryKey = `${range}:${date ?? ''}`;
   const workspaceActions = useDaemonWorkspaceActions();
   const forceRefreshRef = useRef(false);
   const unsupportedActionsRef = useRef<WeakSet<object>>(new WeakSet());
-  const [progress, setProgress] = useState<
-    DaemonUsageDashboardProgress | undefined
+  const [progressEntry, setProgressEntry] = useState<
+    | {
+        queryKey: string;
+        progress: DaemonUsageDashboardProgress;
+      }
+    | undefined
   >(undefined);
   const load = useCallback(() => {
     const refresh = forceRefreshRef.current;
@@ -77,7 +82,7 @@ export function useDaemonUsageDashboard(
   } = useDaemonResource(load, resourceOptions);
 
   useEffect(() => {
-    setProgress(undefined);
+    setProgressEntry(undefined);
     const pollAction = workspaceActions.loadUsageDashboardProgress;
     if (
       !rest.loading ||
@@ -106,7 +111,7 @@ export function useDaemonUsageDashboard(
         const res = await pollAction({ signal: controller.signal });
         if (cancelled) return;
         if (res.active && res.progress) {
-          setProgress(res.progress);
+          setProgressEntry({ queryKey, progress: res.progress });
         }
       } catch (err) {
         if (cancelled) return;
@@ -125,7 +130,9 @@ export function useDaemonUsageDashboard(
       if (timer !== undefined) clearTimeout(timer);
       controller?.abort();
     };
-  }, [rest.loading, workspaceActions, range, date]);
+  }, [rest.loading, workspaceActions, range, date, queryKey]);
+  const progress =
+    progressEntry?.queryKey === queryKey ? progressEntry.progress : undefined;
 
   const runWithRefresh = useCallback(
     <T>(runner: () => T, reloadOptions?: UsageDashboardReloadOptions): T => {

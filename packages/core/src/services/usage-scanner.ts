@@ -1785,6 +1785,7 @@ export async function discoverAndSummarizeUsageWithRust(
     const dirErrors: Array<{ readonly dir: string; readonly error: string }> =
       [];
     let expectedDiscovered = -1;
+    let invalidPlanCount = 0;
     let timedOut = false;
 
     const child =
@@ -1838,6 +1839,7 @@ export async function discoverAndSummarizeUsageWithRust(
     type UsageDiscoverRecord =
       | { kind: 'dir_err'; dir: string; error: string }
       | { kind: 'plan'; discovered: number; toScan: number }
+      | { kind: 'invalid_plan' }
       | { kind: 'entry'; idx: number; entry: RustUsageDiscoveredEntry };
 
     const parseDiscoverFrame = (
@@ -1884,13 +1886,19 @@ export async function discoverAndSummarizeUsageWithRust(
           Number.isSafeInteger(toScan) &&
           toScan >= 0 &&
           toScan <= discovered;
+        // A malformed plan frame only disables the exact denominator; it must
+        // never fail protocol and discard an otherwise healthy native pass.
         return valid
           ? {
               kind: 'record',
               key: 'plan',
               record: { kind: 'plan', discovered, toScan },
             }
-          : undefined;
+          : {
+              kind: 'record',
+              key: `invalid_plan:${invalidPlanCount++}`,
+              record: { kind: 'invalid_plan' },
+            };
       }
       if (type === 'dir_err') {
         if (typeof obj['dir'] !== 'string' || typeof obj['err'] !== 'string') {
@@ -2038,6 +2046,9 @@ export async function discoverAndSummarizeUsageWithRust(
           plannedTotal = record.toScan;
           discoveryPhase = 'scanning';
           emitDiscoveryProgress();
+          return;
+        }
+        if (record.kind === 'invalid_plan') {
           return;
         }
         entriesByIdx.set(record.idx, record.entry);

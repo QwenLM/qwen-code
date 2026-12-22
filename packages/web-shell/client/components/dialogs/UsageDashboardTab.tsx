@@ -229,8 +229,6 @@ function useLoadingElapsedSeconds(
   queryKey: string,
 ): number {
   const startedAtRef = useRef<number | null>(null);
-  const latestServerElapsedRef = useRef(serverElapsedMs);
-  latestServerElapsedRef.current = serverElapsedMs;
   const [elapsedSec, setElapsedSec] = useState(0);
 
   useEffect(() => {
@@ -239,12 +237,8 @@ function useLoadingElapsedSeconds(
       setElapsedSec(0);
       return;
     }
-    const now = Date.now();
-    const latestServer = latestServerElapsedRef.current;
-    const initialElapsed =
-      latestServer !== undefined && latestServer > 0 ? latestServer : 0;
-    startedAtRef.current = now - initialElapsed;
-    setElapsedSec(Math.floor(initialElapsed / 1000));
+    startedAtRef.current = Date.now();
+    setElapsedSec(0);
     const timer = setInterval(() => {
       if (startedAtRef.current === null) return;
       setElapsedSec(
@@ -263,7 +257,7 @@ function useLoadingElapsedSeconds(
       startedAtRef.current = serverOrigin;
     }
     setElapsedSec((prev) => Math.max(prev, Math.floor(serverElapsedMs / 1000)));
-  }, [loading, serverElapsedMs]);
+  }, [loading, serverElapsedMs, queryKey]);
 
   return elapsedSec;
 }

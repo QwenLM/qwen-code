@@ -4,10 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { type ChildProcess } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { PassThrough } from 'node:stream';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createHistoryScanProgressTracker,
   createMultiRootScanProgressTracker,
@@ -17,6 +20,9 @@ import type { UsageHistoryScanProgress } from './usageHistoryService.js';
 import { loadUsageDashboardSources } from './usage-dashboard-service.js';
 import {
   discoverAndSummarizeUsageWithRust,
+  resetUsageScannerForTesting,
+  setUsageScannerBinaryResolverForTesting,
+  setUsageScannerSpawnForTesting,
   type RustUsageDiscoveryProgress,
 } from './usage-scanner.js';
 
@@ -317,5 +323,82 @@ describe('Rust --projects-dir plan frame and loadUsageDashboardSources progress'
       completedRoots: 2,
       totalRoots: 2,
     });
+  });
+});
+
+describe('Rust discovery plan-frame resilience', () => {
+  afterEach(() => {
+    setUsageScannerSpawnForTesting(undefined);
+    setUsageScannerBinaryResolverForTesting(undefined);
+    resetUsageScannerForTesting();
+  });
+
+  it('ignores a malformed plan frame and keeps native discovery results instead of failing the protocol', async () => {
+    const root = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-plan-malformed-'),
+    );
+    try {
+      const projectsDir = path.join(root, 'projects');
+      const chatsDir = path.join(projectsDir, 'proj-a', 'chats');
+      await fs.mkdir(chatsDir, { recursive: true });
+      const filePath = path.join(chatsDir, 's1.jsonl');
+      await fs.writeFile(filePath, makeTranscriptLines('s1', '/w'), 'utf8');
+      const st = await fs.stat(filePath);
+
+      setUsageScannerBinaryResolverForTesting(() => '/fake/qwen-session-scan');
+      const fakeSpawn = vi.fn(() => {
+        const emitter = new EventEmitter() as ChildProcess &
+          EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: ReturnType<typeof vi.fn>;
+          };
+        emitter.stdin = new PassThrough();
+        emitter.stdout = new PassThrough();
+        emitter.stderr = new PassThrough();
+        emitter.kill = vi.fn();
+        queueMicrotask(() => {
+          emitter.stdout.write(
+            '{"version":1,"type":"header","op":"summarize-usage"}\n',
+          );
+          emitter.stdout.write('{"type":"plan","discovered":1}\n');
+          emitter.stdout.write(
+            `${JSON.stringify({
+              type: 'disc',
+              idx: 0,
+              st: 'unchanged',
+              path: filePath,
+              reg: true,
+              size: st.size,
+              mtimeMs: st.mtimeMs,
+              ms: 0,
+              mn: 0,
+            })}\n`,
+          );
+          emitter.stdout.write('{"type":"done","discovered":1}\n');
+          emitter.stdout.end();
+          setImmediate(() => emitter.emit('close', 0, null));
+        });
+        return emitter;
+      });
+      setUsageScannerSpawnForTesting(
+        fakeSpawn as unknown as typeof import('node:child_process').spawn,
+      );
+
+      const events: RustUsageDiscoveryProgress[] = [];
+      const result = await discoverAndSummarizeUsageWithRust({
+        projectsDir,
+        onProgress: (p) => events.push(p),
+      });
+
+      expect(result).not.toBeNull();
+      expect(result?.entries).toHaveLength(1);
+      expect(result?.entries[0]?.kind).toBe('unchanged');
+      expect(events.length).toBeGreaterThan(0);
+      expect(events.every((e) => e.totalFiles === undefined)).toBe(true);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });
