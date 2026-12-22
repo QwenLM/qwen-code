@@ -23,8 +23,10 @@ import { openManagedLocalState } from './managed-local-state.js';
 import {
   archiveAndResetManagedLocalDatabase,
   captureLogOffset,
+  checkManagedLocalMySqlRestartCompatibility,
   computeRuntimeFileFingerprint,
   diagnoseManagedLocalStartupFailure,
+  inspectManagedLocalStorageState,
   listManagedLocalBackups,
   prepareManagedLocalStorageForStartup,
   readManagedLocalStorageMeta,
@@ -997,6 +999,67 @@ describe.skipIf(process.platform === 'win32')(
       await expect(
         stat(path.join(directory, 'storage-meta.json')),
       ).rejects.toThrow();
+    });
+
+    it('reads storage-meta.json with no-follow/size bounds and checks MySQL compatibility from one snapshot', async () => {
+      temporary = await mkdtemp(
+        path.join(os.tmpdir(), 'managed-local-meta-bounds-'),
+      );
+      const directory = path.join(temporary, 'data');
+      await mkdir(directory, { mode: 0o700 });
+      const metaPath = path.join(directory, 'storage-meta.json');
+
+      const externalMeta = path.join(temporary, 'external-meta.json');
+      await writeFile(externalMeta, '{"schemaVersion":1}', { mode: 0o600 });
+      await symlink(externalMeta, metaPath);
+      await expect(readManagedLocalStorageMeta(directory)).rejects.toThrow(
+        /symbolic links/u,
+      );
+      await rm(metaPath, { force: true });
+
+      await mkdir(metaPath, { mode: 0o700 });
+      await expect(readManagedLocalStorageMeta(directory)).rejects.toThrow(
+        /regular file/u,
+      );
+      await rm(metaPath, { recursive: true, force: true });
+
+      await writeFile(
+        metaPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          databaseEngine: 'mysql',
+          databaseTarget: 'mysql://127.0.0.1:3306/qwen_single_read',
+          pad: 'x'.repeat(70 * 1024),
+        }),
+        { mode: 0o600 },
+      );
+      expect(await readManagedLocalStorageMeta(directory)).toEqual({
+        meta: undefined,
+        corrupt: true,
+      });
+
+      const target = 'mysql://127.0.0.1:3306/qwen_single_read';
+      await writeFile(
+        metaPath,
+        JSON.stringify({
+          schemaVersion: 1,
+          databaseEngine: 'mysql',
+          databaseTarget: target,
+        }),
+        { mode: 0o600 },
+      );
+      const snapshot = await inspectManagedLocalStorageState(directory);
+      expect(snapshot?.binding).toEqual({ engine: 'mysql', target });
+      await rm(directory, { recursive: true, force: true });
+      expect(() =>
+        checkManagedLocalMySqlRestartCompatibility(snapshot!, target),
+      ).not.toThrow();
+      expect(() =>
+        checkManagedLocalMySqlRestartCompatibility(
+          snapshot!,
+          'mysql://127.0.0.1:3306/other_db',
+        ),
+      ).toThrow(/bound to MySQL database/u);
     });
   },
 );

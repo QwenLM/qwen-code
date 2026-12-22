@@ -29,10 +29,9 @@ import {
 } from '../serve/daemon-identity.js';
 import { isLoopbackBind } from '../serve/loopback-binds.js';
 import {
-  STORAGE_META_FILE,
   checkManagedLocalMySqlRestartCompatibility,
-  inspectManagedLocalDataDirectory,
-  parseManagedLocalStorageMeta,
+  inspectManagedLocalStorageState,
+  type ManagedLocalStorageState,
 } from '../serve/managed-local-storage-doctor.js';
 import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
@@ -232,7 +231,6 @@ export function validateManagedDatabaseCliOptions(
   argv: ManagedDatabaseCliOptionInput,
   options: {
     requireManaged: boolean;
-    notManagedMessage?: (flag: string) => string;
     cwd?: string;
   },
 ): { ok: true; value: ValidatedManagedDatabaseCliOptions } | { error: string } {
@@ -251,11 +249,7 @@ export function validateManagedDatabaseCliOptions(
   if (!options.requireManaged) {
     const firstFlag = hasAnyManagedDatabaseCliOption(argv);
     if (firstFlag) {
-      return {
-        error:
-          options.notManagedMessage?.(firstFlag) ??
-          `${firstFlag} requires --managed.`,
-      };
+      return { error: `${firstFlag} requires --managed.` };
     }
     return { ok: true, value: {} };
   }
@@ -976,62 +970,10 @@ export function buildManagedLocalRestartPlan(
   };
 }
 
-const MAX_STORAGE_META_READ_BYTES = 64 * 1024;
-
 interface ExpectedManagedDatabaseBinding {
   engine: DaemonDiscoveryManagedLocalDatabaseEngine;
   target?: string;
   passwordProtected?: boolean;
-}
-
-async function readExpectedDatabaseBindingFromDataDir(
-  realDataDir: string,
-): Promise<ExpectedManagedDatabaseBinding | undefined> {
-  const metaPath = path.join(realDataDir, STORAGE_META_FILE);
-  let metaCorrupt = false;
-  try {
-    const opened = await openNoFollowRegularFile(metaPath);
-    if (opened.ok) {
-      try {
-        if (opened.stat.size <= MAX_STORAGE_META_READ_BYTES) {
-          const meta = parseManagedLocalStorageMeta(
-            JSON.parse(await opened.handle.readFile({ encoding: 'utf8' })),
-          );
-          if (!meta) {
-            metaCorrupt = true;
-          } else if (meta.databaseEngine === 'mysql') {
-            const target = meta.databaseTarget?.trim() || undefined;
-            return { engine: 'mysql', ...(target ? { target } : {}) };
-          } else if (meta.databaseEngine === 'h2') {
-            return { engine: 'h2' };
-          }
-        } else {
-          metaCorrupt = true;
-        }
-      } finally {
-        await opened.handle.close().catch(() => {});
-      }
-    } else if (opened.kind === 'refused') {
-      metaCorrupt = true;
-    }
-  } catch {
-    metaCorrupt = true;
-  }
-  try {
-    const h2File = path.join(realDataDir, 'database', 'managed.mv.db');
-    const h2Stat = await fsp.lstat(h2File);
-    if (!h2Stat.isSymbolicLink() && h2Stat.isFile()) {
-      return { engine: 'h2' };
-    }
-  } catch {
-    // No legacy H2 file present.
-  }
-  if (metaCorrupt) {
-    throw new Error(
-      `Managed local storage metadata (${metaPath}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
-    );
-  }
-  return undefined;
 }
 
 function hasAnyManagedDatabaseEnvVar(
@@ -1071,8 +1013,7 @@ export async function validateManagedLocalRestartDatabase(
         }
       : undefined;
   const dataDirectory = managedLocal.dataDirectory;
-  let canonicalDataDirectory: string | undefined;
-  let diskExpected: ExpectedManagedDatabaseBinding | undefined;
+  let storageState: ManagedLocalStorageState | undefined;
   if (dataDirectory !== undefined) {
     if (
       !dataDirectory ||
@@ -1083,14 +1024,9 @@ export async function validateManagedLocalRestartDatabase(
         `managed-local daemon on port ${record.port} records an invalid data directory ${JSON.stringify(dataDirectory)}; inspect the daemon discovery record before restarting.`,
       );
     }
-    canonicalDataDirectory =
-      await inspectManagedLocalDataDirectory(dataDirectory);
-    if (canonicalDataDirectory) {
-      diskExpected = await readExpectedDatabaseBindingFromDataDir(
-        canonicalDataDirectory,
-      );
-    }
+    storageState = await inspectManagedLocalStorageState(dataDirectory);
   }
+  const diskExpected = storageState?.binding;
   if (liveExpected && diskExpected) {
     if (liveExpected.engine !== diskExpected.engine) {
       throw new Error(
@@ -1147,7 +1083,7 @@ export async function validateManagedLocalRestartDatabase(
         `configured MySQL target "${resolved.displayTarget}" does not match port ${record.port}'s bound target "${expected.target}".`,
       );
     }
-    if (expected.passwordProtected && resolved.password.length === 0) {
+    if (liveExpected?.passwordProtected && resolved.password.length === 0) {
       throw new Error(
         `managed-local daemon on port ${record.port} is password-protected; restarting requires a non-empty MySQL password via --managed-db-password, --managed-db-password-file, ${MANAGED_LOCAL_DB_PASSWORD_ENV}, ${MANAGED_LOCAL_DB_PASSWORD_FILE_ENV}, or managed.database settings.`,
       );
@@ -1161,11 +1097,8 @@ export async function validateManagedLocalRestartDatabase(
         `managed-local daemon on port ${record.port} is recorded as MySQL-backed (${expected.target}) only on disk, with no record of whether it used a password, and no MySQL password was configured for this restart. Provide the password via --managed-db-password, --managed-db-password-file, ${MANAGED_LOCAL_DB_PASSWORD_ENV}, ${MANAGED_LOCAL_DB_PASSWORD_FILE_ENV}, or managed.database settings; if the MySQL account intentionally has no password, pass an explicit empty password source such as --managed-db-password "" or ${MANAGED_LOCAL_DB_PASSWORD_ENV}="".`,
       );
     }
-    if (canonicalDataDirectory) {
-      await checkManagedLocalMySqlRestartCompatibility(
-        canonicalDataDirectory,
-        expected.target,
-      );
+    if (storageState) {
+      checkManagedLocalMySqlRestartCompatibility(storageState, expected.target);
     }
     return;
   }

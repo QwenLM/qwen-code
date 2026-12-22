@@ -5,7 +5,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
+import { constants as fsConstants, createReadStream } from 'node:fs';
 import {
   chmod,
   copyFile,
@@ -32,6 +32,7 @@ const BACKUP_MANIFEST_FILE = 'backup-manifest.json';
 const DEFAULT_MAX_PRE_UPGRADE_BACKUPS = 5;
 const MAX_DIAGNOSTIC_LOG_BYTES = 64 * 1024;
 const MAX_CONTROL_FILE_BYTES = 16 * 1024;
+const MAX_STORAGE_META_BYTES = 64 * 1024;
 
 const DISPLACED_DB_DIR_NAME_PATTERN = /^\.tmp-displaced-db-[a-zA-Z0-9-]+$/u;
 
@@ -507,23 +508,78 @@ export function parseManagedLocalStorageMeta(
   return meta;
 }
 
+export interface ManagedLocalStorageState {
+  canonicalDataDirectory: string;
+  meta?: ManagedLocalStorageMeta;
+  corrupt: boolean;
+  dbFiles: readonly string[];
+  binding?: { engine: 'h2' | 'mysql'; target?: string };
+}
+
+function corruptMetadataWithoutH2Error(canonicalDir: string): Error {
+  return new Error(
+    `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
+  );
+}
+
 export async function readManagedLocalStorageMeta(
   dataDirectory: string,
 ): Promise<{ meta?: ManagedLocalStorageMeta; corrupt: boolean }> {
   const metaPath = path.join(dataDirectory, STORAGE_META_FILE);
-  const exists = await assertNotSymlinkIfExists(metaPath);
-  if (!exists) {
-    return { meta: undefined, corrupt: false };
+  const missing = { meta: undefined, corrupt: false };
+  const corrupt = { meta: undefined, corrupt: true };
+  const symlinkErr = () =>
+    new Error(`Managed local storage refuses symbolic links: ${metaPath}`);
+  const regularErr = () =>
+    new Error(
+      `Managed local storage metadata must be a regular file: ${metaPath}`,
+    );
+  let preInfo;
+  try {
+    preInfo = await lstat(metaPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missing;
+    throw error;
+  }
+  if (preInfo.isSymbolicLink()) throw symlinkErr();
+  if (!preInfo.isFile()) throw regularErr();
+
+  let handle;
+  try {
+    const flags =
+      fsConstants.O_RDONLY |
+      (fsConstants.O_NOFOLLOW ?? 0) |
+      (fsConstants.O_NONBLOCK ?? 0);
+    handle = await open(metaPath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT') return missing;
+    if (code === 'ELOOP') throw symlinkErr();
+    if (code === 'EISDIR' || code === 'ENXIO') throw regularErr();
+    return corrupt;
   }
   try {
-    const parsed = JSON.parse(await readFile(metaPath, 'utf8'));
-    const meta = parseManagedLocalStorageMeta(parsed);
-    if (!meta) {
-      return { meta: undefined, corrupt: true };
+    const info = await handle.stat();
+    if (!info.isFile()) throw regularErr();
+    if (info.size > MAX_STORAGE_META_BYTES) return corrupt;
+    const buf = Buffer.alloc(MAX_STORAGE_META_BYTES + 1);
+    let offset = 0;
+    try {
+      while (offset < buf.length) {
+        const res = await handle.read(buf, offset, buf.length - offset, offset);
+        if (res.bytesRead === 0) break;
+        offset += res.bytesRead;
+      }
+      if (offset > MAX_STORAGE_META_BYTES) return corrupt;
+      const meta = parseManagedLocalStorageMeta(
+        JSON.parse(buf.subarray(0, offset).toString('utf8')),
+      );
+      return meta ? { meta, corrupt: false } : corrupt;
+    } catch {
+      return corrupt;
     }
-    return { meta, corrupt: false };
-  } catch {
-    return { meta: undefined, corrupt: true };
+  } finally {
+    await handle.close().catch(() => {});
   }
 }
 
@@ -1026,9 +1082,7 @@ async function checkInterruptedDatabaseSwap(
     );
   }
   if (dbFiles.length === 0 && corruptMetadata) {
-    throw new Error(
-      `Managed local storage metadata (${path.join(canonicalDir, STORAGE_META_FILE)}) is corrupt and no embedded H2 database files exist to establish ownership; inspect or choose a fresh --managed-data-dir.`,
-    );
+    throw corruptMetadataWithoutH2Error(canonicalDir);
   }
   if (dbFiles.length > 0) {
     for (const stale of displaced) {
@@ -1238,18 +1292,39 @@ function assertManagedLocalMySqlStorageCompatible(
   }
 }
 
-export async function checkManagedLocalMySqlRestartCompatibility(
+export async function inspectManagedLocalStorageState(
   dataDirectory: string,
-  databaseTarget: string,
-): Promise<void> {
-  const canonical = await resolveSafeDataDirectory(dataDirectory);
+): Promise<ManagedLocalStorageState | undefined> {
+  const canonical = await inspectManagedLocalDataDirectory(dataDirectory);
+  if (!canonical) return undefined;
   const dbFiles = await listDatabaseRegularFiles(canonical);
   const { meta, corrupt } = await readManagedLocalStorageMeta(canonical);
-  assertManagedLocalMySqlStorageCompatible(
-    canonical,
-    dbFiles,
-    meta,
+  const target = meta?.databaseTarget?.trim() || undefined;
+  const binding: ManagedLocalStorageState['binding'] =
+    meta?.databaseEngine === 'mysql'
+      ? { engine: 'mysql', ...(target ? { target } : {}) }
+      : meta?.databaseEngine === 'h2' || dbFiles.length > 0
+        ? { engine: 'h2' }
+        : undefined;
+  if (!binding && corrupt) throw corruptMetadataWithoutH2Error(canonical);
+  return {
+    canonicalDataDirectory: canonical,
+    ...(meta ? { meta } : {}),
     corrupt,
+    dbFiles,
+    ...(binding ? { binding } : {}),
+  };
+}
+
+export function checkManagedLocalMySqlRestartCompatibility(
+  state: ManagedLocalStorageState,
+  databaseTarget: string,
+): void {
+  assertManagedLocalMySqlStorageCompatible(
+    state.canonicalDataDirectory,
+    state.dbFiles,
+    state.meta,
+    state.corrupt,
     databaseTarget,
   );
 }
