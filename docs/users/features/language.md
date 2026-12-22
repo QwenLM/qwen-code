@@ -33,6 +33,7 @@ Use the `/language ui` command:
 /language ui ko-KR    # Korean
 /language ui pt-BR    # Portuguese (Brazil)
 /language ui fr-FR    # French
+/language ui es-ES    # Spanish
 /language ui ca-ES    # Catalan
 ```
 
@@ -47,6 +48,7 @@ Aliases are also supported:
 /language ui ko       # Korean
 /language ui pt       # Portuguese
 /language ui fr       # French
+/language ui es       # Spanish
 /language ui ca       # Catalan
 ```
 
@@ -81,6 +83,7 @@ On first startup, if no `output-language.md` file exists, Qwen Code automaticall
 - System locale `ko` creates a rule for Korean responses
 - System locale `pt` creates a rule for Portuguese responses
 - System locale `fr` creates a rule for French responses
+- System locale `es` creates a rule for Spanish responses
 - System locale `ca` creates a rule for Catalan responses
 
 ### Manual Setting
@@ -149,7 +152,7 @@ This influences auto-detection on first startup (if you haven’t set a UI langu
 
 For UI translations, you can create custom language packs in `~/.qwen/locales/`:
 
-- Example: `~/.qwen/locales/es.js` for Spanish
+- Example: `~/.qwen/locales/it.js` for Italian
 - Example: `~/.qwen/locales/fr.js` for French
 
 User directory takes precedence over built-in translations.
@@ -185,10 +188,10 @@ The `check-i18n` script (run in CI via `npm run check-i18n`) will fail the build
 ### Language Pack Format
 
 ```javascript
-// ~/.qwen/locales/es.js
+// ~/.qwen/locales/it.js
 export default {
-  Hello: 'Hola',
-  Settings: 'Configuracion',
+  Hello: 'Ciao',
+  Settings: 'Impostazioni',
   // ... more translations
 };
 ```
