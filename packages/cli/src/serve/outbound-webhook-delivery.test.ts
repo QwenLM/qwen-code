@@ -10,20 +10,25 @@ import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
-import { getPlugin } from '../commands/channel/channel-registry.js';
+import { getPlugin } from '@qwen-code/serve/support/commands/channel/channel-registry.js';
 import {
   runChannelDaemonWorker,
   type ChannelDaemonWorkerHandle,
 } from '../commands/channel/daemon-worker.js';
-import { resetHomeEnvBootstrapForTesting } from '../config/settings.js';
+import { resetHomeEnvBootstrapForTesting } from '@qwen-code/settings/config/settings.js';
 import { ChannelDeliveryAuthorizationStore } from './channel-delivery-authorization.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
 import { createBoundChannelDeliveryHandler } from './run-qwen-serve.js';
 
-vi.mock('../commands/channel/runtime.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../commands/channel/runtime.js')>()),
-  loadChannelsFromExtensions: async () => 0,
-}));
+vi.mock(
+  '@qwen-code/serve/support/commands/channel/runtime.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/serve/support/commands/channel/runtime.js')
+    >()),
+    loadChannelsFromExtensions: async () => 0,
+  }),
+);
 
 afterEach(() => {
   vi.unstubAllGlobals();

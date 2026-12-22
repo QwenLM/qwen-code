@@ -5,13 +5,14 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { tokenPlanProvider, type Config } from '@qwen-code/qwen-code-core';
+import type { Config } from '@qwen-code/qwen-code-core';
+import { tokenPlanProvider } from '@qwen-code/qwen-code-core/providers/all-providers.js';
 import { type CommandContext } from './types.js';
 import { effortCommand } from './effort-command.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
 // t() returns the key verbatim so assertions can match on the key text.
-vi.mock('../../i18n/index.js', () => ({
+vi.mock('@qwen-code/serve/support/i18n/index.js', () => ({
   t: vi.fn((key: string) => key),
 }));
 
@@ -35,6 +36,7 @@ describe('effortCommand', () => {
         config: {
           getReasoningEffort,
           setReasoningEffort,
+          getModelPreferenceKey: () => undefined,
           getReasoningEffortOverride: vi.fn().mockReturnValue(undefined),
         } as unknown as Config,
         settings: {
@@ -140,6 +142,33 @@ describe('effortCommand', () => {
       'high',
     );
     expect(res).toMatchObject({ messageType: 'info' });
+  });
+
+  it('persists effort for the active model route when preferences are enabled', async () => {
+    const route = 'openai/model.v2';
+    const settings = context.services.settings!;
+    const preferences = { [route]: { reasoning: { effort: 'high' } } };
+    const setModelPreferences = vi.fn();
+    Object.assign(settings, {
+      forScope: () => ({ settings: {} }),
+      merged: { model: { preferences } },
+    });
+    Object.assign(context.services.config!, {
+      getModelPreferenceKey: () => route,
+      setModelPreferences,
+    });
+
+    await effortCommand.action!(context, 'high');
+
+    expect(setValue).toHaveBeenCalledWith(
+      expect.anything(),
+      ['model', 'preferences', route, 'reasoning', 'effort'],
+      'high',
+      undefined,
+      { throwOnWriteFailure: true },
+    );
+    expect(setModelPreferences).toHaveBeenCalledWith(preferences, 'reasoning');
+    expect(setReasoningEffort).not.toHaveBeenCalled();
   });
 
   it('keeps a valid tier session-local when persistence is disabled', async () => {

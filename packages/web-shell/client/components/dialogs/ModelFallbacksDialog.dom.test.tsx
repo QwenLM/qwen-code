@@ -58,12 +58,16 @@ function options(container: HTMLElement): HTMLButtonElement[] {
   );
 }
 
-function clickConfirm(container: HTMLElement): void {
-  const confirm = Array.from(
+function buttonByText(container: HTMLElement, text: string): HTMLButtonElement {
+  const match = Array.from(
     container.querySelectorAll<HTMLButtonElement>('button'),
-  ).find((b) => b.textContent?.trim() === 'Confirm');
-  if (!confirm) throw new Error('Confirm button not found');
-  act(() => confirm.click());
+  ).find((b) => b.textContent?.trim() === text);
+  if (!match) throw new Error(`${text} button not found`);
+  return match;
+}
+
+function clickConfirm(container: HTMLElement): void {
+  act(() => buttonByText(container, 'Confirm').click());
 }
 
 describe('ModelFallbacksDialog', () => {
@@ -135,11 +139,7 @@ describe('ModelFallbacksDialog', () => {
 
   it('invokes onClose when Cancel is clicked', () => {
     const { container, props } = renderDialog();
-    const cancel = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.textContent?.trim() === 'Cancel');
-    if (!cancel) throw new Error('Cancel button not found');
-    act(() => cancel.click());
+    act(() => buttonByText(container, 'Cancel').click());
     expect(props.onClose).toHaveBeenCalledTimes(1);
     expect(props.onConfirm).not.toHaveBeenCalled();
   });
@@ -151,5 +151,205 @@ describe('ModelFallbacksDialog', () => {
     expect(group?.getAttribute('aria-label')).toBe('Model Fallbacks');
     // The option buttons live inside the group.
     expect(group?.querySelectorAll('button[aria-pressed]').length).toBe(4);
+  });
+
+  it('shows a loading state instead of the empty state and blocks Confirm while the catalog loads', () => {
+    const { container, props } = renderDialog({ models: [], loading: true });
+    const confirm = buttonByText(container, 'Confirm');
+    expect(confirm.disabled).toBe(true);
+    expect(container.textContent).toContain('Loading models…');
+    expect(container.textContent).not.toContain('No selectable models.');
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('keeps retained rows visible during a background refresh instead of claiming no models', () => {
+    const { container } = renderDialog({ loading: true });
+    // useDaemonResource retains data while reloading, so rows stay populated.
+    expect(container.querySelectorAll('button[aria-pressed]').length).toBe(4);
+    expect(container.textContent).not.toContain('Loading models…');
+    expect(container.textContent).not.toContain('No selectable models.');
+    expect(
+      container.querySelector('[role="group"]')?.getAttribute('aria-busy'),
+    ).toBe('true');
+    expect(buttonByText(container, 'Confirm').disabled).toBe(true);
+  });
+
+  it('explains why Confirm is blocked after a refresh fails with retained rows', () => {
+    const { container, props } = renderDialog({
+      error: new Error('refresh failed'),
+    });
+    expect(options(container)).toHaveLength(4);
+    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+      'refresh failed',
+    );
+    expect(container.textContent).not.toContain('No selectable models.');
+    const confirm = buttonByText(container, 'Confirm');
+    expect(confirm.disabled).toBe(true);
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('surfaces a catalog error as an alert and blocks Confirm', () => {
+    const { container, props } = renderDialog({
+      models: [],
+      error: new Error('catalog unavailable'),
+    });
+    const alert = container.querySelector('[role="alert"]');
+    expect(alert?.textContent).toBe('catalog unavailable');
+    const confirm = buttonByText(container, 'Confirm');
+    expect(confirm.disabled).toBe(true);
+    act(() => confirm.click());
+    expect(props.onConfirm).not.toHaveBeenCalled();
+  });
+
+  it('reorders selected fallbacks with Move Up / Move Down / Remove controls even at max capacity', () => {
+    const { container, props } = renderDialog({
+      current: ['gpt-4o', 'deepseek-v4', 'qwen3-coder'],
+      max: 3,
+    });
+
+    const selectedItems = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[role="listitem"]'),
+      ).map((el) => el.textContent?.trim());
+    expect(selectedItems()).toEqual([
+      '1GPT-4o',
+      '2DeepSeek V4',
+      '3Qwen3 Coder',
+    ]);
+
+    const upFirst = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move GPT-4o up"]',
+    )!;
+    const downLast = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move Qwen3 Coder down"]',
+    )!;
+    expect(upFirst.disabled).toBe(true);
+    expect(downLast.disabled).toBe(true);
+
+    // Move Qwen3 Coder up twice so order becomes Qwen3 Coder, GPT-4o, DeepSeek V4.
+    const upThird = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move Qwen3 Coder up"]',
+    )!;
+    act(() => upThird.click());
+    expect(selectedItems()).toEqual([
+      '1GPT-4o',
+      '2Qwen3 Coder',
+      '3DeepSeek V4',
+    ]);
+
+    const upThirdAgain = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move Qwen3 Coder up"]',
+    )!;
+    act(() => upThirdAgain.click());
+    expect(selectedItems()).toEqual([
+      '1Qwen3 Coder',
+      '2GPT-4o',
+      '3DeepSeek V4',
+    ]);
+
+    // Candidate row badges reflect the updated order immediately.
+    const pressedLabels = options(container)
+      .filter((b) => b.getAttribute('aria-pressed') === 'true')
+      .map((b) => b.textContent?.trim());
+    expect(pressedLabels).toEqual(['2GPT-4o', '3DeepSeek V4', '1Qwen3 Coder']);
+
+    // Move GPT-4o down so order becomes Qwen3 Coder, DeepSeek V4, GPT-4o.
+    const downGpt = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move GPT-4o down"]',
+    )!;
+    act(() => downGpt.click());
+    expect(selectedItems()).toEqual([
+      '1Qwen3 Coder',
+      '2DeepSeek V4',
+      '3GPT-4o',
+    ]);
+
+    // Remove DeepSeek V4 via the selected-chain remove button.
+    const removeDeepSeek = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Remove DeepSeek V4"]',
+    )!;
+    act(() => removeDeepSeek.click());
+    expect(selectedItems()).toEqual(['1Qwen3 Coder', '2GPT-4o']);
+
+    act(() => clickConfirm(container));
+    expect(props.onConfirm).toHaveBeenCalledWith(['qwen3-coder', 'gpt-4o']);
+  });
+
+  it('filters candidate rows by label, baseId, and providerHint when > 6 models exist while keeping the selected chain visible', () => {
+    const setSearch = (input: HTMLInputElement, value: string) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      act(() => {
+        setter?.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+
+    // <= 6 models: no search input.
+    const small = renderDialog();
+    expect(small.container.querySelector('input[type="search"]')).toBeNull();
+
+    const manyModels = [
+      {
+        baseId: 'alpha',
+        label: 'Alpha',
+        providerHint: 'openai · api.openai.com',
+      },
+      {
+        baseId: 'beta',
+        label: 'Beta',
+        providerHint: 'anthropic · proxy.corp.internal',
+      },
+      { baseId: 'gamma', label: 'Gamma', providerHint: 'qwen-oauth' },
+      { baseId: 'delta', label: 'Delta' },
+      { baseId: 'epsilon', label: 'Epsilon' },
+      { baseId: 'zeta', label: 'Zeta' },
+      { baseId: 'eta', label: 'Eta' },
+    ];
+    const { container, props } = renderDialog({
+      models: manyModels,
+      current: ['alpha', 'gamma'],
+    });
+
+    // Provider hint renders on candidate rows when present.
+    expect(options(container)[0]?.textContent).toContain(
+      'openai · api.openai.com',
+    );
+    expect(options(container)[1]?.textContent).toContain(
+      'anthropic · proxy.corp.internal',
+    );
+
+    const search = container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    );
+    expect(search).not.toBeNull();
+
+    // Filter by providerHost -> only Beta matches in candidate list, while selected chain keeps Alpha & Gamma visible.
+    setSearch(search!, 'proxy.corp.internal');
+    expect(options(container)).toHaveLength(1);
+    expect(options(container)[0]?.textContent).toContain('Beta');
+    expect(container.querySelectorAll('[role="listitem"]')).toHaveLength(2);
+
+    // Select Beta from filtered results, then reorder Gamma to first.
+    act(() => options(container)[0]!.click());
+    const upGamma = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Move Gamma up"]',
+    )!;
+    act(() => upGamma.click());
+
+    // Zero matches shows status message without clearing selected items.
+    setSearch(search!, 'no-such-model');
+    expect(options(container)).toHaveLength(0);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'No models match the filter.',
+    );
+    expect(container.querySelectorAll('[role="listitem"]')).toHaveLength(3);
+
+    act(() => clickConfirm(container));
+    expect(props.onConfirm).toHaveBeenCalledWith(['gamma', 'alpha', 'beta']);
   });
 });

@@ -4,18 +4,6 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import * as path from 'node:path';
-import { resolvePath } from '@qwen-code/channel-base';
-
-function isHomeRelative(value: string): boolean {
-  return value === '~' || value.startsWith('~/') || value.startsWith('~\\');
-}
-
-export function resolveChannelCwd(
-  rawCwd: string | undefined,
-  defaultCwd: string,
-): string {
-  if (!rawCwd) return resolvePath(defaultCwd);
-  if (isHomeRelative(rawCwd)) return resolvePath(rawCwd);
-  return path.resolve(defaultCwd, rawCwd);
-}
+// Moved to the serve package (#19476); the old path keeps working for its
+// importers. Mock the module at its new path.
+export * from '@qwen-code/serve/support/commands/channel/channel-cwd.js';

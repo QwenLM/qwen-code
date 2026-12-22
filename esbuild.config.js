@@ -56,6 +56,32 @@ const wasmBinaryPlugin = {
   },
 };
 
+// OpenCC's prebuilt converter has no license banner for esbuild to preserve.
+const openccLicensePlugin = {
+  name: 'opencc-license',
+  setup(build) {
+    build.onLoad(
+      { filter: /[/\\]opencc-js[/\\]dist[/\\]esm[/\\]t2cn\.js$/ },
+      ({ path: source }) => {
+        const packageDir = path.resolve(path.dirname(source), '../..');
+        const license = readFileSync(path.join(packageDir, 'LICENSE'), 'utf8');
+        const notices = readFileSync(
+          path.join(packageDir, 'THIRD_PARTY_LICENSES.md'),
+          'utf8',
+        );
+        return {
+          contents:
+            '/** @license opencc-js\n' +
+            (license + '\n' + notices).replaceAll('*/', '* /') +
+            '\n*/\n' +
+            readFileSync(source, 'utf8'),
+          loader: 'js',
+        };
+      },
+    );
+  },
+};
+
 // `@opentelemetry/sdk-node` eagerly require()s every exporter package to
 // support `OTEL_*_EXPORTER` env-based auto-configuration, which would drag
 // both OTLP protocol chains (~2 MiB) back into the sdk-impl static closure
@@ -151,6 +177,43 @@ const syncFileEncodingTreeShakePlugin = {
   },
 };
 
+// `managed-runtime-tool-executor.ts` re-exports `createManagedToolSet` from
+// `./managed-runtime-toolset.js` solely for unit tests and external interop
+// scripts running against unbundled `packages/cli/dist/`. Production bundled
+// code always loads `./managed-runtime-toolset.js` via dynamic `import()`.
+// Because `managed-runtime-toolset.ts` pulls core tool modules with top-level
+// side effects, esbuild cannot drop that unused static re-export via
+// `sideEffects: false` alone; isolate the static re-export edge in the bundle
+// while keeping dynamic `import('./managed-runtime-toolset.js')` untouched.
+const managedToolsetTreeShakePlugin = {
+  name: 'managed-toolset-tree-shake',
+  setup(build) {
+    build.onResolve({ filter: /^\.\/managed-runtime-toolset\.js$/ }, (args) => {
+      if (
+        args.kind !== 'import-statement' ||
+        !/[\\/]packages[\\/]cli[\\/](?:src|dist[\\/]src)[\\/]serve[\\/]managed-runtime-tool-executor\.(?:ts|js)$/.test(
+          args.importer,
+        )
+      ) {
+        return null;
+      }
+      return {
+        path: 'managed-runtime-toolset-reexport-stub',
+        namespace: 'managed-toolset-reexport-stub',
+        sideEffects: false,
+      };
+    });
+    build.onLoad(
+      { filter: /.*/, namespace: 'managed-toolset-reexport-stub' },
+      () => ({
+        contents:
+          'export function createManagedToolSet() { throw new Error("createManagedToolSet must be loaded lazily via managed-runtime-toolset.js in the bundled CLI"); }',
+        loader: 'js',
+      }),
+    );
+  },
+};
+
 const external = [
   '@lydell/node-pty',
   'node-pty',
@@ -211,6 +274,9 @@ const mainBuild = esbuild.build({
   },
   define: {
     'process.env.CLI_VERSION': JSON.stringify(pkg.version),
+    'process.env.CLI_SANDBOX_IMAGE_URI': JSON.stringify(
+      pkg.config.sandboxImageUri,
+    ),
     // react-reconciler ≥0.33 (ink 7) gates its dev build behind NODE_ENV
     // and calls performance.measure() on every render, leaking
     // PerformanceMeasure objects into the global measureEntryBuffer.
@@ -246,7 +312,9 @@ const mainBuild = esbuild.build({
   plugins: [
     sdkNodeExporterStubPlugin,
     syncFileEncodingTreeShakePlugin,
+    managedToolsetTreeShakePlugin,
     wasmBinaryPlugin,
+    openccLicensePlugin,
     wasmLoader({ mode: 'embedded' }),
   ],
   metafile: true,

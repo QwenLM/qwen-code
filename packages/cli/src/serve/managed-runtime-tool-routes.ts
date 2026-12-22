@@ -24,7 +24,8 @@ import {
   ManagedMcpToolUnknownError,
   type ManagedToolReference,
 } from './managed-runtime-tool-executor.js';
-import { ManagedMcpError } from './managed-mcp-runtime.js';
+import { CONFINEMENT_DENIED } from './managed-private-root.js';
+import { ManagedMcpError } from './managed-mcp-control.js';
 
 const REFERENCE_KEYS = Object.freeze([
   'argsDigest',
@@ -133,7 +134,9 @@ export function registerManagedRuntimeToolRoutes(
       }
       if (!executor.hasTool(toolName)) {
         res.status(409).json({
-          code: 'managed_runtime_identity_conflict',
+          code: executor.isConfined
+            ? CONFINEMENT_DENIED
+            : 'managed_runtime_identity_conflict',
           error: 'Managed Runtime does not admit this tool.',
         });
         return;

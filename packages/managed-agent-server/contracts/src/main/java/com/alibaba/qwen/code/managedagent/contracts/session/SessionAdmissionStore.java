@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionMutationKind;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.fasterxml.jackson.databind.JsonNode;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,6 +20,13 @@ import java.util.Optional;
  * mutations and synchronous rename settlement.
  */
 public interface SessionAdmissionStore {
+    /** The database selected the unbound Session creation transaction as a deadlock victim. */
+    final class CreationDeadlockException extends RuntimeException {
+        public CreationDeadlockException(Throwable cause) {
+            super("Session creation transaction was selected as a deadlock victim.", cause);
+        }
+    }
+
     public default Admission insertSessionCommand(String tenantId, String operation,
             String idempotencyKey, String requestDigest, String agentId,
             String requestedRevision, String title,
@@ -49,7 +57,7 @@ public interface SessionAdmissionStore {
             String operation, String idempotencyKey, String requestDigest,
             String agentId, String requestedRevision, String title,
             List<Map<String, Object>> input, String payloadDigest,
-            com.alibaba.qwen.code.managedagent.model.SessionModelConfig modelConfig, String memoryStoreId) {
+            SessionModelConfig modelConfig, String memoryStoreId) {
         if (memoryStoreId != null) {
             throw new UnsupportedOperationException("Session memory is unavailable");
         }
@@ -117,6 +125,19 @@ public interface SessionAdmissionStore {
     public default StoreModels.SessionLineage findChildLineage(String tenantId,
             String sessionId) {
         return null;
+    }
+
+    /** Persisted child lineages of the given Sessions, keyed by session ID; root Sessions are omitted. */
+    public default Map<String, StoreModels.SessionLineage> findChildLineages(
+            String tenantId, List<String> sessionIds) {
+        Map<String, StoreModels.SessionLineage> lineages = new HashMap<>();
+        for (String sessionId : sessionIds) {
+            StoreModels.SessionLineage lineage = findChildLineage(tenantId, sessionId);
+            if (lineage != null) {
+                lineages.put(sessionId, lineage);
+            }
+        }
+        return lineages;
     }
 
     /**

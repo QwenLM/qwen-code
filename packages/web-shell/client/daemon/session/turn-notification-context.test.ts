@@ -105,6 +105,7 @@ describe('turn notification observer', () => {
     observer.observe('scope', 's', terminal('p', reason));
     expect(notify).toHaveBeenCalledWith({
       key: JSON.stringify(['scope', 'p']),
+      promptId: 'p',
       outcome,
     });
   });
@@ -130,6 +131,7 @@ describe('turn notification observer', () => {
     });
     expect(notify).toHaveBeenCalledWith({
       key: JSON.stringify(['scope', 'p']),
+      promptId: 'p',
       outcome: 'failed',
     });
   });
@@ -526,6 +528,7 @@ describe('turn notification content', () => {
     });
     expect(notify).toHaveBeenLastCalledWith({
       key: JSON.stringify(['scope', 'later']),
+      promptId: 'later',
       outcome: 'completed',
       sessionTitle: 'Title is not the question',
     });

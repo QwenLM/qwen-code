@@ -40,7 +40,7 @@ import {
   type HostedSessionLineage,
 } from './hosted-session-message-session.js';
 import { hostedPromptKey, teamMemberPreamble } from './hosted-member-chain.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // H4e-b3: a member Session's board tools ride the command channel. The
 // suite runs the real funnel chain — the park checkpoint, the outbound

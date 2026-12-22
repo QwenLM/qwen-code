@@ -159,7 +159,7 @@ ANSI output streams asynchronously.
 ### Linting & Formatting
 
 ```bash
-npm run lint       # ESLint check
+npm run lint       # Oxlint + ESLint checks
 npm run lint:fix   # Auto-fix lint issues
 npm run format     # Prettier formatting
 npm run typecheck  # TypeScript type checking
@@ -178,7 +178,19 @@ npm run preflight  # Full check: clean → install → format → lint → build
   between packages
 - **Core imports in cli**: production code in `packages/cli/src` imports core values from the module that defines them (`@qwen-code/qwen-code-core/utils/debugLogger.js`), not the package root, which evaluates all of core in every test that reaches the file. Type-only imports are exempt. Files that predate the rule are allowlisted in `eslint.legacy-core-barrel-imports.mjs`; drop an entry when you move its file off the root, never add one.
 - **Tests**: Collocated with source (`file.test.ts` next to `file.ts`),
-  vitest framework
+  vitest framework. Prefer keeping test files under ~1,000 lines by splitting
+  new topic suites into sibling `file.<topic>.test.ts` files (reusing shared
+  helpers) rather than appending to large files. CI emits an advisory warning
+  for new test files over 1,000 lines or net additions of 80+ lines to existing
+  files over 1,000 lines, and blocks new test files over 2,500 lines or net
+  additions of >30 lines to existing files over 2,500 lines (editing existing
+  assertions stays allowed; maintainers can bypass with `large-test-approved`).
+  Across `packages/`, PRs adding >=2,000 net test lines trigger a growth
+  warning and >4,000 net test lines block CI unless labeled
+  `large-test-approved` (test files outside `packages/`, such as under
+  `integration-tests/`, `scripts/tests/`, and `.github/scripts/`, remain
+  guarded by the per-file size check); Linux unit test shards also warn on
+  PR-touched test files exceeding 15s or individual test cases exceeding 3s.
 - **File naming**: `PascalCase.tsx` for React components, `kebab-case.ts` for
   `.ts` files in `packages/core` and `packages/cli` (enforced by ESLint). Existing camelCase files are allowlisted in `eslint.legacy-filenames.mjs`; rename opportunistically when touching them, updating all imports in the same commit (note: renames lose `git blame` history).
 - **Comments**: Default to none. Add only when _why_ is non-obvious; don't delete existing ones as cleanup.
@@ -303,6 +315,12 @@ things a reviewer of _this_ codebase must check — not general advice.
   must include linked English and Chinese versions with matching structure,
   decisions, constraints, and acceptance criteria. A translation gap alone is
   a Suggestion, not a Critical.
+- **Defer new named third-party provider listings to a maintainer.** Treat
+  setup guides, endpoint examples, and signup links that recommend a provider
+  in official docs as endorsement decisions under the
+  [provider listing policy](CONTRIBUTING.md#adding-a-provider-preset-or-documentation).
+  A maintainer must confirm eligibility and vetting before approval, including
+  for docs-only PRs. Generic protocol documentation can follow normal review.
 
 ## GitHub Operations
 
@@ -342,8 +360,19 @@ applicable.
   referencing file names or function names.
 - **Reviewer Test Plan** (template section): describe behaviors a reviewer
   should verify and what to expect, not scripted test commands. Use **How to
-  verify** for reproduction steps; Before/After for TUI evidence when
-  applicable.
+  verify** for reproduction steps; Before/After for Web Shell, TUI, and other
+  user-visible evidence when applicable.
+- **Visual evidence for Web Shell / TUI PRs**: when a PR changes user-visible
+  Web Shell or TUI UI/interactions, include real runtime screenshots (prefer
+  Before/After comparisons when changing existing behavior) in the PR
+  description's `Evidence (Before & After)` section. Do **not** commit PR
+  evidence screenshots into the PR branch (and do not push asset branches to the
+  upstream repository). For CLI/agent-authored PRs, host screenshots on an
+  `assets` branch (e.g., `assets/<topic>`) in your **public fork** and embed
+  their raw URLs (human authors may also upload directly in the GitHub PR
+  editor). Never substitute mockups or local file paths; if the environment
+  cannot capture real screenshots (e.g., headless CI), state that honestly and
+  provide alternative real output such as `tmux` captures or a short recording.
 - **Line wrapping**: do not hard-wrap the PR body at a fixed column width.
   GitHub renders single newlines as `<br>`, so a wrapped description displays
   as a narrow column. Write each paragraph or list item as one long line.

@@ -43,12 +43,14 @@ export interface SessionUpdateMeta {
   availableSkillDetails?: Array<{
     name: string;
     description?: string;
-    body?: string;
     filePath?: string;
     level?: string;
     modelInvocable?: boolean;
+    extensionName?: string;
+    authoredName?: string;
   }> | null;
   source?: string | null;
+  stopReason?: string | null;
   qwenDiscreteMessage?: boolean | null;
   // Set on the summary that older CLIs' MessageRewriteMiddleware emitted, so
   // consumers can distinguish the rewritten copy from the original chunk
@@ -84,6 +86,7 @@ export const NEXT_APPROVAL_MODE: {
 export interface QuestionOption {
   label: string;
   description: string;
+  recommended?: boolean;
 }
 
 export interface Question {

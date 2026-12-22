@@ -13,8 +13,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,11 +31,16 @@ public final class JdbcPrWatchInjectionRepository implements PrWatchInjectionRep
     private final TransactionTemplate transactions;
 
     public JdbcPrWatchInjectionRepository(JdbcTemplate jdbc) {
+        this(jdbc, null);
+    }
+
+    public JdbcPrWatchInjectionRepository(JdbcTemplate jdbc, PlatformTransactionManager manager) {
         if (jdbc == null) {
             throw new IllegalArgumentException("jdbc is required");
         }
         this.jdbc = jdbc;
-        this.transactions = new TransactionTemplate(new DataSourceTransactionManager(jdbc.getDataSource()));
+        this.transactions = new TransactionTemplate(
+                manager != null ? manager : new DataSourceTransactionManager(jdbc.getDataSource()));
     }
 
     @Override
@@ -143,7 +151,7 @@ public final class JdbcPrWatchInjectionRepository implements PrWatchInjectionRep
         return Boolean.TRUE.equals(released);
     }
 
-    private PrWatchInjection row(java.sql.ResultSet row, int index) throws java.sql.SQLException {
+    private PrWatchInjection row(ResultSet row, int index) throws SQLException {
         JsonNode body = JdbcManagedToolResultStore.parse(row.getString("request_json"));
         return new PrWatchInjection(row.getString("tenant_id"), row.getString("operation_id"),
                 body.path("channelInstanceId").asText(), body.path("bindingId").asText(),

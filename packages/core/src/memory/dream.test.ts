@@ -54,6 +54,35 @@ describe('managed auto-memory dream', () => {
     });
   });
 
+  it('skips identical scheduled inputs only after a successful commit and keeps manual discovery', async () => {
+    const planner = vi.mocked(planManagedAutoMemoryDreamByAgent);
+    planner.mockResolvedValue({ status: 'completed', filesTouched: [] });
+    const run = (trigger: 'auto' | 'manual' = 'auto') =>
+      runManagedAutoMemoryDream(
+        projectRoot,
+        new Date(),
+        mockConfig,
+        undefined,
+        { trigger, sessionIds: [] },
+      );
+    await run();
+    const retry = await run();
+    expect(planner).toHaveBeenCalledTimes(2);
+    await retry.commitBaseline!();
+    expect((await run()).systemMessage).toContain('no changed topics');
+    expect(planner).toHaveBeenCalledTimes(2);
+    await run('manual');
+    expect(planner).toHaveBeenCalledTimes(3);
+    await fs.writeFile(
+      path.join(getAutoMemoryRoot(projectRoot), 'new.md'),
+      'new',
+    );
+    planner.mockRejectedValueOnce(new Error('failed'));
+    await expect(run()).rejects.toThrow('failed');
+    await run();
+    expect(planner.mock.lastCall?.[3]?.delta?.changed).toEqual(['new.md']);
+  });
+
   it('throws when config is missing', async () => {
     await expect(runManagedAutoMemoryDream(projectRoot)).rejects.toThrow(
       'Managed auto-memory dream requires config',

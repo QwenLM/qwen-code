@@ -131,4 +131,4 @@ The drain runs in the same gated timer block as the observation, after `runPrWat
 
 ## Open questions
 
-- Inherited from the master design (manual-push ledger); none are decided here. On-by-default timing and the `cancelled`/`stale` CI predicate were settled on 2026-11-14: off by default, and core's predicate kept.
+- Inherited from the master design (manual-push ledger); none are decided here. On-by-default timing and the `cancelled`/`stale` CI predicate were originally settled on 2026-11-14 (off by default, older core predicate retained); the CI predicate was **superseded on 2026-12-08**: core's `aggregateChecks` and `parseGhPrView` now exclude `CANCELLED`/`STALE` and collapse per-check reruns (see master design decision 5).

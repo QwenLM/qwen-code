@@ -38,7 +38,7 @@ import {
   vouchedScanRoots,
   writeState,
   type AutofixPrState,
-} from '../../commands/autofix-pr/state.js';
+} from '@qwen-code/serve/support/commands/autofix-pr/state.js';
 import { PathMutexRegistry } from '../fs/path-mutex-registry.js';
 import { cloneWorktreesOf } from '../routes/autofix-pr-watches.js';
 import {
@@ -64,8 +64,8 @@ import {
 } from './pr-watch-observation.js';
 import {
   prWatchFilePath,
-  readPrWatchStateSync,
-  writePrWatchStateSync,
+  readPrWatchState,
+  writePrWatchState,
 } from './pr-watch-store.js';
 
 const REPO = 'acme/widgets';
@@ -220,6 +220,15 @@ function observe(
       watchDir,
       locks,
       allowedHosts: new Set(['github.com']),
+      // Pin the legacy transition vocabulary these drain mechanics scenarios
+      // exercise; the new informational types are covered elsewhere.
+      eventsForHost: () =>
+        new Set([
+          'ci_failure',
+          'merge_conflict',
+          'head_change',
+          'state_change',
+        ]),
       ...(language ? { language } : {}),
       log: (message) => logs.push(message),
     },
@@ -235,16 +244,16 @@ function drain(): ReturnType<typeof runPrWatchDrainTick> {
  * The discriminated read: absence assertions must branch on `kind`, or a
  * corrupt/unreadable file would satisfy "the file was deleted" too.
  */
-function storedRead() {
-  return readPrWatchStateSync(watchDir, {
+async function storedRead() {
+  return readPrWatchState(watchDir, {
     host: 'github.com',
     repo: REPO,
     number: PR,
   });
 }
 
-function stored() {
-  const read = storedRead();
+async function stored() {
+  const read = await storedRead();
   return read.kind === 'state' ? read.state : undefined;
 }
 
@@ -351,18 +360,83 @@ beforeEach(() => {
   viewsDir = path.join(root, 'views');
   mkdirSync(viewsDir, { recursive: true });
   ghLog = path.join(root, 'gh-calls.log');
-  // A real executable on the child's PATH: `gh pr view <url> --json …`
-  // answered from the scenario's view file, every invocation logged.
+  // A real executable on the child's PATH: answers both `gh pr view` and the
+  // github.com rich `gh api graphql` view query from the scenario view file,
+  // logging every invocation.
   binDir = path.join(root, 'bin');
   mkdirSync(binDir, { recursive: true });
   writeFileSync(
     path.join(binDir, 'gh'),
     [
-      '#!/bin/sh',
-      `printf '%s|%s\\n' "$*" "$(pwd)" >> '${ghLog}'`,
-      'url="$3"',
-      'n="${url##*/}"',
-      `cat '${viewsDir}/'"$n"'.json'`,
+      '#!/usr/bin/env node',
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      'const args = process.argv.slice(2);',
+      `fs.appendFileSync(${JSON.stringify(ghLog)}, args.join(' ').replace(/\\n/g, ' ') + '|' + process.cwd() + '\\n');`,
+      `const fileFor = (n) => path.join(${JSON.stringify(viewsDir)}, String(n) + '.json');`,
+      "if (args[0] === 'api' && args[1] === 'graphql') {",
+      '  const field = (key) => {',
+      '    for (let i = 0; i < args.length - 1; i += 1) {',
+      "      if ((args[i] === '-f' || args[i] === '-F') && args[i + 1].startsWith(key + '=')) {",
+      '        return args[i + 1].slice(key.length + 1);',
+      '      }',
+      '    }',
+      '    return undefined;',
+      '  };',
+      "  const query = field('query') || '';",
+      '  const repoObj = {};',
+      '  for (const m of query.matchAll(/\\b(pr\\d+): pullRequest\\(number: (\\d+)\\)/g)) {',
+      "    const view = JSON.parse(fs.readFileSync(fileFor(m[2]), 'utf8'));",
+      '    const contexts = (view.statusCheckRollup || []).map((item) => {',
+      "      if (item && item.__typename === 'StatusContext') return item;",
+      '      return {',
+      "        __typename: 'CheckRun',",
+      '        name: item.name,',
+      '        checkSuite: item.workflowName',
+      '          ? { workflowRun: { workflow: { name: item.workflowName } } }',
+      '          : null,',
+      "        status: item.status ?? (item.conclusion ? 'COMPLETED' : 'IN_PROGRESS'),",
+      '        conclusion: item.conclusion ?? null,',
+      '        ...(item.detailsUrl ? { detailsUrl: item.detailsUrl } : {}),',
+      '      };',
+      '    });',
+      '    repoObj[m[1]] = {',
+      '      url: view.url,',
+      '      title: view.title,',
+      '      headRefOid: view.headRefOid,',
+      "      headRefName: view.headRefName ?? 'feature',",
+      "      baseRefName: view.baseRefName ?? 'main',",
+      "      state: view.state ?? 'OPEN',",
+      '      isDraft: view.isDraft ?? false,',
+      "      mergeable: view.mergeable ?? 'MERGEABLE',",
+      "      mergeStateStatus: view.mergeStateStatus ?? 'CLEAN',",
+      '      reviewDecision: view.reviewDecision ?? null,',
+      '      isCrossRepository: false,',
+      '      headRepositoryOwner: null,',
+      '      mergeQueueRemovals: { nodes: [] },',
+      '      commits: {',
+      '        nodes: [',
+      '          {',
+      '            commit: {',
+      '              oid: view.headRefOid,',
+      '              statusCheckRollup: {',
+      '                contexts: {',
+      '                  nodes: contexts,',
+      '                  pageInfo: { hasNextPage: false, endCursor: null },',
+      '                },',
+      '              },',
+      '            },',
+      '          },',
+      '        ],',
+      '      },',
+      '    };',
+      '  }',
+      '  process.stdout.write(JSON.stringify({ data: { repository: repoObj } }));',
+      '} else {',
+      "  const url = args[2] || '';",
+      "  const n = url.split('/').pop();",
+      "  process.stdout.write(fs.readFileSync(fileFor(n), 'utf8'));",
+      '}',
       '',
     ].join('\n'),
     { mode: 0o755 },
@@ -437,7 +511,7 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_A, { checks: 'passing' });
       expect((await observe()).observed).toBe(1);
       expect((await drain()).delivered).toBe(0);
-      expect(stored()?.pending).toBeUndefined();
+      expect((await stored())?.pending).toBeUndefined();
 
       writeView(HEAD_B, { checks: 'failing' });
       expect((await observe()).observed).toBe(1);
@@ -457,11 +531,13 @@ describe.skipIf(process.platform === 'win32')(
       expect(ciFailure?.text).toContain('CI failing: CI / unit');
       expect(ciFailure?.text).toContain(REPO);
       expect(ciFailure?.text).toContain(`#${PR}`);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
       // A real gh child ran, in the private watch directory, by URL.
       expect(ghCalls().length).toBeGreaterThanOrEqual(2);
-      expect(ghCalls()[0]).toContain(`pr view ${PR_URL} --json`);
+      expect(ghCalls()[0]).toContain('api graphql');
+      expect(ghCalls()[0]).toContain('owner=acme');
+      expect(ghCalls()[0]).toContain('repo=widgets');
       expect(ghCalls()[0]?.endsWith(`|${watchDir}`)).toBe(true);
 
       // Neither a re-drain nor a fresh observation of the same head re-delivers.
@@ -480,7 +556,7 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_B, { checks: 'failing' });
       expect((await observe('zh')).observed).toBe(1);
       // Detection localized the summary before it was persisted.
-      expect((stored()?.pending ?? []).map((p) => p.summary)).toEqual([
+      expect(((await stored())?.pending ?? []).map((p) => p.summary)).toEqual([
         `head 变更 ${HEAD_A} → ${HEAD_B}`,
         'CI 失败：CI / unit',
       ]);
@@ -507,7 +583,7 @@ describe.skipIf(process.platform === 'win32')(
       ).toBe(true);
       // A real gh child still ran: the language changes prose, not the plumbing.
       expect(ghCalls().length).toBeGreaterThanOrEqual(2);
-      expect(ghCalls()[0]).toContain(`pr view ${PR_URL} --json`);
+      expect(ghCalls()[0]).toContain('api graphql');
     });
 
     it('keeps the persisted summary in its detection language when the locale changes before delivery', async () => {
@@ -556,8 +632,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(bySession.get(fixer)?.text).toContain(`Fix ${REPO} #${PR}`);
       expect(bySession.get(reviewer)?.key.endsWith(':review')).toBe(true);
       expect(bySession.get(fixer)?.key.endsWith(':fix')).toBe(true);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('follows the real transcript recency when the winning binder changes', async () => {
@@ -598,14 +674,14 @@ describe.skipIf(process.platform === 'win32')(
       writeView(HEAD_A, { checks: 'passing' });
       await observe();
       await drain();
-      expect(stored()?.lastBoundAt).toBeDefined();
+      expect((await stored())?.lastBoundAt).toBeDefined();
 
       // The only binder unbinds, but the corrupt sidecar keeps the scan partial:
       // absence is unknown, so the file must survive.
       unbind(bound);
       const partial = await drain();
       expect(partial.deleted).toBe(0);
-      expect(storedRead().kind).toBe('state');
+      expect((await storedRead()).kind).toBe('state');
       expect(admissions).toHaveLength(0);
 
       // Once the corrupt sidecar is a readable tombstone the scan is complete
@@ -613,7 +689,7 @@ describe.skipIf(process.platform === 'win32')(
       unbind(corrupt);
       const complete = await drain();
       expect(complete.deleted).toBe(1);
-      expect(storedRead().kind).toBe('absent');
+      expect((await storedRead()).kind).toBe('absent');
     });
 
     it('retries only the recording write after a real EACCES at the crash window', async () => {
@@ -623,7 +699,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       writeView(HEAD_B, { checks: 'failing' });
       await observe();
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
 
       // The disk becomes unwritable between the admission and the recording
       // write: a real EACCES, not a mocked store.
@@ -635,8 +711,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(logs.some((line) => line.includes('recording write failed'))).toBe(
         true,
       );
-      expect(stored()?.pending).toHaveLength(2);
-      expect(stored()?.delivered ?? []).toHaveLength(0);
+      expect((await stored())?.pending).toHaveLength(2);
+      expect((await stored())?.delivered ?? []).toHaveLength(0);
       expect([...drainState.inFlight.values()].every((m) => m.admitted)).toBe(
         true,
       );
@@ -647,8 +723,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(enqueued).toHaveLength(2);
       expect(admissions).toHaveLength(2);
       expect(drainState.inFlight.size).toBe(0);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('suppresses a self-pushed head against a real autofix-pr ledger', async () => {
@@ -759,7 +835,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(tick.delivered).toBe(0);
       expect(admissions).toHaveLength(0);
       expect(drainState.restoring.size).toBe(1);
-      expect(stored()?.pending).toHaveLength(1);
+      expect((await stored())?.pending).toHaveLength(1);
       openGate();
       await vi.waitFor(() => {
         expect(drainState.restoring.size).toBe(0);
@@ -769,8 +845,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.sessionId).toBe(sessionId);
       expect(admissions[0]?.text).toContain('head changed');
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(1);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(1);
     });
 
     it('resolves one recipient across two real workspaces, not one per workspace', async () => {
@@ -808,7 +884,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       beforeAdmit = undefined;
       expect(enqueued).toHaveLength(2);
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       chmodSync(watchDir, 0o700);
 
       // Losing only the drain state (the ring stays warm, as within one
@@ -820,8 +896,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(enqueued).toHaveLength(2);
       expect(admissions).toHaveLength(4);
       expect(admissions.slice(2).every((a) => a.deduplicated)).toBe(true);
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('re-admits as a fresh turn after a restart clears the admission ring', async () => {
@@ -835,7 +911,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       beforeAdmit = undefined;
       expect(enqueued).toHaveLength(2);
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       chmodSync(watchDir, 0o700);
 
       // A real restart loses BOTH the drain state and the process-global
@@ -851,9 +927,9 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(4);
       expect(admissions.slice(2).every((a) => !a.deduplicated)).toBe(true);
       expect(enqueued).toHaveLength(4);
-      expect(storedRead().kind).toBe('state');
-      expect(stored()?.pending).toBeUndefined();
-      expect(stored()?.delivered).toHaveLength(2);
+      expect((await storedRead()).kind).toBe('state');
+      expect((await stored())?.pending).toBeUndefined();
+      expect((await stored())?.delivered).toHaveLength(2);
     });
 
     it('skips a non-regular watch entry and still drains the healthy PR', async () => {
@@ -911,7 +987,7 @@ describe.skipIf(process.platform === 'win32')(
       await drain();
       writeView(HEAD_B, { checks: 'passing', mergeable: 'CONFLICTING' });
       await observe();
-      expect(stored()?.pending).toHaveLength(2);
+      expect((await stored())?.pending).toHaveLength(2);
       await drain();
       // The conflict reaches the binder. The self-pushed head change has no
       // eligible candidate left, so a complete scan drops it with a log line
@@ -919,8 +995,8 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.text).toContain('merge conflict detected');
       expect(enqueued).toHaveLength(1);
-      expect(storedRead().kind).toBe('state');
-      expect(stored()?.pending).toBeUndefined();
+      expect((await storedRead()).kind).toBe('state');
+      expect((await stored())?.pending).toBeUndefined();
       expect(
         logs.some((line) => line.includes('dropping on complete scan')),
       ).toBe(true);
@@ -931,7 +1007,7 @@ describe.skipIf(process.platform === 'win32')(
       const sessionId = await seedSession({ cwd: primaryWs });
       // Seed through the real store: the drain itself runs no gh, so the
       // untrusted primary's credential-free view path is not exercised here.
-      writePrWatchStateSync(
+      await writePrWatchState(
         watchDir,
         { host: 'github.com', repo: REPO, number: PR },
         {
@@ -954,7 +1030,7 @@ describe.skipIf(process.platform === 'win32')(
       expect(admissions).toHaveLength(1);
       expect(admissions[0]?.sessionId).toBe(sessionId);
       expect(enqueued).toHaveLength(1);
-      expect(stored()?.pending).toBeUndefined();
+      expect((await stored())?.pending).toBeUndefined();
     });
   },
 );

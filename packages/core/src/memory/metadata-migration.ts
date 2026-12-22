@@ -24,7 +24,9 @@ import { terminateReasonMessage } from '../agents/runtime/terminate-reason.js';
 import { stringify as stringifyYaml } from '../utils/yaml-parser.js';
 import {
   rebuildAutoMemoryIndexAtRoot,
+  rebuildProjectMemoryIndexLocked,
   rebuildTeamAutoMemoryIndex,
+  recoverProjectMemoryIndex,
 } from './indexer.js';
 import {
   AUTO_MEMORY_INDEX_FILENAME,
@@ -33,13 +35,31 @@ import {
   getTeamAutoMemoryRoot,
   getUserAutoMemoryRoot,
   getMemoryRootTrustedAnchor,
+  type ProjectMemoryOwner,
 } from './paths.js';
+import { resolveTrustedMemoryFile } from './trusted-memory-filesystem.js';
 import {
-  listTrustedMemoryMarkdownFiles,
-  resolveTrustedMemoryFile,
-} from './trusted-memory-filesystem.js';
+  createCooperativeYielder,
+  invalidateMemoryMetadataCorpusStatusCache,
+  listTrustedMemoryMarkdownFilesCached,
+  lookupCachedCorpusStatus,
+  MAX_WITNESS_LEGACY_FILES,
+  runWithConcurrency,
+  storeCachedCorpusStatus,
+  type CorpusRootWatchEntry,
+  type CorpusWitnessFileEntry,
+  type DirectoryStatFingerprint,
+} from './recall-scan-cache.js';
+import {
+  getCachedStructuredMemoryFile,
+  setCachedStructuredMemoryFile,
+  statPathFingerprint,
+} from './memory-bootstrap-cache.js';
 import {
   parseAutoMemoryTopicDocument,
+  SCAN_FILE_CONCURRENCY,
+  SCAN_PARSE_YIELD_BATCH,
+  SCAN_STAT_YIELD_BATCH,
   scanAutoMemorySnapshot,
   validateStructuredAutoMemoryDocument,
   type ScannedAutoMemoryDocument,
@@ -52,6 +72,10 @@ import {
 } from './types.js';
 import { renderWriterKeywordVocabularySnapshot } from './writer-keyword-vocabulary.js';
 import { MEMORY_METADATA_ITEM_BOUNDS } from './prompt.js';
+import {
+  markProjectMemoryIndexPendingLocked,
+  withProjectMemoryCommit,
+} from './project-commit.js';
 
 const debugLogger = createDebugLogger('AUTO_MEMORY_MIGRATION');
 
@@ -160,21 +184,26 @@ function splitFrontmatter(filePath: string, content: string): FrontmatterParts {
   };
 }
 
+function isPinnedMemoryPath(relativePath: string): boolean {
+  return (
+    relativePath.split('/')[0]?.toLowerCase() ===
+    AUTO_MEMORY_PINNED_DIRNAME.toLowerCase()
+  );
+}
+
 async function listMemoryFiles(
   root: string,
   onUnreadableDir?: (relativeDir: string) => void,
+  owner?: ProjectMemoryOwner,
 ) {
-  return (
-    await listTrustedMemoryMarkdownFiles(
-      root,
-      getMemoryRootTrustedAnchor(root),
-      AUTO_MEMORY_INDEX_FILENAME,
-      { onUnreadableDir },
-    )
-  ).filter(
-    ({ relativePath }) =>
-      relativePath.split('/')[0]?.toLowerCase() !==
-      AUTO_MEMORY_PINNED_DIRNAME.toLowerCase(),
+  const listed = await listTrustedMemoryMarkdownFilesCached(
+    root,
+    getMemoryRootTrustedAnchor(root, owner),
+    AUTO_MEMORY_INDEX_FILENAME,
+    { onUnreadableDir },
+  );
+  return listed.files.filter(
+    ({ relativePath }) => !isPinnedMemoryPath(relativePath),
   );
 }
 
@@ -182,12 +211,13 @@ export async function scanMemoryMetadataMigrationCandidates(
   root: string,
   scope: AutoMemoryScope,
   abortSignal?: AbortSignal,
+  owner?: ProjectMemoryOwner,
 ): Promise<MemoryMetadataMigrationCandidate[]> {
   const candidates: MemoryMetadataMigrationCandidate[] = [];
   for (const {
     relativePath,
     resolvedPath: trustedFile,
-  } of await listMemoryFiles(root)) {
+  } of await listMemoryFiles(root, undefined, owner)) {
     // The scan reads every file in the corpus; let a shutdown cancel it
     // instead of holding the exit window hostage.
     abortSignal?.throwIfAborted();
@@ -223,68 +253,185 @@ export async function scanMemoryMetadataMigrationCandidates(
 export function getProjectMetadataMigrationRoots(
   projectRoot: string,
   trustedProject = true,
+  owner?: ProjectMemoryOwner,
 ): string[] {
-  return getProjectAutoMemoryRoots(projectRoot, trustedProject);
+  return getProjectAutoMemoryRoots(projectRoot, trustedProject, owner);
 }
 
 export async function scanMemoryMetadataCorpusStatus(params: {
   projectRoot: string;
+  projectMemoryOwner?: ProjectMemoryOwner;
   teamMemoryEnabled: boolean;
   trustedProject: boolean;
 }): Promise<MemoryMetadataCorpusStatus> {
-  const roots: Array<{ root: string; scope: AutoMemoryScope }> = [
+  const roots: Array<{
+    root: string;
+    scope: AutoMemoryScope;
+    trustedAnchor: string;
+  }> = [
     ...getProjectMetadataMigrationRoots(
       params.projectRoot,
       params.trustedProject,
-    ).map((root) => ({ root, scope: 'project' as const })),
-    { root: getUserAutoMemoryRoot(), scope: 'user' },
+      params.projectMemoryOwner,
+    ).map((root) => ({
+      root,
+      scope: 'project' as const,
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        root,
+        params.projectMemoryOwner,
+      ),
+    })),
+    {
+      root: getUserAutoMemoryRoot(),
+      scope: 'user' as const,
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        getUserAutoMemoryRoot(),
+        params.projectMemoryOwner,
+      ),
+    },
   ];
   if (params.teamMemoryEnabled && params.trustedProject) {
+    const teamRoot = getTeamAutoMemoryRoot(params.projectRoot);
     roots.push({
-      root: getTeamAutoMemoryRoot(params.projectRoot),
+      root: teamRoot,
       scope: 'team',
+      trustedAnchor: getMemoryRootTrustedAnchor(
+        teamRoot,
+        params.projectMemoryOwner,
+      ),
     });
   }
+
+  const corpusCacheKey = roots
+    .map((entry) => `${entry.scope}\0${entry.root}\0${entry.trustedAnchor}`)
+    .join('\n');
+  const cachedStatus = await lookupCachedCorpusStatus(corpusCacheKey);
+  if (cachedStatus) {
+    return cachedStatus;
+  }
+
+  const scanStartedAtMs = Date.now();
   // An unreadable (EACCES) subdirectory is skipped by the walk, so its
   // legacy files are invisible here — the corpus must not report ready
   // (which would trigger the one-way legacy -> structured switch) while
   // part of it could not be scanned.
   let unreadableDirs = 0;
+  const maybeYield = createCooperativeYielder(
+    SCAN_PARSE_YIELD_BATCH,
+    SCAN_STAT_YIELD_BATCH,
+  );
   const scannedRoots = await Promise.all(
-    roots.map(async ({ root, scope }) => {
-      const files = [];
-      for (const { relativePath, resolvedPath } of await listMemoryFiles(
+    roots.map(async ({ root, scope, trustedAnchor }) => {
+      const listed = await listTrustedMemoryMarkdownFilesCached(
         root,
-        () => {
-          unreadableDirs += 1;
+        trustedAnchor,
+        AUTO_MEMORY_INDEX_FILENAME,
+        {
+          onUnreadableDir: () => {
+            unreadableDirs += 1;
+          },
         },
-      )) {
-        let content: string;
-        try {
-          content = await fs.readFile(resolvedPath, 'utf-8');
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-          throw error;
-        }
-        const validation = validateStructuredAutoMemoryDocument(content);
-        files.push({
-          scope,
-          root,
-          sourceHash: hash(`${relativePath}\0${content}`),
+      );
+      const rootWatch: CorpusRootWatchEntry = {
+        scope,
+        root,
+        trustedAnchor,
+        exists: listed.exists,
+        resolvedRoot: listed.resolvedRoot,
+      };
+      const entries = listed.files.filter(
+        ({ relativePath }) => !isPinnedMemoryPath(relativePath),
+      );
+      const files: Array<{
+        scope: AutoMemoryScope;
+        root: string;
+        sourceHash: string;
+        legacy: boolean;
+        witness?: CorpusWitnessFileEntry;
+      }> = [];
+      await runWithConcurrency(
+        entries,
+        SCAN_FILE_CONCURRENCY,
+        async ({ relativePath, resolvedPath }) => {
+          let statFp;
+          try {
+            statFp = await statPathFingerprint(resolvedPath);
+          } catch {
+            statFp = undefined;
+          }
+          if (statFp && !statFp.exists) {
+            return;
+          }
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            const cached = getCachedStructuredMemoryFile(
+              resolvedPath,
+              relativePath,
+              statFp,
+            );
+            if (cached) {
+              files.push({
+                scope,
+                root,
+                sourceHash: cached.sourceHash,
+                legacy: cached.legacy,
+                ...(cached.legacy
+                  ? { witness: { resolvedPath, stat: statFp } }
+                  : {}),
+              });
+              await maybeYield(false);
+              return;
+            }
+          }
+          let content: string;
+          try {
+            content = await fs.readFile(resolvedPath, 'utf-8');
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+            throw error;
+          }
+          const validation = validateStructuredAutoMemoryDocument(content);
+          const sourceHash = hash(`${relativePath}\0${content}`);
           // A frontmatter-malformed file is unmigratable (the candidate scan
           // excludes it) and invisible to recall either way; counting it as
           // legacy would pin the corpus to legacy mode forever.
-          legacy:
+          const legacy =
             !validation.valid &&
             !validation.missingOrInvalidFields.includes(
               'frontmatter-malformed',
-            ),
-        });
-      }
-      return files;
+            );
+          if (statFp && statFp.exists && !statFp.isDirectory) {
+            setCachedStructuredMemoryFile(resolvedPath, relativePath, statFp, {
+              sourceHash,
+              legacy,
+            });
+          }
+          files.push({
+            scope,
+            root,
+            sourceHash,
+            legacy,
+            ...(legacy && statFp && statFp.exists && !statFp.isDirectory
+              ? { witness: { resolvedPath, stat: statFp } }
+              : {}),
+          });
+          await maybeYield(true);
+        },
+      );
+      return {
+        files,
+        rootWatch,
+        directories: listed.exists ? listed.directories : [],
+      };
     }),
   );
-  const allFiles = scannedRoots.flat();
+  const allRootsCacheable = scannedRoots.every(
+    (scanned) => scanned.directories !== undefined,
+  );
+  const rootWatches = scannedRoots.map((scanned) => scanned.rootWatch);
+  const watchedDirectories: DirectoryStatFingerprint[] = scannedRoots.flatMap(
+    (scanned) => scanned.directories ?? [],
+  );
+  const allFiles = scannedRoots.flatMap((scanned) => scanned.files);
   const allCandidates = allFiles.filter((file) => file.legacy);
   const legacyByScope: Record<AutoMemoryScope, number> = {
     project: 0,
@@ -300,13 +447,54 @@ export async function scanMemoryMetadataCorpusStatus(params: {
       .sort()
       .join('\0'),
   );
-  return {
+  const status: MemoryMetadataCorpusStatus = {
     ready: allCandidates.length === 0 && unreadableDirs === 0,
     revision,
     files: allFiles.length,
     legacyFiles: allCandidates.length,
     legacyByScope,
   };
+
+  if (!status.ready && unreadableDirs === 0 && allRootsCacheable) {
+    const witnesses: CorpusWitnessFileEntry[] = [];
+    const seenPaths = new Set<string>();
+    const seenScopes = new Set<AutoMemoryScope>();
+    for (const candidate of allCandidates) {
+      if (witnesses.length >= MAX_WITNESS_LEGACY_FILES) break;
+      if (
+        !candidate.witness ||
+        seenScopes.has(candidate.scope) ||
+        seenPaths.has(candidate.witness.resolvedPath)
+      ) {
+        continue;
+      }
+      seenScopes.add(candidate.scope);
+      seenPaths.add(candidate.witness.resolvedPath);
+      witnesses.push(candidate.witness);
+    }
+    for (const candidate of allCandidates) {
+      if (witnesses.length >= MAX_WITNESS_LEGACY_FILES) break;
+      if (!candidate.witness || seenPaths.has(candidate.witness.resolvedPath)) {
+        continue;
+      }
+      seenPaths.add(candidate.witness.resolvedPath);
+      witnesses.push(candidate.witness);
+    }
+    if (witnesses.length > 0) {
+      storeCachedCorpusStatus(
+        corpusCacheKey,
+        {
+          roots: rootWatches,
+          directories: watchedDirectories,
+          witnesses,
+          status,
+        },
+        scanStartedAtMs,
+      );
+    }
+  }
+
+  return status;
 }
 
 const OWNED_FRONTMATTER_KEYS = [
@@ -409,48 +597,68 @@ export async function commitMigratedMemoryMetadata(
   candidate: MemoryMetadataMigrationCandidate,
   metadata: GeneratedMemoryMetadata,
   canCommit: () => boolean = () => true,
+  owner?: ProjectMemoryOwner,
 ): Promise<'committed' | 'conflict' | 'invalid'> {
   const merged = mergeMetadata(candidate, metadata);
   if (!merged || !merged.validation.valid) return 'invalid';
-  if (!canCommit()) return 'conflict';
-  const trustedFile = await resolveTrustedMemoryFile(
-    candidate.root,
-    getMemoryRootTrustedAnchor(candidate.root),
-    candidate.relativePath,
-  );
-  if (
-    !trustedFile ||
-    (await fs.realpath(candidate.filePath).catch(() => undefined)) !==
-      trustedFile
-  ) {
-    return 'conflict';
-  }
-  const current = await fs.readFile(trustedFile, 'utf-8').catch(() => null);
-  if (current === null || hash(current) !== candidate.sourceHash) {
-    return 'conflict';
-  }
-  try {
-    await atomicWriteFile(trustedFile, merged.content, {
-      encoding: 'utf-8',
-      noFollow: true,
-      assertCanCommit: () => {
-        if (!canCommit()) throw new MigrationConflictError();
-        let latest: string;
-        try {
-          latest = fsSync.readFileSync(trustedFile, 'utf-8');
-        } catch {
-          throw new MigrationConflictError();
-        }
-        if (hash(latest) !== candidate.sourceHash) {
-          throw new MigrationConflictError();
-        }
-      },
-    });
-  } catch (error) {
-    if (error instanceof MigrationConflictError) return 'conflict';
-    throw error;
-  }
-  return 'committed';
+  const commit = async (): Promise<'committed' | 'conflict'> => {
+    if (!canCommit()) return 'conflict';
+    const trustedFile = await resolveTrustedMemoryFile(
+      candidate.root,
+      getMemoryRootTrustedAnchor(candidate.root, owner),
+      candidate.relativePath,
+    );
+    if (
+      !trustedFile ||
+      (await fs.realpath(candidate.filePath).catch(() => undefined)) !==
+        trustedFile
+    ) {
+      return 'conflict';
+    }
+    const current = await fs.readFile(trustedFile, 'utf-8').catch(() => null);
+    if (current === null || hash(current) !== candidate.sourceHash) {
+      return 'conflict';
+    }
+    if (candidate.scope === 'project') {
+      await markProjectMemoryIndexPendingLocked(candidate.root, owner);
+    }
+    try {
+      await atomicWriteFile(trustedFile, merged.content, {
+        encoding: 'utf-8',
+        noFollow: true,
+        assertCanCommit: () => {
+          if (!canCommit()) throw new MigrationConflictError();
+          let latest: string;
+          try {
+            latest = fsSync.readFileSync(trustedFile, 'utf-8');
+          } catch {
+            throw new MigrationConflictError();
+          }
+          if (hash(latest) !== candidate.sourceHash) {
+            throw new MigrationConflictError();
+          }
+        },
+      });
+    } catch (error) {
+      if (error instanceof MigrationConflictError) return 'conflict';
+      throw error;
+    }
+    if (candidate.scope === 'project') {
+      try {
+        await rebuildProjectMemoryIndexLocked(candidate.root, owner);
+      } catch (error) {
+        debugLogger.warn(
+          'Topic metadata was saved but index repair is pending:',
+          error,
+        );
+      }
+    }
+    invalidateMemoryMetadataCorpusStatusCache();
+    return 'committed';
+  };
+  return candidate.scope === 'project'
+    ? withProjectMemoryCommit(candidate.root, commit, owner)
+    : commit();
 }
 
 function parseAgentMetadata(text: string | undefined): GeneratedMemoryMetadata {
@@ -534,12 +742,15 @@ async function generateMemoryMetadataWithAgent(
 export async function runMemoryMetadataMigration(params: {
   config: Config;
   projectRoot: string;
+  projectMemoryOwner?: ProjectMemoryOwner;
   root?: string;
   roots?: readonly string[];
   scope: MetadataMigrationScope;
   abortSignal?: AbortSignal;
   generateMetadata?: GenerateMetadata;
 }): Promise<MemoryMetadataMigrationResult> {
+  const owner =
+    params.projectMemoryOwner ?? params.config.getProjectMemoryOwner?.();
   const generateMetadata =
     params.generateMetadata ?? generateMemoryMetadataWithAgent;
   const result: MemoryMetadataMigrationResult = {
@@ -573,12 +784,19 @@ export async function runMemoryMetadataMigration(params: {
     }),
   );
   result.filesScanned = (
-    await Promise.all(roots.map((root) => listMemoryFiles(root)))
+    await Promise.all(
+      roots.map((root) => listMemoryFiles(root, undefined, owner)),
+    )
   ).reduce((count, files) => count + files.length, 0);
   const initialCandidates = (
     await Promise.all(
       roots.map((root) =>
-        scanMemoryMetadataMigrationCandidates(root, params.scope),
+        scanMemoryMetadataMigrationCandidates(
+          root,
+          params.scope,
+          params.abortSignal,
+          owner,
+        ),
       ),
     )
   ).flat();
@@ -595,6 +813,7 @@ export async function runMemoryMetadataMigration(params: {
         ? (
             await scanAutoMemorySnapshot(params.projectRoot, {
               scopes: ['project'],
+              projectMemoryOwner: owner,
               trustedProject: params.config.isTrustedFolder?.() ?? false,
               uncapped: true,
             })
@@ -625,6 +844,10 @@ export async function runMemoryMetadataMigration(params: {
     if (!canCommit() || indexRoots.length === 0) return;
     if (params.scope === 'team') {
       await rebuildTeamAutoMemoryIndex(params.projectRoot);
+    } else if (params.scope === 'project') {
+      await Promise.all(
+        indexRoots.map((root) => recoverProjectMemoryIndex(root, owner)),
+      );
     } else {
       await Promise.all(
         indexRoots.map((root) =>
@@ -719,6 +942,7 @@ export async function runMemoryMetadataMigration(params: {
         candidate,
         metadata,
         canCommit,
+        owner,
       );
       if (status === 'committed') {
         result.committed += 1;
@@ -776,7 +1000,12 @@ export async function runMemoryMetadataMigration(params: {
   result.remainingLegacyFiles = (
     await Promise.all(
       roots.map((root) =>
-        scanMemoryMetadataMigrationCandidates(root, params.scope),
+        scanMemoryMetadataMigrationCandidates(
+          root,
+          params.scope,
+          undefined,
+          owner,
+        ),
       ),
     )
   ).reduce((count, candidates) => count + candidates.length, 0);

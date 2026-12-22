@@ -7,8 +7,10 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResul
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnSummary;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 
@@ -27,6 +29,12 @@ public interface EventProjectionStore {
     public List<EventRecord> findEvents(String tenantId, String sessionId,
             long afterSequence, int limit);
 
+    /**
+     * The public event tail of each Session's stream, across tenants; a
+     * Session without a stream row is absent from the result.
+     */
+    Map<SessionKey, Long> findEventTails(Collection<SessionKey> sessions);
+
     public List<EventRecord> findControlEvents(String tenantId, String sessionId,
             long throughSequence);
 
@@ -38,6 +46,9 @@ public interface EventProjectionStore {
 
     StoreModels.MessagePage findMessagePage(String tenantId, String sessionId,
             String cursor, int limit, boolean backward, long afterSequence);
+
+    StoreModels.MessageHandoffPage findMessageHandoffPage(String tenantId, String sessionId,
+            String cursor, int limit);
 
     /** The message projection coverage of each Session, in one read. */
     Map<String, Long> findMessageCoveredSequences(String tenantId,
@@ -66,9 +77,24 @@ public interface EventProjectionStore {
      */
     public void deferMaterializationTarget(String tenantId, String sessionId);
 
+    public record PublicEventWrite(String turnId, String type, Map<String, Object> data,
+            boolean terminal, String sourceKey) {
+    }
+
     public void appendPublicEventIfAbsent(String tenantId, String sessionId,
             String turnId, String type, Map<String, Object> data,
             boolean terminal, String sourceKey);
+
+    public default void appendPublicEventsIfAbsent(String tenantId, String sessionId,
+            List<PublicEventWrite> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return;
+        }
+        for (PublicEventWrite entry : entries) {
+            appendPublicEventIfAbsent(tenantId, sessionId, entry.turnId(), entry.type(),
+                    entry.data(), entry.terminal(), entry.sourceKey());
+        }
+    }
 
     /**
      * Appends a Session event unless one with the source key exists, when

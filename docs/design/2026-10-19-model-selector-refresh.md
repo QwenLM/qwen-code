@@ -4,7 +4,7 @@
 
 ## Problem and scope
 
-An embedding host can update its platform model catalog without updating the models offered by an already-open Web Shell. Add explicit refresh to the conversation model selector, including its model dialog and split panes. Do not introduce polling, cross-page notifications, platform-specific requests, or automatic model switching.
+An embedding host can update its platform model catalog without updating the models offered by an already-open Web Shell. Refresh the composer picker on open, including in split panes, and keep manual refresh in the model dialog. Do not introduce polling, cross-page notifications, platform-specific requests, or automatic model switching.
 
 ## Design
 
@@ -14,7 +14,9 @@ Add `POST /workspaces/:workspace/models/reload` and the matching workspace SDK m
 
 The session action captures the current workspace/session before awaiting the host. Reload that runtime, then read the existing live-session context and map its authoritative model list. Before a session exists, read workspace providers instead; deferred reload is acceptable only in that state. Do not create or replay a session. Refresh the provider cache and model-list metadata, including the retained model's context limit, while preserving the current selection and other session state. Reject degraded or empty welcome catalogs without replacing the previous list. Compare semantic workspace/session ownership, and prevent an older same-session load from replacing a completed refresh.
 
-Render a refresh icon button beside the selector's search input, including the reasoning submenu. The model dialog keeps the same icon after the list so keyboard focus still opens on the model rows. Keep the old list while loading, prevent duplicate requests, and display a localized failure message with retry. Share the same action between the main composer, split panes, and main-model dialog. Non-workspace session contexts and older daemons do not expose the button.
+Refresh in the background when the composer picker opens. Keep existing rows selectable without a loading indicator and coalesce concurrent requests. Publish the new list only after all required reads succeed. A failed request leaves the old rows in place with a retry action, even when search is hidden. The separate model dialog keeps its refresh icon after the list so keyboard focus still opens on the model rows. Non-workspace session contexts and older daemons skip refresh.
+
+A catalog reload must not initiate a second session configuration read or block a concurrent model selection. Session metadata and configuration reads capture the current model list reference. If a refresh replaces it before they return, keep the newer catalog and selection while still applying unrelated configuration updates.
 
 ## Implementation boundaries
 
@@ -22,7 +24,12 @@ Changes span daemon lifecycle routing/capabilities, the TypeScript workspace SDK
 
 ## Validation and acceptance
 
-Cover absent/void/rejected callbacks; callback-before-reload-before-read order; unchanged current model; failures retaining the old list; duplicate clicks; navigation during every await; welcome-state deferred reload; secondary-workspace isolation and trust/generation failures; compatibility with older daemons; and newly visible models being selectable. Verify busy-session model reload without interrupting generation. Run build, typecheck, bundle, focused tests, browser E2E, and two clean self-audit passes.
+- Open the picker in the main composer and a split pane. Each opening starts a refresh, and a request already in flight is shared. The separate model dialog refreshes on demand. Older daemons skip background refresh.
+- Cover absent, void, and rejected host callbacks. Confirm the callback runs before reload, and verify that a failed read keeps the old list usable with a retry action. Publish the new list after all required reads succeed and verify that new models are selectable.
+- Select a model during a reload. Verify that an older metadata or configuration read preserves the refreshed catalog and current selection.
+- Cover navigation during every await, a deferred reload on the welcome screen, secondary-workspace isolation, and trust and runtime-generation failures. Verify that a busy session can reload the catalog while generation continues.
+
+Run build, typecheck, bundle, focused tests, browser E2E, and two clean self-audit passes.
 
 Global `qwen` baseline was attempted but its installed 0.18.5-preview.0 distribution lacks Web Shell assets. Record that limitation and use the repository browser harness plus the local bundled daemon for verification. Design status: implemented; verification results belong in the E2E report and PR.
 
