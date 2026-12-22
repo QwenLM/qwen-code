@@ -485,31 +485,35 @@ describe('GET /image-proxy proxy environment handling', () => {
     const responsePromise = clientFetch(
       `${base}/image-proxy?url=${encodeURIComponent('http://img.example/stream.png')}`,
     );
-    await started;
-    const response = await responsePromise;
-    expect(response.status).toBe(200);
-    const reader = response.body!.getReader();
-    const first = await reader.read();
-    expect(Buffer.from(first.value!)).toEqual(PNG.subarray(0, 4));
-    expect(tunnel.openSockets()).toBe(1);
+    try {
+      await started;
+      const response = await responsePromise;
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(Buffer.from(first.value!)).toEqual(PNG.subarray(0, 4));
+      expect(tunnel.openSockets()).toBe(1);
 
-    let disposed = false;
-    const disposePromise = dispose().then(() => {
-      disposed = true;
-    });
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(disposed).toBe(false);
-    expect(tunnel.openSockets()).toBe(1);
+      let disposed = false;
+      const disposePromise = dispose().then(() => {
+        disposed = true;
+      });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(disposed).toBe(false);
+      expect(tunnel.openSockets()).toBe(1);
 
-    releaseRest();
-    const chunks = [Buffer.from(first.value!)];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      chunks.push(Buffer.from(value));
+      releaseRest();
+      const chunks = [Buffer.from(first.value!)];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+      }
+      expect(Buffer.concat(chunks)).toEqual(PNG);
+      await disposePromise;
+      await vi.waitFor(() => expect(tunnel.openSockets()).toBe(0));
+    } finally {
+      releaseRest();
     }
-    expect(Buffer.concat(chunks)).toEqual(PNG);
-    await disposePromise;
-    await vi.waitFor(() => expect(tunnel.openSockets()).toBe(0));
   });
 });
