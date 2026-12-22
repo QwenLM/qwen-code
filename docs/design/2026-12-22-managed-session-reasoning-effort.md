@@ -135,9 +135,18 @@ Neither path can request a per-Session reasoning effort tier:
 ### 5. Hosted Harness execution and unsupported-model surfacing
 
 - After `loadCliConfig`, model pinning, `initialize()`, and `refreshAuth()`, run
-  a shared `applyHostedReasoningEffort(config, requestedEffort)`
-  check across normal Turns, context compression, workflow Turns, and Hook
-  model runs (no-op when `requestedEffort` is omitted).
+  a shared `applyHostedReasoningEffort(config, requestedEffort)` check across
+  primary Turns, context compression, workflow Turns, and model-backed Hook
+  runs (no-op when `requestedEffort` is omitted). Primary Turns and context
+  compression resolve `requestedEffort` from explicit `model_config` or, when
+  absent, from catalog `modelSelection.reasoningEffort`; workflow Turns and
+  model-backed Hooks run their own pinned model rather than the Session's
+  catalog selection, so they validate and apply explicit Session `model_config`
+  reasoning effort only. Primary Turns and workflow Turns send the selected
+  effort on the outgoing provider request, while cold context compression and
+  prompt Hooks validate unsupported tiers fail-closed before calling the
+  provider and preserve Core's intentional per-request thinking opt-out
+  (`thinkingConfig.includeThoughts = false`).
 - Reject explicitly disabled thinking (`reasoning: false`), toggle-only models,
   known non-reasoning Qwen/coder models, declared/built-in capability mismatches
   (GPT-5/6, DeepSeek V4, Gemini 4, Kimi K3, tiered Qwen), Anthropic versioned
@@ -200,8 +209,9 @@ Neither path can request a per-Session reasoning effort tier:
     HTTP requests captured at local test endpoints across protocols (`openai`,
     `openai-responses`, `anthropic`, `gemini`) for two supported levels on the
     same model plus omitted default behavior, unsupported model/tier refusal
-    before outbound call (`HostedReasoningEffortUnsupportedError`), and session
-    isolation.
+    before outbound call (`HostedReasoningEffortUnsupportedError`), session
+    isolation, catalog-selection effort on context compression, and explicit
+    `model_config` effort on workflow Turns and prompt Hooks.
   - `hosted-harness-session.model-and-memory.test.ts`: Turn admission,
     `reasoning_effort_unsupported` surfacing, resume/takeover snapshot retention,
     and replay conflict when `reasoningEffort` differs.

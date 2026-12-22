@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash, randomUUID } from 'node:crypto';
 import http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
@@ -13,9 +14,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import type { ReasoningEffort } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
 import {
+  HookEventName,
+  HookType,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+import type { ManagedHookModelScope } from '@qwen-code/qwen-code-core/managed-runtime/managed-hook-activation.js';
+import { openManagedSession } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-assembly.js';
+import { LocalManagedSessionResourceStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-resources.js';
+import { HostedContextCompression } from './hosted-context-compression.js';
+import {
   HostedReasoningEffortUnsupportedError,
   runHostedHarnessTextTurn,
 } from './hosted-harness-model.js';
+import { runHostedHookOperation } from './hosted-hook-model.js';
+import { runHostedWorkflowTurn } from './hosted-workflow-turn.js';
 
 interface CapturedRequest {
   url: string;
@@ -69,21 +80,50 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
         }
 
         if (url.includes('/chat/completions')) {
-          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          const replyText = JSON.stringify(body['messages'] ?? '').includes(
+            'HOOK_JSON',
+          )
+            ? '{"ok":true}'
+            : 'ok';
+          if (body['stream'] === true) {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end(
+              `data: ${JSON.stringify({
+                id: 'cmpl-1',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: String(body['model'] ?? 'gpt-5.4'),
+                choices: [
+                  {
+                    index: 0,
+                    delta: { role: 'assistant', content: replyText },
+                    finish_reason: 'stop',
+                  },
+                ],
+              })}\n\ndata: [DONE]\n\n`,
+            );
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
           res.end(
-            `data: ${JSON.stringify({
+            JSON.stringify({
               id: 'cmpl-1',
-              object: 'chat.completion.chunk',
+              object: 'chat.completion',
               created: 1,
               model: String(body['model'] ?? 'gpt-5.4'),
               choices: [
                 {
                   index: 0,
-                  delta: { role: 'assistant', content: 'ok' },
+                  message: { role: 'assistant', content: replyText },
                   finish_reason: 'stop',
                 },
               ],
-            })}\n\ndata: [DONE]\n\n`,
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: 2,
+                total_tokens: 12,
+              },
+            }),
           );
           return;
         }
@@ -270,14 +310,7 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
           thinkingConfig?: Record<string, unknown>;
         }
       )?.thinkingConfig?.['thinkingLevel'],
-    ).not.toBe('LOW');
-    expect(
-      (
-        captured[2]!.body['generationConfig'] as {
-          thinkingConfig?: Record<string, unknown>;
-        }
-      )?.thinkingConfig?.['thinkingLevel'],
-    ).not.toBe('XHIGH');
+    ).toBe('HIGH');
   });
 
   it('applies catalog modelSelection.reasoningEffort and isolates concurrent Sessions on the same model', async () => {
@@ -379,4 +412,312 @@ describe('Hosted Harness reasoning effort provider wire mapping', () => {
       expect(captured).toHaveLength(0);
     },
   );
+
+  it('validates catalog modelSelection.reasoningEffort on context compression and preserves Core cold-compaction opt-out', async () => {
+    vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
+    writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        telemetry: { enabled: false },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'gpt-5.4' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'gpt-5.4',
+              baseUrl: `${baseUrl}/v1`,
+              envKey: 'TEST_CATALOG_API_KEY',
+            },
+            {
+              id: 'gpt-5.4-no-reasoning',
+              baseUrl: `${baseUrl}/v1`,
+              envKey: 'TEST_CATALOG_API_KEY',
+              generationConfig: { reasoning: false },
+            },
+          ],
+        },
+      }),
+    );
+
+    const sessionId = randomUUID();
+    const sessionKey = {
+      tenantId: 'tenant',
+      workspaceId: 'workspace',
+      sessionId,
+    };
+    const runtimeDir = path.join(tempDir, 'compression-runtime');
+    const resources = LocalManagedSessionResourceStore.create({
+      runtimeBaseDir: runtimeDir,
+      sessionKey,
+    });
+    const ref = await resources.publish('definition', Buffer.from('{}'));
+    const session = await openManagedSession({
+      runtimeBaseDir: runtimeDir,
+      cwd: workspaceDir,
+      transcriptPath: path.join(runtimeDir, 'transcript.jsonl'),
+      sessionId,
+      sessionKey,
+      version: 'test',
+      workerId: 'worker',
+      activationLeaseDurationMs: 60_000,
+      create: { definitionRef: ref, rootSnapshotRef: ref, createdBy: 'test' },
+    });
+    try {
+      const longBody = 'detailed conversation history '.repeat(40);
+      for (let i = 0; i < 3; i++) {
+        const promptId = randomUUID();
+        for (const type of ['user', 'assistant'] as const) {
+          await session.sink.write({
+            uuid: randomUUID(),
+            parentUuid: null,
+            sessionId,
+            timestamp: new Date().toISOString(),
+            cwd: workspaceDir,
+            version: 'test',
+            type,
+            daemonPromptId: promptId,
+            message: {
+              role: type === 'user' ? 'user' : 'model',
+              parts: [{ text: `${type}-${i}: ${longBody}` }],
+            },
+          });
+        }
+        await session.sink.write({
+          uuid: randomUUID(),
+          parentUuid: null,
+          sessionId,
+          timestamp: new Date().toISOString(),
+          cwd: workspaceDir,
+          version: 'test',
+          type: 'system',
+          subtype: 'turn_result',
+          systemPayload: {
+            promptId,
+            state: 'completed',
+            stopReason: 'end_turn',
+            endedAt: Date.now(),
+          },
+        });
+      }
+
+      const compression = new HostedContextCompression({
+        session,
+        cwd: workspaceDir,
+        instructions: async () => 'keep it concise',
+        busy: () => false,
+        hasPendingHooks: () => false,
+      });
+
+      await expect(
+        compression.admit({
+          operationId: randomUUID(),
+          expectedCompactionRevision: 0,
+          modelSelection: {
+            modelId: 'gpt-5.4-no-reasoning',
+            revision: 1,
+            reasoningEffort: 'low',
+          },
+        }),
+      ).rejects.toThrow('context_compression_configuration_unavailable');
+      expect(captured).toHaveLength(0);
+
+      const opId = randomUUID();
+      await compression.admit({
+        operationId: opId,
+        expectedCompactionRevision: 0,
+        modelSelection: {
+          modelId: 'gpt-5.4',
+          revision: 1,
+          reasoningEffort: 'high',
+        },
+      });
+      await compression.wait();
+
+      expect(compression.status(opId)?.status).toBe('completed');
+      expect(captured.length).toBeGreaterThanOrEqual(1);
+      // Cold compaction intentionally opts out of thinking per request
+      // (`thinkingConfig.includeThoughts = false`) after config validation passes.
+      expect(captured[0]!.body['reasoning_effort']).toBe('none');
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('applies explicit modelConfig reasoning effort on workflow turns, omits when absent, and rejects unsupported tiers', async () => {
+    vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
+    writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        telemetry: { enabled: false },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'gpt-5.4' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'gpt-5.4',
+              baseUrl: `${baseUrl}/v1`,
+              envKey: 'TEST_CATALOG_API_KEY',
+            },
+          ],
+        },
+      }),
+    );
+
+    const script =
+      'export const meta = { name: "effort", description: "d" };\nreturn await agent("say ok");';
+    const launch = {
+      definition: {
+        definitionId: 'workflow/effort',
+        definitionRevision: 1,
+        definitionDigest: createHash('sha256')
+          .update(script, 'utf8')
+          .digest('hex'),
+      },
+      script,
+      args: null,
+    };
+
+    await runHostedWorkflowTurn({
+      sessionId: randomUUID(),
+      cwd: workspaceDir,
+      launch,
+      signal: AbortSignal.timeout(30_000),
+      modelConfig: async () => ({
+        authType: AuthType.USE_OPENAI,
+        model: 'gpt-5.4',
+        baseUrl: `${baseUrl}/v1`,
+        apiKey: 'synthetic-test-key',
+        reasoning: { effort: 'high' },
+      }),
+    });
+
+    await runHostedWorkflowTurn({
+      sessionId: randomUUID(),
+      cwd: workspaceDir,
+      launch,
+      signal: AbortSignal.timeout(30_000),
+    });
+
+    await expect(
+      runHostedWorkflowTurn({
+        sessionId: randomUUID(),
+        cwd: workspaceDir,
+        launch,
+        signal: AbortSignal.timeout(30_000),
+        modelConfig: async () => ({
+          authType: AuthType.USE_OPENAI,
+          model: 'gpt-5.4',
+          baseUrl: `${baseUrl}/v1`,
+          apiKey: 'synthetic-test-key',
+          reasoning: { effort: 'max' },
+        }),
+      }),
+    ).rejects.toThrow(HostedReasoningEffortUnsupportedError);
+
+    expect(captured).toHaveLength(2);
+    expect(captured[0]!.body['reasoning_effort']).toBe('high');
+    expect(captured[1]!.body).not.toHaveProperty('reasoning_effort');
+  });
+
+  it('validates explicit modelConfig reasoning effort on prompt hooks and preserves PromptHookRunner opt-out', async () => {
+    vi.stubEnv('TEST_CATALOG_API_KEY', 'synthetic-catalog-key');
+    writeFileSync(
+      path.join(qwenHome, 'settings.json'),
+      JSON.stringify({
+        telemetry: { enabled: false },
+        security: { auth: { selectedType: 'openai' } },
+        model: { name: 'gpt-5.4' },
+        modelProviders: {
+          openai: [
+            {
+              id: 'gpt-5.4',
+              baseUrl: `${baseUrl}/v1`,
+              envKey: 'TEST_CATALOG_API_KEY',
+            },
+          ],
+        },
+      }),
+    );
+
+    const scope: ManagedHookModelScope = {
+      evaluate: async (_op, run) => run(vi.fn()),
+      bindBudget: vi.fn(),
+      diagnosticsEnabled: false,
+      beginMainAttempt: vi.fn(),
+    };
+    const hook = {
+      type: HookType.Prompt as const,
+      prompt: 'HOOK_JSON $ARGUMENTS',
+    };
+    const makeInput = (sessionId: string) => ({
+      session_id: sessionId,
+      transcript_path: '',
+      cwd: workspaceDir,
+      hook_event_name: HookEventName.SessionEnd,
+      timestamp: '2026-12-22T00:00:00.000Z',
+      managed_hook_execution_id: randomUUID(),
+      managed_hook_occurrence_id: randomUUID(),
+      managed_hook_origin_turn_id: null,
+    });
+
+    await expect(
+      runHostedHookOperation(
+        {
+          sessionId: randomUUID(),
+          cwd: workspaceDir,
+          signal: AbortSignal.timeout(30_000),
+          scope,
+          modelConfig: async () => ({
+            authType: AuthType.USE_OPENAI,
+            model: 'gpt-5.4',
+            baseUrl: `${baseUrl}/v1`,
+            apiKey: 'synthetic-test-key',
+            reasoning: { effort: 'max' },
+          }),
+        },
+        (runner) =>
+          runner(
+            hook,
+            HookEventName.SessionEnd,
+            makeInput(randomUUID()),
+            AbortSignal.timeout(30_000),
+          ),
+      ),
+    ).rejects.toThrow(HostedReasoningEffortUnsupportedError);
+    expect(captured).toHaveLength(0);
+
+    const explicitSessionId = randomUUID();
+    const explicitResult = await runHostedHookOperation(
+      {
+        sessionId: explicitSessionId,
+        cwd: workspaceDir,
+        signal: AbortSignal.timeout(30_000),
+        scope,
+        modelConfig: async () => ({
+          authType: AuthType.USE_OPENAI,
+          model: 'gpt-5.4',
+          baseUrl: `${baseUrl}/v1`,
+          apiKey: 'synthetic-test-key',
+          reasoning: { effort: 'high' },
+        }),
+      },
+      (runner) =>
+        runner(
+          hook,
+          HookEventName.SessionEnd,
+          makeInput(explicitSessionId),
+          AbortSignal.timeout(30_000),
+        ),
+    );
+    expect(explicitResult).toMatchObject({
+      success: true,
+      outcome: 'success',
+    });
+
+    expect(captured).toHaveLength(1);
+    // PromptHookRunner intentionally opts out of thinking per request
+    // (`reasoning: false`, `thinkingConfig.includeThoughts = false`) so
+    // bounded JSON hook evaluations do not spend output tokens on hidden thoughts.
+    expect(captured[0]!.body['reasoning_effort']).toBe('none');
+  });
 });

@@ -27,6 +27,9 @@ import {
   isReasoningSelectionSupported,
 } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 
+export const HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS: readonly ReasoningEffort[] =
+  ['low', 'high', 'max'];
+
 export class HostedReasoningEffortUnsupportedError extends Error {
   constructor() {
     super(
@@ -60,7 +63,7 @@ export function isHostedReasoningEffortSupported(
   if (!resolved) {
     if (generation.authType === AuthType.USE_ANTHROPIC) {
       if (isDeepSeekOfficialBaseUrl(generation.baseUrl)) {
-        return effort === 'low' || effort === 'high' || effort === 'max';
+        return HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS.includes(effort);
       }
       return anthropicSupportedEffortTiers(generation.model ?? '').includes(
         effort,

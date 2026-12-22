@@ -34,6 +34,7 @@ import {
   getAuthTypeFromEnv,
   resolveCliGenerationConfig,
 } from '@qwen-code/serve/support/utils/modelConfigUtils.js';
+import { HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS } from './hosted-model-selection.js';
 
 export const MANAGED_LOCAL_MODEL_ROUTE_PREFIX = 'qwen-route:m1:';
 const MAX_MANAGED_MODEL_ID_LENGTH = 128;
@@ -97,7 +98,7 @@ function deriveManagedLocalModelReasoningEfforts(
   }
   if (model.authType === AuthType.USE_ANTHROPIC) {
     if (isDeepSeekOfficialBaseUrl(model.baseUrl)) {
-      return ['low', 'high', 'max'];
+      return [...HOSTED_DEEPSEEK_OFFICIAL_REASONING_EFFORTS];
     }
     if (parseClaudeModelVersion(model.id)) {
       return anthropicSupportedEffortTiers(model.id);

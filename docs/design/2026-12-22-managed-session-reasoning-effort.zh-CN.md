@@ -58,7 +58,7 @@ Managed Agent 客户端当前有两种模型配置方式：在创建会话时传
 
 ### 5. Hosted Harness 执行与不支持模型反馈
 
-- 在 `loadCliConfig`、模型固定、`initialize()` 与 `refreshAuth()` 之后，在常规 Turn、上下文压缩、Workflow Turn 和 Hook 模型调用中统一执行共享的 `applyHostedReasoningEffort(config, requestedEffort)`（省略时直接无操作）。
+- 在 `loadCliConfig`、模型固定、`initialize()` 与 `refreshAuth()` 之后，在常规 Turn、上下文压缩、Workflow Turn 和模型 Hook 调用中统一执行共享的 `applyHostedReasoningEffort(config, requestedEffort)`（省略时直接无操作）。其中，常规 Turn 与上下文压缩优先读取显式 `model_config` 的思考强度，未设置显式配置时回退读取目录选型 `modelSelection.reasoningEffort`；Workflow Turn 与模型 Hook 运行各自固定的模型而非会话的目录选型，因此仅校验并应用显式会话 `model_config` 中的思考强度。常规 Turn 与 Workflow Turn 会将所选思考强度发送至模型请求；冷路径上下文压缩与 Prompt Hook 在发请求前先对不支持的档位执行失败关闭校验，同时保留 Core 在单次请求上主动关闭思考（`thinkingConfig.includeThoughts = false`）的既有行为。
 - 在发出任何外部模型请求前，对显式禁用思考（`reasoning: false`）、仅开关型（toggle-only）模型、已知不支持分档思考的 Qwen/coder 模型、声明或内置能力不匹配的档位（GPT-5/6、DeepSeek V4、Gemini 4、Kimi K3、分档 Qwen）、Anthropic 版本档位上限、Gemini `xhigh`/`max` 上限及通用 OpenAI 兼容端点 `max` 上限，统一抛出 `HostedReasoningEffortUnsupportedError`。
 - 参照 `image_input_unsupported`，将 `HostedReasoningEffortUnsupportedError` 映射为 Turn 终止原因与错误码 `reasoning_effort_unsupported` 及明确提示信息。
 - 校验通过后，清除单次 Turn 配置上冲突的静态请求覆盖，并通过 Core 的 `applyReasoningEffort` 生效，不影响全局配置和其他会话。
@@ -81,7 +81,7 @@ Managed Agent 客户端当前有两种模型配置方式：在创建会话时传
 - **TypeScript 单元与端点捕获测试**：
   - `hosted-model-config.test.ts`：标准档位、省略默认、非法值及与 `samplingParams` 的隔离。
   - `hosted-model-selection.test.ts`：可选 `reasoningEffort` 解析及非法形态拒绝。
-  - `hosted-harness-model.reasoning-effort.test.ts`：覆盖 `openai`、`openai-responses`、`anthropic`、`gemini` 协议下同一模型两个受支持档位及省略默认时的真实 HTTP 请求字段、不支持模型/档位在发请求前的明确拒绝（`HostedReasoningEffortUnsupportedError`）以及跨会话隔离。
+  - `hosted-harness-model.reasoning-effort.test.ts`：覆盖 `openai`、`openai-responses`、`anthropic`、`gemini` 协议下同一模型两个受支持档位及省略默认时的真实 HTTP 请求字段、不支持模型/档位在发请求前的明确拒绝（`HostedReasoningEffortUnsupportedError`）、跨会话隔离、上下文压缩的目录选型思考强度传播，以及 Workflow Turn 与 Prompt Hook 的显式 `model_config` 思考强度传播。
   - `hosted-harness-session.model-and-memory.test.ts`：Turn 准入、`reasoning_effort_unsupported` 上报、恢复/接管保留快照以及 `reasoningEffort` 冲突重放。
   - `managed-local-models.test.ts` 与 `java-managed-agent-provider.reasoning-effort.test.ts`：本地模型目录 `reasoningEfforts` 推导与 WebShell 托管客户端解析。
 - **Java SDK 与 Managed Agent Server 测试**：
