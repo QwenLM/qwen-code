@@ -69,7 +69,9 @@ export function TurnSources({
           type="button"
           data-web-shell-turn-sources-trigger=""
           className="inline-flex h-5 items-center gap-1 rounded-[5px] px-1 text-[11px] leading-[1.4] text-muted-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-ring"
-          onPointerEnter={(event) => {
+          onPointerMove={(event) => {
+            // Layout shifts can move a stationary pointer onto the trigger
+            // after keyboard activation; only actual pointer movement hovers.
             if (event.pointerType !== 'touch') show();
           }}
           onPointerLeave={leave}
