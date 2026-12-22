@@ -77,8 +77,7 @@ final class RuntimeExecutionCancellation {
             String executionCallId,
             BiFunction<String, String, CompletionStage<SessionContext>> sessionLookup) {
         requireOpen(closed);
-        String executionId = BrokerValues.requireId(executionCallId,
-                "executionCallId");
+        String executionId = TerminalHolds.checkedExecutionCallId(executionCallId);
         return mapStoreFailure(safeStage(() -> {
             OwnedExecution owned = executionState.requireOwnership(harnessSessionId,
                     runtimeSessionId, executionId);

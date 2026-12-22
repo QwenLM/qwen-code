@@ -11,6 +11,8 @@ import org.junit.jupiter.api.Test;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -27,11 +29,17 @@ class RuntimeBrokerReservedExecutionCallIdTest {
                 }));
     }
 
+    private static void assertReservedRejected(org.junit.jupiter.api.function.Executable call) {
+        RuntimeBrokerException error = assertThrows(RuntimeBrokerException.class, call);
+        assertEquals(400, error.getStatusCode());
+        assertEquals("runtime_reference_invalid", error.getCode());
+        assertFalse(error.isRetryable());
+    }
+
     @Test
-    void reservedTerminalHoldNamespaceIsRejectedAtToolExecutionEntry() {
+    void reservedTerminalHoldNamespaceIsRejectedAtAllToolExecutionEntries() {
         String reserved = TerminalHolds.RESERVED_CALL_ID_PREFIX + "abc:process";
-        assertThrows(RuntimeBrokerException.class,
-                () -> TerminalHolds.checkedExecutionCallId(reserved));
+        assertReservedRejected(() -> TerminalHolds.checkedExecutionCallId(reserved));
         assertEquals("exec-1", TerminalHolds.checkedExecutionCallId("exec-1"));
         try (RuntimeBrokerService service = new RuntimeBrokerService(
                 stub(HarnessSessionResolver.class),
@@ -40,11 +48,15 @@ class RuntimeBrokerReservedExecutionCallIdTest {
                 stub(RuntimeSessionRepository.class),
                 stub(ToolExecutionRepository.class), "owner",
                 Duration.ofSeconds(30), Duration.ofSeconds(30))) {
-            RuntimeBrokerException error = assertThrows(RuntimeBrokerException.class,
-                    () -> service.startExecution("harness", "runtime", reserved, "{}"));
-            assertEquals(400, error.getStatusCode());
-            assertEquals("runtime_reference_invalid", error.getCode());
-            assertFalse(error.isRetryable());
+            List<org.junit.jupiter.api.function.Executable> entries = List.of(
+                    () -> service.startExecution("harness", "runtime", reserved, "{}"),
+                    () -> service.startExecution("harness", "runtime", reserved),
+                    () -> service.getExecution("harness", "runtime", reserved),
+                    () -> service.acknowledgeExecution("harness", "runtime", reserved, Map.of()),
+                    () -> service.cancelExecution("harness", "runtime", reserved),
+                    () -> service.reconcileExecution("harness", "runtime", reserved),
+                    () -> service.observeExecution("harness", "runtime", reserved));
+            entries.forEach(RuntimeBrokerReservedExecutionCallIdTest::assertReservedRejected);
         }
     }
 }
