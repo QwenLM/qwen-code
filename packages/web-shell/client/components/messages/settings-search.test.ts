@@ -57,41 +57,26 @@ it.each([
 
 it('localizes all 4 session policy keys and options across all 5 locales without Simplified glyphs in zh-TW', () => {
   const en = getTranslator('en');
-  const policyKeys = [
-    'serve.newSessionModel',
-    'serve.subSessionModel',
-    'serve.newSessionEffort',
-    'serve.subSessionEffort',
-  ];
-  const effortOptions = [
-    'lowest',
-    'balanced',
-    'highest',
-    'none',
-    'low',
-    'medium',
-    'high',
-    'xhigh',
-    'max',
-  ];
   const optionKey = (policy: string, option: string) =>
     `settings.option.${policy}.${option}`;
+  const optionKeys = (policy: string, options: string) =>
+    options.split(' ').map((option) => optionKey(policy, option));
   const keys = [
-    ...policyKeys.flatMap((key) => [
-      `settings.label.${key}`,
-      `settings.description.${key}`,
-    ]),
-    ...['default', 'last-used', 'inherit'].map((option) =>
-      optionKey('serve.newSessionModel', option),
+    ...'serve.newSessionModel serve.subSessionModel serve.newSessionEffort serve.subSessionEffort'
+      .split(' ')
+      .flatMap((key) => [
+        `settings.label.${key}`,
+        `settings.description.${key}`,
+      ]),
+    ...optionKeys('serve.newSessionModel', 'default last-used inherit'),
+    ...optionKeys('serve.subSessionModel', 'default inherit'),
+    ...optionKeys(
+      'serve.newSessionEffort',
+      'default last-used inherit lowest balanced highest none low medium high xhigh max',
     ),
-    ...['default', 'inherit'].map((option) =>
-      optionKey('serve.subSessionModel', option),
-    ),
-    ...['default', 'last-used', 'inherit', ...effortOptions].map((option) =>
-      optionKey('serve.newSessionEffort', option),
-    ),
-    ...['default', 'model-default', 'inherit', ...effortOptions].map((option) =>
-      optionKey('serve.subSessionEffort', option),
+    ...optionKeys(
+      'serve.subSessionEffort',
+      'default model-default inherit lowest balanced highest none low medium high xhigh max',
     ),
   ] as const;
   for (const lang of WEB_SHELL_LANGUAGES) {

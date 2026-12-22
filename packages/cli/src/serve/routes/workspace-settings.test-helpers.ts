@@ -30,6 +30,7 @@ export function makeApp(
     ) => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
     isWorkspaceTrusted?: () => boolean;
+    policyEnvAvailable?: () => boolean;
     clientId?: string;
     mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
     onArrive?: (method: string, path: string) => void;
@@ -168,6 +169,7 @@ export function makeApp(
     boundWorkspace: '/workspace',
     env: {},
     isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    policyEnvAvailable: overrides.policyEnvAvailable,
     workspaceRegistry: workspaceRegistry as never,
     mutate,
     safeBody: (req) =>

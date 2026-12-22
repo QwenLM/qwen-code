@@ -304,8 +304,13 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     expect(createOptions.startupConfig).toBeUndefined();
   });
 
-  it('keeps an explicit re-selection of the pinned policy model via startupConfig', async () => {
-    configureWelcomeWithPolicy(pinnedPolicy('default'));
+  it('keeps an explicit re-selection of the pinned policy model and effort via startupConfig', async () => {
+    configureWelcomeWithPolicy(
+      pinnedPolicy('high', {
+        reasoningEffort: 'high',
+        effortScope: 'workspace',
+      }),
+    );
 
     renderApp();
     await flush();
@@ -324,6 +329,7 @@ describe('App Welcome newSessionPolicy WYSIWYG and submission', () => {
     const createOptions = mockSessionActions.createSession.mock.calls[0][0];
     expect(createOptions.startupConfig).toEqual({
       modelServiceId: 'beta(openai)',
+      reasoningEffort: 'high',
     });
     expect(createOptions).not.toHaveProperty('modelServiceId');
   });

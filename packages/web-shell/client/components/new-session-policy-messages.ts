@@ -41,7 +41,7 @@ export const NEW_SESSION_POLICY_MESSAGES_ZH: Record<string, MessageEntry> = {
   'newSessionPolicy.hint.model.lastUsed': '上次使用模型',
   'newSessionPolicy.hint.model.inherit': '沿用当前会话',
   'newSessionPolicy.hint.model.unavailableFallback':
-    '默认模型不可用 · 已回退默认',
+    '固定模型不可用 · 已回退默认',
   'newSessionPolicy.hint.effort.value': (v) =>
     `思考强度：${v?.['effort'] ?? ''}`,
   'newSessionPolicy.hint.effort.workspace': (v) =>
@@ -63,7 +63,7 @@ export const NEW_SESSION_POLICY_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'newSessionPolicy.hint.model.lastUsed': '上次使用模型',
   'newSessionPolicy.hint.model.inherit': '沿用目前工作階段',
   'newSessionPolicy.hint.model.unavailableFallback':
-    '預設模型無法使用 · 已退回預設',
+    '固定模型無法使用 · 已退回預設',
   'newSessionPolicy.hint.effort.value': (v) =>
     `思考強度：${v?.['effort'] ?? ''}`,
   'newSessionPolicy.hint.effort.workspace': (v) =>

@@ -329,6 +329,7 @@ import {
   resolveFirstPromptPolicyDecision,
   useSyncWelcomePolicyModel,
   useWelcomeNewSessionPolicy,
+  withPolicyPreviewRefresh,
 } from './hooks/use-welcome-new-session-policy';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonStatusCardsContext } from './components/messages/daemon-status-cards-context';
@@ -13886,7 +13887,6 @@ export function App({
           explicitWelcomeModel: explicitWelcomeSelection.current,
           subscriptionDraftModel,
           reasoningEffort,
-          reasoningIntentValue: reasoningIntent?.value,
           welcomePolicy: welcomePolicyRef.current,
         });
         const postCreate = createFirstPromptPostCreateController({
@@ -27971,7 +27971,10 @@ export function App({
           panelSettingsState: SettingsMessageSettingsState,
         ) => (
           <SettingsMessage
-            settingsState={panelSettingsState}
+            settingsState={withPolicyPreviewRefresh(
+              panelSettingsState,
+              sessionActions,
+            )}
             presentation={settingsPresentation}
             embedded
             initialCategory={settingsInitialCategory}

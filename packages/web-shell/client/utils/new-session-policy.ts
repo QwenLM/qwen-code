@@ -710,9 +710,10 @@ export function resolveWelcomeNewSessionDraft(
   }
 
   const requiresExplicitModelSubmit =
-    (modelSource === 'last-used' || modelSource === 'inherit') &&
-    Boolean(modelId) &&
-    modelId !== agentDefaultModelId;
+    policyUnavailable ||
+    ((modelSource === 'last-used' || modelSource === 'inherit') &&
+      Boolean(modelId) &&
+      modelId !== agentDefaultModelId);
 
   const effortMode: NewSessionEffortPolicyMode =
     policy?.effortMode ?? 'default';
@@ -741,7 +742,7 @@ export function resolveWelcomeNewSessionDraft(
         }
       }
     } else if (
-      availableModels.length === 0 &&
+      selectedCandidate?.reasoningPreview === undefined &&
       effortMode !== 'last-used' &&
       effortMode !== 'inherit' &&
       isReasoningSelection(policy?.reasoningEffort)

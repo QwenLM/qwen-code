@@ -453,15 +453,15 @@ function buildSettingsResponse(
   for (const key of keys) {
     const def = getSettingDefinition(key);
     if (!def) continue;
+    if (isSessionPolicyKey(key) && !policyEnvAvailable) continue;
     if (isSessionModelPolicy(key)) {
-      if (!policyEnvAvailable) continue;
       const options = policyOptions(loaded, key, environment);
       const validValues = new Set(options.map((option) => option.value));
       const normalizeSaved = (raw: unknown): string | undefined => {
-        if (raw === undefined) return undefined;
-        return typeof raw === 'string' && validValues.has(raw)
-          ? raw
-          : 'unavailable';
+        if (typeof raw !== 'string') return undefined;
+        const normalized = raw.trim();
+        if (!normalized) return undefined;
+        return validValues.has(normalized) ? normalized : 'unavailable';
       };
       const user = normalizeSaved(
         getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
@@ -1152,7 +1152,7 @@ export function registerWorkspaceSettingsRoutes(
     }
 
     if (
-      (isSessionModelPolicy(key) && deps.policyEnvAvailable?.() === false) ||
+      (isSessionPolicyKey(key) && deps.policyEnvAvailable?.() === false) ||
       !validPolicyWrite(
         boundWorkspace,
         deps.env,
@@ -1163,7 +1163,9 @@ export function registerWorkspaceSettingsRoutes(
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;

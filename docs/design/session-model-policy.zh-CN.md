@@ -10,7 +10,7 @@
 
 ### 策略键与双作用域继承
 
-- 设置 schema 和 daemon 工作区设置路由在 Web Shell 桌面、手机的模型设置卡片暴露四个策略键，支持 `User` 与 `Workspace` 两级作用域（`workspace` 覆写 `user`；未信任工作区忽略工作区层策略，仅沿用用户层默认）：
+- 设置 schema 和 daemon 工作区设置路由在 Web Shell 桌面、手机的模型设置卡片暴露四个策略键，支持 `User` 与 `Workspace` 两级作用域（`workspace` 覆写 `user`；未信任工作区在主会话与委派子会话上都忽略工作区层策略，仅沿用用户层默认）：
   - `serve.newSessionModel`：`default`（代理默认）、`last-used`（上次使用）、`inherit`（沿用当前会话）或固定的不透明渠道摘要。
   - `serve.subSessionModel`：`default`（保留现有行为，含本地同工作区调用方继承）、`inherit` 或固定的不透明渠道摘要。
   - `serve.newSessionEffort`：`default`（模型默认 / `model.preferences`）、`last-used`、`inherit`、语义档位（`lowest`、`balanced`、`highest`）或显式档位（`none`、`low`、`medium`、`high`、`xhigh`、`max`）。
@@ -35,7 +35,7 @@
 - 欢迎页草稿态（尚无会话时）：
   - 固定模型策略下直接预览生效模型及其解析出的 `reasoningEffort`；用户仅在欢迎页调整思考强度时保留策略模型，不再错误回退到代理默认模型。
   - 用户在欢迎页显式选择的模型始终优先（包括显式切回代理默认模型时，通过无持久化 `startupConfig` 提交，避免被后端策略覆写）。
-  - `last-used` 在确认切模、确认调强度及欢迎页显式建会话成功时，按 `(daemonBaseUrl, workspaceCwd)` 隔离在 `localStorage` 中仅保存不透明 SHA-256 路由摘要与强度（绝不落盘原始 URL、凭证或工作区路径）；`inherit` 在从活跃会话点击新建会话时捕获当前会话的模型路由与思考强度。客户端解析出的 `last-used` / `inherit` 选择在支持 `session_startup_config` 的后端上统一走无持久化 `startupConfig` 提交。
+  - `last-used` 在确认切模、确认调强度及欢迎页显式建会话成功时，按 `(daemonBaseUrl, workspaceCwd)` 隔离在 `localStorage` 中保存不透明 SHA-256 路由摘要、公开模型 ID 与强度（绝不落盘原始 URL、凭证或工作区路径）；`inherit` 在从活跃会话点击新建会话时捕获当前会话的模型路由与思考强度。客户端解析出的 `last-used` / `inherit` 选择在支持 `session_startup_config` 的后端上统一走无持久化 `startupConfig` 提交；失效固定策略也会显式提交界面展示的回退默认模型，避免陈旧 pin 静默导致创建失败。
   - 当非默认策略作用于欢迎页草稿（且用户尚未手动覆写）时，在现有模型按钮的 tooltip 后附加一行简洁来源提示，不新增按钮、不增加工具栏宽度、不改动按钮可访问名（`aria-label`）。
 
 ## 验收与后续

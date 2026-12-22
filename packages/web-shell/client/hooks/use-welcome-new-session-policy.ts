@@ -48,7 +48,6 @@ export function resolveFirstPromptPolicyDecision(input: {
   explicitWelcomeModel: string | undefined;
   subscriptionDraftModel: string | undefined;
   reasoningEffort: NewSessionReasoningSelection | undefined;
-  reasoningIntentValue: NewSessionReasoningSelection | undefined;
   welcomePolicy: ReturnType<typeof useWelcomeNewSessionPolicy> | null;
 }): FirstPromptPolicyDecision {
   const isStandalone = input.creationSessionContext?.kind === 'standalone';
@@ -91,10 +90,16 @@ export function resolveFirstPromptPolicyDecision(input: {
     !userExplicitlyPickedModel &&
     draftPolicyResolved !== undefined &&
     draftPolicyResolved.modelId === input.modelId;
+  const explicitPolicyMatchedModel =
+    userExplicitlyPickedModel &&
+    draftPolicyResolved !== undefined &&
+    draftPolicyResolved.modelId === input.modelId;
   const clientPolicyEffort =
     !input.reasoningEffort &&
-    clientPolicyMatchedModel &&
-    draftPolicyResolved.requiresExplicitEffortSubmit
+    ((clientPolicyMatchedModel &&
+      draftPolicyResolved.requiresExplicitEffortSubmit) ||
+      (explicitPolicyMatchedModel &&
+        draftPolicyResolved.reasoningEffort !== undefined))
       ? draftPolicyResolved.reasoningEffort
       : undefined;
   const effectiveReasoningEffort = input.reasoningEffort ?? clientPolicyEffort;
@@ -130,7 +135,7 @@ export function resolveFirstPromptPolicyDecision(input: {
       if (
         isStandalone ||
         !draftLastUsedKey ||
-        (!draftExplicitModel && !input.reasoningIntentValue)
+        (!draftExplicitModel && !input.reasoningEffort)
       ) {
         return;
       }
@@ -141,8 +146,8 @@ export function resolveFirstPromptPolicyDecision(input: {
               modelRouteDigest: draftExplicitModelDigest,
             }
           : {}),
-        ...(input.reasoningIntentValue
-          ? { reasoningEffort: input.reasoningIntentValue }
+        ...(input.reasoningEffort
+          ? { reasoningEffort: input.reasoningEffort }
           : {}),
       });
       input.welcomePolicy?.bumpLastUsedVersion();
@@ -384,6 +389,75 @@ export function useWelcomeNewSessionPolicy(input: {
   };
 }
 
+function isSessionPolicySettingKey(key: string): boolean {
+  return (
+    key === 'serve.newSessionModel' ||
+    key === 'serve.subSessionModel' ||
+    key === 'serve.newSessionEffort' ||
+    key === 'serve.subSessionEffort'
+  );
+}
+
+export async function refreshPolicyPreviewAfterSettingSave(
+  sessionActions: {
+    refreshModels: (
+      beforeRefresh?: undefined,
+      options?: { reloadProviders?: boolean },
+    ) => Promise<unknown>;
+  },
+  key: string,
+): Promise<void> {
+  if (!isSessionPolicySettingKey(key)) return;
+  try {
+    await sessionActions.refreshModels(undefined, { reloadProviders: false });
+  } catch {
+    // Preview refresh is best-effort; the saved value remains on disk.
+  }
+}
+
+export function withPolicyPreviewRefresh<
+  T extends {
+    setValue?: (
+      scope: 'workspace' | 'user',
+      key: string,
+      value: unknown,
+    ) => Promise<unknown>;
+    unsetValue?: (scope: 'workspace' | 'user', key: string) => Promise<unknown>;
+  },
+>(
+  settingsState: T,
+  sessionActions: Parameters<typeof refreshPolicyPreviewAfterSettingSave>[0],
+): T {
+  const setValue = settingsState.setValue;
+  const unsetValue = settingsState.unsetValue;
+  const wrapped = {
+    ...settingsState,
+    ...(setValue
+      ? {
+          setValue: async (
+            scope: 'workspace' | 'user',
+            key: string,
+            value: unknown,
+          ) => {
+            const result = await setValue(scope, key, value);
+            await refreshPolicyPreviewAfterSettingSave(sessionActions, key);
+            return result;
+          },
+        }
+      : {}),
+    ...(unsetValue
+      ? {
+          unsetValue: async (scope: 'workspace' | 'user', key: string) => {
+            const result = await unsetValue(scope, key);
+            await refreshPolicyPreviewAfterSettingSave(sessionActions, key);
+            return result;
+          },
+        }
+      : {}),
+  };
+  return wrapped as T;
+}
+
 export function useSyncWelcomePolicyModel(input: {
   welcomePolicy: ReturnType<typeof useWelcomeNewSessionPolicy>;
   connection: DaemonConnectionState;
@@ -410,8 +484,6 @@ export function useSyncWelcomePolicyModel(input: {
   const prevConnectionModelRef = useRef(effectiveConnectionModel);
   const prevWelcomePolicyModelRef = useRef(policyModelId);
   useLayoutEffect(() => {
-    const policyModelChanged =
-      prevWelcomePolicyModelRef.current !== policyModelId;
     const policyCleared =
       prevWelcomePolicyModelRef.current !== undefined &&
       policyModelId === undefined;
@@ -435,11 +507,7 @@ export function useSyncWelcomePolicyModel(input: {
     ) {
       return;
     }
-    if (
-      !connection.sessionId &&
-      policyModelChanged &&
-      explicitWelcomeSelection.current
-    ) {
+    if (!connection.sessionId && explicitWelcomeSelection.current) {
       return;
     }
     setCurrentModel((prev) => (wasLateHydration && prev ? prev : (next ?? '')));

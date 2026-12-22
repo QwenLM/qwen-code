@@ -503,8 +503,8 @@ describe('buildNewSessionPolicyPreview', () => {
     });
     expect(run('high', defaultEnableOnly)?.reasoningEffort).toBe('default');
 
-    // No reasoning_effort option on target model.
-    expect(run('high', undefined)?.reasoningEffort).toBeUndefined();
+    // Uncataloged generic models fall back to the same full ladder as launch.
+    expect(run('high', undefined)?.reasoningEffort).toBe('high');
 
     // Unknown effort mode is ignored.
     expect(run('not-a-mode', threeTier)).toBeUndefined();

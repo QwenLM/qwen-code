@@ -8,6 +8,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { modelRouteKeys } from '../components/model-shortcuts';
 import { reasoningPreviewSupports } from '../components/use-composer-effort';
+import { refreshPolicyPreviewAfterSettingSave } from '../hooks/use-welcome-new-session-policy';
 import {
   captureActiveSessionSelection,
   computeModelRouteDigest,
@@ -136,31 +137,26 @@ afterEach(() => {
 });
 
 describe('newSessionLastUsedStorageKey & privacy', () => {
+  const daemonKeyFor = (
+    daemonBaseUrl: string,
+    workspaceCwd = '/Users/alice/private-repo',
+  ) => newSessionLastUsedStorageKey({ daemonBaseUrl, workspaceCwd });
+  const managedKeyFor = (providerKey: string, workspaceId: string) =>
+    newSessionLastUsedStorageKey({ providerKey, workspaceId });
+
   it('generates isolated SHA-256 keys for daemon and managed scopes without leaking secrets or paths', () => {
     const daemonBaseUrl =
       'https://user:supersecret@daemon.example/api/?token=topsecret#frag';
-    const workspaceCwd = '/Users/alice/private-repo';
-    const daemonKey = newSessionLastUsedStorageKey({
-      daemonBaseUrl,
-      workspaceCwd,
-    });
+    const daemonKey = daemonKeyFor(daemonBaseUrl);
     expect(daemonKey).toMatch(
       /^qwen:new-session-last-used:daemon:[a-f0-9]{64}$/,
     );
     expect(daemonKey).not.toMatch(
       /supersecret|topsecret|daemon\.example|alice|private-repo/,
     );
-    expect(
-      newSessionLastUsedStorageKey({
-        daemonBaseUrl: 'https://daemon.example/api',
-        workspaceCwd,
-      }),
-    ).toBe(daemonKey);
+    expect(daemonKeyFor('https://daemon.example/api')).toBe(daemonKey);
 
-    const managedA = newSessionLastUsedStorageKey({
-      providerKey: 'provider-secret-1',
-      workspaceId: 'ws-alpha',
-    });
+    const managedA = managedKeyFor('provider-secret-1', 'ws-alpha');
     expect(managedA).toMatch(
       /^qwen:new-session-last-used:managed:[a-f0-9]{64}$/,
     );
@@ -168,27 +164,12 @@ describe('newSessionLastUsedStorageKey & privacy', () => {
 
     const distinctKeys = [
       daemonKey,
-      newSessionLastUsedStorageKey({
-        daemonBaseUrl: 'https://other.example/api',
-        workspaceCwd,
-      }),
-      newSessionLastUsedStorageKey({
-        daemonBaseUrl: 'https://daemon.example/other',
-        workspaceCwd,
-      }),
-      newSessionLastUsedStorageKey({
-        daemonBaseUrl,
-        workspaceCwd: '/Users/alice/other-repo',
-      }),
+      daemonKeyFor('https://other.example/api'),
+      daemonKeyFor('https://daemon.example/other'),
+      daemonKeyFor(daemonBaseUrl, '/Users/alice/other-repo'),
       managedA,
-      newSessionLastUsedStorageKey({
-        providerKey: 'provider-secret-2',
-        workspaceId: 'ws-alpha',
-      }),
-      newSessionLastUsedStorageKey({
-        providerKey: 'provider-secret-1',
-        workspaceId: 'ws-beta',
-      }),
+      managedKeyFor('provider-secret-2', 'ws-alpha'),
+      managedKeyFor('provider-secret-1', 'ws-beta'),
     ];
     expect(new Set(distinctKeys).size).toBe(distinctKeys.length);
   });
@@ -747,9 +728,11 @@ describe('resolveWelcomeNewSessionDraft', () => {
     ).toEqual(
       expectedDraft({
         modelSource: 'unavailable-fallback',
+        requiresExplicitModelSubmit: true,
         reasoningEffort: 'medium',
         effortSource: 'policy-user',
         effortMode: 'balanced',
+        requiresExplicitEffortSubmit: true,
         policyUnavailable: true,
       }),
     );
@@ -766,6 +749,7 @@ describe('resolveWelcomeNewSessionDraft', () => {
     ).toEqual(
       expectedDraft({
         modelSource: 'unavailable-fallback',
+        requiresExplicitModelSubmit: true,
         policyUnavailable: true,
       }),
     );
@@ -892,7 +876,7 @@ describe('resolveWelcomeNewSessionDraft', () => {
     );
   });
 
-  it('preserves server preview pre-hydration and drops effort once hydrated model lacks reasoning', () => {
+  it('preserves server preview pre-hydration and trusts it for models without client reasoningPreview', () => {
     expect(
       draftOf({
         availableModels: [],
@@ -930,8 +914,25 @@ describe('resolveWelcomeNewSessionDraft', () => {
       expectedDraft({
         modelId: 'model-plain(openai)',
         modelSource: 'pinned-user',
+        reasoningEffort: 'high',
+        effortSource: 'policy-user',
         effortMode: 'highest',
       }),
     );
+  });
+});
+
+describe('refreshPolicyPreviewAfterSettingSave', () => {
+  it('refreshes provider preview only for session policy keys', async () => {
+    const refreshModels = vi.fn().mockResolvedValue(undefined);
+    await refreshPolicyPreviewAfterSettingSave({ refreshModels }, 'ui.theme');
+    expect(refreshModels).not.toHaveBeenCalled();
+    await refreshPolicyPreviewAfterSettingSave(
+      { refreshModels },
+      'serve.newSessionEffort',
+    );
+    expect(refreshModels).toHaveBeenCalledWith(undefined, {
+      reloadProviders: false,
+    });
   });
 });

@@ -102,6 +102,7 @@ function makeSubLauncher(opts: {
   userServe?: Record<string, unknown>;
   workspaceServe?: Record<string, unknown>;
   defaultModel?: string;
+  trusted?: boolean;
 }) {
   seedSettings({
     userServe: opts.userServe,
@@ -128,7 +129,7 @@ function makeSubLauncher(opts: {
   const launcher = createSubSessionLauncher({
     getBridge: () => fake.bridge,
     boundWorkspace: '/target',
-    isTrusted: () => true,
+    isTrusted: () => opts.trusted ?? true,
     modelPolicyEnv: { TARGET: 'yes' },
   });
   return { fake, launcher };
@@ -188,6 +189,11 @@ describe('resolveEffortForModel & clampEffortForModel', () => {
     toggleOnly: false,
     canDisable: true,
     efforts: ['low', 'high'],
+  };
+  const unsorted: ModelEffortCapabilities = {
+    ...gpt54,
+    canDisable: false,
+    efforts: ['max', 'low', 'medium'],
   };
   const toggleOnly: ModelEffortCapabilities = {
     supported: true,
@@ -253,6 +259,9 @@ describe('resolveEffortForModel & clampEffortForModel', () => {
     ['balanced', toggleOnly, 'default'],
     ['highest', toggleOnly, 'default'],
     ['high', toggleOnly, 'default'],
+    ['lowest', unsorted, 'low'],
+    ['balanced', unsorted, 'medium'],
+    ['highest', unsorted, 'max'],
     ['lowest', mandatoryToggleOnly, undefined],
     ['none', mandatoryToggleOnly, undefined],
     ['balanced', mandatoryToggleOnly, 'default'],
@@ -301,6 +310,22 @@ describe('new-session model and effort policy resolution', () => {
       workspaceServe: { newSessionModel: 'default' },
     });
     expect(await resolveSessionModelPolicy('/target', {})).toBeUndefined();
+
+    seedSettings({
+      defaultModel: 'gpt-5.4',
+      userServe: {
+        newSessionModel: `  ${gpt54Channel}  `,
+        newSessionEffort: 'high',
+      },
+      workspaceServe: {
+        newSessionModel: '   ',
+        newSessionEffort: 'bogus',
+      },
+    });
+    expect(await resolveSessionModelPolicy('/target', {})).toEqual({
+      modelServiceId: 'gpt-5.4(openai)',
+      reasoningEffort: 'high',
+    });
   });
 
   it('accepts last-used and inherit without failing and composes effort on default chat model', async () => {
@@ -512,6 +537,22 @@ describe('sub-session effort policy and cross-model P0 clamping', () => {
     });
     expect(readsInheritedSubSessionPolicy('/target')).toBe(false);
     expect(readsInheritedSubSessionPolicy('/target', false)).toBe(true);
+  });
+
+  it('applies user-scope sub-session policy in an untrusted workspace', async () => {
+    expect(
+      await launchStartupConfig({
+        trusted: false,
+        callerEffort: 'low',
+        userServe: {
+          subSessionModel: gpt54Channel,
+          subSessionEffort: 'highest',
+        },
+      }),
+    ).toEqual({
+      modelServiceId: 'gpt-5.4(openai)',
+      reasoningEffort: 'xhigh',
+    });
   });
 });
 

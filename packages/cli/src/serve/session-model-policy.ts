@@ -116,6 +116,61 @@ function isReasoningEffortTier(value: string): value is ReasoningEffort {
   return REASONING_EFFORT_TIERS.includes(value as ReasoningEffort);
 }
 
+const VALID_NEW_SESSION_EFFORT_POLICIES = new Set([
+  'default',
+  'last-used',
+  'inherit',
+  'lowest',
+  'balanced',
+  'highest',
+  'none',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+const VALID_SUB_SESSION_EFFORT_POLICIES = new Set([
+  'default',
+  'model-default',
+  'inherit',
+  'lowest',
+  'balanced',
+  'highest',
+  'none',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]);
+
+function normalizeServePolicyValue(
+  field:
+    | 'newSessionModel'
+    | 'subSessionModel'
+    | 'newSessionEffort'
+    | 'subSessionEffort',
+  raw: unknown,
+): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (
+    field === 'newSessionEffort' &&
+    !VALID_NEW_SESSION_EFFORT_POLICIES.has(trimmed)
+  ) {
+    return undefined;
+  }
+  if (
+    field === 'subSessionEffort' &&
+    !VALID_SUB_SESSION_EFFORT_POLICIES.has(trimmed)
+  ) {
+    return undefined;
+  }
+  return trimmed;
+}
+
 function readEffectiveServePolicy(
   loaded: Snapshot,
   field:
@@ -126,11 +181,13 @@ function readEffectiveServePolicy(
   workspaceTrusted = true,
 ): string | undefined {
   const wsValue = workspaceTrusted
-    ? loaded.workspace.settings.serve?.[field]
+    ? normalizeServePolicyValue(field, loaded.workspace.settings.serve?.[field])
     : undefined;
-  const raw =
-    wsValue !== undefined ? wsValue : loaded.user?.settings?.serve?.[field];
-  return typeof raw === 'string' ? raw : undefined;
+  if (wsValue !== undefined) return wsValue;
+  return normalizeServePolicyValue(
+    field,
+    loaded.user?.settings?.serve?.[field],
+  );
 }
 
 /**
@@ -154,33 +211,38 @@ export function resolveEffortForModel(
   }
   const { toggleOnly, canDisable, efforts, blocksTierChange, canEnable } =
     capabilities;
+  const rankedEfforts = [...efforts].sort(
+    (a, b) =>
+      REASONING_EFFORT_TIERS.indexOf(a) - REASONING_EFFORT_TIERS.indexOf(b),
+  );
   if (policy === 'lowest' || policy === 'none') {
     if (canDisable) return 'none';
-    if (!toggleOnly && !blocksTierChange && efforts.length > 0) {
-      return efforts[0];
+    if (!toggleOnly && !blocksTierChange && rankedEfforts.length > 0) {
+      return rankedEfforts[0];
     }
     return undefined;
   }
   if (canEnable === false) return undefined;
   if (policy === 'balanced') {
-    if (!toggleOnly && !blocksTierChange && efforts.length > 0) {
-      return efforts.includes('medium')
+    if (!toggleOnly && !blocksTierChange && rankedEfforts.length > 0) {
+      return rankedEfforts.includes('medium')
         ? 'medium'
-        : efforts[Math.floor((efforts.length - 1) / 2)];
+        : rankedEfforts[Math.floor((rankedEfforts.length - 1) / 2)];
     }
     if (toggleOnly || blocksTierChange) return 'default';
     return undefined;
   }
   if (policy === 'highest') {
-    if (!toggleOnly && !blocksTierChange && efforts.length > 0) {
-      return efforts[efforts.length - 1];
+    if (!toggleOnly && !blocksTierChange && rankedEfforts.length > 0) {
+      return rankedEfforts[rankedEfforts.length - 1];
     }
     if (toggleOnly || blocksTierChange) return 'default';
     return undefined;
   }
   if (isReasoningEffortTier(policy)) {
     if (toggleOnly || blocksTierChange) return 'default';
-    if (efforts.length > 0) return clampReasoningEffort(policy, efforts);
+    if (rankedEfforts.length > 0)
+      return clampReasoningEffort(policy, rankedEfforts);
     return undefined;
   }
   return undefined;
@@ -222,7 +284,7 @@ function sameOrCompatibleAuthType(
 }
 
 function currentAuthType(
-  loaded: Snapshot,
+  loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv>,
 ) {
   return (
@@ -233,7 +295,7 @@ function currentAuthType(
 
 function effectiveChannelBaseUrl(
   model: AvailableModel,
-  loaded: Snapshot,
+  loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv>,
 ): string | undefined {
   if (
@@ -326,7 +388,7 @@ interface CatalogSnapshot {
 }
 
 function buildCatalogSnapshot(
-  loaded: Snapshot,
+  loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv> = {},
 ): CatalogSnapshot {
   const { merged } = loaded;
@@ -375,7 +437,7 @@ function catalog(
 }
 
 function capabilitiesForAvailableModel(
-  loaded: Snapshot,
+  loaded: Pick<Snapshot, 'merged'>,
   config: ModelsConfig,
   allModels: AvailableModel[],
   model: AvailableModel,
@@ -508,8 +570,8 @@ function capabilitiesForKnownModelId(
   return GENERIC_EFFORT_CAPABILITIES;
 }
 
-function capabilitiesForModelServiceId(
-  loaded: Snapshot,
+export function capabilitiesForModelServiceId(
+  loaded: Pick<Snapshot, 'merged'>,
   environment: Readonly<NodeJS.ProcessEnv>,
   modelServiceId: string,
 ): ModelEffortCapabilities {

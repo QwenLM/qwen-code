@@ -73,7 +73,7 @@ export const NEW_SESSION_POLICY_HINT_MESSAGES_ZH_CN: Record<
   'newSessionPolicy.hint.model.lastUsed': '上次使用模型',
   'newSessionPolicy.hint.model.inherit': '沿用当前会话',
   'newSessionPolicy.hint.model.unavailableFallback':
-    '默认模型不可用 · 已回退默认',
+    '固定模型不可用 · 已回退默认',
   'newSessionPolicy.hint.effort.value': (v) =>
     `思考强度：${v?.['effort'] ?? ''}`,
   'newSessionPolicy.hint.effort.workspace': (v) =>

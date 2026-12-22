@@ -167,7 +167,7 @@ describe('buildNewSessionPolicyHint', () => {
         undefined,
         true,
       ),
-      '默认模型不可用 · 已回退默认',
+      '固定模型不可用 · 已回退默认',
     ],
   ])(
     'uses localized messages from the provided translator (including Chinese reference catalog) (%#)',

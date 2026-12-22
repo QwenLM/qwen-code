@@ -10,7 +10,7 @@ Without explicit configuration, new Web Shell threads start on the agent's singl
 
 ### Policy keys and two-scope inheritance
 
-- The settings schema and daemon workspace settings routes expose four keys in Web Shell's desktop and mobile Model settings card (`User` and `Workspace` scopes; `workspace` overrides `user`, and untrusted workspaces ignore workspace-layer policy entries while honoring user-layer defaults):
+- The settings schema and daemon workspace settings routes expose four keys in Web Shell's desktop and mobile Model settings card (`User` and `Workspace` scopes; `workspace` overrides `user`, and untrusted workspaces ignore workspace-layer policy entries while honoring user-layer defaults for both new sessions and delegated sub-sessions):
   - `serve.newSessionModel`: `default` (agent default), `last-used`, `inherit`, or a pinned opaque channel digest.
   - `serve.subSessionModel`: `default` (existing behavior, including local same-workspace caller inheritance), `inherit`, or a pinned opaque channel digest.
   - `serve.newSessionEffort`: `default` (model default / `model.preferences`), `last-used`, `inherit`, semantic tiers (`lowest`, `balanced`, `highest`), or explicit selections (`none`, `low`, `medium`, `high`, `xhigh`, `max`).
@@ -35,7 +35,7 @@ Without explicit configuration, new Web Shell threads start on the agent's singl
 - On the Welcome draft (before a session exists):
   - Pinned model policies display the resolved policy model and its resolved policy `reasoningEffort` immediately. Adjusting only reasoning effort on Welcome keeps the displayed policy model instead of falling back to the agent default.
   - Explicit user selection on Welcome always wins (including explicitly picking back the agent default model, which submits via non-persisting `startupConfig` so the backend does not override it).
-  - `last-used` persists per-`(daemonBaseUrl, workspaceCwd)` opaque SHA-256 route digests and effort selections in `localStorage` (never storing raw base URLs, credentials, or paths) on confirmed model/effort switches and explicit Welcome creations. `inherit` captures the active session's model route and reasoning effort when starting a new chat from an active session. Client-resolved `last-used`/`inherit` selections submit through non-persisting `startupConfig` when supported.
+  - `last-used` persists per-`(daemonBaseUrl, workspaceCwd)` opaque SHA-256 route digests, public model IDs, and effort selections in `localStorage` (never storing raw base URLs, credentials, or paths) on confirmed model/effort switches and explicit Welcome creations. `inherit` captures the active session's model route and reasoning effort when starting a new chat from an active session. Client-resolved `last-used`/`inherit` selections submit through non-persisting `startupConfig` when supported; an unavailable pinned policy likewise submits the shown fallback model explicitly so a stale pin cannot fail creation silently.
   - When a non-default policy shapes the Welcome draft (and before the user overrides it), a concise provenance line is appended to the model button's tooltip without adding buttons, changing toolbar width, or modifying the button's accessible name (`aria-label`).
 
 ## Validation

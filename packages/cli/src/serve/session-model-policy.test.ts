@@ -335,6 +335,25 @@ describe('workspace session model policy', () => {
       pin,
     );
   });
+  it('hides and rejects primary effort policies when the policy env is unavailable', async () => {
+    const { app, persistSetting } = makeApp({
+      userSettings,
+      policyEnvAvailable: () => false,
+    });
+    const res = await request(app).get('/workspace/settings').expect(200);
+    const keys = res.body.settings.map((row: { key: string }) => row.key);
+    expect(keys).not.toContain('serve.newSessionEffort');
+    expect(keys).not.toContain('serve.subSessionEffort');
+    await request(app)
+      .post('/workspace/settings')
+      .send({
+        key: 'serve.newSessionEffort',
+        scope: 'workspace',
+        value: 'high',
+      })
+      .expect(400);
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
   it('keeps explicit child models on the legacy create path when a policy is set', async () => {
     const { launcher, fake } = setup('stale');
     await launcher.launch({ ...info, model: 'other(openai)' });

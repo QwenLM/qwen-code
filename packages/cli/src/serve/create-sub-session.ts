@@ -102,6 +102,7 @@ import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
+  type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -426,6 +427,10 @@ export class SubSessionLaunchRefusal extends Error {
 export interface RemoteSubSessionCaller {
   /** Resolve the caller's confirmed channel only when the target inherits. */
   resolveParentModelChannel?: () => Promise<string | undefined>;
+  /** Resolve the caller's confirmed reasoning effort when the target inherits it. */
+  resolveParentReasoningEffort?: () => Promise<
+    SessionStartupConfig['reasoningEffort'] | undefined
+  >;
   /** The caller's live approval mode at admission. */
   approvalMode: ApprovalMode;
   /** Inherited automatic-memory opt-out when the parent session opted out. */
@@ -2756,13 +2761,14 @@ export function createSubSessionLauncher(
           };
           assertCurrent();
         }
+        const workspaceTrusted = isTrusted?.(bridge) === true;
         if (
           remote &&
           !remote.resolveParentModelChannel &&
           !isScheduledTaskRunSource(info) &&
           !info.model?.trim() &&
           !opts.modelPolicyEnv &&
-          readsInheritedSubSessionPolicy(boundWorkspace)
+          readsInheritedSubSessionPolicy(boundWorkspace, workspaceTrusted)
         ) {
           throw new SubSessionLaunchRefusal(
             'model_policy_rejected',
@@ -2775,8 +2781,7 @@ export function createSubSessionLauncher(
         if (
           !isScheduledTaskRunSource(info) &&
           !info.model?.trim() &&
-          opts.modelPolicyEnv &&
-          isTrusted?.(bridge)
+          opts.modelPolicyEnv
         ) {
           try {
             policyResolution = await prepareSubSessionPolicy(
@@ -2794,7 +2799,7 @@ export function createSubSessionLauncher(
                   : await bridge.getSessionContextStatus(info.callerSessionId);
                 return resolveConfirmedModelChannel(status.state.models);
               },
-              { workspaceTrusted: true },
+              { workspaceTrusted },
             );
           } catch (error) {
             throw error instanceof SubSessionLaunchRefusal
@@ -2806,7 +2811,10 @@ export function createSubSessionLauncher(
           }
           remote?.assertCurrent();
           assertLocalCurrent?.();
-          if (stopAc.signal.aborted || !isTrusted?.(bridge))
+          if (
+            stopAc.signal.aborted ||
+            (workspaceTrusted && isTrusted?.(bridge) !== true)
+          )
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
@@ -2814,12 +2822,11 @@ export function createSubSessionLauncher(
           ? await policyResolution.finalize({
               callerStartupConfig,
               readCallerEffort:
-                !remote &&
-                !reusing &&
-                !info.model &&
-                !isScheduledTaskRunSource(info)
-                  ? () =>
-                      readCallerReasoningEffort(bridge, info.callerSessionId)
+                !reusing && !info.model && !isScheduledTaskRunSource(info)
+                  ? remote
+                    ? remote.resolveParentReasoningEffort
+                    : () =>
+                        readCallerReasoningEffort(bridge, info.callerSessionId)
                   : undefined,
             })
           : callerStartupConfig;
@@ -4492,6 +4499,8 @@ export function createSubSessionLauncher(
                       );
                   return resolveConfirmedModelChannel(status.state.models);
                 },
+                resolveParentReasoningEffort: () =>
+                  readCallerReasoningEffort(bridge, info.callerSessionId),
               }
             : {}),
           ...(callerAutomaticMemory
@@ -4578,11 +4587,13 @@ export function createSubSessionLauncher(
         'A sub-session on another daemon reports back only to a session that records its chat. Use first-turn to wait for the result.',
       );
     }
+    const remoteCapabilities: { callerReasoningEffort?: boolean } = {};
     const binding = await resolveLinkedWorkspace(
       link,
       target.workspace,
       stopAc.signal,
       local.sessionId !== undefined,
+      remoteCapabilities,
     );
     // A person selects the remote workspace in this request. Only the tool
     // has a prior approval whose generation must still match.
@@ -4634,6 +4645,10 @@ export function createSubSessionLauncher(
     const title = subSessionName(sessionTitle(bridge, callerSessionId) ?? '');
     const name = local.name ? subSessionName(local.name) : '';
     const label = name || subSessionName(local.prompt);
+    const callerReasoningEffort =
+      local.model?.trim() || !remoteCapabilities.callerReasoningEffort
+        ? undefined
+        : await readCallerReasoningEffort(bridge, callerSessionId);
     // A person on this daemon has no extra privileges on the linked daemon.
     const request = {
       ...binding,
@@ -4646,6 +4661,7 @@ export function createSubSessionLauncher(
       ...(title ? { callerTitle: title } : {}),
       ...(name ? { name } : {}),
       ...(local.model ? { model: local.model } : {}),
+      ...(callerReasoningEffort !== undefined ? { callerReasoningEffort } : {}),
     };
 
     return new Promise<LaunchResult>((resolve, reject) => {

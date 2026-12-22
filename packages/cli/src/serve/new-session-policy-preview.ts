@@ -31,6 +31,7 @@ import type {
   Settings,
 } from '@qwen-code/settings/config/settings.js';
 import {
+  capabilitiesForModelServiceId,
   resolveEffortForModel,
   type ModelEffortCapabilities,
 } from './session-model-policy.js';
@@ -251,6 +252,8 @@ function resolvePreviewReasoningEffort(
   effortMode: ServeWorkspaceNewSessionEffortMode,
   providers: readonly ServeWorkspaceProviderStatus[],
   targetModelId: string | undefined,
+  loaded: BuildNewSessionPolicyPreviewInput['loaded'],
+  environment: Readonly<NodeJS.ProcessEnv>,
 ): PreviewReasoningSelection | undefined {
   if (
     !targetModelId ||
@@ -262,7 +265,12 @@ function resolvePreviewReasoningEffort(
   }
 
   const option = findReasoningConfigOption(providers, targetModelId);
-  if (!option) return undefined;
+  if (!option) {
+    return resolveEffortForModel(
+      effortMode,
+      capabilitiesForModelServiceId(loaded, environment, targetModelId),
+    );
+  }
 
   const values = extractOptionValues(option['options']);
   if (values.length === 0) return undefined;
@@ -273,40 +281,33 @@ function resolvePreviewReasoningEffort(
       ? meta['qwenCode/reasoning']
       : undefined;
   const toggleOnly = reasoningMeta?.['toggleOnly'] === true;
-  const thinkingMandatory = reasoningMeta?.['thinkingMandatory'] === true;
   const canEnable = reasoningMeta?.['canEnable'] !== false;
   const enableValue =
     reasoningMeta?.['enableValue'] === REASONING_EFFORT_DEFAULT
       ? REASONING_EFFORT_DEFAULT
       : undefined;
-  const canDisable =
-    !thinkingMandatory && values.includes(REASONING_EFFORT_NONE);
-  const efforts: ReasoningEffort[] = toggleOnly
-    ? []
-    : values
-        .filter((value): value is ReasoningEffort =>
-          (REASONING_EFFORT_TIERS as readonly string[]).includes(value),
-        )
-        .sort((a, b) => REASONING_EFFORT_RANKS[a] - REASONING_EFFORT_RANKS[b]);
-  const effectiveToggleOnly =
-    toggleOnly ||
-    enableValue === REASONING_EFFORT_DEFAULT ||
-    efforts.length === 0;
+  const blocksTierChange =
+    enableValue === REASONING_EFFORT_DEFAULT || !canEnable;
+  const canDisable = values.includes(REASONING_EFFORT_NONE);
+  const efforts: ReasoningEffort[] =
+    toggleOnly || blocksTierChange
+      ? []
+      : values
+          .filter((value): value is ReasoningEffort =>
+            (REASONING_EFFORT_TIERS as readonly string[]).includes(value),
+          )
+          .sort(
+            (a, b) => REASONING_EFFORT_RANKS[a] - REASONING_EFFORT_RANKS[b],
+          );
   const capabilities: ModelEffortCapabilities = {
     supported: true,
-    toggleOnly: effectiveToggleOnly,
+    toggleOnly,
     canDisable,
-    canEnable,
-    efforts: effectiveToggleOnly ? [] : efforts,
+    ...(blocksTierChange ? { blocksTierChange: true } : {}),
+    ...(!canEnable ? { canEnable: false } : {}),
+    efforts,
   };
-  const resolved = resolveEffortForModel(effortMode, capabilities);
-  if (
-    resolved === REASONING_EFFORT_DEFAULT &&
-    !values.includes(REASONING_EFFORT_DEFAULT)
-  ) {
-    return undefined;
-  }
-  return resolved;
+  return resolveEffortForModel(effortMode, capabilities);
 }
 
 export function buildNewSessionPolicyPreview(
@@ -392,6 +393,8 @@ export function buildNewSessionPolicyPreview(
     effortMode,
     providers,
     targetPreviewModelId,
+    loaded,
+    environment,
   );
 
   return {
