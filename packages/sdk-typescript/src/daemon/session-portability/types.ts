@@ -1,0 +1,30 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export interface DaemonSessionBundleOptions {
+  workspaceGeneration: string;
+  /** Only history is supported. Set this to false. */
+  includeArtifacts: boolean;
+  signal?: AbortSignal;
+}
+
+/** A display-only preview. The receiving daemon validates the complete bundle. */
+export interface DaemonSessionBundleSummary {
+  title: string;
+  sourceSessionId: string;
+  artifactMode: 'excluded';
+  artifacts: Array<{
+    artifactId: string;
+    title: string;
+    status: 'excluded' | 'reference' | 'changed';
+  }>;
+}
+
+export interface DaemonSessionBundleDownload {
+  filename: string;
+  body: ReadableStream<Uint8Array>;
+  summary: DaemonSessionBundleSummary;
+}
