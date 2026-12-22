@@ -1,4 +1,12 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
 import {
+  useCallback,
+  useContext,
   useEffect,
   useId,
   useMemo,
@@ -13,6 +21,10 @@ import {
   SearchIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
+import { ArrowKeyHistoryContext } from '../../WebShellContexts';
+import { useBrowserNotificationSettings } from '../../browser-turn-notifications';
+import { useThemePresets } from '../../themeContext';
+import { isItemVisible } from '../../settings';
 import { useListboxKeyboard } from '../../hooks/useListboxKeyboard';
 import { SearchDialogShell } from '../../sidebar-core/SearchDialogShell';
 import {
@@ -23,11 +35,45 @@ import {
   useSessionSearch,
   type SessionSearchScope,
 } from './use-session-search';
+import {
+  isPalettePinned,
+  useCommandPaletteStore,
+} from './command-palette-frecency';
+import { useCommandPaletteI18n } from './command-palette-i18n';
+import {
+  buildActionAndCommandPaletteItems,
+  buildEmptyPaletteGroups,
+  buildSettingPaletteItems,
+  filterAndRankCommandsAndActions,
+  filterAndRankSettings,
+  sliceForAllTab,
+  type CommandPaletteContextProps,
+  type CommandPaletteFilter,
+  type LocalPaletteItem,
+} from './command-palette-items';
+import {
+  CommandPaletteFilterBar,
+  CommandPaletteRow,
+  PaletteSectionHeading,
+} from './CommandPaletteParts';
 
 type SearchOptions = Parameters<typeof useSessionSearch>[0];
 type SearchEntry = ReturnType<typeof useSessionSearch>['entries'][number];
 
-interface SessionSearchDialogProps
+type UnifiedFlatItem =
+  | { kind: 'local'; item: LocalPaletteItem; sectionId: string }
+  | { kind: 'daemon-session'; entry: SearchEntry }
+  | { kind: 'managed-session'; candidate: ManagedSidebarSearchCandidate };
+
+interface LocalSectionRender {
+  id: string;
+  label: string;
+  items: Array<{ item: LocalPaletteItem; index: number }>;
+  totalCount?: number;
+  viewAllFilter?: CommandPaletteFilter;
+}
+
+export interface SessionSearchDialogProps
   extends Omit<SearchOptions, 'query' | 'scope'> {
   onClose: () => void;
   onSelect: (entry: SearchEntry) => void;
@@ -51,6 +97,12 @@ interface SessionSearchDialogProps
    * sidebar's JSX to a single pass-through line under its size-ratchet ceiling.
    */
   capabilityFeatures?: readonly string[];
+  /**
+   * Optional unified Cmd+K command palette sources (settings, workspace
+   * actions, custom slash commands). When omitted, the dialog operates in
+   * session-only search mode.
+   */
+  commandPalette?: CommandPaletteContextProps;
 }
 
 function Match({ text, query }: { text: string; query: string }) {
@@ -118,12 +170,32 @@ export function SessionSearchDialog({
   onManagedSearchScopeChange,
   onQueryChange,
   capabilityFeatures,
+  commandPalette,
   ...options
 }: SessionSearchDialogProps) {
   const { t } = useI18n();
+  const pt = useCommandPaletteI18n();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
   const [scope, setScope] = useState<SessionSearchScope>('all');
+  const [filter, setFilter] = useState<CommandPaletteFilter>('all');
+  const unifiedPaletteEnabled =
+    commandPalette !== undefined && customContent === undefined;
+  const {
+    snapshot: paletteSnapshot,
+    recordUsage,
+    togglePin,
+  } = useCommandPaletteStore(unifiedPaletteEnabled);
+
+  const themePresets = useThemePresets();
+  const arrowKeyHistory = useContext(ArrowKeyHistoryContext);
+  const notifications = useBrowserNotificationSettings();
+  const hasAppearance =
+    Boolean(themePresets.onThemePresetChange) &&
+    isItemVisible('builtin:appearance', commandPalette?.settingsPresentation);
+  const hasArrowKeyHistory = arrowKeyHistory !== null;
+  const hasNotifications = notifications !== undefined;
+
   useEffect(() => {
     onManagedSearchScopeChange?.(scope);
   }, [onManagedSearchScopeChange, scope]);
@@ -163,6 +235,8 @@ export function SessionSearchDialog({
   const effectiveFailed =
     daemonFailed || (includeManaged && Boolean(managedFailed));
   const trimmed = query.trim();
+  const normalizedQuery = trimmed.toLowerCase();
+
   const managedEntries = useMemo(() => {
     if (!managedCandidates?.length || !includeManaged) return [];
     const scoped =
@@ -186,7 +260,202 @@ export function SessionSearchDialog({
     scope,
     trimmed,
   ]);
-  const totalCount = daemonEntries.length + managedEntries.length;
+
+  const settingItems = useMemo(() => {
+    if (!unifiedPaletteEnabled || !commandPalette) return [];
+    return buildSettingPaletteItems({
+      settings: commandPalette.workspaceSettings ?? [],
+      settingsAvailable: commandPalette.settingsAvailable !== false,
+      presentation: commandPalette.settingsPresentation,
+      workspaceSettingsWritable:
+        commandPalette.workspaceSettingsWritable ?? true,
+      hasAppearance,
+      hasArrowKeyHistory,
+      hasNotifications,
+      hasLiveSetup: Boolean(commandPalette.hasLiveSetup),
+      hasModelManagement: Boolean(commandPalette.hasModelManagement),
+      t,
+    });
+  }, [
+    commandPalette,
+    hasAppearance,
+    hasArrowKeyHistory,
+    hasNotifications,
+    t,
+    unifiedPaletteEnabled,
+  ]);
+
+  const commandAndActionItems = useMemo(() => {
+    if (!unifiedPaletteEnabled || !commandPalette) return [];
+    return buildActionAndCommandPaletteItems(
+      commandPalette,
+      options.workspaces,
+      pt,
+    );
+  }, [commandPalette, options.workspaces, pt, unifiedPaletteEnabled]);
+
+  const matchedSettings = useMemo(() => {
+    if (!unifiedPaletteEnabled) return [];
+    return filterAndRankSettings(
+      settingItems,
+      normalizedQuery,
+      paletteSnapshot,
+      t,
+      hasAppearance,
+    );
+  }, [
+    hasAppearance,
+    normalizedQuery,
+    paletteSnapshot,
+    settingItems,
+    t,
+    unifiedPaletteEnabled,
+  ]);
+
+  const matchedCommands = useMemo(() => {
+    if (!unifiedPaletteEnabled) return [];
+    return filterAndRankCommandsAndActions(
+      commandAndActionItems,
+      normalizedQuery,
+      paletteSnapshot,
+    );
+  }, [
+    commandAndActionItems,
+    normalizedQuery,
+    paletteSnapshot,
+    unifiedPaletteEnabled,
+  ]);
+
+  const showSessions =
+    !unifiedPaletteEnabled || filter === 'all' || filter === 'sessions';
+  const sessionTotal = daemonEntries.length + managedEntries.length;
+
+  const { localSections, flatItems, sessionStartIndex } = useMemo(() => {
+    const flat: UnifiedFlatItem[] = [];
+    const sections: LocalSectionRender[] = [];
+
+    const pushSection = (
+      sectionId: string,
+      label: string,
+      items: readonly LocalPaletteItem[],
+      meta?: { totalCount?: number; viewAllFilter?: CommandPaletteFilter },
+    ) => {
+      if (items.length === 0) return;
+      const indexed: Array<{ item: LocalPaletteItem; index: number }> = [];
+      for (const item of items) {
+        const index = flat.length;
+        flat.push({ kind: 'local', item, sectionId });
+        indexed.push({ item, index });
+      }
+      sections.push({
+        id: sectionId,
+        label,
+        items: indexed,
+        totalCount: meta?.totalCount,
+        viewAllFilter: meta?.viewAllFilter,
+      });
+    };
+
+    if (unifiedPaletteEnabled) {
+      if (!normalizedQuery) {
+        const groups = buildEmptyPaletteGroups({
+          filter,
+          settings: matchedSettings,
+          commandsAndActions: matchedCommands,
+          snapshot: paletteSnapshot,
+        });
+        pushSection('pinned', pt('palette.section.pinned'), groups.pinned);
+        pushSection(
+          'frequent',
+          pt('palette.section.frequent'),
+          groups.frequent,
+        );
+        pushSection(
+          'quick-actions',
+          pt('palette.section.quickActions'),
+          groups.quickActions,
+        );
+        pushSection(
+          'settings-idle',
+          pt('palette.section.settings'),
+          groups.settingsPreview,
+        );
+        pushSection(
+          'commands-idle',
+          pt('palette.section.commands'),
+          groups.commandsPreview,
+        );
+      } else {
+        if (filter === 'all') {
+          const cmdSlice = sliceForAllTab(matchedCommands);
+          pushSection(
+            'commands',
+            pt('palette.section.commands'),
+            cmdSlice.visible,
+            cmdSlice.hasMore
+              ? {
+                  totalCount: cmdSlice.totalCount,
+                  viewAllFilter: 'commands',
+                }
+              : undefined,
+          );
+          const settingSlice = sliceForAllTab(matchedSettings);
+          pushSection(
+            'settings',
+            pt('palette.section.settings'),
+            settingSlice.visible,
+            settingSlice.hasMore
+              ? {
+                  totalCount: settingSlice.totalCount,
+                  viewAllFilter: 'settings',
+                }
+              : undefined,
+          );
+        } else if (filter === 'commands') {
+          pushSection(
+            'commands',
+            pt('palette.section.commands'),
+            matchedCommands,
+          );
+        } else if (filter === 'settings') {
+          pushSection(
+            'settings',
+            pt('palette.section.settings'),
+            matchedSettings,
+          );
+        }
+      }
+    }
+
+    const startIndex = flat.length;
+    if (showSessions) {
+      for (const entry of daemonEntries) {
+        flat.push({ kind: 'daemon-session', entry });
+      }
+      for (const candidate of managedEntries) {
+        flat.push({ kind: 'managed-session', candidate });
+      }
+    }
+
+    return {
+      localSections: sections,
+      flatItems: flat,
+      sessionStartIndex: startIndex,
+    };
+  }, [
+    daemonEntries,
+    filter,
+    managedEntries,
+    matchedCommands,
+    matchedSettings,
+    normalizedQuery,
+    paletteSnapshot,
+    pt,
+    showSessions,
+    unifiedPaletteEnabled,
+  ]);
+
+  const totalCount = flatItems.length;
   const activeIndex = Math.min(selected, totalCount - 1);
   const activeId = activeIndex >= 0 ? `${id}-${activeIndex}` : undefined;
 
@@ -195,15 +464,104 @@ export function SessionSearchDialog({
       document.getElementById(activeId)?.scrollIntoView?.({ block: 'nearest' });
   }, [activeId]);
 
-  const select = (entry: SearchEntry) => {
-    onClose();
-    onSelect(entry);
-  };
+  const select = useCallback(
+    (entry: SearchEntry) => {
+      if (unifiedPaletteEnabled) {
+        recordUsage(
+          `session:${entry.workspaceCwd ?? ''}:${entry.session.sessionId}`,
+        );
+      }
+      onClose();
+      onSelect(entry);
+    },
+    [onClose, onSelect, recordUsage, unifiedPaletteEnabled],
+  );
 
-  const selectManaged = (candidate: ManagedSidebarSearchCandidate) => {
-    onClose();
-    candidate.onSelect();
-  };
+  const selectManaged = useCallback(
+    (candidate: ManagedSidebarSearchCandidate) => {
+      if (unifiedPaletteEnabled) {
+        recordUsage(`session:managed:${candidate.sessionId}`);
+      }
+      onClose();
+      candidate.onSelect();
+    },
+    [onClose, recordUsage, unifiedPaletteEnabled],
+  );
+
+  const activateLocalItem = useCallback(
+    (item: LocalPaletteItem, forceExecute = false) => {
+      if (item.kind === 'action') {
+        if (item.disabled) return;
+        recordUsage(item.id);
+        onClose();
+        item.run();
+        return;
+      }
+      if (item.kind === 'setting') {
+        recordUsage(item.id);
+        onClose();
+        commandPalette?.onOpenSettingTarget?.(item.target);
+        return;
+      }
+      recordUsage(item.id);
+      onClose();
+      commandPalette?.onRunCommand?.(
+        item.command,
+        forceExecute || item.autoExecute ? 'execute' : 'insert',
+      );
+    },
+    [commandPalette, onClose, recordUsage],
+  );
+
+  const activateFlatIndex = useCallback(
+    (index: number, forceExecute = false) => {
+      const target = flatItems[index];
+      if (!target) return;
+      if (target.kind === 'local') {
+        activateLocalItem(target.item, forceExecute);
+        return;
+      }
+      if (target.kind === 'daemon-session') {
+        select(target.entry);
+        return;
+      }
+      selectManaged(target.candidate);
+    },
+    [activateLocalItem, flatItems, select, selectManaged],
+  );
+
+  useEffect(() => {
+    if (!unifiedPaletteEnabled) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== 'Enter' ||
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.keyCode === 229
+      ) {
+        return;
+      }
+      const panel = panelRef.current;
+      const targetNode = (event.composedPath()[0] ??
+        event.target) as Node | null;
+      if (!panel || !targetNode || !panel.contains(targetNode)) return;
+      const active = flatItems[activeIndex];
+      if (
+        !active ||
+        active.kind !== 'local' ||
+        active.item.kind !== 'command'
+      ) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      activateFlatIndex(activeIndex, true);
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [activateFlatIndex, activeIndex, flatItems, unifiedPaletteEnabled]);
 
   const retryFailed = () => {
     if (!suppressDaemon) retry();
@@ -214,18 +572,117 @@ export function SessionSearchDialog({
     itemCount: totalCount,
     activeIndex,
     onActiveIndexChange: setSelected,
-    onConfirm: (index) => {
-      if (index < daemonEntries.length) {
-        const entry = daemonEntries[index];
-        if (entry) select(entry);
-        return;
-      }
-      const managed = managedEntries[index - daemonEntries.length];
-      if (managed) selectManaged(managed);
-    },
+    onConfirm: (index) => activateFlatIndex(index, false),
     enabled: customContent === undefined,
     scope: panelRef,
   });
+
+  const filterCounts = useMemo(
+    () => ({
+      all: sessionTotal + matchedSettings.length + matchedCommands.length,
+      sessions: sessionTotal,
+      settings: matchedSettings.length,
+      commands: matchedCommands.length,
+    }),
+    [matchedCommands.length, matchedSettings.length, sessionTotal],
+  );
+
+  const showSessionProgress =
+    customContent === undefined &&
+    showSessions &&
+    daemonProgress &&
+    (daemonLoading || daemonStopped);
+
+  const renderEmptyState = () => {
+    if (totalCount > 0) return null;
+    if (showSessions && effectiveFailed) return null;
+
+    if (unifiedPaletteEnabled && filter === 'settings') {
+      return (
+        <div
+          role="status"
+          className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"
+        >
+          <SearchIcon
+            className="size-7 text-muted-foreground/60"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
+          <p className="text-sm text-muted-foreground">
+            {trimmed
+              ? pt('palette.empty.settings')
+              : pt('palette.empty.settingsIdle')}
+          </p>
+          {trimmed && (
+            <p className="text-xs text-muted-foreground">
+              {pt('palette.empty.settingsHint')}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    if (unifiedPaletteEnabled && filter === 'commands') {
+      return (
+        <div
+          role="status"
+          className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"
+        >
+          <SearchIcon
+            className="size-7 text-muted-foreground/60"
+            strokeWidth={1.5}
+            aria-hidden="true"
+          />
+          <p className="text-sm text-muted-foreground">
+            {trimmed
+              ? pt('palette.empty.commands')
+              : pt('palette.empty.commandsIdle')}
+          </p>
+          {trimmed && (
+            <p className="text-xs text-muted-foreground">
+              {pt('palette.empty.commandsHint')}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    return (
+      <div
+        role="status"
+        className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"
+      >
+        <SearchIcon
+          className="size-7 text-muted-foreground/60"
+          strokeWidth={1.5}
+          aria-hidden="true"
+        />
+        <p className="text-sm text-muted-foreground">
+          {effectiveLoading
+            ? t('sidebar.searchLoading')
+            : trimmed
+              ? unifiedPaletteEnabled && filter === 'all'
+                ? pt('palette.empty.all')
+                : t('sidebar.searchEmpty')
+              : t('sidebar.searchRecentEmpty')}
+        </p>
+        {!effectiveLoading && trimmed && (
+          <p className="text-xs text-muted-foreground">
+            {unifiedPaletteEnabled && filter === 'all'
+              ? pt('palette.empty.allHint')
+              : t('sidebar.searchEmptyHint')}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const activeItem = activeIndex >= 0 ? flatItems[activeIndex] : undefined;
+  const activeCommandCanForceRun =
+    unifiedPaletteEnabled &&
+    activeItem?.kind === 'local' &&
+    activeItem.item.kind === 'command' &&
+    !activeItem.item.autoExecute;
 
   return (
     <SearchDialogShell
@@ -237,15 +694,39 @@ export function SessionSearchDialog({
       }}
       onClose={onClose}
       restoreFocus={restoreFocus}
-      loading={effectiveLoading && customContent === undefined}
+      ariaLabel={unifiedPaletteEnabled ? pt('palette.ariaLabel') : undefined}
+      placeholder={
+        unifiedPaletteEnabled ? pt('palette.placeholder') : undefined
+      }
+      loading={showSessions && effectiveLoading && customContent === undefined}
       showNavigateHints={customContent === undefined}
+      footerExtraHints={
+        activeCommandCanForceRun ? (
+          <span className="flex items-center gap-1" data-palette-run-hint="">
+            <kbd className="rounded border border-border px-1">⌘↵</kbd>
+            {pt('palette.hint.run')}
+          </span>
+        ) : undefined
+      }
       contentRef={panelRef}
       inputAriaControls={customContent === undefined ? id : undefined}
       inputActiveDescendant={customContent === undefined ? activeId : undefined}
+      filterBar={
+        unifiedPaletteEnabled ? (
+          <CommandPaletteFilterBar
+            activeFilter={filter}
+            onSelectFilter={(next) => {
+              setFilter(next);
+              setSelected(0);
+            }}
+            counts={filterCounts}
+            showCounts={Boolean(trimmed)}
+            pt={pt}
+          />
+        ) : undefined
+      }
       statusRegion={
-        customContent === undefined &&
-        daemonProgress &&
-        (daemonLoading || daemonStopped) ? (
+        showSessionProgress ? (
           <div
             role="region"
             aria-label={
@@ -355,243 +836,275 @@ export function SessionSearchDialog({
         customContent
       ) : (
         <>
-          <div className="flex items-center gap-2 px-3 pt-2 pb-3 text-xs font-medium text-muted-foreground">
-            <span className="truncate">
-              {trimmed
-                ? t('sidebar.searchResults')
-                : t('sidebar.recentSessions')}
-            </span>
-            <div
-              role="group"
-              aria-label={t('sidebar.workspaceFilter')}
-              className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
-            >
-              {(['all', 'current'] as const).map((value) => (
-                <button
-                  key={value}
-                  type="button"
-                  aria-pressed={scope === value}
-                  onClick={() => {
-                    setScope(value);
-                    setSelected(0);
-                  }}
-                  className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
-                    scope === value
-                      ? 'bg-accent text-foreground'
-                      : 'text-muted-foreground hover:bg-accent/60'
-                  }`}
-                >
-                  {value === 'all'
-                    ? t('sidebar.searchScopeAll')
-                    : t('sidebar.searchScopeCurrent')}
-                </button>
-              ))}
-            </div>
-          </div>
-          {Boolean(
-            daemonProgress?.timedOutWorkspaces.length || daemonStopped,
-          ) && (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
-            >
-              <span>
-                {daemonProgress?.timedOutWorkspaces.length && daemonStopped
-                  ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
-                  : daemonProgress?.timedOutWorkspaces.length
-                    ? t('sidebar.searchTimedOut')
-                    : t('sidebar.searchStopped')}
-              </span>
-              <button
-                type="button"
-                onClick={retry}
-                className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
-              >
-                {t('common.retry')}
-              </button>
-            </div>
-          )}
-          {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
-            <div className="px-3 pb-2 text-[11px] text-muted-foreground">
-              {t('sidebar.searchTruncated')}
-            </div>
-          )}
-          {includeManaged && Boolean(trimmed) && managedTruncated && (
-            <div
-              className="px-3 pb-2 text-[11px] text-muted-foreground"
-              data-managed-search-truncated
-            >
-              {t('managed.searchTruncated')}
-            </div>
-          )}
-          {effectiveFailed && (
-            <div
-              role="status"
-              className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
-            >
-              <span>{t('sidebar.searchPartialFailure')}</span>
-              <button
-                type="button"
-                onClick={retryFailed}
-                className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
-              >
-                {t('common.retry')}
-              </button>
-            </div>
-          )}
           <div
             id={id}
             role="listbox"
-            aria-label={t('sidebar.searchResults')}
-            aria-busy={effectiveLoading}
+            aria-label={
+              unifiedPaletteEnabled
+                ? pt('palette.ariaLabel')
+                : t('sidebar.searchResults')
+            }
+            aria-busy={showSessions && effectiveLoading}
           >
-            {daemonEntries.map((entry, index) => {
-              const title =
-                entry.session.displayName?.trim() ||
-                t('sidebar.untitledSession');
-              const workspaceName = entry.workspaceCwd
-                ? options.workspaces.find(
-                    (workspace) => workspace.cwd === entry.workspaceCwd,
-                  )?.displayName ||
-                  entry.workspaceCwd.split(/[\\/]/).filter(Boolean).pop() ||
-                  entry.workspaceCwd
-                : t('sidebar.noWorkspace');
-              return (
-                <div
-                  id={`${id}-${index}`}
-                  key={JSON.stringify([
-                    entry.workspaceCwd,
-                    entry.session.sessionId,
-                  ])}
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 ${
-                    index === activeIndex
-                      ? 'bg-accent'
-                      : keyboardMode
-                        ? ''
-                        : 'hover:bg-accent/60'
-                  }`}
-                  onPointerMove={(event) => {
-                    if (event.pointerType === 'mouse') setSelected(index);
-                  }}
-                  onClick={() => select(entry)}
-                >
-                  <MessageCircleIcon
-                    className="size-[18px] shrink-0 text-muted-foreground"
-                    strokeWidth={1.5}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm text-foreground">
-                      <Match text={title} query={trimmed} />
-                    </div>
-                    {entry.snippet && (
-                      <div className="mt-1 truncate text-xs text-muted-foreground">
-                        <Match text={entry.snippet} query={trimmed} />
-                      </div>
-                    )}
-                  </div>
-                  <span
-                    title={entry.workspaceCwd}
-                    className="max-w-24 truncate text-xs text-muted-foreground"
-                  >
-                    {workspaceName}
-                  </span>
-                  <CornerDownLeftIcon
-                    className={`hidden size-3.5 shrink-0 text-muted-foreground sm:block ${index === activeIndex ? '' : 'invisible'}`}
-                    aria-hidden="true"
-                  />
-                </div>
-              );
-            })}
-            {managedEntries.map((candidate, offset) => {
-              const index = daemonEntries.length + offset;
-              const title = candidate.title.trim() || candidate.sessionId;
-              const wsLabel =
-                candidate.workspaceLabel ||
-                candidate.workspaceId ||
-                t('managed.sessions');
-              return (
-                <div
-                  id={`${id}-${index}`}
-                  key={`managed:${candidate.sessionId}`}
-                  role="option"
-                  aria-selected={index === activeIndex}
-                  data-managed-search-option={candidate.sessionId}
-                  className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 ${
-                    index === activeIndex
-                      ? 'bg-accent'
-                      : keyboardMode
-                        ? ''
-                        : 'hover:bg-accent/60'
-                  }`}
-                  onPointerMove={(event) => {
-                    if (event.pointerType === 'mouse') setSelected(index);
-                  }}
-                  onClick={() => selectManaged(candidate)}
-                >
-                  <CloudIcon
-                    className="size-[18px] shrink-0 text-muted-foreground"
-                    strokeWidth={1.5}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-sm text-foreground">
-                      <Match text={title} query={trimmed} />
-                    </div>
-                    {candidate.snippet && (
-                      <div
-                        className="mt-1 truncate text-xs text-muted-foreground"
-                        data-managed-search-snippet
+            {localSections.map((section) => (
+              <div key={section.id} data-palette-section={section.id}>
+                <PaletteSectionHeading
+                  label={section.label}
+                  action={
+                    section.viewAllFilter &&
+                    section.totalCount !== undefined ? (
+                      <button
+                        type="button"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setFilter(section.viewAllFilter!);
+                          setSelected(0);
+                        }}
+                        className="rounded px-1.5 py-0.5 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
                       >
-                        <SnippetMatch
-                          snippet={candidate.snippet}
-                          matchStart={candidate.matchStart}
-                          matchEnd={candidate.matchEnd}
-                          query={trimmed}
-                        />
-                      </div>
-                    )}
-                  </div>
-                  <span
-                    title={wsLabel}
-                    className="max-w-28 truncate text-xs text-muted-foreground"
-                  >
-                    <Match text={wsLabel} query={trimmed} />
-                  </span>
-                  <CornerDownLeftIcon
-                    className={`hidden size-3.5 shrink-0 text-muted-foreground sm:block ${index === activeIndex ? '' : 'invisible'}`}
-                    aria-hidden="true"
+                        {pt('palette.section.viewAll', {
+                          count: section.totalCount,
+                        })}
+                      </button>
+                    ) : undefined
+                  }
+                />
+                {section.items.map(({ item, index }) => (
+                  <CommandPaletteRow
+                    key={`${section.id}:${item.id}`}
+                    id={`${id}-${index}`}
+                    item={item}
+                    query={trimmed}
+                    active={index === activeIndex}
+                    keyboardNavigating={keyboardMode}
+                    pinned={isPalettePinned(item.id, paletteSnapshot)}
+                    onHover={() => setSelected(index)}
+                    onActivate={() => activateLocalItem(item, false)}
+                    onTogglePin={togglePin}
+                    pt={pt}
                   />
+                ))}
+              </div>
+            ))}
+            {showSessions && (
+              <>
+                <div
+                  className={`flex items-center gap-2 px-3 pb-2 text-xs font-medium text-muted-foreground ${
+                    localSections.length > 0 ? 'pt-3' : 'pt-2 pb-3'
+                  }`}
+                >
+                  <span className="truncate">
+                    {trimmed
+                      ? t('sidebar.searchResults')
+                      : t('sidebar.recentSessions')}
+                  </span>
+                  <div
+                    role="group"
+                    aria-label={t('sidebar.workspaceFilter')}
+                    className="ms-auto flex shrink-0 overflow-hidden rounded-md border border-border/60"
+                  >
+                    {(['all', 'current'] as const).map((value) => (
+                      <button
+                        key={value}
+                        type="button"
+                        aria-pressed={scope === value}
+                        onClick={() => {
+                          setScope(value);
+                          setSelected(0);
+                        }}
+                        className={`px-2 py-1 text-[11px] font-normal focus-visible:outline-2 focus-visible:outline-ring ${
+                          scope === value
+                            ? 'bg-accent text-foreground'
+                            : 'text-muted-foreground hover:bg-accent/60'
+                        }`}
+                      >
+                        {value === 'all'
+                          ? t('sidebar.searchScopeAll')
+                          : t('sidebar.searchScopeCurrent')}
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              );
-            })}
+                {Boolean(
+                  daemonProgress?.timedOutWorkspaces.length || daemonStopped,
+                ) && (
+                  <div
+                    role="status"
+                    className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
+                  >
+                    <span>
+                      {daemonProgress?.timedOutWorkspaces.length &&
+                      daemonStopped
+                        ? `${t('sidebar.searchTimedOut')} ${t('sidebar.searchStopped')}`
+                        : daemonProgress?.timedOutWorkspaces.length
+                          ? t('sidebar.searchTimedOut')
+                          : t('sidebar.searchStopped')}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={retry}
+                      className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
+                    >
+                      {t('common.retry')}
+                    </button>
+                  </div>
+                )}
+                {Boolean(daemonProgress?.truncatedWorkspaces.length) && (
+                  <div className="px-3 pb-2 text-[11px] text-muted-foreground">
+                    {t('sidebar.searchTruncated')}
+                  </div>
+                )}
+                {includeManaged && Boolean(trimmed) && managedTruncated && (
+                  <div
+                    className="px-3 pb-2 text-[11px] text-muted-foreground"
+                    data-managed-search-truncated
+                  >
+                    {t('managed.searchTruncated')}
+                  </div>
+                )}
+                {effectiveFailed && (
+                  <div
+                    role="status"
+                    className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
+                  >
+                    <span>{t('sidebar.searchPartialFailure')}</span>
+                    <button
+                      type="button"
+                      onClick={retryFailed}
+                      className="shrink-0 rounded px-2 py-1 text-foreground hover:bg-accent"
+                    >
+                      {t('common.retry')}
+                    </button>
+                  </div>
+                )}
+                {daemonEntries.map((entry, offset) => {
+                  const index = sessionStartIndex + offset;
+                  const title =
+                    entry.session.displayName?.trim() ||
+                    t('sidebar.untitledSession');
+                  const workspaceName = entry.workspaceCwd
+                    ? options.workspaces.find(
+                        (workspace) => workspace.cwd === entry.workspaceCwd,
+                      )?.displayName ||
+                      entry.workspaceCwd.split(/[\\/]/).filter(Boolean).pop() ||
+                      entry.workspaceCwd
+                    : t('sidebar.noWorkspace');
+                  return (
+                    <div
+                      id={`${id}-${index}`}
+                      key={JSON.stringify([
+                        entry.workspaceCwd,
+                        entry.session.sessionId,
+                      ])}
+                      role="option"
+                      aria-selected={index === activeIndex}
+                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 ${
+                        index === activeIndex
+                          ? 'bg-accent'
+                          : keyboardMode
+                            ? ''
+                            : 'hover:bg-accent/60'
+                      }`}
+                      onPointerMove={(event) => {
+                        if (event.pointerType === 'mouse') setSelected(index);
+                      }}
+                      onClick={() => select(entry)}
+                    >
+                      <MessageCircleIcon
+                        className="size-[18px] shrink-0 text-muted-foreground"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-foreground">
+                          <Match text={title} query={trimmed} />
+                        </div>
+                        {entry.snippet && (
+                          <div className="mt-1 truncate text-xs text-muted-foreground">
+                            <Match text={entry.snippet} query={trimmed} />
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        title={entry.workspaceCwd}
+                        className="max-w-24 truncate text-xs text-muted-foreground"
+                      >
+                        {workspaceName}
+                      </span>
+                      <CornerDownLeftIcon
+                        className={`hidden size-3.5 shrink-0 text-muted-foreground sm:block ${index === activeIndex ? '' : 'invisible'}`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  );
+                })}
+                {managedEntries.map((candidate, offset) => {
+                  const index =
+                    sessionStartIndex + daemonEntries.length + offset;
+                  const title = candidate.title.trim() || candidate.sessionId;
+                  const wsLabel =
+                    candidate.workspaceLabel ||
+                    candidate.workspaceId ||
+                    t('managed.sessions');
+                  return (
+                    <div
+                      id={`${id}-${index}`}
+                      key={`managed:${candidate.sessionId}`}
+                      role="option"
+                      aria-selected={index === activeIndex}
+                      data-managed-search-option={candidate.sessionId}
+                      className={`group flex cursor-pointer items-center gap-3 rounded-lg px-3 py-3 ${
+                        index === activeIndex
+                          ? 'bg-accent'
+                          : keyboardMode
+                            ? ''
+                            : 'hover:bg-accent/60'
+                      }`}
+                      onPointerMove={(event) => {
+                        if (event.pointerType === 'mouse') setSelected(index);
+                      }}
+                      onClick={() => selectManaged(candidate)}
+                    >
+                      <CloudIcon
+                        className="size-[18px] shrink-0 text-muted-foreground"
+                        strokeWidth={1.5}
+                        aria-hidden="true"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-foreground">
+                          <Match text={title} query={trimmed} />
+                        </div>
+                        {candidate.snippet && (
+                          <div
+                            className="mt-1 truncate text-xs text-muted-foreground"
+                            data-managed-search-snippet
+                          >
+                            <SnippetMatch
+                              snippet={candidate.snippet}
+                              matchStart={candidate.matchStart}
+                              matchEnd={candidate.matchEnd}
+                              query={trimmed}
+                            />
+                          </div>
+                        )}
+                      </div>
+                      <span
+                        title={wsLabel}
+                        className="max-w-28 truncate text-xs text-muted-foreground"
+                      >
+                        <Match text={wsLabel} query={trimmed} />
+                      </span>
+                      <CornerDownLeftIcon
+                        className={`hidden size-3.5 shrink-0 text-muted-foreground sm:block ${index === activeIndex ? '' : 'invisible'}`}
+                        aria-hidden="true"
+                      />
+                    </div>
+                  );
+                })}
+              </>
+            )}
           </div>
-          {!totalCount && !effectiveFailed && (
-            <div
-              role="status"
-              className="flex h-60 flex-col items-center justify-center gap-3 px-6 text-center"
-            >
-              <SearchIcon
-                className="size-7 text-muted-foreground/60"
-                strokeWidth={1.5}
-                aria-hidden="true"
-              />
-              <p className="text-sm text-muted-foreground">
-                {effectiveLoading
-                  ? t('sidebar.searchLoading')
-                  : trimmed
-                    ? t('sidebar.searchEmpty')
-                    : t('sidebar.searchRecentEmpty')}
-              </p>
-              {!effectiveLoading && trimmed && (
-                <p className="text-xs text-muted-foreground">
-                  {t('sidebar.searchEmptyHint')}
-                </p>
-              )}
-            </div>
-          )}
+          {renderEmptyState()}
         </>
       )}
     </SearchDialogShell>

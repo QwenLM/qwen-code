@@ -466,9 +466,15 @@ export function SettingsPageRowItem({
   const separator = index > 0 && (
     <Separator className="mx-5 w-auto max-md:mx-4" />
   );
+  const focusHighlightClass =
+    'transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:bg-accent/40 data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40';
   if (item.type === 'local' && item.localKey === 'appearance') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <AppearanceSettings />
       </div>
@@ -476,7 +482,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'careMode') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <CareModeSettingsRow />
       </div>
@@ -490,7 +500,11 @@ export function SettingsPageRowItem({
     const label = t('settings.arrowKeyHistory.label');
     const disabled = arrowKeyHistory.setEnabled === undefined;
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={label}
@@ -534,7 +548,11 @@ export function SettingsPageRowItem({
                 : 'waiting'
               : 'disabled';
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={t('browserNotifications.label')}
@@ -580,7 +598,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'fontSize') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <FontSizeSettingsControl />
       </div>
@@ -588,7 +610,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local' && item.localKey === 'readAloud') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <ReadAloudSettingsRow />
       </div>
@@ -596,7 +622,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local') {
     return (
-      <div key={item.localKey}>
+      <div
+        key={item.localKey}
+        data-settings-focus-id={`local:${item.localKey}`}
+        className={focusHighlightClass}
+      >
         {separator}
         <SettingsRow
           title={t('settings.label.ui.chatWidth')}
@@ -627,7 +657,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'live') {
     return liveSetup ? (
-      <div key="live-voice-setup">
+      <div
+        key="live-voice-setup"
+        data-settings-focus-id="card:live"
+        className={focusHighlightClass}
+      >
         {separator}
         <LiveVoiceSettingsCard setup={liveSetup} />
       </div>
@@ -635,7 +669,11 @@ export function SettingsPageRowItem({
   }
   if (item.type === 'local-control') {
     return (
-      <div key="local-control">
+      <div
+        key="local-control"
+        data-settings-focus-id="card:local-control"
+        className={focusHighlightClass}
+      >
         {separator}
         <LocalControlSettingsCard />
         {(hasConnectionsCategory || onOpenDaemonStatus) && (
@@ -793,7 +831,11 @@ export function SettingsPageRowItem({
     // snapshot of the scope that started the write, and reusing the input
     // across scopes would copy that value into the other scope's field.
     // Saving alone must not remount it — that would drop the draft.
-    <div key={`${scope}:${setting.key}`}>
+    <div
+      key={`${scope}:${setting.key}`}
+      data-settings-focus-id={`setting:${setting.key}`}
+      className={focusHighlightClass}
+    >
       {separator}
       <SettingsRow
         title={label}

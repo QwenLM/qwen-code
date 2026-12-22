@@ -140,6 +140,8 @@ interface SettingsMessageProps {
   initialCategory?: string;
   /** Scope tab to select on open (deep link, e.g. 'user'). */
   initialScope?: Scope;
+  /** Deep-link target to scroll into view and focus (e.g. from Cmd+K). */
+  focusRequest?: { targetId: string; nonce: number };
   /** Invoked when the user switches category or scope so URL state can sync. */
   onNavigationChange?: (next: { category?: string; scope?: Scope }) => void;
   /** Opens the Daemon Status panel from the Settings -> Daemon view. */
@@ -194,11 +196,14 @@ export function SettingsMessage({
   embedded = false,
   initialCategory,
   initialScope,
+  focusRequest,
   onNavigationChange,
   onOpenDaemonStatus,
   workspaceSettingsWritable = true,
 }: SettingsMessageProps) {
   const settingsId = useId();
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const { language: selectedLanguage, t } = useI18n();
   const localAppearance = useContext(BrowserAppearanceContext) !== null;
   const hasAppearance =
@@ -738,10 +743,118 @@ export function SettingsMessage({
     [activeCategory, buildCategories, initialCategory, onNavigationChange],
   );
 
+  const handledFocusNonceRef = useRef<number | undefined>(undefined);
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    setSearchQuery('');
+    setModifiedOnly(false);
+    appliedInitialCategoryRef.current = undefined;
+    appliedInitialScopeRef.current = undefined;
+    if (initialScope) {
+      setScope(resolveScope(initialScope));
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory)
+    ) {
+      setActiveCategory(initialCategory);
+    }
+  }, [categories, focusRequest, initialCategory, initialScope, resolveScope]);
+
   const showAutofixPrCard =
     activeGroup?.id === 'Daemon' &&
     hasAutofixPrSettingsDescriptors(settings) &&
     isItemVisible('builtin:local-control', presentation);
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.nonce === handledFocusNonceRef.current) {
+      return;
+    }
+    if (showInitialLoading) return;
+    if (initialScope && scope !== resolveScope(initialScope)) {
+      return;
+    }
+    if (
+      initialCategory &&
+      categories.some((category) => category.id === initialCategory) &&
+      activeCategory !== initialCategory
+    ) {
+      return;
+    }
+    const { targetId, nonce } = focusRequest;
+    const inAdvanced = advancedRows.some(
+      (item) =>
+        item.type === 'setting' && `setting:${item.setting.key}` === targetId,
+    );
+    if (inAdvanced && !advancedOpen) {
+      setAdvancedOpen(true);
+      return;
+    }
+    const findTarget = (): HTMLElement | null => {
+      const root = containerRef.current;
+      if (!root) return null;
+      const nodes = Array.from(
+        root.querySelectorAll<HTMLElement>('[data-settings-focus-id]'),
+      );
+      const exact = nodes.find(
+        (node) => node.dataset['settingsFocusId'] === targetId,
+      );
+      if (exact) return exact;
+      if (targetId.startsWith('setting:serve.sessionPrWatch.')) {
+        return (
+          nodes.find(
+            (node) => node.dataset['settingsFocusId'] === 'card:autofix-pr',
+          ) ?? null
+        );
+      }
+      return null;
+    };
+
+    let highlightTimer: number | undefined;
+    let highlightedNode: HTMLElement | null = null;
+    const rafId = window.requestAnimationFrame(() => {
+      const target = findTarget();
+      if (!target) return;
+      handledFocusNonceRef.current = nonce;
+      highlightedNode = target;
+      if (typeof target.scrollIntoView === 'function') {
+        target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+      const focusable = target.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [role="switch"]:not([aria-disabled="true"]), [role="combobox"]:not([aria-disabled="true"])',
+      );
+      if (focusable) {
+        focusable.focus({ preventScroll: true });
+      } else {
+        target.setAttribute('tabindex', '-1');
+        target.focus({ preventScroll: true });
+      }
+      target.setAttribute('data-settings-focused', 'true');
+      highlightTimer = window.setTimeout(() => {
+        target.removeAttribute('data-settings-focused');
+      }, 1800);
+    });
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (highlightTimer !== undefined) window.clearTimeout(highlightTimer);
+      highlightedNode?.removeAttribute('data-settings-focused');
+    };
+  }, [
+    activeCategory,
+    advancedOpen,
+    advancedRows,
+    categories,
+    focusRequest,
+    initialCategory,
+    initialScope,
+    resolveScope,
+    scope,
+    showAutofixPrCard,
+    showInitialLoading,
+  ]);
 
   const hasVisibleCategoryContent =
     activeRows.length > 0 ||
@@ -785,6 +898,7 @@ export function SettingsMessage({
 
   return (
     <div
+      ref={containerRef}
       className={
         embedded
           ? 'flex min-h-0 flex-1 flex-col text-sm text-foreground'
@@ -991,7 +1105,10 @@ export function SettingsMessage({
             {activeGroup && (!isFiltering || !showFilterToolbar) && (
               <div className="mx-auto w-full max-w-5xl">
                 {showModelManagement && modelManagementSectionProps && (
-                  <div className={activeRows.length > 0 ? 'mb-4' : undefined}>
+                  <div
+                    data-settings-focus-id="card:model-management"
+                    className={`${activeRows.length > 0 ? 'mb-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
                     <ModelManagementSection
                       {...modelManagementSectionProps}
                       workspaceSettings={
@@ -1075,6 +1192,8 @@ export function SettingsMessage({
                       )}
                       {advancedRows.length > 0 && (
                         <Collapsible
+                          open={advancedOpen}
+                          onOpenChange={setAdvancedOpen}
                           className={
                             auxiliaryRows.length > 0 ? 'border-t' : undefined
                           }
@@ -1104,7 +1223,10 @@ export function SettingsMessage({
                   </Card>
                 )}
                 {showAutofixPrCard && (
-                  <div className={activeRows.length > 0 ? 'mt-4' : undefined}>
+                  <div
+                    data-settings-focus-id="card:autofix-pr"
+                    className={`${activeRows.length > 0 ? 'mt-4 ' : ''}transition-colors data-[settings-focused=true]:rounded-lg data-[settings-focused=true]:ring-2 data-[settings-focused=true]:ring-primary/40`}
+                  >
                     <AutofixPrSettingsCard
                       settings={settings}
                       scope={scope}
