@@ -566,4 +566,53 @@ describe('ManagedSessionsPage', () => {
       expect(onOpenTerminal !== undefined).toBe(expected);
     },
   );
+  it('keeps unmarked multiline bang text on the managed prompt path', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit('![diagram](a.png)\nexplain this');
+      await flush();
+    });
+    expect(runUserShell).not.toHaveBeenCalled();
+    expect(mocks.client.submitPrompt).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({
+        text: '![diagram](a.png)\nexplain this',
+      }),
+      expect.anything(),
+    );
+  });
+  it('routes multiline shell-mode submissions through runUserShell', async () => {
+    const runUserShell = vi.fn().mockResolvedValue(undefined);
+    provider = { ...provider, runUserShell };
+    mocks.client.getSession.mockResolvedValue(
+      summary('s1', {
+        activeTurnId: undefined,
+        capabilities: { canSend: true, canCancel: false, userShell: true },
+      }),
+    );
+    await render('s1');
+    await act(async () => {
+      await mocks.editorProps!.onSubmit(
+        '!git\nstatus',
+        undefined,
+        undefined,
+        undefined,
+        { shellMode: true },
+      );
+      await flush();
+    });
+    expect(runUserShell).toHaveBeenCalledWith(
+      's1',
+      'git\nstatus',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
+  });
 });

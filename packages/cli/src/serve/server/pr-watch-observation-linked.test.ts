@@ -271,7 +271,7 @@ describe('linked PR watch observation', () => {
         expect(state.commentsObservedAt).toBe(T0);
       } else {
         expect(state.unresolvedReviewThreads).toBeUndefined();
-        expect(state.unresolvedReviewThreadsTruncated).toBeUndefined();
+        expect(state.unresolvedReviewThreadsTruncated).toBe(true);
         expect(state.commentsObservedAt).toBe(T1);
       }
     }
@@ -351,6 +351,7 @@ describe('linked PR watch observation', () => {
         },
       );
       expect((await stored(42)).commentsObservedAt).toBe(time);
+      expect((await stored(42)).unresolvedReviewThreadsTruncated).toBe(true);
     }
     expect(observedKeys).toHaveLength(2);
     expect(apply).toHaveBeenLastCalledWith(

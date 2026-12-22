@@ -913,6 +913,20 @@ const allowOnce = () => ({
             )['outcome'],
           ).toBe('interrupted');
         }
+        if (_name === 'plain text') {
+          const samples = result.updates.flatMap((update) => {
+            const sample = (
+              (update as JsonObject)['_meta'] as JsonObject | undefined
+            )?.['modelChannel'];
+            return sample ? [sample] : [];
+          });
+          expect(samples).toHaveLength(1);
+          expect(samples[0]).toMatchObject({
+            success: true,
+            channelKey: expect.any(String),
+            ttftMs: expect.any(Number),
+          });
+        }
       },
       120_000,
     );

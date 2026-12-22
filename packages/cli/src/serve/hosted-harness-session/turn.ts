@@ -907,13 +907,18 @@ export async function executeHostedTurn(
             'uuid' | 'timestamp' | 'clientInitiatedSkills' | 'hostedModelRound'
           >,
           diagnostics?: readonly ManagedInvocationObservation[],
+          batchWithNext?: boolean,
         ) => {
           const message = messageRecord(type, parts, model, identity);
           if (type === 'assistant' && deltas) {
             const streamed = await deltas.takeMessageId();
             if (streamed !== undefined) message.uuid = streamed;
           }
-          await session.managed.sink.write(message, diagnostics);
+          await session.managed.sink.write(
+            message,
+            diagnostics,
+            batchWithNext ? { batchWithNext } : undefined,
+          );
           parentUuid = message.uuid;
           return message.uuid;
         };
@@ -1119,14 +1124,25 @@ export async function executeHostedTurn(
                                 message: { role: 'user', parts },
                               },
                             );
-                            await session.managed.sink.write(message);
+                            await session.managed.sink.write(
+                              message,
+                              undefined,
+                              { batchWithNext: true },
+                            );
                             parentUuid = message.uuid;
                           },
                           commitAssistant: async (
                             parts: Part[],
                             model: string,
                           ) => {
-                            await commit('assistant', parts, model);
+                            await commit(
+                              'assistant',
+                              parts,
+                              model,
+                              undefined,
+                              undefined,
+                              true,
+                            );
                           },
                         },
                       }

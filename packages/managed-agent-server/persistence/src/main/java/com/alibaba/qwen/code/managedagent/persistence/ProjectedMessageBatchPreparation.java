@@ -319,7 +319,7 @@ final class ProjectedMessageBatchPreparation {
                         Map<String, Object> block = input.get(index);
                         String text = AgentMessageProjection.string(block.get("text"));
                         if (text == null) {
-                            text = AgentMessageProjection.workflowLaunchSummary(block);
+                            text = WorkflowLaunchSummary.text(block);
                         }
                         if (text == null) {
                             continue;
@@ -331,7 +331,7 @@ final class ProjectedMessageBatchPreparation {
                                 .changePart(event, partId, "input_text", text, false);
                     }
                 }
-                case "user_shell.completed" ->
+                case "user_shell.completed", "context.compacted" ->
                         flushSimulated(storeRows, tenantId, sessionId, projectedParts, table, pending);
                 case "item.output_text.delta", "item.reasoning.delta" -> {
                     String text = AgentMessageProjection.string(event.data().get("text"));
