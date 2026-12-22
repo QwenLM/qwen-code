@@ -28,6 +28,7 @@
  */
 
 import { DaemonClient } from '@qwen-code/sdk';
+import type { LiveLogger } from '../logger.js';
 import { publicActivity } from './public-activity.js';
 import type {
   BackendAdaptor,
@@ -131,6 +132,7 @@ export interface DaemonClientLike {
 }
 
 export interface QwenCodeAdaptorOptions {
+  logger?: LiveLogger;
   /** qwen serve base URL, e.g. `http://127.0.0.1:4170`. */
   baseUrl: string;
   token?: string;
@@ -149,6 +151,8 @@ export interface QwenCodeAdaptorOptions {
 }
 
 interface SessionState {
+  /** Older daemons omit clientId even for sessions created by Live. */
+  createdByLive: boolean;
   busy: boolean;
   activeJobRef?: string;
   /** Turn id of the admitted automatic background execution, if observed. */
@@ -423,6 +427,7 @@ export class QwenCodeAdaptor implements BackendAdaptor {
         ? { clientId: session.clientId }
         : {}),
     });
+    state.createdByLive = true;
     if (opts?.label !== undefined) {
       // The daemon session's displayName is what listSessions (here and in
       // every other client) reports back — the requested label is useless
@@ -597,6 +602,32 @@ export class QwenCodeAdaptor implements BackendAdaptor {
       ...(state.clientId !== undefined ? { clientId: state.clientId } : {}),
     });
     for await (const envelope of stream) {
+      if (envelope.type === 'permission_request' && isRecord(envelope.data)) {
+        const { requestId, toolCall } = envelope.data;
+        const meta = isRecord(toolCall) && toolCall['_meta'];
+        if (
+          typeof requestId === 'string' &&
+          isRecord(meta) &&
+          meta['qwenInteractionKind'] === 'user_question'
+        ) {
+          // Leave adopted sessions and other clients' questions to their UI.
+          if (
+            !state.createdByLive ||
+            (envelope.originatorClientId !== undefined &&
+              envelope.originatorClientId !== state.clientId)
+          ) {
+            continue;
+          }
+          try {
+            await this.respondPermission(handle, requestId, 'cancel');
+          } catch {
+            this.options.logger?.warn(
+              `[${this.name}] Failed to cancel user question ${requestId}. Continuing the event stream.`,
+            );
+          }
+          continue;
+        }
+      }
       const events = this.normalize(state, envelope);
       for (const event of events) {
         yield event;
@@ -685,6 +716,7 @@ export class QwenCodeAdaptor implements BackendAdaptor {
     let state = this.sessions.get(sessionId);
     if (!state) {
       state = {
+        createdByLive: false,
         busy: seed?.busy ?? false,
         turnBuffer: '',
         permissionOptions: new Map(),

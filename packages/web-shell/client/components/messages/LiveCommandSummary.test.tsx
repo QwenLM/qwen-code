@@ -68,7 +68,16 @@ it('shows the command and description without assignment values or argument tail
 
 it('replaces the icon and visible running label only while collapsed', () => {
   const button = render(shell);
-  expect(button.querySelector('[data-slot="spinner"]')).not.toBeNull();
+  const spinner = button.querySelector('[data-slot="spinner"]');
+  expect(spinner).not.toBeNull();
+  expect(spinner?.getAttribute('class')).toContain(
+    'motion-reduce:animate-none',
+  );
+  expect(spinner?.getAttribute('class')).toContain('size-[14px]');
+  expect(spinner?.getAttribute('class')).not.toContain('size-4');
+  expect(button.querySelector('[class*="liveCommands"]')).not.toBeNull();
+  expect(button.querySelector('[data-waiting]')).toBeNull();
+  expect(button.querySelector('[data-has-command]')).not.toBeNull();
   expect(button.querySelector('.sr-only')?.textContent).toBe('Running');
   act(() => {
     vi.advanceTimersByTime(74000);
@@ -76,6 +85,7 @@ it('replaces the icon and visible running label only while collapsed', () => {
   expect(button.querySelector('time')?.textContent).toBe('1m 23s');
   act(() => button.click());
   expect(button.querySelector('[data-slot="spinner"]')).toBeNull();
+  expect(button.querySelector('[class*="liveCommands"]')).toBeNull();
 });
 
 it('shares a clock, keeps Waiting at zero and removes rows only on status updates', () => {
@@ -83,6 +93,8 @@ it('shares a clock, keeps Waiting at zero and removes rows only on status update
   const times = () =>
     Array.from(button.querySelectorAll('time'), (el) => el.textContent);
   expect(times()).toEqual(['9s', '4s']);
+  expect(button.querySelectorAll('[data-waiting]')).toHaveLength(1);
+  expect(button.querySelectorAll('[data-has-command]')).toHaveLength(2);
   expect(button.textContent).toContain('Waiting');
   expect(button.textContent).toContain('Allow sync');
   expect(button.textContent).toContain('sleep 6');
@@ -168,7 +180,19 @@ it('omits the redundant generic Shell second row when a description exists and i
     'Search bundle for disk warnings',
   );
   expect(describedGeneric.querySelectorAll('code')).toHaveLength(0);
+  expect(describedGeneric.querySelector('[data-has-command]')).toBeNull();
   expect(describedGeneric.querySelector('time')?.textContent).toBe('9s');
+
+  const describedEnv = render({
+    ...shell,
+    args: {
+      description: 'Run python suite',
+      command: 'PYTHONPATH=. python -m pytest tests/',
+    },
+  });
+  expect(describedEnv.querySelector('code')?.textContent).toBe('python');
+  expect(describedEnv.querySelector('[data-has-command]')).not.toBeNull();
+  expect(describedEnv.outerHTML).not.toContain('tests/');
 
   const undescribed = render({
     ...shell,
@@ -177,6 +201,7 @@ it('omits the redundant generic Shell second row when a description exists and i
   const undescribedCodes = undescribed.querySelectorAll('code');
   expect(undescribedCodes).toHaveLength(1);
   expect(undescribedCodes[0]?.textContent).toBe('git diff');
+  expect(undescribed.querySelector('[data-has-command]')).toBeNull();
   expect(undescribedCodes[0]?.parentElement?.textContent).toContain('Running');
 });
 
@@ -186,18 +211,37 @@ it.each([
     'vitest run',
   ],
   ['cd packages/core && npm run build', 'npm run build'],
+  [`cd ${'a'.repeat(236)} && npm run build --private`, 'npm run build'],
+  [`cd ${'a'.repeat(236)} && npm run build; echo private`, 'npm run build'],
   ['npm run build'.padStart(256) + ':private', 'npm'],
   ['npm run build'.padStart(256), 'npm run build'],
+  [`${' '.repeat(249)}privatesecret`, 'Shell'],
   ['JAVA_HOME=/private mvn test', 'mvn test'],
+  ['JAVA_HOME=/private mvn package', 'mvn'],
+  ['PYTHONPATH=. python -m pytest tests/', 'python'],
+  ['CI=true cargo test --private', 'cargo'],
+  ['SECRET=private', 'Shell'],
+  ['FOO=1; private arg', 'Shell'],
+  ['FOO=1 cd dir && private arg', 'Shell'],
   ['timeout 120 git fetch origin main', 'git fetch'],
+  ['timeout --preserve-status 5 npm test', 'Shell'],
   ['corepack pnpm install --frozen-lockfile', 'pnpm install'],
+  ['corepack yarn install --private', 'yarn install'],
+  ['corepack enable', 'Shell'],
+  ['npx tsc --noEmit', 'tsc'],
+  ['cd packages/app && node server.js --private', 'node'],
+  ['cd packages/app && python3 script.py --private', 'python3'],
   ['gh pr view 21519 --json private', 'gh pr view'],
   ['gh pr checks 21519', 'gh pr checks'],
+  ['gh pr list --limit 10', 'gh pr list'],
   ['git status --short && git diff', 'git status +1'],
+  ['git status --short && git clean -fdx', 'git status'],
   ['git status --short && git diff && git push', 'git status'],
   ['cd "dir && private" && npm test', 'Shell'],
   ['cd dir && private arg', 'Shell'],
+  ['cd dir && FOO=1 private arg', 'Shell'],
   ['timeout 10 private arg', 'Shell'],
+  ['FOO=1 timeout 10 private arg', 'Shell'],
   ['npx private run', 'Shell'],
   ['git status --short', 'git status'],
   ['git diff --private', 'git diff'],
@@ -422,10 +466,11 @@ it.each([
     act(() =>
       root.render(
         <I18nProvider language={language}>
-          <ToolGroup tools={[wait]} />
+          <ToolGroup tools={[shell, wait]} />
         </I18nProvider>,
       ),
     );
+    expect(container.querySelector('.sr-only')?.textContent).toBe(running);
     expect(container.textContent).toContain(waiting);
     expect(container.textContent).toContain(remaining);
   },

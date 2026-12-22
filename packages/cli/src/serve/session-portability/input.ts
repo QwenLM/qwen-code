@@ -161,15 +161,17 @@ export async function receiveImport(req: Request, stage: string) {
       stream,
       createWriteStream(file, { flags: 'wx', mode: 0o600 }),
     ).catch((err: unknown) => {
-      failed = err;
+      failed ??= err;
       parser.destroy();
     });
   });
   try {
     await pipeline(req, bounded(maxSessionBundleBytes + 64 * 1024), parser);
-  } finally {
-    await written;
+  } catch (err) {
+    // Destroying the parser after a write failure also reports a truncated form.
+    failed ??= err;
   }
+  await written;
   if (failed) throw failed;
   check(filename && options);
   limit((await stat(file)).size <= maxSessionBundleBytes);

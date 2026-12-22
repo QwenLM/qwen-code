@@ -6,7 +6,10 @@
 
 import express from 'express';
 import { randomUUID } from 'node:crypto';
+import { WriteStream } from 'node:fs';
 import {
+  appendFile,
+  link,
   mkdir,
   mkdtemp,
   rm,
@@ -24,6 +27,13 @@ import {
   history,
 } from '../__tests__/portable-session-fixture.js';
 import { createWorkspaceRuntimeSessionService } from '../workspace-runtime-storage.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import {
+  getSessionWriterLockPath,
+  SessionWriterUnavailableError,
+} from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
+import { RequestedSessionIdAdmissionError } from '../session-id-admission.js';
+import { SessionArchivingError } from '../acp-session-bridge.js';
 import { operationPath } from './import-session.js';
 import { registerPortableSessionRoutes } from './routes.js';
 
@@ -93,6 +103,7 @@ async function setup() {
     request(b).get(url + '/' + operationId);
   return {
     admission: to.requestedSessionIdAdmission,
+    archive: to.archiveCoordinator,
     target,
     primary,
     dest,
@@ -263,6 +274,179 @@ describe('workspace session import', () => {
     expect(retried.body.status).toBe('succeeded');
     expect((await status(key).expect(200)).body).toEqual(retried.body);
   });
+
+  it('protects a live writer but lets the same import reclaim a dead local writer', async () => {
+    const { service, target, upload, raw, status } = await setup();
+    const lock = getSessionWriterLockPath(target.sessionRuntimeBaseDir, id);
+    const key = randomUUID();
+    const send = (operationId: string) =>
+      upload(Buffer.from(raw), false, operationId, false, id + '.jsonl');
+    const writer = await service.acquireSessionWriterLease(id, {
+      processKind: 'daemon',
+      reclaimPolicy: 'never',
+    });
+    const owner = JSON.parse(await readFile(lock, 'utf8'));
+    try {
+      const busy = await send(key).expect(409);
+      expect(busy.body.code).toBe('session_writer_conflict');
+      expect((await status(key).expect(200)).body.error).toMatchObject({
+        code: 'session_writer_conflict',
+        retryable: false,
+      });
+      await writer.assertOwnedAndUnchanged();
+    } finally {
+      await writer.release();
+    }
+    await writeFile(lock, JSON.stringify({ ...owner, pid: 2147483647 }), {
+      flag: 'wx',
+      mode: 0o600,
+    });
+    expect((await send(key).expect(200)).body.status).toBe('succeeded');
+    expect((await send(randomUUID()).expect(409)).body.code).toBe(
+      'session_id_conflict',
+    );
+  });
+
+  it.each([
+    new SessionWriterUnavailableError(),
+    new RequestedSessionIdAdmissionError(
+      'session_id_admission_unavailable',
+      id,
+      'Cannot verify persisted state.',
+      { retryable: true },
+    ),
+  ])(
+    'returns the same retryable error for $name after reconnect',
+    async (error) => {
+      const { admission, raw, upload, status } = await setup();
+      const key = randomUUID();
+      if (error instanceof RequestedSessionIdAdmissionError)
+        vi.spyOn(admission, 'reserveCreate').mockRejectedValueOnce(error);
+      else
+        vi.spyOn(
+          SessionService.prototype,
+          'acquireSessionWriterLease',
+        ).mockRejectedValueOnce(error);
+      const code =
+        error instanceof RequestedSessionIdAdmissionError
+          ? error.code
+          : error.errorKind;
+      const response = await upload(
+        Buffer.from(raw),
+        false,
+        key,
+        false,
+        id + '.jsonl',
+      ).expect(503);
+      expect(response.body).toMatchObject({
+        code,
+        error: error.message,
+        retryable: true,
+      });
+      expect((await status(key).expect(200)).body).toMatchObject({
+        status: 'failed',
+        error: { code, message: error.message, retryable: true },
+      });
+    },
+  );
+
+  it('finishes recovery if the published transcript has changed, without altering it', async () => {
+    const { raw, upload, status, target, service } = await setup();
+    const key = randomUUID();
+    const send = () =>
+      upload(Buffer.from(raw), false, key, false, id + '.jsonl');
+    await send().expect(200);
+    const file = service.getSessionTranscriptPath(id);
+    const journal = operationPath(target, key);
+    const record = JSON.parse(await readFile(journal, 'utf8'));
+    const temp = file + '.import-' + record.candidate.suffix;
+    await link(file, temp);
+    record.state.status = 'pending';
+    await writeFile(journal, JSON.stringify(record));
+    await appendFile(file, '\n');
+    const changed = await readFile(file, 'utf8');
+
+    const receipt = (await status(key).expect(200)).body;
+    expect(receipt).toMatchObject({
+      status: 'failed',
+      error: { code: 'target_changed' },
+    });
+    expect(JSON.parse(await readFile(journal, 'utf8')).state).toEqual(receipt);
+    await expect(readFile(temp)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect((await status(key).expect(200)).body).toEqual(receipt);
+    expect((await send().expect(200)).body).toEqual(receipt);
+    expect(await readFile(file, 'utf8')).toBe(changed);
+  });
+
+  it('waits for an existing reader before publishing the import', async () => {
+    const { archive, upload, raw } = await setup();
+    let response!: Promise<request.Response>;
+    await archive.runSharedMany([id], async () => {
+      response = upload(
+        Buffer.from(raw),
+        false,
+        randomUUID(),
+        false,
+        id + '.jsonl',
+      ).then((res) => res);
+      await vi.waitFor(() =>
+        expect(() => archive.assertNotTransitioning(id)).toThrow(
+          SessionArchivingError,
+        ),
+      );
+    });
+    expect((await response).body).toMatchObject({
+      status: 'succeeded',
+      sessionId: id,
+    });
+  });
+
+  it('reports a draining daemon when maintenance stops after reservation', async () => {
+    const { archive, admission, upload, raw, status } = await setup();
+    const key = randomUUID();
+    const reserve = admission.reserveCreate;
+    vi.spyOn(admission, 'reserveCreate').mockImplementationOnce(
+      async (...args) => {
+        const reserved = await reserve(...args);
+        await archive.sealMaintenanceAndWait();
+        return reserved;
+      },
+    );
+    const response = await upload(
+      Buffer.from(raw),
+      false,
+      key,
+      false,
+      id + '.jsonl',
+    ).expect(503);
+    expect(response.body).toMatchObject({
+      code: 'daemon_draining',
+      retryable: true,
+    });
+    expect((await status(key).expect(200)).body.error).toMatchObject({
+      code: 'daemon_draining',
+      retryable: true,
+    });
+  });
+
+  it.each([
+    ['ENOSPC', 507, 'insufficient_space'],
+    ['EACCES', 403, 'session_access_denied'],
+    ['EIO', 503, 'io_error'],
+  ] as const)(
+    'preserves %s when staging a multipart upload fails',
+    async (errno, http, code) => {
+      const { upload } = await setup();
+      const failure = Object.assign(new Error(errno), { code: errno });
+      vi.spyOn(WriteStream.prototype, '_write').mockImplementationOnce(
+        (_chunk, _encoding, done) => done(failure),
+      );
+      const response = await upload(Buffer.alloc(256 * 1024), false).expect(
+        http,
+      );
+      expect(response.body).toMatchObject({ code, retryable: http >= 500 });
+    },
+  );
 
   it('rejects stale workspaces and unsupported options without publishing a transcript', async () => {
     const { download, upload, service, status } = await setup();

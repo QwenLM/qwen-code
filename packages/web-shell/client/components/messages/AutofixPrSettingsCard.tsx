@@ -357,7 +357,13 @@ export function AutofixPrSettingsCard({
   const savingRef = useRef(false);
   const lastServerDraftRef = useRef<AutofixPrSettingsDraft>(serverDraft);
   const deferredServerDraftRef = useRef<AutofixPrSettingsDraft | null>(null);
+  // Sections actually persisted by the current or an earlier failed attempt of
+  // a retried combined Save; reconciliation keeps them from the local draft.
+  const committedSectionsRef = useRef({ serve: false, round: false });
   const saveGenerationRef = useRef(0);
+  // Bumped whenever the draft is reset so the fallback editors drop their
+  // editor-local pending input and notices along with the list they describe.
+  const [editorResetKey, setEditorResetKey] = useState(0);
 
   const savePlan = useMemo(
     () => diffAutofixPrSettingsDraft(baseline, draft, settings),
@@ -384,9 +390,11 @@ export function AutofixPrSettingsCard({
     lastServerDraftRef.current = serverDraft;
     if (!savePlan.hasChanges) {
       deferredServerDraftRef.current = null;
+      committedSectionsRef.current = { serve: false, round: false };
       setBaseline(serverDraft);
       setDraft(serverDraft);
       setNumericStrings(numericStringsFromDraft(serverDraft));
+      setEditorResetKey((key) => key + 1);
     } else {
       deferredServerDraftRef.current = serverDraft;
     }
@@ -400,11 +408,13 @@ export function AutofixPrSettingsCard({
       saveGenerationRef.current += 1;
       const target = deferredServerDraftRef.current ?? serverDraft;
       deferredServerDraftRef.current = null;
+      committedSectionsRef.current = { serve: false, round: false };
       setBaseline(target);
       setDraft(target);
       setNumericStrings(numericStringsFromDraft(target));
       setSaveError(null);
       setSavedStatus(null);
+      setEditorResetKey((key) => key + 1);
     }
   }, [isReadOnly, serverDraft]);
 
@@ -432,11 +442,13 @@ export function AutofixPrSettingsCard({
     if (controlsDisabled) return;
     const target = deferredServerDraftRef.current ?? baseline;
     deferredServerDraftRef.current = null;
+    committedSectionsRef.current = { serve: false, round: false };
     setBaseline(target);
     setDraft(target);
     setNumericStrings(numericStringsFromDraft(target));
     setSaveError(null);
     setSavedStatus(null);
+    setEditorResetKey((key) => key + 1);
   };
 
   const handleSave = async () => {
@@ -463,6 +475,7 @@ export function AutofixPrSettingsCard({
         if (saveGenerationRef.current === generation) {
           if (res?.requiresRestart) needsRestart = true;
           nextBaseline = { ...nextBaseline, round: draft.round };
+          committedSectionsRef.current.round = true;
           setBaseline(nextBaseline);
         }
       }
@@ -475,12 +488,31 @@ export function AutofixPrSettingsCard({
         if (saveGenerationRef.current === generation) {
           if (res?.requiresRestart !== false) needsRestart = true;
           nextBaseline = { ...nextBaseline, serve: draft.serve };
+          committedSectionsRef.current.serve = true;
           setBaseline(nextBaseline);
         }
       }
 
       if (saveGenerationRef.current !== generation) return;
+      const deferredSnapshot = deferredServerDraftRef.current;
+      const committedSections = committedSectionsRef.current;
       deferredServerDraftRef.current = null;
+      committedSectionsRef.current = { serve: false, round: false };
+      if (deferredSnapshot) {
+        // A snapshot that arrived while the save was in flight is now the
+        // saved server state; keep sections committed by this or an earlier
+        // attempt and adopt the rest from the snapshot, then drop editor-local
+        // leftovers so the card matches the same clean-reload outcome as a
+        // later snapshot.
+        const reconciled: AutofixPrSettingsDraft = {
+          serve: committedSections.serve ? draft.serve : deferredSnapshot.serve,
+          round: committedSections.round ? draft.round : deferredSnapshot.round,
+        };
+        setBaseline(reconciled);
+        setDraft(reconciled);
+        setNumericStrings(numericStringsFromDraft(reconciled));
+        setEditorResetKey((key) => key + 1);
+      }
       setSavedStatus(needsRestart ? 'restart' : 'hot');
     } catch (error) {
       if (saveGenerationRef.current !== generation) return;
@@ -739,6 +771,7 @@ export function AutofixPrSettingsCard({
             </Field>
 
             <FallbackModelListEditor
+              key={`repair-${editorResetKey}`}
               id={`${idPrefix}-repair-fallbacks`}
               label={messages.repairFallbacksLabel}
               description={messages.repairFallbacksDescription}
@@ -916,6 +949,7 @@ export function AutofixPrSettingsCard({
             </Field>
 
             <FallbackModelListEditor
+              key={`audit-${editorResetKey}`}
               id={`${idPrefix}-audit-fallbacks`}
               label={messages.auditFallbacksLabel}
               description={messages.auditFallbacksDescription}

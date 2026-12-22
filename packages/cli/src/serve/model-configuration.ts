@@ -9,6 +9,8 @@ import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscrip
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { DEFAULT_OPENAI_BASE_URL } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/constants.js';
+import { modelChannelKey } from '@qwen-code/qwen-code-core/telemetry/model-channel.js';
 import {
   ModelRegistry,
   tryResolveModelProtocol,
@@ -256,6 +258,13 @@ export function listModelConfigurations(loaded: LoadedSettings) {
           ? publicProviderBaseUrl(model.baseUrl)
           : undefined,
         envKey: typeof model.envKey === 'string' ? model.envKey : undefined,
+        channelKey: modelChannelKey(
+          authType,
+          model.id,
+          model.baseUrl ||
+            (authType === AuthType.USE_OPENAI ? DEFAULT_OPENAI_BASE_URL : ''),
+          typeof model.envKey === 'string' ? model.envKey : undefined,
+        ),
         ...(wireApi ? { wireApi } : {}),
         scope:
           scope === SettingScope.Workspace
@@ -273,48 +282,6 @@ export function listModelConfigurations(loaded: LoadedSettings) {
         ...(advisorModel ? { advisorModel } : {}),
       };
     });
-}
-
-export function updateModelContextWindow(
-  loaded: LoadedSettings,
-  key: string,
-  contextWindowSize: number | null,
-  assertGenerationOpen?: () => void,
-): 'user' | 'workspace' | undefined {
-  const match = findModelConfiguration(loaded, key);
-  if (!match) return undefined;
-  if (
-    getModelConfigurationKey(
-      loaded,
-      match.authType,
-      match.model.id,
-      match.model.baseUrl,
-    ) !== key
-  )
-    return undefined;
-  const { scope, provider, index } = match;
-  const providers =
-    loaded.forScope(scope).originalSettings.modelProviders ?? {};
-  const model = providers[provider]![index]!;
-  const generationConfig = { ...model.generationConfig };
-  if (contextWindowSize === null) delete generationConfig.contextWindowSize;
-  else generationConfig.contextWindowSize = contextWindowSize;
-  const updated: ProviderModelConfig = { ...model, generationConfig };
-  if (Object.keys(generationConfig).length === 0)
-    delete updated.generationConfig;
-  loaded.setValue(
-    scope,
-    'modelProviders',
-    {
-      ...providers,
-      [provider]: providers[provider]!.map((entry, i) =>
-        i === index ? updated : entry,
-      ),
-    },
-    assertGenerationOpen,
-    { throwOnWriteFailure: true },
-  );
-  return scope === SettingScope.Workspace ? 'workspace' : 'user';
 }
 
 function getSubscriptionImageModels(loaded: LoadedSettings) {
@@ -352,6 +319,12 @@ export function listImageModelConfigurations(
     modelId: model.id,
     name: model.label,
     baseUrl: model.baseUrl,
+    channelKey: modelChannelKey(
+      model.authType,
+      model.id,
+      model.baseUrl,
+      undefined,
+    ),
     contextWindowSize: model.contextWindowSize,
     canEditContextWindow: false,
     purpose: 'image' as const,

@@ -30,7 +30,6 @@ import {
   loadSettings as loadModelSettings,
   resetHomeEnvBootstrapForTesting,
 } from '@qwen-code/settings/config/settings.js';
-import { updateModelContextWindow } from './model-configuration.js';
 import * as path from 'node:path';
 import type { DaemonWorkspaceService } from './workspace-service/types.js';
 import { createWorkspaceRegistry } from './workspace-registry.js';
@@ -1385,8 +1384,6 @@ it.each(['patch', 'delete', 'delete-workspace'] as const)(
         workspaceRegistry: registry,
         persistSettings: async (_cwd, writes, assertOpen) =>
           load().setValues(writes, undefined, assertOpen),
-        updateModelContextWindow: async (_cwd, key, size, assertOpen) =>
-          updateModelContextWindow(load(), key, size, assertOpen),
       },
     );
     try {
