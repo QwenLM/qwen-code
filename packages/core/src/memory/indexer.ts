@@ -206,51 +206,64 @@ function docIndexLine(
   const description = sanitizeIndexField(doc.description) || doc.type;
   const titleBudget =
     MAX_INDEX_LINE_CHARS - INDEX_LINK_AFFIX_CHARS - target.length;
-  // Keep any previously visible sibling links before allocating hook space.
-  let also = '';
-  for (const other of others) {
-    const sibling = encodeIndexPathTarget(other.relativePath);
-    const next = also ? `${also}, ${sibling}` : sibling;
-    if (title.length + INDEX_ALSO_OPEN.length + next.length + 1 > titleBudget) {
-      // Drop THIS sibling whole and keep measuring the rest: a later, shorter
-      // target may still fit, and a grouped member has no index line of its
-      // own — skipping the rest here would hide it from the index entirely.
-      continue;
+  const siblings = others.map((other) => ({
+    target: encodeIndexPathTarget(other.relativePath),
+    included: false,
+  }));
+  let suffixLength = 0;
+  function includeSiblings(budget: number) {
+    for (const sibling of siblings) {
+      if (sibling.included) continue;
+      const overhead = suffixLength ? ', '.length : INDEX_ALSO_OPEN.length + 1;
+      const cost = overhead + sibling.target.length;
+      // Skip a long target whole; a shorter one later in the group may fit.
+      if (suffixLength + cost <= budget) {
+        sibling.included = true;
+        suffixLength += cost;
+      }
     }
-    also = next;
   }
-  const suffix = also ? `${INDEX_ALSO_OPEN}${also})` : '';
+
+  // Keep any previously visible sibling links before allocating hook space.
+  includeSiblings(titleBudget - title.length);
   let label = title;
   if (titlePolicy === 'fit') {
-    const budget = titleBudget - suffix.length;
+    const budget = titleBudget - suffixLength;
     const hookCost =
       INDEX_HOOK_SEPARATOR.length +
       Math.min(description.length, MIN_INDEX_HOOK_CHARS);
     // Keep a readable label before reserving a hook. An exceptionally long
     // target can still overflow the line on its own.
-    const limit =
-      budget - hookCost >= Math.min(title.length, doc.type.length)
-        ? budget - hookCost
-        : budget > 0
-          ? budget
-          : doc.type.length;
+    let limit = budget > 0 ? budget : doc.type.length;
+    if (budget - hookCost >= Math.min(title.length, doc.type.length)) {
+      limit = budget - hookCost;
+    }
     label = truncateIndexField(title, limit);
   }
-  const link = `- [${label}](${target})`;
+
   const room =
-    MAX_INDEX_LINE_CHARS -
-    link.length -
-    suffix.length -
-    INDEX_HOOK_SEPARATOR.length;
-  // A hook that FITS whole costs nothing beyond its bytes — keep it. Drop the
-  // hook only when it would have to be CUT below MIN_INDEX_HOOK_CHARS.
-  if (description.length > room && room < MIN_INDEX_HOOK_CHARS) {
-    return formatIndexEntry({ link, description: undefined, suffix });
+    titleBudget - label.length - suffixLength - INDEX_HOOK_SEPARATOR.length;
+  // Keep a short hook whole, but never cut one below MIN_INDEX_HOOK_CHARS.
+  const hook =
+    description.length > room && room < MIN_INDEX_HOOK_CHARS
+      ? undefined
+      : truncateIndexField(description, room);
+
+  // A word-boundary cut can leave room for more links. Reuse only the slack,
+  // preserving the chosen label, hook, and all previously admitted siblings.
+  if (label.length < title.length && siblings.length) {
+    const hookLength =
+      hook === undefined ? 0 : INDEX_HOOK_SEPARATOR.length + hook.length;
+    includeSiblings(titleBudget - label.length - hookLength);
   }
+  const also = siblings
+    .filter((s) => s.included)
+    .map((s) => s.target)
+    .join(', ');
   return formatIndexEntry({
-    link,
-    description: truncateIndexField(description, room),
-    suffix,
+    link: `- [${label}](${target})`,
+    description: hook,
+    suffix: also ? `${INDEX_ALSO_OPEN}${also})` : '',
   });
 }
 
