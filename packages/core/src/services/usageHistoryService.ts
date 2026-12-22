@@ -2969,7 +2969,7 @@ async function rebuildFromSessionJsonl(
           const rustOutcome =
             candidateRustOutcome !== undefined &&
             candidateRustOutcome.status !== 'fallback' &&
-            !sidecars.has(filePath)
+            !(await sidecars.revalidate(filePath, true)).exists
               ? candidateRustOutcome
               : undefined;
           let handledByRust = false;

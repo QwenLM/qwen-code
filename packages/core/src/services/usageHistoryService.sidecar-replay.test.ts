@@ -549,6 +549,73 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(9 * 610 + 300);
   });
 
+  it('revalidates a cold queued Rust result when a sidecar appears before adoption', async () => {
+    const sessionIds = Array.from(
+      { length: 9 },
+      (_, i) => `cold-rust-sidecar-${i}`,
+    );
+    const filePaths = sessionIds.map((id) => plantSession(id));
+    const chatsDir = path.dirname(filePaths[0]!);
+    const orderedNames = fs
+      .readdirSync(chatsDir)
+      .filter((name) => name.endsWith('.jsonl'));
+    const targetFilePath = path.join(
+      chatsDir,
+      orderedNames[orderedNames.length - 1]!,
+    );
+    const targetSessionId = path.basename(targetFilePath, '.jsonl');
+    expect(orderedNames).toHaveLength(9);
+
+    const sidecarTranscripts = new Set<string>();
+    for (const id of sessionIds) {
+      const filePath = path.join(chatsDir, `${id}.jsonl`);
+      if (filePath === targetFilePath) continue;
+      writeSidecar(filePath, id);
+      sidecarTranscripts.add(filePath);
+    }
+
+    vi.spyOn(
+      usageScanner,
+      'summarizeUsageTranscriptsWithRust',
+    ).mockImplementation(async (candidates) => {
+      expect(candidates.some((c) => c.filePath === targetFilePath)).toBe(true);
+      return new Map([[targetFilePath, { status: 'empty' as const }]]);
+    });
+
+    let injectedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!injectedSidecar && sidecarTranscripts.has(String(p))) {
+        injectedSidecar = true;
+        writeSidecar(targetFilePath, targetSessionId);
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const loaded = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(injectedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(9 * 610);
+  });
+
+  it('never treats a directory at the sidecar path as a warm replay hit', async () => {
+    const sessionId = 'sidecar-directory-replay';
+    const filePath = plantSession(sessionId);
+    fs.mkdirSync(sessionTelemetrySidecarPathForTranscript(filePath));
+
+    const cold = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(cold, 'all'))).toBe(110);
+
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(110);
+    expect(
+      openSpy.mock.calls.filter(([p]) => String(p) === filePath),
+    ).toHaveLength(1);
+  });
+
   it('re-probes sidecars created during awaited native discovery for covered early-exit and trailing-window checks', async () => {
     const coveredId = 'native-await-covered';
     const trailingId = 'native-await-trailing';

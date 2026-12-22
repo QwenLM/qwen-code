@@ -32,6 +32,9 @@ const DEFAULT_ACTIVE_CHECKPOINT_MIN_BYTES = 256 * 1024;
 const ACTIVE_CHECKPOINT_DELTA_BYTES = 1024 * 1024;
 const PREFIX_CRC_CHUNK_BYTES = 1024 * 1024;
 const CRC32_HEX_RE = /^[0-9a-f]{8}$/;
+const MONTH_KEY_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+const DISK_CACHE_FILE_PREFIX = 'token-usage-';
+const ACTIVE_CHECKPOINT_SUFFIX = `.active.v${DISK_CACHE_VERSION}.json`;
 
 export interface MonthTableDiskBody {
   incompleteEvidence: boolean;
@@ -707,14 +710,14 @@ function getCompletedMonthDiskCachePath(
   return path.resolve(
     runtimeBaseDir,
     ...DISK_CACHE_DIR_PARTS,
-    `token-usage-${month}.v${DISK_CACHE_VERSION}.json`,
+    `${DISK_CACHE_FILE_PREFIX}${month}.v${DISK_CACHE_VERSION}.json`,
   );
 }
 
 function activeMonthDiskCheckpointPath(dir: string, month: string): string {
   return path.join(
     dir,
-    `token-usage-${month}.active.v${DISK_CACHE_VERSION}.json`,
+    `${DISK_CACHE_FILE_PREFIX}${month}${ACTIVE_CHECKPOINT_SUFFIX}`,
   );
 }
 
@@ -1562,19 +1565,37 @@ export async function aggregateMonthWithRustRetry<
   return { result: null, effectiveStats };
 }
 
-export async function removeActiveMonthDiskCheckpoint(
+export async function pruneStaleActiveMonthDiskCheckpoints(
   runtimeBaseDir: string,
-  month: string,
+  currentMonth: string,
 ): Promise<void> {
+  let dir: string;
   try {
-    const dir = resolveSafeDiskCacheDir(runtimeBaseDir, false);
-    const target = activeMonthDiskCheckpointPath(dir, month);
-    const st = await fs.promises.lstat(target);
-    if (st.isFile()) {
-      await fs.promises.unlink(target);
-    }
+    dir = resolveSafeDiskCacheDir(runtimeBaseDir, false);
   } catch {
-    // Best-effort cleanup on month rollover.
+    return;
+  }
+  let entries: string[];
+  try {
+    entries = await fs.promises.readdir(dir);
+  } catch {
+    return;
+  }
+  for (const entry of entries) {
+    if (
+      !entry.startsWith(DISK_CACHE_FILE_PREFIX) ||
+      !entry.endsWith(ACTIVE_CHECKPOINT_SUFFIX)
+    ) {
+      continue;
+    }
+    const month = entry.slice(
+      DISK_CACHE_FILE_PREFIX.length,
+      -ACTIVE_CHECKPOINT_SUFFIX.length,
+    );
+    if (!MONTH_KEY_RE.test(month) || month >= currentMonth) continue;
+    await fs.promises.unlink(path.join(dir, entry)).catch(() => {
+      // Best-effort rollover cleanup.
+    });
   }
 }
 

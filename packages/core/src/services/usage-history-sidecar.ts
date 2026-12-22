@@ -342,7 +342,7 @@ export interface PassSidecarTracker {
   probe: (filePath: string) => SidecarProbeResult;
   revalidate: (
     filePath: string,
-    cached: boolean,
+    forceFresh: boolean,
   ) => Promise<SidecarProbeResult>;
   has: (filePath: string) => boolean;
   getMtime: (filePath: string) => number | undefined;
@@ -368,9 +368,9 @@ export function createPassSidecarTracker(): PassSidecarTracker {
     probe,
     revalidate: async (
       filePath: string,
-      cached: boolean,
+      forceFresh: boolean,
     ): Promise<SidecarProbeResult> => {
-      if (!cached) return probe(filePath);
+      if (!forceFresh) return probe(filePath);
       const result = await probeSidecarPathAsync(filePath);
       byPath.set(filePath, result);
       return result;

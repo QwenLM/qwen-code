@@ -183,6 +183,102 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
     expect(fs.existsSync(ckptPath)).toBe(false);
   });
 
+  it('sweeps active-month checkpoints from earlier months independent of the ledger query window', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+    const cacheDir = path.join(root, 'cache', 'token-usage-months');
+    fs.mkdirSync(cacheDir, { recursive: true, mode: 0o700 });
+    const staleNovember = _getActiveMonthDiskCheckpointPathForTest(
+      root,
+      '2026-11',
+    );
+    const staleOctober = _getActiveMonthDiskCheckpointPathForTest(
+      root,
+      '2026-10',
+    );
+    const currentDecember = _getActiveMonthDiskCheckpointPathForTest(
+      root,
+      '2026-12',
+    );
+    const completedNovember = path.join(
+      cacheDir,
+      'token-usage-2026-11.v1.json',
+    );
+    for (const filePath of [
+      staleNovember,
+      staleOctober,
+      currentDecember,
+      completedNovember,
+    ]) {
+      fs.writeFileSync(filePath, '{}\n', 'utf8');
+    }
+
+    // No usage ledger directory exists at all (deleted/never written); the
+    // sweep must still remove expired active checkpoints.
+    const table = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+    expect(table.size).toBe(0);
+    expect(fs.existsSync(staleNovember)).toBe(false);
+    expect(fs.existsSync(staleOctober)).toBe(false);
+    expect(fs.existsSync(currentDecember)).toBe(true);
+    expect(fs.existsSync(completedNovember)).toBe(true);
+  });
+
+  it('resumes a growing in-memory active ledger with anchor checks instead of a full-prefix CRC reread', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const records = Array.from({ length: 5000 }, (_, i) =>
+      makeRecord({
+        id: `r-${String(i).padStart(4, '0')}`,
+        executionId: `e-${i}`,
+        localDate: '2026-12-21',
+        localMonth: month,
+      }),
+    );
+    fs.writeFileSync(
+      file,
+      `${records.map((record) => JSON.stringify(record)).join('\n')}\n`,
+      'utf8',
+    );
+    const cache: TokenUsageCompletedMonthCache = new Map();
+    const initial = await loadTokenUsageDailyByModel('2026-12-01', cache);
+    expect(initial.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
+      5000 * 100,
+    );
+
+    const ledgerCache = await import('./token-usage-ledger-cache.js');
+    const prefixVerifySpy = vi.spyOn(
+      ledgerCache,
+      'verifyActiveMonthPrefixCrcState',
+    );
+    fs.appendFileSync(
+      file,
+      `${JSON.stringify(
+        makeRecord({
+          id: 'r-appended',
+          executionId: 'e-appended',
+          localDate: '2026-12-21',
+          localMonth: month,
+          inputTokens: 300,
+        }),
+      )}\n`,
+      'utf8',
+    );
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const resumed = await loadTokenUsageDailyByModel('2026-12-01', cache);
+
+    expect(prefixVerifySpy).not.toHaveBeenCalled();
+    expect(streamSpy).toHaveBeenCalledTimes(1);
+    const streamOpts = streamSpy.mock.calls[0]?.[1] as { start?: number };
+    expect(streamOpts.start).toBeGreaterThan(0);
+    expect(resumed.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
+      5000 * 100 + 300,
+    );
+  });
+
   it('rejects active checkpoint when a middle line is rewritten in place before an append', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));

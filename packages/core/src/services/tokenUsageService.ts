@@ -36,11 +36,10 @@ import {
   hydrateActiveMonthCheckpointState,
   maybePersistActiveMonthDiskCheckpoint,
   pruneActiveMonthCache,
+  pruneStaleActiveMonthDiskCheckpoints,
   readActiveMonthDiskCheckpoint,
   readCompletedMonthDiskSummary,
   readTokenUsageByteRange,
-  removeActiveMonthDiskCheckpoint,
-  verifyActiveMonthPrefixCrcState,
   verifyFileAnchors,
   writeCompletedMonthDiskSummary,
   type ActiveMonthIncrementalState,
@@ -1193,11 +1192,6 @@ async function loadActiveMonthWithIncrementalCache(options: {
   let trailingRecords: TokenUsageRecord[] = [];
   let trailingDropped = false;
   let bytesRead = stats.size;
-  const metadataUnchanged =
-    existing !== undefined &&
-    stats.size === existing.stats.size &&
-    stats.mtimeMs === existing.stats.mtimeMs &&
-    stats.ctimeMs === existing.stats.ctimeMs;
 
   if (existing && canReuseActiveMonthUnchanged(existing, stats, timeZone)) {
     if (hydratedFromDisk) {
@@ -1211,18 +1205,12 @@ async function loadActiveMonthWithIncrementalCache(options: {
     existing &&
     canResumeActiveMonthIncrementally(existing, stats, timeZone) &&
     (hydratedFromDisk ||
-      (metadataUnchanged
-        ? await verifyFileAnchors(
-            filePath,
-            existing.headAnchorBytes,
-            existing.tailAnchorOffset,
-            existing.tailAnchorBytes,
-          )
-        : await verifyActiveMonthPrefixCrcState(
-            filePath,
-            existing.prefixCrc,
-            existing.parsedBytes,
-          )))
+      (await verifyFileAnchors(
+        filePath,
+        existing.headAnchorBytes,
+        existing.tailAnchorOffset,
+        existing.tailAnchorBytes,
+      )))
   ) {
     const expectedStart = existing.parsedBytes;
     const expectedDeltaBytes = stats.size - expectedStart;
@@ -1515,6 +1503,10 @@ export async function loadTokenUsageDailyByModel(
   const runtimeBaseDir = Storage.getRuntimeBaseDir();
   const dir = path.join(runtimeBaseDir, USAGE_DIR_NAME);
   const months = new Map<string, LedgerMonth>();
+  const currentMonth = getLocalDateParts(new Date()).month;
+  if (completedMonthCache) {
+    await pruneStaleActiveMonthDiskCheckpoints(runtimeBaseDir, currentMonth);
+  }
   let files: string[];
   try {
     files = await fs.promises.readdir(dir);
@@ -1523,7 +1515,6 @@ export async function loadTokenUsageDailyByModel(
     throw error;
   }
   const sinceMonth = sinceLocalDate.slice(0, 7);
-  const currentMonth = getLocalDateParts(new Date()).month;
   const timeZone = getCurrentLocalTimeZone();
   for (const file of files.sort()) {
     if (!file.startsWith(FILE_PREFIX) || !file.endsWith(FILE_EXTENSION)) {
@@ -1535,10 +1526,9 @@ export async function loadTokenUsageDailyByModel(
     // Capture the byte boundary before reading so later appends cannot leak into a snapshot.
     const stats = await fs.promises.stat(filePath);
     if (completedMonthCache && month < currentMonth) {
-      // Once a month has completed, drop any residual active-month state for it
-      // (including an on-disk checkpoint whose in-memory entry was already evicted).
+      // Once a month has completed, drop any residual in-memory active state;
+      // stale on-disk checkpoints were swept above.
       getActiveMonthCache(completedMonthCache).delete(filePath);
-      await removeActiveMonthDiskCheckpoint(runtimeBaseDir, month);
       let monthTable = completedMonthCache.get(filePath);
       let signatures = completedMonthSignatures.get(completedMonthCache);
       if (!signatures) {

@@ -11,6 +11,8 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createPassSidecarTracker,
+  probeSidecarPathAsync,
+  replayEntrySidecarMatches,
   resetSidecarDirIndexCache,
 } from './usage-history-sidecar.js';
 import { sessionTelemetrySidecarPathForTranscript } from './session-telemetry-sidecar.js';
@@ -96,4 +98,78 @@ describe('usage-history-sidecar directory prefetch policy', () => {
     await updatedTracker.prefetch([paths[0]!]);
     expect(updatedTracker.probe(paths[0]!).stamp?.size).toBe(updatedSize);
   });
+
+  it('classifies missing, regular, and directory sidecar paths fail-closed', async () => {
+    const missingTranscript = plantTranscript('missing-sidecar');
+    expect(await probeSidecarPathAsync(missingTranscript)).toEqual({
+      exists: false,
+      mtimeMs: undefined,
+      stamp: undefined,
+    });
+
+    const regularTranscript = plantTranscript('regular-sidecar');
+    const regularSidecar =
+      sessionTelemetrySidecarPathForTranscript(regularTranscript);
+    fs.writeFileSync(regularSidecar, `${JSON.stringify({ tokens: 100 })}\n`);
+    const expectedMtimeMs = fs.lstatSync(regularSidecar).mtimeMs;
+    const regularProbe = await probeSidecarPathAsync(regularTranscript);
+    expect(regularProbe.exists).toBe(true);
+    expect(regularProbe.mtimeMs).toBeCloseTo(expectedMtimeMs, 3);
+    expect(regularProbe.stamp).toBeDefined();
+    expect(
+      replayEntrySidecarMatches(
+        { sidecarStamp: regularProbe.stamp },
+        regularProbe,
+      ),
+    ).toBe(true);
+    expect(replayEntrySidecarMatches({}, regularProbe)).toBe(false);
+
+    const directoryTranscript = plantTranscript('directory-sidecar');
+    fs.mkdirSync(sessionTelemetrySidecarPathForTranscript(directoryTranscript));
+    const directoryProbe = await probeSidecarPathAsync(directoryTranscript);
+    expect(directoryProbe).toEqual({
+      exists: true,
+      mtimeMs: undefined,
+      stamp: undefined,
+    });
+    expect(replayEntrySidecarMatches({}, directoryProbe)).toBe(false);
+    expect(
+      replayEntrySidecarMatches(
+        { sidecarStamp: regularProbe.stamp },
+        directoryProbe,
+      ),
+    ).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'classifies valid and dangling symlinks at the sidecar path as uncacheable',
+    async () => {
+      const target = path.join(root, 'target.json');
+      fs.writeFileSync(target, '{}\n');
+
+      const validLinkTranscript = plantTranscript('valid-link-sidecar');
+      fs.symlinkSync(
+        target,
+        sessionTelemetrySidecarPathForTranscript(validLinkTranscript),
+      );
+      const validProbe = await probeSidecarPathAsync(validLinkTranscript);
+      expect(validProbe).toEqual({
+        exists: true,
+        mtimeMs: undefined,
+        stamp: undefined,
+      });
+
+      const danglingTranscript = plantTranscript('dangling-link-sidecar');
+      fs.symlinkSync(
+        path.join(root, 'nonexistent-target.json'),
+        sessionTelemetrySidecarPathForTranscript(danglingTranscript),
+      );
+      const danglingProbe = await probeSidecarPathAsync(danglingTranscript);
+      expect(danglingProbe).toEqual({
+        exists: true,
+        mtimeMs: undefined,
+        stamp: undefined,
+      });
+    },
+  );
 });
