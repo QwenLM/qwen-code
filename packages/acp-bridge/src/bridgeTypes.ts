@@ -1707,6 +1707,8 @@ export interface BridgeClientRequestContext {
   shellExecutionId?: string;
   /** Internal permission cleanup, not a user decline. Never read from wire input. */
   abandonedPermission?: true;
+  /** Set only by the authenticated local Desktop HTTP admission path. */
+  localDesktopRequest?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1865,6 +1867,20 @@ export const DAEMON_MANAGED_RUNTIME_RECOVERY_META_KEY =
  */
 export const DAEMON_PERMISSION_CANCEL_REASON_META_KEY =
   'qwen.daemon.permissionCancelReason';
+
+export const DESKTOP_PROJECT_CAPABILITY = 'qwen.desktopProject';
+export const CREATE_PROJECT_TOOL_NAME = 'create_project';
+export const DESKTOP_PROJECT_RESULT_META_KEY = 'qwen.desktopProjectResult';
+
+export interface DesktopProjectRequest {
+  kind: 'empty' | 'existing';
+  path: string;
+  name?: string;
+}
+
+export type DesktopProjectResult =
+  | { cwd: string; displayName?: string }
+  | { error: string };
 /**
  * Request `_meta` key on the child-bound `session/load` / `session/resume`
  * telling the child NOT to emit the restore hint and NOT to skip finalizing

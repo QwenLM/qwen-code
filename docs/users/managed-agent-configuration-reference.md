@@ -140,11 +140,12 @@ Session-scoped deliverable artifacts independent from stdout/stderr tool-output 
 
 ## `qwen.managed-agent.diagnostics`
 
-Read-only Session diagnostics controls, including whether persisted W3C trace IDs are exposed in Turn and Tool diagnostic responses.
+Read-only Session diagnostics controls, including W3C trace ID exposure and whether Turn and Tool phase timings are persisted to the database.
 
 | Property | Variable | Type | Default | Description |
 | --- | --- | --- | --- | --- |
 | `expose-trace-id` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_EXPOSE_TRACE_ID` | boolean | `true` | Whether read-only Turn, Tool, and component-timing diagnostics responses expose the validated 32-character lowercase hexadecimal W3C `traceId` extracted from persisted `traceparent` metadata (and any `traceUrl` rendered from it). When false, `traceId` and `traceUrl` are always returned as `null`. `tracestate` and `spanId` are never exposed. |
+| `phase-timings-persistence-enabled` | `QWEN_MANAGED_AGENT_DIAGNOSTICS_PHASE_TIMINGS_PERSISTENCE_ENABLED` | boolean | `true` | Whether Turn and Tool phase timings are written to `ma_turn.phase_timings_json` and `ma_tool_execution.phase_timings_json` during execution, including the approval-wait backfill. Set to `false` when an external OpenTelemetry backend already provides latency breakdowns, to skip that SQL; OpenTelemetry spans, metrics, and `traceparent` propagation are unaffected. While disabled, Turn and Tool diagnostics return `phaseTimings: null` for new Turns and Tools, and timings recorded earlier stay visible. Both columns remain part of the required schema. |
 
 ## `qwen.managed-agent.dispatch`
 

@@ -12600,12 +12600,12 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ============================================================
-hast-util-from-html@2.0.3
+hast-util-from-html@2.1.0
 (https://github.com/syntax-tree/hast-util-from-html)
 
 (The MIT License)
 
-Copyright (c) 2022 Titus Wormer <tituswormer@gmail.com>
+Copyright (c) Titus Wormer <tituswormer@gmail.com>
 
 Permission is hereby granted, free of charge, to any person obtaining
 a copy of this software and associated documentation files (the
@@ -12768,7 +12768,7 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 
 ============================================================
-parse5@7.3.0
+parse5@8.1.1
 (git://github.com/inikulin/parse5.git)
 
 Copyright (c) 2013-2019 Ivan Nikulin (ifaaan@gmail.com, https://github.com/inikulin)
@@ -12793,8 +12793,8 @@ THE SOFTWARE.
 
 
 ============================================================
-entities@6.0.1
-(git://github.com/fb55/entities.git)
+entities@9.0.0
+(https://github.com/fb55/entities.git)
 
 Copyright (c) Felix Böhm
 All rights reserved.
