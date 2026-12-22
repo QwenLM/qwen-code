@@ -421,6 +421,7 @@ import {
 import { registerSessionWorktreeOwnershipRoutes } from './session/worktree-ownership-routes.js';
 import { registerSessionWorktreeHandoffRoutes } from './session/worktree-handoff-routes.js';
 import { parseWorktreeCreateOptions } from './session/worktree-create-options.js';
+import { resolveDefaultWorktreeBase } from './session/worktree-default-base.js';
 import {
   registerSessionTranscriptRoutes,
   workspaceTranscriptCursorExceedsLimit,
@@ -3004,10 +3005,25 @@ export function registerSessionRoutes(
           wtService.getCurrentBranch().catch(() => undefined),
           getHeadCommit(workspaceCwd),
         ]);
+        const defaultBase =
+          createOptions.baseRef === undefined && headCommit
+            ? await resolveDefaultWorktreeBase({
+                workspaceCwd,
+                headCommit,
+                currentBranch: baseBranch,
+                explicitBranch: createOptions.branch,
+                env: runtime.env?.effectiveEnv,
+                daemonLog,
+              })
+            : undefined;
         // Record the base the worktree starts from: the handoff back to
         // local promotes a branch only when HEAD moved past this commit.
-        worktreeBaseBranch = baseBranch;
-        worktreeBaseCommit = createOptions.resolvedBaseCommit ?? headCommit;
+        worktreeBaseBranch = defaultBase?.baseBranch ?? baseBranch;
+        worktreeBaseCommit =
+          createOptions.resolvedBaseCommit ??
+          defaultBase?.baseCommit ??
+          headCommit;
+        const carryDirtyState = defaultBase?.carryDirtyState ?? false;
         if (!worktreeBaseCommit) {
           // An unborn HEAD (no commits yet) has no base to detach from;
           // git worktree add would fail with a generic error.
@@ -3040,21 +3056,22 @@ export function registerSessionRoutes(
           ? await worktreeStandbyPools.claimForWorkspace(workspaceCwd, {
               worktreeRoot: worktreeRootParsed.normalized,
               slug,
-              baseBranch,
+              baseBranch: worktreeBaseBranch,
               baseCommit: worktreeBaseCommit,
               detached: true,
-              carryDirtyState: true,
+              carryDirtyState,
             })
           : null;
         const wtResult = claimed
           ? { success: true as const, ...claimed }
           : await wtService.createUserWorktree(
               slug,
-              createOptions.baseRef !== undefined
-                ? createOptions.resolvedBaseCommit
-                : baseBranch,
+              createOptions.resolvedBaseCommit ??
+                (defaultBase?.upgradedToRemoteBase
+                  ? worktreeBaseCommit
+                  : baseBranch),
               {
-                carryDirtyState: createOptions.baseRef === undefined,
+                carryDirtyState,
                 detached: createOptions.branch === undefined,
                 ...(createOptions.branch !== undefined
                   ? { branchName: createOptions.branch }
@@ -3095,6 +3112,7 @@ export function registerSessionRoutes(
           void worktreeStandbyPools.warmForWorkspace(workspaceCwd, {
             worktreeRoot: worktreeRootParsed.normalized,
             env: runtime.env?.effectiveEnv,
+            baseCommit: worktreeBaseCommit,
           });
         }
         worktreeAllowedRoots = await wtInit.resolveWorktreeCreateAllowedRoots(
