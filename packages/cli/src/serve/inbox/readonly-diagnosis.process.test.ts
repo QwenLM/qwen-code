@@ -94,18 +94,20 @@ function writeFakeGh(binDir: string, stateFile: string, headSha: string) {
     '#!/usr/bin/env node',
     "const fs = require('node:fs');",
     'const args = process.argv.slice(2);',
-    `const failing = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8')).mode === 'failing';`,
+    `const mode = JSON.parse(fs.readFileSync(${JSON.stringify(stateFile)}, 'utf8')).mode;`,
+    "const failing = mode !== 'green';",
+    "const review = mode === 'failing_review' ? 'CHANGES_REQUESTED' : null;",
     `const head = ${JSON.stringify(headSha)};`,
     "const url = 'https://github.com/org/repo/pull/42';",
     "const concl = failing ? 'FAILURE' : 'SUCCESS';",
     "const mergeState = failing ? 'UNSTABLE' : 'CLEAN';",
     "const chk = { __typename: 'CheckRun', id: 'chk-1', name: 'unit-tests', workflowName: 'CI', status: 'COMPLETED', conclusion: concl };",
-    "const base = { url, number: 42, title: 'PR #42', headRefOid: head, headRefName: 'fix/retry', baseRefName: 'main', isDraft: false, isCrossRepository: false, headRepositoryOwner: { login: 'org' }, mergeable: 'MERGEABLE', mergeStateStatus: mergeState, reviewDecision: null, state: 'OPEN' };",
+    "const base = { url, number: 42, title: 'PR #42', headRefOid: head, headRefName: 'fix/retry', baseRefName: 'main', isDraft: false, isCrossRepository: false, headRepositoryOwner: { login: 'org' }, mergeable: 'MERGEABLE', mergeStateStatus: mergeState, reviewDecision: review, state: 'OPEN' };",
     "if (args[0] === 'pr' && args[1] === 'view') { console.log(JSON.stringify({ ...base, statusCheckRollup: [chk] })); process.exit(0); }",
     "if (args[0] === 'api' && args[1] === 'graphql') {",
     "  const q = args.join(' ');",
     "  if (q.includes('PrCommentActivityFields') || q.includes('comments(last: 15)')) {",
-    '    console.log(JSON.stringify({ data: { repository: { pullRequest: { reviewDecision: null, comments: { nodes: [] }, reviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } }));',
+    '    console.log(JSON.stringify({ data: { repository: { pullRequest: { reviewDecision: review, comments: { nodes: [] }, reviews: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] } } } } }));',
     '    process.exit(0);',
     '  }',
     "  const commits = { nodes: [{ commit: { oid: head, statusCheckRollup: { state: failing ? 'FAILURE' : 'SUCCESS', contexts: { totalCount: 1, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [chk] } } } }] };",
@@ -489,6 +491,10 @@ async function setupIsolatedDaemonScenario(mode: 'success' | 'forbidden_tool') {
         mode: 'automatic',
         modelServiceId,
         workspaceIds: [workspaceId],
+        limits: {
+          ...(init.json.settings['limits'] as Record<string, unknown>),
+          maxAttemptsPerCase: 4,
+        },
         session: {
           strategy: 'new_per_case',
           allowCreate: true,
@@ -527,6 +533,7 @@ async function setupIsolatedDaemonScenario(mode: 'success' | 'forbidden_tool') {
     expect((await api('POST', refreshPath)).status).toBe(200);
     writeFileSync(stateFile, JSON.stringify({ mode: 'failing' }));
     expect((await api('POST', refreshPath)).status).toBe(200);
+    return { refreshPath };
   };
 
   const diagnoseSnapshot = async () =>
@@ -545,6 +552,7 @@ async function setupIsolatedDaemonScenario(mode: 'success' | 'forbidden_tool') {
     devSessionId,
     headSha,
     decoyMarker,
+    stateFile,
     modelCalls,
     planPrompts,
     getPropsHits: () => propsHits,
@@ -691,7 +699,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
     it('fails closed without completedTurn proof or retry when worker model requests run_shell_command', async () => {
       const s = await setupIsolatedDaemonScenario('forbidden_tool');
       const daemon1 = await s.startDaemon();
-      await s.configureAndTriggerPrFailure();
+      const { refreshPath } = await s.configureAndTriggerPrFailure();
 
       const held = await waitFor(
         async () => {
@@ -736,10 +744,43 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       expect(turnRecord.ceiling).toBe('read-only-workspace');
       expect(turnRecord.terminal).toBe('error');
 
+      expect(s.modelCalls.filter((c) => c.kind === 'worker')).toHaveLength(1);
+
+      const plansBeforeV2 = s.planPrompts.length;
+      writeFileSync(s.stateFile, JSON.stringify({ mode: 'failing_review' }));
+      expect((await s.api('POST', refreshPath)).status).toBe(200);
+      const replanned = await waitFor(
+        async () => {
+          const workerCalls = s.modelCalls.filter(
+            (c) => c.kind === 'worker',
+          ).length;
+          if (workerCalls < 2) return undefined;
+          const detail = await s.api<{
+            case: { state: string };
+            history: Array<{ reason: string }>;
+          }>(
+            'GET',
+            `/daemon/inbox/agent/cases/${encodeURIComponent(held.case.id)}`,
+          );
+          return detail.json.history.filter(
+            (h) => h.reason === 'dispatch_failed',
+          ).length >= 2
+            ? detail.json
+            : undefined;
+        },
+        45_000,
+        'same-PR v2 event re-enters planning after a failed turn',
+        s.diagnoseSnapshot,
+      );
+      expect(replanned.case.state).toBe('awaiting_user');
+      expect(s.planPrompts.length).toBeGreaterThan(plansBeforeV2);
+      expect(
+        replanned.history.some((h) => h.reason === 'readonly_diagnosis_ready'),
+      ).toBe(false);
       const workerCallsBefore = s.modelCalls.filter(
         (c) => c.kind === 'worker',
       ).length;
-      expect(workerCallsBefore).toBe(1);
+      expect(workerCallsBefore).toBe(2);
 
       await daemon1.stop();
       const daemon2 = await s.startDaemon();
@@ -772,7 +813,7 @@ describe.skipIf(!existsSync(BUNDLE) || process.platform !== 'linux')(
       ).toBe(0);
       await daemon2.stop();
       expect(s.getPropsHits()).toBe(0);
-    }, 120_000);
+    }, 180_000);
 
     it('holds without dispatch when the workspace HEAD differs from the PR head', async () => {
       const s = await setupIsolatedDaemonScenario('success');

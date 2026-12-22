@@ -115,11 +115,13 @@ function makeSnapshot(
     head?: string;
     checks?: 'failed' | 'passed' | 'pending';
     changesRequested?: boolean;
+    eventKind?: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup';
   } = {},
 ): InboxPrSnapshot {
   const head = opts.head ?? HEAD_A;
   const checks = opts.checks ?? 'failed';
   const changesRequested = opts.changesRequested ?? false;
+  const eventKind = opts.eventKind ?? 'pr_attention';
   return {
     workspaceId,
     repository: 'github.com/org/repo',
@@ -138,10 +140,15 @@ function makeSnapshot(
         event: {
           id: event.id,
           version: event.version,
-          kind: 'pr_attention',
+          kind: eventKind,
           workspaceId,
           sessionId: devSessionId,
-          summary: 'PR #42 needs attention',
+          summary:
+            eventKind === 'pr_merged_cleanup'
+              ? 'PR #42 merged'
+              : eventKind === 'pr_ready_to_merge'
+                ? 'PR #42 ready'
+                : 'PR #42 needs attention',
           occurredAt: 100,
         },
         evidence: prEv(
@@ -152,11 +159,14 @@ function makeSnapshot(
             number: 42,
             url: gh(42),
             role: 'create',
-            signal: changesRequested
-              ? 'changesRequested'
-              : checks === 'failed'
-                ? 'failingCi'
-                : undefined,
+            signal:
+              eventKind !== 'pr_attention'
+                ? undefined
+                : changesRequested
+                  ? 'changesRequested'
+                  : checks === 'failed'
+                    ? 'failingCi'
+                    : undefined,
           },
           { workspaceId },
         ),
@@ -178,6 +188,8 @@ async function setupExecution(
     opts.terminal ?? 'completed';
   let checks: 'failed' | 'passed' | 'pending' = 'failed';
   let changesRequested = false;
+  let eventKind: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup' =
+    'pr_attention';
   let head = HEAD_A;
   let eventRef = { id: 'ev-1', version: 'v1' };
   const calls: string[] = [];
@@ -395,12 +407,14 @@ async function setupExecution(
           head,
           checks,
           changesRequested,
+          eventKind,
         }),
       result: () =>
         makeSnapshot(f.workspaceId, devSession, eventRef, {
           head,
           checks,
           changesRequested,
+          eventKind,
         }),
       restricted: adm,
     });
@@ -456,10 +470,27 @@ async function setupExecution(
     initial,
     calls,
     workerPrompts,
+    settings,
     runStep,
     runCreate,
     headA,
     commitWorkspace,
+    transitionEvent: (
+      kind: 'pr_attention' | 'pr_ready_to_merge' | 'pr_merged_cleanup',
+      version: string,
+      summary: string,
+    ) => {
+      eventKind = kind;
+      eventRef = { id: 'ev-1', version };
+      store.ingest({
+        workspaceId: f.workspaceId,
+        source: { repository: 'github.com/org/repo', pr: 42 },
+        event: eventRef,
+        title: summary,
+        summary,
+      });
+      return store.get(initial.id).case;
+    },
     setChecks: (next: 'failed' | 'passed' | 'pending', changes = false) => {
       checks = next;
       changesRequested = changes;
@@ -927,5 +958,97 @@ describe('end-to-end read-only diagnosis execution, dedup, green completion & cr
     expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBe(headB);
     expect(ctx.workerPrompts[1]).toContain(`at verified commit ${headB}`);
     expect(ctx.calls).toHaveLength(2);
+  });
+
+  it('moves a read-only diagnosis to manual handling when the PR merges before settlement', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    ctx.transitionEvent('pr_merged_cleanup', 'v-merged', 'PR #42 merged');
+    await ctx.execution.reconcile(ctx.initial.id);
+    const after = ctx.store.get(ctx.initial.id);
+    expect(after.case.state).toBe('awaiting_user');
+    expect(after.history.at(-1)?.reason).toBe('pr_merged_before_verification');
+    expect(after.case.summary).toBe('PR #42 merged');
+    expect(ctx.store.journal(ctx.initial.id).diagnosedHead).toBeUndefined();
+    expect(ctx.execution.work()).toEqual([]);
+    const restarted = ctx.makeStore();
+    await ctx
+      .makeExecution(
+        restarted,
+        createInboxRestrictedAdmission({
+          registry: ctx.f.registry,
+          stateDir: ctx.f.stateDir,
+        }),
+      )
+      .reconcile(ctx.initial.id);
+    expect(restarted.get(ctx.initial.id).case.state).toBe('awaiting_user');
+    expect(ctx.calls).toHaveLength(1);
+  });
+
+  it('completes a ready case directly when no policy authorizes archive', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    Object.assign(ctx.settings.session, {
+      archive: 'on_completion',
+      archiveDelayMinutes: 0,
+    });
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    ctx.transitionEvent('pr_ready_to_merge', 'v-ready', 'PR #42 ready');
+    ctx.setChecks('passed', false);
+    await ctx.execution.reconcile(ctx.initial.id);
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('completed');
+    expect(ctx.store.journal(ctx.initial.id).verified).toBeUndefined();
+  });
+
+  it('replans authorized archive review for a ready event', async () => {
+    const ctx = await setupExecution();
+    const ac = new AbortController();
+    Object.assign(ctx.settings.session, {
+      archive: 'on_completion',
+      archiveDelayMinutes: 0,
+    });
+    const policy = ctx.settings.policies[0]!;
+    policy.eventKinds = ['pr_attention', 'pr_ready_to_merge'];
+    policy.allowedActions = [...policy.allowedActions, 'archive_session'];
+    await ctx.runCreate(ac.signal);
+    await ctx.runStep(
+      ac.signal,
+      planReply({
+        action: 'dispatch_playbook',
+        playbookId: RESTRICTED_READONLY_PLAYBOOK_ID,
+      }),
+    );
+    ctx.transitionEvent('pr_ready_to_merge', 'v-ready', 'PR #42 ready');
+    ctx.setChecks('passed', false);
+    await ctx.execution.reconcile(ctx.initial.id);
+    const pendingDetail = ctx.store.get(ctx.initial.id);
+    expect(pendingDetail.case.state).toBe('pending');
+    expect(pendingDetail.history.at(-1)?.reason).toBe('archive_review');
+    expect(ctx.store.journal(ctx.initial.id).verified?.head).toBe(ctx.headA);
+
+    await ctx.runStep(
+      ac.signal,
+      (prompt) => {
+        expect(prompt).toContain('"action":"archive_session"');
+        return planReply({ action: 'escalate_human' });
+      },
+      false,
+    );
+    expect(ctx.store.get(ctx.initial.id).case.state).toBe('awaiting_user');
   });
 });
