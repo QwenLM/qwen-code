@@ -27,7 +27,7 @@ describe('the join token refusals the dialog drops a token for', () => {
     ],
     [
       'the token that was spent or expired',
-      '../../../../cli/src/serve/agent-host-client.ts',
+      '../../../../serve/src/agent-host-client.ts',
       /throw new Error\(\s*'Invalid or expired Agent Host enrollment token\.'/,
       'Invalid or expired Agent Host enrollment token.',
     ],
