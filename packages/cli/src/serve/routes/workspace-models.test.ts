@@ -509,6 +509,28 @@ describe('DELETE /workspace/models', () => {
     expect(broadcastSettingsChanged).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the user video selector when deleting an identical workspace route', async () => {
+    const model = {
+      id: 'clip',
+      baseUrl: 'https://video.example/v1',
+      envKey: 'VIDEO_KEY',
+      videoOnly: true,
+      videoProtocol: 'openai-videos',
+    };
+    const videoModel = 'openai:clip\0https://video.example/v1';
+    const settings = { modelProviders: { openai: [model] }, videoModel };
+    writeUserSettings(settings);
+    writeWorkspaceSettings(settings);
+    const { app } = makeApp();
+    const { body } = await request(app).get('/workspace/models');
+    const target = body.models.find(
+      (m: { scope: string }) => m.scope === 'workspace',
+    );
+    await request(app).delete('/workspace/models').send(target).expect(200);
+    expect(readUserSettings()['videoModel']).toBe(videoModel);
+    expect(readWorkspaceSettings()['videoModel']).toBe('');
+  });
+
   it('keeps raw placeholders when deleting another model', async () => {
     vi.stubEnv('MODEL_DELETE_TEST_SECRET', 'resolved-test-secret');
     try {
@@ -2116,8 +2138,8 @@ describe('model configuration routes', () => {
   });
 });
 
-describe('image model catalog', () => {
-  function saveCatalog(ids: string[]) {
+describe('generation model catalogs', () => {
+  function saveCatalog(ids: string[], videoIds: string[] = []) {
     fs.writeFileSync(
       path.join(home, 'subscription_credentials.json'),
       JSON.stringify({
@@ -2131,11 +2153,52 @@ describe('image model catalog', () => {
           expires_in: 3600,
           expiresAt: Date.now() + 3600000,
         },
-        scenes: { image: ids.map((id) => ({ id })) },
+        scenes: {
+          image: ids.map((id) => ({ id })),
+          video: videoIds.map((id) => ({ id })),
+        },
       }),
     );
   }
   afterEach(() => vi.restoreAllMocks());
+  it('refreshes video scenes only for the picker and merges custom endpoints', async () => {
+    saveCatalog([]);
+    writeUserSettings({
+      modelProviders: {
+        openai: [
+          {
+            id: 'custom',
+            videoOnly: true,
+            videoProtocol: 'openai-videos',
+            envKey: 'VIDEO_KEY',
+            baseUrl: 'https://video.example/v1',
+          },
+        ],
+      },
+    });
+    const refresh = vi
+      .spyOn(QwenSubscriptionSession.prototype, 'getScenes')
+      .mockImplementation(async () => {
+        saveCatalog([], ['sub-video']);
+        return { scenes: { video: [{ id: 'sub-video' }] }, cached: false };
+      });
+    const { app } = makeApp();
+    await request(app).get('/workspace/models').expect(200);
+    expect(refresh).not.toHaveBeenCalled();
+    const result = await request(app)
+      .get('/workspace/models?scene=video')
+      .expect(200);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(
+      result.body.models.map(
+        (model: { videoModel: string }) => model.videoModel,
+      ),
+    ).toEqual([
+      'qwen-subscription:sub-video',
+      'openai:custom\0https://video.example/v1',
+    ]);
+    expect(result.text).not.toMatch(/subscriptionIdentity|access_token/);
+  });
   it('refreshes only on the image picker route and preserves API-key candidates', async () => {
     saveCatalog([]);
     writeUserSettings({
@@ -2318,6 +2381,23 @@ describe('image model catalog', () => {
     expect(response.body.models[0].imageModel).toBe(
       'openai:secondary-image\0https://secondary.example/v1',
     );
+    saveCatalog([], ['sub-video']);
+    vi.spyOn(QwenSubscriptionSession.prototype, 'getScenes').mockResolvedValue({
+      scenes: { video: [{ id: 'sub-video' }] },
+      cached: true,
+    });
+    const videos = await request(app)
+      .get('/workspaces/secondary/models?scene=video')
+      .expect(200);
+    expect(videos.body.models).toMatchObject([
+      { videoModel: 'qwen-subscription:sub-video' },
+    ]);
+    await request(app)
+      .get('/workspaces/missing/models?scene=video')
+      .expect(400);
+    await request(app)
+      .get('/workspaces/untrusted/models?scene=video')
+      .expect(403);
     await request(app).get('/workspaces/missing/image-models').expect(400);
     await request(app).get('/workspaces/untrusted/image-models').expect(403);
   });
