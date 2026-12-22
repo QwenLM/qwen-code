@@ -727,3 +727,65 @@ test('later unsupported summary hides stale workspace actions until recovery', a
   await expect(channel.locator('button')).toHaveCount(1);
   expect(errors).toEqual([]);
 });
+
+test('default scope hides cached summary on unsupported 404/405 until recovery', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  const fixtures = buildJavaWireFixtures('OPERATOR');
+  let unsupported: { status: number; code: string } | null = null;
+  await installManagedStatusRoutes(page, fixtures, {
+    summary: (body) => {
+      if (!body?.['workspaceId'] && unsupported) {
+        return {
+          status: unsupported.status,
+          json: {
+            error: {
+              code: unsupported.code,
+              message: 'Unsupported status endpoint.',
+            },
+          },
+        };
+      }
+      return { json: fixtures.summary };
+    },
+  });
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(
+    '/e2e/fixtures/managed-usability.html?session=sess-op-1&language=zh-CN&status=1',
+  );
+  const sidebarTrigger = page.locator('[data-managed-status-trigger]');
+  await expect(sidebarTrigger).toBeVisible();
+  await expect(page.locator('[data-managed-status-alert-bar]')).toBeVisible();
+  await sidebarTrigger.click();
+  const dialog = page.locator('[data-managed-status-dialog]');
+  await expect(dialog).toBeVisible();
+  const channel = dialog.locator(
+    '[data-managed-status-channel="ch-feishu-etl"]',
+  );
+  await expect(channel).toBeVisible();
+  await expect(channel.locator('button')).toHaveCount(1);
+
+  const refresh = dialog.getByRole('button', { name: '刷新' });
+  unsupported = { status: 404, code: 'not_found' };
+  await refresh.click();
+  await expect(dialog).toContainText('不可用');
+  await expect(channel).toHaveCount(0);
+  await expect(
+    dialog.locator('[data-managed-status-workspace="ws-etl"]'),
+  ).toHaveCount(0);
+
+  unsupported = { status: 405, code: 'method_not_allowed' };
+  await refresh.click();
+  await expect(dialog).toContainText('不可用');
+  await expect(channel).toHaveCount(0);
+
+  unsupported = null;
+  await refresh.click();
+  await expect(channel).toBeVisible();
+  await expect(channel.locator('button')).toHaveCount(1);
+  expect(errors).toEqual([]);
+});

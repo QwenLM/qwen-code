@@ -743,6 +743,58 @@ describe('ManagedStatus retry idempotency across unmounts', () => {
     expect(text).not.toContain('Loading service status');
   });
 
+  it('hides the cached sidebar summary when default scope becomes unsupported until refresh recovers', async () => {
+    const { provider, status } = createProvider();
+    status.getSummary.mockRejectedValueOnce(
+      new JavaManagedAgentHttpError(
+        404,
+        'not_found',
+        'Unsupported status endpoint.',
+      ),
+    );
+    await mount(
+      <ManagedStatusDialog
+        open
+        onOpenChange={vi.fn()}
+        provider={provider}
+        clientId="client-unsupported-cached-summary"
+        initialSummary={makeSummary()}
+      />,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(host!.textContent).toContain('Unavailable');
+    expect(
+      host!.querySelector('[data-managed-status-workspace="ws-owner"]'),
+    ).toBeNull();
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-gh"]'),
+    ).toBeNull();
+    expect(
+      Array.from(host!.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Retry failed',
+      ),
+    ).toBeUndefined();
+
+    const refresh = Array.from(host!.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Refresh',
+    )!;
+    await act(async () => refresh.click());
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(host!.textContent).not.toContain('Unavailable');
+    expect(
+      host!.querySelector('[data-managed-status-workspace="ws-owner"]'),
+    ).not.toBeNull();
+    expect(
+      host!.querySelector('[data-managed-status-channel="ch-gh"]'),
+    ).not.toBeNull();
+  });
+
   for (const failure of [
     { status: 404, code: 'not_found' },
     { status: 405, code: 'method_not_allowed' },

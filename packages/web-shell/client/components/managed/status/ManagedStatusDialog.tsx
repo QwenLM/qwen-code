@@ -150,7 +150,9 @@ export const ManagedStatusDialog = forwardRef<
     scopedSummary.summaryScope === workspaceId;
   const activeSummary = hasFreshSummary
     ? scopedSummary.summary
-    : scopedSummary.summary === undefined && !workspaceId
+    : scopedSummary.summary === undefined &&
+        !workspaceId &&
+        !scopedSummary.unsupported
       ? initialSummary
       : undefined;
   const awaitingScopeSummary =
