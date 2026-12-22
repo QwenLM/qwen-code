@@ -7,6 +7,7 @@
 import { randomUUID } from 'node:crypto';
 import * as path from 'node:path';
 import type { Application } from 'express';
+import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import { appendPromptLedgerAutoContinueAttempt } from '@qwen-code/acp-bridge/promptLedger';
 import { findRestorableAskUserQuestion } from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import { buildSessionRecoveryPlanFromApiHistory } from '@qwen-code/qwen-code-core/core/session-recovery.js';
@@ -16,7 +17,7 @@ import {
   getLastApiPromptCancellation,
 } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import type { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
-import { isHiddenCatalogSource } from '@qwen-code/serve/support/runtime/agent-session-source.js';
+import { isHiddenCatalogSource } from '../support/runtime/agent-session-source.js';
 import { runWithConcurrency } from '../concurrency.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { HostMemorySnapshot } from '../host-memory-monitor.js';
@@ -52,6 +53,7 @@ import type {
   WorkspaceRuntime,
 } from '../workspace-registry.js';
 import {
+  createRestartRecoverySettingsLoader,
   resolveRestartRecoveryAutoContinueConfig,
   type RestartRecoveryAutoContinueConfig,
 } from './settings.js';
@@ -131,6 +133,7 @@ export interface RestartRecoveryAutoContinueDeps {
   readonly resolveConfig?: (
     workspaceCwd: string,
   ) => RestartRecoveryAutoContinueConfig;
+  readonly globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   readonly now?: () => number;
   readonly minLoadRetryMs?: number;
   readonly maxLoadDeferRetries?: number;
@@ -344,7 +347,12 @@ export function createRestartRecoveryAutoContinueController(
   deps: RestartRecoveryAutoContinueDeps,
 ): RestartRecoveryAutoContinueController {
   const resolveConfig =
-    deps.resolveConfig ?? resolveRestartRecoveryAutoContinueConfig;
+    deps.resolveConfig ??
+    ((workspaceCwd: string) =>
+      resolveRestartRecoveryAutoContinueConfig(
+        workspaceCwd,
+        createRestartRecoverySettingsLoader(deps.globalLayersSnapshot),
+      ));
   const now = deps.now ?? (() => Date.now());
   const minLoadRetryMs = deps.minLoadRetryMs ?? DEFAULT_LOAD_RETRY_MIN_MS;
   const maxLoadDeferRetries =
@@ -1043,15 +1051,6 @@ export function createRestartRecoveryAutoContinueController(
     if (stopped) return;
     const eligibility = isEligibleWorkspaceEntry(entry);
     if (!eligibility.ok) {
-      if (eligibility.reason === 'workspace_untrusted') {
-        deps.daemonLog?.info(
-          'restart recovery auto-continue workspace skipped',
-          {
-            workspaceCwd: entry.workspaceCwd,
-            reason: 'workspace_untrusted',
-          },
-        );
-      }
       return;
     }
 

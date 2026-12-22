@@ -13,8 +13,16 @@ import {
   MAX_RESTART_RECOVERY_COOLDOWN_MS,
   MAX_RESTART_RECOVERY_MAX_CONCURRENCY,
 } from '@qwen-code/settings/config/serve-settings.js';
+import {
+  readGlobalSettingsLayersSnapshot,
+  SETTINGS_VERSION,
+  SETTINGS_VERSION_KEY,
+} from '@qwen-code/settings/config/settings.js';
 import { RESTART_RECOVERY_CONTINUE_CONCURRENCY } from '../routes/session-restart-recovery-continue.js';
-import { resolveRestartRecoveryAutoContinueConfig } from './settings.js';
+import {
+  createRestartRecoverySettingsLoader,
+  resolveRestartRecoveryAutoContinueConfig,
+} from './settings.js';
 
 const tempDirs: string[] = [];
 afterEach(() => {
@@ -129,6 +137,67 @@ describe('resolveRestartRecoveryAutoContinueConfig', () => {
     expect(fs.readFileSync(workspaceSettingsPath, 'utf8')).toBe(
       workspaceSettings,
     );
+  });
+
+  it('reuses the daemon boot global-layers snapshot without touching files', () => {
+    const root = fs.mkdtempSync(path.join(tmpdir(), 'rr-auto-shared-'));
+    tempDirs.push(root);
+    const homeDir = path.join(root, 'home');
+    const workspaceDir = path.join(root, 'workspace');
+    fs.mkdirSync(homeDir, { recursive: true });
+    fs.mkdirSync(path.join(workspaceDir, '.qwen'), { recursive: true });
+    const userSettingsPath = path.join(homeDir, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        serve: { restartRecovery: { autoContinue: true, maxConcurrency: 2 } },
+      }),
+    );
+    const workspaceSettingsPath = path.join(
+      workspaceDir,
+      '.qwen',
+      'settings.json',
+    );
+    const workspaceRaw = JSON.stringify({
+      [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+    });
+    fs.writeFileSync(workspaceSettingsPath, workspaceRaw);
+
+    vi.stubEnv('QWEN_HOME', homeDir);
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_SETTINGS_PATH',
+      path.join(root, 'missing-system-settings.json'),
+    );
+    vi.stubEnv(
+      'QWEN_CODE_SYSTEM_DEFAULTS_PATH',
+      path.join(root, 'missing-system-defaults.json'),
+    );
+    const snapshot = readGlobalSettingsLayersSnapshot();
+    const loader = createRestartRecoverySettingsLoader(snapshot);
+
+    const first = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      loader,
+    );
+    expect(first.autoContinue).toBe(true);
+    expect(first.maxConcurrency).toBe(2);
+
+    // Post-capture edits are not re-read when the snapshot is supplied.
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        serve: { restartRecovery: { autoContinue: false } },
+      }),
+    );
+    const second = resolveRestartRecoveryAutoContinueConfig(
+      workspaceDir,
+      loader,
+    );
+    expect(second.autoContinue).toBe(true);
+    expect(second.maxConcurrency).toBe(2);
+    expect(fs.readFileSync(workspaceSettingsPath, 'utf8')).toBe(workspaceRaw);
   });
 
   it('fails closed when the settings read throws an error', () => {

@@ -37,7 +37,7 @@ Add `serve.restartRecovery` under `SERVE_RESTART_RECOVERY_SETTING` (and restrict
 
 ### Fail-Closed Resolution
 
-`resolveRestartRecoveryAutoContinueConfig(workspaceCwd)` reads settings via a side-effect-free snapshot (`readSettingsSnapshot(workspaceCwd, { environment: process.env, workspaceTrusted: true })`), so activation polling never migrates, normalizes, or rewrites workspace or user settings files:
+`resolveRestartRecoveryAutoContinueConfig(workspaceCwd)` reads settings via a side-effect-free snapshot (`readSettingsSnapshot(workspaceCwd, { environment: process.env, workspaceTrusted: true, globalLayersSnapshot })`, reusing the daemon's boot-time global-layers snapshot when available so multi-workspace startup stays O(1) in user-settings reads), so activation polling never migrates, normalizes, or rewrites workspace or user settings files:
 
 1. If the snapshot read throws (for example invalid JSON, unreadable files, or an unsupported settings version in any layer), return `{ autoContinue: false, failClosedReason: 'settings_load_error' }`.
 2. If `LoadedSettings` reports corruption or auto-recovery (`loaded.corruptedPath !== undefined || loaded.wasRecovered`), return `{ autoContinue: false, failClosedReason: 'settings_decode_error' }`. This guarantees a corrupt user settings file can never silently unmask a lower-precedence or system `autoContinue: true`.

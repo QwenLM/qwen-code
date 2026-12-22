@@ -5,6 +5,7 @@
  */
 
 import type { ExecutionSandboxSettings } from '@qwen-code/settings/config/execution-sandbox-settings.js';
+import type { GlobalSettingsLayersSnapshot } from '@qwen-code/settings/config/settings.js';
 import {
   getServeSandboxSessionRequestError,
   sessionModelRequest,
@@ -459,6 +460,7 @@ interface RegisterSessionRoutesDeps {
   sendBridgeError: SendBridgeError;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getHostMemorySnapshot?: () => HostMemorySnapshot;
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot;
   worktreeStandbyPools?: WorktreeStandbyPoolManager;
   daemonLog?: DaemonLogger;
   sseAdmissionCaps?: SseAdmissionCaps;
@@ -9989,6 +9991,9 @@ export function registerSessionRoutes(
     onSessionRestored: deps.onSessionRestored,
     getLoadAdmissionSnapshot,
     getHostMemorySnapshot: deps.getHostMemorySnapshot,
+    ...(deps.globalLayersSnapshot !== undefined
+      ? { globalLayersSnapshot: deps.globalLayersSnapshot }
+      : {}),
     daemonLog,
   });
 

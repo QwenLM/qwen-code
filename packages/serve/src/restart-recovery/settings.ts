@@ -11,6 +11,7 @@ import {
 } from '@qwen-code/settings/config/serve-settings.js';
 import {
   readSettingsSnapshot,
+  type GlobalSettingsLayersSnapshot,
   type LoadedSettings,
 } from '@qwen-code/settings/config/settings.js';
 import { RESTART_RECOVERY_CONTINUE_CONCURRENCY } from '../routes/session-restart-recovery-continue.js';
@@ -31,13 +32,15 @@ export type LoadRestartRecoverySettings = (
   workspaceCwd: string,
 ) => Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
 
-function loadRestartRecoverySettingsReadOnly(
-  workspaceCwd: string,
-): Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'> {
-  return readSettingsSnapshot(workspaceCwd, {
-    environment: process.env,
-    workspaceTrusted: true,
-  });
+export function createRestartRecoverySettingsLoader(
+  globalLayersSnapshot?: GlobalSettingsLayersSnapshot,
+): LoadRestartRecoverySettings {
+  return (workspaceCwd) =>
+    readSettingsSnapshot(workspaceCwd, {
+      environment: process.env,
+      workspaceTrusted: true,
+      ...(globalLayersSnapshot !== undefined ? { globalLayersSnapshot } : {}),
+    });
 }
 
 function clampInteger(
@@ -66,7 +69,7 @@ function clampInteger(
  */
 export function resolveRestartRecoveryAutoContinueConfig(
   workspaceCwd: string,
-  loadSettingsFn: LoadRestartRecoverySettings = loadRestartRecoverySettingsReadOnly,
+  loadSettingsFn: LoadRestartRecoverySettings = createRestartRecoverySettingsLoader(),
 ): RestartRecoveryAutoContinueConfig {
   let loaded: Pick<LoadedSettings, 'merged' | 'corruptedPath' | 'wasRecovered'>;
   try {
