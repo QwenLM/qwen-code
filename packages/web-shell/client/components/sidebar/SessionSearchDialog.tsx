@@ -225,7 +225,10 @@ export function SessionSearchDialog({
       scope,
       query,
     });
-  const daemonEntries = suppressDaemon ? [] : entries;
+  const daemonEntries = useMemo(
+    () => (suppressDaemon ? [] : entries),
+    [entries, suppressDaemon],
+  );
   const daemonLoading = suppressDaemon ? false : loading;
   const daemonFailed = suppressDaemon ? false : failed;
   const daemonProgress = suppressDaemon ? undefined : progress;
