@@ -988,24 +988,23 @@ describe('model configuration manifest', () => {
   );
 
   it.each([
-    'qwen3.8-max',
-    'qwen3.8-flash',
-    'qwen3.7-plus',
-    'future-served-model',
-  ])(
-    'shows the subscription default for %s in the workspace preview',
-    (modelId) => {
+    ['qwen4-max', 'high', 'low'],
+    ['qwen3.8-max', 'xhigh', 'low'],
+    ['qwen3.8-flash', 'xhigh', 'low'],
+    ['qwen3.7-plus', 'default', 'default'],
+    ['future-served-model', undefined, undefined],
+  ] as const)(
+    'uses the model preview for %s without subscription tiers',
+    (modelId, initial, selected) => {
       const generation = {
         model: modelId,
         authType: AuthType.QWEN_SUBSCRIPTION,
       };
       const reasoning = resolveReasoningForModel(undefined, generation);
-      expect(
-        buildModelReasoningRoutePreview(generation, reasoning, undefined, true),
-      ).toMatchObject([{ currentValue: 'medium' }]);
-      expect(
-        buildModelReasoningRoutePreview(generation, reasoning, 'xhigh', true),
-      ).toMatchObject([{ currentValue: 'xhigh' }]);
+      const preview = (selection?: string) =>
+        buildModelReasoningRoutePreview(generation, reasoning, selection, true);
+      expect(preview()?.[0].currentValue).toBe(initial);
+      expect(preview('low')?.[0].currentValue).toBe(selected);
     },
   );
 
@@ -1469,6 +1468,21 @@ describe('getReasoningEffortsForConfig', () => {
       getReasoningEffortsForConfig(configWith(undefined, 'qwen3.7-max')),
     ).toEqual([]);
   });
+
+  it.each([
+    ['qwen4-max', ['low', 'high', 'xhigh']],
+    ['qwen3.6-plus', []],
+    ['future-served-model', REASONING_EFFORT_TIERS],
+  ] as const)(
+    'uses model tiers for %s without subscription metadata',
+    (modelId, tiers) => {
+      expect(
+        getReasoningEffortsForConfig(
+          configWith(undefined, modelId, AuthType.QWEN_SUBSCRIPTION),
+        ),
+      ).toEqual(tiers);
+    },
+  );
 
   it('offers only the native Gemini 4 tiers on a Gemini route', () => {
     expect(
