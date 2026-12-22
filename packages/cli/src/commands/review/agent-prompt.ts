@@ -104,6 +104,7 @@ import {
 import { HOSTNAME_RE, isOwnerRepo } from './lib/gh.js';
 import { SHA_RE } from './lib/ledger.js';
 import { pathRulesFor } from './lib/path-rules.js';
+import { scopeRulesForPlan } from './load-rules.js';
 import { shellQuotePath } from './lib/shell-quote.js';
 import { validateFindings, type Finding } from './findings.js';
 import { inertPath, scratchLabel } from './lib/paths.js';
@@ -870,8 +871,9 @@ export function buildChunkAgentPrompt(
   const pathRules = pathRulesFor(chunkPaths);
   if (pathRules) parts.push('', pathRules);
 
-  if (rules && rules.trim()) {
-    parts.push('', '## Project rules', '', rules.trim());
+  const scopedRules = scopeRulesForPlan(rules, report, { chunk: id });
+  if (scopedRules && scopedRules.trim()) {
+    parts.push('', '## Project rules', '', scopedRules.trim());
   }
 
   const repositoryContext = repositoryContextOf(report);
@@ -1070,7 +1072,7 @@ export function buildWholeDiffBlock(
   parts.push(
     ...toolBudgetBlock(report, { mandatoryReads: wholeDiffReadPages(report) }),
   );
-  parts.push(...tail(rules));
+  parts.push(...tail(scopeRulesForPlan(rules, report)));
   return parts.join('\n');
 }
 
@@ -2402,12 +2404,21 @@ export function buildRoleBrief(
   // a reviewer what to check, and handing them to the one agent that must not
   // review is how it becomes one.
   const executor = role === '7' || role === 'prose-exec';
-  parts.push(
-    ...tail(
-      executor || brief.output === 'assumptions' ? undefined : opts.rules,
-      brief.output,
-    ),
-  );
+  const roleRules =
+    executor || brief.output === 'assumptions'
+      ? undefined
+      : role === 'verify'
+        ? opts.rules
+        : scopeRulesForPlan(
+            opts.rules,
+            report,
+            role.startsWith('invariant-') && opts.file
+              ? { file: opts.file }
+              : typeof opts.chunk === 'number'
+                ? { chunk: opts.chunk }
+                : undefined,
+          );
+  parts.push(...tail(roleRules, brief.output));
   return parts.join('\n');
 }
 

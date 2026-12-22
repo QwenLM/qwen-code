@@ -8,21 +8,24 @@
 // the **base branch** of a PR and emit a combined Markdown file.
 //
 // Rules are loaded from the base branch (not the PR branch) so a malicious
-// PR cannot inject `.qwen/review-rules.md` content that bypasses scrutiny.
-// Sources, in order:
+// PR cannot inject `.qwen/review-rules.md` or nested `AGENTS.md` content that
+// bypasses scrutiny. Sources, in order:
 //
 //   1. `.qwen/review-rules.md`
 //   2. `.github/copilot-instructions.md` (preferred)
 //      OR `copilot-instructions.md` (fallback — only one is loaded)
 //   3. `AGENTS.md` — only the `## Code Review` section
 //   4. `QWEN.md`   — only the `## Code Review` section
+//   5. When `--plan` or `--path` is given, nested `<dir>/AGENTS.md` and
+//      `<dir>/QWEN.md` (`## Code Review` section only) in ancestor directories
+//      of the reviewed files, ordered shallow-to-deep.
 //
 // Missing files are skipped silently. If no rules are found, the script
 // writes an empty file (or omits the file when `--out` is not given) and
 // reports "no rules found" so the caller can skip the rule-injection step.
 
 import type { CommandModule } from 'yargs';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import { gitProbe } from './lib/git.js';
@@ -30,7 +33,31 @@ import { gitProbe } from './lib/git.js';
 interface LoadRulesArgs {
   base_ref: string;
   out: string;
+  plan?: string;
+  path?: string | string[];
 }
+
+export interface LoadCombinedOptions {
+  /** Repo-relative file paths whose ancestor dirs are scanned for nested rules. */
+  paths?: readonly string[];
+  /** Override the ancestor-directory scan cap (exposed for testing). */
+  maxNestedDirs?: number;
+}
+
+export interface LoadCombinedResult {
+  combined: string;
+  loaded: string[];
+  unread: string[];
+  /** Count of deep ancestor dirs skipped past the nested-scan cap, if any. */
+  truncatedDirs: number;
+}
+
+export const MAX_NESTED_RULE_DIRS = 500;
+const LS_TREE_BATCH_SIZE = 200;
+const NESTED_RULE_HEADER_RE = /^### From .+ \(applies to `(.+)\/\*\*`\)$/;
+// CommonMark §4.5: a backtick fence info string cannot contain backticks, so
+// an inline code span like ```` ```foo``` ```` at line start is not a fence.
+const FENCE_OPEN_RE = /^[ ]{0,3}(?:(`{3,})[^`]*|(~{3,}).*)$/;
 
 export function extractCodeReviewSection(content: string): string | null {
   // Find `## Code Review` heading and return everything up to the next
@@ -52,11 +79,218 @@ export function extractCodeReviewSection(content: string): string | null {
   return lines.slice(start, end).join('\n').trim();
 }
 
-export function loadCombined(baseRef: string): {
-  combined: string;
-  loaded: string[];
-  unread: string[];
-} {
+/**
+ * Unique non-root ancestor directories of valid repo-relative POSIX file paths,
+ * sorted shallow-to-deep and then lexicographically. Unsafe paths (absolute,
+ * traversal, control chars, backslashes, empty segments) are rejected.
+ */
+export function nestedAncestorDirs(paths: readonly string[]): string[] {
+  const dirs = new Set<string>();
+  for (const raw of paths) {
+    if (
+      typeof raw !== 'string' ||
+      raw.length === 0 ||
+      raw.startsWith('/') ||
+      /[\0\r\n\\]/.test(raw)
+    ) {
+      continue;
+    }
+    const segments = raw.split('/');
+    if (segments.length < 2) continue;
+    if (segments.some((s) => s === '' || s === '.' || s === '..')) continue;
+    let prefix = segments[0];
+    dirs.add(prefix);
+    for (let i = 1; i < segments.length - 1; i++) {
+      prefix = `${prefix}/${segments[i]}`;
+      dirs.add(prefix);
+    }
+  }
+  return [...dirs].sort((a, b) => {
+    const depthDiff = a.split('/').length - b.split('/').length;
+    if (depthDiff !== 0) return depthDiff;
+    return a < b ? -1 : a > b ? 1 : 0;
+  });
+}
+
+function splitRuleSections(rules: string): string[] {
+  const lines = rules.replace(/\r\n/g, '\n').split('\n');
+  const sections: string[] = [];
+  let start = 0;
+  let fenceChar: '`' | '~' | null = null;
+  let fenceLen = 0;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (fenceChar !== null) {
+      const closeRe = new RegExp(`^[ ]{0,3}${fenceChar}{${fenceLen},}[ \\t]*$`);
+      if (closeRe.test(line)) {
+        fenceChar = null;
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const open = FENCE_OPEN_RE.exec(line);
+    if (open) {
+      const marker = open[1] ?? open[2];
+      fenceChar = marker[0] as '`' | '~';
+      fenceLen = marker.length;
+      continue;
+    }
+    if (
+      i >= 1 &&
+      i + 2 < lines.length &&
+      line === '---' &&
+      lines[i - 1] === '' &&
+      lines[i + 1] === '' &&
+      /^### From /.test(lines[i + 2])
+    ) {
+      sections.push(lines.slice(start, i - 1).join('\n'));
+      start = i + 2;
+    }
+  }
+  sections.push(lines.slice(start).join('\n'));
+  return sections;
+}
+
+/**
+ * Narrow a combined rules string to a specific territory of repo-relative file
+ * paths. Root sections and hand-written custom rules (no `(applies to ...)`
+ * header) are always retained; nested directory sections are retained only when
+ * at least one path in `paths` lives beneath their directory.
+ */
+export function scopeRulesForPaths(
+  rules: string,
+  paths: readonly string[],
+): string {
+  if (!rules.trim() || paths.length === 0) return rules;
+  const sections = splitRuleSections(rules);
+  let dropped = false;
+  const kept: string[] = [];
+  for (const section of sections) {
+    const firstLine = section.trimStart().split('\n', 1)[0] ?? '';
+    const match = NESTED_RULE_HEADER_RE.exec(firstLine);
+    if (!match) {
+      kept.push(section);
+      continue;
+    }
+    const dirPrefix = `${match[1]}/`;
+    if (paths.some((p) => p.startsWith(dirPrefix))) {
+      kept.push(section);
+    } else {
+      dropped = true;
+    }
+  }
+  return dropped ? kept.join('\n\n---\n\n') : rules;
+}
+
+/**
+ * Narrow combined project rules to the paths owned by a specific agent launch
+ * (one file for invariant agents, one chunk for territory/chunk auditors, or
+ * all files in the plan for whole-diff finders). Includes `renameFrom` so
+ * files moved out of a governed module keep that module's rules.
+ */
+export function scopeRulesForPlan(
+  rules: string | undefined,
+  report: {
+    files?: unknown;
+    chunks?: unknown;
+  },
+  scope?: { file?: string; chunk?: number },
+): string | undefined {
+  if (!rules || !rules.trim()) return rules;
+  const files = (
+    Array.isArray(report.files) ? report.files : []
+  ) as ReadonlyArray<{ path?: unknown; renameFrom?: unknown }>;
+  let paths: string[];
+  if (scope?.file) {
+    const out = new Set<string>([scope.file]);
+    for (const f of files) {
+      if (f?.path === scope.file && typeof f.renameFrom === 'string') {
+        out.add(f.renameFrom);
+      }
+    }
+    paths = [...out];
+  } else if (typeof scope?.chunk === 'number') {
+    const chunks = (
+      Array.isArray(report.chunks) ? report.chunks : []
+    ) as ReadonlyArray<{ id?: unknown; files?: unknown }>;
+    const chunk = chunks.find((c) => c?.id === scope.chunk);
+    const chunkFiles = (
+      Array.isArray(chunk?.files) ? chunk.files : []
+    ) as ReadonlyArray<{ path?: unknown }>;
+    const chunkFilePaths = chunkFiles
+      .map((f) => f?.path)
+      .filter((p): p is string => typeof p === 'string');
+    if (chunkFilePaths.length === 0) return rules;
+    const out = new Set<string>(chunkFilePaths);
+    for (const f of files) {
+      if (
+        typeof f?.path === 'string' &&
+        out.has(f.path) &&
+        typeof f.renameFrom === 'string'
+      ) {
+        out.add(f.renameFrom);
+      }
+    }
+    paths = [...out];
+  } else {
+    paths = [];
+    for (const f of files) {
+      if (typeof f?.path === 'string') paths.push(f.path);
+      if (typeof f?.renameFrom === 'string') paths.push(f.renameFrom);
+    }
+    if (paths.length === 0) return rules;
+  }
+  return scopeRulesForPaths(rules, paths);
+}
+
+function probeExistingBlobs(
+  baseRef: string,
+  candidates: readonly string[],
+  unread: string[],
+): Set<string> {
+  const existing = new Set<string>();
+  for (let i = 0; i < candidates.length; i += LS_TREE_BATCH_SIZE) {
+    const batch = candidates.slice(i, i + LS_TREE_BATCH_SIZE);
+    // `--literal-pathspecs` disables globbing and `:(magic)` so PR paths like
+    // `src/app/[id]/page.tsx` stay literal; `--full-tree` keeps lookup relative
+    // to the repo root even when invoked from a subdirectory.
+    const { out, status } = gitProbe(
+      '--literal-pathspecs',
+      'ls-tree',
+      '-z',
+      '--full-tree',
+      '--end-of-options',
+      baseRef,
+      '--',
+      ...batch,
+    );
+    if (status === null) {
+      unread.push('nested AGENTS.md/QWEN.md');
+      break;
+    }
+    if (status !== 0 || !out) {
+      if (status !== 0) break;
+      continue;
+    }
+    for (const entry of out.split('\0')) {
+      if (!entry) continue;
+      const tab = entry.indexOf('\t');
+      if (tab < 0) continue;
+      const [mode, type] = entry.slice(0, tab).split(' ');
+      const filePath = entry.slice(tab + 1);
+      if (type === 'blob' && mode !== '120000' && filePath) {
+        existing.add(filePath);
+      }
+    }
+  }
+  return existing;
+}
+
+export function loadCombined(
+  baseRef: string,
+  opts: LoadCombinedOptions = {},
+): LoadCombinedResult {
   const sections: string[] = [];
   const loaded: string[] = [];
   // A source git could not be ASKED about is not an absent source. `status ===
@@ -70,7 +304,11 @@ export function loadCombined(baseRef: string): {
   // a distinct warning for exactly this reason.
   const unread: string[] = [];
   const showFile = (path: string): string | null => {
-    const { out, status } = gitProbe('show', `${baseRef}:${path}`);
+    const { out, status } = gitProbe(
+      'show',
+      '--end-of-options',
+      `${baseRef}:${path}`,
+    );
     if (status === null) unread.push(path);
     return out;
   };
@@ -121,20 +359,103 @@ export function loadCombined(baseRef: string): {
     }
   }
 
+  // 5. Nested AGENTS.md / QWEN.md in ancestor directories of reviewed paths.
+  let truncatedDirs = 0;
+  if (opts.paths && opts.paths.length > 0) {
+    const cap = opts.maxNestedDirs ?? MAX_NESTED_RULE_DIRS;
+    const allDirs = nestedAncestorDirs(opts.paths);
+    const dirs = allDirs.length > cap ? allDirs.slice(0, cap) : allDirs;
+    truncatedDirs = allDirs.length - dirs.length;
+    if (dirs.length > 0) {
+      const candidates: Array<{ dir: string; path: string }> = [];
+      for (const dir of dirs) {
+        candidates.push({ dir, path: `${dir}/AGENTS.md` });
+        candidates.push({ dir, path: `${dir}/QWEN.md` });
+      }
+      const existing = probeExistingBlobs(
+        baseRef,
+        candidates.map((c) => c.path),
+        unread,
+      );
+      for (const { dir, path } of candidates) {
+        if (!existing.has(path)) continue;
+        const content = showFile(path);
+        if (!content) continue;
+        const section = extractCodeReviewSection(content);
+        if (section) {
+          sections.push(
+            `### From ${path} (applies to \`${dir}/**\`)\n\n${section}`,
+          );
+          loaded.push(path);
+        }
+      }
+    }
+  }
+
   return {
     combined: sections.join('\n\n---\n\n'),
     loaded,
     unread,
+    truncatedDirs,
   };
+}
+
+function readPlanPaths(planPath: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(readFileSync(planPath, 'utf8'));
+  } catch (err) {
+    throw new Error(
+      `load-rules: cannot read plan ${planPath}: ${(err as Error).message}`,
+    );
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`load-rules: plan ${planPath} is not a JSON object.`);
+  }
+  const files = (parsed as { files?: unknown }).files;
+  if (files === undefined) return [];
+  if (!Array.isArray(files)) {
+    throw new Error(
+      `load-rules: plan ${planPath} has a non-array \`files\` field.`,
+    );
+  }
+  const paths: string[] = [];
+  for (const entry of files) {
+    if (!entry || typeof entry !== 'object') continue;
+    const f = entry as { path?: unknown; renameFrom?: unknown };
+    if (typeof f.path === 'string') paths.push(f.path);
+    if (typeof f.renameFrom === 'string') paths.push(f.renameFrom);
+  }
+  return paths;
 }
 
 async function runLoadRules(args: LoadRulesArgs): Promise<void> {
   const { base_ref: baseRef, out } = args;
-  const { combined, loaded, unread } = loadCombined(baseRef);
+  const targetPaths: string[] = [];
+  if (args.plan) {
+    targetPaths.push(...readPlanPaths(args.plan));
+  }
+  if (args.path !== undefined) {
+    const rawPaths = Array.isArray(args.path) ? args.path : [args.path];
+    for (const p of rawPaths) {
+      if (typeof p === 'string') {
+        targetPaths.push(p.replace(/^(?:\.\/)+/, ''));
+      }
+    }
+  }
+  const { combined, loaded, unread, truncatedDirs } = loadCombined(baseRef, {
+    paths: targetPaths,
+  });
 
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, combined, 'utf8');
 
+  if (truncatedDirs > 0) {
+    writeStdoutLine(
+      `warning: skipped ${truncatedDirs} deep ancestor director${truncatedDirs === 1 ? 'y' : 'ies'} ` +
+        `past the ${MAX_NESTED_RULE_DIRS}-directory cap when scanning for nested AGENTS.md/QWEN.md rules.`,
+    );
+  }
   if (unread.length > 0) {
     writeStdoutLine(
       `warning: could not read ${unread.length} rule source(s) from ${baseRef} — ` +
@@ -159,7 +480,7 @@ async function runLoadRules(args: LoadRulesArgs): Promise<void> {
 export const loadRulesCommand: CommandModule = {
   command: 'load-rules <base_ref>',
   describe:
-    'Read project review rules from the base branch (.qwen/review-rules.md, .github/copilot-instructions.md, AGENTS.md, QWEN.md) and write a combined Markdown file',
+    'Read project review rules from the base branch (.qwen/review-rules.md, .github/copilot-instructions.md, root and nested AGENTS.md / QWEN.md) and write a combined Markdown file',
   builder: (yargs) =>
     yargs
       .positional('base_ref', {
@@ -173,6 +494,17 @@ export const loadRulesCommand: CommandModule = {
         demandOption: true,
         describe:
           'Output Markdown path (will be overwritten — empty if no rules found)',
+      })
+      .option('plan', {
+        type: 'string',
+        describe:
+          'Optional review plan JSON path (from fetch-pr / capture-local / plan-diff). Also loads ## Code Review sections from nested AGENTS.md / QWEN.md in ancestor directories of reviewed files.',
+      })
+      .option('path', {
+        type: 'string',
+        array: true,
+        describe:
+          'Optional repo-relative file path(s) to discover nested AGENTS.md / QWEN.md rules for (useful for planless single-file reviews). Repeatable.',
       }),
   handler: async (argv) => {
     await runLoadRules(argv as unknown as LoadRulesArgs);
