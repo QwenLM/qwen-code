@@ -1021,6 +1021,7 @@ export function registerSessionWorktreeOwnershipRoutes(
             load.reason ?? 'cpu_load',
             load.loadRatio,
             load.eventLoopLagP99Ms,
+            load.loadReadable,
           );
         }
       }
