@@ -1802,7 +1802,11 @@ export function useQueuedPrompts({
       if (restoredText) {
         const nextText = mergeRestoredPromptText(currentText, restoredText);
         if (nextText !== currentText) {
-          editor.setText(nextText, fillToken ? { fillToken } : undefined);
+          if (fillToken) {
+            editor.setText(nextText, { fillToken });
+          } else {
+            editor.setText(nextText);
+          }
           textWasRestored = true;
         }
       }
