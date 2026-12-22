@@ -1135,6 +1135,56 @@ describe('extractShellOperationsAcrossCommand', () => {
         [read('/work/private/secret.txt')],
       ],
       [
+        'env -S split-string leading with an operand-taking env option',
+        'env -S "-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with an operand-free env option',
+        'env -S "-i bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env -S split-string leading with -C updates the effective cwd',
+        'env -S "-C /work/private bash -c \'cat secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'env attached -S split-string leading with an env option',
+        'env -S"-u FOO bash -c \'cat /work/private/secret.txt\'"',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -D updates the effective cwd for a wrapped interpreter',
+        "sudo -D /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo --chdir updates the effective cwd for a wrapped interpreter',
+        "sudo --chdir /work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached --chdir= updates the effective cwd',
+        "sudo --chdir=/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo attached -DDIR updates the effective cwd',
+        "sudo -D/work/private bash -c 'cat secret.txt'",
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -u operand combined with -D still updates the effective cwd',
+        'sudo -u root -D /work/private cat secret.txt',
+        [read('/work/private/secret.txt')],
+      ],
+      [
+        'sudo -C is --close-from, not a chdir, so the cwd is unchanged',
+        "sudo -C 3 bash -c 'cat secret.txt'",
+        [read('/repo/secret.txt')],
+      ],
+      [
         'preserves escaped spaces inside double-quoted wrapped inline scripts',
         String.raw`command bash -c "cat /work/private/my\ secret.txt"`,
         [read('/work/private/my secret.txt')],

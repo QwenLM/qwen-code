@@ -2267,6 +2267,21 @@ const PREFIX_COMMAND_FLAGS_WITH_VALUE = new Map<string, ReadonlySet<string>>([
 ]);
 
 /**
+ * Wrapper flags that relocate the effective cwd of the wrapped command, in
+ * their separate-operand and attached-operand forms. Mirrors
+ * `ENV_FLAGS_SHIFT_CWD` / `SUDO_FLAGS_SHIFT_CWD` in `tools/shell.ts`.
+ * `sudo -C` is `--close-from` (a file descriptor), never a chdir, so it is
+ * absent here.
+ */
+const WRAPPER_CHDIR_FLAGS = new Map<
+  string,
+  { separate: ReadonlySet<string>; attached: RegExp }
+>([
+  ['env', { separate: new Set(['-C', '--chdir']), attached: /^-[i0v]*C(.+)$/ }],
+  ['sudo', { separate: new Set(['-D', '--chdir']), attached: /^-D(.+)$/ }],
+]);
+
+/**
  * Commands that act as transparent wrappers around the actual command.
  * When encountered, the prefix is stripped and the analysis recurses on
  * the remaining command string.
@@ -2420,6 +2435,7 @@ function extractOperationsFromTokens(
   // ── Transparent prefix commands ───────────────────────────────────────────
   if (PREFIX_COMMANDS.has(cmdName)) {
     const flagsWithVal = PREFIX_COMMAND_FLAGS_WITH_VALUE.get(cmdName);
+    const chdirSpec = WRAPPER_CHDIR_FLAGS.get(cmdName);
     // Find where the actual command starts (after flags, flag-values, and env
     // variable assignments).  For example:
     //   sudo -u root cat /file  →  startIdx skips '-u' AND 'root'
@@ -2427,7 +2443,7 @@ function extractOperationsFromTokens(
     let isLookupOnly = false;
     let nextCwd = cwd;
     let nextCwdUnknown = cwdUnknown;
-    const applyEnvChdir = (dir: string | undefined): void => {
+    const applyWrapperChdir = (dir: string | undefined): void => {
       if (!dir || isDynamicShellPath(dir)) {
         nextCwdUnknown = true;
         return;
@@ -2464,21 +2480,27 @@ function extractOperationsFromTokens(
             const splitTokens = tokenize(
               preserveWindowsExecutablePaths(splitArg),
             );
+            // GNU env re-parses the split result as its own argv, so options
+            // and assignments inside it (`-u FOO`, `-i`, `-C DIR`, `NAME=VAL`)
+            // must go through this env loop again instead of being read as a
+            // command name.
             return extractOperationsFromTokens(
-              [...splitTokens, ...rawTokens.slice(restIdx)],
+              ['env', ...splitTokens, ...rawTokens.slice(restIdx)],
               nextCwd,
               depth + 1,
               nextCwdUnknown,
             );
           }
-          const attachedChdir = t.startsWith('--chdir=')
+        }
+        const attachedChdir = chdirSpec
+          ? t.startsWith('--chdir=')
             ? t.slice('--chdir='.length)
-            : /^-[i0v]*C(.+)$/.exec(t)?.[1];
-          if (attachedChdir !== undefined) {
-            applyEnvChdir(attachedChdir);
-            startIdx++;
-            continue;
-          }
+            : chdirSpec.attached.exec(t)?.[1]
+          : undefined;
+        if (attachedChdir !== undefined) {
+          applyWrapperChdir(attachedChdir);
+          startIdx++;
+          continue;
         }
         // Skip the flag itself
         startIdx++;
@@ -2495,10 +2517,10 @@ function extractOperationsFromTokens(
           (cmdName === 'env' || !rawTokens[startIdx]!.startsWith('-'))
         ) {
           if (
-            cmdName === 'env' &&
-            (t === '-C' || t === '--chdir' || /^-[i0v]+C$/.test(t))
+            chdirSpec?.separate.has(t) ||
+            (cmdName === 'env' && /^-[i0v]+C$/.test(t))
           ) {
-            applyEnvChdir(rawTokens[startIdx]);
+            applyWrapperChdir(rawTokens[startIdx]);
           }
           startIdx++;
         }
