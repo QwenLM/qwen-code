@@ -2061,15 +2061,26 @@ public class ManagedAgentService implements UserMessagePolicy {
         boolean localTerminalOn = webTerminalEnabled.getAsBoolean();
         boolean extTerminalOn = externalWebTerminalEnabled.getAsBoolean();
         boolean extUserShellOn = externalUserShellEnabled.getAsBoolean();
-        boolean externalPlacement = externalBindingPlacement.test(session);
-        Boolean terminal = (localTerminalOn || extTerminalOn)
-                ? shellAllowed && (externalPlacement ? extTerminalOn : localTerminalOn)
-                        && terminalPlacementCapable.test(session)
-                : null;
-        Boolean userShell = (localTerminalOn || extUserShellOn)
-                ? shellAllowed && ((localTerminalOn && !externalPlacement && terminalPlacementCapable.test(session))
-                        || (extUserShellOn && externalUserShellPlacementCapable.test(session)))
-                : null;
+        boolean terminalOn = localTerminalOn || extTerminalOn;
+        boolean userShellOn = localTerminalOn || extUserShellOn;
+        Boolean terminal = terminalOn ? false : null;
+        Boolean userShell = userShellOn ? false : null;
+        if (shellAllowed && (terminalOn || userShellOn)) {
+            boolean externalPlacement = externalBindingPlacement.test(session);
+            Boolean terminalCapable = null;
+            if (terminalOn && (externalPlacement ? extTerminalOn : localTerminalOn)) {
+                terminalCapable = terminalPlacementCapable.test(session);
+                terminal = terminalCapable;
+            }
+            if (userShellOn) {
+                boolean localShell = localTerminalOn && !externalPlacement;
+                if (localShell && terminalCapable == null) {
+                    terminalCapable = terminalPlacementCapable.test(session);
+                }
+                userShell = (localShell && Boolean.TRUE.equals(terminalCapable))
+                        || (extUserShellOn && externalUserShellPlacementCapable.test(session));
+            }
+        }
         return new WebShellSession(
                 session.sessionId(),
                 session.title(),

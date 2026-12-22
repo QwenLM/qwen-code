@@ -34,6 +34,9 @@ import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class ManagedAgentSessionCapabilitiesTest {
@@ -312,6 +315,12 @@ class ManagedAgentSessionCapabilitiesTest {
         var disabled = service.getWebShellSession("tenant", "actor", "session").capabilities();
         assertThat(disabled.terminal()).isNull();
         assertThat(disabled.userShell()).isNull();
+        // With all terminal switches off, neither a single session nor a list
+        // page may query the placement type or capability predicates per row.
+        service.listWebShellSessions("tenant", "actor", null, 10);
+        verify(resolver, never()).isExternalBinding(any());
+        verify(resolver, never()).terminalCapable(any());
+        verify(resolver, never()).externalUserShellCapable(any());
 
         when(brokerSettings.isWebTerminal()).thenReturn(!external);
         when(brokerSettings.isExternalUserShell()).thenReturn(external);
@@ -322,6 +331,8 @@ class ManagedAgentSessionCapabilitiesTest {
             assertThat(json.path("userShell").booleanValue()).isTrue();
         } else {
             assertThat(enabled.terminal()).isTrue();
+            // Local terminal + userShell share the single capability read.
+            verify(resolver, times(1)).terminalCapable(session);
         }
         assertThat(enabled.userShell()).isTrue();
 

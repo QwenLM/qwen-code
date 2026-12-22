@@ -533,6 +533,13 @@ public final class JdbcRuntimeBindingRepository
     }
 
     @Override
+    public List<RuntimeBindingRecord> findActiveByStorage(String tenantId, String storageId,
+            String afterBindingId, int limit) {
+        return JdbcActiveBindingQuery.findActiveByStorage(dataSource, tenantId, storageId,
+                afterBindingId, limit, this::mapBinding);
+    }
+
+    @Override
     public Optional<RuntimeBindingRecord> findActiveByLeaseId(String tenantId, String storageId, String leaseId) {
         if (tenantId == null || storageId == null || leaseId == null) {
             return Optional.empty();
@@ -1445,7 +1452,7 @@ public final class JdbcRuntimeBindingRepository
                 if (!result.next()) {
                     return null;
                 }
-                RuntimeScope scope = mapScope(result);
+                RuntimeScope scope = JdbcActiveBindingQuery.mapScope(result);
                 RuntimeProvisionRequest request = new RuntimeProvisionRequest(
                         scope, result.getString("isolation_key"),
                         result.getString("provisioner_kind"),
@@ -1793,7 +1800,7 @@ public final class JdbcRuntimeBindingRepository
 
     private RuntimeBindingRecord mapBinding(ResultSet result)
             throws SQLException {
-        RuntimeScope scope = mapScope(result);
+        RuntimeScope scope = JdbcActiveBindingQuery.mapScope(result);
         RuntimeProvisionRequest request = new RuntimeProvisionRequest(scope,
                 result.getString("isolation_key"),
                 result.getString("provisioner_kind"),
@@ -1916,16 +1923,6 @@ public final class JdbcRuntimeBindingRepository
         }
         return new RuntimeLease(runtimeInstanceId, URI.create(endpoint),
                 token, leaseId, ((Number) epoch).longValue());
-    }
-
-    private static RuntimeScope mapScope(ResultSet result)
-            throws SQLException {
-        return new RuntimeScope(result.getString("tenant_id"),
-                result.getString("workspace_id"),
-                result.getString("workspace_generation"),
-                result.getString("canonical_cwd"),
-                result.getString("capability_digest"),
-                result.getString("isolation_class"));
     }
 
     private static String seedContext(String bindingId) { return "runtime-provision-seed:" + JdbcRepositorySupport.valueKey(bindingId); }

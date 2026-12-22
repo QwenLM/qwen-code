@@ -81,7 +81,13 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (tenantId == null || sessionId == null || workspaceId == null || storageId == null) {
             return false;
         }
-        for (RuntimeBindingRecord binding : findCandidates(tenantId, sessionId, workspaceId, storageId)) {
+        CandidateScan scan = findCandidates(tenantId, sessionId, workspaceId, storageId);
+        if (!scan.complete()) {
+            // Cannot prove absence while the bounded scan is capped: advertise
+            // the recovery action and let confirm re-run the enumeration.
+            return true;
+        }
+        for (RuntimeBindingRecord binding : scan.candidates()) {
             if ((binding.getState() == RuntimeBindingRecord.State.READY
                     || binding.getState() == RuntimeBindingRecord.State.RECOVERY_BLOCKED
                     || binding.getState() == RuntimeBindingRecord.State.LOST)
@@ -105,8 +111,14 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         if (tenantId == null || sessionId == null || workspaceId == null || storageId == null) {
             return List.of();
         }
+        CandidateScan scan = findCandidates(tenantId, sessionId, workspaceId, storageId);
+        if (!scan.complete()) {
+            // Never persist an empty "already_clear" result for an enumeration
+            // that could not prove it saw every active binding.
+            throw incompleteScan();
+        }
         List<BindingTarget> targets = new ArrayList<>();
-        for (RuntimeBindingRecord candidate : findCandidates(tenantId, sessionId, workspaceId, storageId)) {
+        for (RuntimeBindingRecord candidate : scan.candidates()) {
             if (candidate.getState() == RuntimeBindingRecord.State.RELEASED
                     || candidate.getState() == RuntimeBindingRecord.State.FAILED) {
                 continue;
@@ -271,27 +283,37 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
         return current;
     }
 
-    private List<RuntimeBindingRecord> findCandidates(String tenantId, String sessionId,
+    private CandidateScan findCandidates(String tenantId, String sessionId,
             String workspaceId, String storageId) {
         Map<String, RuntimeBindingRecord> matched = new LinkedHashMap<>();
-        collectMatching(matched, bindingRepository.findByHarnessSession(tenantId, sessionId, null, PAGE_SIZE),
-                tenantId, sessionId, workspaceId, storageId);
         String cursor = null;
+        boolean complete = false;
         for (int page = 0; page < MAX_PAGES; page++) {
-            List<RuntimeBindingRecord> batch = bindingRepository.findByStorage(
+            List<RuntimeBindingRecord> batch = bindingRepository.findActiveByStorage(
                     tenantId, storageId, cursor, PAGE_SIZE);
-            if (batch.isEmpty()) {
+            if (batch == null || batch.isEmpty()) {
+                complete = true;
                 break;
             }
             collectMatching(matched, batch, tenantId, sessionId, workspaceId, storageId);
             if (batch.size() < PAGE_SIZE) {
+                complete = true;
                 break;
             }
             cursor = batch.get(batch.size() - 1).getBindingId();
         }
+        if (!complete) {
+            // One bounded probe decides whether the last full page was the end.
+            List<RuntimeBindingRecord> probe = bindingRepository.findActiveByStorage(
+                    tenantId, storageId, cursor, 1);
+            complete = probe == null || probe.isEmpty();
+        }
         List<RuntimeBindingRecord> ordered = new ArrayList<>(matched.values());
         ordered.sort(Comparator.comparing(RuntimeBindingRecord::getBindingId));
-        return ordered;
+        return new CandidateScan(List.copyOf(ordered), complete);
+    }
+
+    private record CandidateScan(List<RuntimeBindingRecord> candidates, boolean complete) {
     }
 
     private static void collectMatching(Map<String, RuntimeBindingRecord> target,
@@ -362,5 +384,10 @@ public final class RuntimeOwnerLossDeclaration implements ExternalOwnerLossDecla
     private static RuntimeBrokerException busy() {
         return new RuntimeBrokerException(503, "runtime_broker_busy",
                 "External Workspace binding is busy; retry shortly.", true);
+    }
+
+    private static RuntimeBrokerException incompleteScan() {
+        return new RuntimeBrokerException(503, "runtime_broker_busy",
+                "External Workspace bindings could not be fully enumerated; retry shortly.", true);
     }
 }

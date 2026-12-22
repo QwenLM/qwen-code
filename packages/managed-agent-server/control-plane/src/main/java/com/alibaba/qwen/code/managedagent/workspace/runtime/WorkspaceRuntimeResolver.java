@@ -11,6 +11,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -247,7 +248,7 @@ public final class WorkspaceRuntimeResolver {
                 return externalRegistrations != null
                         && externalRegistrations.find(session.tenantId(), binding.getStorageId()).isPresent();
             }
-            var latest = latestReadyBinding(repository, session);
+            var latest = latestExternalBinding(repository, session);
             return latest != null
                     && RuntimeProviderKinds.EXTERNAL_WORKSPACE.equals(
                             latest.getRequest().getProvisionerKind())
@@ -286,10 +287,52 @@ public final class WorkspaceRuntimeResolver {
         if (repository == null || session.workspace() == null) {
             return false;
         }
-        var latest = latestReadyBinding(repository, session);
+        var latest = latestExternalBinding(repository, session);
         return latest != null && latest.getLease() != null
                 && WorkspaceTerminalRelayService.isExternalUserShellDigest(
                         latest.getRequest().getScope().getCapabilityDigest());
+    }
+
+    /**
+     * Resolves the newest READY external binding for a Session. Session-isolated
+     * bindings scan by harness Session; shared Workspace-isolated bindings have
+     * no isolation key and are located by the exact request the Session
+     * resolves to, mirroring the relay's admission lookup.
+     */
+    private RuntimeBindingRecord latestExternalBinding(
+            RuntimeBindingRepository repository, SessionRecord session) {
+        ContextBinding binding = session.workspace();
+        if (binding == null) {
+            return null;
+        }
+        try {
+            var registered = externalRegistrations == null ? null
+                    : externalRegistrations.find(session.tenantId(), binding.getStorageId())
+                            .orElse(null);
+            if (registered != null
+                    && binding.getWorkspaceId().equals(registered.tenantWorkspaceId())
+                    && "workspace".equals(externalIsolationClass(registered))) {
+                boolean executable = WorkspaceToolProfiles.isPublicShell(session.toolProfile());
+                RuntimeScope scope = new RuntimeScope(session.tenantId(),
+                        binding.getWorkspaceId(),
+                        Long.toString(binding.getWorkspaceGeneration()),
+                        registered.mountRoot(),
+                        executable ? ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST
+                                : externalDigest(session.toolProfile()),
+                        "workspace");
+                RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                        scope, null, RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                        scope.getWorkspaceId());
+                RuntimeBindingRecord latest = repository.findLatestForRequest(request);
+                return latest != null
+                        && latest.getState() == RuntimeBindingRecord.State.READY
+                        && !latest.isDrainRequested()
+                        && request.equals(latest.getRequest()) ? latest : null;
+            }
+        } catch (RuntimeException error) {
+            return null;
+        }
+        return latestReadyBinding(repository, session);
     }
 
     private static RuntimeBindingRecord latestReadyBinding(

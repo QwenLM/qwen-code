@@ -28,12 +28,14 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeLease;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionSeed;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
+import com.alibaba.qwen.code.runtimebroker.RuntimeRequestKeys;
 import com.alibaba.qwen.code.runtimebroker.RuntimeResourceHandle;
 import com.alibaba.qwen.code.runtimebroker.RuntimeScope;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.WorkspaceAccess;
 import com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeOwnerLossDeclaration;
@@ -71,6 +73,7 @@ import java.security.Principal;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -79,6 +82,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -840,6 +844,145 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 .satisfies(ex -> assertThat(((RuntimeBrokerException) ex).getStatusCode()).isEqualTo(409));
     }
 
+    @Test
+    void ownerRecoveryScanFindsWorkspaceScopedReadyBindingBeyondReleasedHistory() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String wsId = "ws-scan-" + UUID.randomUUID().toString().substring(0, 8);
+        String mountRoot = "/shared/" + wsId;
+        registrations.registerExternalStorage(tenant, "idem-scan-" + wsId,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + wsId, 1L),
+                        new StorageAlias(wsId, mountRoot, mountRoot, "workspace", "alice", Boolean.TRUE)));
+        materializations.materialize(tenant, wsId, "Scan History", "alice",
+                "idem-scan-mat-" + wsId, List.of());
+        String sessionId = insertExternalSession(tenant, wsId, "alice", WorkspaceToolProfiles.SHELL);
+        RuntimeBindingRecord ready = insertReadySharedExternalBinding(tenant, wsId, mountRoot,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        assertThat(ready.getBindingId()).isGreaterThan("0-1999");
+
+        // Seed 2,000 terminal (RELEASED) generations that sort before the READY
+        // generation: the old storage scan stopped after 20 pages and reported
+        // "already_clear" while the READY binding still held the slot.
+        List<Object[]> released = new ArrayList<>();
+        for (int i = 0; i < 2000; i++) {
+            String id = String.format("0-%04d", i);
+            String historyCwd = mountRoot + "/history-" + i;
+            RuntimeScope historyScope = new RuntimeScope(tenant, wsId, "1", historyCwd,
+                    ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "workspace");
+            RuntimeProvisionRequest historyRequest = new RuntimeProvisionRequest(
+                    historyScope, null, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId);
+            released.add(new Object[]{id,
+                    RuntimeRequestKeys.requestKey(historyRequest),
+                    RuntimeRequestKeys.scopeKey(historyScope),
+                    tenant, wsId, historyCwd, wsId});
+        }
+        jdbc.batchUpdate(
+                "INSERT INTO ma_runtime_binding (binding_id, request_id, scope_id, tenant_id,"
+                        + " workspace_id, workspace_generation, canonical_cwd, capability_digest,"
+                        + " isolation_class, provisioner_kind, storage_id, runtime_generation,"
+                        + " binding_state, attestation_generation, is_drain_requested,"
+                        + " operation_generation, record_version, last_active_at)"
+                        + " VALUES (?, ?, ?, ?, ?, '1', ?, '"
+                        + ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST + "',"
+                        + " 'workspace', '" + RuntimeProviderKinds.EXTERNAL_WORKSPACE + "', ?, 1,"
+                        + " 'RELEASED', 0, FALSE, 0, 0, 1000)",
+                released);
+
+        assertThat(ownerLossDeclarer.findTargets(tenant, sessionId, wsId, wsId))
+                .containsExactly(new ExternalOwnerLossDeclarer.BindingTarget(
+                        ready.getBindingId(), ready.getGeneration()));
+        assertThat(ownerLossDeclarer.hasRecoverableExternalBinding(tenant, sessionId, wsId, wsId)).isTrue();
+
+        mvc.perform(post("/v1/agents/sessions/{id}/recovery/confirm-reattach", sessionId)
+                        .header(TenantContextFilter.HEADER, tenant)
+                        .header("Idempotency-Key", "scan-key-1")
+                        .principal(actor(tenant, "alice"))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"device reset\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.state").value("reattached"))
+                .andExpect(jsonPath("$.clearedBindingIds[0]").value(ready.getBindingId()));
+        assertThat(bindingRepository.findById(ready.getBindingId()).getState())
+                .isEqualTo(RuntimeBindingRecord.State.RELEASED);
+    }
+
+    @Test
+    void ownerRecoveryScanFailsRetryablyWhenActiveEnumerationExceedsItsPageCap() {
+        RuntimeBindingRepository stub = mock(RuntimeBindingRepository.class);
+        List<RuntimeBindingRecord> fullPage = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            RuntimeBindingRecord row = mock(RuntimeBindingRecord.class);
+            when(row.getBindingId()).thenReturn(String.format("cap-%04d", i));
+            when(row.getRequest()).thenReturn(null);
+            fullPage.add(row);
+        }
+        when(stub.findActiveByStorage(anyString(), anyString(), any(), anyInt()))
+                .thenReturn(fullPage);
+        RuntimeOwnerLossDeclaration declarer = new RuntimeOwnerLossDeclaration(stub,
+                mock(RuntimeSessionRepository.class), mock(ToolExecutionRepository.class),
+                mock(RuntimeProvisioner.class), lost -> {},
+                "broker-cap", Duration.ofSeconds(30), Clock.systemUTC());
+
+        assertThatThrownBy(() -> declarer.findTargets("tenant", "session", "ws", "ws"))
+                .isInstanceOf(RuntimeBrokerException.class)
+                .satisfies(ex -> {
+                    RuntimeBrokerException rbe = (RuntimeBrokerException) ex;
+                    assertThat(rbe.getStatusCode()).isEqualTo(503);
+                    assertThat(rbe.getCode()).isEqualTo("runtime_broker_busy");
+                    assertThat(rbe.isRetryable()).isTrue();
+                });
+        // The capability hint is fail-safe: unknown is advertised, never hidden.
+        assertThat(declarer.hasRecoverableExternalBinding("tenant", "session", "ws", "ws")).isTrue();
+        verify(stub, never()).findByStorage(anyString(), anyString(), any(), anyInt());
+        verify(stub, never()).findByHarnessSession(anyString(), anyString(), any(), anyInt());
+    }
+
+    @Test
+    void sharedWorkspaceDeveloperBindingAdvertisesTerminalHintWhileFilesOnlyStaysFalse() {
+        String tenant = UUID.randomUUID().toString();
+        String devWs = "ws-shared-dev-" + UUID.randomUUID().toString().substring(0, 8);
+        String devMount = "/shared/" + devWs;
+        registrations.registerExternalStorage(tenant, "idem-shared-" + devWs,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + devWs, 1L),
+                        new StorageAlias(devWs, devMount, devMount, "workspace")));
+        materializations.materialize(tenant, devWs, "Shared Developer", "alice",
+                "idem-shared-mat-" + devWs, List.of());
+        insertReadySharedExternalBinding(tenant, devWs, devMount,
+                ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST);
+        ContextBinding devBinding = new ContextBinding(tenant, devWs, 1, devWs, ".",
+                WorkspaceExecutionProfile.CONFIG_REF, 1);
+        SessionRecord devSession = new SessionRecord(tenant, "sess-dev-" + devWs, "qwen-code", "1",
+                "Shared Developer", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                devBinding, "default", WorkspaceToolProfiles.SHELL, null, 1);
+        assertThat(resolver.isExternalBinding(devBinding)).isTrue();
+        assertThat(resolver.terminalCapable(devSession)).isTrue();
+        assertThat(resolver.externalUserShellCapable(devSession)).isTrue();
+
+        String filesWs = "ws-shared-files-" + UUID.randomUUID().toString().substring(0, 8);
+        String filesMount = "/shared/" + filesWs;
+        registrations.registerExternalStorage(tenant, "idem-shared-" + filesWs,
+                new ExternalStorageRegistration(
+                        new ExternalStorageIdentity("worker-gateway", "pk-" + filesWs, 1L),
+                        new StorageAlias(filesWs, filesMount, filesMount, "workspace")));
+        materializations.materialize(tenant, filesWs, "Shared Files", "alice",
+                "idem-shared-mat-" + filesWs, List.of());
+        insertReadySharedExternalBinding(tenant, filesWs, filesMount,
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+        ContextBinding filesBinding = new ContextBinding(tenant, filesWs, 1, filesWs, ".",
+                WorkspaceExecutionProfile.CONFIG_REF, 1);
+        SessionRecord filesSession = new SessionRecord(tenant, "sess-files-" + filesWs, "qwen-code", "1",
+                "Shared Files", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                filesBinding, "default", WorkspaceToolProfiles.EXTERNAL_FILES, null, 1);
+        assertThat(resolver.terminalCapable(filesSession)).isFalse();
+        assertThat(resolver.externalUserShellCapable(filesSession)).isFalse();
+        SessionRecord developerOnFiles = new SessionRecord(tenant, "sess-dev-files-" + filesWs, "qwen-code", "1",
+                "Dev on Files", "ACTIVE", null, null, 0, 0, 0, 1, 1, null, 1,
+                filesBinding, "default", WorkspaceToolProfiles.SHELL, null, 1);
+        assertThat(resolver.terminalCapable(developerOnFiles)).isFalse();
+        assertThat(resolver.externalUserShellCapable(developerOnFiles)).isFalse();
+    }
+
     private String insertExternalSession(String tenant, String wsId, String owner, String toolProfile) {
         String sessionId = "sess-" + UUID.randomUUID().toString().substring(0, 12);
         String contextConfigRef = "sha256:" + DigestUtils.sha256Hex(
@@ -871,6 +1014,19 @@ class ExternalWorkspaceCompanionIntegrationTest {
                 ManagedExtensionExecutionProfile.DEVELOPER_CAPABILITY_DIGEST, "session");
         RuntimeProvisionRequest request = new RuntimeProvisionRequest(
                 scope, sessionId, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId);
+        return attestReadyBinding(request, wsId);
+    }
+
+    private RuntimeBindingRecord insertReadySharedExternalBinding(String tenant, String wsId,
+            String mountRoot, String capabilityDigest) {
+        RuntimeScope scope = new RuntimeScope(
+                tenant, wsId, "1", mountRoot, capabilityDigest, "workspace");
+        RuntimeProvisionRequest request = new RuntimeProvisionRequest(
+                scope, null, RuntimeProviderKinds.EXTERNAL_WORKSPACE, wsId);
+        return attestReadyBinding(request, wsId);
+    }
+
+    private RuntimeBindingRecord attestReadyBinding(RuntimeProvisionRequest request, String wsId) {
         RuntimeBindingRecord created = bindingRepository.findOrCreate(request);
         RuntimeBindingRecord claimed = bindingRepository.claimOperation(
                 created.getBindingId(), "test-owner", java.time.Duration.ofSeconds(30));
