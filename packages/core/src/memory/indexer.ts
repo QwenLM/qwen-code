@@ -57,11 +57,13 @@ import {
 } from './project-commit.js';
 
 const MAX_INDEX_FIELD_CHARS = 120;
-// The description is the only optional part of an entry, so it absorbs all the
-// shortening. A hook that would have to be CUT below this length is not worth
-// the bytes it costs, so the entry is then emitted without one — but a hook
-// that fits whole in the leftover room is kept however small that room is.
+// Reserve a useful hook or the entire description when it is shorter.
 const MIN_INDEX_HOOK_CHARS = 24;
+const INDEX_LINK_AFFIX_CHARS = '- []()'.length;
+
+// Standalone formatters historically keep the entire sanitized title, even
+// for links longer than a line. Disk writers share a stricter display budget.
+type TitlePolicy = 'preserve' | 'fit';
 
 /**
  * Shorten an already-sanitized field to `limit`, preferring a word boundary.
@@ -193,29 +195,23 @@ function encodeIndexPathTarget(value: string): string {
   return out;
 }
 
-/**
- * Render one index entry. The link is built first and never shortened, because
- * it is the entry's only functional part; the description takes whatever room
- * the link leaves, and is dropped entirely when that room is too small to be
- * useful. An entry whose link alone exceeds {@link MAX_INDEX_LINE_CHARS} is
- * therefore allowed to run long — a resolving long link beats a short dead one.
- * Grouped siblings reserve their space before the description is rendered;
- * targets that do not fit are dropped whole, never sliced.
- */
+/** Budget display text only. A shortened destination would be a dead link. */
 function docIndexLine(
   doc: ScannedAutoMemoryDocument,
   others: ScannedAutoMemoryDocument[] = [],
+  titlePolicy: TitlePolicy = 'preserve',
 ): string {
   const title = sanitizeIndexField(doc.title) || doc.type;
-  const link = `- [${title}](${encodeIndexPathTarget(doc.relativePath)})`;
+  const target = encodeIndexPathTarget(doc.relativePath);
+  const description = sanitizeIndexField(doc.description) || doc.type;
+  const titleBudget =
+    MAX_INDEX_LINE_CHARS - INDEX_LINK_AFFIX_CHARS - target.length;
+  // Keep any previously visible sibling links before allocating hook space.
   let also = '';
   for (const other of others) {
-    const target = encodeIndexPathTarget(other.relativePath);
-    const next = also ? `${also}, ${target}` : target;
-    if (
-      link.length + INDEX_ALSO_OPEN.length + next.length + 1 >
-      MAX_INDEX_LINE_CHARS
-    ) {
+    const sibling = encodeIndexPathTarget(other.relativePath);
+    const next = also ? `${also}, ${sibling}` : sibling;
+    if (title.length + INDEX_ALSO_OPEN.length + next.length + 1 > titleBudget) {
       // Drop THIS sibling whole and keep measuring the rest: a later, shorter
       // target may still fit, and a grouped member has no index line of its
       // own — skipping the rest here would hide it from the index entirely.
@@ -224,12 +220,28 @@ function docIndexLine(
     also = next;
   }
   const suffix = also ? `${INDEX_ALSO_OPEN}${also})` : '';
+  let label = title;
+  if (titlePolicy === 'fit') {
+    const budget = titleBudget - suffix.length;
+    const hookCost =
+      INDEX_HOOK_SEPARATOR.length +
+      Math.min(description.length, MIN_INDEX_HOOK_CHARS);
+    // Keep a readable label before reserving a hook. An exceptionally long
+    // target can still overflow the line on its own.
+    const limit =
+      budget - hookCost >= Math.min(title.length, doc.type.length)
+        ? budget - hookCost
+        : budget > 0
+          ? budget
+          : doc.type.length;
+    label = truncateIndexField(title, limit);
+  }
+  const link = `- [${label}](${target})`;
   const room =
     MAX_INDEX_LINE_CHARS -
     link.length -
     suffix.length -
     INDEX_HOOK_SEPARATOR.length;
-  const description = sanitizeIndexField(doc.description) || doc.type;
   // A hook that FITS whole costs nothing beyond its bytes — keep it. Drop the
   // hook only when it would have to be CUT below MIN_INDEX_HOOK_CHARS.
   if (description.length > room && room < MIN_INDEX_HOOK_CHARS) {
@@ -451,6 +463,7 @@ export function buildManagedAutoMemoryIndexDetailed(
   omitted: readonly ScannedAutoMemoryDocument[] = [],
   includeNoticeInBudget = false,
   skipped: readonly SkippedAutoMemoryDocument[] = [],
+  titlePolicy: TitlePolicy = 'preserve',
 ): ManagedAutoMemoryIndexBuildResult {
   const ordered = [...docs].sort(
     (a, b) =>
@@ -458,7 +471,7 @@ export function buildManagedAutoMemoryIndexDetailed(
   );
   const firstImported = ordered.findIndex(isImportedMemoryDocument);
   const assembled = assembleIndexDetailed(
-    ordered.map((doc) => docIndexLine(doc)),
+    ordered.map((doc) => docIndexLine(doc, [], titlePolicy)),
     describeScanOmissions(ordered, omitted),
     omitted.length,
     firstImported < 0 ? 0 : firstImported,
@@ -485,12 +498,14 @@ export function buildManagedAutoMemoryIndex(
   omitted: readonly ScannedAutoMemoryDocument[] = [],
   includeNoticeInBudget = false,
   skipped: readonly SkippedAutoMemoryDocument[] = [],
+  titlePolicy: TitlePolicy = 'preserve',
 ): string {
   return buildManagedAutoMemoryIndexDetailed(
     docs,
     omitted,
     includeNoticeInBudget,
     skipped,
+    titlePolicy,
   ).content;
 }
 
@@ -553,10 +568,11 @@ export function buildTeamAutoMemoryIndex(
   docs: ScannedAutoMemoryDocument[],
   omitted: readonly ScannedAutoMemoryDocument[] = [],
   skipped: readonly SkippedAutoMemoryDocument[] = [],
+  titlePolicy: TitlePolicy = 'preserve',
 ): string {
   return assembleIndex(
     groupTeamDocsByDescription(docs).map(({ primary, others }) =>
-      docIndexLine(primary, others),
+      docIndexLine(primary, others, titlePolicy),
     ),
     describeScanOmissions(docs, omitted),
     omitted.length,
@@ -599,6 +615,7 @@ export async function rebuildProjectMemoryIndexLocked(
       omitted,
       true,
       skipped,
+      'fit',
     );
     await atomicWriteFile(
       path.join(root, AUTO_MEMORY_INDEX_FILENAME),
@@ -659,6 +676,7 @@ export async function rebuildAutoMemoryIndexAtRoot(
     omitted,
     false,
     skipped,
+    'fit',
   );
   await atomicWriteFile(path.join(root, AUTO_MEMORY_INDEX_FILENAME), content, {
     encoding: 'utf-8',
@@ -684,6 +702,7 @@ export async function rebuildUserAutoMemoryIndex(): Promise<string> {
     omitted,
     false,
     skipped,
+    'fit',
   );
   await atomicWriteFile(getUserAutoMemoryIndexPath(), content, {
     encoding: 'utf-8',
@@ -770,7 +789,7 @@ export async function rebuildTeamAutoMemoryIndex(
         ? 1
         : 0,
   );
-  const content = buildTeamAutoMemoryIndex(ordered, omitted, skipped);
+  const content = buildTeamAutoMemoryIndex(ordered, omitted, skipped, 'fit');
   const indexPath = getTeamAutoMemoryIndexPath(projectRoot);
   // Skip a byte-identical rewrite: regenerating MEMORY.md every run would churn
   // its mtime and produce no-op commits that ping-pong between collaborators.
