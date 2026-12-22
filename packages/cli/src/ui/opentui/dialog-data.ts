@@ -25,6 +25,7 @@ import {
   buildModelIdContext,
   resolveModelId,
 } from '@qwen-code/qwen-code-core/utils/modelId.js';
+import { isSubscriptionSceneModel } from '../../utils/refresh-subscription-catalog.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { subscriptionErrorMessage } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import {
@@ -53,6 +54,7 @@ import {
   matchesAnyServerPattern,
 } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
 import { isImageCapable } from '@qwen-code/qwen-code-core/services/visionBridge/vision-bridge-service.js';
+import { listVideoGenerationModels } from '@qwen-code/qwen-code-core/models/video-generation-capability.js';
 import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
 import { logModelSlashCommand } from '@qwen-code/qwen-code-core/telemetry/loggers.js';
 import {
@@ -76,7 +78,11 @@ import { SettingScope } from '../../config/settings.js';
 import type { LoadedSettings } from '../../config/settings.js';
 import { loadMcpApprovals } from '../../config/mcpApprovals.js';
 import { getDisplayMcpServerConfig } from '../../config/mcpServers.js';
-import { getPersistScopeForModelSelection } from '../../config/modelProvidersScope.js';
+import {
+  applyGenerationModel,
+  encodeGenerationModelSelector,
+  resolveModelPersistScope,
+} from '../models/model-selection.js';
 import { switchPrimaryModel } from '../models/primary-model-switch.js';
 import { t } from '../../i18n/index.js';
 import { extensionComponentsSummary } from '../../services/extension-components-summary.js';
@@ -140,7 +146,13 @@ export function buildModelEntries(
   mode: ModelDialogMode,
   subscriptionSignedIn?: boolean,
 ): OpenTuiModelEntry[] {
-  const allModels = config?.getAllConfiguredModels?.() ?? [];
+  const allModels: ReturnType<Config['getAllConfiguredModels']> =
+    config && mode === 'video'
+      ? listVideoGenerationModels(
+          config.getModelProvidersConfig(),
+          config.getProviderProtocolConfig(),
+        )
+      : (config?.getAllConfiguredModels?.() ?? []);
   const authType = config?.getAuthType?.();
   const scene = mode === 'primary' || mode === 'advisor' ? undefined : mode;
   const entries: OpenTuiModelEntry[] =
@@ -157,17 +169,7 @@ export function buildModelEntries(
         ]
       : [];
   for (const model of allModels) {
-    if (model.authType === AuthType.QWEN_SUBSCRIPTION) {
-      const discovered = config?.getSubscriptionModelIds?.(scene);
-      if (discovered && !discovered.includes(model.id)) continue;
-    }
-    if (
-      model.authType === AuthType.QWEN_SUBSCRIPTION &&
-      (scene
-        ? !model.subscriptionScenes?.includes(scene)
-        : model.subscriptionChatModel === false)
-    )
-      continue;
+    if (!isSubscriptionSceneModel(model, scene, config ?? undefined)) continue;
     if (
       mode === 'advisor' &&
       (!isAdvisorModelEligible(model, true) ||
@@ -267,19 +269,7 @@ export function buildModelEntries(
     : visibleEntries;
 }
 
-/** Parity of ModelDialog's `resolvePersistScope`. */
-export function resolveModelPersistScope(
-  settings: LoadedSettings,
-  persistScope?: 'workspace' | 'user',
-): SettingScope {
-  // Workspace settings are ignored when untrusted, so fall back to user scope.
-  if (persistScope === 'workspace' && !settings.isTrusted) {
-    return SettingScope.User;
-  }
-  if (persistScope === 'workspace') return SettingScope.Workspace;
-  if (persistScope === 'user') return SettingScope.User;
-  return getPersistScopeForModelSelection(settings);
-}
+export { resolveModelPersistScope };
 
 /**
  * Parity of `shareableAuxSelector` in ModelDialog.tsx: workspace settings are
@@ -380,7 +370,9 @@ export function computeModelDialogInitialKey(params: {
           ? settings.merged.visionModel
           : mode === 'compaction'
             ? settings.merged.compactionModel
-            : settings.merged.imageModel;
+            : mode === 'video'
+              ? settings.merged.videoModel
+              : settings.merged.imageModel;
   if (typeof rawSetting !== 'string' || !rawSetting.trim()) return undefined;
   const trimmed = rawSetting.trim();
   if (byKey.has(trimmed)) return trimmed;
@@ -614,17 +606,30 @@ export async function applyModelSelection(
     };
   }
 
-  if (mode === 'image') {
+  if (mode === 'video' || mode === 'image') {
     if (!selectedEntry || !config) {
-      return { ok: false, error: t('Selected image model is unavailable.') };
+      return {
+        ok: false,
+        error: t(
+          mode === 'video'
+            ? 'Selected video model is unavailable.'
+            : 'Selected image model is unavailable.',
+        ),
+      };
     }
-    const imageModel =
-      selectedEntry.authType === AuthType.QWEN_SUBSCRIPTION
-        ? `${AuthType.QWEN_SUBSCRIPTION}:${selectedEntry.modelId}`
-        : encodeVisionModelSelector(selectionKey);
-    const imageModelDisplay =
-      parseVisionModelSetting(imageModel)?.selector ?? imageModel;
-    if (!config.resolveImageGenerationModel?.(imageModel)) {
+    const value = encodeGenerationModelSelector(selectionKey);
+    const scope = resolveModelPersistScope(settings, persistScope);
+    if (mode === 'video') {
+      if (!config.resolveVideoGenerationModel(value))
+        return { ok: false, error: t('Selected video model is unavailable.') };
+      await applyGenerationModel(settings, config, scope, 'videoModel', value);
+      return {
+        ok: true,
+        message: t('Video Model') + ': ' + selectedEntry.modelId + scopeSuffix,
+      };
+    }
+    const imageModelDisplay = parseVisionModelSetting(value)?.selector ?? value;
+    if (!config.resolveImageGenerationModel?.(value)) {
       return {
         ok: false,
         error: t(
@@ -633,11 +638,10 @@ export async function applyModelSelection(
         ),
       };
     }
-    const scope = resolveModelPersistScope(settings, persistScope);
-    prepareSubscriptionModelPersistence(settings, config, imageModel, scope);
-    await config.setImageModel(imageModel);
-    if (config) persistSubscriptionModel(settings, config, imageModel, scope);
-    settings.setValue(scope, 'imageModel', imageModel);
+    prepareSubscriptionModelPersistence(settings, config, value, scope);
+    await config.setImageModel(value);
+    persistSubscriptionModel(settings, config, value, scope);
+    settings.setValue(scope, 'imageModel', value);
     return {
       ok: true,
       message: `${t('Image Model')}: ${imageModelDisplay}${scopeSuffix}`,

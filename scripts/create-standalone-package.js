@@ -180,7 +180,7 @@ const OPENTUI_NOTICE_FILE_RE = /^(?:LICENSE|AUTHORS|PATENTS)(?:[-.].*)?$/;
 const RELATIVE_JS_SPECIFIER_RE =
   /(?:(?:from|import)\s*["']|(?:import|require)\s*\(\s*["']|new\s+URL\s*\(\s*["'])(\.[^"']+\.[cm]?js)["']/g;
 const DYNAMIC_CHUNK_IMPORT_RE =
-  /\b(?:import|require)\s*\((?!\s*["'][^"']+["']\s*\))[^)]*chunks[/\\]/;
+  /\b(?:import|require)\s*\((?!\s*["'][^"']+["']\s*\))(?:\s*["'`]\.\.?\/|[^)]*chunks[/\\])/;
 const AOT_CLI_FORWARDER = `#!/usr/bin/env node
 // Bun AOT preview: the CLI is compiled into ./qwen-aot and CLI-only chunks are pruned.
 import { spawnSync } from 'node:child_process';
@@ -309,7 +309,12 @@ async function main() {
     fs.mkdirSync(packageRoot, { recursive: true });
     fs.mkdirSync(runtimeExtractDir, { recursive: true });
 
-    copyRuntimeAssets(packageRoot, outDir, args.runtime, target);
+    copyRuntimeAssets(
+      packageRoot,
+      outDir,
+      args.runtime,
+      args.bunAot ? target : '',
+    );
     copyTargetVendorBinaries(packageRoot, target);
     copyNativeAddon(packageRoot, target);
     copyClipboardAddon(packageRoot, target, args.nativeModulesDir);
@@ -319,7 +324,12 @@ async function main() {
       copyNodePtyAddon(packageRoot, target, args.nativeModulesDir);
     }
     if (args.runtime === 'bun') {
-      copyOpenTuiAddon(packageRoot, target, args.opentuiModulesDir);
+      copyOpenTuiAddon(
+        packageRoot,
+        target,
+        args.opentuiModulesDir,
+        args.bunAot,
+      );
     }
     extractNodeArchive(nodeArchive, runtimeExtractDir);
     const nodeDir = path.join(packageRoot, 'node');
@@ -562,7 +572,7 @@ function readPackageVersion() {
   return packageJson.version;
 }
 
-function copyRuntimeAssets(packageRoot, outDir, runtime, target = '') {
+function copyRuntimeAssets(packageRoot, outDir, runtime, aotTarget) {
   const libDir = path.join(packageRoot, 'lib');
   const skippedDistEntry = topLevelDistEntryForPath(outDir);
   fs.mkdirSync(libDir, { recursive: true });
@@ -591,7 +601,7 @@ function copyRuntimeAssets(packageRoot, outDir, runtime, target = '') {
       fail(`Unexpected dist asset: ${path.join(distDir, entry)}`);
     }
     // Seatbelt profiles are macOS-only; skip them on Linux and Windows targets.
-    if (!shouldCopyDistEntryForTarget(entry, target)) {
+    if (!shouldCopyDistEntryForTarget(entry, aotTarget)) {
       continue;
     }
     fs.cpSync(path.join(distDir, entry), path.join(libDir, entry), {
@@ -860,7 +870,12 @@ function copyNodePtyAddon(packageRoot, target, nativeModulesDir) {
 // Temporary OpenTUI preview: bundle the target's @opentui platform package(s)
 // into lib/node_modules so the backend's runtime
 // `import('@opentui/core-<platform>-<arch>')` resolves inside the archive.
-function copyOpenTuiAddon(packageRoot, target, opentuiModulesDir) {
+function copyOpenTuiAddon(
+  packageRoot,
+  target,
+  opentuiModulesDir,
+  bunAot = false,
+) {
   const packageNames = TARGET_OPENTUI_PACKAGES.get(target) || [];
   const modulesSrc = path.resolve(
     opentuiModulesDir || path.join(rootDir, 'node_modules'),
@@ -934,6 +949,7 @@ function copyOpenTuiAddon(packageRoot, target, opentuiModulesDir) {
   // notices beside the relocated library. When the asset tree is incomplete
   // (e.g. partial local builds), keep the node_modules fallback intact.
   const assetRootComplete =
+    bunAot &&
     copiedPackages.length > 0 &&
     hasCompleteOpenTuiAssets(assetRoot, copiedPackages);
 

@@ -430,7 +430,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'managed.permissionRules.description':
     'تنتمي القواعد إلى هذه المحادثة. عدّلها أثناء الخمول. للرفض الأولوية، ويتطلب السؤال الصريح موافقتك دائمًا، حتى في وضع YOLO.',
   'managed.permissionRules.syntax':
-    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 32 لكل قائمة و64 إجمالًا.',
+    'قاعدة واحدة في كل سطر: Read أو Bash(git status*) أو WebFetch(domain:example.com) أو mcp__server__tool. قواعد المسارات غير مدعومة. حتى 64 في السماح و32 في كل من السؤال والرفض و64 إجمالًا.',
   'managed.permissionRules.allow': 'سماح',
   'managed.permissionRules.ask': 'السؤال كل مرة',
   'managed.permissionRules.deny': 'رفض',
@@ -3804,6 +3804,15 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'auth.purpose.chat': 'المحادثة',
   'auth.purpose.chatHint':
     'استخدم هذا المزود للمحادثة. يُحتفظ بالنموذج الحالي عندما يكون مضمّنًا في التكوين.',
+  'auth.purpose.video': 'توليد الفيديو',
+  'auth.purpose.videoHint':
+    'اختر بروتوكول الفيديو المتوافق مع عنوان HTTPS هذا.',
+  'auth.videoProtocol': 'بروتوكول الفيديو',
+  'auth.videoBaseUrl.dashscope-video':
+    'أدخل عنوان API الأساسي مثل https://example.com/api/v1. يُضاف مسار video-synthesis تلقائيًا.',
+  'auth.videoBaseUrl.openai-videos':
+    'أدخل عنوان API الأساسي مثل https://example.com/v1 من دون ‎/videos.',
+  'model.setVideo': 'تعيين نموذج الفيديو',
   'auth.purpose.image': 'توليد الصور',
   'auth.purpose.voice': 'نسخ الصوت',
   'auth.purpose.realtime': 'الصوت المباشر',

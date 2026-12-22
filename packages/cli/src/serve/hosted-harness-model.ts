@@ -18,7 +18,17 @@ import {
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
 import type { HostedModelRequest } from './hosted-model-recovery.js';
-import type { HostedModelSelection } from './hosted-model-selection.js';
+import {
+  applyHostedReasoningEffort,
+  HostedReasoningEffortUnsupportedError,
+  isHostedReasoningEffortSupported,
+  type HostedModelSelection,
+} from './hosted-model-selection.js';
+export {
+  applyHostedReasoningEffort,
+  HostedReasoningEffortUnsupportedError,
+  isHostedReasoningEffortSupported,
+};
 import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 import { HOSTED_MODEL_REQUEST_BYTES } from '@qwen-code/qwen-code-core/managed-runtime/hosted-recovery-records.js';
 import { captureManagedContext } from '@qwen-code/qwen-code-core/managed-runtime/managed-context-snapshot.js';
@@ -45,6 +55,11 @@ import {
   addAgentOutputMessageAttributes,
 } from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
+import {
+  setGeneratorReasoningEffort,
+  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { clearReasoningRequestOverrides } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
   ChatRecord,
@@ -578,6 +593,11 @@ export async function runHostedHarnessTextTurn(input: {
       input.publicChildModelRoute.origin ?? input.publicChildModelRoute,
     );
   else if (!sessionModelConfig) await applyHostedModelPin(config, model);
+  const requestedReasoningEffort = sessionModelConfig
+    ? sessionModelConfig.reasoning
+      ? sessionModelConfig.reasoning.effort
+      : undefined
+    : input.modelSelection?.reasoningEffort;
   if (input.publicChildModelRoute?.origin) {
     // Config falls back to its own generator until authentication fills this frame.
     const view = {} as RuntimeContentGeneratorView;
@@ -587,6 +607,7 @@ export async function runHostedHarnessTextTurn(input: {
         config,
         model,
         stopHookBlockingCap,
+        requestedReasoningEffort,
         view,
       ),
     );
@@ -596,6 +617,7 @@ export async function runHostedHarnessTextTurn(input: {
     config,
     model,
     stopHookBlockingCap,
+    requestedReasoningEffort,
   );
 }
 
@@ -604,6 +626,7 @@ async function runPreparedHostedHarnessTextTurn(
   config: Awaited<ReturnType<typeof loadCliConfig>>,
   model: HostedAgentDefinition['model'] | undefined,
   stopHookBlockingCap: number,
+  requestedReasoningEffort?: ReasoningEffort,
   runtimeView?: RuntimeContentGeneratorView,
 ): Promise<HostedHarnessModelResult> {
   const modelRecords = normalizeHostedTurnRecords(
@@ -810,11 +833,33 @@ async function runPreparedHostedHarnessTextTurn(
         route.providerPin
       )
         throw new HostedModelUnavailableError();
+      if (requestedReasoningEffort !== undefined) {
+        if (
+          !isHostedReasoningEffortSupported(
+            config,
+            resolved.contentGeneratorConfig,
+            requestedReasoningEffort,
+          )
+        ) {
+          throw new HostedReasoningEffortUnsupportedError();
+        }
+        clearReasoningRequestOverrides(resolved.contentGeneratorConfig, config);
+        if (
+          !setGeneratorReasoningEffort(
+            resolved.contentGeneratorConfig,
+            requestedReasoningEffort,
+          )
+        ) {
+          throw new HostedReasoningEffortUnsupportedError();
+        }
+      }
       Object.assign(runtimeView!, {
         contentGenerator: resolved.contentGenerator,
         contentGeneratorConfig: resolved.contentGeneratorConfig,
       });
       await config.getLlmClient().initialize(undefined, input.signal);
+    } else if (requestedReasoningEffort !== undefined) {
+      applyHostedReasoningEffort(config, requestedReasoningEffort);
     }
     if (
       input.publicChildModelRoute &&
@@ -1677,7 +1722,7 @@ async function runPreparedHostedHarnessTextTurn(
           !input.hooks &&
           calls.length === 0
         ) {
-          const output = client.getHistory().at(-1);
+          const output = client.getHistoryTail(1)[0];
           if (
             output?.role !== 'model' ||
             !output.parts ||
@@ -1763,7 +1808,7 @@ async function runPreparedHostedHarnessTextTurn(
           text = '';
         }
       }
-      const output = client.getHistory().at(-1);
+      const output = client.getHistoryTail(1)[0];
       if (output?.role !== 'model' || !output.parts)
         throw new Error('Hosted model output is unavailable.');
       const parts = structuredClone(output.parts);
