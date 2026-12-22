@@ -769,13 +769,49 @@ describe('session-list stable persisted page & O(live) overlay', () => {
   });
 
   it.each([
-    { sortBy: 'lastUserPromptAt' as const, view: 'organized' as const },
-    { sortBy: 'lastUserPromptAt' as const, view: undefined },
-    { sortBy: 'recencyAt' as const, view: 'organized' as const },
-    { sortBy: 'recencyAt' as const, view: undefined },
+    {
+      sortBy: 'lastUserPromptAt' as const,
+      view: 'organized' as const,
+      groupByParent: false,
+    },
+    {
+      sortBy: 'lastUserPromptAt' as const,
+      view: 'organized' as const,
+      groupByParent: true,
+    },
+    {
+      sortBy: 'lastUserPromptAt' as const,
+      view: undefined,
+      groupByParent: false,
+    },
+    {
+      sortBy: 'lastUserPromptAt' as const,
+      view: undefined,
+      groupByParent: true,
+    },
+    {
+      sortBy: 'recencyAt' as const,
+      view: 'organized' as const,
+      groupByParent: false,
+    },
+    {
+      sortBy: 'recencyAt' as const,
+      view: 'organized' as const,
+      groupByParent: true,
+    },
+    {
+      sortBy: 'recencyAt' as const,
+      view: undefined,
+      groupByParent: false,
+    },
+    {
+      sortBy: 'recencyAt' as const,
+      view: undefined,
+      groupByParent: true,
+    },
   ])(
-    'excludes a live-only row from later timeline pages after it persists behind the cursor ($sortBy, $view)',
-    async ({ sortBy, view }) => {
+    'excludes a live-only row from later timeline pages after it persists behind the cursor ($sortBy, $view, groupByParent=$groupByParent)',
+    async ({ sortBy, view, groupByParent }) => {
       const persistedHigh = '550e8400-e29b-41d4-a716-446655475001';
       const persistedMid = '550e8400-e29b-41d4-a716-446655475002';
       const persistedLow = '550e8400-e29b-41d4-a716-446655475003';
@@ -802,6 +838,7 @@ describe('session-list stable persisted page & O(live) overlay', () => {
           sortBy,
         });
         if (view) params.set('view', view);
+        if (groupByParent) params.set('groupByParent', 'true');
         if (cursor) params.set('cursor', cursor);
         return `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?${params.toString()}`;
       };
@@ -809,12 +846,15 @@ describe('session-list stable persisted page & O(live) overlay', () => {
       // exercises the cached path through the real route.
       await get(buildListUrl(50)).expect(200);
 
+      // createdAt sits past the page boundary so the persisted recency floor
+      // (createdAt for a live-only row) would drop the id from the cursor if
+      // the live-only guard were removed.
       liveSessions = [
         {
           sessionId: liveOnly,
           cwd: workspaceCwd,
           title: 'live-only timeline row',
-          createdAt: '2026-06-01T00:00:00.000Z',
+          createdAt: '2026-06-01T00:03:30.000Z',
           updatedAt: '2026-06-01T00:03:00.000Z',
           lastUserPromptAt: '2026-06-01T00:03:00.000Z',
           recencyAt: '2026-06-01T00:03:00.000Z',
