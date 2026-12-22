@@ -2655,6 +2655,7 @@ async function rebuildFromSessionJsonl(
     stats: CandidateFileStats,
     usedSupplementalExemption: boolean,
     cached: ReplayCacheEntry | undefined,
+    sidecarProbe: SidecarProbeResult,
     projectKey: string | undefined,
     beforeMs: number | undefined,
     afterMs: number | undefined,
@@ -2663,7 +2664,7 @@ async function rebuildFromSessionJsonl(
   ): boolean =>
     Boolean(
       cached &&
-        replayEntrySidecarMatches(cached, sidecars.probe(filePath)) &&
+        replayEntrySidecarMatches(cached, sidecarProbe) &&
         (cached.summarized !== undefined || cached.rawRustData !== undefined) &&
         cached.projectKey === projectKey &&
         replayEntryStampMatches(cached, stats) &&
@@ -2787,6 +2788,7 @@ async function rebuildFromSessionJsonl(
           stats,
           usedSupplementalExemption,
           cached,
+          sidecars.probe(filePath),
           projectKey,
           beforeMs,
           afterMs,
@@ -2886,6 +2888,7 @@ async function rebuildFromSessionJsonl(
           ? coveredProjectKeysBySession.get(sessionId)
           : undefined;
         const cached = cachedReplayFile(filePath, authorizedKeys);
+        const workerProbe = await sidecars.revalidate(filePath, !!cached);
         const { projectKey, projectRoot: cachedProjectRoot } =
           canonicalizeCachedProjectKey(cached?.projectKey, filePath);
         const scopedBeforeMs = projectKey
@@ -2922,6 +2925,7 @@ async function rebuildFromSessionJsonl(
             stats,
             usedSupplementalExemption,
             cached,
+            workerProbe,
             projectKey,
             beforeMs,
             afterMs,

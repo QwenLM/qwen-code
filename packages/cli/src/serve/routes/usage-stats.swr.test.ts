@@ -94,6 +94,46 @@ describe('usage-stats route SWR duration, trust invalidation, and background cac
     fs.rmSync(tmpHome, { recursive: true, force: true });
   });
 
+  it('keeps the default SWR snapshot reusable across the fall-back DST day until the local date changes', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubEnv('TZ', 'America/New_York');
+      const start = new Date('2026-11-01T00:05:00-04:00').getTime();
+      vi.setSystemTime(start);
+      let loads = 0;
+      const app = mount({
+        loadSources: async () => {
+          loads++;
+          return {
+            records: [makeRec(Date.now(), loads * 100)],
+            ledgerDaily: new Map(),
+          };
+        },
+      });
+
+      const r1 = await request(app).get('/usage/dashboard');
+      expect(r1.status).toBe(200);
+      expect(r1.body.summary.totalTokens).toBe(100);
+      expect(loads).toBe(1);
+
+      // 23:55 EST on the same local date is 24h50m after 00:05 EDT.
+      vi.setSystemTime(new Date('2026-11-02T04:55:00Z').getTime());
+      const r2 = await request(app).get('/usage/dashboard');
+      expect(r2.status).toBe(200);
+      expect(r2.body.summary.totalTokens).toBe(100);
+      expect(loads).toBe(2);
+
+      // After local midnight the date-keyed rootsKey changes and forces a foreground load.
+      vi.setSystemTime(new Date('2026-11-02T05:05:00Z').getTime());
+      const r3 = await request(app).get('/usage/dashboard');
+      expect(r3.status).toBe(200);
+      expect(r3.body.summary.totalTokens).toBe(300);
+      expect(loads).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('interprets staleWhileRevalidateMs as a duration after cacheTtlMs and disables SWR when cacheTtlMs is 0', async () => {
     vi.useFakeTimers();
     try {

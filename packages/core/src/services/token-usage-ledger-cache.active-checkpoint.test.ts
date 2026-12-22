@@ -489,4 +489,177 @@ describe('token-usage active-month disk checkpoint & Rust append retry', () => {
       apiDurationMs: 100,
     });
   });
+
+  it('isolates a request snapshot while a concurrent load updates shared state during checkpoint write', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const completeCount = 10_001;
+    const lines: string[] = [];
+    for (let i = 0; i < completeCount; i++) {
+      lines.push(
+        JSON.stringify(
+          makeRecord({
+            id: `r-${i}`,
+            executionId: `e-${i}`,
+            localDate: '2026-12-21',
+            localMonth: month,
+            inputTokens: 100,
+            outputTokens: 20,
+          }),
+        ),
+      );
+    }
+    const trailing = makeRecord({
+      id: 'r-trailing',
+      executionId: 'e-trailing',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    fs.writeFileSync(
+      file,
+      `${lines.join('\n')}\n${JSON.stringify(trailing)}`,
+      'utf8',
+    );
+
+    const sharedCache: TokenUsageCompletedMonthCache = new Map();
+    const origRename = fs.promises.rename.bind(fs.promises);
+    let releaseA!: () => void;
+    const gateA = new Promise<void>((resolve) => {
+      releaseA = resolve;
+    });
+    let notifyPaused!: () => void;
+    const paused = new Promise<void>((resolve) => {
+      notifyPaused = resolve;
+    });
+    let didPause = false;
+    vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+      if (!didPause && String(to).endsWith('.active.v1.json')) {
+        didPause = true;
+        notifyPaused();
+        await gateA;
+      }
+      return origRename(from, to);
+    });
+
+    const loadA = loadTokenUsageDailyByModel('2026-12-01', sharedCache);
+    await paused;
+
+    // Turn the trailing partial line into a complete line while A is yielding
+    // inside checkpoint persistence; B updates the shared active state.
+    fs.appendFileSync(file, '\n', 'utf8');
+    const tableB = await loadTokenUsageDailyByModel('2026-12-01', sharedCache);
+    releaseA();
+    const tableA = await loadA;
+
+    const expectedInputTokens = (completeCount + 1) * 100;
+    expect(tableB.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
+      expectedInputTokens,
+    );
+    expect(tableA.get('2026-12-21')?.get('qwen-max')?.inputTokens).toBe(
+      expectedInputTokens,
+    );
+  });
+
+  it('retries Rust aggregation when a concurrent append lands during prefix CRC validation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 21, 10, 0, 0));
+    vi.stubEnv('QWEN_TOKEN_LEDGER_MIN_BYTES', '0');
+    vi.stubEnv('QWEN_TOKEN_LEDGER_APPEND_RETRY_MIN_BYTES', '0');
+    vi.spyOn(usageScanner, 'isRustUsageScanDisabled').mockReturnValue(false);
+
+    const month = '2026-12';
+    const file = getTokenUsageFilePath(month);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const r1 = makeRecord({
+      id: 'r1',
+      executionId: 'e1',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 100,
+      outputTokens: 20,
+    });
+    const r2 = makeRecord({
+      id: 'r2',
+      executionId: 'e2',
+      localDate: '2026-12-21',
+      localMonth: month,
+      inputTokens: 300,
+      outputTokens: 50,
+    });
+    fs.writeFileSync(file, `${JSON.stringify(r1)}\n`, 'utf8');
+
+    const resultFor = (records: TokenUsageRecord[]) => ({
+      dropped: 0,
+      validCount: records.length,
+      incompleteEvidence: false,
+      days: [
+        {
+          day: '2026-12-21',
+          models: [
+            {
+              model: 'qwen-max',
+              requests: records.length,
+              inputTokens: records.reduce((sum, r) => sum + r.inputTokens, 0),
+              outputTokens: records.reduce((sum, r) => sum + r.outputTokens, 0),
+              cachedTokens: 0,
+              thoughtsTokens: 0,
+              totalTokens: records.reduce((sum, r) => sum + r.totalTokens, 0),
+              apiDurationMs: records.length * 50,
+              sessionIds: ['sess-1'],
+              unidentifiedSessionIds: [],
+            },
+          ],
+        },
+      ],
+      executionRecords: records,
+      latestDay: '2026-12-21',
+      latestDayRecords: records,
+    });
+
+    let rustAttempts = 0;
+    vi.spyOn(
+      usageScanner,
+      'aggregateTokenUsageMonthWithRust',
+    ).mockImplementation(async () => {
+      rustAttempts++;
+      return resultFor(rustAttempts === 1 ? [r1] : [r1, r2]);
+    });
+
+    const ledgerCache = await import('./token-usage-ledger-cache.js');
+    const actualCompute = ledgerCache.computeStableActiveMonthPrefixCrcFromFile;
+    let validateAttempts = 0;
+    vi.spyOn(
+      ledgerCache,
+      'computeStableActiveMonthPrefixCrcFromFile',
+    ).mockImplementation(async (filePath, stats) => {
+      validateAttempts++;
+      if (validateAttempts === 1) {
+        fs.appendFileSync(file, `${JSON.stringify(r2)}\n`, 'utf8');
+        return undefined;
+      }
+      return actualCompute(filePath, stats);
+    });
+
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    const table = await loadTokenUsageDailyByModel('2026-12-01', new Map());
+
+    expect(rustAttempts).toBe(2);
+    expect(validateAttempts).toBe(2);
+    expect(streamSpy).not.toHaveBeenCalled();
+    expect(table.get('2026-12-21')?.get('qwen-max')).toEqual({
+      requests: 2,
+      inputTokens: 400,
+      outputTokens: 70,
+      cachedTokens: 0,
+      thoughtsTokens: 0,
+      totalTokens: 470,
+      apiDurationMs: 100,
+    });
+  });
 });

@@ -118,11 +118,14 @@ interface DirTranscriptIndexEntry {
   verifyJsonlFiles?: ReadonlySet<string>;
 }
 
-interface DirLookupResult {
-  exists: boolean;
-  regularJsonlFiles?: ReadonlySet<string>;
-  verifyJsonlFiles?: ReadonlySet<string>;
-}
+type DirLookupResult =
+  | {
+      kind: 'present';
+      regularJsonlFiles: ReadonlySet<string>;
+      verifyJsonlFiles: ReadonlySet<string>;
+    }
+  | { kind: 'missing' }
+  | { kind: 'unreadable' };
 
 type DirStatOutcome =
   | { kind: 'dir'; stamp: DirStamp }
@@ -228,16 +231,19 @@ function lookupDirTranscripts(
         dirTranscriptIndexCache.set(dir, cached);
         return cached.kind === 'present'
           ? {
-              exists: true,
-              regularJsonlFiles: cached.regularJsonlFiles,
-              verifyJsonlFiles: cached.verifyJsonlFiles,
+              kind: 'present',
+              regularJsonlFiles: cached.regularJsonlFiles!,
+              verifyJsonlFiles: cached.verifyJsonlFiles!,
             }
-          : { exists: false };
+          : { kind: 'missing' };
       }
       dirTranscriptIndexCache.delete(dir);
     }
 
     const dirOutcome = await statDirectoryInPass(dir, ctx);
+    if (dirOutcome.kind === 'error') {
+      return { kind: 'unreadable' };
+    }
     if (dirOutcome.kind === 'dir') {
       let entries: Array<fs.Dirent<string>>;
       try {
@@ -245,7 +251,7 @@ function lookupDirTranscripts(
           fs.promises.readdir(dir, { withFileTypes: true }),
         );
       } catch {
-        return { exists: false };
+        return { kind: 'unreadable' };
       }
       const regularJsonlFiles = new Set<string>();
       const verifyJsonlFiles = new Set<string>();
@@ -265,10 +271,7 @@ function lookupDirTranscripts(
         regularJsonlFiles,
         verifyJsonlFiles,
       });
-      return { exists: true, regularJsonlFiles, verifyJsonlFiles };
-    }
-    if (dirOutcome.kind !== 'missing') {
-      return { exists: false };
+      return { kind: 'present', regularJsonlFiles, verifyJsonlFiles };
     }
 
     const parentDir = path.dirname(dir);
@@ -299,7 +302,7 @@ function lookupDirTranscripts(
         }
       }
     }
-    return { exists: false };
+    return { kind: 'missing' };
   })();
   ctx?.dirLookups.set(dir, pending);
   return pending;
@@ -310,12 +313,24 @@ async function hasTranscriptInDirLookup(
   fileName: string,
   lookup: DirLookupResult,
 ): Promise<string | undefined> {
-  if (!lookup.exists) return undefined;
+  if (lookup.kind === 'missing') return undefined;
   const candidate = path.join(dir, fileName);
-  if (lookup.regularJsonlFiles?.has(fileName)) {
+  if (lookup.kind === 'unreadable') {
+    try {
+      if (
+        (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
+      ) {
+        return candidate;
+      }
+    } catch {
+      return undefined;
+    }
+    return undefined;
+  }
+  if (lookup.regularJsonlFiles.has(fileName)) {
     return candidate;
   }
-  if (lookup.verifyJsonlFiles?.has(fileName)) {
+  if (lookup.verifyJsonlFiles.has(fileName)) {
     try {
       if (
         (await withDiscoverySlot(() => fs.promises.stat(candidate))).isFile()
@@ -346,7 +361,7 @@ async function findSessionTranscriptPathAsync(
   }
   const fileName = `${sessionId}.jsonl`;
   const chatsLookup = await lookupDirTranscripts(chatsDir, ctx);
-  if (!chatsLookup.exists) {
+  if (chatsLookup.kind === 'missing') {
     return undefined;
   }
   const activeHit = await hasTranscriptInDirLookup(

@@ -340,6 +340,10 @@ export async function* readTranscriptSidecarLines(
 
 export interface PassSidecarTracker {
   probe: (filePath: string) => SidecarProbeResult;
+  revalidate: (
+    filePath: string,
+    cached: boolean,
+  ) => Promise<SidecarProbeResult>;
   has: (filePath: string) => boolean;
   getMtime: (filePath: string) => number | undefined;
   set: (filePath: string, result: SidecarProbeResult) => void;
@@ -362,6 +366,15 @@ export function createPassSidecarTracker(): PassSidecarTracker {
   };
   return {
     probe,
+    revalidate: async (
+      filePath: string,
+      cached: boolean,
+    ): Promise<SidecarProbeResult> => {
+      if (!cached) return probe(filePath);
+      const result = await probeSidecarPathAsync(filePath);
+      byPath.set(filePath, result);
+      return result;
+    },
     has: (filePath: string): boolean => probe(filePath).exists,
     getMtime: (filePath: string): number | undefined => probe(filePath).mtimeMs,
     set: (filePath: string, result: SidecarProbeResult): void => {

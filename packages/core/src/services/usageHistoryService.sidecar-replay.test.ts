@@ -484,6 +484,71 @@ describe('loadUsageHistoryWithLive — telemetry sidecar replay invalidation', (
     ).toHaveLength(0);
   });
 
+  it('revalidates queued cached sidecar stamps after an earlier worker mutates another sidecar', async () => {
+    const sessionIds = Array.from(
+      { length: 9 },
+      (_, i) => `queued-sidecar-${i}`,
+    );
+    const filePaths = sessionIds.map((id) => {
+      const filePath = plantSession(id);
+      writeSidecar(filePath, id);
+      return filePath;
+    });
+    const chatsDir = path.dirname(filePaths[0]!);
+    const orderedNames = fs
+      .readdirSync(chatsDir)
+      .filter((name) => name.endsWith('.jsonl'));
+    const cachedFilePath = path.join(
+      chatsDir,
+      orderedNames[orderedNames.length - 1]!,
+    );
+    const cachedSessionId = path.basename(cachedFilePath, '.jsonl');
+    const invalidFiles = new Set(
+      filePaths.filter((filePath) => filePath !== cachedFilePath),
+    );
+    expect(invalidFiles.size).toBe(8);
+
+    const warm = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(totalTokensOf(aggregateUsage(warm, 'all'))).toBe(9 * 610);
+
+    // Invalidate all eight workers' transcripts while keeping the ninth
+    // transcript cached, so the ninth candidate waits in the worker queue.
+    for (const filePath of invalidFiles) {
+      fs.appendFileSync(
+        filePath,
+        JSON.stringify({
+          sessionId: path.basename(filePath, '.jsonl'),
+          cwd: '/repro/project',
+          uuid: 'u4',
+          parentUuid: 'u3',
+          timestamp: '2026-06-11T00:03:00.000Z',
+          type: 'user',
+          message: { role: 'user', content: 'follow-up' },
+        }) + '\n',
+      );
+    }
+
+    let mutatedSidecar = false;
+    const origOpen = fs.promises.open.bind(fs.promises);
+    vi.spyOn(fs.promises, 'open').mockImplementation(((
+      p: fs.PathLike,
+      ...rest: unknown[]
+    ) => {
+      if (!mutatedSidecar && invalidFiles.has(String(p))) {
+        mutatedSidecar = true;
+        fs.appendFileSync(
+          sessionTelemetrySidecarPathForTranscript(cachedFilePath),
+          sidecarLine(cachedSessionId, 300, 'sidecar-r2', 6),
+        );
+      }
+      return (origOpen as (...args: unknown[]) => unknown)(p, ...rest);
+    }) as typeof fs.promises.open);
+
+    const loaded = await loadUsageHistoryWithLive({ sinceMs: 0 });
+    expect(mutatedSidecar).toBe(true);
+    expect(totalTokensOf(aggregateUsage(loaded, 'all'))).toBe(9 * 610 + 300);
+  });
+
   it('re-probes sidecars created during awaited native discovery for covered early-exit and trailing-window checks', async () => {
     const coveredId = 'native-await-covered';
     const trailingId = 'native-await-trailing';

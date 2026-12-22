@@ -1492,15 +1492,20 @@ export async function maybePersistActiveMonthDiskCheckpoint(options: {
   }
 }
 
-export async function aggregateMonthWithRustRetry<TResult>(options: {
+export async function aggregateMonthWithRustRetry<
+  TResult,
+  TExtra = undefined,
+>(options: {
   filePath: string;
   stats: fs.Stats;
   requireTrailingNewline: boolean;
   aggregate: (sizeBytes: number) => Promise<TResult | null>;
+  validate?: (stats: fs.Stats) => Promise<TExtra | undefined>;
 }): Promise<{
   result: TResult | null;
   effectiveStats: fs.Stats;
   anchors?: Awaited<ReturnType<typeof readFileAnchors>>;
+  extra?: TExtra;
 }> {
   let effectiveStats = options.stats;
   const maxAttempts =
@@ -1526,7 +1531,23 @@ export async function aggregateMonthWithRustRetry<TResult>(options: {
       postStats.ino === effectiveStats.ino &&
       postStats.mtimeMs === effectiveStats.mtimeMs
     ) {
-      return { result, effectiveStats, anchors };
+      if (!options.validate) {
+        return { result, effectiveStats, anchors };
+      }
+      const extra = await options.validate(effectiveStats);
+      if (extra !== undefined) {
+        return { result, effectiveStats, anchors, extra };
+      }
+      const afterValidationStats = await fs.promises.stat(options.filePath);
+      if (
+        afterValidationStats.dev === effectiveStats.dev &&
+        afterValidationStats.ino === effectiveStats.ino &&
+        afterValidationStats.size > effectiveStats.size
+      ) {
+        effectiveStats = afterValidationStats;
+        continue;
+      }
+      return { result: null, effectiveStats: afterValidationStats };
     }
     if (
       postStats.dev === effectiveStats.dev &&

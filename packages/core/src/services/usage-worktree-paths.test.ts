@@ -122,6 +122,37 @@ describe('usage-worktree-paths bounded directory cache', () => {
     ).toBe(repoRoot);
   });
 
+  it.skipIf(
+    process.platform === 'win32' ||
+      (typeof process.getuid === 'function' && process.getuid() === 0),
+  )(
+    'falls back to per-file active and archive stats when chatsDir cannot be listed',
+    async () => {
+      const wtProject = `${repoRoot}/.qwen/worktrees/wt-nolist`;
+      const ancestorChats = chatsDirOf(repoRoot);
+      const wtChats = chatsDirOf(wtProject);
+      const wtArchive = path.join(wtChats, 'archive');
+      fs.mkdirSync(ancestorChats, { recursive: true });
+      fs.mkdirSync(wtArchive, { recursive: true });
+      fs.writeFileSync(path.join(ancestorChats, 'active.jsonl'), '{}\n');
+      fs.writeFileSync(path.join(ancestorChats, 'archived.jsonl'), '{}\n');
+      fs.writeFileSync(path.join(wtChats, 'active.jsonl'), '{}\n');
+      fs.writeFileSync(path.join(wtArchive, 'archived.jsonl'), '{}\n');
+
+      fs.chmodSync(wtChats, 0o111);
+      try {
+        const out = await canonicalizeWorktreePersistedRecords(
+          [makeRecord('active', wtProject), makeRecord('archived', wtProject)],
+          root,
+        );
+        expect(out[0]?.project).toBe(wtProject);
+        expect(out[1]?.project).toBe(wtProject);
+      } finally {
+        fs.chmodSync(wtChats, 0o755);
+      }
+    },
+  );
+
   it('follows valid symlinked transcripts and ignores broken symlinks', async () => {
     const wtProject = `${repoRoot}/.qwen/worktrees/wt-sym`;
     const ancestorChats = chatsDirOf(repoRoot);
