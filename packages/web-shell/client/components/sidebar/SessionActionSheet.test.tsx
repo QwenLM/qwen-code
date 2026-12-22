@@ -909,9 +909,14 @@ describe('SessionActionSheet', () => {
     ).not.toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+        `[data-web-shell-session-pr-dismiss-review="${prUrl}"]`,
       ),
     ).not.toBeNull();
+    expect(
+      portalRoot.querySelector(
+        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+      ),
+    ).toBeNull();
 
     // Without prActions (capability off), controls are omitted.
     renderSheet({
@@ -926,7 +931,7 @@ describe('SessionActionSheet', () => {
     ).toBeNull();
     expect(
       portalRoot.querySelector(
-        `[data-web-shell-session-pr-actions-trigger="${prUrl}"]`,
+        `[data-web-shell-session-pr-dismiss-review="${prUrl}"]`,
       ),
     ).toBeNull();
   });
