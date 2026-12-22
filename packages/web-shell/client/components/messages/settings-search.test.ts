@@ -18,34 +18,99 @@ import {
   type SearchableModelEntry,
 } from './settings-search';
 
-it.each(['serve.newSessionModel', 'serve.subSessionModel'])(
-  'only offers %s on writable workspaces',
-  (key) => {
-    const setting: Parameters<typeof isSettingVisibleInScope>[0] = {
-      key,
-      label: key,
-      category: 'Model',
-      type: 'enum',
-      default: 'default',
-      requiresRestart: false,
-      values: { effective: 'default' },
-      writableScopes: ['workspace'],
-    };
-    expect(isSettingVisibleInScope(setting, 'workspace', true)).toBe(true);
-    expect(isSettingVisibleInScope(setting, 'workspace', false)).toBe(false);
-    expect(isSettingVisibleInScope(setting, 'user', true)).toBe(false);
-    expect(
-      isSettingVisibleInScope(
-        { ...setting, writableScopes: [] },
-        'workspace',
-        true,
-      ),
-    ).toBe(false);
-    expect(getTranslator('zh-CN')(`settings.option.${key}.default`)).toBe(
-      '沿用代理默认模型',
-    );
-  },
-);
+it.each([
+  'serve.newSessionModel',
+  'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
+])('scopes %s across user and writable workspace settings', (key) => {
+  const twoScope: Parameters<typeof isSettingVisibleInScope>[0] = {
+    key,
+    label: key,
+    category: 'Model',
+    type: 'enum',
+    default: 'default',
+    requiresRestart: false,
+    values: { effective: 'default' },
+    writableScopes: ['workspace', 'user'],
+  };
+  expect(isSettingVisibleInScope(twoScope, 'workspace', true)).toBe(true);
+  expect(isSettingVisibleInScope(twoScope, 'workspace', false)).toBe(false);
+  expect(isSettingVisibleInScope(twoScope, 'user', true)).toBe(true);
+  expect(isSettingVisibleInScope(twoScope, 'user', false)).toBe(true);
+  // Older daemons that only advertise workspace scope stay hidden in User tab.
+  expect(
+    isSettingVisibleInScope(
+      { ...twoScope, writableScopes: ['workspace'] },
+      'user',
+      true,
+    ),
+  ).toBe(false);
+  expect(
+    isSettingVisibleInScope(
+      { ...twoScope, writableScopes: [] },
+      'workspace',
+      true,
+    ),
+  ).toBe(false);
+});
+
+it('localizes all 4 session policy keys and options across all 5 locales without Simplified glyphs in zh-TW', () => {
+  const en = getTranslator('en');
+  const keys = [
+    'settings.label.serve.newSessionModel',
+    'settings.description.serve.newSessionModel',
+    'settings.option.serve.newSessionModel.default',
+    'settings.option.serve.newSessionModel.last-used',
+    'settings.option.serve.newSessionModel.inherit',
+    'settings.label.serve.subSessionModel',
+    'settings.description.serve.subSessionModel',
+    'settings.option.serve.subSessionModel.default',
+    'settings.option.serve.subSessionModel.inherit',
+    'settings.label.serve.newSessionEffort',
+    'settings.description.serve.newSessionEffort',
+    'settings.option.serve.newSessionEffort.default',
+    'settings.option.serve.newSessionEffort.last-used',
+    'settings.option.serve.newSessionEffort.inherit',
+    'settings.option.serve.newSessionEffort.lowest',
+    'settings.option.serve.newSessionEffort.balanced',
+    'settings.option.serve.newSessionEffort.highest',
+    'settings.option.serve.newSessionEffort.none',
+    'settings.option.serve.newSessionEffort.low',
+    'settings.option.serve.newSessionEffort.medium',
+    'settings.option.serve.newSessionEffort.high',
+    'settings.option.serve.newSessionEffort.xhigh',
+    'settings.option.serve.newSessionEffort.max',
+    'settings.label.serve.subSessionEffort',
+    'settings.description.serve.subSessionEffort',
+    'settings.option.serve.subSessionEffort.default',
+    'settings.option.serve.subSessionEffort.model-default',
+    'settings.option.serve.subSessionEffort.inherit',
+    'settings.option.serve.subSessionEffort.lowest',
+    'settings.option.serve.subSessionEffort.balanced',
+    'settings.option.serve.subSessionEffort.highest',
+    'settings.option.serve.subSessionEffort.none',
+    'settings.option.serve.subSessionEffort.low',
+    'settings.option.serve.subSessionEffort.medium',
+    'settings.option.serve.subSessionEffort.high',
+    'settings.option.serve.subSessionEffort.xhigh',
+    'settings.option.serve.subSessionEffort.max',
+  ] as const;
+  for (const lang of WEB_SHELL_LANGUAGES) {
+    const translate = getTranslator(lang);
+    for (const key of keys) {
+      const text = translate(key);
+      expect(text, `${lang}:${key}`).not.toBe(key);
+      expect(text.trim().length, `${lang}:${key}`).toBeGreaterThan(0);
+      if (lang !== 'en') {
+        expect(text, `${lang}:${key} should be localized`).not.toBe(en(key));
+      }
+      if (lang === 'zh-TW') {
+        expect(`${key}: ${text}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+      }
+    }
+  }
+});
 
 describe('matchesLocalSettingQuery', () => {
   it('matches read-aloud controls including speed and voice labels across locales', () => {

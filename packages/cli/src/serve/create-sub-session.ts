@@ -91,16 +91,18 @@ import {
   DEFAULT_SUB_SESSION_QUERY_TIMEOUT_MS,
 } from '@qwen-code/qwen-code-core/subSessionConstants';
 import {
+  prepareSubSessionPolicy,
   readsInheritedSubSessionPolicy,
   resolveConfirmedModelChannel,
-  resolveSessionModelPolicy,
 } from './session-model-policy.js';
+import { parseReasoningSelection } from '@qwen-code/serve/support/acp-integration/model-configuration.js';
 import { remoteSessionMarkdownLink } from '@qwen-code/qwen-code-core/tools/remote-session-link.js';
 import type { SubSessionQuery } from '@qwen-code/qwen-code-core/subSessionConstants';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
+  type SessionStartupConfig,
 } from '@qwen-code/acp-bridge/sessionStartupConfig';
 import {
   ACTIVE_WORK_CLOSE_TIMEOUT_MS,
@@ -743,6 +745,34 @@ async function readCallerSelection(
     modelServiceId,
     reasoningEffort: selected('reasoning_effort'),
   });
+}
+
+async function readCallerEffort(
+  bridge: AcpSessionBridge,
+  sessionId: string,
+): Promise<SessionStartupConfig['reasoningEffort'] | undefined> {
+  let status;
+  try {
+    status = bridge.getConfirmedSessionContextStatus
+      ? await bridge.getConfirmedSessionContextStatus(sessionId)
+      : await bridge.getSessionContextStatus(sessionId);
+  } catch {
+    return undefined;
+  }
+  const option = status.state.configOptions?.find(
+    (item) =>
+      item &&
+      typeof item === 'object' &&
+      'id' in item &&
+      item.id === 'reasoning_effort',
+  );
+  const currentValue =
+    option && typeof option === 'object' && 'currentValue' in option
+      ? option.currentValue
+      : undefined;
+  return typeof currentValue === 'string'
+    ? parseReasoningSelection(currentValue)
+    : undefined;
 }
 
 async function readApprovalMode(bridge: AcpSessionBridge, sessionId: string) {
@@ -2768,8 +2798,8 @@ export function createSubSessionLauncher(
             'Cannot confirm the parent model. Specify a model explicitly.',
           );
         }
-        let policyStartupConfig:
-          | Awaited<ReturnType<typeof resolveSessionModelPolicy>>
+        let policyResolution:
+          | Awaited<ReturnType<typeof prepareSubSessionPolicy>>
           | undefined;
         if (
           !isScheduledTaskRunSource(info) &&
@@ -2778,7 +2808,7 @@ export function createSubSessionLauncher(
           isTrusted?.(bridge)
         ) {
           try {
-            policyStartupConfig = await resolveSessionModelPolicy(
+            policyResolution = await prepareSubSessionPolicy(
               boundWorkspace,
               opts.modelPolicyEnv,
               async () => {
@@ -2793,6 +2823,7 @@ export function createSubSessionLauncher(
                   : await bridge.getSessionContextStatus(info.callerSessionId);
                 return resolveConfirmedModelChannel(status.state.models);
               },
+              { workspaceTrusted: true },
             );
           } catch (error) {
             throw error instanceof SubSessionLaunchRefusal
@@ -2808,14 +2839,18 @@ export function createSubSessionLauncher(
             throw new Error('Target workspace is no longer available.');
         }
         const callerStartupConfig = await readLocalCallerSelection();
-        const startupConfig =
-          policyStartupConfig &&
-          callerStartupConfig?.reasoningEffort !== undefined
-            ? {
-                ...policyStartupConfig,
-                reasoningEffort: callerStartupConfig.reasoningEffort,
-              }
-            : (policyStartupConfig ?? callerStartupConfig);
+        const startupConfig = policyResolution
+          ? await policyResolution.finalize({
+              callerStartupConfig,
+              readCallerEffort:
+                !remote &&
+                !reusing &&
+                !info.model &&
+                !isScheduledTaskRunSource(info)
+                  ? () => readCallerEffort(bridge, info.callerSessionId)
+                  : undefined,
+            })
+          : callerStartupConfig;
         const spawning = bridge.spawnOrAttach({
           workspaceCwd: boundWorkspace,
           ...(startupConfig ? { startupConfig } : {}),

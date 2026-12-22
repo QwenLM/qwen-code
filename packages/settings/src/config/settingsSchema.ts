@@ -427,7 +427,7 @@ const SETTINGS_SCHEMA = {
         requiresRestart: false,
         default: 'default' as string,
         description:
-          'Default model channel for new Web Shell workspace threads without a model selection.',
+          'Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).',
         showInDialog: false,
       },
       subSessionModel: {
@@ -439,6 +439,54 @@ const SETTINGS_SCHEMA = {
         description:
           'Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).',
         showInDialog: false,
+      },
+      newSessionEffort: {
+        type: 'enum',
+        label: 'New session reasoning effort',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default',
+        description:
+          'Default reasoning effort policy for new Web Shell threads without an explicit effort selection. Unsupported tiers are clamped to the target model capabilities.',
+        showInDialog: false,
+        options: [
+          { value: 'default', label: 'Model default' },
+          { value: 'last-used', label: 'Last used' },
+          { value: 'inherit', label: 'Current session' },
+          { value: 'lowest', label: 'Lowest' },
+          { value: 'balanced', label: 'Balanced' },
+          { value: 'highest', label: 'Highest' },
+          { value: 'none', label: 'Off' },
+          { value: 'low', label: 'Low' },
+          { value: 'medium', label: 'Medium' },
+          { value: 'high', label: 'High' },
+          { value: 'xhigh', label: 'Extra High' },
+          { value: 'max', label: 'Max' },
+        ],
+      },
+      subSessionEffort: {
+        type: 'enum',
+        label: 'Sub-session reasoning effort',
+        category: 'Model',
+        requiresRestart: false,
+        default: 'default',
+        description:
+          'Reasoning effort policy for new delegated sub-sessions without an explicit model selection. Unsupported tiers are clamped to the target model capabilities.',
+        showInDialog: false,
+        options: [
+          { value: 'default', label: 'Default' },
+          { value: 'model-default', label: 'Model default' },
+          { value: 'inherit', label: 'Parent’s current effort' },
+          { value: 'lowest', label: 'Lowest' },
+          { value: 'balanced', label: 'Balanced' },
+          { value: 'highest', label: 'Highest' },
+          { value: 'none', label: 'Off' },
+          { value: 'low', label: 'Low' },
+          { value: 'medium', label: 'Medium' },
+          { value: 'high', label: 'High' },
+          { value: 'xhigh', label: 'Extra High' },
+          { value: 'max', label: 'Max' },
+        ],
       },
       maxSubSessionDepth: {
         type: 'integer',

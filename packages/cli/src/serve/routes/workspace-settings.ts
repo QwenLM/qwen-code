@@ -41,7 +41,9 @@ import {
   validateBrandSetting,
 } from '@qwen-code/serve/support/services/web-shell-brand.js';
 import {
+  isSessionEffortPolicy,
   isSessionModelPolicy,
+  isSessionPolicyKey,
   policyOptions,
   validPolicyWrite,
 } from '../session-model-policy.js';
@@ -136,6 +138,8 @@ const WEB_SHELL_SETTINGS = new Set([
   ...BRAND_SETTINGS,
   'serve.newSessionModel',
   'serve.subSessionModel',
+  'serve.newSessionEffort',
+  'serve.subSessionEffort',
   'ui.allowedApprovalModes',
   'ui.compactMode',
   // Not `showInDialog`, but the Web Shell settings panel renders and persists
@@ -450,22 +454,34 @@ function buildSettingsResponse(
     const def = getSettingDefinition(key);
     if (!def) continue;
     if (isSessionModelPolicy(key)) {
-      if (!workspaceTrusted || !policyEnvAvailable) continue;
+      if (!policyEnvAvailable) continue;
       const options = policyOptions(loaded, key, environment);
-      const saved = getNestedProperty(
-        loaded.workspace.settings as Record<string, unknown>,
-        key,
+      const validValues = new Set(options.map((option) => option.value));
+      const normalizeSaved = (raw: unknown): string | undefined => {
+        if (raw === undefined) return undefined;
+        return typeof raw === 'string' && validValues.has(raw)
+          ? raw
+          : 'unavailable';
+      };
+      const user = normalizeSaved(
+        getNestedProperty(loaded.user.settings as Record<string, unknown>, key),
       );
-      const effective =
-        saved === undefined
-          ? 'default'
-          : (options.find((option) => option.value === saved)?.value ??
-            'unavailable');
-      if (effective === 'unavailable')
+      const workspace = workspaceTrusted
+        ? normalizeSaved(
+            getNestedProperty(
+              loaded.workspace.settings as Record<string, unknown>,
+              key,
+            ),
+          )
+        : undefined;
+      const userEffective = user ?? 'default';
+      const effective = workspace ?? userEffective;
+      if (user === 'unavailable' || workspace === 'unavailable') {
         options.push({
-          value: effective,
+          value: 'unavailable',
           label: 'Channel unavailable — select another',
         });
+      }
       settings.push({
         key,
         type: 'enum',
@@ -475,10 +491,12 @@ function buildSettingsResponse(
         requiresRestart: false,
         default: def.default,
         options,
-        writableScopes: ['workspace'],
+        writableScopes: ['workspace', 'user'],
         values: {
           effective,
-          ...(saved !== undefined ? { workspace: effective } : {}),
+          userEffective,
+          ...(user !== undefined ? { user } : {}),
+          ...(workspace !== undefined ? { workspace } : {}),
         },
       });
       continue;
@@ -1141,10 +1159,11 @@ export function registerWorkspaceSettingsRoutes(
         key,
         scope,
         mode === 'set' ? value : undefined,
+        deps.isWorkspaceTrusted?.() ?? true,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;
@@ -1466,9 +1485,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv
-          ? new Set(
-              [...readableKeys].filter((key) => !isSessionModelPolicy(key)),
-            )
+          ? new Set([...readableKeys].filter((key) => !isSessionPolicyKey(key)))
           : readableKeys,
         modelPolicyEnv ?? {},
       );
@@ -1581,7 +1598,7 @@ export function registerWorkspaceQualifiedSettingsRoutes(
     }
     const modelPolicyEnv = runtime.env?.effectiveEnv;
     if (
-      (isSessionModelPolicy(key) &&
+      (isSessionPolicyKey(key) &&
         (runtime.routeFileSystemFactory?.sshWorkspace ||
           runtime.provenance === 'live-conversation' ||
           !modelPolicyEnv)) ||
@@ -1591,10 +1608,13 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         key,
         scope,
         mode === 'set' ? value : undefined,
+        runtime.trusted !== false,
       )
     ) {
       res.status(400).json({
-        error: 'Choose an available model in Workspace settings.',
+        error: isSessionEffortPolicy(key)
+          ? 'Session effort policy is unavailable for this workspace.'
+          : 'Choose an available model in settings.',
         code: 'invalid_value',
       });
       return;

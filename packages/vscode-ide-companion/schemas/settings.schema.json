@@ -43,13 +43,49 @@
           "minimum": 0
         },
         "newSessionModel": {
-          "description": "Default model channel for new Web Shell workspace threads without a model selection.",
+          "description": "Default model policy for new Web Shell threads without an explicit model selection (default, last-used, inherit, or an opaque channel identifier).",
           "type": "string",
           "default": "default"
         },
         "subSessionModel": {
           "description": "Model channel for new delegated sub-sessions without an explicit model (create_sub_session and Web Shell sends).",
           "type": "string",
+          "default": "default"
+        },
+        "newSessionEffort": {
+          "description": "Default reasoning effort policy for new Web Shell threads without an explicit effort selection. Unsupported tiers are clamped to the target model capabilities. Options: default, last-used, inherit, lowest, balanced, highest, none, low, medium, high, xhigh, max",
+          "enum": [
+            "default",
+            "last-used",
+            "inherit",
+            "lowest",
+            "balanced",
+            "highest",
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "default": "default"
+        },
+        "subSessionEffort": {
+          "description": "Reasoning effort policy for new delegated sub-sessions without an explicit model selection. Unsupported tiers are clamped to the target model capabilities. Options: default, model-default, inherit, lowest, balanced, highest, none, low, medium, high, xhigh, max",
+          "enum": [
+            "default",
+            "model-default",
+            "inherit",
+            "lowest",
+            "balanced",
+            "highest",
+            "none",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "default": "default"
         },
         "maxSubSessionDepth": {
