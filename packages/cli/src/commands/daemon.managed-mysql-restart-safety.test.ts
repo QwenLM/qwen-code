@@ -26,7 +26,7 @@ import {
   makeManagedRecord,
   runDaemonCli,
 } from './daemon.managed-mysql.test-helpers.js';
-import type { DaemonDiscoveryRecord } from '../serve/daemon-discovery.js';
+import type { DaemonDiscoveryRecord } from '@qwen-code/serve/daemon-discovery.js';
 
 vi.mock('node:child_process', async (importOriginal) => ({
   ...(await importOriginal<typeof import('node:child_process')>()),

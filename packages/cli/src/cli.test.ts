@@ -71,7 +71,7 @@ const mocks = vi.hoisted(() => ({
   runManagedRuntimeBootstrap: vi.fn(),
 }));
 
-vi.mock('./serve/managed-runtime-bootstrap.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-bootstrap.js', () => ({
   runManagedRuntimeBootstrap: mocks.runManagedRuntimeBootstrap,
 }));
 
@@ -79,11 +79,11 @@ vi.mock('./commands/agents/session-send-mcp-server.js', () => ({
   runSessionSendMcp: mocks.runSessionSendMcp,
 }));
 
-vi.mock('./serve/workspace-recovery-worker.js', () => ({
+vi.mock('@qwen-code/serve/workspace-recovery-worker.js', () => ({
   runWorkspaceRecoveryWorker: mocks.runWorkspaceRecoveryWorker,
 }));
 
-vi.mock('./serve/managed-runtime-attestation-worker.js', () => ({
+vi.mock('@qwen-code/serve/managed-runtime-attestation-worker.js', () => ({
   runManagedRuntimeAttestationWorker: mocks.runManagedRuntimeAttestationWorker,
 }));
 
@@ -95,7 +95,7 @@ vi.mock('./utils/bundled-chunk-resolver.js', () => ({
   installBundledChunkResolver: mocks.installBundledChunkResolver,
 }));
 
-vi.mock('./serve/fast-path.js', () => ({
+vi.mock('@qwen-code/serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 

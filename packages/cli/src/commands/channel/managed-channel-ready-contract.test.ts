@@ -34,7 +34,7 @@ import { createManagedChannelDispatcherCommand } from './managed-channel-command
 import {
   hasChannelReadyLine,
   startManagedLocalChannelChildren,
-} from '../../serve/managed-local-channels.js';
+} from '@qwen-code/serve/managed-local-channels.js';
 
 const tempDirs: string[] = [];
 

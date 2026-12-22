@@ -88,7 +88,7 @@ function filesPayload(
         deletions: 0,
       },
       {
-        path: 'packages/cli/src/serve/routes/workspace-github-prs.ts',
+        path: 'packages/serve/src/routes/workspace-github-prs.ts',
         additions: 42,
         deletions: 6,
       },

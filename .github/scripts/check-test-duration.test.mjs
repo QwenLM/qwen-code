@@ -46,10 +46,10 @@ test('resolveSuitePath maps Vitest suite names to repo-relative POSIX paths', ()
   );
   assert.equal(
     resolveSuitePath(
-      'packages/cli/src/serve/server.test.ts',
+      'packages/serve/src/server.test.ts',
       'packages/cli/junit.xml',
     ),
-    'packages/cli/src/serve/server.test.ts',
+    'packages/serve/src/server.test.ts',
   );
   assert.equal(
     resolveSuitePath(
@@ -106,14 +106,14 @@ test('parseJunitXml parses suites, slow cases, skipped cases, and truncated tail
   const suites = parseJunitXml(xml, 'packages/cli/junit.xml');
   assert.equal(suites.length, 2);
   assert.deepEqual(suites[0], {
-    path: 'packages/cli/src/serve/slow.test.ts',
+    path: 'packages/serve/src/slow.test.ts',
     timeSec: 16.25,
     tests: 3,
     skipped: 1,
     slowCases: [{ name: 'slow & heavy > case', timeSec: 4.5 }],
   });
   assert.deepEqual(suites[1], {
-    path: 'packages/cli/src/serve/truncated.test.ts',
+    path: 'packages/serve/src/truncated.test.ts',
     timeSec: 2.25,
     tests: 1,
     skipped: 0,
@@ -124,14 +124,14 @@ test('parseJunitXml parses suites, slow cases, skipped cases, and truncated tail
 test('evaluateDurations filters warnings to PR-touched files while keeping shard top slowest', () => {
   const suites = [
     {
-      path: 'packages/cli/src/serve/legacy-monolith.test.ts',
+      path: 'packages/serve/src/legacy-monolith.test.ts',
       timeSec: 90.0,
       tests: 500,
       skipped: 0,
       slowCases: [{ name: 'legacy slow', timeSec: 12.0 }],
     },
     {
-      path: 'packages/cli/src/serve/pr-slow.test.ts',
+      path: 'packages/serve/src/pr-slow.test.ts',
       timeSec: SLOW_FILE_SECONDS + 1.5,
       tests: 10,
       skipped: 0,
@@ -152,7 +152,7 @@ test('evaluateDurations filters warnings to PR-touched files while keeping shard
   ];
 
   const report = evaluateDurations(suites, [
-    'packages/cli/src/serve/pr-slow.test.ts',
+    'packages/serve/src/pr-slow.test.ts',
     'packages/core/src/ide/pr-fast.test.ts',
   ]);
 
@@ -160,13 +160,13 @@ test('evaluateDurations filters warnings to PR-touched files while keeping shard
   assert.deepEqual(
     report.prSuites.map((s) => s.path),
     [
-      'packages/cli/src/serve/pr-slow.test.ts',
+      'packages/serve/src/pr-slow.test.ts',
       'packages/core/src/ide/pr-fast.test.ts',
     ],
   );
   assert.equal(
     report.topSlowest[0].path,
-    'packages/cli/src/serve/legacy-monolith.test.ts',
+    'packages/serve/src/legacy-monolith.test.ts',
   );
 
   const annotations = renderAnnotations(report);
@@ -175,7 +175,7 @@ test('evaluateDurations filters warnings to PR-touched files while keeping shard
   assert.equal(annotations.length, 1 + MAX_SLOW_CASES_PER_FILE);
   assert.match(
     annotations[0],
-    /^::warning file=packages\/cli\/src\/serve\/pr-slow\.test\.ts,line=1,title=Slow test file::/,
+    /^::warning file=packages\/serve\/src\/pr-slow\.test\.ts,line=1,title=Slow test file::/,
   );
   assert.ok(
     annotations.every((a) => !a.includes('legacy-monolith.test.ts')),
@@ -184,7 +184,7 @@ test('evaluateDurations filters warnings to PR-touched files while keeping shard
 
   const summary = renderSummary(report, { shard: '1' });
   assert.match(summary, /### Test duration \(shard 1\)/);
-  assert.match(summary, /\| `packages\/cli\/src\/serve\/pr-slow\.test\.ts` \|/);
+  assert.match(summary, /\| `packages\/serve\/src\/pr-slow\.test\.ts` \|/);
   assert.match(summary, /Slowest 3 test files in this shard/);
   assert.match(summary, /legacy-monolith\.test\.ts/);
 });

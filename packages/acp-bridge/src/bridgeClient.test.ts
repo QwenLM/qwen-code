@@ -934,7 +934,7 @@ describe('BridgeClient — BridgeFileSystem injection seam (F1 step 5)', () => {
     // the ACP SDK serialized only `error.message` so SDK consumers
     // lost the discriminator and had to regex-match the message.
     //
-    // FsError lives in `cli/src/serve/fs/errors.ts` — acp-bridge can't
+    // FsError lives in `serve/src/fs/errors.ts` — acp-bridge can't
     // import it (cross-package dep inversion), so we synthesize the
     // shape directly here. The duck typing in
     // `preserveFsErrorOverAcp` keys on `err.name === 'FsError'` +

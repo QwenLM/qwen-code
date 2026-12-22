@@ -24,7 +24,7 @@ const DEFAULT_BOOT_TIMEOUT_MS = 180_000;
 const DEFAULT_SHUTDOWN_TIMEOUT_MS = 90_000;
 
 // Mirrors the internal-secret list in packages/core/src/utils/sanitize-child-env.ts
-// and the launcher env stamps removed by packages/cli/src/serve/daemon-update-restart.ts
+// and the launcher env stamps removed by packages/serve/src/daemon-update-restart.ts
 // and packages/cli/src/ui/standalone-update.ts.
 const LEAKED_ENV_NAMES = new Set([
   'QWEN_CODE_SERVE',

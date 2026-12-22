@@ -253,7 +253,7 @@ const MAX_CHANNEL_DELIVERY_FIELD_CHARS = 2048;
 const MAX_CHANNEL_DELIVERY_ERROR_CHARS = 500;
 
 /**
- * Duck-type check for `FsError` from `cli/src/serve/fs/errors.ts`.
+ * Duck-type check for `FsError` from `serve/src/fs/errors.ts`.
  * FsError lives in `cli`, but this class lives in `acp-bridge` — a
  * direct import would invert the dependency. Uses `.name`-based duck
  * typing (same pattern as `mapDomainErrorToErrorKind` in status.ts).

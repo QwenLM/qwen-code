@@ -21,19 +21,19 @@ import {
   type DaemonDiscoveryManagedLocalApprovalMode,
   type DaemonDiscoveryManagedLocalDatabaseEngine,
   type DaemonDiscoveryRecord,
-} from '../serve/daemon-discovery.js';
+} from '@qwen-code/serve/daemon-discovery.js';
 import {
   pidResolvableHere,
   processStartMatchesRecord,
   processStartTime,
-} from '../serve/daemon-identity.js';
-import { isLoopbackBind } from '../serve/loopback-binds.js';
+} from '@qwen-code/serve/daemon-identity.js';
+import { isLoopbackBind } from '@qwen-code/serve/loopback-binds.js';
 import {
   STORAGE_META_FILE,
   checkManagedLocalMySqlRestartCompatibility,
   inspectManagedLocalDataDirectory,
   parseManagedLocalStorageMeta,
-} from '../serve/managed-local-storage-doctor.js';
+} from '@qwen-code/serve/managed-local-storage-doctor.js';
 import {
   MANAGED_LOCAL_DB_PASSWORD_ENV,
   MANAGED_LOCAL_DB_PASSWORD_FILE_ENV,
@@ -43,7 +43,7 @@ import {
   validateAndFormatMySqlJdbcUrl,
   type ManagedLocalDatabaseCliInput,
   type ResolveManagedLocalDatabaseDeps,
-} from '../serve/managed-local-database.js';
+} from '@qwen-code/serve/managed-local-database.js';
 
 export const MANAGED_START_TIMEOUT_MS = 120_000;
 export const MANAGED_START_READY_TIMEOUT_MS = 120_000;
