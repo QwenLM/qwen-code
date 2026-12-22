@@ -1295,7 +1295,7 @@ class HttpRuntimeTransportTest {
     @Test
     void exchangesToolV3WithTheRealTypeScriptHandler() throws Exception {
         Path repository = VerificationFixtures.repositoryRoot();
-        Path handler = repository.resolve("packages/cli/dist/src/serve/managed-runtime-tool-v3-routes.js");
+        Path handler = repository.resolve("packages/serve/dist/managed-runtime-tool-v3-routes.js");
         Assumptions.assumeTrue(Files.isRegularFile(handler),
                 "Build the TypeScript workspace before the interop test.");
         Path serverScript = Path.of("src/test/resources/tool-v3-interop-server.mjs")
